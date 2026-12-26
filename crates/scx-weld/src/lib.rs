@@ -47,6 +47,7 @@
 //! | `ends_at_sagitta_fit`: a sagitta's fit named only where the spans hold their shaped ends at it | the same: at the fit, a span too short for its ends is refused in its place |
 //! | `ramp_sagitta`: a zone's scaled arc past its station's bound refused, no size | [`BeadRefusal::EndCutsFace`] at the station's root; nothing read straight between planes |
 //! | `sagitta_fit`: the least station bound, `arc_unproved` on planes and quadrics | the same at the same 32 check stations, refused as [`BeadRefusal::BeadCutsFace`] or [`BeadUnsupported::ArcOnSupport`] |
+//! | nothing: a flat face through a rod beside a short leg is built | [`BeadRefusal::ChordCutsFace`] with the longest leg that clears, the flat face proved clear of both faces over the joint (`PF9344`) |
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 

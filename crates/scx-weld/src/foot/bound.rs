@@ -308,6 +308,16 @@ impl Joint<'_> {
     /// its spans (the pin cuts its parts at the leader's knots and reads the span at the
     /// part's start; the bound reads the tangent's direction only, continuous at a knot).
     fn part_bound(&self, part: &Part, arc: ArcBound) -> Option<f64> {
+        let (root, tangent, [(f1, n1), (f2, n2)]) = self.feet_models(part)?;
+        let one = toe_bound_over(f1, f2, n1, root, tangent, arc)?;
+        let two = toe_bound_over(f2, f1, n2, root, tangent, arc)?;
+        let lower = one.min(two);
+        lower.is_finite().then_some(lower)
+    }
+
+    /// The leader, its derivative, and each foot with its support's normal over `part`, as
+    /// [`Joint::part_bound`] says. `None` where a foot is not enclosed.
+    pub(super) fn feet_models(&self, part: &Part) -> Option<PartModels> {
         let (from, to) = part.span();
         let tm = 0.5 * (from + to);
         let h = Ivl::from(0.5 * (to - from));
@@ -319,19 +329,17 @@ impl Joint<'_> {
         let half = Ivl::from(0.5) * h * h;
         let root = series([at.point.to_vec(), e1 * h, e2o * half]);
         let tangent = series([e1, e2 * h, e3o * half]);
-        let mut feet = Vec::with_capacity(2);
-        for (sup, path) in self.supports.iter().zip(&part.paths) {
-            feet.push(foot_over(sup, path, h, root, tangent)?);
-        }
-        let [(f1, n1), (f2, n2)] = feet.as_slice() else {
-            return None;
-        };
-        let one = toe_bound_over(*f1, *f2, *n1, root, tangent, arc)?;
-        let two = toe_bound_over(*f2, *f1, *n2, root, tangent, arc)?;
-        let lower = one.min(two);
-        lower.is_finite().then_some(lower)
+        let [s1, s2] = &self.supports;
+        let [p1, p2] = &part.paths;
+        let one = foot_over(s1, p1, h, root, tangent)?;
+        let two = foot_over(s2, p2, h, root, tangent)?;
+        Some((root, tangent, [one, two]))
     }
 }
+
+/// The leader's point and derivative over a part, and each foot with its support's normal
+/// ([`Joint::feet_models`]).
+pub(super) type PartModels = (Vec3<Model>, Vec3<Model>, [(Vec3<Model>, Vec3<Model>); 2]);
 
 /// A model of degree 2 in the part's `τ` ([`Joint::part_bound`]).
 pub(super) type Model = TmN<3>;

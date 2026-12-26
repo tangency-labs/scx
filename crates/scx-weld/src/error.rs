@@ -127,6 +127,21 @@ pub enum BeadRefusal {
         /// (the pin's `leg_fit`); `None` where no leg is, or the legs were a shaped end's.
         fit: Option<Length>,
     },
+    /// The flat face between the toes enters `cuts`, a round face the bead welds, near its
+    /// toe `at`: beside a rod, the other leg is too short for this one.
+    ChordCutsFace {
+        /// The face entered.
+        cuts: FaceId,
+        /// The toe on it, or by it, where that was found.
+        at: Point3,
+        /// The face whose leg is to be shorter.
+        face: FaceId,
+        /// The leg asked on it.
+        leg: Length,
+        /// The leg on it, no longer than asked, at which the flat face is proved clear with
+        /// the other leg kept; `None` where none is.
+        fit: Option<Length>,
+    },
     /// Along a curved joint, the toe on `face` lies past the face's trim at `at`.
     ToeOffFace {
         /// The face.
@@ -309,6 +324,15 @@ pub enum BeadUnsupported {
         /// The stations the proof started from, with the halved pieces' middles.
         stations: usize,
     },
+    /// Whether the flat face between the toes stays clear of `face`, a round face the bead
+    /// welds, is not decided near its toe `at`: it touches the face there, or passes too near
+    /// it for the proof.
+    ChordNotProved {
+        /// The face.
+        face: FaceId,
+        /// The toe where the proof stopped.
+        at: Point3,
+    },
     /// Along a joint between faces, whether the strip from the root to the toe on `face`
     /// lies on the face over the whole joint is not proved within the proof's pairs (or a
     /// piece halved down to rounding), and no smaller leg on that side is proved to hold
@@ -354,14 +378,14 @@ pub struct JointFailure {
 
 impl BeadRefusal {
     /// The largest leg that builds on the face the refusal names ([`Self::LegPastFace`] and
-    /// [`Self::ToeOffFace`]'s room, [`Self::NoToe`]'s fit), or `None` for another cause or
+    /// [`Self::ToeOffFace`]'s room, [`Self::NoToe`]'s and [`Self::ChordCutsFace`]'s fit), or `None` for another cause or
     /// when that size is not above `floor` (the resolution's zone): no leg builds on a face
     /// with no room, and a retry at a leg of 0 or NaN would be a different refusal.
     #[must_use]
     pub fn largest_leg(&self, floor: Length) -> Option<Length> {
         let size = match *self {
             Self::LegPastFace { room, .. } | Self::ToeOffFace { room, .. } => room,
-            Self::NoToe { fit: Some(fit), .. } => fit,
+            Self::NoToe { fit: Some(fit), .. } | Self::ChordCutsFace { fit: Some(fit), .. } => fit,
             _ => return None,
         };
         (size.mm().is_finite() && size.mm() > floor.mm()).then_some(size)
@@ -412,6 +436,7 @@ impl BeadError {
                 BeadRefusal::HalfCutsFace { .. } => "half_cuts_face",
                 BeadRefusal::NoToe { .. } => "no_toe",
                 BeadRefusal::ToeOffFace { .. } => "toe_off_face",
+                BeadRefusal::ChordCutsFace { .. } => "chord_cuts_face",
                 BeadRefusal::ToeFolds { .. } => "toe_folds",
                 BeadRefusal::NoFace { .. } => "no_face",
                 BeadRefusal::SameFace { .. } => "same_face",
@@ -438,6 +463,7 @@ impl BeadError {
                 BeadUnsupported::NetPastCap { .. } => "net_past_cap",
                 BeadUnsupported::HalvesAlongToes => "halves_along_toes",
                 BeadUnsupported::NotCertified { .. } => "not_certified",
+                BeadUnsupported::ChordNotProved { .. } => "chord_not_proved",
                 BeadUnsupported::StripNotProved { .. } => "strip_not_proved",
             },
             Self::Exhausted(_) => "exhausted",
@@ -508,6 +534,23 @@ impl fmt::Display for BeadError {
                     asked.mm(),
                     fit.mm()
                 ),
+                BeadRefusal::ChordCutsFace { leg, at, fit, .. } => {
+                    write!(
+                        f,
+                        "the flat face between the toes cuts into a round face near ({}, {}, \
+                         {}): ",
+                        at.x, at.y, at.z
+                    )?;
+                    match fit {
+                        Some(fit) => write!(
+                            f,
+                            "the leg {} mm is too long for the other; {} mm fits",
+                            leg.mm(),
+                            fit.mm()
+                        ),
+                        None => write!(f, "no shorter leg than {} mm fits", leg.mm()),
+                    }
+                }
                 BeadRefusal::NoToe { leg, at, fit, .. } => {
                     write!(
                         f,
@@ -636,6 +679,12 @@ impl fmt::Display for BeadError {
                     f,
                     "a face of two halves is built on a straight joint between planes only, along its whole length"
                 ),
+                BeadUnsupported::ChordNotProved { at, .. } => write!(
+                    f,
+                    "whether the flat face between the toes is clear of a round face near \
+                     ({}, {}, {}) is not proved",
+                    at.x, at.y, at.z
+                ),
                 BeadUnsupported::NotCertified { halvings, stations } => write!(
                     f,
                     "a toe or the corner's rise is not proved after {halvings} halvings from {stations} stations"
@@ -723,6 +772,9 @@ impl scx_brep::Located for BeadRefusal {
             Self::NoToe { face, at, .. }
             | Self::ToeOffFace { face, at, .. }
             | Self::ToeFolds { face, at, .. } => [face.loci(), at.loci()].concat(),
+            Self::ChordCutsFace { cuts, at, face, .. } => {
+                [cuts.loci(), at.loci(), face.loci()].concat()
+            }
             Self::FacesNotInsideCorner { faces } => faces.loci(),
             Self::EndCutsFace { at } => at.loci(),
             Self::OtherDocument
@@ -747,9 +799,9 @@ impl scx_brep::Located for BeadUnsupported {
             Self::CarriedAlongToes { edge } => edge.loci(),
             Self::TrimKind { face, edge } => [face.loci(), edge.loci()].concat(),
             Self::ArcOnSupport { face } | Self::FootNotConverged { face, .. } => face.loci(),
-            Self::FaceBeyondToe { face, at } | Self::StripNotProved { face, at } => {
-                [face.loci(), at.loci()].concat()
-            }
+            Self::FaceBeyondToe { face, at }
+            | Self::StripNotProved { face, at }
+            | Self::ChordNotProved { face, at } => [face.loci(), at.loci()].concat(),
             Self::FaceBeyondToeUnread { cause } => cause.loci(),
             Self::FacesLegs
             | Self::ObtuseToe { .. }

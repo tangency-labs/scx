@@ -58,8 +58,7 @@ mod strip;
 use crate::error::{BeadError, BeadRefusal, BeadUnsupported};
 use crate::run::Ramp;
 pub(super) use series::{FEET_SERIES_ORDER, FootSeries, JointDerivs, ivl_norm};
-use strip::StripCover;
-pub(super) use strip::{Rims, Strip, strip_margin};
+pub(super) use strip::{Ray, Rims, Strip, StripCover, strip_margin};
 
 /// The times a piece not proved is halved before the side is not certified: five take a piece
 /// of [`PIECE_OF_LEG`] to a 128th of the leg, the finest piece proved when pieces started at an
@@ -477,6 +476,8 @@ fn krawczyk_chain(
 /// The support over one of [`Joint::prove_box`]'s boxes, centred at the piece's middle `t̃`
 /// and the step's `rm`.
 struct Swept {
+    /// The swept box of the parameters.
+    at: [Ivl; 2],
     /// `w = S − e` over the box, the piece and the step.
     w: Vec3<Ivl>,
     /// `w`'s rate along the joint.
@@ -519,6 +520,7 @@ impl Swept {
         let outward = p.su * q0 + p.sv * q1;
         let wm = here - em;
         Some(Self {
+            at,
             w: wm + rate * dt + outward * dr,
             rate,
             outward,
@@ -1093,11 +1095,14 @@ impl Joint<'_> {
         let h = Ivl::from(dt.mag());
         let dt2 = Ivl::new(0.0, (h * h).hi);
         let gap = g0 + g1 * dt + g2 * (Ivl::from(0.5) * dt2);
+        // (finer where a cover asks, for a section read closely)
+        let cuts = cover.as_deref().map_or(0, |c| c.halved);
+        let growth = 1.0 + (CHAIN_GROWTH - 1.0) * (0..cuts).fold(1.0, |f, _| 0.5 * f);
         let mut steps: Vec<f64> = Vec::new();
         let mut up = z * CHAIN_FIRST;
         steps.push(up);
         while up < z {
-            up = (up * CHAIN_GROWTH).min(z);
+            up = (up * growth).min(z);
             steps.push(up);
         }
         let Some(&first) = steps.first() else {
@@ -1219,6 +1224,24 @@ impl Joint<'_> {
             c.boxes
                 .push(([lo, hi], Vec3::new(e.x + ball, e.y + ball, e.z + ball)));
         }
+        // the same points less the joint's: `ρ W`, and those nearer than `start`
+        let ball = |r: f64| Ivl::new(-r, r);
+        if let Some(rays) = cover.as_deref_mut().and_then(|c| c.rays.as_mut()) {
+            let reach = Ivl::new(0.0, first);
+            let [ky0, ky1] = ky;
+            let near = Vec3::new(ball(start), ball(start), ball(start));
+            let (Some((w, ..)), Some(at_root)) =
+                (lift(first, ky), Ray::over(sup, path, [0.0, start], near, d))
+            else {
+                return Ok(None);
+            };
+            let at = [p0 + reach * ky0, p1 + reach * ky1];
+            let Some(low) = Ray::over(sup, at, [0.0, first], w * reach, d) else {
+                return Ok(None);
+            };
+            rays.push(at_root);
+            rays.push(low);
+        }
         // the point at (t̃, ρ₁) in its region: y = (x − r(t̃))/ρ₁
         let inside = |e: Ivl, r: Ivl| e.lo > r.lo && e.hi < r.hi;
         let Some(&ChainNode {
@@ -1302,6 +1325,13 @@ impl Joint<'_> {
                     return Ok(None);
                 };
                 c.boxes.push(([lo, hi], q));
+            }
+            if let Some(rays) = cover.as_deref_mut().and_then(|c| c.rays.as_mut()) {
+                let swept = Swept::over(sup, &edge, [r0, r1], r1, [u1, v1], along, out, kq);
+                let Some(ray) = swept.and_then(|s| Ray::over(sup, s.at, [r0, r1], s.w, d)) else {
+                    return Ok(None);
+                };
+                rays.push(ray);
             }
             // the points at (t̃, r0) and (t̃, r1) in this box's region there
             let [y0, y1] = yq;

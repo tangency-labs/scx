@@ -175,7 +175,7 @@ impl<'a> Joint<'a> {
     /// On a joint between faces each leg's strip is proved too, over the spans
     /// ([`Joint::strip_off_face`], the pin's `toes_on_bodies`): a leg whose strip's proof does
     /// not finish is not taken as holding, and the halving goes on below it, stopping once
-    /// the bracket is within the strip's margin ([`strip_margin`]).
+    /// the bracket is within the strip's margin ([`strip_margin`]) while that leg is its top.
     ///
     /// # Errors
     ///
@@ -249,22 +249,27 @@ impl<'a> Joint<'a> {
         };
         let (mut lo, mut hi) = (0.0_f64, z);
         // where the strip's proof did not finish at a leg tried, that leg is not shown to
-        // hold and the halving goes on below it; it stops once the bracket is within the
-        // strip's margin, as each such leg spends the whole proof
+        // hold and the halving goes on below it; while such a leg is the bracket's top it stops
+        // once the bracket is within the strip's margin, as each spends the whole proof
         let mut unproved: Option<Point3> = None;
+        let mut open_top = false;
         for _ in 0..FIT_STEPS {
             if hi - lo <= LEG_FIT_BRACKET * (1.0 + hi) {
                 break;
             }
-            if unproved.is_some() && hi - lo <= strip_margin(hi) {
+            if open_top && hi - lo <= strip_margin(hi) {
                 break;
             }
             let mid = 0.5 * (lo + hi);
             match holds(mid, budget)? {
                 Ok(true) => lo = mid,
-                Ok(false) => hi = mid,
+                Ok(false) => {
+                    hi = mid;
+                    open_top = false;
+                }
                 Err(at) => {
                     unproved = Some(at);
+                    open_top = true;
                     hi = mid;
                 }
             }
