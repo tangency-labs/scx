@@ -12,15 +12,18 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
+use scx_blend::InsertError;
 use scx_brep::{Brep, EdgeId};
 use scx_num::fmath;
 
-use crate::sc::{arc, edges_at, extrude_xy, line, refused, round, sound, vol};
+use crate::sc::{arc, cut, cylinder, edges_at, extrude_xy, line, refused, round, sound, vol};
 
 /// The arcs' radii, the angle they turn by where they meet, and each one's sweep from there.
 const SMALL: f64 = 6.5;
 const LARGE: f64 = 45.0;
 const TURN: f64 = 9.0;
+/// A turn at which the short arc's rail, run on, does not reach the inner rim beside the long arc.
+const SHARPER: f64 = 20.0;
 const SWEEP: [f64; 2] = [55.0, 20.0];
 /// The wall's thickness and height.
 const WIDE: f64 = 1.25;
@@ -29,8 +32,8 @@ const TALL: f64 = 7.0;
 const TONGUE: [f64; 2] = [0.35, 0.8];
 
 /// The small arc's centre; the large one's is the origin, and they meet at `(LARGE, 0)`.
-fn centre() -> [f64; 2] {
-    let turn = TURN.to_radians();
+fn centre(turn: f64) -> [f64; 2] {
+    let turn = turn.to_radians();
     [LARGE - SMALL * fmath::cos(turn), SMALL * fmath::sin(turn)]
 }
 
@@ -44,8 +47,8 @@ fn at(c: [f64; 2], radius: f64, angle: f64) -> [f64; 2] {
 
 /// The angles, about the small arc's centre and about the large one's, where the two arcs moved
 /// in by `inset` meet: a triangle on the centres with the two radii as its sides.
-fn meet(inset: f64) -> [f64; 2] {
-    let [x, y] = centre();
+fn meet(turn: f64, inset: f64) -> [f64; 2] {
+    let [x, y] = centre(turn);
     let (a, b) = (SMALL - inset, LARGE - inset);
     let apart = fmath::hypot(x, y);
     let along = fmath::atan2(y, x);
@@ -56,14 +59,14 @@ fn meet(inset: f64) -> [f64; 2] {
 }
 
 /// The angles the two arcs end at, away from each other.
-fn ends() -> [f64; 2] {
-    [-(TURN + SWEEP[0]).to_radians(), SWEEP[1].to_radians()]
+fn ends(turn: f64) -> [f64; 2] {
+    [-(turn + SWEEP[0]).to_radians(), SWEEP[1].to_radians()]
 }
 
 /// The wall, its long arc's end flat or carrying the tongue, and its two outer top edges.
-fn wall(tongue: bool) -> (Brep, Vec<EdgeId>) {
-    let (c, o) = (centre(), [0.0; 2]);
-    let ([from, to], [a, b], [ia, ib]) = (ends(), meet(0.0), meet(WIDE));
+fn wall(turn: f64, tongue: bool) -> (Brep, Vec<EdgeId>) {
+    let (c, o) = (centre(turn), [0.0; 2]);
+    let ([from, to], [a, b], [ia, ib]) = (ends(turn), meet(turn, 0.0), meet(turn, WIDE));
     let (r, s) = (SMALL - WIDE, LARGE - WIDE);
     let mut outline = vec![arc(c, SMALL, from, a - from), arc(o, LARGE, b, to - b)];
     if tongue {
@@ -101,12 +104,12 @@ fn wall(tongue: bool) -> (Brep, Vec<EdgeId>) {
 
 /// What the rounds of radius `r` take: at `inset` from the outer walls, `r - √(r² - (r - inset)²)`
 /// deep, times the length there of the two arcs moved in up to where they meet.
-fn taken(r: f64) -> f64 {
-    let [from, to] = ends();
+fn taken(turn: f64, r: f64) -> f64 {
+    let [from, to] = ends(turn);
     // the inset is `r (1 - sin φ)`
     let slice = |phi: f64| {
         let inset = r * (1.0 - fmath::sin(phi));
-        let [a, b] = meet(inset);
+        let [a, b] = meet(turn, inset);
         let length = (SMALL - inset) * (a - from) + (LARGE - inset) * (to - b);
         r * (1.0 - fmath::cos(phi)) * length * r * fmath::cos(phi)
     };
@@ -120,14 +123,14 @@ fn taken(r: f64) -> f64 {
 
 /// The rounds of `r` on the wall build, and take what they should.
 fn builds(tongue: bool, r: f64) {
-    let (body, edges) = wall(tongue);
+    let (body, edges) = wall(TURN, tongue);
     let done = round(&body, &edges, r).unwrap();
     sound(&format!("{r}"), &done);
     let removed = vol(&body) - vol(&done);
     assert!(
-        (removed - taken(r)).abs() < 1e-6,
+        (removed - taken(TURN, r)).abs() < 1e-6,
         "{r}: {removed} against {}",
-        taken(r)
+        taken(TURN, r)
     );
 }
 
@@ -150,6 +153,42 @@ fn it_is_none_where_the_other_round_runs_out_at_its_end() {
 /// Wider than the strip both rails leave it before the mitre.
 #[test]
 fn a_round_wider_than_the_strip_is_refused() {
-    let (body, edges) = wall(false);
+    let (body, edges) = wall(TURN, false);
     refused(round(&body, &edges, 1.3));
+}
+
+/// As wide as the wall, or narrower by less than the resolution, the rounds use the whole top up:
+/// their mitre ends at the inner rim's corner and each rail is one with the rim beside it. The top
+/// was left there, a face of no width (at the sharper turn before the crossing past the mitre was
+/// dropped too).
+#[test]
+fn rounds_as_wide_as_the_wall_use_its_top_up() {
+    for turn in [TURN, SHARPER] {
+        let (body, edges) = wall(turn, false);
+        let turned: Vec<EdgeId> = edges.iter().rev().copied().collect();
+        for r in [WIDE, WIDE - 1e-9, WIDE - 1e-6] {
+            for picks in [&edges, &turned] {
+                let done = round(&body, picks, r).unwrap();
+                sound(&format!("{turn} {r}"), &done);
+                assert_eq!(done.faces().count(), body.faces().count() + 1);
+                let removed = vol(&body) - vol(&done);
+                let want = taken(turn, r);
+                assert!(
+                    (removed - want).abs() < 1e-6,
+                    "{turn} {r}: {removed} against {want}"
+                );
+            }
+        }
+    }
+}
+
+/// A hole through the long arc's band, past the mitre where the short arc's rail would cross it: the
+/// crossing dropped hides nothing, and the round that takes part of the hole is refused for it.
+#[test]
+fn a_hole_in_the_band_past_the_mitre_is_still_named() {
+    let (body, edges) = wall(TURN, false);
+    let [x, y] = at([0.0; 2], LARGE - 0.5, meet(TURN, 0.0)[1] + 0.05);
+    let holed = cut(&body, &cylinder([x, y, 3.0], [0.0, 0.0, 1.0], 0.2, 10.0));
+    let e = refused(round(&holed, &edges, 1.2));
+    assert!(matches!(e, InsertError::Consumed { .. }), "{e}");
 }

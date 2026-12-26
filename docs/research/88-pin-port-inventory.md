@@ -170788,3 +170788,25 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
 - At 10 degrees on a turned part, 7 of 124 sizes from 1.3 to 1.9 are refused by name (the second Boolean misses a piece of its imprint, by rounding); none at 5 degrees.
 - Tests: scx-blend `waisted_bore_side.rs`, and `cone_wall` unit tests of the mirror's bound and of the caps' plane. sampled: none new. retries: none.
 - Left: one upright alone (the pin builds it; row PF9703), the waist after sampled uprights (row PF9673), unlike tapers (the pin refuses, `trim_leaks`), chamfers.
+
+## PF9881 as built (12-26, PR #678)
+
+Two rounds along the outer edges of a strip hardly wider than they are, turning from a short arc into the next edge: the
+arc's rail, run on past the mitre, crosses the strip's far rim. That was read as an overflow and refused (`blend_unrolled`).
+
+- `insert::past_mitre` also drops a leave past the rails' crossing where the edge crossed is one no round of the request
+  covers: past the crossing nothing is built, and a rail that leaves short of it keeps its own leave. The plan made again for
+  a round that runs out at its end face (`passes`) drops what the first plan dropped.
+- **A strip used up by two rounds** (`Insert::rest_on`). As wide as the strip, or narrower by less than the zone, each rail is
+  one with the rim beside it and the mitre ends at the rim's corner. The two vertices there have no edge between them, so
+  neither a fold nor a strip took the pair, and the top was left with no width: `VerticesWithinCoincidence`, or at the exact
+  width a face without a box. Main did so already where the arc's rail does not reach the rim (a turn of 20 degrees). Such a
+  run is now joined and cut as any other (`Insert::one_or_linked`), and `unfold` takes the top away: 9 faces, as the pin.
+- **Compared** old and new, with the full check, over strip width against radius, turns of -20 to 20 degrees, arcs bent
+  either way and lines, both orders, one ask and two, unequal sizes, chamfers, a tilted top (nets), both modes, both overflow
+  styles, holes and notches beside the mitre, steps in the width and rounds on the far rim. Volumes from an integral of the
+  offset arcs, or from the wide strip's round cut to the body. No right body lost; no body made wrong.
+- A hole or notch that the band does reach is still refused, now for itself (the loop taken), not for the mitre.
+- **The pin** builds the PR's wall at every radius from 0.5 to 1.3. Wider than the strip stays refused here (`blend_corner_solve`).
+- sampled: none new. retries: none. slow-downs: a mitre with such a leave reads which edges the request covers.
+- Tests: `strip_round_past_mitre.rs`.

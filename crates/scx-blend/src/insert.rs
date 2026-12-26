@@ -12231,8 +12231,8 @@ fn swept_short(
 
 /// Row `PF3422`: whether `leave` of run `r` at the mitre turn `c` lies wholly past the crossing of
 /// the two rounds' rails on the one support they share, the leave on that rail, and either crosses
-/// an edge no round of the request covers or lies past the far end of the other round's edge. The
-/// mitre ends that rail at the crossing (its end on the shared face), so the rail past it is never
+/// an edge no round of the request covers (row `PF9881`) or lies past the far end of the other
+/// round's edge. The mitre ends that rail at the crossing (its end on the shared face), so the rail past it is never
 /// built: a disk notch's arc side, rounded with its back, runs on past the back's vertex round the
 /// arc's circle, past the whole back, and leaves the top across the rim on the notch's far side.
 /// The pin reads no such leave: its `RailsFitTheirFaces` takes a rail leaving past an end of its
@@ -12245,7 +12245,7 @@ fn swept_short(
 /// corner of 2.8 degrees). Beside the other edge, a leave across an edge that is not rounded is
 /// dropped too: a strip hardly wider than its round, along a short arc and on, has the arc's rail
 /// cross the strip's far rim there, where nothing is built. Across a rounded edge it stays: rounds
-/// both sides of a wall thinner than their bands (#871) leave so at the window's corners, and the
+/// both sides of a wall thinner than their bands leave so at the window's corners, and the
 /// crease trim builds their overlap from that leave. `false` where the other round's run is not
 /// traced, the two runs share no one support or the leave is on the other rail, the crossing is not
 /// found, the other edge is closed, or the leave crosses the edge of a round whose own rail leaves
@@ -34680,8 +34680,13 @@ impl Insert<'_> {
         let mut rests = false;
         for w in marks.windows(2) {
             let [a, b] = w else { continue };
-            // the same two ends already: the folds' and the strips' own case
-            if matches!((a.at, b.at), (RestAt::Both(_), RestAt::Both(_))) {
+            // the same two ends already: the folds' and the strips' own case. Not where a mitre's
+            // end lies at the far rim's corner, no edge between the two (row `PF9881`): two
+            // rounds as wide as their strip share it there, and each rail is one with its rim
+            if let (RestAt::Both(v), RestAt::Both(w)) = (a.at, b.at)
+                && self.one_or_linked([a.vertex, v])
+                && self.one_or_linked([b.vertex, w])
+            {
                 continue;
             }
             // a run no longer than one vertex
@@ -34763,6 +34768,13 @@ impl Insert<'_> {
             rests = true;
         }
         Ok(rests)
+    }
+
+    /// Whether two vertices are one or have an edge between them, which a fold or a strip takes.
+    fn one_or_linked(&self, [v, w]: [VertexId; 2]) -> bool {
+        let of_both = |ends: [VertexId; 2]| ends == [v, w] || ends == [w, v];
+        let beside = self.draft.vertex(v);
+        v == w || beside.is_some_and(|x| x.edges().any(|e| of_both(e.ends())))
     }
 
     /// Edge `e`'s curve, interval and ends, for [`Insert::rest_on`]; `None` where it is
