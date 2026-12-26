@@ -458,6 +458,7 @@ pub(super) fn uncover(
     }
     let mut adjacent = super::found(
         sharp,
+        &crate::read_nets::OwnSurfaces::new(),
         asks,
         super::Moves::Turned,
         (super::Picks::Not, &BTreeSet::new()),

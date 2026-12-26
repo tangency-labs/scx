@@ -82,6 +82,7 @@ use crate::meets::{Meet, MeetFits, continued_ruled, folds_first, meet_revolved, 
 use crate::moved_round;
 use crate::planar::{Planar, planar_offset};
 use crate::reach::{Reach, convex_reach};
+use crate::read_nets::OwnSurfaces;
 
 /// How the offsets of two faces across an edge are joined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -355,7 +356,7 @@ pub(crate) fn offset_faces_by(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    let done = offset_faces_as(body, asks, Offsetting::Faces, join, cx)?.done;
+    let done = offset_faces_as(body, &OwnSurfaces::new(), asks, Offsetting::Faces, join, cx)?.done;
     // A boss on a face, its foot past the face's edge at the new place, stays whole (PF8548).
     // The pin leaves it cut open.
     let picked: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
@@ -387,7 +388,14 @@ pub(crate) fn offset_faces_opened(
 ) -> Result<Gated, OffsetError> {
     // An inward offset (every distance below zero) is the pin's inset.
     let inset = asks.iter().all(|&(_, d)| d.mm() < 0.0);
-    offset_faces_as(body, asks, Offsetting::Body { open, inset }, join, cx)
+    offset_faces_as(
+        body,
+        &OwnSurfaces::new(),
+        asks,
+        Offsetting::Body { open, inset },
+        join,
+        cx,
+    )
 }
 
 /// An offset, with the body its route's gate passed whole where the route ends on one (row
@@ -438,9 +446,11 @@ impl Gated {
 }
 
 /// The offset of `asks` as `offsetting` stands for ([`offset_faces_by`],
-/// [`offset_faces_opened`]).
+/// [`offset_faces_opened`]). `own` holds the own surfaces of the faces of `body` that stand on
+/// their nets: a round is known by the surfaces it was rolled on.
 fn offset_faces_as(
     body: &Brep,
+    own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
     join: Join,
@@ -455,7 +465,7 @@ fn offset_faces_as(
     // Procedural faces asked or beside an asked face are offset on their nets (PF1050,
     // `crate::read_nets`), as the pin's B-spline bases are.
     if let Some(read) = crate::read_nets::read(body, asks, cx)? {
-        let done = offset_faces_as(&read.body, asks, offsetting, join, cx)?;
+        let done = offset_faces_as(&read.body, &read.own, asks, offsetting, join, cx)?;
         return crate::read_nets::back(read, asks, done, cx);
     }
     // A thread's end round whose seam the screw's end crosses is turned half a turn first,
@@ -463,7 +473,7 @@ fn offset_faces_as(
     if let Some(turn) = crate::rounded_seam::crossed(body, asks)
         && let Some(step) = crate::rounded_seam::turned(body, &turn, cx)
     {
-        let done = offset_faces_as(&step.body, asks, offsetting, join, cx)?;
+        let done = offset_faces_as(&step.body, own, asks, offsetting, join, cx)?;
         return Ok(done.after(|d| step.then(d)));
     }
     // Closed groups of revolutions are offset whole first (research 74 §104, `CO22`); the
@@ -472,7 +482,7 @@ fn offset_faces_as(
         Err(e) => Err(e),
         // A smooth body of closed-form faces asked whole at one distance keeps its topology
         // (row `PT16`, `crate::smooth`): read only where the face-by-face join refuses it.
-        Ok(None) => match joined(body, asks, offsetting, join, cx) {
+        Ok(None) => match joined(body, own, asks, offsetting, join, cx) {
             // scx's own retry (RD54, PF1221): what the carry builds owes `Owed::ScxRetry`.
             // Removal: decide the carry up front from the body's faces and the distances.
             Err(e) if !matches!(e, OffsetError::Stopped) => {
@@ -488,7 +498,7 @@ fn offset_faces_as(
         },
         Ok(Some(c)) if c.rest.is_empty() => gate_as(&c.body, offsetting, cx)
             .map(|()| Gated::passed(Done::new(c.body, c.changes, Report::empty(c.work)))),
-        Ok(Some(c)) => joined(&c.body, &c.rest, offsetting, join, cx).map(|g| {
+        Ok(Some(c)) => joined(&c.body, own, &c.rest, offsetting, join, cx).map(|g| {
             g.after(|done| Done::new(c.body, c.changes, Report::empty(c.work)).then(done))
         }),
     };
@@ -536,13 +546,14 @@ fn past_its_hole(body: &Brep, f: FaceId, d: Length) -> bool {
 /// The faces of `asks` offset one by one and joined by `join`.
 fn joined(
     body: &Brep,
+    own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
     let extend = |body: &Brep, cx: &mut Cx<'_>| match crate::blends::with_blends(
-        body, asks, offsetting, cx,
+        body, own, asks, offsetting, cx,
     )? {
         Some(done) => Ok(Gated::unpassed(done)),
         None => extend_resolved_gated(body, asks, &[], offsetting, cx),
@@ -557,7 +568,9 @@ fn joined(
             .copied()
             .filter(|&(f, _)| cut.body.face(f).is_some())
             .collect();
-        return Ok(joined(&cut.body, &rest, offsetting, join, cx)?.after(|done| cut.then(done)));
+        return Ok(
+            joined(&cut.body, own, &rest, offsetting, join, cx)?.after(|done| cut.then(done))
+        );
     }
     // A flat face alone pushed to where its walls close it, or past, with another part of the
     // body in the tip they make: the tip is joined to the body, or cut from it (`crate::tip`).
@@ -577,7 +590,7 @@ fn joined(
             .copied()
             .filter(|&(f, _)| lens.cut.body.face(f).is_some())
             .collect();
-        let made = joined(&lens.cut.body, &rest, offsetting, join, cx)?;
+        let made = joined(&lens.cut.body, own, &rest, offsetting, join, cx)?;
         lens.inside(body, &made.done, cx)?;
         return Ok(made.after(|done| lens.cut.kind().then(done)));
     }
@@ -597,7 +610,7 @@ fn joined(
             // with the holes filled first and drilled again after; that failing too, the
             // first refusal stands (the pin's #24675 retry, `crate::holes`, Owed::PinRetry).
             None => match extend(body, cx) {
-                Err(first) => crate::holes::without_holes(body, asks, offsetting, first, cx)
+                Err(first) => crate::holes::without_holes(body, own, asks, offsetting, first, cx)
                     .map(Gated::unpassed),
                 made => made,
             },

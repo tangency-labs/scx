@@ -281,7 +281,7 @@ pub use recognize::{
     recognize_kinds, recognize_revolution, recognize_written, repaired_side, surface_shape,
 };
 pub use revolution::{Profile, Turned};
-pub use same::{same_surface, uv_twin_gap};
+pub use same::{one_sweep, same_surface, uv_twin_gap};
 pub use sector::Sector;
 pub use sheet_reach::{CoverError, SheetCover, sheet_reach};
 pub use sphere::Sphere;

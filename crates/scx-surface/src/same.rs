@@ -85,6 +85,19 @@ pub fn same_surface(a: &Surface, b: &Surface, over: &Extent3d, res: Resolution) 
     }
 }
 
+/// Whether `a` and `b` are one path sweep, each over a range of its own: the same generator
+/// carried by the same motion, equal records once each is run on over the other's range by its
+/// own definition ([`crate::extend`]'s). A wall and the same wall widened for a ball to roll on
+/// are such a pair. No tolerance: the definitions are compared, not their nets.
+#[must_use]
+pub fn one_sweep(a: &Surface, b: &Surface) -> bool {
+    let (Surface::Procedural(x), Surface::Procedural(y)) = (a, b) else {
+        return false;
+    };
+    matches!((x.definition(), y.definition()), (Definition::Sweep(s), Definition::Sweep(t))
+        if s.one_run(t))
+}
+
 /// How far apart `a` and `b` lie at one `(u, v)` where their records make them one surface on
 /// one uv, in mm: 0 for equal records, and for two path sweeps whose sweeps with no placement
 /// are equal (two copies of one sweep each moved by its own map: a body mirrored and then

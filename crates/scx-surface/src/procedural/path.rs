@@ -411,6 +411,13 @@ impl PathMotion {
         }))
     }
 
+    /// Whether the two are equal once each is run on over the other's range.
+    pub(super) fn one_run(&self, other: &Self) -> bool {
+        let on =
+            |m: &Self, to: Extent1d| m.spanned_to(to).map(|on| on.unwrap_or_else(|| m.clone()));
+        matches!((on(self, other.span), on(other, self.span)), (Ok(a), Ok(b)) if a == b)
+    }
+
     /// Whether the range of `u` is the path's own (not run on past its ends, as
     /// [`extend`](crate::extend) leaves a wall).
     #[must_use]

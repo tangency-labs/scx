@@ -45,6 +45,7 @@ use scx_surface::{Surface, recognize};
 use crate::blends::PIN_TANGENCY_DEG;
 use crate::error::OffsetError;
 use crate::join::Offset;
+use crate::read_nets::OwnSurfaces;
 use crate::shell::solid_boolean;
 use crate::standing::{beside, tangent};
 
@@ -294,6 +295,7 @@ const fn retried(e: &OffsetError) -> bool {
 /// (module docs); `Err(first)` where it does not build. Stops and the budget are passed on.
 pub(crate) fn without_holes(
     body: &Brep,
+    own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
     first: OffsetError,
@@ -316,7 +318,7 @@ pub(crate) fn without_holes(
         drills = holes;
         Ok(Some(done.kind()))
     };
-    let moved = match crate::blends::moved_prepared(body, asks, offsetting, &mut fill, cx) {
+    let moved = match crate::blends::moved_prepared(body, own, asks, offsetting, &mut fill, cx) {
         Ok(Some(m)) => m,
         Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => return Err(e),
         Ok(None) | Err(_) => return Err(first),

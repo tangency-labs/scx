@@ -27,7 +27,7 @@
 //! as the pin's B-spline does, and the operation owes [`Owed::FitNetRead`] (the proof that the
 //! result's faces on such a net lie within the resolution of the definition the caller made).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done};
@@ -39,13 +39,18 @@ use scx_surface::{Definition, Motion, NetProof, Procedural, Surface};
 use crate::error::{OffsetDefect, OffsetError};
 use crate::join::{Gated, Passed};
 
+/// The own surfaces of the faces a [`read`] put on their nets, by face (the read keeps every
+/// id): what a round beside one is recorded to roll on. Empty where nothing was read.
+pub(crate) type OwnSurfaces = BTreeMap<FaceId, Surface>;
+
 /// A body with procedural faces put on their nets, and what to put back.
 pub(crate) struct Read {
     /// The body read.
     pub(crate) body: Brep,
-    /// Each face read whose net is its definition's closed form, with its own surface.
-    back: Vec<(FaceId, Surface)>,
-    /// The faces read on fitted nets.
+    /// Each face read, with its own surface.
+    pub(crate) own: OwnSurfaces,
+    /// The faces read on fitted nets, which keep them; the others' nets are their definitions'
+    /// closed forms, and they are put back on their own surfaces.
     fitted: BTreeSet<FaceId>,
     /// The read's changes: surfaces replaced, every id kept.
     changes: Changes,
@@ -97,7 +102,7 @@ pub(crate) fn read(
                 && match b.base().blend().section() {
                     scx_surface::blend::Section::Chord => true,
                     scx_surface::blend::Section::Smooth { .. } => matches!(
-                        crate::blends::stored(body, f, b),
+                        crate::blends::stored(body, &OwnSurfaces::new(), f, b),
                         Ok(Some((supports, ..))) if supports.iter().all(|&g| ask(g) == ask(f))
                     ),
                     _ => false,
@@ -127,15 +132,14 @@ pub(crate) fn read(
         return Ok(None);
     }
     let mut draft = body.edit();
-    let mut back = Vec::new();
+    let mut own = OwnSurfaces::new();
     let mut fit = BTreeSet::new();
     for (f, net, is_fit) in nets {
-        let own = draft.edit_face(f, |r| std::mem::replace(&mut r.surface, net));
-        let Some(own) = own else { return Ok(None) };
+        let was = draft.edit_face(f, |r| std::mem::replace(&mut r.surface, net));
+        let Some(was) = was else { return Ok(None) };
+        own.insert(f, was);
         if is_fit {
             fit.insert(f);
-        } else {
-            back.push((f, own));
         }
     }
     let (read, changes) = draft
@@ -148,7 +152,7 @@ pub(crate) fn read(
     }
     Ok(Some(Read {
         body: read,
-        back,
+        own,
         fitted: fit,
         changes,
     }))
@@ -176,8 +180,8 @@ pub(crate) fn back(
         }
     };
     let mut draft = done.body.edit();
-    for (f, own) in read.back {
-        if asked(f) {
+    for (f, own) in read.own {
+        if asked(f) || read.fitted.contains(&f) {
             continue;
         }
         if let Some(g) = now(f) {

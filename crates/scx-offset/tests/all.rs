@@ -259,6 +259,7 @@ mod step_frames;
 mod step_landing;
 mod swallowed_hollow;
 mod swept_bar_shell;
+mod swept_round_shell;
 mod tab_rounds_past_bore;
 mod tetrahedron_grown;
 mod thicken_closed;

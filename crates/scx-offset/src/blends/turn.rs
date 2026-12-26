@@ -4,6 +4,7 @@ use super::{
     AskSize, BlendWhy, Brep, Carried, Cx, Done, EdgeShape, FaceId, Length, Moves, OffsetError,
     Picks, Section, Surface, found, rebuild, unsupported,
 };
+use crate::read_nets::OwnSurfaces;
 use scx_blend::MixedPatch;
 use scx_curve::Curve;
 use scx_local::Offsetting;
@@ -111,6 +112,7 @@ fn take_off(
     let mut carried = cx.metered(&mut budget, |cx| {
         found(
             body,
+            &OwnSurfaces::new(),
             &asks,
             Moves::Turned,
             (picks, &std::collections::BTreeSet::new()),
@@ -252,7 +254,15 @@ fn strip<K>(
         scx_local::delete_faces(b, ids, cx).map_err(OffsetError::Local)
     })?;
     let laid = (&[][..], Offsetting::Faces, MixedPatch::Current);
-    let mut done = rebuild(stock, layer, off.kind(), laid, cx, step)?;
+    let mut done = rebuild(
+        stock,
+        &OwnSurfaces::new(),
+        layer,
+        off.kind(),
+        laid,
+        cx,
+        step,
+    )?;
     done.settle(cx.scratch, mark);
     Ok(done)
 }
@@ -489,25 +499,33 @@ fn apply_turn<K>(
         inner,
     } = stop::layers(body, carried)?;
     let laid = (bridges, Offsetting::Faces, mixed_patch);
-    let mut out = rebuild(body, &outer, sharp, laid, cx, |stock, cx| {
-        if inner.is_empty() {
-            return step(stock, cx);
-        }
-        // Recognize stops on the original body, just as restore does.
-        // Removing an outer blend can change the shape of a neighbour.
-        // perf: each layer is a removal of its own. Where the walls are nets its cut can take
-        // minutes in scx-boolean's edge and face contacts: seen on a block with four blends
-        // in a chain, an edit that was refused at once while the bevel's size was misread.
-        let inside = with_ends(body, &inner, &[])?;
-        if middle.is_empty() {
-            return strip(stock, &inner, &inside, cx, step).map(Some);
-        }
-        let between = with_ends(body, &middle, &[])?;
-        strip(stock, &middle, &between, cx, |base, cx| {
-            strip(base, &inner, &inside, cx, step).map(Some)
-        })
-        .map(Some)
-    })?;
+    let mut out = rebuild(
+        body,
+        &OwnSurfaces::new(),
+        &outer,
+        sharp,
+        laid,
+        cx,
+        |stock, cx| {
+            if inner.is_empty() {
+                return step(stock, cx);
+            }
+            // Recognize stops on the original body, just as restore does.
+            // Removing an outer blend can change the shape of a neighbour.
+            // perf: each layer is a removal of its own. Where the walls are nets its cut can take
+            // minutes in scx-boolean's edge and face contacts: seen on a block with four blends
+            // in a chain, an edit that was refused at once while the bevel's size was misread.
+            let inside = with_ends(body, &inner, &[])?;
+            if middle.is_empty() {
+                return strip(stock, &inner, &inside, cx, step).map(Some);
+            }
+            let between = with_ends(body, &middle, &[])?;
+            strip(stock, &middle, &between, cx, |base, cx| {
+                strip(base, &inner, &inside, cx, step).map(Some)
+            })
+            .map(Some)
+        },
+    )?;
     for c in carried {
         stop::restore(body, c, &mut out)?;
         let mut found = false;

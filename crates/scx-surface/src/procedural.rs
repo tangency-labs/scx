@@ -1812,6 +1812,15 @@ impl Sweep {
         })
     }
 
+    /// Whether `self` and `other`, two path sweeps, are equal once each is run on over the
+    /// other's range.
+    pub(crate) fn one_run(&self, other: &Self) -> bool {
+        let (Some(m), Some(n)) = (self.path(), other.path()) else {
+            return false;
+        };
+        self.profile.one_run(&other.profile) && m.one_run(n)
+    }
+
     const fn screw(&self) -> Option<&Screw> {
         match &self.motion {
             Motion::Screw(s) => Some(s),
@@ -4066,6 +4075,16 @@ impl Profile {
             // the section is certified over its stretch only
             Shape::Meridian(_) => Err(outside),
         }
+    }
+
+    /// Whether the two generators are one curve, each over a range of its own: one line or
+    /// conic, or two NURBS curves equal once each is continued over the other's range.
+    fn one_run(&self, other: &Self) -> bool {
+        let (Shape::Nurbs(a), Shape::Nurbs(b)) = (&self.shape, &other.shape) else {
+            return self.shape == other.shape;
+        };
+        let on = |c: &NurbsCurve<3>, to: Extent1d| c.extended(c.domain().union(to));
+        matches!((on(a, other.range), on(b, self.range)), (Ok(a), Ok(b)) if a == b)
     }
 }
 
