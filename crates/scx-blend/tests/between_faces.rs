@@ -1269,6 +1269,7 @@ fn a_wall_parted_across_names_the_face_the_round_starts_on() {
                 (vol(out.body()) - vol(&b) - 2_499.309_149).abs() < 1e-6,
                 "{what}"
             );
+            assert_eq!(out.made.len(), 2, "{what}");
             for (m, y) in out.made.iter().zip([front, -front]) {
                 // the contact lies at (12, 9), three fifths of the way to the ball's centre
                 let start = p3(12.0, y, 10.0 + up);
