@@ -336,7 +336,10 @@ impl Span {
         let cpts = c.points();
         let weights = c.weights();
         let last = cpts.len().checked_sub(1)?;
-        let j = knots.iter().rposition(|&t| t <= mid)?.min(last);
+        let j = knots
+            .partition_point(|&t| t <= mid)
+            .checked_sub(1)?
+            .min(last);
         let first = j.checked_sub(p)?;
         let span = cpts.get(first..=j)?;
         let p0 = *span.first()?;
@@ -854,22 +857,29 @@ impl Piece {
 }
 
 /// The first pieces of `c` over `range`: the range cut at the knots inside it, each on its
-/// knot span.
-fn spans_of(
+/// knot span. `pay` is asked for all of them before the first is made.
+fn spans_of<E: From<LengthError>>(
     c: &NurbsCurve<3>,
     range: Extent1d,
     narrow: bool,
-) -> Result<Vec<(Span, f64, f64)>, LengthError> {
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Vec<(Span, f64, f64)>, E> {
     let domain = c.domain();
     let (a, b) = (range.min(), range.max());
     if !(a.is_finite() && b.is_finite() && domain.min() <= a && b <= domain.max()) {
-        return Err(LengthError::Range { range, domain });
+        return Err(LengthError::Range { range, domain }.into());
     }
     if c.degree() == 0 {
-        return Err(LengthError::Degree);
+        return Err(LengthError::Degree.into());
     }
-    let mut breaks = vec![a];
-    breaks.extend(c.knots().iter().copied().filter(|&t| a < t && t < b));
+    let knots = c.knots();
+    let first = knots.partition_point(|&t| t <= a);
+    let inside = first..knots.partition_point(|&t| t < b).max(first);
+    let inside = knots.get(inside).unwrap_or_default();
+    pay(units(inside.len()).saturating_add(1))?;
+    let mut breaks = Vec::with_capacity(inside.len() + 2);
+    breaks.push(a);
+    breaks.extend_from_slice(inside);
     breaks.push(b);
     breaks.dedup();
     let mut parts = Vec::with_capacity(breaks.len());
@@ -885,6 +895,11 @@ fn spans_of(
         parts.push((if narrow { span.narrowed() } else { span }, lo, hi));
     }
     Ok(parts)
+}
+
+/// A count of pieces as work.
+fn units(pieces: usize) -> u64 {
+    u64::try_from(pieces).unwrap_or(u64::MAX)
 }
 
 /// The length over `parts` (each a [`Pieces`] over its range, the ranges not overlapping)
@@ -904,6 +919,38 @@ pub fn bracket_by_halving<S: Pieces>(
     if !(width.is_finite() && width >= 0.0) {
         return Err(LengthError::Width { width });
     }
+    halved(parts, width, f64::INFINITY, &mut |_| Ok(()))
+}
+
+/// [`bracket_by_halving`] of a length that is proved at most `limit`, `None` where it is not: the
+/// halving ends as soon as the length is proved more. `pay` is asked for each further piece before it
+/// is made, the `parts` being the caller's; its error ends the halving.
+///
+/// # Errors
+///
+/// As [`bracket_by_halving`], [`LengthError::Width`] for the limit too; those of `pay`.
+pub fn bracket_up_to_by_halving<S: Pieces, E: From<LengthError>>(
+    parts: Vec<(S, f64, f64)>,
+    limit: f64,
+    width: f64,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<LengthBracket>, E> {
+    for width in [limit, width] {
+        if !(width.is_finite() && width >= 0.0) {
+            return Err(LengthError::Width { width }.into());
+        }
+    }
+    let b = halved(parts, width, limit, pay)?;
+    Ok((b.upper <= limit).then_some(b))
+}
+
+/// The halving of [`bracket_by_halving`], ended too where the length is proved more than `limit`.
+fn halved<S: Pieces, E: From<LengthError>>(
+    parts: Vec<(S, f64, f64)>,
+    width: f64,
+    limit: f64,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<LengthBracket, E> {
     let (Some(first), Some(last)) = (parts.first(), parts.last()) else {
         return Ok(LengthBracket {
             lower: 0.0,
@@ -919,10 +966,12 @@ pub fn bracket_by_halving<S: Pieces>(
     let mut floored = false;
     while pieces < MAX_PIECES {
         if halvings.is_multiple_of(SUM_EVERY)
-            && h.bracket().is_some_and(|(lo, hi)| hi - lo <= width)
+            && h.bracket()
+                .is_some_and(|(lo, hi)| hi - lo <= width || lo > limit)
         {
             break;
         }
+        pay(1)?;
         match h.halve()? {
             Some(true) => {
                 pieces += 1;
@@ -1042,7 +1091,32 @@ impl NurbsCurve<3> {
             }
             return Ok(empty(0));
         }
-        bracket_by_halving(spans_of(self, range, true)?, width)
+        bracket_by_halving(
+            spans_of(self, range, true, &mut |_| Ok::<_, LengthError>(()))?,
+            width,
+        )
+    }
+
+    /// [`NurbsCurve::length_bracket`] of a length that is proved at most `limit`, `None` where it is
+    /// not ([`bracket_up_to_by_halving`]). `pay` is asked for every piece before it is made, those the
+    /// knots cut among them, and its error ends the search: a caller's allowance and its stop.
+    ///
+    /// # Errors
+    ///
+    /// As [`NurbsCurve::length_bracket`], [`LengthError::Width`] for the limit too; those of `pay`.
+    pub fn length_up_to<E: From<LengthError>>(
+        &self,
+        range: Extent1d,
+        limit: f64,
+        width: f64,
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<LengthBracket>, E> {
+        let parts = if range.max() > range.min() {
+            spans_of(self, range, true, pay)?
+        } else {
+            Vec::new()
+        };
+        bracket_up_to_by_halving(parts, limit, width, pay)
     }
 
     /// Whether the curve's length over `range` is at most `limit`, certified, stopping as soon
@@ -1065,6 +1139,10 @@ impl NurbsCurve<3> {
         if range.max() <= range.min() {
             return Ok(Some(true));
         }
-        at_most_by_halving(spans_of(self, range, false)?, limit, most)
+        at_most_by_halving(
+            spans_of(self, range, false, &mut |_| Ok::<_, LengthError>(()))?,
+            limit,
+            most,
+        )
     }
 }

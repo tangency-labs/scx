@@ -16,7 +16,7 @@
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI};
 
 use scx_num::extent1d::Extent1d;
-use scx_nurbs::length::{LengthError, MAX_PIECES, Short};
+use scx_nurbs::length::{LengthBracket, LengthError, MAX_PIECES, Short};
 use scx_nurbs::{KnotVector, NurbsCurve};
 
 fn ext(a: f64, b: f64) -> Extent1d {
@@ -562,4 +562,62 @@ fn a_part_one_rounding_long_before_a_knot_is_measured() {
             assert!(got.upper <= 1e-9, "{got:?}");
         }
     }
+}
+
+/// A length asked up to a limit is the bracket's where it is within it and none where it is not; each
+/// piece is paid for before it is made, and what refuses to pay ends the search with its own error.
+#[test]
+fn a_length_up_to_a_limit_pays_for_each_piece_before_it_is_made() {
+    #[derive(Debug, PartialEq)]
+    enum Why {
+        Spent,
+        Length(LengthError),
+    }
+    impl From<LengthError> for Why {
+        fn from(e: LengthError) -> Self {
+            Self::Length(e)
+        }
+    }
+    let ask = |c: &NurbsCurve<3>, limit: f64, width: f64, allowed: u64| {
+        let mut used = 0;
+        let got: Result<Option<LengthBracket>, Why> =
+            c.length_up_to(c.domain(), limit, width, &mut |pieces| {
+                if used + pieces > allowed {
+                    return Err(Why::Spent);
+                }
+                used += pieces;
+                Ok(())
+            });
+        (got, used)
+    };
+    let arc = quarter(1.0, 0.0, 0.0);
+    let whole = arc.length_bracket(arc.domain(), 1e-9).unwrap();
+    let (got, used) = ask(&arc, 2.0, 1e-9, u64::MAX);
+    assert_eq!(got, Ok(Some(whole)));
+    assert_eq!(used, whole.pieces as u64);
+    assert!(used > 2);
+    assert_eq!(ask(&arc, 2.0, 1e-9, used).0, Ok(Some(whole)));
+    for allowed in [0, 1, used / 2, used - 1] {
+        assert_eq!(ask(&arc, 2.0, 1e-9, allowed), (Err(Why::Spent), allowed));
+    }
+    // proved longer: told by the first pieces, however narrow the bracket asked
+    assert_eq!(ask(&arc, 1.0, 0.0, 1), (Ok(None), 1));
+    let bad = ask(&arc, f64::NAN, 1e-9, u64::MAX).0;
+    assert!(matches!(bad, Err(Why::Length(LengthError::Width { .. }))));
+    // the spans are paid for all at once, before the first is made
+    let n = 1000_u32;
+    let at = |k: u32| f64::from(k) / f64::from(n);
+    let knots: Vec<_> = std::iter::once(0.0)
+        .chain((0..=n).map(at))
+        .chain([1.0])
+        .collect();
+    let points: Vec<_> = (0..=n).map(|k| [at(k), 0.0, 0.0]).collect();
+    let net = spline(&points, 1, &knots);
+    assert_eq!(ask(&net, 2.0, 1e-9, 999), (Err(Why::Spent), 0));
+    let (got, used) = ask(&net, 2.0, 1e-9, 1000);
+    assert!(
+        got.unwrap()
+            .is_some_and(|b| b.lower <= 1.0 && b.upper >= 1.0)
+    );
+    assert_eq!(used, 1000);
 }

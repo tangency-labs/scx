@@ -5743,8 +5743,9 @@ impl Reached<'_> {
     }
 }
 
-/// How far `curve` travels over `over`, rounded up, `None` where that is not proved to be at most
-/// `limit`: each of its knot spans by itself, a line and a circle in closed form.
+/// How far `curve` travels over `over`, from above, `None` where that is not proved to be at most
+/// `limit`: cut at its knots, a line and a circle in closed form. Every piece is charged before it is
+/// made ([`Curve::length_up_to`]).
 ///
 /// # Errors
 ///
@@ -5756,46 +5757,18 @@ fn travel(
     budget: &mut scx_num::budget::Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<f64>, InsertError> {
-    /// The most pieces a span is cut in to tell that it is no longer than the limit.
-    const PIECES: usize = 64;
-    let mut charge = |work: u64| {
-        cx.stop
-            .check()
-            .map_err(|s| crate::carry_on::stopped(s.kind(), cx))?;
-        budget
-            .charge(work)
-            .map_err(|x| crate::carry_on::stopped(x.kind(), cx))
-    };
-    let (mut lo, hi) = (over.min(), over.max());
-    let knots = match curve {
-        Curve::Nurbs(n) => n.knots(),
-        _ => &[],
-    };
-    let from = knots.partition_point(|k| *k <= lo);
-    let inside = knots.iter().skip(from).copied().take_while(|k| *k < hi);
-    let mut sum = 0.0;
-    for to in inside.chain([hi]) {
-        if to <= lo {
-            continue;
-        }
-        charge(1)?;
-        let Some(span) = Extent1d::new(lo, to) else {
-            return Ok(None);
-        };
-        let Ok(Some(true)) = curve.length_at_most(span, limit, PIECES) else {
-            return Ok(None);
-        };
-        let Ok(bound) = curve.length_bracket(span, limit / 1024.0) else {
-            return Ok(None);
-        };
-        charge(u64::try_from(bound.pieces).unwrap_or(u64::MAX))?;
-        sum = round_up(sum + bound.upper);
-        if sum.is_nan() || sum > limit {
-            return Ok(None);
-        }
-        lo = to;
+    use scx_curve::CurveError;
+    use scx_num::error::ErrorKind;
+    if over.max() <= over.min() {
+        return Ok(Some(0.0));
     }
-    Ok(Some(sum))
+    match curve.length_up_to(over, limit, limit / 1024.0, budget, cx.stop) {
+        Ok(bound) => Ok(bound.map(|b| b.upper)),
+        Err(CurveError::Stopped) => Err(crate::carry_on::stopped(ErrorKind::Cancelled, cx)),
+        Err(CurveError::Exhausted(_)) => Err(crate::carry_on::stopped(ErrorKind::Exhausted, cx)),
+        // no bound: the rim is not told to be held
+        Err(_) => Ok(None),
+    }
 }
 
 /// Which solids of `piece` reach the edges `rim` of `body`: a solid is joined by a stretch of the rim,
@@ -7233,6 +7206,63 @@ mod tests {
         go.set();
         let got = ask(1000, u64::MAX, &go).0;
         assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+    }
+
+    /// One net of many spans not told, straight and wound: the work grows as its spans do, no piece is made
+    /// past the allowance, and the allowance's end and a stop are errors, not a rim that is not held.
+    #[test]
+    fn a_net_of_many_spans_not_told_is_measured_in_proportion() {
+        let line = &Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let rest = ([1, 0], line, [0.0, 5.0], Some(true));
+        // a straight net of `n` spans of degree one, `length` long
+        let straight = |n: u32, length: f64| {
+            let at = |k: u32| f64::from(k) / f64::from(n);
+            let knots = std::iter::once(0.0)
+                .chain((0..=n).map(at))
+                .chain([1.0])
+                .collect();
+            let points = (0..=n).map(|k| [length * at(k), 0.0, 0.0]).collect();
+            let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+            let n = scx_nurbs::NurbsCurve::<3>::new(knots, points, None).unwrap();
+            Curve::Nurbs(std::sync::Arc::new(n))
+        };
+        let ask = |curve: &Curve, limit: u64, stop: &scx_num::budget::Stop| {
+            let mut budget = scx_num::budget::Budget::new(limit);
+            let rim = [([0, 1], curve, [0.0, 1.0], None), rest];
+            (held_all(&rim, &mut budget, stop), budget.used())
+        };
+        let go = scx_num::budget::Stop::new();
+        for n in [2000, 4000, 8000] {
+            let (held, used) = ask(&straight(n, 1e-5), u64::MAX, &go);
+            assert!(held.unwrap(), "{n}");
+            assert_eq!(used, u64::from(n));
+            let (held, used) = ask(&straight(n, 2.1e-5), u64::MAX, &go);
+            assert!(!held.unwrap(), "{n}, too long");
+            assert_eq!(used, u64::from(n));
+        }
+        // an arch of one span, which takes halvings: each is charged by itself
+        let knots = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+        let points = [[0.0, 0.0], [0.0, 9e-6], [9e-6, 9e-6], [9e-6, 0.0]];
+        let points = points.map(|[x, y]| [x, y, 0.0]).to_vec();
+        let arch = scx_nurbs::NurbsCurve::<3>::new(knots.unwrap(), points, None).unwrap();
+        let arch = Curve::Nurbs(std::sync::Arc::new(arch));
+        for curve in [straight(2000, 1e-5), arch] {
+            let (held, used) = ask(&curve, u64::MAX, &go);
+            assert!(held.unwrap());
+            assert!(used > 1);
+            assert!(ask(&curve, used, &go).0.unwrap());
+            for limit in [0, used / 2, used - 1] {
+                let (got, _) = ask(&curve, limit, &go);
+                assert!(
+                    matches!(got, Err(InsertError::Exhausted(_))),
+                    "{limit}: {got:?}"
+                );
+            }
+            let stop = scx_num::budget::Stop::new();
+            stop.set();
+            let got = ask(&curve, u64::MAX, &stop).0;
+            assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+        }
     }
 
     /// One allowance for all of a rim: spent is told from stopped.
