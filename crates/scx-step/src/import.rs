@@ -595,6 +595,16 @@ pub enum Note {
         /// The face.
         face: u64,
     },
+    /// The face, on a spindle torus, is by its one loop and its `same_sense` all the rest of its
+    /// surface. With its `same_sense` turned it would be the patch in the loop, and nothing in the
+    /// shell was found to tell which: another face may reach out of the surface where it cannot be
+    /// seen past. It is read as written, and that is possibly a wrong body: closed and sound, so no
+    /// check finds it (row PF10023). A face the file does settle has no note, or is a
+    /// [`Note::TurnedFace`].
+    RestUnsettled {
+        /// The face.
+        face: u64,
+    },
     /// Loops of the face that touch at one vertex, written as bounds of their own, are one
     /// loop through the vertex twice (ISO 10303-42's form of such a face, and the kernel's).
     LoopsJoined {
