@@ -167914,8 +167914,8 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   small shift and turn, and for the opposite one. A search that ends early gives `SomePlaces`, which has no rate. It stands beside `contact` (`crates/scx-bodyq/src/contact/places/`) and asks its search for the first bracket. The pin has no
   such query. Nothing calls it yet (D164).
 - Landing it, these were changed:
-  - A vertex took the farther end of a short edge for its own stand-off from that edge where the edge was shorter than a thousandth of the coordinates. Beside a wall 5,000 long two blocks 2 apart had a gap of 2 to 5, places farther off
-    counted as nearest, and a rate was given as 465 where the gap opens by 443 or so. A vertex is read at its own end of the edge only.
+  - A vertex took the farther end of a short edge for its own stand-off from that edge where the edge was shorter than a thousandth of the coordinates. A block 2 from the wall of a hole 10,000 long had a gap of 2 to 5, places farther off
+    counted as nearest, and a rate was given as 465 to 466 where proved gaps differ by 487. A vertex is read at its own end of the edge only.
   - The part of a vector square to an axis was what is left once the part along it is taken off, by an axis that is unit to a few ulps. Far along an axis and a hair beside it that is rounding that lies along the axis, and the radius carried
     it to the foot. The axis's own length is divided out, and the direction of a foot is made square again.
   - A pair with one point on the boundary of a face was listed without a look at the face beside it, so rims that slide nearer along a cone were on the list. It is tested as a pair of the edge or the vertex there.
