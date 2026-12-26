@@ -282,6 +282,30 @@ fn shell(ex: &Exchange, id: u64, role: ShellRole) -> Result<ShellPlan> {
     plain(ex, id, role)
 }
 
+/// The shells that the body `e` lists, each without the `ORIENTED_*_SHELL` that turns it, and how many
+/// faces it has: what a plan of the body holds, told before there is one.
+pub(crate) fn listed<'a>(
+    ex: &'a Exchange,
+    e: &'a Instance,
+) -> impl Iterator<Item = (u64, usize)> + 'a {
+    let of = e.params().iter().skip(1).flat_map(|p| match p {
+        Param::List(l) => l.as_slice(),
+        p => core::slice::from_ref(p),
+    });
+    of.filter_map(Param::as_ref_id).map(|shell| {
+        let inner = |e: &Instance| {
+            let turned = ["ORIENTED_CLOSED_SHELL", "ORIENTED_OPEN_SHELL"];
+            turned.iter().find_map(|n| e.record(n)?.get(2)?.as_ref_id())
+        };
+        let shell = ex.get(shell).and_then(inner).unwrap_or(shell);
+        let faces = ex.get(shell).and_then(|e| {
+            let p = e.record("CLOSED_SHELL").or_else(|| e.record("OPEN_SHELL"));
+            p?.get(1)?.as_list()
+        });
+        (shell, faces.map_or(0, <[Param]>::len))
+    })
+}
+
 /// A `CLOSED_SHELL` or `OPEN_SHELL`, or the `CONNECTED_FACE_SET` they are kinds of.
 fn plain(ex: &Exchange, id: u64, role: ShellRole) -> Result<ShellPlan> {
     let e = get(ex, id)?;

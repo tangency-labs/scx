@@ -377,23 +377,8 @@ impl<'a> Geometry<'a> {
     /// already: a plan has all the faces of its shells, however many bodies share them. The
     /// first plan of a shell is the file's own size.
     fn charge_plan(&mut self, id: u64, e: &Instance) -> Result<()> {
-        let ex = self.ex;
-        let listed = e.params().iter().skip(1).flat_map(|p| match p {
-            Param::List(l) => l.as_slice(),
-            p => core::slice::from_ref(p),
-        });
-        for shell in listed.filter_map(Param::as_ref_id) {
-            let inner = |e: &Instance| {
-                let turned = ["ORIENTED_CLOSED_SHELL", "ORIENTED_OPEN_SHELL"];
-                turned.iter().find_map(|n| e.record(n)?.get(2)?.as_ref_id())
-            };
-            let shell = ex.get(shell).and_then(inner).unwrap_or(shell);
-            let faces = ex.get(shell).and_then(|e| {
-                let p = e.record("CLOSED_SHELL").or_else(|| e.record("OPEN_SHELL"));
-                p?.get(1)?.as_list()
-            });
-            let size = faces.map_or(0, <[Param]>::len) + 1;
-            if !self.planned.insert(shell) && !self.again.take(size) {
+        for (shell, faces) in skeleton::listed(self.ex, e) {
+            if !self.planned.insert(shell) && !self.again.take(faces + 1) {
                 return Err(too_many(id, super::MAX_LINKS));
             }
         }

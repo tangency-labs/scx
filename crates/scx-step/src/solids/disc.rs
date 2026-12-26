@@ -31,6 +31,8 @@ use crate::geom::bounded::CurvePiece;
 use crate::import::{BuildError, DirectrixFault};
 use crate::units::Resolved;
 
+use super::tree::Count;
+
 /// A disc or a ring, and what it is swept along.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Disc {
@@ -47,14 +49,17 @@ pub(super) struct Disc {
 /// # Errors
 ///
 /// What the data has wrong, at the entity that has it: a composite curve made of itself, or of what
-/// is not in the file.
+/// is not in the file; and that of `count`.
 pub(super) fn read(
     ex: &Exchange,
     directrix: u64,
     span: [f64; 2],
     radii: (f64, Option<f64>),
+    count: &mut Count<'_>,
 ) -> Result<Disc, P21Error> {
-    curves::check(ex, &[directrix])?;
+    curves::check(ex, &[directrix], &mut |id, segments| {
+        count.list(id, segments)
+    })?;
     Ok(Disc {
         directrix,
         span,

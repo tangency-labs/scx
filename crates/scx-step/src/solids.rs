@@ -53,6 +53,7 @@ use crate::units::Resolved;
 use crate::{ImportedBody, ShellPlan, SolidOrSheet};
 use area::Area;
 use disc::Disc;
+use tree::Count;
 pub(crate) use tree::{ByFaces, Met};
 pub use tree::{MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_TREE_WORK};
 
@@ -111,13 +112,14 @@ enum Primitive {
 ///
 /// What the data has wrong, at the entity that has it: the causes of the area ([`area::read`]), a
 /// placement whose directions make no frame, an area that is moved along its plane or turned about
-/// an axis outside it, and those of the curve of a disc ([`disc::read`]).
+/// an axis outside it, those of the curve of a disc ([`disc::read`]), and that of `count`.
 fn planned(
     ex: &Exchange,
     id: u64,
     solid: &Solid,
     reader: &mut Reader,
     context: &Resolved,
+    count: &mut Count<'_>,
 ) -> Result<Plan, P21Error> {
     let invalid = |why| P21Error::entity(id, EntityCause::Invalid(why));
     let placed = |p: Option<Frame>| p.ok_or_else(|| invalid(InvalidValue::SolidPlacement));
@@ -172,7 +174,7 @@ fn planned(
             direction,
             depth,
         } => {
-            let area = area::read(ex, swept, reader).map_err(|e| e.within(id))?;
+            let area = area::read(ex, swept, reader, count).map_err(|e| e.within(id))?;
             let by = area.moved(direction, depth);
             let by = by.ok_or_else(|| invalid(InvalidValue::SolidDirection))?;
             return Ok(Plan::Extruded(area, by));
@@ -183,7 +185,7 @@ fn planned(
             angle,
             written,
         } => {
-            let area = area::read(ex, swept, reader).map_err(|e| e.within(id))?;
+            let area = area::read(ex, swept, reader, count).map_err(|e| e.within(id))?;
             let about = area.about(&axis, near(context));
             let area = about.ok_or_else(|| invalid(InvalidValue::SolidAxis))?;
             return Ok(Plan::Revolved(area, angle, written));
@@ -194,7 +196,7 @@ fn planned(
             inner_radius,
             span,
         } => {
-            let disc = disc::read(ex, directrix, span, (radius, inner_radius));
+            let disc = disc::read(ex, directrix, span, (radius, inner_radius), count);
             return Ok(Plan::Swept(disc.map_err(|e| e.within(id))?));
         }
         _ => {
