@@ -549,7 +549,9 @@ fn rims_of_face(
 }
 
 /// Whether the straight edges `e` and `x` of `face` end on the same other faces, one at each end: one
-/// outline drawn in or out between them, as by the bites or slants the face ends at.
+/// outline drawn in or out between them, as by the bites or slants the face ends at. The material ends
+/// there too: each end face meets `face` at a convex corner (a window's jamb stands on its ceiling, and
+/// the wall runs on past it).
 fn ends_alike(body: &Brep, e: EdgeId, x: EdgeId, face: FaceId) -> bool {
     let beside = |y: EdgeId| {
         let own = faces_of(body, y);
@@ -557,6 +559,19 @@ fn ends_alike(body: &Brep, e: EdgeId, x: EdgeId, face: FaceId) -> bool {
             y.ends().map(|v| {
                 let mut at = faces_at(body, v);
                 at.retain(|g| *g != face && !own.contains(g));
+                let ends_it = |g: &FaceId| {
+                    body.vertex(v).is_some_and(|x| {
+                        x.edges().any(|c| {
+                            let on = faces_of(body, c.id());
+                            on.contains(&face)
+                                && on.contains(g)
+                                && crate::side_trim::convex(body, c.id(), v)
+                        })
+                    })
+                };
+                if !at.iter().all(ends_it) {
+                    at.clear();
+                }
                 at
             })
         })
