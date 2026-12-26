@@ -2383,3 +2383,65 @@ fn a_conical_divider_stays_on_the_ruling_at_the_sphere_seam() {
         assert!(radial(rim).dot(radial(seam)) > 0.);
     }
 }
+
+/// The same cone/sphere section has different orders of its three
+/// pieces as the block turns. With one end on a seam, joining only
+/// the first run between the ends can leave out the arc we need.
+#[test]
+fn a_split_section_keeps_the_same_arc_as_the_body_turns() {
+    use scx_num::math::Affine;
+
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = scx_record::read_text(
+        include_str!("data/split-cone.scx.txt"),
+        &doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let ids: Vec<_> = b
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(p) => p.frame().z().as_vec().x > 0.99 || p.frame().z().as_vec().z > 0.99,
+            Surface::Cone(_) => true,
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(ids.len(), 4);
+    for k in [0.99125, 1.0175] {
+        let scale = Affine::from_axes(Vec3::X * k, Vec3::Y * k, Vec3::Z * k, Point3::ORIGIN);
+        let mut reference: Option<Brep> = None;
+        for angle in [0., -0.37, 0.37] {
+            let turn = Affine::rotation(Point3::ORIGIN, Vec3::Y, angle).unwrap();
+            let mut draft = b.edit();
+            draft.transform(&turn, &doc).unwrap();
+            let body = draft.finish(&doc).unwrap().0;
+            let with: Vec<_> = ids
+                .iter()
+                .map(|&id| {
+                    let s = body.face(id).unwrap().surface();
+                    (id, s.transformed(&scale).unwrap().0)
+                })
+                .collect();
+            let out = replace_faces(&body, &with, cx).unwrap().body;
+            let check = scx_check::check(&out, cx, Scope::Full).unwrap();
+            assert!(check.is_clean() && check.class == Class::Solid, "{check:?}");
+            scx_check::contract(&out, cx, scx_check::Contacts::Manifold).unwrap();
+            assert_eq!(out.edges().len(), b.edges().len());
+            assert_eq!(out.faces().len(), b.faces().len());
+            if let Some(base) = &reference {
+                close(vol(&out), vol(base));
+                for v in base.vertices() {
+                    let expected = turn.apply(v.point());
+                    let actual = out.vertex(v.id()).unwrap().point();
+                    assert!(expected.distance(actual) <= doc.resolution().zone().mm());
+                }
+            } else {
+                assert!((vol(&out) - vol(&b)) * (k - 1.) > 0.);
+                reference = Some(out);
+            }
+        }
+    }
+}
