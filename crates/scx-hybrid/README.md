@@ -51,12 +51,19 @@ Positive clearance expands the keep-out. `Registry::inside_keepout` uses only co
 
 ## Undecided distances
 
-After registration, both point reports also require spherical trims
-to stay inside the domain used for their face boxes. A sphere box covering
-both poles and a full turn suffices independently. The snapshot checks
-this once. An unproved sphere trim costs one query unit and returns
-`Error::Unsupported`. A clipped domain can otherwise hide a closer face
-and reverse the reported sign, even after the sampled finish checks pass.
+The snapshot checks all spherical trims once for point queries.
+For a meridian in the sphere's half-turn parameter, latitude varies
+linearly with the curve parameter. Test both endpoint angles against
+the poles, keeping the exact addition residual when the rounded sum
+lands on a pole. This admits trims that end exactly at the pole.
+
+When the check is inconclusive, registration keeps the snapshot
+with spatial and cell bounds grown to cover the complete sphere,
+including rim accuracy and resolution. These broad bounds cannot
+justify a particular witness or sign. A point query then charges
+one unit. `distance_at` returns `Answer::Undecided`, `closest_with`
+and `query` return `Error::Unknown`, and the two report methods
+return `Error::Unsupported`. Exhaustion and cancellation remain errors.
 
 Use `BrepSolid::distance_report_at(point, &mut budget, &stop)` for a point in
 the stored body's local frame. `DistanceReport::Value` is the same numerical
