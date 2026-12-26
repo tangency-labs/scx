@@ -407,6 +407,17 @@ impl Meter {
         self.budget.used()
     }
 
+    /// `work` done outside any step, charged to the balance and the scratch.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Exhausted`] where the balance is spent past the limit.
+    fn charge(&mut self, work: u64, cx: &mut Cx<'_>) -> Result<(), InsertError> {
+        cx.scratch.note_charged(work);
+        self.budget.charge(work)?;
+        Ok(())
+    }
+
     /// `f` run on what is left, charged once: the scratch's charges inside, and the rest of
     /// `work` (what only its report carries).
     ///

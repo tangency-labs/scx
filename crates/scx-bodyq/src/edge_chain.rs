@@ -11,6 +11,7 @@
 //!   [`convex_at`]). A closed edge through a shared vertex leaves it both ways, and joins
 //!   where either way continues the edge (row PF2209: the pin's Boolean splits such an edge
 //!   where another edge meets it, and its walk runs on into the pieces; scx keeps it whole).
+//!   [`ChainWalk`] is the same walk an edge at a time.
 //! - [`curve_chain`]: the curve chain a path, rail or boundary pick stands for. The faces play
 //!   no part (a one-face edge or a smooth edge joins like any other); at a vertex where more
 //!   than one edge continues the edge arriving there the chain does not go on (a branch:
@@ -124,13 +125,14 @@ fn angle_ok(angle: f64) -> Result<(), BodyqError> {
 /// `ids`, each once in the order given, each refused when `body` does not have it.
 fn picked(body: &Brep, ids: &[EdgeId]) -> Result<Vec<EdgeId>, BodyqError> {
     let mut out: Vec<EdgeId> = Vec::with_capacity(ids.len());
+    let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
     for &e in ids {
         if body.edge(e).is_none() {
             return Err(BodyqError::Refused(BodyqRefusal::NoEntity {
                 entity: Entity::Edge(e),
             }));
         }
-        if !out.contains(&e) {
+        if seen.insert(e) {
             out.push(e);
         }
     }
@@ -230,6 +232,118 @@ fn joins(
     })
 }
 
+/// The [`tangent_edge_chain`] walk taken an edge at a time, for a caller that chooses at each
+/// edge whether the chain runs on through it, or that walks from many edges past the same ones:
+/// what is passed over is read once, and an edge's smoothness proved once, for all the walks.
+#[derive(Debug)]
+pub struct ChainWalk<'a> {
+    body: &'a Brep,
+    angles: ChainAngles,
+    skip: BTreeSet<EdgeId>,
+    known: BTreeMap<EdgeId, Result<bool, Doubt>>,
+    /// The vertices where a crease closes, found the first time the walk asks.
+    closings: Option<Vec<VertexId>>,
+    read: u64,
+}
+
+impl<'a> ChainWalk<'a> {
+    /// A walk on `body` that never runs on into an edge of `passed_over`.
+    ///
+    /// # Errors
+    ///
+    /// Refused for an edge the body does not have, and an angle not strictly between 0 and a
+    /// right angle ([`Tolerance`](BodyqRefusal::Tolerance)).
+    pub fn new(
+        body: &'a Brep,
+        passed_over: &[EdgeId],
+        angles: ChainAngles,
+    ) -> Result<Self, BodyqError> {
+        angle_ok(angles.join)?;
+        angle_ok(angles.smooth)?;
+        Ok(Self {
+            body,
+            angles,
+            skip: picked(body, passed_over)?.into_iter().collect(),
+            known: BTreeMap::new(),
+            closings: None,
+            read: u64::try_from(passed_over.len()).unwrap_or(u64::MAX),
+        })
+    }
+
+    /// The edges read so far: those passed over, once, and each edge met at a vertex. A caller
+    /// with many walks charges its budget by it.
+    #[must_use]
+    pub const fn read(&self) -> u64 {
+        self.read
+    }
+
+    /// The edges that continue `e` itself, none of them in `seen`, in the order met; with those
+    /// that are neither smooth nor proved not (or whose convexity is not read).
+    ///
+    /// # Errors
+    ///
+    /// Exhausted or Cancelled.
+    pub fn on_from(
+        &mut self,
+        e: EdgeId,
+        seen: &BTreeSet<EdgeId>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<EdgeChain, BodyqError> {
+        let (body, angles) = (self.body, self.angles);
+        let mut out = EdgeChain::default();
+        for v in ends(body, e) {
+            for f in at_vertex(body, v) {
+                self.read = self.read.saturating_add(1);
+                if seen.contains(&f) || out.edges.contains(&f) || self.skip.contains(&f) {
+                    continue;
+                }
+                stop.check()?;
+                // the cheap questions first: does it continue this edge, and on the same
+                // side; only then is its smoothness proved
+                if !continues(body, e, f, v, angles.join)? {
+                    continue;
+                }
+                // the same two faces past a point where they touch: the crease closes there
+                if angles.stop_where_creases_close
+                    && same_faces(body, e, f)
+                    && between_curved(body, e)
+                {
+                    if self.closings.is_none() {
+                        self.closings =
+                            Some(crate::crease::crease_closings(body, angles.smooth, stop)?);
+                    }
+                    if self.closings.as_ref().is_some_and(|c| c.contains(&v)) {
+                        continue;
+                    }
+                }
+                let verdict = match (
+                    side(body, e, v, angles.smooth)?,
+                    side(body, f, v, angles.smooth)?,
+                ) {
+                    (Ok(Some(a)), Ok(Some(c))) if a != c => continue,
+                    (Err(d), _) | (_, Err(d)) => Err(d),
+                    _ => {
+                        if let Some(&k) = self.known.get(&f) {
+                            k
+                        } else {
+                            let k = joins(body, f, angles.smooth, budget, stop)?;
+                            self.known.insert(f, k);
+                            k
+                        }
+                    }
+                };
+                match verdict {
+                    Ok(true) => out.edges.push(f),
+                    Ok(false) => {}
+                    Err(why) => out.undecided.push(Undecided { edge: f, why }),
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// `edges` of `body` and every edge that continues one of them, not passed over, not smooth,
 /// not turning over and not past a closing crease, as the [module](self) says, at the
 /// caller's `angles`.
@@ -258,64 +372,17 @@ pub fn tangent_edge_chain(
         edges: picked(body, edges)?,
         undecided: Vec::new(),
     };
-    let skip: BTreeSet<EdgeId> = picked(body, passed_over)?.into_iter().collect();
-    let mut known: BTreeMap<EdgeId, Result<bool, Doubt>> = BTreeMap::new();
+    let mut walk = ChainWalk::new(body, passed_over, angles)?;
+    let mut joined: BTreeSet<EdgeId> = out.edges.iter().copied().collect();
     let mut named: BTreeSet<EdgeId> = BTreeSet::new();
-    // the vertices where a crease closes, found the first time the walk asks
-    let mut closings: Option<Vec<VertexId>> = None;
     let mut next = 0;
     while let Some(&e) = out.edges.get(next) {
         next += 1;
-        for v in ends(body, e) {
-            for f in at_vertex(body, v) {
-                if out.edges.contains(&f) || skip.contains(&f) {
-                    continue;
-                }
-                stop.check()?;
-                // the cheap questions first: does it continue this edge, and on the same
-                // side; only then is its smoothness proved
-                if !continues(body, e, f, v, angles.join)? {
-                    continue;
-                }
-                // the same two faces past a point where they touch: the crease closes there
-                if angles.stop_where_creases_close
-                    && same_faces(body, e, f)
-                    && between_curved(body, e)
-                {
-                    if closings.is_none() {
-                        closings = Some(crate::crease::crease_closings(body, angles.smooth, stop)?);
-                    }
-                    if closings.as_ref().is_some_and(|c| c.contains(&v)) {
-                        continue;
-                    }
-                }
-                let verdict = match (
-                    side(body, e, v, angles.smooth)?,
-                    side(body, f, v, angles.smooth)?,
-                ) {
-                    (Ok(Some(a)), Ok(Some(c))) if a != c => continue,
-                    (Err(d), _) | (_, Err(d)) => Err(d),
-                    _ => {
-                        if let Some(&k) = known.get(&f) {
-                            k
-                        } else {
-                            let k = joins(body, f, angles.smooth, budget, stop)?;
-                            known.insert(f, k);
-                            k
-                        }
-                    }
-                };
-                match verdict {
-                    Ok(true) => out.edges.push(f),
-                    Ok(false) => {}
-                    Err(why) => {
-                        if named.insert(f) {
-                            out.undecided.push(Undecided { edge: f, why });
-                        }
-                    }
-                }
-            }
-        }
+        let on = walk.on_from(e, &joined, budget, stop)?;
+        joined.extend(&on.edges);
+        out.edges.extend(on.edges);
+        let new = on.undecided.into_iter().filter(|u| named.insert(u.edge));
+        out.undecided.extend(new);
     }
     Ok(out)
 }

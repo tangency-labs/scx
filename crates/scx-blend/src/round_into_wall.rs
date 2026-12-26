@@ -2667,7 +2667,8 @@ pub(crate) fn vertex_near(body: &Brep, p: Point3, tol: f64) -> Option<VertexId> 
 /// found again through its own picks' middles (`found`, by pick), a chamfer's first face the
 /// piece of it the edit `before` kept beside the ask's edges, a law's first vertex the vertex
 /// at its place and its placed edges their images; each setback and corner style on the
-/// vertex at its place and the edges found again. `None` where any of them has no image.
+/// vertex at its place and the edges found again, once where two picks ask the same of one
+/// edge. `None` where any of them has no image.
 pub(crate) fn carried(
     body: &Brep,
     without: &Brep,
@@ -2753,11 +2754,14 @@ pub(crate) fn carried(
             let ends = without.edge(e)?.ends();
             if at.is_none_or(|v| ends.contains(&v)) {
                 any = true;
-                setbacks.push(SetBack {
+                let back = SetBack {
                     edge: e,
                     vertex: at,
                     distance: s.distance,
-                });
+                };
+                if !setbacks.contains(&back) {
+                    setbacks.push(back);
+                }
             }
         }
         if !any {
@@ -2770,18 +2774,22 @@ pub(crate) fn carried(
             Some(v) => Some(vertex(v)?),
             None => None,
         };
-        let before = edge_turns.len();
+        let mut any = false;
         for e in images(t.edge) {
             let ends = without.edge(e)?.ends();
             if at.is_none_or(|v| ends.contains(&v)) {
-                edge_turns.push(crate::EdgeTurn {
+                any = true;
+                let turn = crate::EdgeTurn {
                     edge: e,
                     vertex: at,
                     ..*t
-                });
+                };
+                if !edge_turns.contains(&turn) {
+                    edge_turns.push(turn);
+                }
             }
         }
-        if edge_turns.len() == before {
+        if !any {
             return None;
         }
     }

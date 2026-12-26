@@ -170849,6 +170849,14 @@ refuses (docs/12 `blend-of-one-piece-beside-an-opening-ends-square`).
   setback or turn rule it then took. `past_opening/shares.rs` now walks from each found edge apart,
   stops at the others, and reads every claim before it gives an edge away: it goes with each pick
   that reaches it, and is refused by name where they do not ask one size, setback and turn rule of it.
+  The walk goes through edges inside the columns only (`scx_bodyq::ChainWalk`, the chain an edge at
+  a time): the first form walked freely and dropped the edges outside afterwards, so an edge that
+  meets the pick square was taken when the tangent way to it went round the rest of the rim. The
+  wrong claim reaches a call: both pieces of one edge of a block across an upright bore, picked with
+  an edge of the other face, were refused (`PastPartedEdge`) for the pieces of an edge nobody picked.
+  Now they take what each takes alone (11.420609 for rounds of 1). The
+  edges the walks stop at are read once for all of them, and each edge met is charged. A setback or
+  turn rule two picks ask alike of one edge is asked of it once.
   No body is known that gets there with two picks; the tests are of the assignment itself.
 - *What is asked along one of two pieces.* Two pieces picked across one bore are one edge on the
   filled part, which ends at the corners of both. A setback or a turn rule asked along the whole of

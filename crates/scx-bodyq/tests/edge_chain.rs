@@ -4,9 +4,11 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use std::collections::BTreeSet;
+
 use crate::along_common::{between, deg, doc, extrude_polygon, stadium};
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, ChainAngles, EdgeChain, curve_chain, tangent_edge_chain,
+    BodyqError, BodyqRefusal, ChainAngles, ChainWalk, EdgeChain, curve_chain, tangent_edge_chain,
 };
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
@@ -69,6 +71,35 @@ fn a_passed_over_edge_stops_the_chain() {
     let got = chain(&body, &[top[0]], &[top[2]], ANGLE);
     assert_eq!(got.edges.len(), 3, "{got:?}");
     assert!(!got.edges.contains(&top[2]));
+}
+
+/// The walk an edge at a time gives the chain's edges in the chain's order, and reads the edges it
+/// is to pass over once.
+#[test]
+fn the_walk_an_edge_at_a_time_is_the_chain() {
+    let (body, f) = stadium();
+    let top: Vec<EdgeId> = f.walls[0].iter().map(|&w| rim(&body, f.end, w)).collect();
+    for passed in [&[][..], &top[2..3]] {
+        let mut walk = ChainWalk::new(&body, passed, ChainAngles::one(ANGLE)).unwrap();
+        assert_eq!(walk.read(), passed.len() as u64);
+        for start in [top[0], top[1]] {
+            let before = walk.read();
+            let mut got = vec![start];
+            let mut next = 0;
+            while let Some(&e) = got.get(next) {
+                next += 1;
+                let seen: BTreeSet<EdgeId> = got.iter().copied().collect();
+                let on = walk
+                    .on_from(e, &seen, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap();
+                assert!(on.undecided.is_empty());
+                got.extend(on.edges);
+            }
+            // three edges at each end of each
+            assert_eq!(walk.read() - before, 6 * got.len() as u64);
+            assert_eq!(got, chain(&body, &[start], passed, ANGLE).edges);
+        }
+    }
 }
 
 /// The pin's `a_box_edge_chains_alone`, both walks.
