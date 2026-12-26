@@ -171120,6 +171120,10 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
   with it whatever their sizes and go back mitred. The side its centre is on is the way the net bends across its rail.
 - **Beside a moved face** a chain of net rounds of one radius comes off and goes back whole. A round that ends on another
   size goes back alone where the other rolls on no moved face, as before.
+- **Before it, the end of a thread:** a round that `round_end::fixed_caps` keeps on a flat end that isn't asked (`PF4279`)
+  stays with that route. The flanks run out through it, so it can't come off alone. The pin has the same order
+  (`try_prepared_screw_offset`, then `picked_rounds`), and in both the route is for thread flanks only. Read as a pick, the
+  round refused two bodies of the corpus, `31237-offset-tilted-rounded-thread-fixed-cap-inward` and `-outward`.
 - **Refused by name:** a face the round rolls on asked by another distance (`Distance`), and a pick that ends on a round or
   ball that is no net, or the other way round (`Chain`).
 - **Table:** 2,111 moves (one to four rounds, equal and not, ball corners, walls leaning -20 to 30 degrees, corners of 60 to
@@ -171127,6 +171131,13 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
   an own integral or closed form, or the blend asked on the moved body. Of the moves both ran, with the rounds alone as nets
   363 were wrong in Prove and with every face a net 67; none is now, and 1417 and 1182 former refusals build. No right body
   is lost. In Sample and with promotion off none is wrong either.
+- **Threads, grooves and a ring:** a shaft's rim round beside threads and grooves of pitch 3, 6 and 15, short of the rim and
+  through it, and a ring with four closed rounds, tilted too, in and out. On the ring 60 net moves were wrong; 45 are right
+  and 15 refused, and 30 former refusals are right. The shafts have no closed form. Beside the short groove the nets now
+  give the plain body's volume, but for one tilted move that refuses; main's were off it by up to 14.4 mm3. Beside the
+  short thread 15 moves that built with the same errors are refused, as on the plain body. With every face but one asked,
+  or all of them, these shafts are refused before and after, so they show nothing about the end round; the corpus cases do,
+  with the flat end asked (`-moved-cap`) and not.
 - **Left:** a round of varying radius on a net moves as a face, as its procedural twin does and as in the pin. With every
   face a net 645 of the 2,111 are still refused in Prove (1,819 before) and 180 in Sample (1,814), most of them by the blend
   on the moved edge (`KnotLine`, `Stalled`), two of these among the 67 that were wrong. With the rounds alone as nets 90 of
