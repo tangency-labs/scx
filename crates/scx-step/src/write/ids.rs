@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The persistent identifiers a caller hands in ([`WriteOptions::ids`](super::WriteOptions::ids)),
 //! written after everything else of the file, which keeps its numbers (but where the seam of a
-//! whole sphere carries one: that edge is written for it, as for PMI), as `V4_UUID_ATTRIBUTE`, `V5_UUID_ATTRIBUTE` and
+//! sphere, whole or with holes across it, carries one: it is written then, as for PMI), as `V4_UUID_ATTRIBUTE`, `V5_UUID_ATTRIBUTE` and
 //! `UUID_RELATIONSHIP` (AP242 edition 4; [`crate::ids`] reads them back and names the practice
 //! they follow).
 //!
@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::EdgeId;
+use scx_brep::{EdgeId, VertexId};
 use scx_p21::Writer;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::protocol::Ap242Edition;
@@ -64,7 +64,7 @@ pub struct Identifier {
 }
 
 /// What an identifier is handed in for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Target {
     /// The product a part is.
@@ -108,8 +108,8 @@ pub enum Target {
 }
 
 impl Target {
-    const fn part(self) -> usize {
-        match self {
+    const fn part(&self) -> usize {
+        match *self {
             Self::Product { part }
             | Self::Version { part }
             | Self::Occurrence { part, .. }
@@ -120,7 +120,7 @@ impl Target {
     }
 
     /// The same of the part `to`.
-    pub(super) const fn of_part(mut self, to: usize) -> Self {
+    pub(super) fn of_part(mut self, to: usize) -> Self {
         match &mut self {
             Self::Product { part }
             | Self::Version { part }
@@ -193,7 +193,7 @@ pub(super) fn share(ids: &Ids, own: &BTreeSet<usize>) -> (Share, BTreeMap<usize,
     let mut files: BTreeMap<usize, Share> = BTreeMap::new();
     let given = times_given(ids);
     for (k, id) in ids.identifiers.iter().enumerate() {
-        let part = id.on.first().map(|t| t.part());
+        let part = id.on.first().map(Target::part);
         let part = part.filter(|p| {
             own.contains(p)
                 && given.get(&key(&id.uuid)).is_none_or(|n| *n < 2)
@@ -203,7 +203,7 @@ pub(super) fn share(ids: &Ids, own: &BTreeSet<usize>) -> (Share, BTreeMap<usize,
                     .all(|t| t.part() == *p && !matches!(t, Target::Occurrence { .. }))
         });
         if let Some(part) = part {
-            let on = id.on.iter().map(|t| t.of_part(0)).collect();
+            let on = id.on.iter().map(|t| t.clone().of_part(0)).collect();
             files
                 .entry(part)
                 .or_default()
@@ -276,7 +276,7 @@ impl<'a> Held<'a> {
                 if id.on.is_empty() {
                     return Err(IdCause::NoItems);
                 }
-                id.on.iter().try_for_each(|t| there.has(*t))
+                id.on.iter().try_for_each(|t| there.has(t))
             };
             match once(&id.uuid).and_then(|()| stands()) {
                 Ok(()) => out.identifiers.push((k, id)),
@@ -284,10 +284,10 @@ impl<'a> Held<'a> {
             }
         }
         for t in out.identifiers.iter().flat_map(|(_, i)| &i.on) {
-            if let Target::Item { part, on } = *t
+            if let Target::Item { part, on } = t
                 && let Item::Edge(e) = on.item
             {
-                out.edges.entry((part, on.body)).or_default().push(e);
+                out.edges.entry((*part, on.body)).or_default().push(e);
             }
         }
         for (k, rel) in ids.relationships.iter().enumerate() {
@@ -348,7 +348,7 @@ impl<'a> Held<'a> {
     }
 
     /// Adds to `named` the edges of body `body` of part `part` that carry an identifier, so that
-    /// each is given an entity (a whole sphere's seam has none otherwise).
+    /// each is given an entity (a sphere's seam from pole to pole has none otherwise).
     pub fn name_edges(&self, part: usize, body: usize, named: &mut Named) {
         let edges = self.edges.get(&(part, body));
         named.edges.extend(edges.into_iter().flatten());
@@ -360,12 +360,12 @@ impl<'a> Held<'a> {
             let mut on = Vec::with_capacity(id.on.len());
             let mut seen = BTreeSet::new();
             for t in &id.on {
-                let found = entities.get(*t);
+                let found = entities.get(t);
                 if found.is_empty() {
                     // `check` found it there; better no file than one that lost it in silence.
                     return Err(WriteError::Id {
                         at: IdPlace::Identifier(*k),
-                        cause: IdCause::NotWritten { target: *t },
+                        cause: IdCause::NotWritten { target: t.clone() },
                     });
                 }
                 on.extend(found.into_iter().filter(|e| seen.insert(*e)));
@@ -391,17 +391,17 @@ impl<'a> Held<'a> {
 }
 
 /// What the file will have for an identifier to stand on.
-struct There<'a, 'p> {
+pub(super) struct There<'a, 'p> {
     parts: &'a [Part<'p>],
     records: &'a BTreeMap<usize, pmi::Held<'a>>,
     /// The PMI records written, by part.
     written: BTreeSet<(usize, RecordKey)>,
-    /// The edges that can have an entity, of each body an identifier has been on an edge of.
+    /// What can have an entity, of each body that has been asked for an edge or a vertex.
     edges: BTreeMap<(usize, usize), Named>,
 }
 
 impl<'a, 'p> There<'a, 'p> {
-    fn new(parts: &'a [Part<'p>], records: &'a BTreeMap<usize, pmi::Held<'a>>) -> Self {
+    pub fn new(parts: &'a [Part<'p>], records: &'a BTreeMap<usize, pmi::Held<'a>>) -> Self {
         let written = records
             .iter()
             .flat_map(|(part, held)| held.records.all().map(|r| (*part, record_key(r))))
@@ -415,14 +415,27 @@ impl<'a, 'p> There<'a, 'p> {
     }
 
     /// The part `part`, if the root reaches it.
-    fn part(&self, part: usize) -> Option<&'a Part<'p>> {
+    pub fn part(&self, part: usize) -> Option<&'a Part<'p>> {
         self.parts
             .get(part)
             .filter(|_| self.records.contains_key(&part))
     }
 
-    fn has(&mut self, target: Target) -> Result<(), IdCause> {
-        let there = match target {
+    /// The edges and vertices of body `body` of part `part` that can have an entity.
+    fn drawn(&mut self, part: usize, body: usize) -> Option<&Named> {
+        let b = self.part(part)?.bodies.get(body)?.body;
+        let known = self.edges.entry((part, body));
+        Some(known.or_insert_with(|| writable(b)))
+    }
+
+    /// Whether the vertex `v` of body `body` of part `part` can have an entity.
+    pub fn vertex(&mut self, part: usize, body: usize, v: VertexId) -> bool {
+        let drawn = self.drawn(part, body);
+        drawn.is_some_and(|d| d.vertices.contains(&v))
+    }
+
+    pub fn has(&mut self, target: &Target) -> Result<(), IdCause> {
+        let there = match *target {
             Target::Product { part } | Target::Version { part } => self.part(part).is_some(),
             Target::Occurrence { part, child } => {
                 self.part(part).is_some_and(|p| child < p.children.len())
@@ -432,19 +445,27 @@ impl<'a, 'p> There<'a, 'p> {
                 let body = self.part(part).and_then(|p| p.bodies.get(body));
                 body.is_some_and(|b| b.body.faces().len() > 0)
             }
-            Target::Item { part, on } => {
+            Target::Item { part, ref on } => {
                 let body = self.part(part).and_then(|p| p.bodies.get(on.body));
-                match (on.item, body) {
-                    (Item::Vertex(_), _) => return Err(IdCause::Vertex { part, on }),
-                    (Item::Centre(_), _) => return Err(IdCause::Centre { part, on }),
+                match (&on.item, body) {
+                    (Item::Vertex(_), _) => {
+                        return Err(IdCause::Vertex {
+                            part,
+                            on: on.clone(),
+                        });
+                    }
+                    (Item::Centre(_) | Item::CentreOf(_), _) => {
+                        return Err(IdCause::Centre {
+                            part,
+                            on: on.clone(),
+                        });
+                    }
                     (_, None) => false,
-                    (Item::Face(f), Some(b)) => b.body.face(f).is_some(),
-                    (Item::Edge(e), Some(b)) => self
-                        .edges
-                        .entry((part, on.body))
-                        .or_insert_with(|| writable(b.body))
-                        .edges
-                        .contains(&e),
+                    (Item::Face(f), Some(b)) => b.body.face(*f).is_some(),
+                    (Item::Edge(e), Some(_)) => {
+                        let drawn = self.drawn(part, on.body);
+                        drawn.is_some_and(|d| d.edges.contains(e))
+                    }
                 }
             }
             Target::Record { part, record } => {
@@ -468,7 +489,9 @@ impl<'a, 'p> There<'a, 'p> {
         if there {
             Ok(())
         } else {
-            Err(IdCause::NotWritten { target })
+            Err(IdCause::NotWritten {
+                target: target.clone(),
+            })
         }
     }
 }
@@ -557,9 +580,9 @@ fn walk(to: &[Vec<usize>], start: usize, seen: &mut [bool], mut leave: impl FnMu
 }
 
 /// A record as a key: its list and its index in it.
-type RecordKey = (u8, usize);
+pub(super) type RecordKey = (u8, usize);
 
-const fn record_key(record: Record) -> RecordKey {
+pub(super) const fn record_key(record: Record) -> RecordKey {
     match record {
         Record::Datum(k) => (0, k),
         Record::Dimension(k) => (1, k),
@@ -619,8 +642,8 @@ impl Entities {
             .extend(of.into_iter().map(|(r, id)| ((part, record_key(r)), id)));
     }
 
-    fn get(&self, t: Target) -> Vec<u64> {
-        match t {
+    pub(super) fn get(&self, t: &Target) -> Vec<u64> {
+        match *t {
             Target::Product { part } => self.products.get(&part).copied().into_iter().collect(),
             Target::Version { part } => self.versions.get(&part).copied().into_iter().collect(),
             Target::Occurrence { part, child } => {
@@ -630,7 +653,10 @@ impl Entities {
             Target::Body { part, body } => {
                 self.bodies.get(&(part, body)).cloned().unwrap_or_default()
             }
-            Target::Item { part, on } => self.items.get(&(part, on)).cloned().unwrap_or_default(),
+            Target::Item { part, ref on } => {
+                let items = self.items.get(&(part, on.clone()));
+                items.cloned().unwrap_or_default()
+            }
             Target::Record { part, record } => self
                 .records
                 .get(&(part, record_key(record)))

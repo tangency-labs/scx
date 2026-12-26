@@ -488,13 +488,14 @@ fn query(e: BodyqError) -> BooleanError {
     match e {
         BodyqError::Exhausted { limit } => BooleanError::Exhausted { limit },
         BodyqError::Cancelled => BooleanError::Cancelled,
-        BodyqError::Unsupported(BodyqUnsupported::Nurbs { at }) => {
-            BooleanError::Unsupported(BooleanUnsupported::Nurbs {
-                operand: Operand::from_raw(0),
-                at,
-                site: crate::error::NurbsSite::Trim,
-            })
-        }
+        // an open conic with no foot found is a gap too, not a defect
+        BodyqError::Unsupported(
+            BodyqUnsupported::Nurbs { at } | BodyqUnsupported::EdgeFoot { at },
+        ) => BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+            operand: Operand::from_raw(0),
+            at,
+            site: crate::error::NurbsSite::Trim,
+        }),
         e => BooleanError::Defect(BooleanDefect::Query(e)),
     }
 }

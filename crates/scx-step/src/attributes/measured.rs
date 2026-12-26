@@ -112,7 +112,8 @@ struct Choice {
     /// of them differ in size, or there are several without one.
     unit: Option<u64>,
     size: Option<f64>,
-    /// The first of those not decided between that is only inferred to be of the quantity.
+    /// The first of them that is only inferred to be of the quantity, whether or not its size
+    /// tells it from another: which of them come before it must not matter where none is decided on.
     inferred: Option<u64>,
     /// Whether it gives way to a unit that says it is of the quantity.
     gives_way: bool,
@@ -149,18 +150,19 @@ impl<'a> ContextUnits<'a> {
             }
             return;
         }
+        let inferred = kept.inferred.or(inferred);
         let differ = match (kept.size, kind.size) {
             (None, Some(_)) => {
                 *kept = new;
-                return;
+                false
             }
             (None, None) => kept.unit != Some(id),
             (Some(a), Some(b)) => a != b,
             (Some(_), None) => false,
         };
+        kept.inferred = inferred;
         if differ {
             kept.unit = None;
-            kept.inferred = kept.inferred.or(inferred);
         }
     }
 

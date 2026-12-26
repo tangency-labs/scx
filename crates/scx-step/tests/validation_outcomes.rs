@@ -12,6 +12,7 @@ use std::f64::consts::PI;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_p21::Exchange;
+use scx_step::pmi::counts::Count;
 use scx_step::pmi::{self, counts, elements};
 use scx_step::validation::{
     Answer, Finding, Found, Kind, Limits, Measured, On, Outcome, PartBodies, PartItem, Quantity,
@@ -844,9 +845,9 @@ fn sizes(points: impl Iterator<Item = [f64; 3]>) -> [f64; 3] {
 }
 
 /// The corners of a face or an edge of `b`, a body of planes square to the axes.
-fn corners(b: &Brep, item: pmi::Item) -> Vec<[f64; 3]> {
+fn corners(b: &Brep, item: &pmi::Item) -> Vec<[f64; 3]> {
     let ends = |e| b.edge(e).unwrap().ends().to_vec();
-    let vertices = match item {
+    let vertices = match *item {
         pmi::Item::Edge(e) => ends(e),
         pmi::Item::Face(f) => b
             .face(f)
@@ -878,7 +879,7 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         .unwrap()
         .body;
     // The face, or the edge, whose corners are those of `body` in the box from `lo` to `hi`.
-    let is = |item, lo: [f64; 3], hi: [f64; 3]| {
+    let is = |item: &pmi::Item, lo: [f64; 3], hi: [f64; 3]| {
         let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
         let c = corners(&body, item);
         (0..3).all(|k| {
@@ -889,12 +890,12 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
     };
     let face = |lo, hi| {
         let mut faces = body.faces().map(|f| pmi::Item::Face(f.id()));
-        let item = faces.find(|&i| is(i, lo, hi)).unwrap();
+        let item = faces.find(|i| is(i, lo, hi)).unwrap();
         pmi::On { body: 0, item }
     };
     let edge = |lo, hi| {
         let mut edges = body.edges().map(|e| pmi::Item::Edge(e.id()));
-        let item = edges.find(|&i| is(i, lo, hi)).unwrap();
+        let item = edges.find(|i| is(i, lo, hi)).unwrap();
         pmi::On { body: 0, item }
     };
     let bottom = face([0.0; 3], [40.0, 30.0, 0.0]);
@@ -907,41 +908,31 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         letters: letters.into(),
         items: vec![on],
     };
-    let distance = |from, to, value| pmi::Dimension {
-        measured: pmi::Measured::Distance {
+    let distance = |from, to, value| {
+        let measured = pmi::Measured::Distance {
             location: pmi::Location::Linear,
             from: vec![from],
             to: vec![to],
-        },
-        value,
-        limits: Some(pmi::Limits::Deviations {
-            upper: 0.1,
-            lower: -0.1,
-        }),
-        qualifier: None,
-        datum: None,
+        };
+        pmi::Dimension {
+            limits: Some(pmi::Limits::Deviations {
+                upper: 0.1,
+                lower: -0.1,
+            }),
+            ..pmi::Dimension::new(measured, value)
+        }
     };
     let tolerance = |kind, name: &str, to: &[&str], items| pmi::Tolerance {
-        kind,
         name: name.into(),
-        value_mm: 0.05,
-        zone: pmi::Zone::Width,
-        material: None,
-        datums: to
-            .iter()
-            .map(|l| {
-                pmi::Compartment(vec![pmi::DatumRef {
-                    letters: (*l).into(),
-                    material: None,
-                }])
-            })
-            .collect(),
-        items,
-        lower: Vec::new(),
+        datums: to.iter().map(|l| pmi::DatumRef::new(*l).into()).collect(),
+        ..pmi::Tolerance::new(kind, 0.05, items)
     };
     let given = pmi::Pmi {
-        datums: vec![datum("A", bottom), datum("B", long)],
-        dimensions: vec![distance(bottom, top, 12.0), distance(floor, ceiling, 4.0)],
+        datums: vec![datum("A", bottom.clone()), datum("B", long)],
+        dimensions: vec![
+            distance(bottom, top.clone(), 12.0),
+            distance(floor.clone(), ceiling.clone(), 4.0),
+        ],
         tolerances: vec![
             tolerance(pmi::ToleranceKind::Flatness, "F1", &[], vec![floor]),
             tolerance(pmi::ToleranceKind::Straightness, "F2", &[], vec![within]),
@@ -992,9 +983,14 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         "{m:?}"
     );
     assert_eq!((m.shells, m.closed), (2, true));
-    let report = opened.compare();
+    let records = pmi::read(&opened.ex);
+    let report = compare(&opened.ex, &opened.found().pmi(&records));
     let said: Vec<(Kind, Outcome)> = report.answers.iter().map(|a| (a.kind, a.outcome)).collect();
     let matches = Outcome::Matches;
+    let (records, said): (Vec<_>, Vec<_>) =
+        said.into_iter().partition(|a| matches!(a.0, Kind::Pmi(_)));
+    let numbers = Count::WRITTEN.map(|count| (Kind::Pmi(count), matches));
+    assert_eq!(records, numbers);
     assert_eq!(
         said,
         [
@@ -1033,7 +1029,7 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         let (mut area, mut length) = (0.0, 0.0);
         for i in items {
             let b = &opened.import.built[i.body].body;
-            let s = sizes(corners(b, i.item).into_iter());
+            let s = sizes(corners(b, &i.item).into_iter());
             let sides: Vec<f64> = s.into_iter().filter(|x| *x > 1e-9).collect();
             match (i.item, &sides[..]) {
                 (pmi::Item::Face(_), [u, v]) => area += u * v,
@@ -1101,7 +1097,7 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         }
     }
     // The counts, those of the PMI given.
-    let counted: Vec<(counts::Count, u64)> = counts::stated(&opened.ex)
+    let counted: Vec<(Count, u64)> = counts::stated(&opened.ex)
         .iter()
         .map(|c| (c.count, c.value))
         .collect();

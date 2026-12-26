@@ -189,7 +189,7 @@ impl Work<'_, '_> {
             let Some(section) = self.ridge_curve(s.arc, [*ball, s.wall], [c, a])? else {
                 return Ok(None);
             };
-            (split.curve, split.taken) = (Some(section.0), section.1);
+            split.runs_on(section);
             splits.push(split);
         }
         // Both new edges go into the ball's loop after the arc that comes in to the pole: the

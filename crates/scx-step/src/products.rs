@@ -24,6 +24,7 @@
 //! [`MAX_PLACED_MESHES`](tessellated::MAX_PLACED_MESHES). Each is an [`ImportWarning`]; the
 //! bodies and meshes the file lists are still read, placed or not.
 
+use std::cell::OnceCell;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -33,13 +34,16 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::error::{EntityCause, Limit};
 use scx_p21::part42::geom::Placement;
 use scx_p21::product::{
-    BodyKind, Definition, Frame, Item, ItemKind, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Occurrence,
-    Operator, ProductStructure, Transformation,
+    BodyKind, Definition, Frame, Item, ItemKind, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Node, Occurrence,
+    OccurrenceKind, Operator, ProductStructure, Transformation, UsageQuantity, occurrence_kind,
+    occurrence_of,
 };
 use scx_p21::units::UnitsFault;
-use scx_p21::{Exchange, P21Error};
+use scx_p21::{Exchange, Instance as Record, P21Error};
 
+use crate::complete::{self, Bringing, Kinds};
 use crate::construction::{self, ConstructionItem};
+use crate::curves::PlacedCurves;
 use crate::error::StepError;
 use crate::external::ExternalFile;
 use crate::report::{ImportWarning, MappedFault};
@@ -47,10 +51,10 @@ use crate::shapes::{self, Alternatives, Given, PartShape, Shapes};
 use crate::tessellated::{self, Holders, PlacedMesh};
 use crate::turned::{Made, Turned};
 
-mod related;
+pub(crate) mod related;
 
-pub(crate) use related::Related;
 use related::{Copies, Duplicates, Listing, Searches};
+pub(crate) use related::{Related, plain_links};
 
 /// The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which
 /// its kernel walk stops at, "more than 10000 bodies: the rest are left out"). Past it the
@@ -105,6 +109,10 @@ pub struct Use {
     pub name: String,
     /// Its reference designator, when it has one.
     pub reference_designator: Option<String>,
+    /// How much of the part it is for, when it says so (four screws, half a kilogram of glue). It
+    /// is one [`Instance`] all the same, as the file gives it one place;
+    /// [`ImportWarning::OtherAmounts`] names those that are not for one piece.
+    pub quantity: Option<UsageQuantity>,
 }
 
 /// One use of a part: a node of the expanded assembly tree.
@@ -221,7 +229,9 @@ pub struct PlacedBody {
     /// the first of them here has its number, the main shape's before the others, where the two
     /// list it in one length unit; else the one of the unit it was placed in. One that construction
     /// geometry places as well has it before that. A body that had no place, as those of a part
-    /// that only construction geometry copies, has a number past them ([`ProductTree::old_places`]), so no two of a file have the same.
+    /// that only construction geometry copies, has a number past them
+    /// ([`ProductTree::old_places`]), and those of a `FACE_BASED_SURFACE_MODEL`, which were not
+    /// read once, come after all others. So no two of a file have the same.
     pub number: usize,
 }
 
@@ -251,7 +261,7 @@ impl Default for OldPlaces {
 ///
 /// The order is the file's, and deterministic: roots in definition order, each instance
 /// followed by its occurrences' instances in occurrence order, bodies by instance, then by
-/// representation id, then by item order.
+/// representation id, then by item order, those of face-based models after the others.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProductTree {
     /// Every definition, in definition entity order.
@@ -273,6 +283,9 @@ pub struct ProductTree {
     pub placed_construction: Vec<PlacedBody>,
     /// The construction geometry, once for each part it is tied to, in the order of the parts.
     pub construction: Vec<ConstructionItem>,
+    /// The sets of curves the parts' shapes list, each with its placement, in the order of the
+    /// parts, then of the representations; those of no part last.
+    pub curves: Vec<PlacedCurves>,
     /// Every mesh of every instance, with its placement, in the order of
     /// [`ProductTree::placed`], the alternatives of an instance after its main shape, and in each
     /// shape those of construction geometry after its own. A shape
@@ -281,9 +294,16 @@ pub struct ProductTree {
     /// geometry are here as well, and say so ([`PlacedMesh::construction`]).
     pub meshes: Vec<PlacedMesh>,
     /// The shapes of an instance that a mapped item was left out of, in the order of
-    /// [`ProductTree::meshes`]: what it copies is not there, and may be a mesh. One that only
-    /// construction geometry leads to is no part of the shape, and is not counted.
+    /// [`ProductTree::meshes`]: what it copies is not there, and may be a mesh or a body. One that
+    /// only construction geometry leads to is no part of the shape, and is not counted.
     pub lacking: Vec<LackingShape>,
+    /// The instances whose main shape lists an item that is not in the file, in order. It may
+    /// have been a body, or a placement or a point that nothing is missing of.
+    pub dangling: Vec<DanglingItem>,
+    /// The instances that a limit left bodies of the main shape out of, in order.
+    pub bodies_cut: Vec<BodiesCut>,
+    /// The instances of an assembly some of whose uses of parts have no instance, in order.
+    pub lacking_uses: Vec<LackingUses>,
     /// The first instance at which a limit cut the meshes short, where one did. Of its meshes and
     /// of those of the instances after it some may be missing, or placed beside the solid or set
     /// that has them.
@@ -317,6 +337,74 @@ pub struct LackingShape {
     pub alternative: Option<u64>,
     /// The first of the mapped items left out (entity id).
     pub item: u64,
+    /// The first of them that copies a solid, or may as far as the file says; `None`: no solid of
+    /// the shape was left out with them.
+    pub solid: Option<u64>,
+    /// The same of the surface models.
+    pub sheet: Option<u64>,
+}
+
+/// An instance whose main shape lists an item that is not in the file
+/// ([`ProductTree::dangling`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DanglingItem {
+    /// The instance (index into [`ProductTree::instances`]).
+    pub instance: usize,
+    /// The first such item (entity id).
+    pub item: u64,
+}
+
+/// An instance that a limit left bodies out of ([`ProductTree::bodies_cut`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BodiesCut {
+    /// The instance (index into [`ProductTree::instances`]).
+    pub instance: usize,
+    /// Whether some may be solids.
+    pub solids: bool,
+    /// Whether some may be surface models.
+    pub sheets: bool,
+}
+
+/// An instance of an assembly that has no instance of some of its uses of parts
+/// ([`ProductTree::lacking_uses`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LackingUses {
+    /// The instance (index into [`ProductTree::instances`]).
+    pub instance: usize,
+    /// The first of the `NEXT_ASSEMBLY_USAGE_OCCURRENCE`s left out, which an assembly's number of
+    /// children counts.
+    pub counted: Option<LeftOutUse>,
+    /// How many of these were left out. One that did not read is not among them.
+    pub number: usize,
+    /// The first of any kind whose part has a solid in its main shape, or places one that has.
+    pub solids: Option<LeftOutUse>,
+    /// The same of a surface model.
+    pub sheets: Option<LeftOutUse>,
+}
+
+/// A use of a part that has no instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LeftOutUse {
+    /// The occurrence (entity id).
+    pub occurrence: u64,
+    /// Why it was left out.
+    pub why: UseFault,
+}
+
+/// Why a use of a part has no instance ([`ProductStructure::instances`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UseFault {
+    /// The part is used in itself.
+    Cyclic,
+    /// It is more than [`MAX_ASSEMBLY_DEPTH`] assemblies deep.
+    TooDeep,
+    /// [`MAX_VISITS`] instances were made before it.
+    TooMany,
 }
 
 impl ProductTree {
@@ -339,12 +427,26 @@ impl ProductTree {
         let of = self.instances.get(instance);
         self.construction.iter().filter_map(move |item| {
             let of = of.filter(|of| item.part == Some(of.part))?;
-            let world = match (&of.world, &item.placement) {
-                (World::Placed(part), World::Placed(local)) => composed(part, local, item.entity),
-                (unplaced @ World::Unplaced(_), _) | (_, unplaced) => *unplaced,
-            };
-            Some((item, world))
+            Some((item, in_world(&of.world, &item.placement, item.entity)))
         })
+    }
+
+    /// The sets of curves of the part of instance `instance`, in order, each with where it is
+    /// in the world.
+    pub fn curves_of(&self, instance: usize) -> impl Iterator<Item = (&PlacedCurves, World)> {
+        let of = self.instances.get(instance);
+        self.curves.iter().filter_map(move |set| {
+            let of = of.filter(|of| set.part == Some(of.part))?;
+            Some((set, in_world(&of.world, &set.placement, set.entity)))
+        })
+    }
+}
+
+/// Where what `entity` is, placed by `local` in a part, is when the part is placed by `part`.
+fn in_world(part: &World, local: &World, entity: u64) -> World {
+    match (part, local) {
+        (World::Placed(part), World::Placed(local)) => composed(part, local, entity),
+        (unplaced @ World::Unplaced(_), _) | (_, unplaced) => *unplaced,
     }
 }
 
@@ -367,12 +469,20 @@ pub(crate) type LengthOf = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 pub(crate) struct Lengths {
     pub(crate) bodies: LengthOf,
     pub(crate) meshes: LengthOf,
+    /// Of those that list a set of curves or a `FACE_BASED_SURFACE_MODEL` alone: a shape without
+    /// a unit borrows none of these ([`borrowed`]), so what was read before they were stays.
+    pub(crate) others: LengthOf,
 }
 
 impl Lengths {
     /// That of representation `rep` (entity id): one that both lists have has one length.
     fn of(&self, rep: u64) -> Option<&core::result::Result<f64, UnitsFault>> {
         self.bodies.get(&rep).or_else(|| self.meshes.get(&rep))
+    }
+
+    /// The same for what a representation lists of any kind that is placed.
+    fn of_any(&self, rep: u64) -> Option<&core::result::Result<f64, UnitsFault>> {
+        self.of(rep).or_else(|| self.others.get(&rep))
     }
 }
 
@@ -480,6 +590,10 @@ fn tree_within<'a>(
         waiting: Vec::new(),
         waits: BTreeSet::new(),
         lacks: None,
+        lacks_body: [None; 2],
+        dangling: None,
+        cut: [false; 3],
+        places: [true, true, false],
         meshes_cut: None,
         path: Vec::new(),
         turned: Turned::NONE,
@@ -492,7 +606,12 @@ fn tree_within<'a>(
         searches: Searches::new(MAX_SEARCHED),
         too_deep: BTreeSet::new(),
     };
-    reach.no_bodies = [false, alternatives.is_empty()].map(|none| none || read_in.is_empty());
+    // Sets of curves and face-based models are read in a representation too, and are none of the
+    // bodies this walk places.
+    let listed = || ps.representations.iter().flat_map(|r| &r.items);
+    let any_body = listed().any(|i| matches!(i.kind, ItemKind::Body(_)) && !is_face_based(i));
+    let any_face_based = !once && listed().any(is_face_based);
+    reach.no_bodies = [false, alternatives.is_empty()].map(|none| none || !any_body);
     let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
     // Any other item is read in the first representation that lists it, the products' own before
     // the others; one whose length unit does not read after all that do. Without construction
@@ -510,7 +629,8 @@ fn tree_within<'a>(
         }
     }
     let walked = |item: &&Item| match item.kind {
-        ItemKind::Body(_) | ItemKind::Mapped { .. } | ItemKind::Unread(_) => true,
+        ItemKind::Body(_) => !is_face_based(item),
+        ItemKind::Mapped { .. } | ItemKind::Unread(_) => true,
         _ => meshes.contains_key(&item.entity),
     };
     let mut items = |items: &'a [Item]| {
@@ -527,8 +647,16 @@ fn tree_within<'a>(
     let items = ps.representations.iter().map(|r| items(&r.items)).collect();
     let Borrowed { units, several } = borrowed(ps, related, lengths);
     let apart = shapes::apart(ps, related, alternatives);
-    let walk = Walk {
+    let bringing = if once {
+        // Only the places of the bodies are asked for.
+        Bringing::NONE
+    } else {
+        Bringing::new(ex, ps, related, &apart)
+    };
+    let mut walk = Walk {
+        alternatives,
         ps,
+        bringing: &bringing,
         borrowed: units,
         copies: Copies::new(related, &apart),
         related,
@@ -554,7 +682,7 @@ fn tree_within<'a>(
             .copied()
             .collect()
     };
-    let is_new = |n: &scx_p21::product::Node| n.parent.is_none() && before.contains(&n.definition);
+    let is_new = |n: &Node| n.parent.is_none() && before.contains(&n.definition);
     // Relies on every node's `parent` being `None` for a root: a placed child is never a template.
     let nodes: Vec<_> = nodes
         .into_iter()
@@ -570,6 +698,7 @@ fn tree_within<'a>(
     // The parts only a sketch copies: walked last, so that they take no other body's number, nor
     // its share of the limits.
     let mut new = Vec::new();
+    let mut order = Vec::with_capacity(nodes.len());
     // What is the same at every use of a part, or of an occurrence, is made once: a file of a few
     // kB can use one 100 000 times. Past the walk's limits no shape is asked for, not even one
     // that is held: the walk would enter none of its representations. So those held are the ones
@@ -582,7 +711,13 @@ fn tree_within<'a>(
         let made = || shapes::given(ps, definition, related, alternatives).into();
         Rc::clone(given.entry(part).or_insert_with(made))
     };
+    // Which parts have a body in their main shape, looked for once a limit is met: of the parts
+    // after that no representation is walked, and what they lack is told by this.
+    let of_parts = OnceCell::new();
+    let of_parts = || of_parts.get_or_init(|| bringing.main(ps, related, alternatives));
     let mut places: BTreeMap<usize, core::result::Result<Affine, Unplaced>> = BTreeMap::new();
+    let mut own_places = OwnPlaces::of(ps);
+    let mut amounts = BTreeSet::new();
     for node in &nodes {
         let definition = ps
             .definitions
@@ -609,11 +744,21 @@ fn tree_within<'a>(
             (Some((_, o)), _) => return Err(missing(o.entity)),
             _ => World::Placed(Affine::IDENTITY),
         };
+        let world = own_places.place(&walk, &instances, node, world);
+        if let Some((_, o)) = used
+            && o.quantity.is_some_and(|q| !q.is_one())
+        {
+            amounts.insert(o.entity);
+        }
         let instance = instances.len();
         reach.again = 0;
         if is_new(node) {
             new.push((node.definition, definition, world, instance));
         } else {
+            order.push(instance);
+            if reach.enters_no_more() {
+                lists.skipped(instance, node.definition, of_parts(), reach.places);
+            }
             let of = given(node.definition, definition, &reach);
             walk.shapes(
                 node.definition,
@@ -631,6 +776,7 @@ fn tree_within<'a>(
                 id: o.id.clone(),
                 name: o.name.clone(),
                 reference_designator: o.reference_designator.clone(),
+                quantity: o.quantity,
             }),
             parent: node.parent,
             world,
@@ -650,25 +796,101 @@ fn tree_within<'a>(
         *cut = first.min(*cut);
     }
     for (part, definition, world, instance) in new {
+        order.push(instance);
+        if reach.enters_no_more() {
+            lists.skipped(instance, part, of_parts(), reach.places);
+        }
         let of = given(part, definition, &reach);
         reach.again = 0;
         walk.shapes(part, &of, &world, instance, &mut lists, &mut reach);
     }
+    // The face-based models last, by a walk with work and limits of its own: it costs what was
+    // read before they were nothing.
+    // perf: a file with such a model walks its assembly and mapped items twice.
+    let mut face_based = Placed::default();
+    let meshes_cut = reach.meshes_cut;
+    if any_face_based {
+        let items = |items: &'a [Item]| {
+            let mut seen = BTreeSet::new();
+            let walked = items.iter().filter(|i| {
+                is_face_based(i) || matches!(i.kind, ItemKind::Mapped { .. } | ItemKind::Unread(_))
+            });
+            walked.filter(|item| seen.insert(item.entity)).collect()
+        };
+        walk.items = ps.representations.iter().map(|r| items(&r.items)).collect();
+        reach.start_face_based(alternatives.is_empty());
+        for instance in order {
+            let Some(at) = instances.get(instance) else {
+                continue;
+            };
+            if reach.enters_no_more() {
+                face_based.skipped(instance, at.part, of_parts(), reach.places);
+                continue;
+            }
+            let definition = ps.definitions.get(at.part).ok_or_else(|| missing(0))?;
+            let of = given(at.part, definition, &reach);
+            walk.shapes(
+                at.part,
+                &of,
+                &at.world,
+                instance,
+                &mut face_based,
+                &mut reach,
+            );
+        }
+    }
+    // Whether meshes were left out was told by the first walk.
+    reach.meshes_cut = meshes_cut;
     lists.lacking.sort_by_key(|l| l.instance);
     reach.meshes.sort_by_key(|m| m.instance);
     let Placed {
-        main,
-        others,
+        mut main,
+        mut others,
         lacking,
+        mut dangling,
+        mut cut,
     } = lists;
+    dangling.sort_by_key(|d| d.instance);
+    cut.append(&mut face_based.cut);
+    cut.sort_by_key(|&(instance, _)| instance);
+    // The face-based models of an instance beside its other bodies.
+    cut.dedup_by(|(next, more), (instance, kinds)| {
+        let same = next == instance;
+        if same {
+            for (cut, more) in kinds.iter_mut().zip(*more) {
+                *cut |= more;
+            }
+        }
+        same
+    });
+    let bodies_cut = cut.into_iter().map(|(instance, kinds)| {
+        let [solids, sheets] = complete::either(kinds);
+        BodiesCut {
+            instance,
+            solids,
+            sheets,
+        }
+    });
+    let bodies_cut = bodies_cut.collect();
+    let lacking_uses = if once {
+        Vec::new()
+    } else {
+        complete::uses(ex, ps, &nodes, || of_parts())
+    };
     let (mut placed, mut alternatives) = (Vec::new(), Vec::new());
     let mut placed_construction = Vec::new();
-    let mut number = 0;
+    for (number, (p, _)) in main
+        .iter_mut()
+        .chain(&mut others)
+        .chain(&mut face_based.main)
+        .chain(&mut face_based.others)
+        .enumerate()
+    {
+        p.number = number;
+    }
+    main.append(&mut face_based.main);
+    others.append(&mut face_based.others);
     for (mut list, own) in [(main, &mut placed), (others, &mut alternatives)] {
-        for (p, _) in &mut list {
-            p.number = number;
-            number += 1;
-        }
         list.sort_by_key(|(p, _)| p.instance);
         for (p, sketched) in list {
             if sketched {
@@ -683,7 +905,15 @@ fn tree_within<'a>(
             placed: alternatives.len(),
         });
     }
-    let (construction, left_out) = if once {
+    if !amounts.is_empty() {
+        reach.say(ImportWarning::OtherAmounts {
+            usages: amounts.into_iter().collect(),
+        });
+    }
+    for w in own_places.warnings(ps) {
+        reach.say(w);
+    }
+    let (construction, curves, left_out) = if once {
         Default::default()
     } else {
         construction::items(&walk, ex)
@@ -694,9 +924,13 @@ fn tree_within<'a>(
         _ => None,
     };
     let said: BTreeSet<u64> = reach.warnings.iter().filter_map(item).collect();
-    let new = left_out.into_iter();
-    let new = new.filter(|w| item(w).is_none_or(|i| !said.contains(&i)));
-    reach.warnings.extend(new);
+    for new in left_out {
+        match item(&new) {
+            Some(item) if said.contains(&item) => {}
+            Some(_) => reach.warnings.push(new),
+            None => reach.say(new),
+        }
+    }
     let all = placed
         .iter()
         .chain(&alternatives)
@@ -718,8 +952,12 @@ fn tree_within<'a>(
             alternatives,
             placed_construction,
             construction,
+            curves,
             meshes: reach.meshes,
             lacking,
+            dangling,
+            bodies_cut,
+            lacking_uses,
             meshes_cut,
             shapes: reach.shapes.met,
         },
@@ -747,6 +985,173 @@ fn several_units<'a>(
         })
     });
     said.collect()
+}
+
+/// The placements that higher usages ([`Occurrence::higher`]) name, and the places they give them:
+/// the map from such an instance to the assembly the usage starts in. The usages on the way say
+/// where it is; where they do not, this does.
+#[derive(Default)]
+struct OwnPlaces {
+    /// Those that name one placement, by the index here of what the upper one names, or the upper
+    /// one itself, and by the next one (indices into [`ProductStructure::occurrences`]).
+    by: BTreeMap<(Upper, usize), usize>,
+    named: Vec<NamedPlacement>,
+    /// Whether any has a place.
+    any: bool,
+    /// By instance, the entries of `named` that are of it, each with the instance it starts in. No
+    /// more than the levels above it.
+    names: Vec<Vec<(usize, usize)>>,
+    /// By instance, the usage that places it and the instance it is in.
+    of_instance: Vec<Option<(usize, usize)>>,
+}
+
+/// What a higher usage has above its next one.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Upper {
+    /// A usage that places its component.
+    Usage(usize),
+    /// What other higher usages name.
+    Named(usize),
+}
+
+/// The place that higher usages give what they name.
+#[derive(Clone, Copy, Default)]
+enum OwnPlace {
+    #[default]
+    NotAskedFor,
+    /// None is known, or two differ.
+    Unknown,
+    At(Affine),
+}
+
+/// One placement that higher usages name: one of them, by ISO 10303-44 (`UR1`).
+#[derive(Default)]
+struct NamedPlacement {
+    /// All that name it.
+    usages: Vec<usize>,
+    /// The place they give it.
+    place: OwnPlace,
+    /// Whether that was asked for and the usages on the way had one.
+    not_used: bool,
+}
+
+impl OwnPlaces {
+    fn of(ps: &ProductStructure) -> Self {
+        let mut out = Self::default();
+        let mut entry: BTreeMap<usize, usize> = BTreeMap::new();
+        for (i, o) in ps.occurrences.iter().enumerate() {
+            // Up to one whose entry is known, or that stands on none; `read` leaves no circle.
+            let mut todo = Vec::new();
+            let mut at = Some((i, o));
+            while let Some((i, o)) = at.filter(|(i, _)| !entry.contains_key(i))
+                && let Some(h) = o.higher
+                && todo.len() <= ps.occurrences.len()
+            {
+                todo.push((i, h));
+                at = ps.occurrences.get(h.upper).map(|o| (h.upper, o));
+            }
+            while let Some((i, h)) = todo.pop() {
+                let named = entry.get(&h.upper).copied();
+                let upper = named.map_or(Upper::Usage(h.upper), Upper::Named);
+                let new = out.named.len();
+                let at = *out.by.entry((upper, h.next)).or_insert(new);
+                if at == new {
+                    out.named.push(NamedPlacement::default());
+                }
+                if let Some(named) = out.named.get_mut(at) {
+                    named.usages.push(i);
+                }
+                entry.insert(i, at);
+            }
+            out.any |= o.higher.is_some() && !o.placements.is_empty();
+        }
+        out
+    }
+
+    /// Where the instance of `node`, the next after `instances`, is: `world` unless that is not
+    /// known and a higher usage says it.
+    fn place(
+        &mut self,
+        walk: &Walk<'_>,
+        instances: &[Instance],
+        node: &Node,
+        mut world: World,
+    ) -> World {
+        if !self.any {
+            return world;
+        }
+        let mut names = Vec::new();
+        if let (Some(next), Some(above)) = (node.occurrence, node.parent) {
+            let direct = self.of_instance.get(above).copied().flatten();
+            let direct = direct.map(|(usage, from)| (Upper::Usage(usage), from));
+            let up = self.names.get(above).into_iter().flatten();
+            let up = up.map(|&(named, from)| (Upper::Named(named), from));
+            for (upper, from) in direct.into_iter().chain(up) {
+                names.extend(self.by.get(&(upper, next)).map(|&n| (n, from)));
+            }
+        }
+        for &(n, from) in &names {
+            let Some(named) = self.named.get_mut(n) else {
+                continue;
+            };
+            if world.placed().is_some() {
+                named.not_used = true;
+            } else if let Some(World::Placed(from)) = instances.get(from).map(|i| i.world)
+                && let Some(local) = named.place(walk, node.definition)
+                && let Some(o) = named
+                    .usages
+                    .first()
+                    .and_then(|&o| walk.ps.occurrences.get(o))
+                && let placed @ World::Placed(_) = composed(&from, &local, o.entity)
+            {
+                world = placed;
+            }
+        }
+        self.names.push(names);
+        self.of_instance.push(node.occurrence.zip(node.parent));
+        world
+    }
+
+    /// What is to be said: the places not used, and the usages that name one placement together.
+    fn warnings(&self, ps: &ProductStructure) -> Vec<ImportWarning> {
+        let entities = |of: &dyn Fn(&NamedPlacement, &Occurrence) -> bool| {
+            let mut out = Vec::new();
+            for named in &self.named {
+                let usages = named.usages.iter().filter_map(|&o| ps.occurrences.get(o));
+                out.extend(usages.filter(|o| of(named, o)).map(|o| o.entity));
+            }
+            out.sort_unstable();
+            out
+        };
+        let not_used = entities(&|named, o| named.not_used && !o.placements.is_empty());
+        let alike = entities(&|named, _| named.usages.len() > 1);
+        let not_used =
+            (!not_used.is_empty()).then_some(ImportWarning::OwnPlacesNotUsed { usages: not_used });
+        let alike =
+            (!alike.is_empty()).then_some(ImportWarning::PlacementNamedTwice { usages: alike });
+        not_used.into_iter().chain(alike).collect()
+    }
+}
+
+impl NamedPlacement {
+    /// The place its usages give the instance of definition `child`: none where one of theirs cannot be
+    /// formed or two are not the same to the bit, as nothing says which is meant.
+    fn place(&mut self, walk: &Walk<'_>, child: usize) -> Option<Affine> {
+        if let OwnPlace::NotAskedFor = self.place {
+            let usages = self.usages.iter();
+            let usages = usages.filter_map(|&o| walk.ps.occurrences.get(o));
+            let mut places = usages
+                .filter(|o| !o.placements.is_empty())
+                .map(|o| walk.occurrence(o, child).ok());
+            let first = places.next().flatten();
+            let one = first.filter(|_| places.all(|p| p == first));
+            self.place = one.map_or(OwnPlace::Unknown, OwnPlace::At);
+        }
+        match self.place {
+            OwnPlace::At(place) => Some(place),
+            OwnPlace::NotAskedFor | OwnPlace::Unknown => None,
+        }
+    }
 }
 
 /// The length factor of a representation that lists meshes or mapped items, as the bits of the
@@ -783,6 +1188,25 @@ struct Placed {
     others: Vec<(PlacedBody, bool)>,
     /// The shapes that lack something.
     lacking: Vec<LackingShape>,
+    /// The main shapes that list an item the file does not have.
+    dangling: Vec<DanglingItem>,
+    /// Those that a limit left bodies out of.
+    cut: Vec<(usize, Kinds<bool>)>,
+}
+
+impl Placed {
+    /// Notes that no representation of `part` is walked for `instance`, as a limit is met: it lacks
+    /// the bodies `main` has for the part ([`Bringing::main`]), of the kinds that the walk
+    /// `places`.
+    fn skipped(&mut self, instance: usize, part: usize, main: &[Kinds<bool>], places: Kinds<bool>) {
+        let mut cut = main.get(part).copied().unwrap_or_default();
+        for (cut, places) in cut.iter_mut().zip(places) {
+            *cut &= places;
+        }
+        if cut != [false; 3] {
+            self.cut.push((instance, cut));
+        }
+    }
 }
 
 /// Representations whose items are in one place together.
@@ -821,16 +1245,97 @@ fn same_unit(a: Unit, b: Unit) -> bool {
     }
 }
 
+/// `ps` as it was once read, and its usages (entity ids) that were not: every higher usage was one
+/// more child, one that is left out now among them, and an instance of several types was read by its
+/// first, which seldom has the parts, so its part was a root. `None` where nothing was read
+/// otherwise. It is only for the places of the bodies ([`old_tree`]): what it alone has gets no node.
+///
+/// perf: one more pass over the instances for a file with such a record.
+pub(crate) fn once_read(
+    ex: &Exchange,
+    ps: &ProductStructure,
+) -> Option<(ProductStructure, BTreeSet<u64>)> {
+    let kind = |e: &Record| {
+        let kind = occurrence_kind(e.name())?;
+        (e.name() != "QUANTIFIED_ASSEMBLY_COMPONENT_USAGE").then_some(kind)
+    };
+    // Those of one type that are no higher ones are read, or not, as they were.
+    let otherwise = |id: u64| {
+        ex.get(id).is_some_and(|e| {
+            occurrence_of(e).is_some_and(|now| {
+                now == OccurrenceKind::SpecifiedHigherUsage || e.is_complex() || kind(e).is_none()
+            })
+        })
+    };
+    let read = ps.occurrences.iter().map(|o| o.entity);
+    if !read
+        .chain(ps.left_out.iter().filter_map(P21Error::id))
+        .any(otherwise)
+    {
+        return None;
+    }
+    let definitions = ps.definitions.iter().enumerate();
+    let definitions: BTreeMap<u64, usize> = definitions.map(|(i, d)| (d.entity, i)).collect();
+    let now: BTreeMap<u64, &Occurrence> = ps.occurrences.iter().map(|o| (o.entity, o)).collect();
+    let mut used = vec![false; ps.definitions.len()];
+    let mut occurrences = Vec::new();
+    let all = ex.in_id_order();
+    for (id, e) in all.iter() {
+        let Some(kind) = kind(e) else { continue };
+        let part = |at: usize| definitions.get(&e.params().get(at)?.as_ref_id()?).copied();
+        let (parent, child) = (part(3), part(4));
+        if let Some(used) = child.and_then(|c| used.get_mut(c)) {
+            *used = true;
+        }
+        let Some((parent, child)) = parent.zip(child) else {
+            continue;
+        };
+        occurrences.push(match now.get(&id) {
+            Some(&o) => Occurrence {
+                higher: None,
+                ..o.clone()
+            },
+            None => Occurrence {
+                entity: id,
+                kind,
+                id: String::new(),
+                name: String::new(),
+                description: String::new(),
+                parent,
+                child,
+                reference_designator: None,
+                higher: None,
+                quantity: None,
+                placements: Vec::new(),
+            },
+        });
+    }
+    let mut not_read: BTreeSet<u64> = now.into_keys().collect();
+    for o in &occurrences {
+        not_read.remove(&o.entity);
+    }
+    let roots = used.iter().enumerate().filter(|(_, used)| !**used);
+    let then = ProductStructure {
+        roots: roots.map(|(i, _)| i).collect(),
+        occurrences,
+        ..ps.clone()
+    };
+    Some((then, not_read))
+}
+
 /// Numbers the bodies `tree` places by their places in `whole` ([`PlacedBody::number`]), and adds
 /// those only `whole` places in one of its instances. `whole` is what [`old_tree`] gives of the
 /// file with the layers of its composite parts for parts. `lengths` is what both were made with;
 /// `alternatives` says which of the representations it is given for each definition are of an
 /// alternative of that (entity ids); it is asked once, for the shapes that `tree` has not met.
+/// `not_read` has the usages that `whole` has not ([`once_read`]): the part of the first of them was
+/// the root it has.
 pub(crate) fn number_as(
     tree: &mut ProductTree,
     whole: ProductTree,
     lengths: &Lengths,
     alternatives: impl FnOnce(&BTreeMap<u64, BTreeSet<u64>>) -> Alternatives,
+    not_read: &BTreeSet<u64>,
 ) {
     let definition = |t: &ProductTree, part: usize| t.parts.get(part).map(|p| p.definition);
     // Each instance of `whole` by its part, the occurrence that places it and its parent.
@@ -849,7 +1354,11 @@ pub(crate) fn number_as(
             Some(parent) => of.get(&(parent, by, definition(tree, i.part))),
             None => of.get(&(None, by, definition(tree, i.part))),
         }
-        .copied();
+        .copied()
+        .or_else(|| {
+            let root = of.get(&(None, None, definition(tree, i.part))).copied();
+            root.filter(|r| by.is_some_and(|by| not_read.contains(&by)) && !now.contains_key(r))
+        });
         if let Some(same) = same {
             now.insert(same, at);
         }
@@ -877,7 +1386,12 @@ pub(crate) fn number_as(
         Some(mm.to_bits())
     };
     let bodies = tree.placed.iter_mut().chain(&mut tree.alternatives);
-    for p in bodies.chain(&mut tree.placed_construction) {
+    let bodies = bodies.chain(&mut tree.placed_construction);
+    // The face-based models had none, and stand after all others in their own order.
+    let (mut face_based, others): (Vec<_>, Vec<_>) =
+        bodies.partition(|p| p.kind == BodyKind::FaceBasedSurfaceModel);
+    face_based.sort_by_key(|p| p.number);
+    for p in others.into_iter().chain(face_based) {
         p.number = match before.entry((p.instance, p.body, p.mapped_by.clone())) {
             Entry::Occupied(was)
                 if same_unit(unit(was.get().representation), unit(p.representation)) =>
@@ -926,6 +1440,11 @@ pub(crate) fn number_as(
     tree.placed_layers = left;
 }
 
+/// Whether `item` is a `FACE_BASED_SURFACE_MODEL`.
+pub(crate) const fn is_face_based(item: &Item) -> bool {
+    matches!(item.kind, ItemKind::Body(BodyKind::FaceBasedSurfaceModel))
+}
+
 /// What the walk of bodies has spent and said ([`Walk::rep`]).
 struct Reach<'a> {
     /// Representations walked, across the whole tree (the pin's `visits`). Once they are past
@@ -960,6 +1479,14 @@ struct Reach<'a> {
     meshes: Vec<PlacedMesh>,
     /// The first mapped item left out of the shape being walked.
     lacks: Option<u64>,
+    /// The first of them that may copy a solid, and a surface model.
+    lacks_body: [Option<u64>; 2],
+    /// The first item the shape being walked lists that is not in the file.
+    dangling: Option<u64>,
+    /// Whether a limit left a body out of the shape being walked.
+    cut: Kinds<bool>,
+    /// The bodies this walk places: the face-based models have one of their own.
+    places: Kinds<bool>,
     /// The first instance some meshes of which a limit may have left out.
     meshes_cut: Option<usize>,
     /// The mapped items of each mesh placed in the shape of the instance being walked, and itself
@@ -1012,7 +1539,8 @@ impl Reach<'_> {
         shape: Shape,
         reps: impl Iterator<Item = (usize, bool)>,
     ) -> Had {
-        if self.holders.is_empty() {
+        // Only a mesh gives way to what has it.
+        if self.holders.is_empty() || self.no_meshes {
             return Had::default();
         }
         if let Some(known) = self.known.get(&shape) {
@@ -1157,17 +1685,33 @@ impl Reach<'_> {
         }
     }
 
+    /// Turns to the face-based models, with nothing spent; what was said is not said again.
+    fn start_face_based(&mut self, no_others: bool) {
+        self.visits = 0;
+        self.looked_at = 0;
+        self.full = false;
+        self.no_bodies = [false, no_others];
+        self.no_meshes = true;
+        self.places = [false, false, true];
+        // The order of a shape's listings was found for the bodies and meshes of the first walk.
+        self.searches = Searches::new(MAX_SEARCHED);
+    }
+
     /// Whether no more bodies of the shape being walked can be placed.
     const fn no_more_bodies(&self) -> bool {
         let [main, others] = self.no_bodies;
         if self.of.1.alternative { others } else { main }
     }
 
-    /// Notes that the shape being walked lacks what `item`, a mapped item, copies, but where only a
-    /// sketch leads to it (`sketched`).
-    fn lacks(&mut self, sketched: bool, item: Option<u64>) {
-        if !sketched {
-            self.lacks = self.lacks.or(item);
+    /// Notes that the shape being walked lacks what `item`, a mapped item, copies, which may be a
+    /// body of `kinds`; but where only a sketch leads to it (`sketched`).
+    fn lacks(&mut self, sketched: bool, item: Option<u64>, kinds: Kinds<bool>) {
+        if sketched {
+            return;
+        }
+        self.lacks = self.lacks.or(item);
+        for (first, lacks) in self.lacks_body.iter_mut().zip(complete::either(kinds)) {
+            *first = first.or(item.filter(|_| lacks));
         }
     }
 
@@ -1184,6 +1728,20 @@ impl Reach<'_> {
             self.warnings
                 .push(ImportWarning::MappedItemLeftOut { item, why });
         }
+    }
+
+    /// Notes that a limit leaves bodies of `kinds` out of the shape being walked, those of them that
+    /// this walk places; but where only a sketch leads to them (`sketched`).
+    fn cut(&mut self, sketched: bool, kinds: Kinds<bool>) {
+        let kinds = kinds.into_iter().zip(self.places);
+        for (cut, (more, places)) in self.cut.iter_mut().zip(kinds) {
+            *cut |= more && places && !sketched;
+        }
+    }
+
+    /// Whether a limit is known to leave bodies of all of `kinds` out of the shape being walked.
+    fn has_cut(&self, kinds: Kinds<bool>) -> bool {
+        self.cut.iter().zip(kinds).all(|(cut, of)| *cut || !of)
     }
 
     fn say(&mut self, w: ImportWarning) {
@@ -1458,12 +2016,16 @@ fn borrowed(ps: &ProductStructure, related: &Related, lengths: &Lengths) -> Borr
 }
 
 pub(crate) struct Walk<'a> {
+    /// The shapes kept apart from the parts' main ones.
+    pub alternatives: &'a Alternatives,
     pub ps: &'a ProductStructure,
     /// The representations that are one shape.
-    related: &'a Related,
+    pub related: &'a Related,
     /// The shapes mapped items can copy: an alternative of a part is another than its main one,
     /// related to it or not ([`shapes::apart`]).
     copies: Copies,
+    /// Which representations have a body.
+    bringing: &'a Bringing,
     lengths: &'a Lengths,
     /// The length factor of a shape whose own context names no length unit ([`borrowed`]).
     borrowed: BTreeMap<u64, f64>,
@@ -1576,7 +2138,7 @@ impl Walk<'_> {
                 }
                 for item in &r.items {
                     match &item.kind {
-                        ItemKind::Body(_) => {
+                        ItemKind::Body(_) if !is_face_based(item) => {
                             bodies += 1;
                             if bodies > MAX_VISITS {
                                 return None;
@@ -1809,13 +2371,24 @@ impl Walk<'_> {
                 self.rep(rep, world, &mut Vec::new(), sketched, instance, out, reach);
             }
             reach.place_waiting();
+            let [solid, sheet] = core::mem::take(&mut reach.lacks_body);
             if let Some(item) = reach.lacks.take() {
                 let root = shape.and_then(|root| self.ps.representations.get(root));
                 lists.lacking.push(LackingShape {
                     instance,
                     alternative: root.map(|r| r.entity),
                     item,
+                    solid,
+                    sheet,
                 });
+            }
+            // What an alternative lacks is in no total.
+            let item = reach.dangling.take().filter(|_| shape.is_none());
+            let item = item.map(|item| DanglingItem { instance, item });
+            lists.dangling.extend(item);
+            let cut = core::mem::take(&mut reach.cut);
+            if cut != [false; 3] && shape.is_none() {
+                lists.cut.push((instance, cut));
             }
         }
     }
@@ -1842,11 +2415,13 @@ impl Walk<'_> {
             return;
         };
         if reach.enters_no_more() {
+            reach.cut(sketched, self.bringing.representation(rep));
             return;
         }
         let sketched = sketched || self.constructs(rep);
         if via.len() > MAX_ASSEMBLY_DEPTH {
-            reach.lacks(sketched, via.last().copied());
+            let kinds = self.bringing.representation(rep);
+            reach.lacks(sketched, via.last().copied(), kinds);
             // Said of each once, as `too_deep` lets each shape come here once.
             let fault = P21Error::from(Limit::TooDeep {
                 id: r.entity,
@@ -1858,6 +2433,7 @@ impl Walk<'_> {
         }
         reach.visits += 1;
         if reach.visits > MAX_VISITS {
+            reach.cut(sketched, self.bringing.representation(rep));
             reach.meshes_cut.get_or_insert(instance);
             reach.say(ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(
                 Limit::TooManyInstances {
@@ -1867,19 +2443,35 @@ impl Walk<'_> {
             ))));
             return;
         }
+        if !sketched {
+            reach.dangling = reach.dangling.or_else(|| self.bringing.absent(rep));
+        }
         let unit = reach.unit(r.entity);
-        for item in self.items.get(rep).map_or(&[][..], Vec::as_slice) {
+        let items = self.items.get(rep).map_or(&[][..], Vec::as_slice);
+        for (at, item) in items.iter().enumerate() {
             reach.looked_at += 1;
             if reach.ends(r.entity, instance) {
+                for item in items.iter().skip(at) {
+                    reach.cut(sketched, self.bringing.item(self.ps, item));
+                }
                 return;
             }
             match &item.kind {
-                ItemKind::Body(_) if reach.no_more_bodies() && self.ps.construction.is_empty() => {}
+                ItemKind::Body(kind)
+                    if reach.no_more_bodies() && self.ps.construction.is_empty() =>
+                {
+                    let kinds = complete::is(*kind);
+                    if !reach.has_cut(kinds)
+                        && !reach.bodies.contains_key(&placed_as(via, item.entity))
+                    {
+                        reach.cut(sketched, kinds);
+                    }
+                }
                 ItemKind::Body(kind) => {
                     if reach.ended.is_none() && out.len() + reach.again >= MAX_PLACED {
                         reach.ended = Some(out.len());
                     }
-                    let key: Vec<u64> = via.iter().copied().chain([item.entity]).collect();
+                    let key = placed_as(via, item.entity);
                     reach.again += usize::from(reach.bodies.contains_key(&key));
                     let first = reach.bodies.get(&key).copied();
                     let by_sketch = first.and_then(|at| out.get(at)).map(|(_, by)| *by);
@@ -1889,9 +2481,11 @@ impl Walk<'_> {
                     }
                     if by_sketch.is_none() {
                         if reach.no_more_bodies() {
+                            reach.cut(sketched, complete::is(*kind));
                             continue;
                         }
                         if out.len() >= MAX_PLACED {
+                            reach.cut(sketched, complete::is(*kind));
                             reach.say(ImportWarning::BodiesLeftOut { limit: MAX_PLACED });
                             // The main shapes, the alternatives and the meshes have a limit each.
                             let [main, others] = &mut reach.no_bodies;
@@ -1919,22 +2513,25 @@ impl Walk<'_> {
                 }
                 ItemKind::Mapped { map, target } => {
                     let Some(m) = self.ps.maps.get(*map) else {
-                        reach.lacks(sketched, Some(item.entity));
+                        reach.lacks(sketched, Some(item.entity), [true; 3]);
                         continue;
                     };
                     let Some(placed) = mapped(world, target, &m.origin, item.entity) else {
-                        reach.lacks(sketched, Some(item.entity));
+                        let kinds = self.bringing.item(self.ps, item);
+                        reach.lacks(sketched, Some(item.entity), kinds);
                         reach.leave_out(rep, item.entity, || MappedFault::NotFinite);
                         continue;
                     };
                     // A shape that nests too deep has nothing to say a second time.
                     let of = self.copies.shape(m.representation);
                     if via.len() == MAX_ASSEMBLY_DEPTH && !reach.too_deep.insert(of) {
-                        reach.lacks(sketched, Some(item.entity));
+                        let kinds = self.bringing.item(self.ps, item);
+                        reach.lacks(sketched, Some(item.entity), kinds);
                         continue;
                     }
                     // Nothing it copies is walked: no search, and nothing to hold.
                     if reach.enters_no_more() {
+                        reach.cut(sketched, self.bringing.item(self.ps, item));
                         continue;
                     }
                     let searches = &mut reach.searches;
@@ -1974,7 +2571,8 @@ impl Walk<'_> {
                     via.pop();
                 }
                 ItemKind::Unread(why) => {
-                    reach.lacks(sketched, Some(item.entity));
+                    let kinds = self.bringing.item(self.ps, item);
+                    reach.lacks(sketched, Some(item.entity), kinds);
                     reach.leave_out(rep, item.entity, || MappedFault::Unread(why.clone()));
                 }
                 // A mesh: `items` has no other item that holds no body.
@@ -2013,11 +2611,11 @@ impl Walk<'_> {
         let Some(first) = self.read_in(id).filter(|&first| first != rep) else {
             return *world;
         };
-        let here = match self.lengths.of(rep) {
+        let here = match self.lengths.of_any(rep) {
             Some(Err(fault)) => Some(self.borrowed.get(&rep).copied().ok_or(*fault)),
             here => here.copied(),
         };
-        match (here, self.lengths.of(first)) {
+        match (here, self.lengths.of_any(first)) {
             (Some(Err(fault)), _) => World::Unplaced(Unplaced::Units {
                 representation: rep,
                 fault,
@@ -2031,6 +2629,11 @@ impl Walk<'_> {
             _ => *world,
         }
     }
+}
+
+/// What [`Reach::bodies`] has of body `body` reached through the mapped items `via`.
+fn placed_as(via: &[u64], body: u64) -> Vec<u64> {
+    via.iter().copied().chain([body]).collect()
 }
 
 /// Where the mapped item `entity` puts what its map holds, `world` being where the item's own
@@ -2172,13 +2775,25 @@ mod tests {
         assert_eq!(numbers(&cut), [(10, 0)]);
         // The count cut short, for a tree that is not.
         let mut tree = all.clone();
-        number_as(&mut tree, cut.clone(), &lengths, |_| Alternatives::new());
+        number_as(
+            &mut tree,
+            cut.clone(),
+            &lengths,
+            |_| Alternatives::new(),
+            &BTreeSet::new(),
+        );
         assert_eq!(tree.old_places, OldPlaces::Unknown);
         let past = [(10, 0), (11, MAX_PLACED), (12, MAX_PLACED + 1)];
         assert_eq!(numbers(&tree), past);
         // And the other way round: what the tree left out has its place beside it.
         let mut tree = cut;
-        number_as(&mut tree, all, &lengths, |_| Alternatives::new());
+        number_as(
+            &mut tree,
+            all,
+            &lengths,
+            |_| Alternatives::new(),
+            &BTreeSet::new(),
+        );
         assert_eq!(tree.old_places, OldPlaces::Counted(3));
         let left: Vec<_> = tree
             .placed_layers
@@ -2217,6 +2832,76 @@ mod tests {
         // A unit that is not known is that of no other.
         assert!(one(None, None));
         assert!(!one(None, unit(1.0)));
+    }
+
+    /// A part whose shape is given as many representations, all said to be the same, has its
+    /// group gone through once, not once for each of them.
+    #[test]
+    fn the_shapes_of_a_part_are_gone_through_together() {
+        const MANY: usize = 1_000;
+        let mut text = String::from(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;
+#4=CARTESIAN_POINT('',(0.,0.,0.));
+#6=PRODUCT_DEFINITION('','',$,$);
+#7=PRODUCT_DEFINITION_SHAPE('','',#6);
+#9=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#4),$);
+",
+        );
+        for rep in 1000..1000 + MANY {
+            writeln!(
+                text,
+                "#{rep}=SHAPE_REPRESENTATION('',(#4),$);
+#{}=SHAPE_DEFINITION_REPRESENTATION(#7,#{rep});",
+                rep + 5000
+            )
+            .unwrap();
+            if rep > 1000 {
+                writeln!(
+                    text,
+                    "#{}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{},#{rep});",
+                    rep + 9000,
+                    rep - 1
+                )
+                .unwrap();
+            }
+        }
+        text += "ENDSEC;\nEND-ISO-10303-21;\n";
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let ps = scx_p21::product::read(&ex).unwrap();
+        assert_eq!(ps.definitions[0].shapes.len(), MANY);
+        let related = Related::new(|e| ex.get(e), &ps);
+        let walk = walk(&ps, &related);
+        let given = shapes::given(&ps, &ps.definitions[0], walk.related, walk.alternatives);
+        assert_eq!(given.len(), MANY);
+        assert_eq!(related.looked(), MANY);
+        assert_eq!(construction::items(&walk, &ex).0.len(), 1);
+        assert_eq!(related.looked(), 2 * MANY);
+    }
+
+    /// A walk of `ps`, `related` with what is one shape in it.
+    fn walk<'a>(ps: &'a ProductStructure, related: &'a Related) -> Walk<'a> {
+        static NONE: Lengths = Lengths {
+            bodies: LengthOf::new(),
+            meshes: LengthOf::new(),
+            others: LengthOf::new(),
+        };
+        static NO_MESHES: BTreeMap<u64, u64> = BTreeMap::new();
+        static NO_ALTERNATIVES: Alternatives = Alternatives::new();
+        static NOTHING: Bringing = Bringing::NONE;
+        Walk {
+            alternatives: &NO_ALTERNATIVES,
+            ps,
+            copies: Copies::new(related, &[]),
+            bringing: &NOTHING,
+            related,
+            lengths: &NONE,
+            borrowed: BTreeMap::new(),
+            read_in: BTreeMap::new(),
+            meshes: &NO_MESHES,
+            items: Vec::new(),
+            steps: core::sync::atomic::AtomicUsize::default(),
+        }
     }
 
     /// What stands past the depth is marked in one go: a part's shape maps through 33
@@ -2267,18 +2952,8 @@ REPRESENTATION_CONTEXT('',''));
         let ps = scx_p21::product::read(&ex).unwrap();
         assert_eq!((ps.links.len(), ps.construction.len()), (MANY - 1, 1));
         let related = Related::new(|e| ex.get(e), &ps);
-        let walk = Walk {
-            ps: &ps,
-            copies: Copies::new(&related, &[]),
-            related: &related,
-            lengths: &Lengths::default(),
-            borrowed: BTreeMap::new(),
-            read_in: BTreeMap::new(),
-            meshes: &BTreeMap::new(),
-            items: Vec::new(),
-            steps: core::sync::atomic::AtomicUsize::default(),
-        };
-        let (items, warnings) = construction::items(&walk, &ex);
+        let walk = walk(&ps, &related);
+        let (items, _, warnings) = construction::items(&walk, &ex);
         assert_eq!(items.len(), 1);
         // The representations past the depth, each said once.
         assert_eq!(warnings.len(), MANY);

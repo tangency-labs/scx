@@ -101,7 +101,7 @@ impl<I> Pmi<I> {
         mut f: impl FnMut(&I) -> Result<Vec<J>, X>,
     ) -> (Pmi<J>, Vec<(Record, X)>) {
         let mut out = Pmi {
-            standard: self.standard,
+            standard: self.standard.clone(),
             general: self.general.clone(),
             ..Pmi::default()
         };
@@ -146,12 +146,18 @@ impl<I> Pmi<I> {
                     all(from).and_then(|from| Ok(Measured::Angle { from, to: all(to)? }))
                 }
             };
-            match measured {
-                Ok(measured) => out.dimensions.push(Dimension {
+            match measured.and_then(|m| Ok((m, all(&d.path)?))) {
+                Ok((measured, path)) => out.dimensions.push(Dimension {
                     measured,
+                    path,
                     value: d.value,
+                    bound: d.bound,
                     limits: d.limits.clone(),
+                    range: d.range,
+                    formats: d.formats,
+                    principle: d.principle,
                     qualifier: d.qualifier,
+                    modifiers: d.modifiers.clone(),
                     datum: d.datum.clone(),
                 }),
                 Err(x) => left.push((Record::Dimension(k), x)),
@@ -331,7 +337,6 @@ impl<X: Clone> Moved<X> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tolerance::Zone;
     use super::*;
 
     /// A note keeps to its record where records before it are left out, goes with the record's
@@ -401,14 +406,8 @@ mod tests {
     #[test]
     fn a_face_missing_or_named_twice_is_reported() {
         let tolerance = |items: Vec<u8>, lower: Vec<Tolerance<u8>>| Tolerance {
-            kind: ToleranceKind::Flatness,
-            name: String::new(),
-            value_mm: 0.1,
-            zone: Zone::Width,
-            material: None,
-            datums: Vec::new(),
-            items,
             lower,
+            ..Tolerance::new(ToleranceKind::Flatness, 0.1, items)
         };
         let pmi = Pmi {
             tolerances: vec![tolerance(vec![1], vec![tolerance(vec![2], vec![])])],

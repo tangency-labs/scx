@@ -119,7 +119,7 @@ fn a_part_may_have_notes_alone() {
     let NoteOn::Items(items) = &got.parts[0].pmi.notes[1].on else {
         panic!()
     };
-    assert_eq!(left, [(Record::Note(1), items[0])]);
+    assert_eq!(left, [(Record::Note(1), items[0].clone())]);
 }
 
 /// A part with notes states Table 17's four counts, each what the file has; one without states

@@ -37,13 +37,13 @@ use scx_num::frame::Sense;
 use scx_step::write::{BodyCause, Unwritable, geometry as step, layout, sheet};
 use scx_surface::Surface;
 
-use super::geometry::{self, Curve, Reach, Shape, V3};
+use super::geometry::{self, Curve, Reach, Shape, Sweep, V3};
 use super::{Body, EntityId, Identified, LengthUnit};
 use crate::error::QifError;
 use crate::uuid::Uuid;
 
 /// The numbers of a document's elements (`QIFIdType`), from 1.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Ids(u32);
 
 impl Ids {
@@ -88,6 +88,10 @@ pub(super) struct FaceOut {
     pub loops: Vec<u32>,
     pub has_outer: bool,
     pub turned: bool,
+    /// Whether it bounds a solid.
+    pub solid: bool,
+    /// `None` where the kernel does not know the face's region.
+    pub sweep: Option<Sweep>,
 }
 
 pub(super) struct ShellOut {
@@ -191,7 +195,7 @@ pub(super) fn add(
         _ => source.fail(c),
     })?;
     for (outer, voids) in items.solids {
-        let mut item = Item::new(m, ids, &source);
+        let mut item = Item::new(m, ids, &source, true);
         item.shell(Some(outer), &solid_faces(outer), true, "OUTER")?;
         for v in voids {
             item.shell(Some(v), &solid_faces(v), true, "INNER")?;
@@ -199,7 +203,7 @@ pub(super) fn add(
         item.finish("SOLID", Some(Entity::Region(outer.region().id())))?;
     }
     if !items.sheets.is_empty() || !items.pieces.is_empty() {
-        let mut item = Item::new(m, ids, &source);
+        let mut item = Item::new(m, ids, &source, false);
         for s in items.sheets {
             item.shell(Some(s), &sheet_faces(s), false, "UNKNOWN")?;
         }
@@ -264,11 +268,13 @@ struct Item<'m, 's> {
     edges: BTreeMap<EdgeId, u32>,
     vertices_off: BTreeMap<VertexId, Off>,
     edges_off: BTreeMap<EdgeId, Off>,
+    /// Whether its faces bound material.
+    solid: bool,
     out: BodyOut,
 }
 
 impl<'m, 's> Item<'m, 's> {
-    fn new(m: &'m mut Model, ids: &'m mut Ids, source: &'s Source<'s>) -> Self {
+    fn new(m: &'m mut Model, ids: &'m mut Ids, source: &'s Source<'s>, solid: bool) -> Self {
         Self {
             m,
             ids,
@@ -277,6 +283,7 @@ impl<'m, 's> Item<'m, 's> {
             edges: BTreeMap::new(),
             vertices_off: BTreeMap::new(),
             edges_off: BTreeMap::new(),
+            solid,
             out: BodyOut {
                 label: source.name.to_owned(),
                 form: "UNDEFINED",
@@ -400,6 +407,10 @@ impl<'m, 's> Item<'m, 's> {
                 off.others = off.others.max(moved);
             }
         }
+        let sweep = face
+            .uv_extent()
+            .or_else(|| face.uv_box())
+            .map(|uv| geometry::sweep(face.surface(), &shape, uv));
         let surface = self.ids.next()?;
         self.m.surfaces.push((surface, shape));
         let mut written = Vec::with_capacity(loops.len());
@@ -424,6 +435,8 @@ impl<'m, 's> Item<'m, 's> {
                 loops: written,
                 has_outer,
                 turned: natural_out != agrees,
+                solid: self.solid,
+                sweep,
             },
         });
         Ok(id)

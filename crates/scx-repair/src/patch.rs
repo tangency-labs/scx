@@ -27,7 +27,9 @@
 //! nested one way there, the group fails as one item, [`PatchCause::Nesting`].
 //!
 //! **The height field and MK11's patch.** Any other loop is filled as follows: four sides by
-//! [`scx_make::coons`] ([`Fill::Coons`]) when their corners are convex; any other loop that
+//! [`scx_make::coons`] ([`Fill::Coons`]) when their corners are convex, each turned by the
+//! sides' own tangents too, and each side is one piece (`takes_coons`), or one side does
+//! something between the field's stations that they do not show (`stations_see`); any other loop that
 //! stands as a height field over its plane by that field, the matched fill at G0
 //! ([`Fill::Matched`], the pin's `fill::fill_loop`, which the pin's `patch_edges` takes for
 //! every loop off a plane; row PF3248: the n-sided patch about its middles' mean folds over
@@ -178,10 +180,10 @@ use scx_brep::{
 use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
 use scx_forms::fill::linkage::surface_jet;
 use scx_make::{
-    ArcForm, CurvatureJump, InnerJoin, IsoAchieved, IsoLayout, IsoSpec, MatchedAcross, MatchedSpec,
-    MatchedStation, Neighbour, PatchError, PatchSide, RingBreak, RingEdge, Tangency, coons,
-    dome_loop, fill_matched, iso_fill, n_sided, n_sided_tangent, ring_breaks,
-    stands_as_height_field,
+    ArcForm, CurvatureJump, FIRST_SIDE_STATIONS, InnerJoin, IsoAchieved, IsoLayout, IsoSpec,
+    MatchedAcross, MatchedSpec, MatchedStation, Neighbour, PatchError, PatchSide, RingBreak,
+    RingEdge, Tangency, coons, dome_loop, fill_matched_held, iso_fill, n_sided, n_sided_tangent,
+    ring_breaks, stands_as_height_field,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -1065,9 +1067,11 @@ struct Placed {
     matched: Option<Matched>,
     /// An isoparametric fill's figures.
     iso: Option<IsoAchieved>,
-    /// What the patch's faces owe beyond its fill's own: on a plain G0 loop off a plane (not
-    /// Coons), [`Owed::HeightFieldRoute`] for the sampled route decision, and
-    /// [`Owed::PinRetry`] where the n-sided patch was made after the height field refused
+    /// What the patch's faces owe beyond its fill's own: on a plain G0 loop off a plane read
+    /// for the height field (any but four convex sides [`takes_coons`] gives a Coons patch at
+    /// once), [`Owed::HeightFieldRoute`] for the sampled route decision, whichever patch it
+    /// led to, and [`Owed::PinRetry`] where the patch, Coons on four convex sides and n-sided
+    /// on others, was made after the height field refused
     /// (the pin's `patch_loop` fallback to its general fill, RD88); on an isoparametric fill
     /// asked G2, G3 or G4, [`Owed::IsoOrderJump`] for its seams' order-k jumps.
     owed: Vec<Owed>,
@@ -1350,18 +1354,23 @@ fn place(
         .ok()
         .filter(|_| plain && convex_corners(&sides));
     // Any other plain G0 loop (no points, no crown: both taken above) that stands as a height
-    // field over its plane is that field, the pin's `fill::fill_loop` (row PF3248); the
-    // n-sided patch below only where it does not, decided before any fill.
+    // field over its plane is that field, the pin's `fill::fill_loop` (row PF3248), and so are
+    // four convex sides a Coons patch does not suit ([`takes_coons`], row PF9354) and whose
+    // course the field's stations show ([`stations_see`]). Below, only
+    // where it does not (half a round post's side, whose Coons patch is the side itself), the
+    // Coons patch on four convex sides and the n-sided patch on others, decided before any fill.
     // Owed::PinRetry, the pin's own retry (`kernel::fill::patch_loop`): a loop that passes the height-field
     // test but whose field misses the loop at every grid (MatchShort, a steep rim), or is
-    // found no height field at a denser round (NotHeightField), takes the n-sided patch, the
-    // stand-in for the pin's `general_fill` (`Err(SplineError::Unsupported(_)) if crown ==
+    // found no height field at a denser round (NotHeightField), takes the patch below, the
+    // Coons patch or the stand-in for the pin's `general_fill` (`Err(SplineError::Unsupported(_)) if crown ==
     // 0.0`), owing Owed::PinRetry on its faces (RD88, removal PF3278). Nothing is drafted before the fill
     // refuses, so the patch starts from the same draft.
-    // sampled: the route (height field or n-sided patch) is the height-field test's answer at
-    // its stations (Owed::HeightFieldRoute), owed by either patch.
+    // sampled: the route (height field, or the Coons or n-sided patch) is the height-field
+    // test's answer at its stations (Owed::HeightFieldRoute), owed by whichever is made.
     let mut owed = Vec::new();
-    if plain && four.is_none() {
+    let coons_at_once =
+        four.is_some() && (takes_coons(&sides) || !stations_see(&sides, fill_tolerance(body)));
+    if plain && !coons_at_once {
         owed.push(Owed::HeightFieldRoute);
         match place_matched(body, t, runs, face_sides, asked, doc, budget, stop) {
             Ok(Some(mut placed)) => {
@@ -1377,6 +1386,8 @@ fn place(
                     ),
                 ..
             })) => owed.insert(0, Owed::PinRetry),
+            // A field no grid of which holds the loop between its stations (OffFill) is refused:
+            // the pin has no such refusal, so none of its retries follows one.
             Err(e) => return Err(e),
         }
     }
@@ -1971,16 +1982,33 @@ fn place_matched(
         points,
         crown,
     };
-    let fill = fill_matched(n, &mut stations, &spec, budget, stop)
-        .map_err(|e| failed(e, edges.clone()))?;
-    let field = Field {
-        surface: fill.surface,
+    // A grid is taken where each edge's certified gap on it is within the tolerance: its
+    // stations alone miss what the field does between them (a slot across a hollow top met
+    // 1.09e-5 at each and stood 1.12e-5 off between two), and the next grid holds it.
+    // perf: a fill is certified once per grid that meets its stations, one in most loops.
+    let field_of = |fill: &scx_make::MatchedFill| Field {
+        surface: fill.surface.clone(),
         origin: fill.origin,
         along: fill.axes[0],
         normal: fill.normal,
         counter_clockwise: fill.counter_clockwise,
     };
-    let (face, raised) = held_to_runs(body, t, runs, field, face_sides, tol, doc, budget, stop)?;
+    let mut on: Option<Result<OnRuns, Fail>> = None;
+    let mut held = |fill: &scx_make::MatchedFill, budget: &mut Budget, stop: &Stop| {
+        let got = gaps_on(body, runs, field_of(fill), tol, doc, budget, stop);
+        let off = matches!(got, Err(Fail::Item(PatchCause::OffFill { .. })));
+        on = Some(got);
+        Ok(!off)
+    };
+    let fill = fill_matched_held(n, &mut stations, &spec, &mut held, budget, stop);
+    let (fill, on) = match (fill, on) {
+        (Ok(fill), Some(Ok(on))) => (fill, on),
+        // Its own failure, or the last grid's gap where every grid past it fell short too.
+        (Ok(_) | Err(PatchError::Unsupported(_)), Some(Err(e))) => return Err(e),
+        (Err(e), _) => return Err(failed(e, edges)),
+        (Ok(_), None) => return Err(defect()),
+    };
+    let (face, raised) = held_to_runs(t, runs, on, face_sides, doc, budget, stop)?;
     Ok(Some(Placed {
         fill: Fill::Matched,
         faces: vec![face],
@@ -2197,7 +2225,8 @@ fn place_dome(
         normal: made.normal,
         counter_clockwise: made.counter_clockwise,
     };
-    let (face, raised) = held_to_runs(body, t, runs, field, face_sides, tol, doc, budget, stop)?;
+    let on = gaps_on(body, runs, field, tol, doc, budget, stop)?;
+    let (face, raised) = held_to_runs(t, runs, on, face_sides, doc, budget, stop)?;
     Ok(Placed {
         fill: Fill::Dome,
         faces: vec![face],
@@ -2232,21 +2261,25 @@ struct Field {
     counter_clockwise: bool,
 }
 
-/// `field` as a face of `t` on the edges of `runs`: each edge's pcurve is its projection onto the
-/// field's plane, its gap on the field certified, at most `tol`, and the edge raised to it where
-/// it is past the edge's reach. Returns the face and the raises.
-#[allow(clippy::too_many_arguments)]
-fn held_to_runs(
+/// A field's surface as the face of a loop has it, and each run's use of it ([`gaps_on`]).
+struct OnRuns {
+    surface: Surface,
+    given: Vec<Given>,
+    /// Each run's certified gap on the surface.
+    gaps: Vec<f64>,
+}
+
+/// `field` against the edges of `runs`: each edge's pcurve is its projection onto the field's
+/// plane, its gap on the field certified. A gap past `tol` is [`PatchCause::OffFill`].
+fn gaps_on(
     body: &Brep,
-    t: &mut Draft,
     runs: &[Run],
     field: Field,
-    face_sides: [scx_brep::ShellId; 2],
     tol: f64,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(FaceId, Vec<Raise>), Fail> {
+) -> Result<OnRuns, Fail> {
     let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
     let zone = doc.resolution().zone();
     // The loop runs counter-clockwise about the face's front where it runs so about the
@@ -2272,7 +2305,7 @@ fn held_to_runs(
         .and_then(|f| Chart::new(f, Sense::Forward, ChartKind::Plane).ok())
         .ok_or_else(defect)?;
     let mut given = Vec::with_capacity(runs.len());
-    let mut raised = Vec::new();
+    let mut gaps = Vec::with_capacity(runs.len());
     for r in runs {
         let edge = body.edge(r.edge).ok_or_else(defect)?;
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -2317,6 +2350,34 @@ fn held_to_runs(
             interval: *interval,
             bound: certified_gap(need),
         });
+        gaps.push(need);
+    }
+    Ok(OnRuns {
+        surface,
+        given,
+        gaps,
+    })
+}
+
+/// The surface of `on` as a face of `t` on the edges of `runs`, each edge raised to its gap
+/// where that is past the edge's reach. Returns the face and the raises.
+fn held_to_runs(
+    t: &mut Draft,
+    runs: &[Run],
+    on: OnRuns,
+    face_sides: [scx_brep::ShellId; 2],
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(FaceId, Vec<Raise>), Fail> {
+    let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
+    let OnRuns {
+        surface,
+        given,
+        gaps,
+    } = on;
+    let mut raised = Vec::new();
+    for (r, need) in runs.iter().zip(gaps) {
         raise_to(t, Entity::Edge(r.edge), need, doc.resolution(), &mut raised)?;
     }
     let seq = vec![runs.iter().map(|r| (r.edge, r.sense)).collect::<Vec<_>>()];
@@ -2821,6 +2882,206 @@ fn join_in(
     })
 }
 
+/// Whether a Coons patch suits the loop of four sides whose corners are convex
+/// ([`convex_corners`]): it takes its shape from the sides' own derivatives, where the height
+/// field reads their points alone. Where it does not, a loop that stands as a height field is
+/// that field; one that does not, or whose stations every grid of the field misses, is a Coons
+/// patch still.
+///
+/// - At a corner its two partials are the two sides' tangents. Where a side runs on into the
+///   next (a slot's half circle into its straight side) they lie on one line, and the patch
+///   has no normal there; where the loop turns back the other way (an end wider than the
+///   slot) it folds across its rim. The points round such a corner still bound one height
+///   field, so the loop needs no corner to be filled. Every corner must turn the loop's way,
+///   seen on its plane, by more than [`CORNER_TURN_DEG`] and less than half a turn
+///   ([`Turn::Convex`]). A cusp, where the loop turns straight back, stays a Coons corner,
+///   refused by name ([`PatchCause::FlatCorner`]).
+/// - Its net holds the knots of both sides of a pair. Two traced intersection curves facing
+///   each other (the rims a slot's two ends cut in a hollow top) carry the same divisions a
+///   rounding apart, so the net had spans `7e-16` wide, a crease to the check at each. The
+///   field has no knot of theirs. Every side must be one piece ([`one_piece`]).
+///
+/// Elsewhere the loop is the pin's height field, as the pin fills every loop off a plane.
+///
+/// Both tests are choices of a fill, not of its shape: the two fills differ inside one rim, so
+/// a loop resized until a corner passes a degree, or a side given a knot that leaves its curve
+/// as it was, can change its fill and with it the patch's inside.
+fn takes_coons(sides: &[(&Curve, Extent1d, Sense)]) -> bool {
+    let run = |&(c, i, sense): &(&Curve, Extent1d, Sense), end: bool| {
+        let (s, from) = if end == (sense == Sense::Forward) {
+            (i.max(), Approach::Below)
+        } else {
+            (i.min(), Approach::Above)
+        };
+        (c.point(s), c.jet::<1>(s, from).d[0] * sense.sign())
+    };
+    let n = sides.len();
+    let corners: Vec<Point3> = sides.iter().map(|s| run(s, false).0).collect();
+    let Some(normal) = corner_normal(&corners).normalized().map(UnitVec3::as_vec) else {
+        return false;
+    };
+    let turns = (0..n).all(|k| {
+        let (Some(a), Some(b)) = (sides.get((k + n - 1) % n), sides.get(k)) else {
+            return false;
+        };
+        let on = |d: Vec3| (d - normal * d.dot(normal)).normalized();
+        let (Some(arrive), Some(leave)) = (on(run(a, true).1), on(run(b, false).1)) else {
+            return false;
+        };
+        matches!(
+            Turn::of(arrive.as_vec(), leave.as_vec(), normal),
+            Turn::Convex | Turn::Cusp
+        )
+    });
+    turns && sides.iter().all(|(c, i, _)| one_piece(c, *i))
+}
+
+/// The Newell normal of the polygon `corners`, not of unit length: the sum of the cross
+/// products of its corners, each read from the first. Read from the origin, the products of a
+/// loop far from it round the normal away (a 10 mm loop at `2^29` had its turned by 11
+/// degrees), and the loop's reading would change where the body is moved.
+fn corner_normal(corners: &[Point3]) -> Vec3 {
+    let zero = Vec3::new(0.0, 0.0, 0.0);
+    let Some(&first) = corners.first() else {
+        return zero;
+    };
+    let next = corners.iter().cycle().skip(1);
+    corners
+        .iter()
+        .zip(next)
+        .fold(zero, |sum, (&a, &b)| sum + (a - first).cross(b - first))
+}
+
+/// How a loop turns at a corner, seen on its plane ([`Turn::of`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Turn {
+    /// The loop's way, by more than [`CORNER_TURN_DEG`] and less than half a turn.
+    Convex,
+    /// By at most [`CORNER_TURN_DEG`] either way: the sides run on into each other.
+    On,
+    /// The other way, by more than [`CORNER_TURN_DEG`] and less than half a turn.
+    Reflex,
+    /// Straight back, by half a turn to the rounding of the two tangents.
+    Cusp,
+}
+
+impl Turn {
+    /// The turn from the unit tangent `arrive` to the unit tangent `leave`, both on the plane
+    /// of the unit `normal`, about which the loop runs counter-clockwise.
+    fn of(arrive: Vec3, leave: Vec3, normal: Vec3) -> Self {
+        // The sine of a turn within the rounding of two unit vectors, their cross product and
+        // the normal: a turn this close to half a turn has no side to read.
+        const ROUNDING: f64 = 64.0 * f64::EPSILON;
+        let sine = arrive.cross(leave).dot(normal);
+        let back = arrive.dot(leave) < 0.0;
+        let least = if back {
+            ROUNDING
+        } else {
+            scx_num::fmath::sin(CORNER_TURN_DEG.to_radians())
+        };
+        if sine > least {
+            Self::Convex
+        } else if sine < -least {
+            Self::Reflex
+        } else if back {
+            Self::Cusp
+        } else {
+            Self::On
+        }
+    }
+}
+
+/// Whether the height field's first stations ([`FIRST_SIDE_STATIONS`]) show the course of every
+/// side to `tol`: between two of them the side stays by its chord as the stations beside say
+/// it does. The field knows a side by its stations alone. A bump narrower than their step is
+/// nowhere on its first grids, which run straight under it, and is past the finest too, so
+/// four convex sides with one are a Coons patch, which carries the sides' own curves, chosen
+/// here before any grid is tried.
+///
+/// - What the stations say: how far each stands off the chord of its two neighbours. On a
+///   side bending evenly that is four times its rise over the chord of one step, so a side
+///   is let rise by the whole of it, the larger at a step's two ends. A side running on from
+///   straight to round, or bending over, is well within.
+/// - What the side does: an estimate from above, the largest distance of its control points over the step
+///   from that chord (it lies in their hull; weights positive).
+///
+/// Lines and conics bend evenly and have nothing between stations. A piece that cannot be cut
+/// out is left to the field, as a loop of any other shape is.
+fn stations_see(sides: &[(&Curve, Extent1d, Sense)], tol: f64) -> bool {
+    sides.iter().all(|(c, i, _)| match c {
+        Curve::Nurbs(_) => rises_unseen(c, *i).is_none_or(|by| by <= tol),
+        _ => true,
+    })
+}
+
+/// An estimate, to select the fill by, of the most by which `curve` over a step between two of its
+/// stations rises off the step's chord past what the stations beside say ([`stations_see`]), in
+/// mm; `None` where a step cannot be cut out of it. In exact arithmetic the control points of a
+/// piece of positive weights bound it from above; the cut and the distances here are rounded, so
+/// this certifies nothing about `curve`.
+fn rises_unseen(curve: &Curve, over: Extent1d) -> Option<f64> {
+    let count = FIRST_SIDE_STATIONS;
+    #[allow(clippy::cast_precision_loss)]
+    let at = |k: usize| {
+        if k == count {
+            over.max()
+        } else {
+            over.min() + (over.max() - over.min()) * (k as f64 / count as f64)
+        }
+    };
+    let stations: Vec<Point3> = (0..=count).map(|k| curve.point(at(k))).collect();
+    // How far each station stands off its neighbours' chord; the side's two ends have one.
+    let mut stands = vec![0.0f64];
+    stands.extend(stations.windows(3).filter_map(|w| match w {
+        [a, p, b] => Some(off_chord(*p, *a, *b)),
+        _ => None,
+    }));
+    stands.push(0.0);
+    let mut most = 0.0f64;
+    for (k, (ends, says)) in stations.windows(2).zip(stands.windows(2)).enumerate() {
+        let (&[a, b], &[before, after]) = (ends, says) else {
+            return None;
+        };
+        let Ok(Curve::Nurbs(step)) = curve.restrict(Extent1d::new(at(k), at(k + 1))?) else {
+            return None;
+        };
+        if step.weights().is_some_and(|w| w.iter().any(|&w| w <= 0.0)) {
+            return None;
+        }
+        let rise = step
+            .points()
+            .iter()
+            .map(|p| off_chord(Point3::from_array(*p), a, b))
+            .fold(0.0, f64::max);
+        most = most.max(rise - before.max(after));
+    }
+    Some(most)
+}
+
+/// The distance of `p` from the segment `a` to `b`.
+fn off_chord(p: Point3, a: Point3, b: Point3) -> f64 {
+    let (d, v) = (b - a, p - a);
+    let along = d.dot(d);
+    let t = if along > 0.0 {
+        (v.dot(d) / along).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (v - d * t).length()
+}
+
+/// Whether `curve` is one piece over `within`: a NURBS curve with no knot inside it, or any
+/// other curve.
+fn one_piece(curve: &Curve, within: Extent1d) -> bool {
+    match curve {
+        Curve::Nurbs(c) => !c
+            .knots()
+            .iter()
+            .any(|&x| x > within.min() && x < within.max()),
+        _ => true,
+    }
+}
+
 /// Whether the loop's corners (each side's start, run in its sense) turn one way about their
 /// Newell normal, each turn's sign proved in intervals: a convex polygon. A Coons patch
 /// blends its corners bilinearly, and the bilinear map of a quadrilateral is one to one only
@@ -2836,13 +3097,7 @@ fn convex_corners(sides: &[(&Curve, Extent1d, Sense)]) -> bool {
         .collect();
     let n = corners.len();
     let at = |k: usize| corners.get(k % n).copied();
-    let mut normal = Vec3::new(0.0, 0.0, 0.0);
-    for k in 0..n {
-        let (Some(a), Some(b)) = (at(k), at(k + 1)) else {
-            return false;
-        };
-        normal += Vec3::from(a.to_array()).cross(Vec3::from(b.to_array()));
-    }
+    let normal = corner_normal(&corners);
     // Each turn's sign is proved in intervals (EC2b): a turn within rounding of straight is
     // not convex, and the four-sided loop takes the n-sided patch, which does not fold.
     let ivl = |p: Point3| [p.x, p.y, p.z].map(Ivl::from);
@@ -3141,6 +3396,100 @@ mod tests {
                     assert_eq!(ends(&cut, sense), want, "{base} {sense:?}");
                 }
             }
+        }
+    }
+
+    /// A straight side from `a` to `b`, one span on `[0, 1]`.
+    fn straight(a: Point3, b: Point3) -> Curve {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![a.to_array(), b.to_array()];
+        Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into())
+    }
+
+    /// The loop of `(0, 0, 0)`, `(10, 0, 0)`, `(10, 10, 2)`, `(0, 10, 2)`, moved by `by` along
+    /// each axis: straight sides, but the second a cubic Bezier leaving its corner towards
+    /// `leave` (its second control point).
+    fn bent(leave: [f64; 3], by: f64) -> [Curve; 4] {
+        let p = |[x, y, z]: [f64; 3]| Point3::new(x + by, y + by, z + by);
+        let [a, b] = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]].map(p);
+        let [c, d] = [[10.0, 10.0, 2.0], [0.0, 10.0, 2.0]].map(p);
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = [b, p(leave), p([10.0, 9.0, 2.0]), c].map(Point3::to_array);
+        let cubic = NurbsCurve::new(knots, net.to_vec(), None).unwrap();
+        [
+            straight(a, b),
+            Curve::Nurbs(cubic.into()),
+            straight(c, d),
+            straight(d, a),
+        ]
+    }
+
+    /// Whether a loop takes a Coons patch, and whether its corners are convex.
+    fn read(curves: &[Curve; 4]) -> (bool, bool) {
+        let on = Extent1d::new(0.0, 1.0).unwrap();
+        let sides: Vec<_> = curves.iter().map(|c| (c, on, Sense::Forward)).collect();
+        (takes_coons(&sides), convex_corners(&sides))
+    }
+
+    /// How a loop is filled does not hang on where it lies: the corner turns by 2.8 degrees
+    /// (sine 0.0490), and every coordinate moved by `2^29` leaves each difference exact.
+    #[test]
+    fn a_loop_far_from_the_origin_is_read_as_at_it() {
+        for by in [0.0, FAR_AWAY, -FAR_AWAY] {
+            assert_eq!(read(&bent([10.5, 0.0, 0.125], by)), (true, true), "{by}");
+        }
+    }
+
+    const FAR_AWAY: f64 = 536_870_912.0;
+
+    /// The bent side's corner turned by `degrees` on the loop's plane, whose normal is
+    /// `(0, -1, 5)` to its length: the first side arrives along x, `(0, 5, 1)` is a quarter
+    /// turn on.
+    fn turned(degrees: f64) -> [f64; 3] {
+        let (s, c) = scx_num::fmath::sin_cos(degrees.to_radians());
+        let across = s / 26.0f64.sqrt();
+        [10.0 + c, 5.0 * across, across]
+    }
+
+    /// A corner is one from a turn of a degree on, either side of it told apart.
+    #[test]
+    fn a_corner_turns_by_more_than_a_degree() {
+        for by in [0.0, FAR_AWAY] {
+            for (degrees, coons) in [
+                (0.0, false),
+                (0.99, false),
+                (1.01, true),
+                (90.0, true),
+                (-0.99, false),
+                (-1.01, false),
+                (-90.0, false),
+            ] {
+                let got = read(&bent(turned(degrees), by));
+                assert_eq!(got, (coons, true), "{degrees} degrees, {by}");
+            }
+        }
+    }
+
+    /// Up to half a turn a corner turns the loop's way, past it the other way, however near:
+    /// the sign is read, not a band about it. Straight back is neither, a cusp, which stays
+    /// with the Coons patch that refuses it by name.
+    #[test]
+    fn a_corner_near_a_reversal_is_read_by_its_side() {
+        // The bent side leaves below the first: a turn of -179.6 degrees (sine -0.00766).
+        let past = [9.5, -1.0 / 256.0, 0.0];
+        for by in [0.0, FAR_AWAY] {
+            assert_eq!(read(&bent(past, by)), (false, true), "{by}");
+        }
+        for off in [1.0, 0.5, 1e-3, 1e-9] {
+            assert!(read(&bent(turned(180.0 - off), 0.0)).0, "{off} short");
+            assert!(!read(&bent(turned(-180.0 + off), 0.0)).0, "{off} past");
+        }
+        assert!(read(&bent([9.5, 0.0, 0.0], 0.0)).0, "a cusp");
+        let (x, up) = (Vec3::X, Vec3::Z);
+        assert_eq!(Turn::of(x, x * -1.0, up), Turn::Cusp);
+        assert_eq!(Turn::of(x, x, up), Turn::On);
+        for (sine, want) in [(1e-9, Turn::Convex), (-1e-9, Turn::Reflex)] {
+            assert_eq!(Turn::of(x, Vec3::new(-1.0, sine, 0.0), up), want);
         }
     }
 }

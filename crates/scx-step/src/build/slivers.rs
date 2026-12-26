@@ -419,23 +419,27 @@ impl Reading<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Option<(Curve, Extent1d)> {
-        let (curve, [s, t]) = self.edge_feet(edge, budget, stop)?;
+        let (curve, [s, t], _) = self.edge_feet(edge, budget, stop)?;
         Some((curve, Extent1d::new(s.min(t), s.max(t))?))
     }
 
-    /// [`Self::edge_span`]'s curve and the feet of its first and last point.
+    /// [`Self::edge_span`]'s curve, the feet of the edge's first and last point along it, and
+    /// whether the edge runs the curve's way.
     fn edge_feet(
         &mut self,
         edge: u64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Option<(Curve, [f64; 2])> {
+    ) -> Option<(Curve, [f64; 2], bool)> {
         let p = self.ex.get(edge)?.record("EDGE_CURVE")?;
         let (a, z) = (p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?);
         let same = p.get(4)?.as_bool()?;
         let read = self.reader.curve(p.get(3)?.as_ref_id()?).ok()?;
         let (curve, _) = crate::geom::edge_curve(&read).ok()?;
         let [pa, pz] = [self.vertex_at(a)?, self.vertex_at(z)?];
+        let near = self.asm.allowance();
+        let run = crate::geom::trims::run(&read, &curve, [pa, pz], same, near, budget, stop);
+        let same = run.ok()?.same;
         let (from, to) = if same { (pa, pz) } else { (pz, pa) };
         let foot = |q: Point3, budget: &mut Budget| {
             curve
@@ -467,7 +471,7 @@ impl Reading<'_> {
                 return None;
             }
         }
-        Some((curve, [s, t]))
+        Some((curve, [s, t], same))
     }
 
     /// Whether `edge`, whose two `VERTEX_POINT`s are written at one point, is a line from that
@@ -476,7 +480,7 @@ impl Reading<'_> {
     /// excursion between samples), so its feet prove nothing.
     fn zero_length(&mut self, edge: u64, budget: &mut Budget, stop: &Stop) -> bool {
         self.edge_feet(edge, budget, stop)
-            .is_some_and(|(c, [s, t])| matches!(c, Curve::Line(_)) && s == t)
+            .is_some_and(|(c, [s, t], _)| matches!(c, Curve::Line(_)) && s == t)
     }
 
     /// How `face` collapses, where it is a sliver: one loop of edges, the long ones in pairs,
@@ -677,8 +681,7 @@ impl Reading<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Option<bool> {
-        let same = self.ex.get(a)?.record("EDGE_CURVE")?.get(4)?.as_bool()?;
-        let (curve, [s, t]) = self.edge_feet(a, budget, stop)?;
+        let (curve, [s, t], same) = self.edge_feet(a, budget, stop)?;
         // The curve runs from the edge's start to its end where `same`; the loop runs the
         // edge's way where `forward`, and its bound's where the bound's sense is true.
         let along = (same == forward) == *face.loop_senses.first()?;
@@ -704,7 +707,7 @@ impl Reading<'_> {
         } else {
             run.cross(*normal)
         };
-        let (cb, [sb, tb]) = self.edge_feet(b, budget, stop)?;
+        let (cb, [sb, tb], _) = self.edge_feet(b, budget, stop)?;
         let over = Extent1d::new(sb.min(tb), sb.max(tb))?;
         let q = match cb.invert_within(m, Some(&over), budget, stop).ok()? {
             scx_num::invert::Inversion::Inside(f) => cb.point(f.at),
@@ -858,8 +861,7 @@ impl Reading<'_> {
 
     /// The `EDGE_CURVE` as it runs ([`Run`]).
     fn run(&mut self, edge: u64, budget: &mut Budget, stop: &Stop) -> Option<Run> {
-        let same = self.ex.get(edge)?.record("EDGE_CURVE")?.get(4)?.as_bool()?;
-        let (curve, [s, t]) = self.edge_feet(edge, budget, stop)?;
+        let (curve, [s, t], same) = self.edge_feet(edge, budget, stop)?;
         Run::new(curve, [s, t], same)
     }
 

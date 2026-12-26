@@ -47,6 +47,8 @@ mod assembly;
 #[path = "write/attributes.rs"]
 mod attributes;
 
+#[path = "write/ball_rims.rs"]
+mod ball_rims;
 #[path = "write/everything.rs"]
 mod everything;
 #[path = "write/general.rs"]
@@ -61,6 +63,8 @@ mod pmi;
 mod same_file;
 #[path = "write/symbols.rs"]
 mod symbols;
+#[path = "write/weights.rs"]
+mod weights;
 
 type V = [f64; 3];
 
@@ -647,12 +651,12 @@ fn a_whole_sphere_is_written_bounded_by_its_pole() {
 
 /// SolidCraft's `whole_spheres_are_written_bounded_by_a_pole_and_read_back` and
 /// `spheres_with_a_hole_are_written_as_they_were` (#36265): a ball, a hollow ball and a ball
-/// void in a box have a pole for each whole sphere's bound; a sphere with a hole keeps its
-/// edges, whether the hole misses the seam (its rim is a loop of its own) or cuts it, and so
-/// does a ball on a rod. A drilled ball is a ring `h` high each way, `4/3 pi h^3`, its sphere
-/// `4 pi R h` and its wall `4 pi r h`.
+/// void in a box have a pole for each whole sphere's bound; a sphere whose hole misses the seam
+/// (its rim is a loop of its own) keeps its edges, and so does a ball on a rod. One whose hole
+/// cuts the seam has a pole too (#417, [`ball_rims`]). A drilled ball is a ring `h` high each way,
+/// `4/3 pi h^3`, its sphere `4 pi R h` and its wall `4 pi r h`.
 #[test]
-fn only_whole_spheres_are_bounded_by_a_pole() {
+fn spheres_with_no_hole_clear_of_their_seam_are_bounded_by_a_pole() {
     let o = at([0.0; 3]);
     let op = |a: &Brep, b: &Brep, how| run(|cx| boolean(a, b, how, cx)).unwrap().body;
     let rod = |z: V, from: f64| {
@@ -715,7 +719,7 @@ fn only_whole_spheres_are_bounded_by_a_pole() {
             op(&ball(&o, big), &rod(x, -20.0), sub_),
             ring,
             2,
-            0,
+            1,
         ),
         (
             "ball on a rod",

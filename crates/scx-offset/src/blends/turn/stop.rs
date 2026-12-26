@@ -8,7 +8,7 @@ use super::{AskSize, BlendWhy, Brep, Carried, Done, FaceId, OffsetError, Surface
 use scx_brep::{EdgeId, EdgeShape, Origin, Origins};
 use scx_curve::Curve;
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 struct End {
     face: FaceId,
@@ -296,46 +296,97 @@ fn kept_corners(body: &Brep, face: FaceId) -> usize {
     corners.len()
 }
 
-/// Whether the round `c` was cut off by the wider round `r` at a corner whose third edge is
-/// rounded too, with no round of the corner itself: two rim rounds that stop at an upright one.
-/// Put back together, `c` and `r` would share a corner round the body did not have, so `c` is
-/// put back after `r` (row PF9431). Two rounds beside a sharp third edge are mitred, and go
-/// together. Read of the body alone: the sizes asked for may already be others.
-fn stops_at(body: &Brep, c: &Carried, r: &Carried) -> bool {
+/// The faces beside each face asked for: across its ends, and along its sides. A face is gone
+/// round once, however many rounds are held against it.
+struct Beside<'a> {
+    body: &'a Brep,
+    read: BTreeMap<FaceId, [BTreeSet<FaceId>; 2]>,
+}
+
+impl Beside<'_> {
+    fn of(&mut self, id: FaceId, along: bool) -> &BTreeSet<FaceId> {
+        let body = self.body;
+        let [ends, sides] = self.read.entry(id).or_insert_with(|| {
+            let [mut ends, mut sides] = [BTreeSet::new(), BTreeSet::new()];
+            if let Some(f) = body.face(id) {
+                for e in f.uses().map(scx_brep::Use::edge) {
+                    let set = if crate::blends::rules(f.surface(), e.shape()) {
+                        &mut sides
+                    } else {
+                        &mut ends
+                    };
+                    set.extend(e.fins().map(|n| n.face).filter(|&n| n != id));
+                }
+            }
+            [ends, sides]
+        });
+        if along { sides } else { ends }
+    }
+}
+
+/// Whether one of the cylindrical `rounds` stops at another ([`stops`]), so that they come off a
+/// layer at a time. Each is read between the two flats its sides run along; one that has other
+/// sides is passed over.
+pub(crate) fn a_round_stops(body: &Brep, rounds: &BTreeSet<FaceId>) -> bool {
+    let mut beside = Beside {
+        body,
+        read: BTreeMap::new(),
+    };
+    let supports = |&id: &FaceId| {
+        let sides: Vec<_> = beside.of(id, true).iter().copied().collect();
+        Some((id, <[FaceId; 2]>::try_from(sides).ok()?))
+    };
+    let rounds: Vec<_> = rounds.iter().filter_map(supports).collect();
+    !stops(body, &rounds).is_empty()
+}
+
+/// The pairs `(c, r)` of `rounds`, each given with its supports, where the round `c` was cut off by the wider round `r` at a
+/// corner whose third edge is rounded too, with no round of the corner itself: two rim rounds
+/// that stop at an upright one. Put back together, `c` and `r` would share a corner round the
+/// body did not have, so `c` is put back after `r` (row PF9431). Two rounds beside a sharp third
+/// edge are mitred, and go together. Read of the body alone: the sizes asked for may already be
+/// others.
+fn stops(body: &Brep, rounds: &[(FaceId, [FaceId; 2])]) -> BTreeSet<(FaceId, FaceId)> {
     let cylinder = |id| match body.face(id).map(scx_brep::Face::surface) {
         Some(Surface::Cylinder(k)) => Some(k.radius()),
         _ => None,
     };
-    let (Some(own), Some(other)) = (cylinder(c.face), cylinder(r.face)) else {
-        return false;
+    let rounds: Vec<_> = rounds
+        .iter()
+        .filter_map(|&(id, on)| Some((id, on, cylinder(id)?)))
+        .collect();
+    let mut beside = Beside {
+        body,
+        read: BTreeMap::new(),
     };
-    let Some(&shared) = c.supports.iter().find(|s| r.supports.contains(s)) else {
-        return false;
-    };
-    // The faces across a round's ends, or along its sides.
-    let peers = |id: FaceId, along: bool| -> BTreeSet<FaceId> {
-        let Some(f) = body.face(id) else {
-            return BTreeSet::new();
-        };
-        f.uses()
-            .map(scx_brep::Use::edge)
-            .filter(|e| crate::blends::rules(f.surface(), e.shape()) == along)
-            .flat_map(|e| e.fins().map(|n| n.face))
-            .filter(|&n| n != id)
-            .collect()
-    };
-    let ends = peers(r.face, false);
-    let third = |t: FaceId| {
-        let sides = peers(t, true);
-        let mut others = c.supports.iter().chain(&r.supports);
-        others.all(|s| *s == shared || sides.contains(s))
-    };
-    own < other
-        && ends.contains(&c.face)
-        && peers(c.face, false).contains(&r.face)
-        && ends
-            .iter()
-            .any(|&t| t != c.face && cylinder(t).is_some() && third(t))
+    let mut found = BTreeSet::new();
+    for &(c, below, own) in &rounds {
+        for &(r, beyond, other) in &rounds {
+            if own >= other {
+                continue;
+            }
+            let Some(&shared) = below.iter().find(|s| beyond.contains(s)) else {
+                continue;
+            };
+            if !beside.of(r, false).contains(&c) || !beside.of(c, false).contains(&r) {
+                continue;
+            }
+            let thirds: Vec<_> = beside
+                .of(r, false)
+                .iter()
+                .copied()
+                .filter(|&t| t != c && cylinder(t).is_some())
+                .collect();
+            if thirds.into_iter().any(|t| {
+                let sides = beside.of(t, true);
+                let mut walls = below.iter().chain(&beyond);
+                walls.all(|s| *s == shared || sides.contains(s))
+            }) {
+                found.insert((c, r));
+            }
+        }
+    }
+    found
 }
 
 /// The blends taken off first and put back last, those they stand on, and those that
@@ -362,10 +413,12 @@ pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'
     // A named chamfer can also stop on the round. Its other two
     // supports are planar, but it needs the end of the cylinder
     // before its trim or its triangular termination can be rebuilt.
-    // A rim round stands on the wider upright round it stops at ([`stops_at`]).
+    // A rim round stands on the wider upright round it stops at ([`stops`]).
+    let rounds: Vec<_> = carried.iter().map(|c| (c.face, c.supports)).collect();
+    let stops = stops(body, &rounds);
     if carried.len() > 1
         && carried.iter().any(|c| {
-            carried.iter().any(|r| stops_at(body, c, r))
+            stops.iter().any(|&(rim, _)| rim == c.face)
                 || matches!(c.size, AskSize::Chamfer(_))
                 || matches!(
                     body.face(c.face).map(scx_brep::Face::surface),
@@ -382,9 +435,9 @@ pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'
         // ([`kept_corners`]) is of their layer: it stands on what they stand on.
         let depends = |c: &Carried, on: &BTreeSet<FaceId>| {
             if supported(c, on)
-                || carried
+                || stops
                     .iter()
-                    .any(|r| on.contains(&r.face) && stops_at(body, c, r))
+                    .any(|(rim, round)| *rim == c.face && on.contains(round))
             {
                 return true;
             }

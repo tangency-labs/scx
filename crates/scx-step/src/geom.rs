@@ -12,7 +12,7 @@
 //! `swept` module), and an offset of an exact analytic basis its closed form; a procedural
 //! one waits as the file's kind. Nothing is approximated without a record. A `SURFACE_CURVE` or `SEAM_CURVE` is its 3-D
 //! curve, and a `TRIMMED_CURVE` its basis: an edge is bounded by its vertices, never by the
-//! file's trims, and the file's `PCURVE`s are not read (the writer gives each use its
+//! file's trims, and which way it runs along the basis the `trims` module says; the file's `PCURVE`s are not read (the writer gives each use its
 //! exact pcurve).
 //!
 //! Frames follow ISO 10303-42: Z is the axis (+Z when absent), X the reference direction
@@ -38,10 +38,12 @@ use scx_surface::{
 
 use crate::import::{GeomCause, Waits};
 
+pub(crate) mod bounded;
 mod breaks;
 pub(crate) mod circle;
 pub(crate) mod round_cone;
 mod swept;
+pub(crate) mod trims;
 pub(crate) use swept::Halves;
 #[cfg(test)]
 mod swept_truth;
@@ -115,7 +117,8 @@ fn surface_err(e: SurfaceError) -> NotMade {
     NotMade::Bad(GeomCause::Surface(e))
 }
 
-/// The analytic curve an edge's geometry names.
+/// The analytic curve an edge's geometry names: a `TRIMMED_CURVE`'s whole basis, run the
+/// basis's way ([`trims::runs_as_made`] says whether the file's curve runs so too).
 pub(crate) fn curve(c: &geom::Curve) -> Result<Curve, NotMade> {
     Ok(match c {
         geom::Curve::Line { origin, vector } => {

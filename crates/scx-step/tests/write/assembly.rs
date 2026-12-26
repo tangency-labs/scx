@@ -48,20 +48,20 @@ fn each_part_of_an_assembly_gets_its_own_notes_symbols_and_general_tolerances_ba
     let first = Pmi {
         datums: vec![Datum {
             letters: "A".into(),
-            items: vec![bottom],
+            items: vec![bottom.clone()],
         }],
         tolerances: vec![frame(
             ToleranceKind::Flatness,
             "F1",
             0.05,
             false,
-            vec![bottom],
+            vec![bottom.clone()],
         )],
         notes: vec![
             Note::new("FIRST PART\nDEBURR ALL EDGES", NoteOn::Part),
-            Note::new("SAME TEXT", NoteOn::Items(vec![top])),
+            Note::new("SAME TEXT", NoteOn::Items(vec![top.clone()])),
             Note::new("ON THE DATUM", NoteOn::Record(Record::Datum(0))),
-            Note::of_symbol(&rough, NoteOn::Items(vec![side])).unwrap(),
+            Note::of_symbol(&rough, NoteOn::Items(vec![side.clone()])).unwrap(),
         ],
         general: vec![General::new("ISO 22081", "0.5")],
         overall: vec![frame(
@@ -84,9 +84,15 @@ fn each_part_of_an_assembly_gets_its_own_notes_symbols_and_general_tolerances_ba
     let second = Pmi {
         datums: vec![Datum {
             letters: "A".into(),
-            items: vec![top],
+            items: vec![top.clone()],
         }],
-        tolerances: vec![frame(ToleranceKind::Flatness, "F2", 0.1, false, vec![top])],
+        tolerances: vec![frame(
+            ToleranceKind::Flatness,
+            "F2",
+            0.1,
+            false,
+            vec![top.clone()],
+        )],
         notes: vec![
             Note::new("SAME TEXT", NoteOn::Items(vec![bottom, side])),
             Note::new("SECOND PART", NoteOn::Part),
@@ -234,7 +240,15 @@ fn each_part_of_an_assembly_gets_its_own_notes_symbols_and_general_tolerances_ba
     let [(p, first), (q, second)] = &again[..] else {
         panic!()
     };
-    let alone = |pmi: &Pmi<On>| pmi.map(|o| Ok::<_, ()>(vec![On { body: 0, ..*o }])).0;
+    let alone = |pmi: &Pmi<On>| {
+        pmi.map(|o| {
+            Ok::<_, ()>(vec![On {
+                body: 0,
+                ..o.clone()
+            }])
+        })
+        .0
+    };
     let bodies = [&imp.built[*p].body, &imp.built[*q].body];
     let w2 = assembly(bodies, [alone(first), alone(second)]);
     let ex2 = parse(&w2.into_parts().0.text).unwrap().exchange;

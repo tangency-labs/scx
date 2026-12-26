@@ -21,8 +21,10 @@ use scx_p21::product::{
 };
 use scx_p21::{Exchange, P21Error};
 
+use crate::curves::{self, CurveSetKind, MAX_CURVE_SETS, PlacedCurves};
 use crate::products::{Walk, World, composed, frame, mapped};
 use crate::report::{ImportWarning, MappedFault};
+use crate::shapes;
 use crate::unused::{CURVES, SURFACES};
 use crate::{Unplaced, tessellated};
 
@@ -117,10 +119,15 @@ pub struct ConstructionItem {
 
 /// The construction geometry of `walk`'s file by part, in the order of the parts, then of the
 /// representations as they are tied, then of their items; what is tied to no part comes last.
-pub(crate) fn items(walk: &Walk<'_>, ex: &Exchange) -> (Vec<ConstructionItem>, Vec<ImportWarning>) {
+/// With it, in the same order, the sets of curves the parts' own shapes list.
+pub(crate) fn items(
+    walk: &Walk<'_>,
+    ex: &Exchange,
+) -> (Vec<ConstructionItem>, Vec<PlacedCurves>, Vec<ImportWarning>) {
     let ps = walk.ps;
-    if ps.construction.is_empty() {
-        return (Vec::new(), Vec::new());
+    let curves = curves::any(ps);
+    if ps.construction.is_empty() && !curves {
+        return Default::default();
     }
     let mut ties: Vec<Vec<(usize, Tie<'_>)>> = vec![Vec::new(); ps.representations.len()];
     let links = ps.links.iter().enumerate();
@@ -154,9 +161,13 @@ pub(crate) fn items(walk: &Walk<'_>, ex: &Exchange) -> (Vec<ConstructionItem>, V
         maps: maps(ps, &unlocated),
         unlocated,
         out: Vec::new(),
+        sets: Vec::new(),
+        curves: Vec::new(),
         seen: BTreeSet::new(),
         reached: vec![false; ps.representations.len()],
         listed: BTreeSet::new(),
+        sets_listed: BTreeSet::new(),
+        alternative: false,
         too_deep: BTreeSet::new(),
         cut: Vec::new(),
         unmapped: BTreeSet::new(),
@@ -164,29 +175,59 @@ pub(crate) fn items(walk: &Walk<'_>, ex: &Exchange) -> (Vec<ConstructionItem>, V
         reach: Reach::default(),
     };
     let world = World::Placed(Affine::IDENTITY);
-    for (part, definition) in ps.definitions.iter().enumerate() {
-        if list.reach.full {
-            break;
-        }
-        list.of_part(Some(part));
-        let mut reps: Vec<usize> = Vec::new();
-        for &shape in &definition.shapes {
-            reps.extend(walk.shape_of(shape));
-        }
-        reps.sort_unstable();
-        reps.dedup();
-        for rep in reps {
-            list.shape(rep, &world, &mut Vec::new());
-        }
-    }
-    list.of_part(None);
-    list.leave_cut();
-    for &rep in &ps.construction {
-        if list.reached.get(rep) == Some(&false) {
-            list.construction(rep, &world, &mut Vec::new());
+    if !ps.construction.is_empty() {
+        list.parts();
+        // What another one places is listed where that puts it, whichever stands first in the
+        // file. What is left then is placed by one another, in a ring: the first of it starts.
+        let placed = list.placed_by_others();
+        for rings in [false, true] {
+            for &rep in &ps.construction {
+                if list.reached.get(rep) == Some(&false)
+                    && (rings || placed.get(rep) == Some(&false))
+                {
+                    list.construction(rep, &world, &mut Vec::new());
+                    list.leave_cut();
+                }
+            }
         }
     }
-    (list.out, list.reach.warnings)
+    let mut warnings = core::mem::take(&mut list.reach).warnings;
+    if curves {
+        // By a walk with a limit of its own, so that curves take nothing from the geometry above.
+        // perf: a file with both goes through its parts' shapes twice.
+        let of_sketches =
+            core::mem::replace(&mut list.reached, vec![false; ps.representations.len()]);
+        list.too_deep.clear();
+        list.sets = sets(ps);
+        list.parts();
+        for rep in 0..list.sets.len() {
+            if list.reached.get(rep) == Some(&false)
+                && of_sketches.get(rep) == Some(&false)
+                && list.sets.get(rep).is_some_and(|s| !s.is_empty())
+            {
+                list.curves(rep, &world, &[]);
+            }
+        }
+        warnings.append(&mut list.reach.warnings);
+    }
+    (list.out, list.curves, warnings)
+}
+
+/// The sets of curves each representation that is no construction geometry lists, by their
+/// places in it.
+fn sets(ps: &ProductStructure) -> Vec<Vec<usize>> {
+    let reps = ps.representations.iter().enumerate();
+    reps.map(|(rep, r)| {
+        if ps.construction.binary_search(&rep).is_ok() {
+            return Vec::new();
+        }
+        let items = r.items.iter().enumerate();
+        items
+            .filter(|(_, i)| CurveSetKind::of_item(&i.kind).is_some())
+            .map(|(k, _)| k)
+            .collect()
+    })
+    .collect()
 }
 
 /// The mapped items of each representation, by their places in it.
@@ -240,6 +281,9 @@ struct Reach {
     warnings: Vec<ImportWarning>,
 }
 
+/// An item, the mapped items it is reached through and where it was placed.
+type Listed = (u64, Vec<u64>, Place);
+
 /// The walk that lists construction geometry, from a part's own shape.
 struct List<'a, 'w> {
     walk: &'w Walk<'a>,
@@ -251,13 +295,21 @@ struct List<'a, 'w> {
     /// What each mapped item whose placement cannot be read maps, by its representation.
     unlocated: BTreeMap<(usize, u64), usize>,
     out: Vec<ConstructionItem>,
+    /// The sets of curves of each representation, by their places in it; empty while the
+    /// construction geometry is listed.
+    sets: Vec<Vec<usize>>,
+    curves: Vec<PlacedCurves>,
     /// The representations gone through for the part, each through its mapped items and where it
     /// was placed.
     seen: BTreeSet<(usize, Vec<u64>, Place)>,
     /// The representations gone through for any part.
     reached: Vec<bool>,
     /// The items listed for the part, each through its mapped items and where it was placed.
-    listed: BTreeSet<(u64, Vec<u64>, Place)>,
+    listed: BTreeSet<Listed>,
+    /// The sets of curves listed for it likewise, each with whether an alternative lists it.
+    sets_listed: BTreeSet<(bool, Listed)>,
+    /// Whether the shape gone through is an alternative.
+    alternative: bool,
     /// The representations (entity ids) said to be too deep.
     too_deep: BTreeSet<u64>,
     /// The same (indices), as far as they are not gone through another way.
@@ -269,10 +321,32 @@ struct List<'a, 'w> {
 }
 
 impl List<'_, '_> {
+    /// Goes through the shapes of every part, and leaves the walk at no part.
+    fn parts(&mut self) {
+        let (walk, world) = (self.walk, World::Placed(Affine::IDENTITY));
+        for (part, definition) in walk.ps.definitions.iter().enumerate() {
+            if self.reach.full {
+                break;
+            }
+            self.of_part(Some(part));
+            let mut reps = shapes::given(walk.ps, definition, walk.related, walk.alternatives);
+            reps.retain(|g| !g.sketched);
+            reps.sort_unstable_by_key(|g| g.rep);
+            for given in reps {
+                self.alternative = given.alternative;
+                self.shape(given.rep, &world, &mut Vec::new());
+            }
+            self.alternative = false;
+        }
+        self.of_part(None);
+        self.leave_cut();
+    }
+
     fn of_part(&mut self, part: Option<usize>) {
         self.part = part;
         self.seen.clear();
         self.listed.clear();
+        self.sets_listed.clear();
     }
 
     /// Whether the walk goes into `rep`: not a second time the same way to the same place, not too deep, and not
@@ -315,21 +389,51 @@ impl List<'_, '_> {
                 Some(reached) if !*reached => *reached = true,
                 _ => continue,
             }
-            open.extend(self.ties.get(rep).into_iter().flatten().map(|(to, _)| *to));
-            let ps = self.walk.ps;
-            let Some(r) = ps.representations.get(rep) else {
-                continue;
-            };
-            for at in self.maps.get(rep).into_iter().flatten() {
-                let to = r.items.get(*at).and_then(|i| match &i.kind {
-                    ItemKind::Mapped { map, .. } => Some(ps.maps.get(*map)?.representation),
-                    _ => self.unlocated.get(&(rep, i.entity)).copied(),
-                });
-                open.extend(to);
-            }
             // Each is marked once, so its own neighbours are enough.
-            open.extend(self.walk.joined(rep));
+            self.behind(rep, &mut open);
         }
+    }
+
+    /// Adds to `open` what `rep` leads to directly: what is tied to it, what its mapped items
+    /// place and what is the same as it.
+    fn behind(&self, rep: usize, open: &mut Vec<usize>) {
+        open.extend(self.ties.get(rep).into_iter().flatten().map(|(to, _)| *to));
+        self.mapped_from(rep, open);
+        open.extend(self.walk.joined(rep));
+    }
+
+    /// Adds to `open` the representations the mapped items of `rep` place.
+    fn mapped_from(&self, rep: usize, open: &mut Vec<usize>) {
+        let ps = self.walk.ps;
+        let Some(r) = ps.representations.get(rep) else {
+            return;
+        };
+        for at in self.maps.get(rep).into_iter().flatten() {
+            open.extend(r.items.get(*at).and_then(|i| match &i.kind {
+                ItemKind::Mapped { map, .. } => Some(ps.maps.get(*map)?.representation),
+                _ => self.unlocated.get(&(rep, i.entity)).copied(),
+            }));
+        }
+    }
+
+    /// Of the construction geometry not gone through yet, what a mapped item of another of it
+    /// leads to.
+    fn placed_by_others(&self) -> Vec<bool> {
+        let mut open = Vec::new();
+        for &rep in &self.walk.ps.construction {
+            if self.reached.get(rep) == Some(&false) {
+                self.mapped_from(rep, &mut open);
+            }
+        }
+        let mut placed = vec![false; self.reached.len()];
+        while let Some(rep) = open.pop() {
+            match placed.get_mut(rep) {
+                Some(placed) if !*placed => *placed = true,
+                _ => continue,
+            }
+            self.behind(rep, &mut open);
+        }
+        placed
     }
 
     fn entity(&self, rep: usize) -> u64 {
@@ -367,7 +471,11 @@ impl List<'_, '_> {
         if self.is_construction(rep) || !self.enters(rep, world, via) {
             return;
         }
-        self.tied(rep, world, via);
+        if self.sets.is_empty() {
+            self.tied(rep, world, via);
+        } else {
+            self.curves(rep, world, via);
+        }
         for k in 0..self.maps.get(rep).map_or(0, Vec::len) {
             if self.reach.full {
                 return;
@@ -376,6 +484,45 @@ impl List<'_, '_> {
             if let Some(&at) = at {
                 self.mapped(rep, at, world, via, false);
             }
+        }
+    }
+
+    /// The sets of curves `rep`, one of a part's own shape placed by `world`, lists.
+    fn curves(&mut self, rep: usize, world: &World, via: &[u64]) {
+        let Some(r) = self.walk.ps.representations.get(rep) else {
+            return;
+        };
+        for k in 0..self.sets.get(rep).map_or(0, Vec::len) {
+            if self.reach.full {
+                return;
+            }
+            let at = self.sets.get(rep).and_then(|s| s.get(k));
+            let Some(item) = at.and_then(|at| r.items.get(*at)) else {
+                continue;
+            };
+            let placement = self.walk.sized(item.entity, r.entity, world);
+            let set = (item.entity, via.to_vec(), place(&placement));
+            if !self.sets_listed.insert((self.alternative, set)) {
+                self.visits(r.entity);
+                continue;
+            }
+            if self.curves.len() >= MAX_CURVE_SETS {
+                let said = ImportWarning::CurveSetsLeftOut {
+                    limit: MAX_CURVE_SETS,
+                };
+                if !self.reach.warnings.contains(&said) {
+                    self.reach.warnings.push(said);
+                }
+                return;
+            }
+            self.curves.push(PlacedCurves {
+                entity: item.entity,
+                part: self.part,
+                representation: r.entity,
+                alternative: self.alternative,
+                mapped_by: via.to_vec(),
+                placement,
+            });
         }
     }
 

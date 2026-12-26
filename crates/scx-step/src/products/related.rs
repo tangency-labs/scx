@@ -68,6 +68,12 @@ impl Related {
         self.group.get(rep).copied().unwrap_or(rep)
     }
 
+    /// [`Self::group`] without going on through construction geometry, each of which is a group of
+    /// its own.
+    pub(crate) fn own_group(&self, rep: usize) -> usize {
+        self.own.group(rep)
+    }
+
     /// The representations a relationship relates to `rep`.
     pub(crate) fn links(&self, rep: usize) -> &[usize] {
         self.links.get(rep).map_or(&[][..], Vec::as_slice)
@@ -110,6 +116,12 @@ impl Related {
     #[cfg(test)]
     pub(crate) fn looked_at(&self, more: usize) {
         self.looked_at.fetch_add(more, Ordering::Relaxed);
+    }
+
+    /// How many have been looked at.
+    #[cfg(test)]
+    pub(super) fn looked(&self) -> usize {
+        self.looked_at.load(Ordering::Relaxed)
     }
 
     #[cfg(not(test))]
@@ -488,8 +500,10 @@ fn closed(
 /// The searches a walk has made, by the representation each starts at.
 ///
 /// The walk bounds what they hold. It visits all that a search found before it asks for the next
-/// beside it, and the visits have a limit, past which it asks for none; so what is held is at most that many representations,
-/// and one search more for each level of mapped items it is in.
+/// beside it, and the visits have a limit, past which it asks for none; so what is held is at most
+/// that many representations, one search more for each level of mapped items it is in, and the
+/// shapes first met past the depth limit. These count no visit, but each shape comes there once, so
+/// they are at most the representations of the file.
 pub(super) struct Searches {
     made: BTreeMap<usize, Rc<[usize]>>,
     left: Left,
@@ -560,7 +574,7 @@ fn groups(links: &[Vec<usize>], ends: impl Fn(usize) -> bool) -> Vec<usize> {
 
 /// The representations related to each by a relationship without a transformation, each once, in
 /// the order of the relationships.
-fn plain_links<'a>(
+pub(crate) fn plain_links<'a>(
     get: impl Fn(u64) -> Option<&'a Instance>,
     ps: &ProductStructure,
 ) -> Vec<Vec<usize>> {

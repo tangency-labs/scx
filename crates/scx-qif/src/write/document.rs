@@ -5,8 +5,10 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_num::budget::Stop;
 
+use super::element::{El, Text};
 use super::geometry::{Axes, Curve, Shape, V3};
 use super::model::{BodyOut, EdgeOut, FaceOut, LoopOut, Marked, Model, ShellOut, VertexOut};
+use super::requirements::Sections;
 use super::xml::Writer;
 use super::{Header, LengthUnit, Part};
 use crate::error::QifError;
@@ -16,7 +18,7 @@ use crate::{NAMESPACE, VERSION};
 type R = Result<(), QifError>;
 
 /// The name of the attribute that holds an entity's persistent identifier.
-const PERSISTENT_ID: &str = "PersistentId";
+pub(super) const PERSISTENT_ID: &str = "PersistentId";
 
 /// What a document says.
 pub(super) struct Document<'a> {
@@ -30,6 +32,7 @@ pub(super) struct Document<'a> {
     pub model: &'a Model,
     /// Ends the writing between two elements of a set.
     pub stop: &'a Stop,
+    pub requirements: &'a Sections,
 }
 
 /// The text of `d`.
@@ -46,6 +49,8 @@ pub(super) fn document(d: &Document<'_>) -> Result<String, QifError> {
         })?;
     }
     x.element("Header", &[], |x| header(x, d))?;
+    let r = d.requirements;
+    x.tree(r.standards.as_ref())?;
     x.element("FileUnits", &[], |x| {
         x.element("PrimaryUnits", &[], |x| {
             unit(x, "AngularUnit", "radian", "radian", None)?;
@@ -53,7 +58,13 @@ pub(super) fn document(d: &Document<'_>) -> Result<String, QifError> {
             unit(x, "LinearUnit", "meter", name, Some(metres))
         })
     })?;
+    for e in [&r.datums, &r.targets, &r.frames] {
+        x.tree(e.as_ref())?;
+    }
     x.element("Product", &[], |x| product(x, d))?;
+    for e in [&r.features, &r.zones, &r.characteristics] {
+        x.tree(e.as_ref())?;
+    }
     x.0.end()?;
     x.0.finish()
 }
@@ -128,6 +139,9 @@ fn part(x: &mut Xml<'_>, d: &Document<'_>) -> R {
         }
         x.some("ModelNumber", p.number)?;
         x.some("Version", p.version)?;
+        for e in &d.requirements.of_part {
+            x.tree(Some(e))?;
+        }
         let bodies: Vec<u32> = d.model.bodies.iter().map(|b| b.id).collect();
         x.ids("BodyIds", &bodies)
     })
@@ -413,12 +427,21 @@ fn exact(xs: &[f64]) -> String {
     texts.join(" ")
 }
 
-fn list(xs: &[f64]) -> String {
+/// The shortest text without an exponent that reads back as `x` (`xs:decimal`).
+pub(super) fn decimal(x: f64) -> String {
+    if x == 0.0 {
+        "0".to_owned()
+    } else {
+        x.to_string()
+    }
+}
+
+pub(super) fn list(xs: &[f64]) -> String {
     let texts: Vec<String> = xs.iter().map(|x| real(*x)).collect();
     texts.join(" ")
 }
 
-fn vector(v: V3) -> String {
+pub(super) fn vector(v: V3) -> String {
     list(&v)
 }
 
@@ -446,6 +469,24 @@ impl Xml<'_> {
             self.0.attribute(n, v)?;
         }
         inside(self)?;
+        self.0.end()
+    }
+
+    /// `e` and everything in it.
+    fn tree(&mut self, e: Option<&El>) -> R {
+        let Some(e) = e else { return Ok(()) };
+        self.0.start(&e.name)?;
+        for (n, v) in &e.given {
+            self.0.attribute(n, v)?;
+        }
+        match &e.text {
+            Text::Plain(t) => self.0.text(t)?,
+            Text::Length(mm) => self.0.text(&decimal(self.1.of_mm(*mm)))?,
+            Text::Point(mm) => self.0.text(&self.point(*mm))?,
+        }
+        for c in &e.children {
+            self.tree(Some(c))?;
+        }
         self.0.end()
     }
 

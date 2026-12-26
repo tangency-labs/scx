@@ -153,8 +153,8 @@ impl TessellatedMesh {
         })
     }
 
-    /// The manifold mesh of the triangles, corners at exactly one point joined and triangles
-    /// with two such corners left out.
+    /// The manifold mesh of the triangles, corners at exactly one point joined, and triangles
+    /// with two such corners and those [`weld`] takes out left out.
     ///
     /// # Errors
     ///
@@ -184,10 +184,12 @@ pub(crate) fn welded<'a>(
         })
         .filter(|[a, b, c]| a != b && b != c && c != a)
         .collect();
-    if soup.is_empty() {
+    let mesh = weld(&soup, Weld::Exact, &doc)?;
+    // The weld takes out two triangles back to back, which may be all there are.
+    if mesh.triangles().is_empty() {
         return Err(MeshError::Refused(MeshRefusal::Empty));
     }
-    weld(&soup, Weld::Exact, &doc)
+    Ok(mesh)
 }
 
 /// Whether `triangles` on `positions` weld into a closed mesh ([`TessellatedMesh::closed`]).

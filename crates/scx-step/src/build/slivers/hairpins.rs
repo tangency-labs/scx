@@ -174,7 +174,7 @@ impl Reading<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> bool {
-        let Some(([v, _], (curve, [s, _]))) =
+        let Some(([v, _], (curve, [s, _], _))) =
             self.file_ends(edge).zip(self.edge_feet(edge, budget, stop))
         else {
             return false;

@@ -131,8 +131,7 @@ pub fn numbers(text: &str) -> Vec<f64> {
         .collect()
 }
 
-/// The elements and attributes that hold a length or a place. Every other number is a
-/// direction, an angle, a parameter, a weight, a count or a reference.
+/// The elements and attributes of the geometry that hold a length or a place.
 pub const LENGTHS: [&str; 20] = [
     "XYZ",
     "StartPoint",
@@ -156,18 +155,51 @@ pub const LENGTHS: [&str; 20] = [
     "tolerance",
 ];
 
+/// Those of the requirements that the geometry does not have.
+const REQUIRED: [&str; 12] = [
+    "TargetValue",
+    "MaxValue",
+    "MinValue",
+    "ToleranceValue",
+    "LargeEndDistance",
+    "SmallEndDistance",
+    "MinorDiameter",
+    "MajorDiameter",
+    "CenterPoint",
+    "Point",
+    "Width",
+    "CornerPoint",
+];
+
 /// `inch` says what `mm` says: every length over 25.4, and everything else, the numbers of the
-/// elements too, to the letter. The names of the lengths come to `seen`.
+/// elements too, to the letter. That is a direction, an angle, a parameter, a weight, a count or
+/// a reference. The names of the lengths come to `seen`.
 pub fn same_in_inches(mm: &Node, inch: &Node, seen: &mut BTreeSet<String>) {
+    compare(mm, inch, false, seen);
+}
+
+/// The values of an angle's characteristic, in `angle`, are no lengths.
+fn compare(mm: &Node, inch: &Node, angle: bool, seen: &mut BTreeSet<String>) {
+    let angle = angle || mm.name.starts_with("Angle");
     let mut same = |what: &str, a: &str, b: &str| {
-        if !LENGTHS.contains(&what) || a.is_empty() {
+        let length = LENGTHS.contains(&what) || REQUIRED.contains(&what);
+        if angle || !length || a.is_empty() {
             assert_eq!(a, b, "{what}");
             return;
         }
         let (a, b) = (numbers(a), numbers(b));
         assert_eq!(a.len(), b.len());
         for (a, b) in a.iter().zip(&b) {
-            assert!((a - b * 25.4).abs() <= 4e-16 * a.abs(), "{what} {a} {b}");
+            // How far outward a limit may have been moved: some spacings of the nominal value,
+            // which is under 50 mm here.
+            let out = match what {
+                "MaxValue" => b * 25.4 - a,
+                "MinValue" => a - b * 25.4,
+                "ToleranceValue" => (b * 25.4 - a) * 50.0,
+                _ => 0.0,
+            };
+            let near = (a - b * 25.4).abs() <= 4e-16 * a.abs();
+            assert!(near || (out > 0.0 && out < 1e-13), "{what} {a} {b}");
         }
         seen.insert(what.to_owned());
     };
@@ -182,6 +214,6 @@ pub fn same_in_inches(mm: &Node, inch: &Node, seen: &mut BTreeSet<String>) {
     same(&mm.name, &mm.text, &inch.text);
     assert_eq!(mm.children.len(), inch.children.len());
     for (a, b) in mm.children.iter().zip(&inch.children) {
-        same_in_inches(a, b, seen);
+        compare(a, b, angle, seen);
     }
 }

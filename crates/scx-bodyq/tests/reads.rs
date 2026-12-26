@@ -111,6 +111,94 @@ fn an_edge_read_ends_by_the_callers_budget() {
 }
 
 #[test]
+fn an_open_conic_can_keep_the_farther_minimum_on_the_edge() {
+    use scx_curve::{Curve, Hyperbola, Parabola};
+    use scx_num::{extent1d::Extent1d, frame::Sense};
+    use scx_testkit::bodies::made::wire;
+    let parabola = Parabola::new(Frame::WORLD, mm(1.), Sense::Forward).unwrap();
+    let hyperbola = Hyperbola::new(Frame::WORLD, mm(1.), mm(1.), Sense::Forward).unwrap();
+    for (curve, lo, hi, p, parameter) in [
+        (
+            Curve::Parabola(parabola),
+            0.75,
+            1.25,
+            pt(3.25, -0.25, 0.),
+            1.,
+        ),
+        (
+            Curve::Hyperbola(hyperbola),
+            0.6,
+            0.8,
+            pt(3.125, -0.375, 0.),
+            core::f64::consts::LN_2,
+        ),
+    ] {
+        let over = Extent1d::new(lo, hi).unwrap();
+        let body = wire(&curve, over, &doc()).unwrap();
+        let id = body.edges().next().unwrap().id();
+        let stop = Stop::new();
+        let mut work = b();
+        let hit = edge_closest_point(&body, id, p, &mut work, &stop).unwrap();
+        let cost = work.used();
+        assert!(cost > 1);
+        assert_eq!(
+            edge_distance(&body, id, p, &mut Budget::new(cost), &stop).unwrap(),
+            hit.distance
+        );
+        assert!(near(hit.parameter, parameter), "{hit:?}");
+        assert!(near(hit.distance.mm(), curve.point(parameter).distance(p)));
+        assert!(matches!(
+            edge_distance(&body, id, p, &mut Budget::new(cost - 1), &stop),
+            Err(BodyqError::Exhausted { .. })
+        ));
+        stop.set();
+        assert!(matches!(
+            edge_distance(&body, id, p, &mut b(), &stop),
+            Err(BodyqError::Cancelled)
+        ));
+    }
+}
+
+#[test]
+fn an_ellipse_edge_can_have_its_own_interior_minimum() {
+    use scx_curve::{Curve, Ellipse};
+    use scx_num::{extent1d::Extent1d, frame::Sense};
+    use scx_testkit::bodies::made::wire;
+
+    let arc = Curve::Ellipse(Ellipse::new(Frame::WORLD, mm(75.), mm(15.), Sense::Forward).unwrap());
+    let over = Extent1d::new(FRAC_PI_2, 2.3).unwrap();
+    let body = wire(&arc, over, &doc()).unwrap();
+    let id = body.edges().next().unwrap().id();
+    let p = pt(-30., -1., 0.);
+    let stop = Stop::new();
+    let mut work = b();
+    let hit = edge_closest_point(&body, id, p, &mut work, &stop).unwrap();
+    assert!(near(hit.distance.mm(), 14.688873145241924), "{hit:?}");
+    assert!(near(hit.parameter, 2.0019779749621183));
+    assert_eq!(hit.point, arc.point(hit.parameter));
+    assert_eq!(
+        edge_distance(&body, id, p, &mut b(), &stop).unwrap(),
+        hit.distance
+    );
+    let member = closest_to_point(&body, &[], &[id], p, &mut b(), &stop)
+        .unwrap()
+        .unwrap();
+    assert!(member.exact);
+    assert_eq!(member.point, hit.point);
+    assert_eq!(member.distance, hit.distance);
+    assert_eq!(work.used(), 2);
+    assert!(matches!(
+        edge_distance(&body, id, p, &mut Budget::new(1), &stop),
+        Err(BodyqError::Exhausted { .. })
+    ));
+    stop.set();
+    assert_eq!(
+        edge_distance(&body, id, p, &mut b(), &stop),
+        Err(BodyqError::Cancelled)
+    );
+}
+
+#[test]
 fn an_edges_distance_is_to_its_interior_or_its_nearer_end() {
     let (body, _) = the_block();
     let e = edge_between(&body, pt(0.0, 0.0, 0.0), pt(10.0, 0.0, 0.0));
@@ -688,4 +776,131 @@ fn a_faces_trims_are_bezier_spans_on_their_edges() {
     // A collapsed edge's use is its point: one span of no length.
     let spans = trim_segments(&UseGeom::Point(Point2::new(0.25, 0.5))).unwrap();
     assert_eq!(spans, vec![(vec![([0.25, 0.5], 1.0); 2], 0.0)]);
+}
+
+#[test]
+fn open_conic_edges_match_independently_isolated_stationary_points() {
+    use scx_curve::{Curve, Hyperbola, Parabola};
+    use scx_num::{extent1d::Extent1d, frame::Sense};
+    use scx_testkit::{analytic, bodies::made::wire};
+    let f = Frame::WORLD;
+    let stop = Stop::new();
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let frame = analytic::Frame {
+            origin: [0.; 3],
+            x: [1., 0., 0.],
+            y: [0., sense.sign(), 0.],
+            z: [0., 0., 1.],
+        };
+        for (a, y) in [(1., 1.), (0.25, 3.), (8., 0.5)] {
+            let parabola = Curve::Parabola(Parabola::new(f, mm(a), sense).unwrap());
+            let hyperbola = Curve::Hyperbola(Hyperbola::new(f, mm(a), mm(y), sense).unwrap());
+            let kp = analytic::Parabola { frame, focal: a };
+            let kh = analytic::Hyperbola {
+                frame,
+                semi_x: a,
+                semi_y: y,
+            };
+            for (x, v) in [
+                (3.25, -0.25),
+                (3.125, -0.375),
+                (2., 0.),
+                (12., 0.),
+                (13., 1e-8),
+                (80., 0.25),
+                (-3., 1.),
+                (5., -4.),
+            ] {
+                let p = pt(x, v, 0.75);
+                for (c, roots) in [
+                    (&parabola, kp.stationary(p.to_array())),
+                    (&hyperbola, kh.stationary(p.to_array())),
+                ] {
+                    let roots = roots.unwrap();
+                    for (lo, hi) in [
+                        (0.75, 1.25),
+                        (0.6, 0.8),
+                        (-1.25, -0.75),
+                        (-0.8, -0.6),
+                        (-7., 0.),
+                        (0., 7.),
+                        (-4., 4.),
+                    ] {
+                        let over = Extent1d::new(lo, hi).unwrap();
+                        let body = wire(c, over, &doc()).unwrap();
+                        let id = body.edges().next().unwrap().id();
+                        let dist = |t| c.point(t).distance(p);
+                        let want = roots
+                            .iter()
+                            .map(|r| r.hi)
+                            .filter(|t| (lo..=hi).contains(t))
+                            .map(dist)
+                            .fold(dist(lo).min(dist(hi)), f64::min);
+                        let got = edge_closest_point(&body, id, p, &mut b(), &stop).unwrap();
+                        assert!(over.contains_value(got.parameter, 0.));
+                        assert!(
+                            (got.distance.mm() - want).abs() < 1e-11,
+                            "{got:?} {want} {p:?} {c:?} {over:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn long_conic_edges_at_a_large_placement() {
+    use scx_curve::{Curve, Hyperbola, Parabola};
+    use scx_num::{extent1d::Extent1d, frame::Sense};
+    use scx_testkit::bodies::made::wire;
+    let stop = Stop::new();
+    for scale in [0., 1048576., 1073741824., 1099511627776.] {
+        let origin = pt(scale, -scale, scale);
+        let frame = Frame::from_axes(origin, Vec3::X, Vec3::Z).unwrap();
+        for (curve, lo, end, x, y, at) in [
+            (
+                Curve::Parabola(Parabola::new(frame, mm(1.), Sense::Forward).unwrap()),
+                0.75,
+                16777216.,
+                3.25,
+                -0.25,
+                1.,
+            ),
+            (
+                Curve::Hyperbola(Hyperbola::new(frame, mm(1.), mm(1.), Sense::Forward).unwrap()),
+                0.6,
+                32.,
+                3.125,
+                -0.375,
+                core::f64::consts::LN_2,
+            ),
+        ] {
+            for (u, v, p, want) in [
+                (lo, end, origin + Vec3::new(-2., -1., 0.), lo),
+                (-end, -lo, origin + Vec3::new(-2., 1., 0.), -lo),
+                (lo, end, origin + Vec3::new(x, y, 0.), at),
+            ] {
+                let over = Extent1d::new(u, v).unwrap();
+                let body = wire(&curve, over, &doc()).unwrap();
+                let id = body.edges().next().unwrap().id();
+                let mut work = b();
+                // The first two points lie behind the vertex, with
+                // distance strictly increasing away from the near end.
+                // The last has the retained minimum of the short-arc
+                // regression above, irrespective of the other endpoint.
+                let hit = edge_closest_point(&body, id, p, &mut work, &stop).unwrap();
+                assert!((hit.parameter - want).abs() < 1e-11, "{scale} {u} {hit:?}");
+                let expected = curve.point(want).distance(p);
+                let tol = 1e-11 + 4. * f64::EPSILON * scale;
+                assert!((hit.distance.mm() - expected).abs() <= tol);
+                let run = |n| edge_distance(&body, id, p, &mut Budget::new(n), &stop);
+                assert_eq!(run(work.used()), Ok(hit.distance));
+                assert!(matches!(
+                    run(work.used() - 1),
+                    Err(BodyqError::Exhausted { .. })
+                ));
+            }
+        }
+    }
 }

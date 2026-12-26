@@ -6,13 +6,13 @@
 //! shell is accepted. Concave shapes and through-holes are allowed.
 //!
 //! Validation has a separate caller-supplied contact-pair limit. Every subsequent
-//! point, normal or enclosure query charges one unit per visited triangle to the
-//! caller's shared budget. This reference path is linear, with no hidden cache.
+//! point, normal or enclosure query charges the caller's shared budget. Small
+//! shells use a direct scan. Larger shells charge each tested node and item box.
 
 use crate::{NativeSolid, Registry, Solid, point};
 use scx_field::{Aabb, Error, Graph, Interval, Node, Vec3};
 use scx_field_mesh::Mesh;
-use scx_mesh::{ShellSample, TriMesh};
+use scx_mesh::{ShellIndex, ShellSample, TriMesh};
 use scx_num::{
     budget::{Budget, Stop},
     extent3d::Extent3d,
@@ -20,12 +20,12 @@ use scx_num::{
     vector3d::{Point3, Vec3 as Vector},
 };
 
-/// Static bound for the reference implementation's audit and scan.
+/// Static bound for the shell audit and index build.
 pub const MAX_TRIANGLES: usize = 65_536;
 
 /// Immutable, validated snapshot of an indexed triangle shell.
 pub struct TriangleSolid {
-    mesh: TriMesh,
+    mesh: ShellIndex,
     max_width_mm: f64,
 }
 
@@ -81,7 +81,7 @@ impl TriangleSolid {
             return Err(Error::Unsupported);
         }
         Ok(Self {
-            mesh: mesh.clone(),
+            mesh: ShellIndex::new(mesh.clone()).map_err(|e| crate::kernel_error(e.kind()))?,
             max_width_mm,
         })
     }

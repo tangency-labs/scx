@@ -23,7 +23,7 @@ impl Out<'_, '_, '_> {
             NoteOn::Record(of) => *records.get(of).ok_or(E::Pmi((rec, PmiCause::NoteRecord)))?,
         };
         let property = self.add("PROPERTY_DEFINITION", vec![s(NOTE_PROPERTY), s(""), r(on)])?;
-        self.done.entities.push((rec, property));
+        self.did(rec, property, property);
         let mut lines = Vec::with_capacity(n.lines.len());
         for line in &n.lines {
             for text in line.text.split('\n') {

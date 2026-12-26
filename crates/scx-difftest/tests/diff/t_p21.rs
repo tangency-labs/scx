@@ -1253,6 +1253,12 @@ fn product_x(
             &format!("formation: {formation}, product: {product}, "),
         );
     }
+    // Nor has the pin's occurrence what a higher usage names and the quantity (scx#560).
+    for o in &ps.occurrences {
+        let designator = format!("reference_designator: {:?}, ", o.reference_designator);
+        let own = format!("higher: {:?}, quantity: {:?}, ", o.higher, o.quantity);
+        text = text.replace(&format!("{designator}{own}"), &designator);
+    }
     let mut comparable = true;
     for r in &ps.representations {
         let v = pin_view(&r.units, n);

@@ -492,6 +492,7 @@ fn what_is_in_an_assembly_is_not_listed_as_a_material() {
     for usage in [
         "#73=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#70,#84,$);\n",
         "#73=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#84,#70,$);\n",
+        "#73=QUANTIFIED_ASSEMBLY_COMPONENT_USAGE('1','','',#70,#84,$,$);\n",
         "#73=( ASSEMBLY_COMPONENT_USAGE($) NEXT_ASSEMBLY_USAGE_OCCURRENCE() \
          PRODUCT_DEFINITION_RELATIONSHIP('1','','',#84,#70) PRODUCT_DEFINITION_USAGE() );\n",
     ] {

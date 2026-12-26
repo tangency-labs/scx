@@ -739,8 +739,14 @@ pub(crate) fn crease_stopped(
                 && let [planned] = plan.chains()
                 && planned.chain().links().len() > 1
             {
-                return crate::crease_sheet::sheet_trim(body, asks, plan.extension(), budget, cx)?
-                    .ok_or(e);
+                return crate::crease_sheet::sheet_trim(
+                    body,
+                    asks,
+                    plan.reads(cx.settings.proofs),
+                    budget,
+                    cx,
+                )?
+                .ok_or(e);
             }
             return crate::cone_wall::cone_wall(body, plan, asks, fold, false, budget, cx)?
                 .ok_or(e);

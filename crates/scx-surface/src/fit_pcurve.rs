@@ -414,7 +414,7 @@ impl core::fmt::Display for PcurveFitError {
                 bracket.upper()
             ),
             Self::ProceduralFace => {
-                f.write_str("procedural face whose net is not certified under the aim")
+                f.write_str("procedural face whose net is not fitted within the aim")
             }
             Self::Jumps { at } => write!(f, "curve's uv on the NURBS face jumps at {at}"),
             Self::Defect { reason } => write!(f, "pcurve fit failed inside: {reason}"),
@@ -427,7 +427,9 @@ impl core::fmt::Display for PcurveFitError {
                 "pcurve fit stopped ({ended}) at a gap of {} mm",
                 fit.bound
             ),
-            Self::Exhausted(_) => f.write_str("pcurve fit ran out of budget"),
+            Self::Exhausted(_) => {
+                f.write_str("the work limit was reached while fitting the edge's curve on the face")
+            }
             Self::Stopped => f.write_str("pcurve fit was stopped"),
         }
     }

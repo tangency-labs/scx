@@ -74,7 +74,7 @@ mod parts;
 mod placed_copy;
 mod qualify;
 mod query;
-pub use query::ShellSample;
+pub use query::{ShellIndex, ShellSample};
 mod reconstruct;
 mod reduce;
 mod repeats;

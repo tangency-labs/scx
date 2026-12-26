@@ -37,11 +37,12 @@ use crate::assemble::{
     Assembled, Assembler, BoundSpec, Corner, EdgeSpec, FaceSpec, ShellSpec, allowance, along,
     feature_reach, reversed, sew_on,
 };
+use crate::geom::trims::Trims;
 use crate::geom::{self, NotMade};
 use crate::import::{
     AsSurfaces, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
 };
-use crate::read::read_with;
+use crate::read::{Whole, read_with};
 use crate::skeleton::{Loop, boolean, get, reference, refs, wrong};
 use crate::tessellated::Reads;
 use crate::{
@@ -1036,7 +1037,9 @@ pub fn import(
     opts: &ReadOptions,
     cx: &mut Cx<'_>,
 ) -> core::result::Result<Import, StepError> {
-    let (mut read, holders) = read_with(ex, opts, None)?;
+    let Whole {
+        mut read, holding, ..
+    } = read_with(ex, opts, None)?;
     let mut raised = Vec::new();
     let mut all = |bodies: &[ImportedBody]| {
         let (mut built, mut unbuilt) = (Vec::new(), Vec::new());
@@ -1067,13 +1070,15 @@ pub fn import(
     let mut meshes = Vec::new();
     if !read.meshes.is_empty() {
         let mut reads = Reads::new(ex, cx.doc, cx.stop);
-        if reads.fail(&read.meshes, &holders) {
+        if reads.fail(&read.meshes, &holding) {
             // What was left out for a solid or set that does not read is listed and placed too.
-            read = read_with(ex, opts, Some(&mut reads))?.0;
+            read = read_with(ex, opts, Some(&mut reads))?.read;
         }
         meshes = reads.of(&read.meshes);
     }
     read.report.raised = raised;
+    let (curves, left_out) = crate::curves::make(ex, &read.curves, cx);
+    read.report.warnings.extend(left_out);
     Ok(Import {
         read,
         built,
@@ -1083,6 +1088,7 @@ pub fn import(
         layers_unbuilt,
         construction,
         construction_unbuilt,
+        curves,
     })
 }
 
@@ -1470,6 +1476,9 @@ impl Reading<'_> {
         let g = p.get(3)?.as_ref_id()?;
         let read = self.reader.curve(g).ok()?;
         let (curve, _) = geom::edge_curve(&read).ok()?;
+        let near = self.asm.allowance();
+        let run = geom::trims::run(&read, &curve, ends, same, near, budget, stop);
+        let same = run.ok()?.same;
         let [s, t] = if same { ends } else { [ends[1], ends[0]] };
         Assembler::length_at_most(&curve, [s, t], zone, g, budget, stop)
     }
@@ -1517,8 +1526,15 @@ impl Reading<'_> {
         } else {
             let g = reference(id, p, 3)?;
             let same = boolean(id, p, 4)?;
-            let curve = self.written_curve(id, g, ends, same, closed, rec)?;
-            (g, curve, same)
+            let (curve, run) = self.written_curve(id, g, ends, same, closed, rec)?;
+            match run.trims {
+                Trims::Agree => {}
+                Trims::Disagree { other } => {
+                    self.asm.note(Note::TrimsDisagree { edge: id, other });
+                }
+                Trims::Unread => self.asm.note(Note::TrimsUnread { edge: id }),
+            }
+            (g, curve, run.same)
         };
         self.asm.add_edge(
             EdgeSpec {
@@ -1535,7 +1551,8 @@ impl Reading<'_> {
     }
 
     /// The curve `g` the file gives `EDGE_CURVE` `id`, which runs between `ends` its
-    /// `same_sense` way (`closed`: from one vertex round to it), as the edge is built on it.
+    /// `same_sense` way (`closed`: from one vertex round to it), as the edge is built on it, and
+    /// how the edge runs along it.
     fn written_curve(
         &mut self,
         id: u64,
@@ -1544,16 +1561,18 @@ impl Reading<'_> {
         same: bool,
         closed: bool,
         rec: &mut geom::Recognize<'_>,
-    ) -> Result<Curve> {
+    ) -> Result<(Curve, geom::trims::Run)> {
         let read = self.reader.curve(g).map_err(|x| x.within(id))?;
         // A two-point degree-1 B-spline is its line (PF1802); an edge is bounded by its
         // vertices, so the line's parameter need not be the file's.
         let (curve, _) = geom::edge_curve(&read).map_err(|n| made(g, n))?;
+        let near = self.asm.allowance();
+        let run = geom::trims::run(&read, &curve, ends, same, near, rec.budget, rec.stop)
+            .map_err(|e| made(g, NotMade::Bad(GeomCause::Curve(e))))?;
+        let same = run.same;
         // A rational spline that is exactly a circle is that circle's arc (PF1123).
-        Ok(
-            geom::circle::circle_edge(&curve, ends, same, closed, rec.budget, rec.stop)
-                .unwrap_or(curve),
-        )
+        let circle = geom::circle::circle_edge(&curve, ends, same, closed, rec.budget, rec.stop);
+        Ok((circle.unwrap_or(curve), run))
     }
 
     /// The vertex at `CARTESIAN_POINT` `id` (a `POLY_LOOP`'s corner), one per point, keyed by

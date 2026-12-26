@@ -95,6 +95,12 @@ END-ISO-10303-21;
     )
 }
 
+/// [`part`], with `items` in a shape representation #60 of no part, which is not read.
+fn beside(items: &str, records: &str) -> String {
+    let records = format!("{records}\n#60=SHAPE_REPRESENTATION('',({items}),#14);");
+    part("#18", &records)
+}
+
 /// The groups of a report: name, number, first record.
 fn groups(report: &ImportReport) -> Vec<(&str, usize, u64)> {
     report
@@ -146,11 +152,12 @@ fn the(ex: &Exchange, name: &str) -> u64 {
     id
 }
 
-/// Three free curves beside a solid, one curve set: one group of one, and the solid as ever.
-/// The file without them, as the crate wrote it, gives no group (every other file the writer's
+/// Three free curves beside a solid, one curve set: read, so no group, and the solid as ever
+/// (`curves.rs` has the curves). A set that no part's shape leads to is not read, and is one
+/// group of one. The file without them, as the crate wrote it, gives no group (every other file the writer's
 /// tests write is checked where it is read back: `write.rs`).
 #[test]
-fn three_free_curves_beside_a_solid_are_one_group() {
+fn free_curves_beside_a_solid_are_read_where_a_part_has_them() {
     let plain = block();
     assert_eq!(groups(&report(&plain)), []);
     let ex = exchange(&plain);
@@ -163,14 +170,14 @@ fn three_free_curves_beside_a_solid_are_one_group() {
 #9005=POLYLINE('',(#9002,#9003));
 #9006=POLYLINE('',(#9003,#9001));
 #9007=GEOMETRIC_CURVE_SET('',(#9004,#9005,#9006));";
-    let beside = with(
-        &plain,
-        &format!(
-            "{set}
-#9008=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',(#9007),#{context});
-#9009=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{shape},#9008);"
-        ),
+    let set = format!(
+        "{set}
+#9008=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',(#9007),#{context});"
     );
+    let link = format!("#9009=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{shape},#9008);");
+    let read = with(&plain, &format!("{set}\n{link}"));
+    assert_eq!(report(&read).warnings, []);
+    let beside = with(&plain, &set);
     let got = run(|cx| import(&exchange(&beside), &ReadOptions::default(), cx)).unwrap();
     assert_eq!(groups(&got.read.report), [("curves", 1, 9007)]);
     assert_eq!(got.built.len(), 1);
@@ -182,19 +189,15 @@ fn three_free_curves_beside_a_solid_are_one_group() {
     );
 }
 
-/// A file with nothing but curves, or a face based surface model, says why it gives no body.
+/// A file with nothing but curves no part has, or a constructed solid, says why it gives no body.
 #[test]
 fn a_file_without_a_body_says_what_it_holds() {
-    let set = "#30=POLYLINE('',(#15,#16));\n#31=GEOMETRIC_CURVE_SET('',(#30));";
-    let faces = "#30=PLANE('',#18);
-#31=FACE_SURFACE('',(),#30,.T.);
-#32=CONNECTED_FACE_SET('',(#31));
-#33=FACE_BASED_SURFACE_MODEL('',(#32));";
+    let set = "#30=POLYLINE('',(#15,#16));\n#31=GEOMETRIC_CURVE_SET('',(#30));
+#32=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',(#31),#14);";
     let csg = "#30=SPHERE('',5.,#15);\n#31=SPHERE('',4.,#15);
 #32=BOOLEAN_RESULT('',.DIFFERENCE.,#30,#31);\n#33=CSG_SOLID('',#32);";
     for (items, records, group) in [
-        ("#18,#31", set, ("curves", 1, 31)),
-        ("#33", faces, ("surface models", 1, 33)),
+        ("#18", set, ("curves", 1, 31)),
         ("#33", csg, ("constructed solids", 1, 33)),
     ] {
         let got = report(&part(items, records));
@@ -204,23 +207,25 @@ fn a_file_without_a_body_says_what_it_holds() {
 }
 
 /// A curve its representation lists by itself is a free curve, and counts once where a set
-/// holds it too.
+/// holds it too; where the representation is a part's, both are read.
 #[test]
 fn a_curve_listed_by_itself_counts_once() {
     let curves = "#30=POLYLINE('',(#15,#16));\n#31=POLYLINE('',(#16,#17));";
     assert_eq!(
-        groups(&report(&part("#18,#30,#31", curves))),
+        groups(&report(&beside("#30,#31", curves))),
         [("curves", 2, 30)]
     );
+    assert_eq!(groups(&report(&part("#18,#30,#31", curves))), []);
     let set = format!("{curves}\n#32=GEOMETRIC_CURVE_SET('',(#30));");
     assert_eq!(
-        groups(&report(&part("#30,#31,#32", &set))),
+        groups(&report(&beside("#30,#31,#32", &set))),
         [("curves", 2, 31)]
     );
+    assert_eq!(groups(&report(&part("#30,#31,#32", &set))), []);
 }
 
 /// A curve of any kind is a free curve where a shape representation lists it, and none where it
-/// only serves one that is: a basis, a parent, a surface curve's own.
+/// only serves one that is: a basis, a parent, a surface curve's own. A part's is read.
 #[test]
 fn a_listed_curve_of_any_kind_is_a_free_curve() {
     let bspline = "3,(#15,#16,#17,#15),.UNSPECIFIED.,.F.,.F.";
@@ -245,9 +250,11 @@ fn a_listed_curve_of_any_kind_is_a_free_curve() {
 #33=PLANE('',#18);
 #40={curve};"
         );
-        let got = report(&part("#18,#40", &records));
+        let got = report(&beside("#40", &records));
         assert_eq!(groups(&got), [("curves", 1, 40)], "{curve}");
-        assert_eq!(groups(&report(&part("#18", &records))), [], "{curve}");
+        for items in ["#18", "#18,#40"] {
+            assert_eq!(groups(&report(&part(items, &records))), [], "{curve}");
+        }
     }
 }
 
@@ -281,15 +288,12 @@ fn a_listed_surface_is_reported() {
         assert!(got.warnings.contains(&ImportWarning::NoBodies));
         assert_eq!(groups(&got), [("surfaces", 1, 40)], "{surface}");
     }
-    // Listed beside what holds it, it counts with that.
+    // Listed beside a body that is made of it, it is used.
     let held = "#30=PLANE('',#18);
 #31=FACE_SURFACE('',(),#30,.T.);
 #32=CONNECTED_FACE_SET('',(#31));
 #33=FACE_BASED_SURFACE_MODEL('',(#32));";
-    assert_eq!(
-        groups(&report(&part("#30,#33", held))),
-        [("surface models", 1, 33)]
-    );
+    assert_eq!(groups(&report(&part("#30,#33", held))), []);
 }
 
 /// The surface, the curve and the face of a body that was read are used, also where the file
@@ -368,7 +372,8 @@ fn renumbered(text: &str) -> String {
 
 /// The plane of a body's face, listed as construction geometry, is reported also where the face
 /// is listed by itself or stands in a set: the face is used and hides nothing. Whichever record
-/// has the lower id, of the two lists and of the plane and its face.
+/// has the lower id, of the two lists and of the plane and its face. The list is the part's own
+/// shape here: a sketch beside that is read, with its plane.
 #[test]
 fn a_used_face_does_not_hide_its_plane_among_construction_geometry() {
     let plain = block();
@@ -571,7 +576,7 @@ fn a_listed_curve_counts_with_what_holds_it() {
         ),
     ] {
         assert_eq!(
-            groups(&report(&part(items, &records))),
+            groups(&report(&beside(items, &records))),
             [group],
             "{records}"
         );
@@ -941,21 +946,30 @@ fn what_a_mapped_item_places_counts_with_it() {
         assert_eq!(groups(&report(&part("#18", &records))), [], "{records}");
     }
 
-    // Placed by the part itself: no unused item holds the polyline.
-    let (records, _) = shape.rsplit_once('\n').unwrap();
-    let placed = report(&part("#18,#33", records));
-    assert_eq!(groups(&placed), [("curves", 1, 30)]);
+    // Placed by the part itself: the polyline is read, and no unused item holds a surface.
+    let polyline = "POLYLINE('',(#15,#16))";
+    let surface = shape.replace(polyline, "PLANE('',#18)");
+    for (shape, groups_of) in [(&shape, vec![]), (&surface, vec![("surfaces", 1, 30)])] {
+        let (records, _) = shape.rsplit_once('\n').unwrap();
+        let placed = report(&part("#18,#33", records));
+        assert_eq!(groups(&placed), groups_of);
+    }
 
     for link in [
         "#35=SHAPE_REPRESENTATION_RELATIONSHIP('','',#20,#31);",
         "#35=(REPRESENTATION_RELATIONSHIP('','',#31,#20)SHAPE_REPRESENTATION_RELATIONSHIP());",
         "#35=SHAPE_DEFINITION_REPRESENTATION(#8,#31);",
     ] {
+        let own = report(&part("#18", &format!("{surface}\n{link}")));
+        assert_eq!(groups(&own), [("surfaces", 1, 30), one], "{link}");
         let own = report(&part("#18", &format!("{shape}\n{link}")));
-        assert_eq!(groups(&own), [one, ("curves", 1, 30)], "{link}");
+        assert_eq!(groups(&own), [one], "{link}");
     }
     let own = format!("{sketch}\n#35=SHAPE_DEFINITION_REPRESENTATION(#8,#31);");
     let own = report(&part("#18", &own));
+    assert_eq!(groups(&own), [one]);
+    let own = format!("{sketch}\n#35=SHAPE_DEFINITION_REPRESENTATION(#8,#31);");
+    let own = report(&part("#18", &own.replace(polyline, "PLANE('',#18)")));
     assert_eq!(groups(&own), [("construction geometry", 1, 30), one]);
 }
 
@@ -998,6 +1012,283 @@ fn what_only_points_at_a_record_does_not_hide_it() {
             ("ODD_LINK", 1, 32),
         ]
     );
+}
+
+/// Content a user has a word for is given under it, one record of each: the areas scx#427 lists,
+/// and the links that say something of their own, which are no longer silent for their ending.
+#[test]
+fn what_a_user_has_a_word_for_is_given_under_it() {
+    for (record, group) in [
+        (
+            "POINT_CLOUD_DATASET('',((0.,0.,0.)))",
+            "point clouds and scans",
+        ),
+        (
+            "DATA_QUALITY_INSPECTION_RESULT('','',#8,#8)",
+            "shape quality reports",
+        ),
+        (
+            "COAXIAL_ASSEMBLY_CONSTRAINT('',$,#7,#7,#18,#18)",
+            "assembly constraints",
+        ),
+        (
+            "MATED_PART_RELATIONSHIP('','','',#7,#7)",
+            "assembly constraints",
+        ),
+        ("ASSEMBLY_JOINT('','',#8,.T.)", "joints and bonds"),
+        (
+            "PROMISSORY_USAGE_OCCURRENCE('','','',#7,#7,$)",
+            "other uses of parts",
+        ),
+        (
+            "NEUTRAL_SKETCH_REPRESENTATION('',(#15),#14)",
+            "sketches, parameters and construction steps",
+        ),
+        ("HARNESS_SEGMENT('','',#8,.T.)", "wiring harness"),
+        (
+            "ADDITIVE_MANUFACTURING_SETUP('','',#6,#4)",
+            "additive manufacturing setup",
+        ),
+        ("PROCESS_PLAN('','','',$)", "process plans and tasks"),
+        ("REQUIREMENT_ASSIGNMENT(#8,$)", "requirements and evidence"),
+        (
+            "PRODUCT_AS_PLANNED('','',#5)",
+            "as-built parts, states and observations",
+        ),
+        (
+            "INTERFACE_CONNECTOR_OCCURRENCE('','',#6,#4)",
+            "breakdowns and interfaces",
+        ),
+        (
+            "EXTERNALLY_DEFINED_CLASS('','',$,#8)",
+            "classes and collections",
+        ),
+        (
+            "INFORMATION_USAGE_RIGHT('','','',$)",
+            "usage rights, retention and rules",
+        ),
+        (
+            "RISK_LEVEL('','','',$)",
+            "risks, experience and qualifications",
+        ),
+        (
+            "NO_SPLICE_AREA('','',#8,.T.)",
+            "ply areas with a rule of their own",
+        ),
+        (
+            "PRODUCT_MATERIAL_COMPOSITION_RELATIONSHIP('','','',#7,#7,'',(),'')",
+            "material properties",
+        ),
+        (
+            "HARDNESS_REPRESENTATION('',(#15),#14)",
+            "surface texture and hardness",
+        ),
+        (
+            "MOMENTS_OF_INERTIA_REPRESENTATION('',(#15),#14)",
+            "stated moments of inertia",
+        ),
+        (
+            "DESIGN_MAKE_FROM_RELATIONSHIP('','','',#7,#7)",
+            "product configurations",
+        ),
+    ] {
+        assert_eq!(
+            groups(&report(&part("#18", &format!("#30={record};")))),
+            [(group, 1, 30)],
+            "{record}"
+        );
+    }
+}
+
+/// The number a customer has for a part and a date a part has are its own content: both links say
+/// it themselves. The version of a document goes with the document, which is one entry.
+#[test]
+fn an_identifier_or_a_date_of_a_part_is_reported() {
+    let role = "#30=IDENTIFICATION_ROLE('alias',$);";
+    for (records, group) in [
+        (
+            "#31=APPLIED_IDENTIFICATION_ASSIGNMENT('4711',#30,(#5));",
+            "names and identifiers",
+        ),
+        (
+            "#31=APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT('4711',#30,#32,(#5,#33));
+#32=EXTERNAL_SOURCE(IDENTIFIER('a customer'));
+#33=DOCUMENT_FILE('a.pdf','','',#34,'',$);
+#34=DOCUMENT_TYPE('');",
+            "names and identifiers",
+        ),
+        (
+            "#31=APPLIED_DATE_ASSIGNMENT(#32,#33,(#5));
+#32=CALENDAR_DATE(2026,1,2);
+#33=DATE_ROLE('release');",
+            "administrative data",
+        ),
+    ] {
+        let report = report(&part("#18", &format!("{role}{records}")));
+        assert!(groups(&report).contains(&(group, 1, 31)), "{records}");
+    }
+    let records = "#31=APPLIED_IDENTIFICATION_ASSIGNMENT('2',#30,(#33));
+#33=DOCUMENT_FILE('a.pdf','','',#34,'',$);
+#34=DOCUMENT_TYPE('');";
+    assert_eq!(
+        groups(&report(&part("#18", &format!("{role}{records}")))),
+        [("documents", 1, 33)]
+    );
+}
+
+/// The other surfaces a boundary representation of mixed exact and tessellated faces names for
+/// them have no reader: the representation is one entry, with all its assignments.
+#[test]
+fn a_hybrid_shape_is_one_surface_model() {
+    let records = "#30=HYBRID_BREP_SHAPE_REPRESENTATION('',(#31,#32),#14,$,#20);
+#31=HYBRID_BREP_VERTEX_ASSIGNMENT('',#33,(#15));
+#32=HYBRID_BREP_VERTEX_ASSIGNMENT('',#33,(#16));
+#33=VERTEX_POINT('',#15);";
+    assert_eq!(
+        groups(&report(&part("#18", records))),
+        [("surface models", 1, 30)]
+    );
+}
+
+/// A link of a group that holds its content holds only that group: what an effectivity, a change
+/// or a supply is about is reported beside it, as a curve that no part has.
+#[test]
+fn an_assignment_does_not_hide_what_it_is_about() {
+    let records = "#30=POLYLINE('',(#15,#16));
+#31=EFFECTIVITY('from 10');
+#32=APPLIED_EFFECTIVITY_ASSIGNMENT(#31,(#30,#33));
+#33=REQUIREMENT_ASSIGNMENT(#8,$);
+#34=CHANGE_GROUP('','');
+#35=CURRENT_CHANGE_ELEMENT_ASSIGNMENT(#34,(#30));";
+    assert_eq!(
+        groups(&report(&beside("#30", records))),
+        [
+            ("curves", 1, 30),
+            ("product configurations", 1, 32),
+            ("administrative data", 1, 35),
+            ("requirements and evidence", 1, 33),
+        ]
+    );
+}
+
+/// A link between what is read or reported by itself is silent; one of a kind AP242 does not have
+/// is given by its name, whatever its name ends with.
+#[test]
+fn a_link_is_silent_by_its_name_and_not_by_its_ending() {
+    let records = "#30=PRODUCT_DEFINITION_RELATIONSHIP('','','',#7,#7);
+#31=PROPERTY_DEFINITION_RELATIONSHIP('','',#8,#8);
+#32=ODD_ASSIGNMENT(#8);
+#33=ODD_RELATIONSHIP('','',#7,#7);
+#34=ODD_ROLE('');";
+    assert_eq!(
+        groups(&report(&part("#18", records))),
+        [
+            ("ODD_ASSIGNMENT", 1, 32),
+            ("ODD_RELATIONSHIP", 1, 33),
+            ("ODD_ROLE", 1, 34),
+        ]
+    );
+}
+
+/// What a quality report, a sketch's constraint or a group is about is reported beside it, and the
+/// records of one formula or one report count once.
+#[test]
+fn a_record_about_others_holds_only_its_own_kind() {
+    let records = "#30=POLYLINE('',(#15,#16));
+#31=SHAPE_DATA_QUALITY_INSPECTION_INSTANCE_REPORT((#32),#30);
+#32=SHAPE_DATA_QUALITY_INSPECTION_INSTANCE_REPORT_ITEM('',(#30),$,());
+#33=PARALLEL_GEOMETRIC_CONSTRAINT('','',(#30),(#30));
+#34=GROUP('screws','');
+#35=APPLIED_GROUP_ASSIGNMENT(#34,(#30,#40));
+#36=PLUS_EXPRESSION((#37,#39));
+#37=MULT_EXPRESSION((#38,#39));
+#38=REAL_NUMERIC_VARIABLE();
+#39=REAL_LITERAL(2.);
+#40=DRAUGHTING_CALLOUT('',());
+#41=NAME_ASSIGNMENT('left');
+#42=APPLIED_NAME_ASSIGNMENT('left',(#40));";
+    assert_eq!(
+        groups(&report(&beside("#30", records))),
+        [
+            ("drawn annotations", 1, 40),
+            ("curves", 1, 30),
+            ("names and identifiers", 2, 41),
+            ("sketches, parameters and construction steps", 1, 33),
+            ("shape quality reports", 1, 31),
+            ("classes and collections", 1, 35),
+            ("formulas", 1, 36),
+        ]
+    );
+}
+
+/// The colour and the visibility a file gives one placement of a part alone, which the read does
+/// not give back, are reported; the ones of a part are read.
+#[test]
+fn the_look_of_one_placement_is_reported() {
+    let records = "#30=COLOUR_RGB('',1.,0.,0.);
+#31=FILL_AREA_STYLE_COLOUR('',#30);
+#32=FILL_AREA_STYLE('',(#31));
+#33=SURFACE_STYLE_FILL_AREA(#32);
+#34=SURFACE_SIDE_STYLE('',(#33));
+#35=SURFACE_STYLE_USAGE(.BOTH.,#34);
+#36=PRESENTATION_STYLE_ASSIGNMENT((#35));
+#37=STYLED_ITEM('',(#36),#18);
+#38=OVER_RIDING_STYLED_ITEM('',(#36),#18,#37);
+#39=INVISIBILITY((#37));
+#40=CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM('',(#36),#18,#37,(#20));
+#41=CONTEXT_DEPENDENT_INVISIBILITY((#37),#20);";
+    assert_eq!(
+        groups(&report(&part("#18", records))),
+        [("colours and visibility of single placements", 2, 40)]
+    );
+}
+
+/// A style for one context alone: its colour is read as the item's, for every context, so the
+/// context is said to be left out. The same style without one is read whole.
+#[test]
+fn a_style_for_one_context_is_reported() {
+    let style = |assignment: &str| {
+        format!(
+            "#30=COLOUR_RGB('',1.,0.,0.);
+#31=FILL_AREA_STYLE_COLOUR('',#30);
+#32=FILL_AREA_STYLE('',(#31));
+#33=SURFACE_STYLE_FILL_AREA(#32);
+#34=SURFACE_SIDE_STYLE('',(#33));
+#35=SURFACE_STYLE_USAGE(.BOTH.,#34);
+#36={assignment};
+#37=STYLED_ITEM('',(#36),#18);"
+        )
+    };
+    let by_context = style("PRESENTATION_STYLE_BY_CONTEXT((#35),#20)");
+    assert_eq!(
+        groups(&report(&part("#18", &by_context))),
+        [("textures and other styles", 1, 36)]
+    );
+    let plain = style("PRESENTATION_STYLE_ASSIGNMENT((#35))");
+    assert_eq!(groups(&report(&part("#18", &plain))), []);
+}
+
+/// A very long entity name is shortened in the text, with its length and first record, and stays
+/// whole in the report: two of one beginning are two entries, of two texts.
+#[test]
+fn a_very_long_name_is_shortened_in_the_text_alone() {
+    let [a, b] = ["A", "B"].map(|end| format!("ODD_{}{end}", "X".repeat(5000)));
+    let records = format!("#30={a}('');\n#31={b}('');\n#32={b}('');");
+    let report = report(&part("#18", &records));
+    assert_eq!(groups(&report), [(&*a, 1, 30), (&*b, 2, 31)]);
+    let said = |id: &str| {
+        let texts = report.warnings.iter().map(ToString::to_string);
+        texts.filter(|t| t.ends_with(id)).collect::<Vec<_>>()
+    };
+    let short = format!("ODD_{}", "X".repeat(96));
+    for (count, id) in [(1, 30), (2, 31)] {
+        assert_eq!(
+            said(&format!("#{id}")),
+            [format!(
+                "not used: {short}... (a name of 5005 letters), {count} record(s), first #{id}"
+            )]
+        );
+    }
 }
 
 /// Records that refer to one another in a ring, or to themselves, are still reported.
@@ -1122,6 +1413,42 @@ const STANDARD: &str = "#30=DOCUMENT_TYPE('configuration controlled document');
 #36=PRODUCT_DEFINITION_CONTEXT_ROLE('additional context',$);
 #37=PRODUCT_DEFINITION_CONTEXT_ASSOCIATION(#7,#35,#36);";
 
+/// A number format or a type qualifier is used where a value, a limit or a deviation of a
+/// dimension has it, and unused on anything else, as a tolerance's value: no record holds that.
+#[test]
+fn a_qualifier_is_used_where_a_dimension_has_it() {
+    let measure = |id: u32, name: &str, qualifiers: &str| {
+        format!(
+            "#{id}=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(5.),#900)QUALIFIED_REPRESENTATION_ITEM(({qualifiers}))REPRESENTATION_ITEM('{name}'));\n"
+        )
+    };
+    let records = [
+        "#900=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n".to_owned(),
+        "#901=DIMENSIONAL_SIZE(#902,'diameter');\n#902=SHAPE_ASPECT('','',$,.T.);\n".to_owned(),
+        "#903=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#901,#904);\n".to_owned(),
+        "#904=SHAPE_DIMENSION_REPRESENTATION('',(#905,#906),$);\n".to_owned(),
+        measure(905, "nominal value", "#910,#911"),
+        measure(906, "upper limit", "#912"),
+        "#907=PLUS_MINUS_TOLERANCE(#908,#901);\n#908=TOLERANCE_VALUE(#909,#909);\n".to_owned(),
+        "#909=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.1),#900);\n".to_owned(),
+        "#910=VALUE_FORMAT_TYPE_QUALIFIER('NR2 1.1');\n".to_owned(),
+        "#911=TYPE_QUALIFIER('maximum');\n".to_owned(),
+        "#912=VALUE_FORMAT_TYPE_QUALIFIER('NR2 1.2');\n".to_owned(),
+        "#913=VALUE_FORMAT_TYPE_QUALIFIER('NR2 0.3');\n".to_owned(),
+        "#914=MEASURE_QUALIFICATION('','',#909,(#913));\n".to_owned(),
+    ]
+    .concat();
+    let text = with(&block(), &records);
+    assert_eq!(groups(&report(&text)), []);
+    let toleranced = measure(920, "", "#921,#922")
+        + "#921=VALUE_FORMAT_TYPE_QUALIFIER('NR2 0.2');\n#922=TYPE_QUALIFIER('maximum');";
+    let text = with(&text, &toleranced);
+    assert_eq!(
+        groups(&report(&text)),
+        [("dimension and tolerance details", 2, 921)]
+    );
+}
+
 /// A document no standard is read from is not used: one of no product, of a product that is no
 /// standard the read knows, applied to something else or to nothing, or of a context no product
 /// definition has. Nor is a second standard of one part, as the read takes the first.
@@ -1133,6 +1460,11 @@ fn a_document_no_standard_is_read_from_is_reported() {
             "",
         ),
         ("PRODUCT('ISO 1101'", "PRODUCT('ISO 16792'"),
+        // A longer text than a record keeps.
+        (
+            "PRODUCT('ISO 1101'",
+            &format!("PRODUCT('{}'", "N".repeat(201)),
+        ),
         ("(#31,'',(#35))", "(#31,'',(#7))"),
         ("#34=APPLIED_DOCUMENT_REFERENCE(#31,'',(#35));", ""),
         (
@@ -1218,9 +1550,9 @@ fn a_body_of_no_product_is_reported() {
 }
 
 /// NIST's `nist_ctc_01` (US Government work, fetched by `cargo xtask corpus fetch nist-pmi`,
-/// never committed): its 23 drawn callouts and its one saved view, the one curve set beside
-/// the solid (a point, named so), and nothing else: the attribute reader takes its five general
-/// properties. Without
+/// never committed): its 23 drawn callouts and its one saved view, and nothing else: the
+/// attribute reader takes its five general properties, and the one curve set beside the solid (a
+/// point, named so) is read. Without
 /// `SCX_CORPUS_CACHE` (or the file) the test says so and passes.
 #[test]
 fn nist_ctc_01_names_its_callouts_and_its_view() {
@@ -1236,12 +1568,10 @@ fn nist_ctc_01_names_its_callouts_and_its_view() {
     let ex = exchange(&String::from_utf8_lossy(&bytes));
     let got = read(&ex, &ReadOptions::default()).unwrap();
     assert_eq!(got.bodies.len(), 1);
+    let sets = got.curves.iter().map(|c| (c.entity, c.name.as_str()));
+    assert_eq!(sets.collect::<Vec<_>>(), [(634, "point")]);
     assert_eq!(
         groups(&got.report),
-        [
-            ("drawn annotations", 23, 607),
-            ("saved views", 1, 16),
-            ("curves", 1, 634),
-        ]
+        [("drawn annotations", 23, 607), ("saved views", 1, 16),]
     );
 }

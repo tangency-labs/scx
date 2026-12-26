@@ -207,7 +207,7 @@ Files in and out.
 |---|---|
 | [scx-p21](crates/scx-p21/README.md) | STEP text and entities |
 | [scx-step](crates/scx-step/README.md) | STEP solids, sheets, assemblies and product data |
-| [scx-qif](crates/scx-qif/README.md) | QIF 3.0 documents of a part's model |
+| [scx-qif](crates/scx-qif/README.md) | QIF 3.0 documents of a part's model and requirements, and measured results |
 | [scx-iges](crates/scx-iges/README.md) | IGES solids and sheets |
 | [scx-dxf](crates/scx-dxf/README.md) | DXF drawings |
 | [scx-cadir-model](crates/scx-cadir-model/README.md) | A neutral CAD model as plain data |

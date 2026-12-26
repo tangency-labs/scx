@@ -508,15 +508,45 @@ impl Walk<'_> {
         }
         out.roots = roots.into_iter().collect();
         retain(&mut out.definitions, &keep);
-        out.occurrences = out
+        // A higher usage goes with a usage it stands on: an upper one may be a higher one itself.
+        let mut keep: Vec<bool> = out
             .occurrences
-            .into_iter()
-            .filter_map(|mut o| {
-                o.parent = definition(o.parent)?;
-                o.child = definition(o.child)?;
-                Some(o)
-            })
+            .iter()
+            .map(|o| definition(o.parent).is_some() && definition(o.child).is_some())
             .collect();
+        let mut above: Vec<Vec<usize>> = vec![Vec::new(); keep.len()];
+        for (i, o) in out.occurrences.iter().enumerate() {
+            for of in o.higher.iter().flat_map(|h| [h.upper, h.next]) {
+                if let Some(a) = above.get_mut(of) {
+                    a.push(i);
+                }
+            }
+        }
+        let mut gone: Vec<usize> = (0..keep.len())
+            .filter(|&i| keep.get(i) == Some(&false))
+            .collect();
+        while let Some(i) = gone.pop() {
+            for &on in above.get(i).map_or(&[][..], Vec::as_slice) {
+                if keep
+                    .get_mut(on)
+                    .is_some_and(|k| core::mem::replace(k, false))
+                {
+                    gone.push(on);
+                }
+            }
+        }
+        let occurrences = renumbered(&keep);
+        let occurrence = |o: usize| occurrences.get(o).copied().flatten();
+        retain(&mut out.occurrences, &keep);
+        for o in &mut out.occurrences {
+            if let (Some(parent), Some(child)) = (definition(o.parent), definition(o.child)) {
+                (o.parent, o.child) = (parent, child);
+            }
+            o.higher = o.higher.and_then(|h| {
+                let (upper, next) = (occurrence(h.upper)?, occurrence(h.next)?);
+                Some(product::HigherUsage { upper, next })
+            });
+        }
         // What a table, a sequence or a layer uses is no occurrence the assembly lacks, but for
         // one that leads to no product definition: nothing has what it names. What a part uses
         // is, whatever it names.

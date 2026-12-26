@@ -203,7 +203,7 @@ fn the_group_is_the_faces_without_a_tolerance_of_its_type() {
         .collect();
     let frame = |kind, items: Vec<On>| tol(kind, "", 0.2, Zone::Width, None, vec![], items);
     let given = |kind| Pmi {
-        tolerances: vec![frame(kind, vec![faces[0]])],
+        tolerances: vec![frame(kind, vec![faces[0].clone()])],
         unspecified: vec![frame(ToleranceKind::SurfaceProfile, vec![])],
         notes: vec![Note::new("U.O.S.", NoteOn::Record(Record::Unspecified(0)))],
         ..Pmi::default()
@@ -395,9 +395,13 @@ fn a_group_with_a_wrong_face_is_reported() {
         tol(kind, "", 0.2, Zone::Width, None, vec![], items)
     };
     let pmi = Pmi {
-        tolerances: vec![profile(vec![faces[0]])],
+        tolerances: vec![profile(vec![faces[0].clone()])],
         unspecified: vec![profile(vec![
-            faces[0], faces[2], faces[3], faces[4], faces[5],
+            faces[0].clone(),
+            faces[2].clone(),
+            faces[3].clone(),
+            faces[4].clone(),
+            faces[5].clone(),
         ])],
         ..Pmi::default()
     };
@@ -467,7 +471,7 @@ fn a_general_tolerance_that_cannot_be_written_refuses_the_write() {
         assert_eq!(refused(general(g)), (at, "step_pmi_general_cell"));
     }
     let face = on(0, Item::Face(bodies[0].faces().next().unwrap().id()));
-    let mut pmi = overall(&[face]);
+    let mut pmi = overall(std::slice::from_ref(&face));
     pmi.overall[0].items = vec![face];
     assert_eq!(refused(pmi), (Record::Overall(0), "step_pmi_overall_items"));
 }
@@ -653,7 +657,7 @@ fn a_face_whose_tolerance_was_left_out_is_not_in_the_group() {
         Zone::Width,
         None,
         vec![],
-        vec![faces[0]],
+        vec![faces[0].clone()],
     );
     let plain = tol(
         ToleranceKind::SurfaceProfile,
@@ -1043,7 +1047,7 @@ fn a_face_refined_below_the_whole_part_is_not_in_the_group() {
         tol(kind, "", value, Zone::Width, None, vec![], items)
     };
     let mut whole = profile(0.5, vec![]);
-    whole.lower = vec![profile(0.1, vec![faces[2]])];
+    whole.lower = vec![profile(0.1, vec![faces[2].clone()])];
     let pmi = Pmi {
         overall: vec![whole],
         unspecified: vec![profile(0.2, vec![])],

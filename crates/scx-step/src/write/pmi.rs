@@ -5,10 +5,13 @@
 //! go into the file, as given. [`records`] says which these are before the file is begun, by what
 //! [`check`] and the file's edition say of each, so what is below writes records that passed.
 
+mod centre;
 mod check;
+mod dimensions;
 mod general;
 mod notes;
 mod records;
+mod tolerance;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,22 +20,22 @@ use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_mass::{MassError, RelAccuracy, edge_length, face_area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
-use scx_num::frame::Frame;
 use scx_p21::Writer;
 use scx_p21::exchange::{Instance, Param, Record as P21Record};
 use scx_p21::protocol::Ap242Edition;
-use scx_surface::Surface;
 
+use super::drawn::RecordOut;
 use super::error::PmiCause;
 use super::topology::Named;
-use super::{WriteError, geometry, p42, r, refs, s};
+use super::{WriteError, r, refs, s};
+use crate::nets::PmiEntity;
 use crate::pmi::counts::{Count, of_notes};
 use crate::pmi::{
-    Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, NoteOn, On, Record,
-    Standard, Target, TargetKind, TargetShape, Tolerance, UNSPECIFIED, Zone,
+    Compartment, Datum, DatumRef, Dimension, Item, Measured, NoteOn, On, Record, Standard, Target,
+    TargetKind, TargetShape, Tolerance, UNSPECIFIED,
 };
 
-pub(crate) use check::check;
+pub(crate) use check::{check, written};
 pub(crate) use records::{First, Held, Records, first, needs};
 
 /// What one body of the part wrote.
@@ -62,19 +65,19 @@ pub(crate) struct Anchors<'a> {
 
 impl Anchors<'_> {
     /// The written entities of `on` with their representations.
-    fn entities(&self, on: On) -> Result<Vec<(u64, u64)>, PmiCause> {
-        let not = || PmiCause::NotWritten { item: on };
+    pub(crate) fn entities(&self, on: &On) -> Result<Vec<(u64, u64)>, PmiCause> {
+        let not = || PmiCause::NotWritten { item: on.clone() };
         let b = self.bodies.get(on.body).ok_or_else(not)?;
-        let ids: Vec<u64> = match on.item {
-            Item::Face(f) => b.faces.iter().filter(|x| x.0 == f).map(|x| x.1).collect(),
-            Item::Edge(e) => b.edges.iter().filter(|x| x.0 == e).map(|x| x.1).collect(),
+        let ids: Vec<u64> = match &on.item {
+            Item::Face(f) => b.faces.iter().filter(|x| x.0 == *f).map(|x| x.1).collect(),
+            Item::Edge(e) => b.edges.iter().filter(|x| x.0 == *e).map(|x| x.1).collect(),
             Item::Vertex(v) => b
                 .vertices
                 .iter()
-                .filter(|x| x.0 == v)
+                .filter(|x| x.0 == *v)
                 .map(|x| x.1)
                 .collect(),
-            Item::Centre(_) => return Err(PmiCause::CentreNotAlone),
+            Item::Centre(_) | Item::CentreOf(_) => return Err(PmiCause::CentreNotAlone),
         };
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
@@ -90,21 +93,6 @@ impl Anchors<'_> {
             return Err(not());
         }
         Ok(out)
-    }
-
-    /// The frame of the written cylinder face `face` and the representation that holds it.
-    fn cylinder(&self, body: usize, face: FaceId) -> Result<(Frame, u64), PmiCause> {
-        let on = On {
-            body,
-            item: Item::Face(face),
-        };
-        let not = || PmiCause::NotWritten { item: on };
-        let b = self.bodies.get(body).ok_or_else(not)?;
-        let Some(Surface::Cylinder(c)) = b.brep.face(face).map(scx_brep::Face::surface) else {
-            return Err(PmiCause::NotACylinder { item: on });
-        };
-        let rep = self.entities(on)?.first().map(|e| e.0).ok_or_else(not)?;
-        Ok((*c.frame(), rep))
     }
 }
 
@@ -129,9 +117,13 @@ pub(crate) struct Unstated {
 /// The records' entities, and what the part's validation properties left out and owe.
 #[derive(Default)]
 pub(crate) struct Written {
+    /// The entity of each record.
+    pub records: Vec<(Record, RecordOut)>,
     pub unstated: Vec<Unstated>,
     /// The entity each record is: a datum's `DATUM_FEATURE`, a composite tolerance's top frame.
     pub entities: Vec<(Record, u64)>,
+    /// The others of a record: its `DATUM`, and the frames below the top one.
+    pub others: Vec<(Record, PmiEntity, u64)>,
     pub owed: Option<Owed>,
     /// The elements whose affected area is written on sampled gaps ([`Owed::FigureGaps`]).
     pub sampled: usize,
@@ -141,7 +133,10 @@ struct Out<'w, 'a, 'm> {
     w: &'w mut Writer,
     at: &'a Anchors<'a>,
     datums: BTreeMap<String, u64>,
+    /// Each datum system written, by what it refers to: a name of letters with a `-` in them may be
+    /// that of another.
     systems: BTreeMap<String, u64>,
+    system_names: BTreeSet<String>,
     /// With validation properties: how to measure what each element affects.
     measure: Option<Measure<'m>>,
     /// With them: those on a tolerance or an ordinary size itself.
@@ -183,6 +178,7 @@ pub(crate) fn write(
         at,
         datums: BTreeMap::new(),
         systems: BTreeMap::new(),
+        system_names: BTreeSet::new(),
         measure,
         checks,
         on_records: checks.is_some_and(|c| c.held),
@@ -233,15 +229,18 @@ pub(crate) fn write(
 }
 
 /// The edges and vertices of the part's body `body` that `records` are on. The writer gives each an
-/// entity to refer to even where it is a whole sphere's seam or that seam's end, which it
+/// entity to refer to even where it is a sphere's seam from pole to pole or that seam's end, which it
 /// otherwise leaves out.
 pub(crate) fn named(records: &Records<'_>, body: usize) -> Named {
-    let measured = records.dimensions.iter().flat_map(|d| match &d.1.measured {
-        Measured::Size { items, .. } => items.iter().collect::<Vec<_>>(),
-        Measured::Pattern { features, .. } => features.iter().flatten().collect(),
-        Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
-            from.iter().chain(to).collect()
-        }
+    let measured = records.dimensions.iter().flat_map(|d| {
+        let items = match &d.1.measured {
+            Measured::Size { items, .. } => items.iter().collect::<Vec<_>>(),
+            Measured::Pattern { features, .. } => features.iter().flatten().collect(),
+            Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
+                from.iter().chain(to).collect()
+            }
+        };
+        items.into_iter().chain(&d.1.path)
     });
     let targets = records.targets.iter().flat_map(|t| match &t.1.kind {
         TargetKind::Placed { on, .. } | TargetKind::Area(on) | TargetKind::Curve(on) => on,
@@ -250,6 +249,7 @@ pub(crate) fn named(records: &Records<'_>, body: usize) -> Named {
     let mut toleranced = Vec::new();
     while let Some(t) = frames.pop() {
         toleranced.extend(&t.items);
+        toleranced.extend(t.projected.iter().flat_map(|p| &p.from));
         frames.extend(&t.lower);
     }
     let datums = records.datums.iter().flat_map(|d| &d.1.items);
@@ -302,6 +302,45 @@ impl From<scx_p21::P21Error> for E {
 
 type R<T> = Result<T, E>;
 
+/// The usages naming the entities `named`, each with its representation, as the aspect's: per
+/// representation, one `GEOMETRIC_ITEM_SPECIFIC_USAGE` of one item or an
+/// `ITEM_IDENTIFIED_REPRESENTATION_USAGE` of the set.
+pub(crate) fn write_usages(
+    w: &mut Writer,
+    aspect: u64,
+    named: Vec<(u64, u64)>,
+) -> Result<(), WriteError> {
+    let mut by_rep: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for (rep, id) in named {
+        if seen.insert((rep, id)) {
+            by_rep.entry(rep).or_default().push(id);
+        }
+    }
+    for (rep, ids) in by_rep {
+        match ids.as_slice() {
+            [one] => add(
+                w,
+                "GEOMETRIC_ITEM_SPECIFIC_USAGE",
+                vec![s(""), Param::Unset, r(aspect), r(rep), r(*one)],
+            )?,
+            _ => add(
+                w,
+                "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
+                // A defined type in a select is typed (ISO 10303-21 §12.1.8).
+                vec![
+                    s(""),
+                    Param::Unset,
+                    r(aspect),
+                    r(rep),
+                    Param::typed("SET_REPRESENTATION_ITEM", refs(&ids)),
+                ],
+            )?,
+        };
+    }
+    Ok(())
+}
+
 impl Out<'_, '_, '_> {
     fn add(&mut self, name: &str, params: Vec<Param>) -> R<u64> {
         Ok(add(self.w, name, params)?)
@@ -312,39 +351,19 @@ impl Out<'_, '_, '_> {
         vec![s(name), Param::Unset, r(self.at.pds), logical(definitional)]
     }
 
-    /// The usages naming `items` as the aspect's: per representation, one
-    /// `GEOMETRIC_ITEM_SPECIFIC_USAGE` of one item or an `ITEM_IDENTIFIED_REPRESENTATION_USAGE`
-    /// of the set.
+    /// The usages naming `items` as the aspect's ([`write_usages`]).
     fn usages(&mut self, rec: Record, aspect: u64, items: &[On]) -> R<()> {
-        let mut by_rep: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        let mut named = Vec::new();
         for on in items {
-            for (rep, id) in self.at.entities(*on).map_err(|c| E::Pmi((rec, c)))? {
-                let v = by_rep.entry(rep).or_default();
-                if !v.contains(&id) {
-                    v.push(id);
-                }
-            }
+            named.extend(self.at.entities(on).map_err(|c| E::Pmi((rec, c)))?);
         }
-        for (rep, ids) in by_rep {
-            match ids.as_slice() {
-                [one] => self.add(
-                    "GEOMETRIC_ITEM_SPECIFIC_USAGE",
-                    vec![s(""), Param::Unset, r(aspect), r(rep), r(*one)],
-                )?,
-                _ => self.add(
-                    "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
-                    // A defined type in a select is typed (ISO 10303-21 §12.1.8).
-                    vec![
-                        s(""),
-                        Param::Unset,
-                        r(aspect),
-                        r(rep),
-                        Param::typed("SET_REPRESENTATION_ITEM", refs(&ids)),
-                    ],
-                )?,
-            };
-        }
-        Ok(())
+        Ok(write_usages(self.w, aspect, named)?)
+    }
+
+    fn did(&mut self, record: Record, drawn: u64, placed: u64) {
+        let out = RecordOut { drawn, placed };
+        self.done.records.push((record, out));
+        self.done.entities.push((record, drawn));
     }
 
     fn relate(&mut self, relating: u64, related: u64) -> R<u64> {
@@ -368,22 +387,36 @@ impl Out<'_, '_, '_> {
         let rec = Record::Datum(k);
         let p = self.four("", true);
         let feature = self.add("DATUM_FEATURE", p)?;
-        self.done.entities.push((rec, feature));
         self.usages(rec, feature, &d.items)?;
         let datum = self.datum_of(&d.letters, feature)?;
+        self.did(rec, feature, datum);
+        self.done.others.push((rec, PmiEntity::Datum, datum));
         self.element(rec, datum, &d.items, None)
     }
 
-    /// A shape aspect of `items`, or the centre of symmetry of a lone centre.
+    /// A shape aspect of `items`, the centre of symmetry of a lone centre, or the group of
+    /// several centres and nothing else (a pattern of holes by their axes): a composite aspect of
+    /// each one's (RP 4.1 §6.4).
     fn aspect(&mut self, rec: Record, items: &[On]) -> R<u64> {
-        if let [
-            On {
-                body,
-                item: Item::Centre(f),
-            },
-        ] = items
+        if let [one] = items
+            && centre::only(items)
         {
-            return self.centre(rec, *body, *f);
+            return self.centre(rec, one);
+        }
+        if centre::only(items) {
+            let mut centres = Vec::with_capacity(items.len());
+            for on in items {
+                centres.push(self.centre(rec, on)?);
+            }
+            let mut p = self.four("", false);
+            if let Some(description) = p.get_mut(1) {
+                *description = s("multiple elements");
+            }
+            let group = self.add("COMPOSITE_GROUP_SHAPE_ASPECT", p)?;
+            for centre in centres {
+                self.relate(group, centre)?;
+            }
+            return Ok(group);
         }
         let p = self.four("", true);
         let aspect = self.add("SHAPE_ASPECT", p)?;
@@ -391,9 +424,9 @@ impl Out<'_, '_, '_> {
         Ok(aspect)
     }
 
-    /// The group of the faces without a tolerance of their own, an aspect for each (RP 4.1 §6.3,
-    /// §6.4).
-    fn group(&mut self, rec: Record, items: &[On]) -> R<u64> {
+    /// The group of the faces without a tolerance of their own, an aspect for each element of the
+    /// tolerance `t` on `items` (RP 4.1 §6.3, §6.4).
+    fn group(&mut self, rec: Record, t: &Tolerance<On>, items: &[On]) -> R<u64> {
         let p = vec![
             s(UNSPECIFIED),
             s("multiple elements"),
@@ -401,46 +434,11 @@ impl Out<'_, '_, '_> {
             logical(true),
         ];
         let group = self.add("COMPOSITE_GROUP_SHAPE_ASPECT", p)?;
-        for on in items {
-            let member = self.aspect(rec, &[*on])?;
+        for element in t.members(items) {
+            let member = self.aspect(rec, element)?;
             self.relate(group, member)?;
         }
         Ok(group)
-    }
-
-    /// A cylinder face's centre of symmetry: derived from a shape aspect of the face, and
-    /// identified with the cylinder's axis, an `AXIS1_PLACEMENT` in a
-    /// `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` related to the face's representation (RP 4.1
-    /// §5.1.4; the pin's `write_pmi`).
-    fn centre(&mut self, rec: Record, body: usize, face: FaceId) -> R<u64> {
-        let on = On {
-            body,
-            item: Item::Face(face),
-        };
-        let (axis, shape) = self.at.cylinder(body, face).map_err(|c| E::Pmi((rec, c)))?;
-        let source = self.aspect(rec, &[on])?;
-        let p = self.four("", false);
-        let centre = self.add("CENTRE_OF_SYMMETRY", p)?;
-        self.add(
-            "SHAPE_ASPECT_DERIVING_RELATIONSHIP",
-            vec![s(""), Param::Unset, r(centre), r(source)],
-        )?;
-        let point = p42::point(self.w, geometry::pt(axis.origin()))?;
-        let along = p42::direction(self.w, geometry::arr(*axis.z()))?;
-        let line = self.add("AXIS1_PLACEMENT", vec![s("axis"), r(point), r(along)])?;
-        let supplemental = self.add(
-            "CONSTRUCTIVE_GEOMETRY_REPRESENTATION",
-            vec![s("supplemental geometry"), refs(&[line]), r(self.at.ctx)],
-        )?;
-        self.add(
-            "CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP",
-            vec![s("supplemental geometry"), s(""), r(shape), r(supplemental)],
-        )?;
-        self.add(
-            "GEOMETRIC_ITEM_SPECIFIC_USAGE",
-            vec![s(""), Param::Unset, r(centre), r(supplemental), r(line)],
-        )?;
-        Ok(centre)
     }
 
     /// A length, or with `angle` a plane angle, as a representation item named `name`.
@@ -465,128 +463,14 @@ impl Out<'_, '_, '_> {
         ]))?)
     }
 
-    fn dimension(&mut self, k: usize, d: &Dimension<On>) -> R<()> {
-        let rec = Record::Dimension(k);
-        let angle = matches!(d.measured, Measured::Angle { .. });
-        let dimension = match &d.measured {
-            Measured::Size { size, items } => match &d.datum {
-                None => {
-                    let aspect = self.aspect(rec, items)?;
-                    self.add("DIMENSIONAL_SIZE", vec![r(aspect), s(size.name())])?
-                }
-                // One entity is both the datum feature and the size; its `applies_to` is
-                // itself (WR1), so its id is the next one.
-                Some(letters) => {
-                    let me = self.w.len() as u64 + 1;
-                    let mut p = self.four("", true);
-                    p.extend([r(me), s(size.name())]);
-                    let feature = self.add("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE", p)?;
-                    debug_assert_eq!(feature, me);
-                    self.usages(rec, feature, items)?;
-                    let datum = self.datum_of(letters, feature)?;
-                    self.element(rec, datum, items, None)?;
-                    feature
-                }
-            },
-            Measured::Pattern { size, features } => {
-                let p = vec![
-                    s(""),
-                    s("pattern of features"),
-                    r(self.at.pds),
-                    logical(true),
-                ];
-                let group = self.add("COMPOSITE_GROUP_SHAPE_ASPECT", p)?;
-                for items in features {
-                    let member = self.aspect(rec, items)?;
-                    self.relate(group, member)?;
-                }
-                self.add("DIMENSIONAL_SIZE", vec![r(group), s(size.name())])?
-            }
-            Measured::Distance { location, from, to } => {
-                let (from, to) = (self.aspect(rec, from)?, self.aspect(rec, to)?);
-                self.add(
-                    "DIMENSIONAL_LOCATION",
-                    vec![s(location.name()), s(""), r(from), r(to)],
-                )?
-            }
-            Measured::Angle { from, to } => {
-                let pick = match d.value.total_cmp(&core::f64::consts::PI) {
-                    core::cmp::Ordering::Less => "SMALL",
-                    core::cmp::Ordering::Equal => "EQUAL",
-                    core::cmp::Ordering::Greater => "LARGE",
-                };
-                let (from, to) = (self.aspect(rec, from)?, self.aspect(rec, to)?);
-                self.add(
-                    "ANGULAR_LOCATION",
-                    vec![
-                        s("angular location"),
-                        s(""),
-                        r(from),
-                        r(to),
-                        Param::Enum(pick.to_owned()),
-                    ],
-                )?
-            }
-        };
-        self.done.entities.push((rec, dimension));
-        match self.checks.and_then(|c| c.sizes.get(&k)) {
-            // With no figure there is no property for the edition to take, only one to list.
-            Some(found) if self.on_records || (found.area, found.length) == (None, None) => {
-                self.figures(rec, dimension, found, None)?;
-            }
-            Some(_) => {}
-            None => self.element(rec, dimension, &affected(d), None)?,
-        }
-        let mut items = vec![self.measure_item(d.value, angle, "nominal value")?];
-        if let Some(q) = d.qualifier {
-            items.push(self.add(
-                "DESCRIPTIVE_REPRESENTATION_ITEM",
-                vec![s("dimensional note"), s(q.word())],
-            )?);
-        }
-        let ctx = self.at.ctx;
-        let shape = self.add(
-            "SHAPE_DIMENSION_REPRESENTATION",
-            vec![s(""), refs(&items), r(ctx)],
-        )?;
-        self.add(
-            "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION",
-            vec![r(dimension), r(shape)],
-        )?;
-        match &d.limits {
-            None => {}
-            Some(Limits::Deviations { upper, lower }) => {
-                let lower = self.measure_item(*lower, angle, "lower limit")?;
-                let upper = self.measure_item(*upper, angle, "upper limit")?;
-                let range = self.add("TOLERANCE_VALUE", vec![r(lower), r(upper)])?;
-                self.add("PLUS_MINUS_TOLERANCE", vec![r(range), r(dimension)])?;
-            }
-            Some(Limits::Fit { deviation, grade }) => {
-                let zone = if deviation.chars().all(|c| c.is_ascii_uppercase()) {
-                    "hole"
-                } else {
-                    "shaft"
-                };
-                let class = self.add(
-                    "LIMITS_AND_FITS",
-                    vec![s(deviation), s(zone), s(grade), s("")],
-                )?;
-                self.add("PLUS_MINUS_TOLERANCE", vec![r(class), r(dimension)])?;
-            }
-        }
-        Ok(())
-    }
-
     /// The part's geometric dimensioning and tolerancing context, an additional context of its
     /// product definition, and the dimensioning `standard` applied to it as a document
-    /// equivalent to the standard's product or edition (RP 4.1 §4, Figure 1).
-    fn context(&mut self, standard: Option<Standard>) -> R<()> {
+    /// equivalent to the standard's product or edition (RP 4.1 §4, Figure 1). One the practice
+    /// has no text for is left out and said.
+    fn context(&mut self, standard: Option<&Standard>) -> R<()> {
         // The part's own context, so that each part's document applies to its part only; the
         // rest is shared with an equal one written before.
-        let app = self.shared(
-            "APPLICATION_CONTEXT",
-            vec![s("geometrical dimensioning and tolerancing representation")],
-        )?;
+        let app = self.shared("APPLICATION_CONTEXT", vec![s(crate::pmi::DIMENSIONING)])?;
         let gdt = self.add(
             "PRODUCT_DEFINITION_CONTEXT",
             vec![s(""), r(app), s("design")],
@@ -599,7 +483,8 @@ impl Out<'_, '_, '_> {
             "PRODUCT_DEFINITION_CONTEXT_ASSOCIATION",
             vec![r(self.at.pd), r(gdt), r(role)],
         )?;
-        let Some(standard) = standard else {
+        // Another one has no text to write it with ([`super::Omitted::Standard`]).
+        let Some(standard) = standard.filter(|s| !matches!(s, Standard::Other { .. })) else {
             return Ok(());
         };
         self.document(standard.product(), standard.edition(), gdt)
@@ -671,7 +556,7 @@ impl Out<'_, '_, '_> {
     }
 
     /// The `DATUM` of `d` and its modifiers, as a datum reference's base and modifiers.
-    fn datum_base(&self, rec: Record, d: &DatumRef) -> R<(Param, Param)> {
+    fn datum_base(&mut self, rec: Record, d: &DatumRef) -> R<(Param, Param)> {
         let datum = *self.datums.get(&d.letters).ok_or_else(|| {
             E::Pmi((
                 rec,
@@ -680,34 +565,34 @@ impl Out<'_, '_, '_> {
                 },
             ))
         })?;
-        let modifiers = d.material.map_or(Param::Unset, |m| {
-            Param::List(vec![Param::typed(
-                "SIMPLE_DATUM_REFERENCE_MODIFIER",
-                Param::Enum(m.word().to_owned()),
-            )])
-        });
+        let modifiers = self.datum_modifiers(&d.modifiers)?;
         Ok((r(datum), modifiers))
     }
 
     /// The datum system of `refs`, shared with an equal one written before: named by its
-    /// references, as a system's name and shape are unique (UR1).
+    /// references, and numbered where another has that name, as a system's name and shape are
+    /// unique (UR1).
     fn system(&mut self, rec: Record, refs_: &[Compartment]) -> R<u64> {
-        let name = refs_
+        let refs_ = &*tolerance::as_written(refs_);
+        let key = format!("{refs_:?}");
+        if let Some(&id) = self.systems.get(&key) {
+            return Ok(id);
+        }
+        let plain = refs_
             .iter()
             .map(|c| {
                 c.0.iter()
-                    .map(|d| match d.material {
-                        None => d.letters.clone(),
-                        Some(Material::Maximum) => format!("{}(M)", d.letters),
-                        Some(Material::Least) => format!("{}(L)", d.letters),
-                    })
+                    .map(tolerance::reference_name)
                     .collect::<Vec<_>>()
                     .join("-")
             })
             .collect::<Vec<_>>()
             .join("|");
-        if let Some(&id) = self.systems.get(&name) {
-            return Ok(id);
+        let mut name = plain.clone();
+        let mut number = 1_u64;
+        while !self.system_names.insert(name.clone()) {
+            number += 1;
+            name = format!("{plain} #{number}");
         }
         let mut compartments = Vec::with_capacity(refs_.len());
         for c in refs_ {
@@ -736,7 +621,7 @@ impl Out<'_, '_, '_> {
         let mut p = self.four(&name, false);
         p.push(refs(&compartments));
         let id = self.add("DATUM_SYSTEM", p)?;
-        self.systems.insert(name, id);
+        self.systems.insert(key, id);
         Ok(id)
     }
 
@@ -780,7 +665,7 @@ impl Out<'_, '_, '_> {
                 s(&t.id),
             ],
         )?;
-        self.done.entities.push((rec, aspect));
+        self.did(rec, aspect, aspect);
         self.add(
             "SHAPE_ASPECT_RELATIONSHIP",
             vec![s(""), s("datum target"), r(aspect), r(datum)],
@@ -823,12 +708,13 @@ impl Out<'_, '_, '_> {
     /// without items is on `rest`.
     fn tolerance(&mut self, rec: Record, t: &Tolerance<On>, rest: &[On]) -> R<()> {
         let upper = self.frame(rec, t, rest)?;
-        self.done.entities.push((rec, upper));
+        self.did(rec, upper, upper);
         // Each frame is written before its frames below, so a relationship names both.
-        let mut stack = vec![(upper, t)];
+        let (mut stack, mut below) = (vec![(upper, t)], 0..);
         while let Some((above, t)) = stack.pop() {
-            for lower in &t.lower {
+            for (lower, n) in t.lower.iter().zip(&mut below) {
                 let id = self.frame(rec, lower, rest)?;
+                self.done.others.push((rec, PmiEntity::Lower(n), id));
                 self.add(
                     "GEOMETRIC_TOLERANCE_RELATIONSHIP",
                     vec![s("composite"), s(""), r(above), r(id)],
@@ -842,18 +728,14 @@ impl Out<'_, '_, '_> {
     /// One frame: a geometric tolerance with its zone and validation property, on its items or,
     /// where it has none, on `rest`.
     fn frame(&mut self, rec: Record, t: &Tolerance<On>, rest: &[On]) -> R<u64> {
-        let items = if t.items.is_empty() { rest } else { &t.items };
-        // One of the whole part is on its shape itself (RP 4.1 §6.3).
+        let items = t.items_or(rest);
+        // One of the whole part (all over) is on its shape itself (RP 4.1 §6.3).
         let aspect = match rec {
             Record::Overall(_) if items.is_empty() => self.at.pds,
-            Record::Unspecified(_) => self.group(rec, items)?,
-            _ => self.aspect(rec, items)?,
+            Record::Unspecified(_) => self.group(rec, t, items)?,
+            _ => self.toleranced(rec, t)?,
         };
-        let mm = self.at.mm;
-        let magnitude = self.add(
-            "LENGTH_MEASURE_WITH_UNIT",
-            vec![Param::typed("LENGTH_MEASURE", real(t.value_mm)), r(mm)],
-        )?;
+        let magnitude = self.length(t.value_mm)?;
         let system = if t.datums.is_empty() {
             None
         } else {
@@ -861,7 +743,8 @@ impl Out<'_, '_, '_> {
         };
         let base = vec![s(&t.name), s(""), r(magnitude), r(aspect)];
         // A simple instance when its records are one supertype chain; otherwise complex.
-        let tolerance = if t.material.is_none() && (system.is_none() || t.kind.needs_datums()) {
+        let beside = self.tolerance_records(t)?;
+        let tolerance = if beside.is_empty() && (system.is_none() || t.kind.needs_datums()) {
             let mut p = base;
             p.extend(system.map(|sys| refs(&[sys])));
             self.add(t.kind.entity(), p)?
@@ -876,26 +759,10 @@ impl Out<'_, '_, '_> {
                     vec![refs(&[sys])],
                 ));
             }
-            if let Some(m) = t.material {
-                records.push(P21Record::new(
-                    "GEOMETRIC_TOLERANCE_WITH_MODIFIERS",
-                    vec![Param::List(vec![Param::Enum(m.word().to_owned())])],
-                ));
-            }
+            records.extend(beside);
             self.w.add_distinct(Instance::complex(records))?
         };
-        let form = match t.zone {
-            Zone::Width => None,
-            Zone::Diameter => Some("cylindrical or circular"),
-            Zone::SphericalDiameter => Some("spherical"),
-            Zone::Unknown => Some("unknown"),
-        };
-        if let Some(form) = form {
-            let form = self.add("TOLERANCE_ZONE_FORM", vec![s(form)])?;
-            let mut p = self.four("", false);
-            p.extend([refs(&[tolerance]), r(form)]);
-            self.add("TOLERANCE_ZONE", p)?;
-        }
+        self.zone(rec, t, tolerance)?;
         let references = t
             .datums
             .iter()
@@ -1045,9 +912,16 @@ fn figures<'b>(
         let Some(b) = brep(on.body) else {
             continue;
         };
-        match on.item {
-            Item::Face(f) | Item::Centre(f) => {
-                if faces.insert((on.body, f)) {
+        match &on.item {
+            Item::Face(_) | Item::Centre(_) | Item::CentreOf(_) => {
+                let named = match &on.item {
+                    Item::Face(f) => core::slice::from_ref(f),
+                    i => centre::faces(i).unwrap_or(&[]),
+                };
+                for &f in named {
+                    if !faces.insert((on.body, f)) {
+                        continue;
+                    }
                     let got = b
                         .face(f)
                         .map(|face| face_area(face, m.accuracy, m.scratch, m.budget, m.stop));
@@ -1074,7 +948,7 @@ fn figures<'b>(
                     }
                 }
             }
-            Item::Edge(e) => {
+            &Item::Edge(e) => {
                 if edges.insert((on.body, e)) {
                     let got = b
                         .edge(e)
@@ -1193,11 +1067,13 @@ fn ordinary_size(d: &Dimension<On>) -> bool {
 
 /// The items a dimension's validation property is about.
 fn affected(d: &Dimension<On>) -> Vec<On> {
-    match &d.measured {
+    let mut items = match &d.measured {
         Measured::Size { items, .. } => items.clone(),
         Measured::Pattern { features, .. } => features.concat(),
         Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
-            from.iter().chain(to).copied().collect()
+            from.iter().chain(to).cloned().collect()
         }
-    }
+    };
+    items.extend_from_slice(&d.path);
+    items
 }

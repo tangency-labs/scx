@@ -369,7 +369,8 @@ impl Sizes {
             Kind::Facets | Kind::MeshArea | Kind::MeshCentre => self.facets > 0,
             Kind::Segments | Kind::CurveLength | Kind::CurveCentre => self.segments > 0,
             Kind::PointsCentre => self.points > 0,
-            _ => self.hull.finish().is_some(),
+            // A box is about what the file does not hide.
+            _ => self.shown().is_some(),
         }
     }
 

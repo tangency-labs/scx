@@ -11,7 +11,8 @@
 //!   `REPOSITIONED_TESSELLATED_ITEM` puts it. Cubic Bézier faces and edges, an edge or
 //!   vertex that a representation lists by itself and any other item are
 //!   [`TessellatedError::Unsupported`]. A shell's or solid's tessellated edges and vertices
-//!   repeat points of its faces and are not read.
+//!   repeat points of its faces and are not read. What a callout is drawn with is no mesh:
+//!   [`crate::callouts`] reads it.
 //! - **[`TessellatedMesh`]** is the result: the file's points and triangles, the face of each
 //!   triangle, whether they weld into a closed mesh, and the polylines and lone points.
 //!   [`Reader`] reads one by its entity id. [`import`](crate::import) gives them
@@ -38,7 +39,7 @@ use scx_p21::{Exchange, Instance, Param};
 use crate::ReadOptions;
 use crate::composite::layer_representations;
 
-mod facets;
+pub(crate) mod facets;
 mod held;
 mod item;
 mod lines;
@@ -305,7 +306,9 @@ pub struct Tessellated {
 /// Whether an entity type is a tessellated item (not a representation of them).
 #[must_use]
 pub fn is_name(name: &str) -> bool {
-    (name.contains("TESSELLATED") || name.contains("TRIANGULATED"))
+    // No schema's name is as long: one a file makes up is not searched for each reference to it.
+    name.len() <= 256
+        && (name.contains("TESSELLATED") || name.contains("TRIANGULATED"))
         && !name.contains("REPRESENTATION")
 }
 

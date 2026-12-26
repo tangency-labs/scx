@@ -26,6 +26,9 @@ scx-blend = { path = "../scx-blend" }
 scx-bodyq = { path = "../scx-bodyq" }
 scx-boolean = { path = "../scx-boolean" }
 scx-surface = { path = "../scx-surface" }
+scx-curve = { path = "../scx-curve" }
+scx-nurbs = { path = "../scx-nurbs" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 
 [lints]
 workspace = true

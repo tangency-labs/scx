@@ -2,7 +2,9 @@
 //! The edition of AP242 a file is written in: which one it is, and what the file says of it.
 //!
 //! **Which.** With [`EditionChoice::LowestThatFits`], the default, it is the lowest edition that
-//! holds everything that is written; nothing is left out to stay on a lower one. A named edition
+//! holds everything that is written; nothing is left out to stay on a lower one. (Two rules of
+//! edition 4 are against tolerances the earlier ones hold: where another record takes the file
+//! there these are left out and listed, `write/pmi/tolerance.rs`, `edition_fits`.) A named edition
 //! ([`EditionChoice::Named`]) is taken as it is, also where a lower one would do; what it does
 //! not hold is left out, with what would be wrong without it, and each is listed with its cause
 //! in [`Written::omitted`](super::Written::omitted), or refuses the file with
@@ -11,8 +13,9 @@
 //! It is settled before the first instance, since the second states the protocol's year. So
 //! whatever came with a later edition is reported to [`Needs::add`] first, with the first edition
 //! that holds it, and is written only where [`Taken::holds`] that edition. An edition can also
-//! drop an entity (the fourth has no `SEAM_EDGE` any more); none that the writer uses, so the
-//! first edition says enough.
+//! drop an entity (the fourth has no `SEAM_EDGE` any more): none that the writer uses, so the
+//! first edition says enough, but for the nets of a file that was read ([`super::nets`]), which
+//! ask for the last one too.
 //!
 //! **What the file says**: the object identifier after the schema's name in `FILE_SCHEMA`, and
 //! the year of its `APPLICATION_PROTOCOL_DEFINITION`. The schema's name is the same in every
@@ -20,7 +23,9 @@
 //!
 //! **What edition 1 holds.** Every entity the writer has a form for, with the same attributes in
 //! the same order as in editions 2, 3 and 4 (docs/research/100-step-pmi.md, "The editions of
-//! AP242"). One value is wider than its long form allows: the validation property of a tolerance
+//! AP242"). Two things are wider than its long form allows. Some words of a tolerance (its
+//! modifiers, its zone's form) came with a later edition, so such a tolerance needs that one
+//! (`write/pmi/tolerance.rs`). And the validation property of a tolerance
 //! or a size is a `PROPERTY_DEFINITION` on that record, and `definition` takes one only from
 //! edition 2 on (`characterized_item`). So each such property is a need of its own
 //! ([`Element::Check`], [`Taken::need`]), beside its record's: with no edition named it takes the
@@ -29,7 +34,9 @@
 
 use scx_p21::protocol::Ap242Edition;
 
+use super::drawn::Piece;
 use super::error::IdPlace;
+use super::nets::NetPlace;
 use crate::pmi::Record;
 
 /// The schema's name, shared by every edition.
@@ -45,7 +52,9 @@ const NAME: &str = "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EditionChoice {
-    /// The lowest that holds everything that is written: nothing is left out for its sake.
+    /// The lowest that holds everything that is written: nothing is left out for its sake, but
+    /// a tolerance that edition 4's rules are against where another record needs edition 4
+    /// ([`PmiCause::ModifierRule`](super::PmiCause::ModifierRule)).
     #[default]
     LowestThatFits,
     /// This one, also where a lower one would do. What it does not hold is left out, with what
@@ -66,6 +75,13 @@ pub enum Element {
         /// The record in its PMI.
         record: Record,
     },
+    /// A piece of a part's drawn PMI ([`WriteOptions::drawn`](super::WriteOptions::drawn)).
+    Drawn {
+        /// The part.
+        part: usize,
+        /// The piece.
+        piece: Piece,
+    },
     /// The validation properties on a tolerance or an ordinary size itself (RP 4.1 §10.1.2),
     /// which say what it affects; the record is [`Self::Pmi`].
     Check {
@@ -78,6 +94,11 @@ pub enum Element {
     Id {
         /// Which of those handed in.
         at: IdPlace,
+    },
+    /// A net of unused records ([`WriteOptions::nets`](super::WriteOptions::nets)).
+    Net {
+        /// Which of those handed in.
+        at: NetPlace,
     },
     /// A laminate table of the composite parts, with its layers
     /// ([`Composite::tables`](super::composite::Composite::tables)).

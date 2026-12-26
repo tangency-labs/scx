@@ -2,18 +2,24 @@
 //! The writer.
 
 mod document;
+mod element;
+mod feature;
 mod geometry;
+mod limits;
 mod model;
+mod requirements;
 mod xml;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Entity};
+use scx_step::pmi::{On, Pmi, Record};
 use scx_step::write::Provenance;
 
-use crate::error::{LeftOut, LostIdentifier, NoElement, QifError};
+use crate::error::{LeftOut, LostIdentifier, LostRequirement, NoElement, Omission, QifError};
 use crate::time::is_date_time;
 use crate::uuid::Uuid;
 use model::{Ids, Model};
+pub(crate) use xml::is_character;
 
 /// The unit a document states its lengths in. Angles are in radians with either.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -128,6 +134,8 @@ pub struct Part<'a> {
     pub version: &'a str,
     /// Its bodies.
     pub bodies: Vec<Body<'a>>,
+    /// What is required of it.
+    pub requirements: Requirements,
 }
 
 impl<'a> Part<'a> {
@@ -140,7 +148,15 @@ impl<'a> Part<'a> {
             number: "",
             version: "",
             bodies,
+            requirements: Requirements::new(),
         }
+    }
+
+    /// This part with what is required of it.
+    #[must_use]
+    pub fn requiring(mut self, requirements: Requirements) -> Self {
+        self.requirements = requirements;
+        self
     }
 
     /// This part with its persistent identifier.
@@ -157,6 +173,51 @@ impl<'a> Part<'a> {
         self.version = version;
         self
     }
+}
+
+/// What is required of a part: its PMI, on items of its bodies as `scx-step` names them, so the
+/// same records go into a STEP and a QIF file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Requirements {
+    /// The datums, dimensions, tolerances and datum targets; its other records are left out by
+    /// name ([`Omission::Kind`]).
+    pub pmi: Pmi<On>,
+    /// The designators and identifiers of the records that have one, each record once.
+    pub marks: Vec<Mark>,
+}
+
+impl Requirements {
+    /// None.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            pmi: Pmi {
+                standard: None,
+                datums: Vec::new(),
+                dimensions: Vec::new(),
+                tolerances: Vec::new(),
+                targets: Vec::new(),
+                notes: Vec::new(),
+                general: Vec::new(),
+                overall: Vec::new(),
+                unspecified: Vec::new(),
+            },
+            marks: Vec::new(),
+        }
+    }
+}
+
+/// How others name a requirement: the number in its balloon and its persistent identifier,
+/// which measured results refer to it by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    /// The record of [`Requirements::pmi`].
+    pub record: Record,
+    /// Its designator (`12`), for a dimension or tolerance. An empty one is written as the
+    /// characteristic's place in the document, since QIF has no identifier without one.
+    pub designator: String,
+    /// Its persistent identifier.
+    pub uuid: Option<Uuid>,
 }
 
 /// A body of a part.
@@ -223,6 +284,9 @@ pub struct Written {
     /// Every entity written and its number, in the order of the numbers. An entity on the
     /// boundary of two solids is written for each and comes twice.
     pub entities: Vec<EntityId>,
+    /// Every requirement written and its number: a datum's definition, a datum target, and for
+    /// a dimension or tolerance its characteristic's nominal.
+    pub requirements: Vec<(Record, u32)>,
 }
 
 impl Written {
@@ -268,8 +332,11 @@ impl Written {
 /// - A body that is not certified is written and says so: in the header's `Description`, after
 ///   the caller's, in the lines [`Provenance::read`] reads back.
 /// - An identifier whose entity QIF has no element for is left out and listed
-///   ([`Written::left_out`]); [`Written::refusing_left_out`] refuses instead. The shape is
-///   written whole or not at all.
+///   ([`Written::left_out`]), and so is a requirement that QIF cannot say, that is wrong in
+///   itself, or that would say something else without another left out ([`Omission`]).
+///   [`Written::refusing_left_out`] refuses instead. The shape is written whole or not at all.
+/// - A tolerance in inches allows no less than the one given: where its rounded numbers would, a
+///   limit is moved outward by a few units of their last digit.
 /// - The text depends on the arguments alone.
 ///
 /// `cx` serves the volume sign that tells a solid's outer shell from its voids', and its stop
@@ -281,6 +348,7 @@ impl Written {
 /// write: a shell of wires or lone vertices, a surface or curve with no form here (a procedural
 /// surface, a torus that meets itself, a parabola or hyperbola), or a value that is not finite;
 /// [`QifError::NoSuchEntity`] and [`QifError::TwoIdentifiers`] for a wrong list of identifiers;
+/// [`QifError::NoSuchRecord`] and [`QifError::MarkedTwice`] for a wrong list of marks;
 /// [`QifError::Time`] and [`QifError::Text`] for text the document cannot hold;
 /// [`QifError::Cancelled`] once the stop is set.
 pub fn write(
@@ -310,6 +378,8 @@ pub fn write(
     if model.faces.is_empty() {
         return Err(QifError::Nothing);
     }
+    let sections =
+        requirements::sections(&model, &mut ids, &part.requirements, header.unit, cx.stop)?;
     let text = document::document(&document::Document {
         stop: cx.stop,
         uuid: document,
@@ -319,18 +389,20 @@ pub fn write(
         part_id,
         id_max: ids.max(),
         model: &model,
+        requirements: &sections,
     })?;
-    let left_out = left_out(part, &model.entities);
+    let left_out = left_out(part, &model.entities, sections.left_out);
     Ok(Written {
         text,
         provenance,
         left_out,
         entities: model.entities,
+        requirements: sections.numbers,
     })
 }
 
-/// The identifiers of entities that `written` does not have.
-fn left_out(part: &Part<'_>, written: &[EntityId]) -> LeftOut {
+/// The identifiers of entities that `written` does not have, and `requirements`.
+fn left_out(part: &Part<'_>, written: &[EntityId], requirements: Vec<LostRequirement>) -> LeftOut {
     let written: std::collections::BTreeSet<(usize, Entity)> =
         written.iter().map(|e| (e.body, e.entity)).collect();
     let lost = part.bodies.iter().enumerate().flat_map(|(body, b)| {
@@ -338,6 +410,7 @@ fn left_out(part: &Part<'_>, written: &[EntityId]) -> LeftOut {
         given.map(move |entity| (body, entity))
     });
     LeftOut {
+        requirements,
         identifiers: lost
             .filter(|at| !written.contains(at))
             .map(|(body, entity)| LostIdentifier {

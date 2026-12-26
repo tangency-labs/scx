@@ -17,6 +17,7 @@ publish.workspace = true
 # `Surface::Nurbs` only through their `KnotVector`, `Net` and `NurbsSurface` (74 §38).
 # scx-bodyq gives the tight box the writer states of a part.
 [dependencies]
+scx-algo = { path = "../scx-algo" }
 scx-bodyq = { path = "../scx-bodyq" }
 scx-brep = { path = "../scx-brep" }
 scx-check = { path = "../scx-check" }

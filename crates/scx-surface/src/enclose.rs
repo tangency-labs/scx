@@ -82,19 +82,21 @@ impl Surface {
             Self::Cone(s) => analytic(u, v, (Some(cone::U), per_arc), (None, height), |a, b, n| {
                 s.eval(a, b, n)
             }),
-            Self::Sphere(s) => analytic(
+            Self::Sphere(s) => revolved_box(
                 u,
                 v,
-                (Some(sphere::U), per_arc),
-                (Some(sphere::V), per_arc),
-                |a, b, n| s.eval(a, b, n),
+                [sphere::U, sphere::V],
+                per_arc,
+                s.axes(),
+                |b, near| s.meridian(b, near),
             ),
-            Self::Torus(s) => analytic(
+            Self::Torus(s) => revolved_box(
                 u,
                 v,
-                (Some(torus::TURN), per_arc),
-                (Some(torus::TURN), per_arc),
-                |a, b, n| s.eval(a, b, n),
+                [torus::TURN, torus::TURN],
+                per_arc,
+                s.axes(),
+                |b, near| s.meridian(b, near),
             ),
             Self::Nurbs(n) => nurbs(n, uv),
             Self::Procedural(p) => procedural(p, uv),
@@ -1428,6 +1430,36 @@ fn meet(a: Ivl, b: Ivl) -> Ivl {
     if lo <= hi { Ivl::new(lo, hi) } else { a }
 }
 
+/// A sphere or torus has two independent arc coordinates. Evaluate each
+/// longitude and meridian interval once, then combine them in the same
+/// order as [`analytic`]. Keep each cell separate until after the frame
+/// transform so the enclosure has exactly the same endpoints.
+fn revolved_box(
+    u: (f64, f64),
+    v: (f64, f64),
+    [turn, profile]: [Arcs; 2],
+    per_arc: usize,
+    axes: crate::common::Axes,
+    meridian: impl Fn(Ivl, f64) -> (Ivl, Ivl),
+) -> Option<Extent3d> {
+    let us = parts(u, (Some(turn), per_arc))?;
+    let rows = map_parts(v, (Some(profile), per_arc), |a, b| {
+        meridian(Ivl::new(a, b), a)
+    })?;
+    let mut out: Option<Extent3d> = None;
+    for (a, b) in us {
+        let cs = turn.cos_sin(Ivl::new(a, b), turn.piece(a, Approach::Above));
+        for &(radius, height) in &rows {
+            let cell = ivl_box(axes.at_in(cs, radius, height))?;
+            out = Some(match out {
+                Some(prev) => prev.union(cell),
+                None => cell,
+            });
+        }
+    }
+    out
+}
+
 /// The hull of `eval` over the parts of `u × v`, each evaluated with the formula of the arc
 /// that holds its start (its own arc: a part ends at the next break).
 fn analytic(
@@ -1473,7 +1505,16 @@ fn analytic_with<R>(
 /// parts, consecutive parts sharing their ends bit for bit. A range over more than two
 /// turns gives way to one whole turn (the surface over it is the same set). `None` when
 /// the range is not finite or spans over a thousand turns.
-fn parts((lo, hi): (f64, f64), (arcs, per): (Option<Arcs>, usize)) -> Option<Vec<(f64, f64)>> {
+fn parts(span: (f64, f64), cut: (Option<Arcs>, usize)) -> Option<Vec<(f64, f64)>> {
+    map_parts(span, cut, |a, b| (a, b))
+}
+
+/// Collect a value per part directly, without a second allocation for the rows.
+fn map_parts<T>(
+    (lo, hi): (f64, f64),
+    (arcs, per): (Option<Arcs>, usize),
+    map: impl Fn(f64, f64) -> T,
+) -> Option<Vec<T>> {
     let mut cuts = vec![lo];
     if let Some(a) = arcs {
         let breaks = a.breaks(lo, hi)?;
@@ -1497,7 +1538,7 @@ fn parts((lo, hi): (f64, f64), (arcs, per): (Option<Arcs>, usize)) -> Option<Vec
             } else {
                 (a + (b - a) * (i as f64 / n as f64)).clamp(prev, b)
             };
-            out.push((prev, x));
+            out.push(map(prev, x));
             prev = x;
         }
     }
@@ -2082,6 +2123,44 @@ mod tests {
 
     fn uv(a: f64, b: f64, c: f64, d: f64) -> Extent2d {
         Extent2d::from_bounds(a, b, c, d).unwrap_or_else(|| panic!("box"))
+    }
+
+    #[test]
+    fn reusing_arc_intervals_keeps_each_box_bit_for_bit() {
+        let bits =
+            |b: Extent3d| [b.min(), b.max()].map(|p| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let ball = Sphere::new(frame(), mm(2.), sense).unwrap_or_else(|e| panic!("{e}"));
+            let ring = Torus::new(frame(), mm(3.), mm(1.), sense).unwrap_or_else(|e| panic!("{e}"));
+            for (s, u, v) in [
+                (Surface::Sphere(ball), sphere::U, sphere::V),
+                (Surface::Torus(ring), torus::TURN, torus::TURN),
+            ] {
+                for b in [
+                    uv(0., 0., 1., 1.),
+                    uv(0.25, 0.5, 0.25, 0.5),
+                    uv(-0.3, 0.5, 1.1, 0.5),
+                    uv(-0.01, 0.49999999999999994, 0.26, 0.5000000000000001),
+                    uv(-2.3, -0.02, 1.9, 1.05),
+                    uv(0., 0., 1200., 0.5),
+                ] {
+                    for n in [1, PER_ARC] {
+                        let expected = analytic(
+                            (b.min().x, b.max().x),
+                            (b.min().y, b.max().y),
+                            (Some(u), n),
+                            (Some(v), n),
+                            |x, y, near| match &s {
+                                Surface::Sphere(t) => t.eval(x, y, near),
+                                Surface::Torus(t) => t.eval(x, y, near),
+                                _ => unreachable!(),
+                            },
+                        );
+                        assert_eq!(s.box_in_parts(b, n, 1).map(bits), expected.map(bits));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

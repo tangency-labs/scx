@@ -2,7 +2,7 @@
 //! Prepare one selection and require every carried blend on the new supports.
 use super::{
     AskSize, BlendWhy, Brep, Carried, Cx, Done, EdgeShape, FaceId, Length, Moves, OffsetError,
-    Picks, Section, Surface, found, rebuild, unsupported,
+    Picks, Section, Surface, flat_end, found, rebuild, unsupported,
 };
 use scx_blend::MixedPatch;
 use scx_curve::Curve;
@@ -10,6 +10,7 @@ use scx_local::Offsetting;
 
 pub(super) mod mixed;
 mod stop;
+pub(crate) use stop::a_round_stops;
 
 /// A fixed selection during a drag. The original body stays borrowed by
 /// the caller, so this cannot be reused with a different set of faces.
@@ -148,13 +149,14 @@ fn take_off(
     } = stop::layers(body, &carried)?;
     // The end triangles of nested bevels stay until their own layer.
     // Refuse an explicitly picked triangle before any layer is removed.
-    let between = with_ends(body, &middle, faces)?;
-    let inside = with_ends(body, &inner, faces)?;
+    let between = with_ends(body, &middle, faces, cx)?;
+    let inside = with_ends(body, &inner, faces, cx)?;
     if let Some(&end) = between.iter().find(|id| inside.contains(id)) {
         return Err(unsupported(end, BlendWhy::Supports));
     }
     let mut gone = swept_ends(body, &outer);
     stop::include(body, &outer, faces, &mut gone)?;
+    flat_end::include(body, &outer, faces, &mut gone, cx)?;
     // The upright round of two that meet runs up to the cap and the rim round ends on it: the
     // flat's own move would swap which of them passes the other, and is not built (row PF7933).
     let swaps = |b: &Brep, rounds: &[Carried], gone: &[FaceId]| {
@@ -213,10 +215,17 @@ fn take_off(
     }))
 }
 
-// The faces that come off with a layer: its own, and the triangles its bevels end on.
-fn with_ends(body: &Brep, layer: &[Carried], picks: &[FaceId]) -> Result<Vec<FaceId>, OffsetError> {
+// The faces that come off with a layer: its own, the triangles its bevels end on, and its rounds'
+// flat ends.
+fn with_ends(
+    body: &Brep,
+    layer: &[Carried],
+    picks: &[FaceId],
+    cx: &Cx<'_>,
+) -> Result<Vec<FaceId>, OffsetError> {
     let mut ids = layer.iter().map(|c| c.face).collect();
     stop::include(body, layer, picks, &mut ids)?;
+    flat_end::include(body, layer, picks, &mut ids, cx)?;
     Ok(ids)
 }
 
@@ -498,11 +507,11 @@ fn apply_turn<K>(
         // perf: each layer is a removal of its own. Where the walls are nets its cut can take
         // minutes in scx-boolean's edge and face contacts: seen on a block with four blends
         // in a chain, an edit that was refused at once while the bevel's size was misread.
-        let inside = with_ends(body, &inner, &[])?;
+        let inside = with_ends(body, &inner, &[], cx)?;
         if middle.is_empty() {
             return strip(stock, &inner, &inside, cx, step).map(Some);
         }
-        let between = with_ends(body, &middle, &[])?;
+        let between = with_ends(body, &middle, &[], cx)?;
         strip(stock, &middle, &between, cx, |base, cx| {
             strip(base, &inner, &inside, cx, step).map(Some)
         })
@@ -667,7 +676,8 @@ pub(crate) fn heal(
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
     let Some((wall, caps)) = upright(body, faces) else {
-        return scx_local::delete_faces(body, faces, cx).map_err(OffsetError::Local);
+        let faces = scx_blend::with_flat_ends(body, faces, cx).map_err(OffsetError::Local)?;
+        return scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local);
     };
     let lost = || unsupported(wall, BlendWhy::Supports);
     let mut budget = cx.budget();

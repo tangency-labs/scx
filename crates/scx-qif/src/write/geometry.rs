@@ -18,8 +18,10 @@
 use scx_brep::Edge;
 use scx_brep::EdgeShape;
 use scx_num::eft::less_product;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::{norm3_upper, round_up};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_p21::part42::geom::{self as g, Placement};
 use scx_step::write::{Unwritable, geometry};
@@ -143,9 +145,10 @@ fn farthest(points: &[V3]) -> f64 {
     points.iter().map(|p| size(*p)).fold(0.0, f64::max)
 }
 
-/// How far at most any of `points` is from the one the kernel evaluates, rounded up: a rational
-/// spline keeps `P`, which is written, and `w P` rounded, which its points are made of. With
-/// little weight the two are any distance apart: `w P` runs out of digits. As [`farthest`], it
+/// How far at most any of `points`, as they are written, is from the one the kernel evaluates,
+/// rounded up: a rational spline's points are made of `w P`, rounded (`weighted`). With little
+/// weight that runs out of digits, and the control points kept are any distance from it;
+/// [`scx_step::write::geometry`] gives the evaluated ones there. As [`farthest`], it
 /// stands for the whole spline. Infinite where no bound is found.
 fn unlike(points: &[V3], weighted: &[V3], weights: &[f64]) -> f64 {
     /// 2^537. Twice it brings the least weight there is to 1.
@@ -194,24 +197,37 @@ impl Axes {
 
     /// These axes with the origin `h` along z.
     fn raised(self, h: f64) -> Self {
-        let [o, z] = [self.origin, self.z];
         Self {
-            origin: [o[0] + h * z[0], o[1] + h * z[1], o[2] + h * z[2]],
+            origin: along(self.origin, self.z, h),
             ..self
         }
     }
 }
 
-fn dot(a: V3, b: V3) -> f64 {
+pub(super) fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn cross(a: V3, b: V3) -> V3 {
+pub(super) fn cross(a: V3, b: V3) -> V3 {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
+}
+
+pub(super) fn minus(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// `p` moved by `h` along `d`.
+pub(super) fn along(p: V3, d: V3, h: f64) -> V3 {
+    [p[0] + h * d[0], p[1] + h * d[1], p[2] + h * d[2]]
+}
+
+pub(super) fn distance(a: V3, b: V3) -> f64 {
+    let d = minus(a, b);
+    dot(d, d).sqrt()
 }
 
 pub(super) const fn point(p: Point3) -> V3 {
@@ -270,18 +286,18 @@ fn curve_over(c: &scx_curve::Curve, domain: [f64; 2], ends: [V3; 2]) -> Result<C
         g::Curve::BSpline(s) => Curve::Nurbs {
             order: s.degree + 1,
             knots: full_knots(&s.knots, &s.multiplicities),
-            points: s.points,
-            weights: s.weights,
-            domain,
             off: match c {
                 scx_curve::Curve::Nurbs(n) => match (n.weighted_points(), n.weights()) {
-                    (Some(h), Some(w)) => Some(unlike(n.points(), h, w)),
+                    (Some(h), Some(w)) => Some(unlike(&s.points, h, w)),
                     _ => Some(0.0),
                 },
                 _ => None,
             }
             .filter(|off| off.is_finite())
             .ok_or(Unwritable::Curve)?,
+            points: s.points,
+            weights: s.weights,
+            domain,
         },
         // The schema's text does not say what a parabola's or hyperbola's A and B are.
         _ => return Err(Unwritable::Curve),
@@ -355,6 +371,74 @@ impl Reach {
         }
         range
     }
+}
+
+/// How far round its axis a face of a round surface goes, and for a sphere or torus how far
+/// from pole to pole or round the tube, in radians as the surface's element counts them;
+/// `None` for all the way.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Sweep {
+    pub longitude: Option<[f64; 2]>,
+    pub latitude: Option<[f64; 2]>,
+}
+
+/// The sweep of the face of `s` whose region is in `uv`, `shape` being what is written of it.
+pub(super) fn sweep(s: &Surface, shape: &Shape, uv: Extent2d) -> Sweep {
+    let (frame, major) = match shape {
+        Shape::Cylinder { frame, .. } | Shape::Cone { frame, .. } | Shape::Sphere { frame, .. } => {
+            (frame, 0.0)
+        }
+        Shape::Torus { frame, major, .. } => (frame, major / 2.0),
+        Shape::Plane { .. } | Shape::Nurbs { .. } => return Sweep::default(),
+    };
+    let (lo, hi) = (uv.min(), uv.max());
+    let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+    // The point's coordinates along the frame's axes.
+    let local = |u: f64, v: f64| {
+        let d = minus(point(s.point(Point2::new(u, v))), frame.origin);
+        [dot(d, frame.x), dot(d, frame.y()), dot(d, frame.z)]
+    };
+    let longitude = |u: f64| {
+        let [x, y, _] = local(u, mid.y);
+        fmath::atan2(y, x)
+    };
+    let latitude = |v: f64| {
+        let [x, y, z] = local(mid.x, v);
+        fmath::atan2(z, fmath::hypot(x, y) - major)
+    };
+    let domain = s.domain();
+    let turn = turned(longitude, [lo.x, hi.x], domain.u.period());
+    let latitude = match shape {
+        Shape::Torus { .. } => turned(latitude, [lo.y, hi.y], domain.v.period()),
+        Shape::Sphere { .. } => {
+            let [a, b] = [latitude(lo.y), latitude(hi.y)];
+            let [a, b] = [a.min(b), a.max(b)];
+            let pole = core::f64::consts::FRAC_PI_2 - 1e-9;
+            (a > -pole || b < pole).then_some([a, b])
+        }
+        _ => None,
+    };
+    Sweep {
+        longitude: turn,
+        latitude,
+    }
+}
+
+/// The range of `angle` as its parameter goes over `[a, b]`, from its start counter-clockwise;
+/// `None` for a whole period. The angle runs one way all along.
+fn turned(angle: impl Fn(f64) -> f64, [a, b]: [f64; 2], period: Option<f64>) -> Option<[f64; 2]> {
+    let whole = period?;
+    if b - a > whole * (1.0 - 1e-9) {
+        return None;
+    }
+    let turn = core::f64::consts::TAU;
+    let [from, mid, to] = [angle(a), angle(0.5 * (a + b)), angle(b)];
+    let after = |x: f64| (x - from).rem_euclid(turn);
+    Some(if after(mid) <= after(to) {
+        [from, from + after(to)]
+    } else {
+        [to, to + (from - to).rem_euclid(turn)]
+    })
 }
 
 /// `s` over the face whose boundary is `reach`, and how far its numbers' rounding moves it.
@@ -469,7 +553,7 @@ pub(super) fn surface(s: &Surface, reach: &Reach) -> Result<(Shape, Rounding), U
             let points = u_fastest(&b.points, nv);
             let off = match s {
                 Surface::Nurbs(n) => match (n.weighted_points(), n.weights()) {
-                    (Some(h), Some(w)) => unlike(n.points().points(), h.points(), w.points()),
+                    (Some(h), Some(w)) => unlike(&b.points.concat(), h.points(), w.points()),
                     _ => 0.0,
                 },
                 _ => return Err(none),

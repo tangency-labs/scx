@@ -438,6 +438,17 @@ impl Piece {
         padded(self.arc, self.pad)
     }
 
+    /// The arc it blocks at every tolerance from the one it was taken at to `times` that. `None`
+    /// where the larger might halve it: the halves' hulls are tighter, so that a search at the
+    /// larger tolerance may find room where one at the smaller finds none.
+    ///
+    /// A piece is halved where `tol` reaches its hull's least radius `r` ([`Perpendicular::span`]),
+    /// and its pad is `tol / r` and rounding: `times` the pad under 1 has `times * tol < r`.
+    pub(super) fn blocked_up_to(&self, times: f64) -> Option<[f64; 2]> {
+        let pad = self.pad * times;
+        (pad < 1.0).then(|| padded(self.arc, pad))
+    }
+
     /// The piece run the other way along its loop (a use against its edge).
     pub(super) fn reversed(self) -> Self {
         let ([a, b], [from, to]) = (self.ends, self.levels);
