@@ -33,6 +33,7 @@ doubt two_cylinders seam_beside_corner_15_nurbs
 doubt two_cylinders seam_beside_corner_16_nurbs
 doubt wedge_dimple_notch wide_chamfer_1_5_nurbs
 doubt wedge_dimple_notch wide_chamfer_2_nurbs
+pin acid_11_orrery just_over_shallow
 pin acid_9_twisted_loft bore_ball_nurbs
 pin concave_square_loft saved_seams
 pin concave_square_loft saved_seams_nurbs

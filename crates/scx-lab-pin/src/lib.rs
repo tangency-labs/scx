@@ -31,9 +31,10 @@
 //! mode        the scx proof mode ("prove" | "sample"); the pin has one behaviour
 //! scx         scx-lab's mode object (outcome, rank, findings, volume, faces/edges/vertices,
 //!             surfaces, owed, warnings, not_made {node, kind, name}, ...)
-//! pin         { outcome: "valid" | "invalid" | <error name>, rank: 4 | 1 | 0,
+//! pin         { outcome: "valid" | "differs" | "invalid" | <error name>, rank: 4 | 2 | 1 | 0,
 //!               not_made: {node, kind: "pin" | "refused", name} | null,
 //!               valid: bool | null, failures, failed_tests: [n...], check_error,
+//!               unmet: [text...]   two shapes that do not stand as the script says,
 //!               volume, volume_error, area, area_error, tolerance,
 //!               faces, edges, vertices, surfaces: {kind: n}   the pin's native body,
 //!               read: "opened" | <why the body did not read into scx> | null,
@@ -87,6 +88,7 @@
 //! as soon as the pin has built (the pin runs first): a viewer draws the solidcore view from it
 //! while scx's side and the comparison, nearly all of the time, are still to come.
 
+pub mod apart;
 pub mod extruded;
 pub mod loft;
 pub mod moved;
@@ -596,6 +598,7 @@ fn pin_json(p: &PinRun) -> Json {
                 .map(|v| v.tests.iter().map(|&t| u64::from(t)).collect::<Vec<_>>()),
         )
         .with("check_error", p.check_error.clone())
+        .with("unmet", p.unmet.clone())
         .with(
             "volume",
             p.volume.as_ref().and_then(|v| v.as_ref().ok().copied()),

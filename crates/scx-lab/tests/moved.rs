@@ -73,3 +73,28 @@ fn bodies_that_touch_stay_apart_and_are_checked_one_by_one() {
     ));
     assert_eq!(r.outcome.name, "differs", "{:?}", r.unmet);
 }
+
+/// Two shapes are measured to each other: a ball of 1 held 0.5 over a plate, sunk in it, and a
+/// wrong distance said.
+#[test]
+fn two_shapes_are_clear_by_their_distance_or_overlap() {
+    let ball = |z: f64, how: &str| {
+        run(&format!(
+            "let plate = box(frame([-5.0, -5.0, 0.0], up, x), 10.0, 10.0, 1.0);
+             let ball = sphere(frame([0.0, 0.0, {z:?}], up, x), 1.0);
+             expect(plate, #{{ {how} }}); show(ball);"
+        ))
+    };
+    for (z, how) in [(2.5, "apart: [ball, 0.5, 1e-6]"), (1.999, "overlaps: ball")] {
+        let r = ball(z, how);
+        assert!(r.unmet.is_empty(), "{z} {how}: {:?}", r.unmet);
+    }
+    for (z, how) in [
+        (2.5, "apart: [ball, 0.6, 1e-6]"),
+        (2.5, "overlaps: ball"),
+        (1.999, "apart: [ball, 0.001, 0.01]"),
+    ] {
+        let r = ball(z, how);
+        assert_eq!(r.outcome.name, "differs", "{z} {how}");
+    }
+}

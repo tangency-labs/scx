@@ -168220,3 +168220,18 @@ Each acid case has one point named `final`: the whole published test, every stag
 - Test 7's point was there under the name `rounds_pocket`.
 - Test 10's `joined` is gone: the final checks the union before it moves it. Tests 1, 2 and 6 keep the points their finals pass through (`boss_notch_rounds`, `round_bosses_draft_vented`, `ball`, `ring`): the comparison with solidcore allows a share of the whole area, so a small body or an inner wall is only held closely by itself.
 - Tests: scx-lab `moved`, three; `step_round_trip` reads the finals of tests 6 and 10, and test 6's ball by itself.
+
+### PF9590, test 11 as built (12-26): the orrery's parts and how far apart they stand
+
+`acid_11_orrery`: the plate with its two pins, the ring of test 1 at stage 3 and the cam of test 2 at stage 3 scaled by 0.25, side by side; sliders for the turn (the cam turns three times as fast the other way) and for moving the cam towards the ring. Stages 1 to 3 and the question of stage 6 are the kernel's and are tested; the joints, the gear and the drive are the application's and are not.
+
+- An expectation of two shapes: `apart: [other, d, tol]` (nothing shared, and the least distance is `d`) and `overlaps: other`. Each kernel is asked its own query (scx `scx_bodyq::contact`; solidcore `Body::boundary_distance` with `Body::interiors_disjoint`, and `Body::penetration` for an overlap) and both are judged by one rule: the whole bracket stated lies within the allowance, and undecided meets nothing. It is the only expectation asked of solidcore; one not met makes its answer `differs`.
+- Derived without a kernel: the least gap over a full turn 0.496782700, at the turn 359.681326; over the 36 steps 0.498303896. scx's nearest points are 0.496782700 apart, solidcore's 0.496922788.
+- The allowances are what the kernels can be asked: at the nearest turn solidcore's lower end stops at 0.488462, and scx's to within 1e-5 ran out of its budget of 4194304 units after 12 minutes (to within 0.001: 23 s). Hence 0.01 where shown and a tenth of the distance at the 36 steps.
+- The cam pushed on past the touch (Sample; solidcore asked at a contact tolerance of 0.001):
+
+| deep | scx | solidcore |
+|---|---|---|
+| 0.0001, 0.0002, 0.0007 | undecided | undecided |
+| 0.0017, 0.0032 | undecided (PF9890) | overlapping |
+| 0.0062, 0.0082, 0.0102, 0.0132 and more | overlapping | overlapping |

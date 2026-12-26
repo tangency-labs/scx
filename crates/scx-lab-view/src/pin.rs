@@ -288,6 +288,12 @@ fn pin_numbers(j: &Json, valid: Option<bool>) -> Numbers {
             errors.push(format!("{what}: {e}"));
         }
     }
+    errors.extend(
+        j.get("unmet")
+            .map_or(&[][..], Json::items)
+            .iter()
+            .filter_map(|e| text(Some(e))),
+    );
     Numbers {
         outcome: (text(j.get("outcome")).unwrap_or_default(), rank(j)),
         not_made: not_made(j.get("not_made")),

@@ -1,0 +1,55 @@
+points 1
+pin 0b976da3bc
+
+point final
+  note The full acid test, what a kernel does of it: stages 1 to 3, the three parts in their places, and stage 6, no two of them meeting at any of the 36 steps. Left out as the application's: the joints, the gear (stage 4) and the drive (stage 5). Derived volume 181934.570; nearest step 0.498304 apart.
+  mode sample
+  runs full
+  param nearer 0.0
+  param nurbs off
+  param steps all
+  param turn 0.0
+  pin {"area":46510.30266297491,"edges":50,"faces":29,"outcome":"valid","rank":4,"vertices":33,"volume":181934.56957874712}
+  expect match
+
+point nearest
+  note The least gap of a full turn, between two steps of the drive: rim to cam 0.496783, derived, held within 0.01.
+  mode sample
+  param nearer 0.0
+  param nurbs off
+  param steps shown
+  param turn 359.681326
+  pin {"area":46510.30266297491,"edges":50,"faces":29,"outcome":"valid","rank":4,"vertices":33,"volume":181934.56957874712}
+  expect match
+
+point just_clear
+  note The cam moved up to 0.006783 from the rim: still clear, the distance held within 0.004.
+  mode sample
+  param nearer 0.49
+  param nurbs off
+  param steps shown
+  param turn 359.681326
+  pin {"area":46510.30266297491,"edges":50,"faces":29,"outcome":"valid","rank":4,"vertices":33,"volume":181934.56957874712}
+  expect match
+
+point just_over
+  note The cam moved 0.0132 into the rim: the two overlap.
+  mode sample
+  param nearer 0.51
+  param nurbs off
+  param steps shown
+  param turn 359.681326
+  pin {"area":46510.30266297491,"edges":50,"faces":29,"outcome":"valid","rank":4,"vertices":33,"volume":181934.56957874715}
+  expect match
+
+point just_over_shallow
+  note Measured failure: the cam is 0.0032 into the rim, so the two overlap, and scx leaves it undecided. solidcore proves the overlap.
+  row PF9890
+  mode sample
+  param nearer 0.5
+  param nurbs off
+  param steps shown
+  param turn 359.681326
+  pin {"area":46510.30266297491,"edges":50,"faces":29,"outcome":"valid","rank":4,"vertices":33,"volume":181934.56957874712}
+  expect known
+  scx {"area":46510.30265955559,"edges":50,"faces":29,"outcome":"differs","rank":2,"vertices":33,"volume":181934.56957874133}
