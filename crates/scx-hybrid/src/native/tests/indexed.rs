@@ -417,6 +417,107 @@ fn point_bounds_use_the_region_even_when_outer_planes_allow_both_signs() -> Resu
 }
 
 #[test]
+fn diagonal_gaps_round_down_from_subnormal_to_overflow() -> Result<(), Error> {
+    let b = Extent3d::from_point(Point3::ORIGIN).ok_or(Error::Defect)?;
+    // A 3-4-12 diagonal has length 13. All scales are powers of two,
+    // so even the subnormal reference products are exact.
+    for s in [
+        f64::from_bits(1),
+        f64::MIN_POSITIVE,
+        1.,
+        f64::from_bits(2042_u64 << 52),
+    ] {
+        let p = Point3::new(-3. * s, 4. * s, -12. * s);
+        let lower = index::gap(&b, p);
+        assert!(b.separation_lower(p) <= lower && lower <= 13. * s);
+        assert!(13. * s <= b.radius_upper(p));
+        if s >= f64::MIN_POSITIVE {
+            assert!(lower > 12.99 * s);
+        }
+    }
+    let p = Point3::from([f64::MAX; 3]);
+    assert_eq!(index::gap(&b, p), f64::MAX.next_down());
+    assert_eq!(b.radius_upper(p), f64::INFINITY);
+    let other = Extent3d::from_point(Point3::from([-f64::MAX; 3])).ok_or(Error::Defect)?;
+    assert_eq!(index::gap(&other, p), f64::MAX);
+    for p in [Point3::ORIGIN, Point3::new(0., -3., 0.)] {
+        assert_eq!(index::gap(&b, p), b.separation_lower(p));
+    }
+    Ok(())
+}
+
+#[test]
+fn equal_diagonal_boxes_keep_both_endpoints_and_meter_every_visit() -> Result<(), Error> {
+    let mut boxes = Vec::new();
+    for x in -32..=32 {
+        if x != 0 {
+            boxes.push(
+                Extent3d::from_point(Point3::new(3. * f64::from(x), 4., 0.))
+                    .ok_or(Error::Defect)?,
+            );
+        }
+    }
+    let tree = index::FaceIndex::new(&boxes).ok_or(Error::Defect)?;
+    let stop = Stop::new();
+    // Two equal minima. Tiny offsets to either side break the geometric tie.
+    for x in [0., -f64::EPSILON, f64::EPSILON] {
+        let p = Point3::new(x, 0., 0.);
+        let full = boxes
+            .iter()
+            .fold((f64::INFINITY, f64::INFINITY), |(lo, hi), b| {
+                (lo.min(index::gap(b, p)), hi.min(b.radius_upper(p)))
+            });
+        let mut work = Budget::unlimited();
+        assert_eq!(tree.magnitude(&boxes, p, &mut work, &stop)?, full);
+        assert!(full.0 > 4.99 && full.0 <= 5. && full.1 >= 5.);
+        assert!(work.used() < boxes.len() as u64);
+        let run = |n| tree.magnitude(&boxes, p, &mut Budget::new(n), &stop);
+        assert_eq!(run(work.used()), Ok(full));
+        for n in 0..work.used() {
+            assert_eq!(run(n), Err(Error::Limit));
+        }
+    }
+    stop.set();
+    assert_eq!(
+        tree.magnitude(&boxes, Point3::ORIGIN, &mut Budget::unlimited(), &stop),
+        Err(Error::Cancelled)
+    );
+    Ok(())
+}
+
+#[test]
+fn diagonal_gaps_tighten_the_signed_bound_between_two_bores() -> Result<(), Error> {
+    let mut src = drilled_plate()?;
+    let stop = Stop::new();
+    // Nearest bores at (4,4) and (12,4), each with radius 1. The
+    // distance to either wall is sqrt(20)-1, smaller than the 3.5
+    // to either cap. Each wall box separates by nearly 3 and 1.
+    let p = Point3::new(8., 6., 3.5);
+    let d = 1. - 20_f64.sqrt();
+    let boxes = src.boxes.as_deref().ok_or(Error::Defect)?;
+    let old = boxes
+        .iter()
+        .map(|b| b.separation_lower(p))
+        .fold(f64::INFINITY, f64::min);
+    let mut work = Budget::unlimited();
+    let fast = src.distance_bounds_at(p, &mut work, &stop)?;
+    assert!(fast.lo <= d && d <= fast.hi);
+    assert!(old <= 3. && fast.hi < -3.16, "{old} {fast:?}");
+    let run = |n| src.distance_bounds_at(p, &mut Budget::new(n), &stop);
+    assert_eq!(run(work.used()), Ok(fast));
+    assert_eq!(run(work.used() - 1), Err(Error::Limit));
+    src.index = None;
+    let mut scan = Budget::unlimited();
+    assert_eq!(src.distance_bounds_at(p, &mut scan, &stop)?, fast);
+    eprintln!(
+        "diagonal {old} {fast:?} indexed {} scan {}",
+        work.used(),
+        scan.used()
+    );
+    Ok(())
+}
+
+#[test]
 fn indexed_bounds_agree_with_a_full_scan() -> Result<(), Error> {
     for side in [32, 64, 128, 256] {
         let mut src = BrepSolid::metered_only(plate_of_side(side)?.body)?;
