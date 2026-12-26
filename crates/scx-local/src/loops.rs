@@ -1976,6 +1976,30 @@ fn cut_ends_at(curve: &Curve2, joint: f64, far: f64, rim: Point2, scale: f64, zo
     false
 }
 
+/// Two cuts advancing in the same direction can overlap by the
+/// joint's u tolerance. Even that short overlap can cross far from
+/// the joint in height. Confine any such crossing to the joint.
+fn advancing_joint(
+    a: &scx_curve::AngleWave2,
+    end: f64,
+    b: &scx_curve::AngleWave2,
+    ts: [f64; 2],
+    zone: f64,
+) -> bool {
+    if a.arcs() != b.arcs() {
+        return false;
+    }
+    // Map the incoming end onto the outgoing section. Both advance
+    // in u, so any common angle lies between this end and ts[0].
+    let angle = Ivl::from(a.start()) + Ivl::from(a.sense().sign()) * Ivl::from(end);
+    let t = (angle - Ivl::from(b.start())) * Ivl::from(b.sense().sign());
+    if (ts[1] > ts[0] && t.hi <= ts[0]) || (ts[1] < ts[0] && t.lo >= ts[0]) {
+        return true;
+    }
+    let height = b.point_over(t.hull(Ivl::from(ts[0]))).y - Ivl::from(b.point(ts[0]).y);
+    height.lo >= -zone && height.hi <= zone
+}
+
 /// Two oblique plane sections reverse direction at their joint. Their
 /// shared angle chart is one-to-one, so compare heights at the same
 /// angle, even when the two sections run in opposite senses. Prove
@@ -2137,15 +2161,20 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
     if (period - (max - min)) * sc[0] <= zone {
         return false;
     }
-    let advances = |p: &Side<'_>, q: &Side<'_>| (p.end.x - p.start.x) * (q.end.x - q.start.x) > 0.0;
+    let joined = |p: &Side<'_>, q: &Side<'_>, reversing: bool| {
+        let (Curve2::AngleWave(x), Curve2::AngleWave(y)) = (p.curve, q.curve) else {
+            return false;
+        };
+        if (p.end.x - p.start.x) * (q.end.x - q.start.x) > 0.0 {
+            advancing_joint(x, p.ts[1], y, q.ts, zone)
+        } else {
+            reversing && waves_join(x, p.ts, y, q.start, sc[0], zone)
+        }
+    };
     if [a, b, c, d].into_iter().all(wave) {
         return apart(a.bx, c.bx)
             && apart(b.bx, d.bx)
-            && pairs.iter().all(|(p, q)| {
-                advances(p, q)
-                    || matches!((p.curve, q.curve), (Curve2::AngleWave(x), Curve2::AngleWave(y))
-                if waves_join(x, p.ts, y, q.start, sc[0], zone))
-            });
+            && pairs.iter().all(|(p, q)| joined(p, q, true));
     }
     let [r, s, u, v] = if level(a) {
         [a, c, b, d]
@@ -2172,9 +2201,7 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
         } else if level(q) {
             cut_ends_at(p.curve, p.ts[1], p.ts[0], q.start, sc[0], zone)
         } else {
-            // Each wave advances strictly in u. If the two run in the
-            // same direction, only their joined ends can meet.
-            advances(p, q)
+            joined(p, q, false)
         }
     })
 }
@@ -2524,6 +2551,32 @@ mod tests {
     use super::*;
     use crate::extend::ExtendRefusal;
     use crate::replace::{ReplaceRefusal, Verdict};
+
+    #[test]
+    fn advancing_cuts_can_cross_below_their_joint() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let arcs = Arcs::turn(TAU);
+        let zone = Resolution::DEFAULT.zone().mm();
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for sign in [-1., 1.] {
+                let ts = [0., sign * sense.sign()];
+                let joins = |overlap: f64, slope: f64| {
+                    let a =
+                        AngleWave2::new(arcs, sign * overlap, Sense::Forward, 0., 0., sign * slope)
+                            .unwrap();
+                    let b = AngleWave2::new(arcs, 0., sense, 0., 0., -ts[1] * slope).unwrap();
+                    advancing_joint(&a, 0., &b, ts, zone)
+                };
+                // The two sines meet halfway through the overlap,
+                // about 20 zones below their equal endpoint heights.
+                assert!(!joins(0.4 * zone, 100.));
+                assert!(joins(0.4 * zone, 1.));
+                assert!(joins(0., 100.));
+                assert!(joins(-0.4 * zone, 100.));
+            }
+        }
+    }
 
     #[test]
     fn returning_oblique_cuts_must_separate_away_from_the_joint() {
