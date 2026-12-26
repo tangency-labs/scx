@@ -107,10 +107,11 @@ enum Closing {
 /// the face up to the end's tolerance ball ([`Tracer::closing_on_faces`]).
 const CLOSE_DEPTH: u32 = 24;
 
-/// How many times a piece off that end is cut in the proof of the closing piece that stands
-/// for one shorter than the resolution ([`Tracer::close_from_back`]): deeper than
-/// [`CELL_DEPTH`], for this proof is not followed by a march that decides the rest. So too the
-/// piece a run starts on ([`Tracer::start_at_tangent_end`]).
+/// How many times a piece off that end is cut in the proof of a closing piece, at either end of a run
+/// ([`Tracer::start_at_tangent_end`], [`Tracer::approach`], [`Tracer::closing`],
+/// [`Tracer::close_from_back`]): deeper than [`CELL_DEPTH`]. A rail that leaves the end 0.01 off the
+/// edge its faces meet in is told from that edge by no shorter piece, only by finer cells: the
+/// halvings' shape is the same at every length (row `PF5973`).
 const BACK_DEPTH: u32 = 10;
 
 /// How many stations, and steps that fail, [`Tracer::approach`] tries.
@@ -14056,7 +14057,7 @@ impl<'a> Tracer<'a> {
                         if self.closing_on_faces(
                             &c,
                             open,
-                            CELL_DEPTH,
+                            BACK_DEPTH,
                             Some(&own),
                             budget,
                             stop,
@@ -14367,7 +14368,7 @@ impl<'a> Tracer<'a> {
             _ => None,
         };
         if let Some(open) = on_faces
-            && !self.closing_on_faces(&c, open, CELL_DEPTH, own.as_ref(), budget, stop)?
+            && !self.closing_on_faces(&c, open, BACK_DEPTH, own.as_ref(), budget, stop)?
         {
             return Ok(Closing::OffFace(t_end, c));
         }
@@ -14704,9 +14705,6 @@ impl<'a> Tracer<'a> {
                 if self.short(c.from(), c.to()) {
                     return Ok(None);
                 }
-                // cut as deep as the piece that ends there: a rail that leaves the end 0.01 off the
-                // edge its faces meet in is told from it by no shorter piece, only by finer cells
-                // (row PF5973)
                 if self.closing_on_faces(&c, open, BACK_DEPTH, Some(&own), budget, stop)? {
                     return Ok(Some((k, c)));
                 }
