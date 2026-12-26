@@ -196,8 +196,10 @@ cargo test -p scx-hybrid --example step_field
 ```
 
 The example expects a geometrically valid single solid with identity
-placement and clean import findings. It rejects parser warnings, skipped
-bodies, sheets and multiple instances. A native Boolean can refuse a cut
+placement and clean import findings. It rejects skipped bodies, sheets and
+multiple instances. Both the input and the reopened cut must pass without
+parser or import warnings. These can indicate that the reader substituted
+a length unit or omitted a placement. A native Boolean can refuse a cut
 at kernel resolution. Output contains the rebuilt shape only. Product
 structure, metadata, feature history and the field graph are not carried
 through STEP. Keep the source file for future field evaluation.

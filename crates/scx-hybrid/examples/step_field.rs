@@ -26,6 +26,12 @@ fn read(text: &str, cx: &mut Cx<'_>, work: &mut Budget) -> Result<BrepSolid, Str
     let mut options = scx_step::ReadOptions::default();
     options.closed_models = scx_step::ClosedModels::Surfaces;
     let imported = scx_step::import(&parsed.exchange, &options, cx).map_err(explain)?;
+    // Even a clean body can have been scaled by a fallback unit or lost a placement.
+    if let Some(warning) = imported.read.report.warnings.first() {
+        return Err(format!(
+            "STEP import warning requires inspection. {warning}"
+        ));
+    }
     let [part] = imported.built.as_slice() else {
         return Err("Expected one built STEP solid".into());
     };
@@ -160,23 +166,40 @@ mod tests {
     use super::*;
     use scx_num::{frame::Frame, units::Length};
 
+    fn block_step(cx: &mut Cx<'_>) -> Result<String, String> {
+        let block =
+            scx_make::block(&Frame::WORLD, [Length::from_mm(8.); 3], cx).map_err(explain)?;
+        Ok(write_bodies(
+            "block",
+            &[Body::new("block", &block.body)],
+            &WriteOptions::default(),
+            cx,
+        )
+        .map_err(explain)?
+        .into_parts()
+        .0
+        .text)
+    }
+
+    #[test]
+    fn refuse_an_unknown_length_prefix_before_sampling_or_cutting() -> Result<(), String> {
+        let doc = Document::default();
+        let mut plain = PlainCx::with_budget(10_000_000);
+        // The STEP reader warns and falls back to metres, making the block 1000 times larger.
+        let step = block_step(&mut plain.cx(&doc))?.replace(".MILLI.", ".WIBBLE.");
+        for cut in [None, Some(2.)] {
+            let result = evaluate(&step, [4., 4., 7.], cut);
+            assert!(matches!(result, Err(e) if e.contains("WIBBLE")));
+        }
+        Ok(())
+    }
+
     #[test]
     fn cut_an_imported_block_and_reopen_the_pocket() -> Result<(), String> {
         let doc = Document::default();
         let mut plain = PlainCx::with_budget(10_000_000);
         let mut cx = plain.cx(&doc);
-        let block =
-            scx_make::block(&Frame::WORLD, [Length::from_mm(8.); 3], &mut cx).map_err(explain)?;
-        let step = write_bodies(
-            "block",
-            &[Body::new("block", &block.body)],
-            &WriteOptions::default(),
-            &mut cx,
-        )
-        .map_err(explain)?
-        .into_parts()
-        .0
-        .text;
+        let step = block_step(&mut cx)?;
         let p = [4., 4., 7.];
         assert!(evaluate(&step, p, None)?.is_none());
         assert!(evaluate(&step, p, Some(-1.)).is_err());
