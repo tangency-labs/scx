@@ -52,15 +52,37 @@ fn edge(b: &Brep, q: Point3) -> EdgeId {
         .id()
 }
 
-/// The solid on `profile` (y, z) from x 0 to `SIZE[0]`, its edges through `mids` rounded at `R`.
-fn rounded(profile: &[[f64; 2]], mids: &[Point3]) -> Brep {
+/// The solid on `profile` (y, z) from x 0 to `SIZE[0]`.
+fn prism(profile: &[[f64; 2]]) -> Brep {
     let n = profile.len();
     let at = |x: f64| profile.iter().map(move |q| Point3::new(x, q[0], q[1]));
     let corners: Vec<Point3> = at(0.0).chain(at(SIZE[0])).collect();
     let mut rings: Vec<Vec<usize>> = vec![(0..n).rev().collect(), (n..2 * n).collect()];
     rings.extend((0..n).map(|i| vec![i, (i + 1) % n, n + (i + 1) % n, n + i]));
+    let made = with_cx(&Settings::new(), |cx| {
+        scx_make::polyhedron(&corners, &rings, cx)
+    });
+    made.unwrap().body
+}
+
+/// `body` with each edge through one of `mids` rounded at the radius beside it.
+fn with_rounds(body: &Brep, mids: &[(Point3, f64)]) -> Brep {
+    let ask = |&(q, r): &(Point3, f64)| BlendAsk {
+        edges: vec![edge(body, q)],
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    };
+    let asks: Vec<_> = mids.iter().map(ask).collect();
+    with_cx(&Settings::new(), |cx| blend(body, &asks, cx))
+        .unwrap()
+        .done
+        .body
+}
+
+/// The solid on `profile` (y, z) from x 0 to `SIZE[0]`, its edges through `mids` rounded at `R`.
+fn rounded(profile: &[[f64; 2]], mids: &[Point3]) -> Brep {
+    let body = prism(profile);
     with_cx(&Settings::new(), |cx| {
-        let body = scx_make::polyhedron(&corners, &rings, cx).unwrap().body;
         let ask = BlendAsk {
             edges: mids.iter().map(|&q| edge(&body, q)).collect(),
             size: Size::Radius(Length::from_mm(R)),
@@ -224,6 +246,59 @@ fn a_mitred_pair_of_nets_rides_with_a_moved_face() {
                 assert_eq!(faces, 8, "{asked:?} d {d}");
             }
         }
+    }
+}
+
+/// The block `SIZE` with rounds of 3 and 2 on the edges of its top through `mids`.
+fn three_and_two(mids: [Point3; 2]) -> Brep {
+    let [_, y, z] = SIZE;
+    let body = prism(&[[0.0, 0.0], [y, 0.0], [y, z], [0.0, z]]);
+    with_rounds(&body, &[(mids[0], 3.0), (mids[1], 2.0)])
+}
+
+/// Two rounds of 3 and 2 on opposite edges of the top, all on nets, moved with the top and the
+/// front: the walls grown for the first are not grown again by a rounding for the second, which
+/// left a span of 1e-14 on them that the check reads as a pole.
+#[test]
+fn opposite_net_rounds_of_two_sizes_leave_no_sliver_on_a_wall() {
+    let [x, y, z] = SIZE;
+    let b = three_and_two([Point3::new(x / 2.0, 0.0, z), Point3::new(x / 2.0, y, z)]);
+    let (net, both) = (nets(&b), rounds(&b));
+    let (top, front) = (flat(&b, Vec3::Z), flat(&b, -Vec3::Y));
+    let first = |f: &&FaceId| {
+        b.face(**f)
+            .unwrap()
+            .uses()
+            .any(|u| u.edge().fins().any(|n| n.face == front))
+    };
+    let one = *both.iter().find(first).unwrap();
+    for (asked, back) in [
+        (vec![one, top, front], 0.0),
+        (vec![both[0], both[1], top, front], 1.0),
+    ] {
+        for d in [2.0, 0.5, -1.0] {
+            let (r3, r2) = (3.0 + d, 2.0 - back * d);
+            let lost = (1.0 - PI / 4.0) * (r3 * r3 + r2 * r2);
+            let want = x * ((y + d) * (z + d) - lost);
+            for s in ways() {
+                let (v, _) = moved(&net, &asked, d, &s);
+                close(v, want, &format!("{} asked, d {d}", asked.len()));
+            }
+        }
+    }
+}
+
+/// Rounds of 3 and 2 that meet at a corner, the first moved with both its faces: its mitre with
+/// the other stays decided in every way, with promotion off too.
+#[test]
+fn a_mitred_pair_of_two_sizes_stays_clean() {
+    let [x, y, z] = SIZE;
+    let b = three_and_two([Point3::new(x / 2.0, 0.0, z), Point3::new(x, y / 2.0, z)]);
+    let (net, one) = (nets(&b), rounds(&b)[0]);
+    let asked = [one, flat(&b, Vec3::Z), flat(&b, -Vec3::Y)];
+    let want = integral([x, y - 1.0, z - 1.0], 0.0, [2.0, 2.0]);
+    for s in ways() {
+        close(moved(&net, &asked, -1.0, &s).0, want, "3 and 2");
     }
 }
 

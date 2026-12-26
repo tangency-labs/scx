@@ -72,9 +72,11 @@ use scx_curve::Curve;
 use scx_local::blend::{Identified, NotAFillet, Recognised, RoundKind};
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal, Offsetting};
 use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::{Law, Section, Size};
@@ -192,7 +194,16 @@ fn found(
     let mut linked: BTreeSet<FaceId> = BTreeSet::new();
     // Rounds stored as nets and asked themselves, with the rounds they end on (row PF9872).
     if picks == Picks::Read && moves == Moves::Offset {
-        out = nets::picked(body, &asked, cx)?;
+        let before = cx.scratch.overruns();
+        let read = nets::picked(body, &asked, cx);
+        // A read that ran out of work says "no round" or refuses, as `direct::prepare` has it:
+        // neither is an answer about the body.
+        if cx.scratch.overruns() > before {
+            let spent =
+                |e: &OffsetError| matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled);
+            return Err(read.err().filter(spent).unwrap_or(OffsetError::Exhausted));
+        }
+        out = read?;
         near.retain(|f| out.iter().all(|c| c.face != *f));
         linked.extend(out.iter().filter(|c| c.linked).map(|c| c.face));
     }
@@ -596,11 +607,15 @@ fn picked(
         return Ok(None);
     }
     // The pin's `at_an_angle`, as `sampled` reads it.
-    let (Ok(n1), Ok(n2)) = (
+    let (n1, n2) = match (
         rail_normal(body, f, supports[0], cx),
         rail_normal(body, f, supports[1], cx),
-    ) else {
-        return Ok(None);
+    ) {
+        (Ok(n1), Ok(n2)) => (n1, n2),
+        (Err(OffsetError::Stopped), _) | (_, Err(OffsetError::Stopped)) => {
+            return Err(OffsetError::Stopped);
+        }
+        _ => return Ok(None),
     };
     if !at_an_angle([n1, n2]) {
         return Ok(None);
@@ -1721,37 +1736,59 @@ fn ends_on_a_blend(body: &Brep, f: FaceId, supports: [FaceId; 2]) -> bool {
 pub(crate) const PIN_TANGENCY_DEG: f64 = 2.0;
 
 /// The normal of the round `f` at the middle of an edge it shares with `support` (one of its
-/// rails), as the pin reads it at a rail's middle.
+/// rails), as the pin reads it at a rail's middle ([`rail_middle`]).
 ///
 /// # Errors
 ///
-/// [`BlendWhy::NoSection`] where the point does not invert onto the round, as the pin refuses
-/// (`BlendSectionNotFound`).
+/// Those of [`rail_middle`]; [`BlendWhy::NoSection`] where the surface has no normal there.
 pub(crate) fn rail_normal(
     body: &Brep,
     f: FaceId,
     support: FaceId,
     cx: &Cx<'_>,
 ) -> Result<Vec3, OffsetError> {
-    let no_section = || unsupported(f, BlendWhy::NoSection);
-    let face = body.face(f).ok_or_else(no_section)?;
-    let edge = face
-        .uses()
-        .map(scx_brep::Use::edge)
-        .find(|e| e.fins().any(|n| n.face == support))
-        .ok_or_else(no_section)?;
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return Err(no_section());
-    };
-    let p = curve.point(interval.min() + interval.length() / 2.0);
-    let surface = face.surface();
-    let foot = surface
-        .invert(p, None, None, &mut cx.budget(), cx.stop)
-        .map_err(|_| no_section())?;
-    surface
-        .normal(foot.foot().at, [Approach::Above; 2])
+    let (at, _) = rail_middle(body, f, support, cx)?;
+    body.face(f)
+        .and_then(|face| face.surface().normal(at, [Approach::Above; 2]))
         .map(scx_num::math::UnitVec3::as_vec)
-        .ok_or_else(no_section)
+        .ok_or_else(|| unsupported(f, BlendWhy::NoSection))
+}
+
+/// The parameters on the round `f` of the middle of an edge it shares with `support`, and the
+/// edge's direction there. They are read from the face's own use of the edge, so they are on the
+/// part of the surface the face bounds: a surface that folds back or comes past the rail again
+/// has other feet there, as near or nearer. Nothing is projected, and no step budget is spent.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`]; [`BlendWhy::NoSection`] where the faces share no edge with a curve
+/// (the pin's `BlendSectionNotFound`).
+fn rail_middle(
+    body: &Brep,
+    f: FaceId,
+    support: FaceId,
+    cx: &Cx<'_>,
+) -> Result<(Point2, Vec3), OffsetError> {
+    cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+    let read = || {
+        let rail = body
+            .face(f)?
+            .uses()
+            .find(|u| u.edge().fins().any(|n| n.face == support))?;
+        let UseGeom::Pcurve {
+            curve: image,
+            interval: over,
+        } = rail.geom()
+        else {
+            return None;
+        };
+        let EdgeShape::Curve { curve, interval } = rail.edge().shape() else {
+            return None;
+        };
+        let along = curve.tangent_dir(interval.mid(), Approach::Above)?;
+        Some((image.point(over.mid()), along.as_vec()))
+    };
+    read().ok_or_else(|| unsupported(f, BlendWhy::NoSection))
 }
 
 /// Whether the torus `g` is a second round on the end of a cylinder of `chain`: it touches that

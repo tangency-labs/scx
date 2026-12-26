@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeShape, FaceId};
+use scx_brep::{Brep, FaceId};
 use scx_local::blend::Recognised;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -31,7 +31,8 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::{
-    AskSize, BlendWhy, Carried, OffsetError, Route, at_an_angle, rail_normal, unsupported,
+    AskSize, BlendWhy, Carried, OffsetError, Route, at_an_angle, rail_middle, rail_normal,
+    unsupported,
 };
 use crate::margin::outward_sign;
 use crate::round_left::Left;
@@ -371,29 +372,17 @@ fn normal_at_end(
 ///
 /// # Errors
 ///
-/// [`BlendWhy::NoSection`] where that is not read.
+/// Those of [`rail_middle`]; [`BlendWhy::NoSection`] where the net has no bend across it there.
 fn away_from_centre(
     body: &Brep,
     f: FaceId,
     support: FaceId,
     cx: &Cx<'_>,
 ) -> Result<f64, OffsetError> {
+    let (at, along) = rail_middle(body, f, support, cx)?;
     let read = || {
-        let face = body.face(f)?;
-        let edge = face
-            .uses()
-            .map(scx_brep::Use::edge)
-            .find(|e| e.fins().any(|n| n.face == support))?;
-        let EdgeShape::Curve { curve, interval } = edge.shape() else {
-            return None;
-        };
-        let t = interval.mid();
-        let along = curve.tangent_dir(t, Approach::Above)?.as_vec();
+        let (face, side) = (body.face(f)?, [Approach::Above; 2]);
         let surface = face.surface();
-        let foot = surface
-            .invert(curve.point(t), None, None, &mut cx.budget(), cx.stop)
-            .ok()?;
-        let (at, side) = (foot.foot().at, [Approach::Above; 2]);
         let normal = surface.normal(at, side)?.as_vec();
         // positive where it bends toward the surface's normal, the centre's side
         let bend = surface
@@ -402,4 +391,213 @@ fn away_from_centre(
         (bend != 0.0).then(|| -bend.signum() * outward_sign(face))
     };
     read().ok_or_else(|| unsupported(f, BlendWhy::NoSection))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+    use std::sync::Arc;
+
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_brep::{Document, EdgeShape};
+    use scx_num::frame::Frame;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    use super::*;
+
+    fn with_cx<R>(allowance: Option<u64>, stop: &Stop, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+        let (doc, mut scratch) = (Document::default(), Scratch::new());
+        let mut settings = Settings::new();
+        if let Some(limit) = allowance {
+            settings = settings.with_budget(limit);
+        }
+        f(&mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace))
+    }
+
+    /// A block with a round of 3 along x on its top's front edge, on a net; the round, the front
+    /// and the top.
+    fn round_on_a_net() -> (Brep, [FaceId; 3]) {
+        with_cx(None, &Stop::new(), |cx| {
+            let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+            let size = [40.0, 30.0, 20.0].map(Length::from_mm);
+            let b = scx_make::block(&at, size, cx).unwrap().body;
+            let mid = Point3::new(20.0, 0.0, 20.0);
+            let edges = b.edges().filter(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    (curve.point(interval.mid()) - mid).length() < 1e-9
+                }
+                EdgeShape::Collapsed => false,
+            });
+            let ask = scx_blend::BlendAsk {
+                edges: edges.map(scx_brep::Edge::id).collect(),
+                size: AskSize::Radius(Length::from_mm(3.0)),
+                section: Section::Circle,
+            };
+            let b = scx_blend::blend(&b, &[ask], cx).unwrap().done.body;
+            let round = b
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                .unwrap()
+                .id();
+            let flat = |on: &dyn Fn(Point3) -> bool| {
+                b.faces()
+                    .find(|f| f.uses().all(|u| on(u.start().point())))
+                    .unwrap()
+                    .id()
+            };
+            let front = flat(&|p| p.y.abs() < 1e-9);
+            let top = flat(&|p| (p.z - 20.0).abs() < 1e-9);
+            let net = scx_bodyq::nurbs_twin_of(&b, &[round]).unwrap().body;
+            (net, [round, front, top])
+        })
+    }
+
+    #[test]
+    fn a_set_stop_ends_both_reads_and_the_move() {
+        let (b, [round, front, _]) = round_on_a_net();
+        let stop = Stop::new();
+        stop.set();
+        with_cx(None, &stop, |cx| {
+            let normal = rail_normal(&b, round, front, cx);
+            assert_eq!(normal.err(), Some(OffsetError::Stopped));
+            let away = away_from_centre(&b, round, front, cx);
+            assert_eq!(away.err(), Some(OffsetError::Stopped));
+            let asked = BTreeMap::from([(round, Length::from_mm(1.0))]);
+            let kind = picked(&b, &asked, cx).err().map(|e| e.kind());
+            assert_eq!(kind, Some(scx_num::error::ErrorKind::Cancelled));
+        });
+    }
+
+    /// Neither read spends an allowance; the round's own reading does, and says that it ran out:
+    /// the net is never taken for a plain face.
+    #[test]
+    fn a_spent_allowance_is_no_answer() {
+        let (b, [round, front, top]) = round_on_a_net();
+        let mut short = 0;
+        for limit in (0..12).map(|i| 1_u64 << i).chain([0]) {
+            with_cx(Some(limit), &Stop::new(), |cx| {
+                for (support, out) in [(front, Vec3::new(0.0, -1.0, 0.0)), (top, Vec3::Z)] {
+                    let n = rail_normal(&b, round, support, cx).unwrap();
+                    assert!((n.dot(out).abs() - 1.0).abs() < 1e-9, "{n:?}");
+                    assert_eq!(away_from_centre(&b, round, support, cx), Ok(1.0));
+                }
+                let asks = [(round, Length::from_mm(1.0))];
+                let open = BTreeSet::new();
+                let read = super::super::found(
+                    &b,
+                    &asks,
+                    super::super::Moves::Offset,
+                    (super::super::Picks::Read, &open),
+                    cx,
+                );
+                match read {
+                    Ok(out) => assert_eq!(out.len(), 1, "limit {limit}: {out:?}"),
+                    Err(e) => {
+                        assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{e:?}");
+                        short += 1;
+                    }
+                }
+            });
+        }
+        assert!(short > 0);
+    }
+
+    /// The round's net runs on past its rail on the front and turns back through the middle of its
+    /// rail on the top, bent the other way: that rail has two feet on the net, equally near.
+    /// The face's own use of it says which one the face is on.
+    #[test]
+    fn a_net_that_folds_back_through_its_rail_is_read_on_the_faces_part() {
+        let (b, [round, front, top]) = round_on_a_net();
+        let Surface::Nurbs(net) = b.face(round).unwrap().surface() else {
+            panic!("a net");
+        };
+        // the direction across the round, of three rows
+        let [across, along] = if net.knot_vector(ParamAxis::U).degree() == 2 {
+            [ParamAxis::U, ParamAxis::V]
+        } else {
+            [ParamAxis::V, ParamAxis::U]
+        };
+        let (points, weights) = (net.points(), net.weights().unwrap());
+        let at = |i: usize, j: usize| {
+            if across == ParamAxis::U {
+                (i, j)
+            } else {
+                (j, i)
+            }
+        };
+        let n = if across == ParamAxis::U {
+            points.ncols()
+        } else {
+            points.nrows()
+        };
+        let read = |i: usize, j: usize| {
+            let (r, c) = at(i, j);
+            let p = points.get(r, c).unwrap();
+            (Point3::new(p[0], p[1], p[2]), *weights.get(r, c).unwrap())
+        };
+        let (lo, hi) = net.knot_vector(across).ends();
+        let mut rows: Vec<Vec<([f64; 3], f64)>> = vec![Vec::new(); 5];
+        for j in 0..n {
+            // the arc is written from the top to the front
+            let own = [0, 1, 2].map(|i| read(i, j));
+            let (a, z) = (own[0].0, own[2].0);
+            assert!((a.z - 20.0).abs() < 1e-9 && z.y.abs() < 1e-9, "{a:?} {z:?}");
+            // the second piece: from the front's rail through the top's at its middle
+            let end = a + Vec3::new(0.0, 5.0, 1.0);
+            let mid = Point3::ORIGIN
+                + ((a - Point3::ORIGIN) * 4.0 - (z - Point3::ORIGIN) - (end - Point3::ORIGIN))
+                    * 0.5;
+            let new = own.into_iter().chain([(mid, 1.0), (end, 1.0)]);
+            for (row, (p, w)) in rows.iter_mut().zip(new) {
+                row.push(([p.x, p.y, p.z], w));
+            }
+        }
+        let more = hi + (hi - lo);
+        let folded = KnotVector::new(2, vec![lo, lo, lo, hi, hi, more, more, more]).unwrap();
+        let kept = net.knot_vector(along).clone();
+        let shape = at(5, n);
+        let flat: Vec<([f64; 3], f64)> = (0..shape.0)
+            .flat_map(|r| (0..shape.1).map(move |c| at(r, c)))
+            .map(|(i, j)| rows[i][j])
+            .collect();
+        let points = Net::new(shape.0, shape.1, flat.iter().map(|x| x.0).collect()).unwrap();
+        let weights = Net::new(shape.0, shape.1, flat.iter().map(|x| x.1).collect()).unwrap();
+        let (u, v) = if across == ParamAxis::U {
+            (folded, kept)
+        } else {
+            (kept, folded)
+        };
+        let folded = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(u, v, points, Some(weights)).unwrap(),
+        ));
+        // the top's rail is met again on the second piece, and there the net bends otherwise
+        let middle = 0.5 * (hi + more);
+        let again = |a: f64, c: f64| match across {
+            ParamAxis::U => Point2::new(a, c),
+            ParamAxis::V => Point2::new(c, a),
+        };
+        let (s0, s1) = net.knot_vector(along).ends();
+        let c = 0.5 * (s0 + s1);
+        let (here, there) = (again(lo, c), again(middle, c));
+        let (p, q) = (folded.point(here), folded.point(there));
+        assert!((p - q).length() < 1e-9, "{p:?} {q:?} {:?}", folded.domain());
+        let bend = |at: Point2| {
+            let side = [Approach::Above; 2];
+            let n = folded.normal(at, side).unwrap().as_vec();
+            let bend = folded.normal_curvature(at, side, n.cross(Vec3::X));
+            bend.unwrap().along
+        };
+        assert!(bend(here) * bend(there) < 0.0);
+        let mut draft = b.edit();
+        draft.face_mut(round).unwrap().surface = folded;
+        let (b, _) = draft.finish(&Document::default()).unwrap();
+        with_cx(None, &Stop::new(), |cx| {
+            for (support, out) in [(front, Vec3::new(0.0, -1.0, 0.0)), (top, Vec3::Z)] {
+                let n = rail_normal(&b, round, support, cx).unwrap();
+                assert!((n.dot(out).abs() - 1.0).abs() < 1e-9, "{n:?}");
+                assert_eq!(away_from_centre(&b, round, support, cx), Ok(1.0));
+            }
+        });
+    }
 }
