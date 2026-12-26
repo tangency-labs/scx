@@ -112,6 +112,8 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::bezier::patch_on;
+use scx_nurbs_surface::hull::Hull;
 use scx_nurbs_surface::patch_tree::patch_box;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Contact, IntersectionCurve};
@@ -179,6 +181,7 @@ impl scx_brep::Located for DeleteUnsupported {
             | Self::LoopSense { face }
             | Self::Interacting { face }
             | Self::BlendSideUnextended { face, .. } => face.loci(),
+            Self::BevelEndStays { face, by } => [face.loci(), by.loci()].concat(),
             Self::Junction { vertex } | Self::Pinched { vertex } => vertex.loci(),
         }
     }
@@ -431,6 +434,16 @@ pub enum DeleteUnsupported {
         /// The extension's cause, by its stable name ([`SurfaceError::name`]).
         cause: &'static str,
     },
+    /// A flat at an end of a deleted bevel across a round's end arc goes with the bevel only
+    /// where the round, run on to the cap, is shown to cover the whole of it. This one is not
+    /// picked and is not shown so: it has a hole or an edge more of its own, or reaches past the
+    /// round (row `PF9798`).
+    BevelEndStays {
+        /// The flat.
+        face: FaceId,
+        /// The bevel.
+        by: FaceId,
+    },
 }
 
 /// How a deletion closes its gap: the pin's base rebuild type (`blend/feature_executive.rs`,
@@ -479,6 +492,11 @@ fn left_open(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Done<Dele
 /// `faces` may come in any order; a face listed twice is one pick. The work in the report is the
 /// closed-form surface intersections plus the curve-surface intersections made.
 ///
+/// The two flat ends of a chamfer along the outer half of two mitred tubes go with it, where nothing of
+/// them is left once the tubes meet again; each one not picked is said, one
+/// [`WarningKind::FaceUsedUp`](scx_brep::op::WarningKind::FaceUsedUp) (row `PF9744`). This is for a person's
+/// picks on the body they see: an operation built on a deletion asks [`delete_picks_alone`].
+///
 /// # Errors
 ///
 /// - [`LocalRefusal::OtherDocument`], [`LocalRefusal::NoFaces`], [`LocalRefusal::NoFace`]
@@ -495,6 +513,22 @@ pub fn delete_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
     delete_faces_within(body, faces, &BTreeMap::new(), cx)
+}
+
+/// [`delete_faces`] of `faces` and nothing else, for an operation that deletes as one of its steps: it
+/// chose its faces itself, on a body its caller may never see, so no flat end is taken with them and
+/// none is said by an id of that body (row `PF9744`).
+///
+/// # Errors
+///
+/// Those of [`delete_faces`].
+pub fn delete_picks_alone(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Deleted>, LocalError> {
+    let mut budget = cx.budget();
+    delete_named(body, faces, &BTreeMap::new(), &mut budget, cx)
 }
 
 /// Whether another face of `body` stands where a deletion of `faces` together would heal: its
@@ -573,7 +607,38 @@ pub fn delete_faces_within(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
     let mut budget = cx.budget();
-    let made = cx.metered(&mut budget, |cx| {
+    if !reach.is_empty() {
+        return delete_named(body, faces, reach, &mut budget, cx);
+    }
+    // A chamfer between two tubes goes with the caps it ends in where they turn tangent (row PF9744), each
+    // one said; the picks stay what was asked.
+    let caps = tips::caps(body, &faces.iter().copied().collect(), &mut budget, cx.stop)?;
+    let all: Vec<FaceId> = (faces.iter().copied())
+        .chain(caps.iter().map(|c| c.face))
+        .collect();
+    let mut done = delete_named(body, &all, reach, &mut budget, cx)
+        .map_err(|e| tips::named(body, faces, &caps, e))?;
+    if let Some(c) = caps.iter().find(|c| !tips::closed_at(body, &done.body, c)) {
+        let (face, by) = (c.face, c.by);
+        return Err(DeleteUnsupported::BevelEndStays { face, by }.into());
+    }
+    if !caps.is_empty() {
+        done.report.warnings.extend(caps.iter().map(tips::used_up));
+        done.report.warnings.sort();
+    }
+    Ok(done)
+}
+
+/// The deletion of `faces` itself, a refusal named by the underside where one is
+/// ([`underside::named`]).
+fn delete_named(
+    body: &Brep,
+    faces: &[FaceId],
+    reach: &BTreeMap<FaceId, Length>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Deleted>, LocalError> {
+    let made = cx.metered(budget, |cx| {
         delete_facing(
             body,
             faces,
@@ -585,7 +650,7 @@ pub fn delete_faces_within(
         )
     });
     made.map(|(done, _)| done)
-        .map_err(|e| underside::named(body, faces, e, &mut budget, cx.stop))
+        .map_err(|e| underside::named(body, faces, e, budget, cx.stop))
 }
 
 /// [`delete_faces_within`] with the gap closed as `rebuild` says: each gap cycle holding an
@@ -2702,11 +2767,10 @@ fn read_along(net: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> Optio
 }
 
 /// Whether `net` over the trim box `over` keeps further than `reach` from `tube`'s axis, over
-/// the tube's length. A piece is outside when all its control points lie past one plane that far
+/// the tube's length ([`net_shown`]). A piece is outside when all its control points lie past one plane that far
 /// from the axis (they hold the piece, [`Hull::range_along`]), the plane square to the way from
-/// the axis to the piece's middle, both sides of the comparison rounded outward; a piece not
-/// shown so is halved both ways. A point of the surface found nearer, or a piece no longer than
-/// `tol` still undecided, is not shown (`false`). `charge` is asked once a piece.
+/// the axis to the piece's middle, both sides of the comparison rounded outward. A point of the
+/// surface found nearer is not shown (`false`).
 ///
 /// [`Hull::range_along`]: scx_nurbs_surface::hull::Hull::range_along
 fn net_keeps_off(
@@ -2717,14 +2781,49 @@ fn net_keeps_off(
     tol: f64,
     charge: &mut dyn FnMut() -> Result<(), LocalError>,
 ) -> Result<bool, LocalError> {
-    use scx_nurbs_surface::{bezier::patch_on, hull::Hull};
+    let dot = |x: Vec3, y: Vec3| {
+        Ivl::from(x.x) * Ivl::from(y.x)
+            + Ivl::from(x.y) * Ivl::from(y.y)
+            + Ivl::from(x.z) * Ivl::from(y.z)
+    };
+    let o = Vec3::new(tube.o.x, tube.o.y, tube.o.z);
+    let outside = |hull: &Hull, mid: Point3, gap: Ivl| {
+        let reach = reach + gap;
+        // The axis runs this far from `o` at most, the ends' own rounding within a `reach`.
+        let run = Ivl::from(tube.t0.abs().max(tube.t1.abs())) + reach;
+        let off = mid - tube.o;
+        let (far, way) = (off - tube.a * off.dot(tube.a)).length_and_unit()?;
+        if far.is_nan() || far <= reach.lo {
+            return None;
+        }
+        // `way` is any direction: its own length and its lean along the axis are counted.
+        let way = way.as_vec();
+        let lean = Ivl::from(dot(way, tube.a).mag()) * run;
+        let tube_top = dot(way, o) + lean + dot(way, way).sqrt() * reach;
+        Some(hull.range_along(way).lo > tube_top.hi)
+    };
+    net_shown(net, over, tol, &outside, charge)
+}
+
+/// Whether `shown` holds of every piece of `net` over the trim box `over`. It is given the control
+/// points of a piece, a point of the surface in it, and how far the rows at a closed net's cut may stand
+/// apart ([`read_along`]). It answers whether they show the piece, or `None` where the point
+/// alone denies it. A piece not shown is halved both ways; one no longer than `tol` still
+/// undecided is not shown (`false`). `charge` is asked once a piece.
+fn net_shown(
+    net: &NurbsSurface<3>,
+    over: Extent2d,
+    tol: f64,
+    shown: &dyn Fn(&Hull, Point3, Ivl) -> Option<bool>,
+    charge: &mut dyn FnMut() -> Result<(), LocalError>,
+) -> Result<bool, LocalError> {
     let (Some((ulo, uhi, ugap)), Some((vlo, vhi, vgap))) = (
         read_along(net, ParamAxis::U, over.x_min(), over.x_max()),
         read_along(net, ParamAxis::V, over.y_min(), over.y_max()),
     ) else {
         return Ok(false);
     };
-    let reach = reach + Ivl::from(ugap) + Ivl::from(vgap);
+    let gap = Ivl::from(ugap) + Ivl::from(vgap);
     // The box cut at the net's knots: each piece on one span both ways.
     let cells = |axis: ParamAxis, lo: f64, hi: f64| -> Vec<(usize, f64, f64)> {
         let t = net.knots(axis);
@@ -2743,14 +2842,6 @@ fn net_keeps_off(
     if todo.is_empty() {
         return Ok(false);
     }
-    let dot = |x: Vec3, y: Vec3| {
-        Ivl::from(x.x) * Ivl::from(y.x)
-            + Ivl::from(x.y) * Ivl::from(y.y)
-            + Ivl::from(x.z) * Ivl::from(y.z)
-    };
-    let o = Vec3::new(tube.o.x, tube.o.y, tube.o.z);
-    // The axis runs this far from `o` at most, the ends' own rounding within a `reach`.
-    let run = Ivl::from(tube.t0.abs().max(tube.t1.abs())) + reach;
     while let Some(((su, u0, u1), (sv, v0, v1))) = todo.pop() {
         charge()?;
         let Some(hull) = patch_on(net, su, sv, Point2::new(u0, v0), Point2::new(u1, v1))
@@ -2762,19 +2853,10 @@ fn net_keeps_off(
         let Ok(mid) = net.point([um, vm], [Approach::Above; 2]) else {
             return Ok(false);
         };
-        let off = Point3::from_array(mid) - tube.o;
-        let Some((far, way)) = (off - tube.a * off.dot(tube.a)).length_and_unit() else {
-            return Ok(false);
-        };
-        if far.is_nan() || far <= reach.lo {
-            return Ok(false);
-        }
-        // `way` is any direction: its own length and its lean along the axis are counted.
-        let way = way.as_vec();
-        let lean = Ivl::from(dot(way, tube.a).mag()) * run;
-        let tube_top = dot(way, o) + lean + dot(way, way).sqrt() * reach;
-        if hull.range_along(way).lo > tube_top.hi {
-            continue;
+        match shown(&hull, Point3::from_array(mid), gap) {
+            None => return Ok(false),
+            Some(true) => continue,
+            Some(false) => {}
         }
         let small = hull.bbox().is_none_or(|b| b.max_length() <= tol);
         if small || !(u0 < um && um < u1 && v0 < vm && vm < v1) {

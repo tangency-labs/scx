@@ -4872,8 +4872,8 @@ fn less_filled(
             .filter(|f| time == Plug::Before || f.plug() == Some(time))
             .flat_map(|f| f.faces.clone())
             .collect();
-        let healed =
-            scx_local::delete_faces(body, &cuts, cx).map_err(|e| refuse(KeepError::Delete(e)))?;
+        let healed = scx_local::delete_picks_alone(body, &cuts, cx)
+            .map_err(|e| refuse(KeepError::Delete(e)))?;
         Some(healed.body)
     } else {
         None
@@ -4912,7 +4912,7 @@ pub(crate) fn blend_kept(
         .map_or(FaceId::from_raw(0), |f| f.support);
     let refuse = |face: FaceId| move |cause: KeepError| InsertError::Kept { face, cause };
     let gone: Vec<FaceId> = kept.features.iter().flat_map(|f| f.faces.clone()).collect();
-    let deleted = scx_local::delete_faces(body, &gone, cx)
+    let deleted = scx_local::delete_picks_alone(body, &gone, cx)
         .map_err(|e| refuse(first)(KeepError::Delete(e)))?;
     let Blended {
         done,
@@ -5446,7 +5446,7 @@ fn without_bosses(
         return Ok(bare.clone());
     }
     let gone: Vec<FaceId> = bosses().flat_map(|f| f.faces.clone()).collect();
-    match scx_local::delete_faces(body, &gone, cx) {
+    match scx_local::delete_picks_alone(body, &gone, cx) {
         Ok(done) => Ok(done.body),
         Err(e) => Err(InsertError::Kept {
             face: first.support,
@@ -5642,7 +5642,7 @@ fn foot_filled(
         return Ok((boss, cap, None));
     }
     let pockets: Vec<FaceId> = pockets.into_iter().collect();
-    let filled = scx_local::delete_faces(&boss, &pockets, cx)
+    let filled = scx_local::delete_picks_alone(&boss, &pockets, cx)
         .map_err(|e| refuse(s.open(support, Some(e))))?;
     let lost = boolean(&boss, &filled.body, BooleanOp::Subtract, cx)
         .map_err(|e| refuse(KeepError::Boolean(e)))?;

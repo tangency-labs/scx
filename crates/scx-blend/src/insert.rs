@@ -4942,7 +4942,7 @@ fn past_flat(
     if let Some(edge) = found.picked {
         return Err(gone(edge));
     }
-    let deleted = scx_local::delete_faces(body, &[found.flat], cx)
+    let deleted = scx_local::delete_picks_alone(body, &[found.flat], cx)
         .map_err(|cause| crate::flat_corner::deleted(found.flat, cause))?;
     let healed = deleted.body;
     // every pick is still the edge it was: live, whole, and none joined to it
@@ -4999,7 +4999,7 @@ fn flat_corner(
     found: &crate::flat_corner::FlatCorner,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let deleted = scx_local::delete_faces(body, &[found.flat], cx)
+    let deleted = scx_local::delete_picks_alone(body, &[found.flat], cx)
         .map_err(|cause| crate::flat_corner::deleted(found.flat, cause))?;
     let mut draft = deleted.body.edit();
     draft.note_removed(found.removed);
@@ -5077,7 +5077,7 @@ fn corner_faces(
     };
     let on = flat.as_ref().map_or(body, |(flat, _)| flat);
     let faces: Vec<FaceId> = found.iter().map(|c| c.face).collect();
-    let deleted = scx_local::delete_faces(on, &faces, cx).map_err(refused)?;
+    let deleted = scx_local::delete_picks_alone(on, &faces, cx).map_err(refused)?;
     let mut draft = deleted.body.edit();
     for c in found {
         draft.note_removed(c.removed);

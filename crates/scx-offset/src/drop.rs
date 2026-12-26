@@ -540,12 +540,12 @@ fn delete(
         let faces: Vec<FaceId> = dropped.faces.iter().copied().collect();
         // a round's flat end goes with it (row PF9478)
         let faces = scx_blend::with_flat_ends(body, &faces, cx).map_err(OffsetError::Local)?;
-        return scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local);
+        return scx_local::delete_picks_alone(body, &faces, cx).map_err(OffsetError::Local);
     }
     let first: Vec<FaceId> = dropped.first.iter().copied().collect();
-    let step = scx_local::delete_faces(body, &first, cx).map_err(OffsetError::Local)?;
+    let step = scx_local::delete_picks_alone(body, &first, cx).map_err(OffsetError::Local)?;
     let rest: Vec<FaceId> = dropped.faces.difference(&dropped.first).copied().collect();
-    let next = scx_local::delete_faces(&step.body, &rest, cx).map_err(OffsetError::Local)?;
+    let next = scx_local::delete_picks_alone(&step.body, &rest, cx).map_err(OffsetError::Local)?;
     Ok(step.then(next))
 }
 

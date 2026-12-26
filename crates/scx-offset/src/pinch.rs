@@ -406,7 +406,7 @@ pub(crate) fn with_pinched_rims(
         .flat_map(|h| h.walls.iter().copied().chain(h.floor))
         .chain(corners.iter().map(|c| c.wall))
         .collect();
-    let sharp = match scx_local::delete_faces(body, &walls, cx) {
+    let sharp = match scx_local::delete_picks_alone(body, &walls, cx) {
         Ok(done) => done,
         Err(scx_local::LocalError::Stopped) => return Err(OffsetError::Stopped),
         Err(_) => return Ok(Pinched::FellBack),

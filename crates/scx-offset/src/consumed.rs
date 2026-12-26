@@ -324,7 +324,7 @@ pub(crate) fn shell_without_consumed(
         let Some(faces) = protrusion(on, opened, wall) else {
             break;
         };
-        let cut = match scx_local::delete_faces(on, &faces, cx) {
+        let cut = match scx_local::delete_picks_alone(on, &faces, cx) {
             Ok(d) => d,
             Err(LocalError::Stopped) => return Err(OffsetError::Stopped),
             Err(_) => return Ok(None),

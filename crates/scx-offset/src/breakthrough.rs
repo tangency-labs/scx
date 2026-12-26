@@ -236,7 +236,7 @@ fn wound(
     let picks: Vec<FaceId> = asked.iter().copied().collect();
     // A pocket its neighbours cannot close over has no filled body to cut.
     // A deletion the budget or the stop ended says nothing of the pocket.
-    let filled = match scx_local::delete_faces(body, &picks, cx) {
+    let filled = match scx_local::delete_picks_alone(body, &picks, cx) {
         Ok(filled) => filled,
         Err(e) => {
             return match e.kind() {

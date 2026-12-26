@@ -321,7 +321,7 @@ pub(super) fn heal(
         cx,
         budget,
         |cx| {
-            scx_local::delete_faces(body, &ids, cx).map_err(|e| match e {
+            scx_local::delete_picks_alone(body, &ids, cx).map_err(|e| match e {
                 scx_local::LocalError::Stopped => OffsetError::Stopped,
                 other => OffsetError::Local(other),
             })

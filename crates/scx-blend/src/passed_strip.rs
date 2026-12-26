@@ -122,7 +122,7 @@ pub(crate) fn ahead(
     {
         return Ok(None);
     }
-    let without = match scx_local::delete_faces(body, &taken, cx) {
+    let without = match scx_local::delete_picks_alone(body, &taken, cx) {
         Ok(done) => done,
         Err(LocalError::Stopped) => return Err(InsertError::Stopped),
         // no body without them: the blend answers on this one

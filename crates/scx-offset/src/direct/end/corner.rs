@@ -1205,7 +1205,7 @@ pub(in crate::direct) fn leaves(
         cx,
         &mut budget,
         |cx| {
-            scx_local::delete_faces(b, &[lift], cx)
+            scx_local::delete_picks_alone(b, &[lift], cx)
                 .map(Done::kind)
                 .map_err(|e| match e {
                     scx_local::LocalError::Stopped => OffsetError::Stopped,

@@ -674,7 +674,7 @@ pub(crate) fn shell_without_pins(
         OffsetError::Stopped | OffsetError::Exhausted => Err(e),
         _ => Ok(None),
     };
-    let base = match scx_local::delete_faces(body, &pins, cx) {
+    let base = match scx_local::delete_picks_alone(body, &pins, cx) {
         Ok(d) => d,
         Err(LocalError::Stopped) => return Err(OffsetError::Stopped),
         Err(_) => return Ok(None),

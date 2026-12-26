@@ -171,7 +171,7 @@ fn take_off(
         crate::direct::stage(
             cx,
             &mut budget,
-            |cx| scx_local::delete_faces(b, ids, cx).map_err(OffsetError::Local),
+            |cx| scx_local::delete_picks_alone(b, ids, cx).map_err(OffsetError::Local),
             |d| Some(&d.report),
         )
     };
@@ -258,7 +258,7 @@ fn strip<K>(
 ) -> Result<Done<K>, OffsetError> {
     let mark = cx.scratch.owed_mark();
     let off = peel(stock, layer, gone, |b, ids| {
-        scx_local::delete_faces(b, ids, cx).map_err(OffsetError::Local)
+        scx_local::delete_picks_alone(b, ids, cx).map_err(OffsetError::Local)
     })?;
     let laid = (&[][..], Offsetting::Faces, MixedPatch::Current);
     let mut done = rebuild(stock, layer, off.kind(), laid, cx, step)?;
@@ -677,7 +677,7 @@ pub(crate) fn heal(
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
     let Some((wall, caps)) = upright(body, faces) else {
         let faces = scx_blend::with_flat_ends(body, faces, cx).map_err(OffsetError::Local)?;
-        return scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local);
+        return scx_local::delete_picks_alone(body, &faces, cx).map_err(OffsetError::Local);
     };
     let lost = || unsupported(wall, BlendWhy::Supports);
     let mut budget = cx.budget();
@@ -715,7 +715,10 @@ pub(crate) fn heal(
     let deleted = crate::direct::stage(
         cx,
         &mut budget,
-        |cx| scx_local::delete_faces(&turn.sharp.body, &[*pick], cx).map_err(OffsetError::Local),
+        |cx| {
+            scx_local::delete_picks_alone(&turn.sharp.body, &[*pick], cx)
+                .map_err(OffsetError::Local)
+        },
         |d| Some(&d.report),
     )?;
     let sharp = turn.sharp.then(deleted);

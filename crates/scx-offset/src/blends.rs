@@ -2257,7 +2257,7 @@ fn follow<K>(
 ) -> Result<Done<K>, OffsetError> {
     let mark = cx.scratch.owed_mark();
     let gone = flat_end::with(body, carried, cx)?;
-    let removed = scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local)?;
+    let removed = scx_local::delete_picks_alone(body, &gone, cx).map_err(OffsetError::Local)?;
     let laid = (&[][..], offsetting, MixedPatch::Current);
     let mut done = rebuild(body, carried, removed.kind(), laid, cx, step)?;
     done.settle(cx.scratch, mark);

@@ -1505,7 +1505,7 @@ pub(crate) fn filled(
         .iter()
         .flat_map(|h| h.hole.faces.iter().copied())
         .collect();
-    let cut = match scx_local::delete_faces(body, &faces, cx) {
+    let cut = match scx_local::delete_picks_alone(body, &faces, cx) {
         Ok(cut) => cut,
         Err(e) => {
             if let Some(e) = unanswered(e.kind()) {
@@ -1519,7 +1519,7 @@ pub(crate) fn filled(
             }
             for Placed { hole, .. } in &holes {
                 let own: Vec<FaceId> = hole.faces.iter().copied().collect();
-                if let Err(e) = scx_local::delete_faces(body, &own, cx) {
+                if let Err(e) = scx_local::delete_picks_alone(body, &own, cx) {
                     return Err(
                         unanswered(e.kind()).unwrap_or_else(|| refused(hole, HoleWhy::Fill))
                     );

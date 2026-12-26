@@ -828,6 +828,9 @@ impl fmt::Display for DeleteUnsupported {
             Self::BlendSideUnextended { cause, .. } => {
                 write!(f, "a blend side does not extend to the cap ({cause})")
             }
+            Self::BevelEndStays { .. } => {
+                f.write_str("a flat at a bevel's end is not covered by the round run on")
+            }
         }
     }
 }

@@ -26,22 +26,28 @@
 //! the cycle nor shared with another deleted face, no meeting point on both, or a sharp edge
 //! that is not the other neighbour's.
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{EdgeId, EdgeShape, FaceId, VertexId};
-use scx_curve::Curve;
-use scx_curve::Ellipse;
+use scx_brep::op::{Mm, Warning, WarningKind};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, VertexId};
+use scx_curve::{Curve, CurveError, Ellipse};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::NurbsSurface;
 use scx_surface::Surface;
 
+use super::{DeleteRefusal, DeleteUnsupported};
 use super::{Ins, Plan, Run, bound_use, gap_face};
-use crate::error::LocalError;
+use crate::error::{LocalCause, LocalError, LocalRefusal};
 use crate::replace::{Work, absent};
 
 /// Most steps of the alternating projection that finds a point where the neighbours meet
@@ -451,4 +457,671 @@ pub(super) fn close(
             .push((Ins::New(idx), s));
     }
     Ok(Some(patch))
+}
+
+/// A flat end of a picked chamfer that nothing is left of once the chamfer's two tubes meet again
+/// ([`caps`]), not picked itself.
+pub(super) struct Cap {
+    /// The flat.
+    pub(super) face: FaceId,
+    /// The chamfer.
+    pub(super) by: FaceId,
+    /// The tubes.
+    walls: [FaceId; 2],
+    /// Its tip, where the tubes are tangent and the sharp edge ends again, and how far the tip is from
+    /// the flat's plane.
+    at: Point3,
+    clear: f64,
+    /// Where the tubes' axes cross: the centre of that edge's ellipse.
+    centre: Point3,
+    /// The flat's normal, away from the material: the chamfer's side.
+    out: Vec3,
+}
+
+/// The caps of the `picked` faces (row `PF9744`), each shown by itself to have nothing left of it.
+///
+/// A chamfer held along a mitre's outer half still has its whole width where the tubes turn tangent,
+/// and ends there in a flat cap square to the sharp edge, between the chamfer and the two tubes.
+/// It is there only for the chamfer, and is not picked with it.
+///
+/// **What is shown.** The tubes have one radius `R` and axes that cross at `X`, material inside
+/// each, so they meet in two ellipses about `X` through the two points `X +- R u`, `u` square to both
+/// axes ([`tangent_at`]). The cap's tip is one of the two.
+///
+/// - *The cap is inside both tubes.* Its one loop is one straight edge on the picked face and
+///   ellipses on the tubes. No curve of the loop leaves either solid tube, or the cap's plane, by
+///   more than the approximation tolerance, both departures and the edges' and the face's recorded accuracy
+///   counted together ([`strays`]). A solid tube grown by that much is convex and
+///   holds the loop, so it holds all that the loop bounds.
+/// - *The chamfer is on the cap's outer side*, every point of its trim, by its control points
+///   ([`ahead`]).
+///
+/// The tubes run on to their ellipse again fill the chamfer's side, so no part of the cap is on the
+/// skin.
+///
+/// A flat with any other face, loop or edge (a notch, a hole, a step, a part past the tubes) is not
+/// shown so and stays, as is one of a hollow's walls, whose material is outside the tubes. After the
+/// deletion [`closed_at`] asks that this closure is the one that was made.
+///
+/// perf: the picks and the flats beside each curved one are read once, and a chamfer's net once for each cap
+/// at its end, one unit of `budget` for each edge use and piece of net.
+///
+/// # Errors
+///
+/// A spent budget, or the stop flag set.
+pub(super) fn caps(
+    body: &Brep,
+    picked: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Cap>, LocalError> {
+    let mut charge = || {
+        if stop.check().is_err() {
+            return Err(LocalError::Stopped);
+        }
+        Ok(budget.charge(1).map_err(CurveError::Exhausted)?)
+    };
+    let mut out = Vec::new();
+    for &by in picked {
+        let Some(face) = body.face(by) else {
+            continue;
+        };
+        let net = match face.surface() {
+            Surface::Nurbs(net) => net,
+            // a blend is its net, point for point
+            Surface::Procedural(p) => match p.exact_net() {
+                Some(net) => net,
+                None => continue,
+            },
+            _ => continue,
+        };
+        let mut beside = BTreeSet::new();
+        for u in face.uses() {
+            charge()?;
+            beside.extend(u.edge().fins().map(|x| x.face).filter(|&f| f != by));
+        }
+        for &c in beside.difference(picked) {
+            let Some(cap) = cap(body, by, &beside, c, &mut charge)? else {
+                continue;
+            };
+            if ahead(
+                face,
+                net,
+                &cap,
+                body.resolution().approx().mm(),
+                &mut charge,
+            )? {
+                out.push(cap);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `c` as a [`Cap`] of the chamfer `by`, whose neighbours are `beside`, where all but the chamfer's own
+/// side is shown ([`caps`]).
+fn cap(
+    body: &Brep,
+    by: FaceId,
+    beside: &BTreeSet<FaceId>,
+    c: FaceId,
+    charge: &mut dyn FnMut() -> Result<(), LocalError>,
+) -> Result<Option<Cap>, LocalError> {
+    let Some(face) = body.face(c) else {
+        return Ok(None);
+    };
+    let Surface::Plane(plane) = face.surface() else {
+        return Ok(None);
+    };
+    if face.record().loops.len() != 1 {
+        return Ok(None);
+    }
+    let mut on_pick = None;
+    // the vertices of its edges with each neighbour that stays
+    let mut stays: BTreeMap<FaceId, BTreeSet<VertexId>> = BTreeMap::new();
+    let mut rim = Vec::new();
+    for u in face.uses() {
+        charge()?;
+        let e = u.edge();
+        let mut others = e.fins().map(|x| x.face).filter(|&x| x != c);
+        let (Some(n), None) = (others.next(), others.next()) else {
+            return Ok(None);
+        };
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return Ok(None);
+        };
+        rim.push((
+            curve,
+            *interval,
+            (e.accuracy().and_then(Recorded::stated)).map_or(0.0, |a| a.length().mm()),
+        ));
+        if n != by {
+            stays.entry(n).or_default().extend(e.ends());
+        } else if !straight(curve) || on_pick.replace(e.ends()).is_some() {
+            return Ok(None);
+        }
+    }
+    let shown = || {
+        let tol = body.resolution().approx().mm();
+        let foot = on_pick?;
+        let mut two = stays.iter();
+        let (Some((&n0, v0)), Some((&n1, v1)), None) = (two.next(), two.next(), two.next()) else {
+            return None;
+        };
+        // the straight edge runs from one tube to the other
+        let runs = |[a, b]: [VertexId; 2]| {
+            (v0.contains(&a) && v1.contains(&b)) || (v0.contains(&b) && v1.contains(&a))
+        };
+        if ![n0, n1].iter().all(|n| beside.contains(n)) || !runs(foot) {
+            return None;
+        }
+        let tube = |f: FaceId| {
+            let q = Quadric::of(body.face(f)?.surface())?;
+            let Quadric::Cylinder(o, d, _) = q else {
+                return None;
+            };
+            // material inside
+            let (p, out) = crate::beyond::outward_normal(body, f)?;
+            let v = p - o.to_vec();
+            (out.dot(v - d * v.dot(d)) > 0.0).then_some(q)
+        };
+        let tubes = [tube(n0)?, tube(n1)?];
+        let mut tips = v0.intersection(v1).filter(|v| !foot.contains(v));
+        let (Some(&tip), None) = (tips.next(), tips.next()) else {
+            return None;
+        };
+        let at = body.vertex(tip)?.point();
+        let centre = tangent_at(tubes[0], tubes[1], at, tol)?;
+        let flat = (plane.frame().origin(), plane.frame().z().as_vec());
+        let own = face.accuracy().map_or(0.0, |a| a.length().mm());
+        // (a number that is none fails it too)
+        let held = |&(curve, over, accuracy): &(&Curve, Extent1d, f64)| {
+            strays(curve, over, flat, tubes)
+                .is_some_and(|far| (far + Ivl::from(accuracy) + Ivl::from(own)).hi <= tol)
+        };
+        if !rim.iter().all(held) {
+            return None;
+        }
+        let (_, out) = crate::beyond::outward_normal(body, c)?;
+        Some(Cap {
+            face: c,
+            by,
+            walls: [n0, n1],
+            at,
+            clear: (at - flat.0).dot(flat.1).abs(),
+            centre,
+            out,
+        })
+    };
+    Ok(shown())
+}
+
+/// How far `curve` over `over` leaves the solid tubes `tubes`, at most, and the plane `flat` (a point on
+/// it, its normal) with it, the two added: 0 for a curve inside. An ellipse is read whole: from a line it is no
+/// farther than its centre is and the longest half axis of its shadow square to the line together. A straight
+/// one is read at its ends, for a solid tube is convex. `None` for any other curve.
+fn strays(curve: &Curve, over: Extent1d, flat: (Point3, Vec3), tubes: [Quadric; 2]) -> Option<Ivl> {
+    let iv = |v: Vec3| v.map(Ivl::from);
+    let pt = |p: Point3| p.map(Ivl::from);
+    let dot = |a: Vec3<Ivl>, b: Vec3<Ivl>| a.x * b.x + a.y * b.y + a.z * b.z;
+    let len = |a: Vec3<Ivl>| (a.x.square() + a.y.square() + a.z.square()).sqrt();
+    // a centre and two half axes, each half axis empty for a point
+    let parts: Vec<(Point3<Ivl>, [Vec3<Ivl>; 2])> = match curve {
+        Curve::Ellipse(e) => {
+            let axis = |v: scx_num::math::UnitVec3, r: Length| iv(v.as_vec()) * Ivl::from(r.mm());
+            let f = e.frame();
+            let half = [axis(f.x(), e.semi_x()), axis(f.y(), e.semi_y())];
+            vec![(pt(f.origin()), half)]
+        }
+        c if straight(c) => [over.min(), over.max()]
+            .map(|t| (pt(c.point(t)), [iv(Vec3::ZERO); 2]))
+            .to_vec(),
+        _ => return None,
+    };
+    let mut most = 0.0_f64;
+    for (c, half) in parts {
+        let n = iv(flat.1);
+        let off = dot(c - pt(flat.0), n);
+        let [a, b] = half.map(|h| dot(h, n));
+        let off_plane = Ivl::from(off.mag()) + (a.square() + b.square()).sqrt();
+        for q in tubes {
+            let Quadric::Cylinder(o, d, r) = q else {
+                return None;
+            };
+            let d = iv(d);
+            // from the axis, times the direction's length
+            let [a, b] = half.map(|h| h.cross(d));
+            let (aa, bb) = (dot(a, a), dot(b, b));
+            let two = Ivl::from(2.0);
+            let apart = ((aa - bb).square() + (two * dot(a, b)).square()).sqrt();
+            let long = Ivl::from(((aa + bb + apart) / two).hi.max(0.0)).sqrt();
+            let far = (len((c - pt(o)).cross(d)) + long) / len(d) - Ivl::from(r);
+            let all = (Ivl::from(far.hi.max(0.0)) + off_plane).hi;
+            if !all.is_finite() {
+                return None;
+            }
+            most = most.max(all);
+        }
+    }
+    Some(Ivl::from(most))
+}
+
+/// Whether the whole of the chamfer `face`, on `net`, stands on the outer side of `cap`'s plane, to `tol`
+/// at most behind it: every piece of the net its trim covers by its control points, whose hull holds it
+/// ([`super::net_shown`]). A face that may run on past an open end of its net
+/// ([`Face::uv_whole`](scx_brep::Face::uv_whole)) is not shown.
+fn ahead(
+    face: scx_brep::Face<'_>,
+    net: &NurbsSurface<3>,
+    cap: &Cap,
+    tol: f64,
+    charge: &mut dyn FnMut() -> Result<(), LocalError>,
+) -> Result<bool, LocalError> {
+    let Some(over) = face.uv_whole() else {
+        return Ok(false);
+    };
+    let own = Ivl::from(face.accuracy().map_or(0.0, |a| a.length().mm()));
+    net_ahead(net, over, (cap.at, cap.out), own, tol, charge)
+}
+
+/// [`ahead`] for a net over a trim box: the plane by a point on it and its normal, `less` taken off for what the
+/// face may stand off the net.
+fn net_ahead(
+    net: &NurbsSurface<3>,
+    over: Extent2d,
+    (at, out): (Point3, Vec3),
+    less: Ivl,
+    tol: f64,
+    charge: &mut dyn FnMut() -> Result<(), LocalError>,
+) -> Result<bool, LocalError> {
+    let level = |p: Point3| {
+        Ivl::from(p.x) * Ivl::from(out.x)
+            + Ivl::from(p.y) * Ivl::from(out.y)
+            + Ivl::from(p.z) * Ivl::from(out.z)
+    };
+    let least = level(at) - Ivl::from(tol) + less;
+    super::net_shown(
+        net,
+        over,
+        tol,
+        &|hull, mid, gap| {
+            let least = least + gap;
+            (level(mid).hi >= least.lo).then(|| hull.range_along(out).lo >= least.hi)
+        },
+        charge,
+    )
+}
+
+/// Whether `curve` runs in a straight line: a line, or a spline of two points (a chamfer's rule), which
+/// with weights over zero stays between them.
+fn straight(curve: &Curve) -> bool {
+    match curve {
+        Curve::Line(_) => true,
+        Curve::Nurbs(n) => {
+            n.points().len() == 2 && n.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0))
+        }
+        _ => false,
+    }
+}
+
+/// Where the axes of two tubes of one radius cross, if `tip` is a point where the tubes are tangent on one
+/// side of both: that crossing plus or minus the radius square to both axes. `None` for axes that
+/// pass each other: tubes can touch at a point there too, back to back, and meet in no ellipse.
+fn tangent_at(q0: Quadric, q1: Quadric, tip: Point3, tol: f64) -> Option<Point3> {
+    let (Quadric::Cylinder(o0, d0, r0), Quadric::Cylinder(o1, d1, r1)) = (q0, q1) else {
+        return None;
+    };
+    let across = d0.cross(d1);
+    if (r0 - r1).abs() > tol || across.length() <= CROSSING_SINE {
+        return None;
+    }
+    let u = unit(across)?;
+    let w = o1 - o0;
+    if w.dot(u).abs() > tol {
+        return None;
+    }
+    // along the first axis to the plane of the second and `u`
+    let centre = o0 + d0 * (w.cross(d1).dot(across) / across.dot(across));
+    let reach = tip - centre;
+    ((reach - u * reach.dot(u)).length() <= tol && (reach.dot(u).abs() - r0).abs() <= tol)
+        .then_some(centre)
+}
+
+/// Whether in `made`, the body the deletion of `body`'s faces left, the gap at `cap` is closed as
+/// [`caps`] says: the cap is gone, and from its tip an edge between its two tubes runs into the
+/// chamfer's side, where `body` had none between them. That edge is an ellipse about the point the axes
+/// cross at, in a plane square to the cap: of the two ellipses the tubes share, which have
+/// their centre and both tips in common, the other one is the cap's own. It runs from the tip or through it.
+/// Through it where the other half of the mitre is one curve with this one and nothing else ends
+/// there: the closure leaves no vertex between the two.
+pub(super) fn closed_at(body: &Brep, made: &Brep, cap: &Cap) -> bool {
+    let tol = made.resolution().approx().mm();
+    if made.face(cap.face).is_some() {
+        return false;
+    }
+    closes(sharp(body, cap.walls), sharp(made, cap.walls), cap, tol)
+}
+
+/// [`closed_at`] of the tubes' common edges before (`old`) and after (`made`).
+fn closes<'a>(
+    mut old: impl Iterator<Item = Arc<'a>>,
+    made: impl Iterator<Item = Arc<'a>>,
+    cap: &Cap,
+    tol: f64,
+) -> bool {
+    let on = |x: &Ellipse| {
+        let long = x.semi_x().mm().max(x.semi_y().mm());
+        x.frame().origin().distance(cap.centre) <= tol
+            && x.frame().z().as_vec().dot(cap.out).abs() * long <= tol
+    };
+    let new = made
+        .filter(|(_, x, _)| on(x))
+        .find_map(|(curve, x, over)| past_tip(curve, x, over, cap, tol));
+    new.is_some_and(|p| {
+        !old.any(|(curve, x, over)| on_run(curve, x, over, p, tol).next().is_some())
+    })
+}
+
+/// An edge's curve, the ellipse it is, and its interval.
+type Arc<'a> = (&'a Curve, &'a Ellipse, Extent1d);
+
+/// The ellipses `b` has for edges between the two faces `walls`, each with its curve and interval.
+fn sharp(b: &Brep, [w0, w1]: [FaceId; 2]) -> impl Iterator<Item = Arc<'_>> {
+    (b.face(w0).into_iter())
+        .flat_map(scx_brep::Face::uses)
+        .filter_map(move |u| {
+            let e = u.edge();
+            match e.shape() {
+                EdgeShape::Curve {
+                    curve: curve @ Curve::Ellipse(x),
+                    interval,
+                } if e.fins().any(|f| f.face == w1) => Some((curve, x, *interval)),
+                _ => None,
+            }
+        })
+}
+
+/// The parameters in `over` at which `curve`, the ellipse `x`, passes `p`, to `tol`: two where a whole
+/// turn starts and ends there.
+fn on_run(
+    curve: &Curve,
+    x: &Ellipse,
+    over: Extent1d,
+    p: Point3,
+    tol: f64,
+) -> impl Iterator<Item = f64> {
+    let w = p - x.frame().origin();
+    let (a, b) = (x.semi_x().mm(), x.semi_y().mm());
+    let angle = fmath::atan2(
+        w.dot(x.frame().y().as_vec()) / (b * x.sense().sign()),
+        w.dot(x.frame().x().as_vec()) / a,
+    );
+    // an angle's slack is the tolerance on the short half axis
+    let slack = tol / a.min(b);
+    let there = curve.point(angle).distance(p) <= tol;
+    let first = ((over.min() - slack - angle) / TAU).ceil();
+    [0.0, 1.0]
+        .map(|k| angle + (first + k) * TAU)
+        .into_iter()
+        .filter(move |&t| there && t <= over.max() + slack)
+}
+
+/// A point well inside what `curve` over `over` runs from `cap`'s tip into the chamfer's side; `None` where it
+/// does not pass the tip, or ends there on that side.
+fn past_tip(curve: &Curve, x: &Ellipse, over: Extent1d, cap: &Cap, tol: f64) -> Option<Point3> {
+    on_run(curve, x, over, cap.at, tol).find_map(|t| {
+        // the chamfer's side is the half turn from this tip to the other
+        [over.max() - t, over.min() - t]
+            .map(|way| curve.point(t + 0.5 * way.clamp(-PI, PI)))
+            .into_iter()
+            .find(|&p| (p - cap.at).dot(cap.out) > tol)
+    })
+}
+
+/// `error` of a deletion of `picked`, or the refusal that names the flat which stopped it: one at a tip
+/// of a picked chamfer between two tubes, not picked and not one of those shown to go with it (`taken`, [`caps`]), where
+/// that chamfer's gap failed.
+pub(super) fn named(
+    body: &Brep,
+    picked: &[FaceId],
+    taken: &[Cap],
+    error: LocalError,
+) -> LocalError {
+    let failed: Vec<FaceId> = match &error {
+        LocalError::Unsupported(LocalCause::Delete(
+            DeleteUnsupported::Junction { vertex } | DeleteUnsupported::Pinched { vertex },
+        )) => {
+            let holds = |f: FaceId| {
+                body.face(f)
+                    .is_some_and(|f| f.uses().any(|u| u.edge().ends().contains(vertex)))
+            };
+            // a corner of the chamfer, or of a face beside it
+            let at = |f: &FaceId| holds(*f) || super::adjacent(body, *f).into_iter().any(holds);
+            picked.iter().copied().filter(at).collect()
+        }
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+            faces, ..
+        }))
+        | LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::NeighbourCount {
+            faces,
+            ..
+        })) => faces.clone(),
+        _ => return error,
+    };
+    let all: BTreeSet<FaceId> = picked.iter().copied().collect();
+    for &by in failed.iter().filter(|f| all.contains(f)) {
+        for face in super::adjacent(body, by) {
+            if !all.contains(&face)
+                && taken.iter().all(|c| c.face != face)
+                && at_a_tip(body, by, face)
+            {
+                return DeleteUnsupported::BevelEndStays { face, by }.into();
+            }
+        }
+    }
+    error
+}
+
+/// Whether the flat `c` stands where a cap of the chamfer `by` would: beside two of its tubes, with a
+/// vertex where they are tangent.
+fn at_a_tip(body: &Brep, by: FaceId, c: FaceId) -> bool {
+    let (Some(face), false) = (body.face(c), by == c) else {
+        return false;
+    };
+    let flat = |f: FaceId| {
+        let s = body.face(f).map(scx_brep::Face::surface);
+        matches!(s, Some(Surface::Plane(_)))
+    };
+    if !flat(c) || flat(by) {
+        return false;
+    }
+    let tol = body.resolution().approx().mm();
+    let beside = super::adjacent(body, by);
+    let tubes: Vec<Quadric> = (super::adjacent(body, c).intersection(&beside))
+        .filter_map(|&f| Quadric::of(body.face(f)?.surface()))
+        .filter(|q| matches!(q, Quadric::Cylinder(..)))
+        .collect();
+    let &[q0, q1] = tubes.as_slice() else {
+        return false;
+    };
+    face.uses().any(|u| {
+        let e = u.edge();
+        [e.start(), e.end()]
+            .iter()
+            .any(|v| tangent_at(q0, q1, v.point(), tol).is_some())
+    })
+}
+
+/// What a deletion that took `cap` with it says of it.
+pub(super) fn used_up(cap: &Cap) -> Warning {
+    Warning {
+        entity: Entity::Face(cap.face),
+        kind: WarningKind::FaceUsedUp {
+            at: [cap.at.x, cap.at.y, cap.at.z].map(Mm::new),
+            after: None,
+            clear: Some(Mm::new(cap.clear)),
+            others: 0,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tubes of a mitre are tangent at two points and nowhere else, and two tubes whose axes pass
+    /// each other touch at one point, back to back, that is no tip.
+    #[test]
+    fn only_tubes_whose_axes_cross_are_tangent_at_a_tip() {
+        let r = 40.0;
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let at = |x, y, z| Point3::new(x, y, z);
+        let up = Quadric::Cylinder(at(0.0, 0.0, -7.0), z, r);
+        let along = |y| Quadric::Cylinder(at(5.0, y, 80.0), x, r);
+        let tol = 1e-5;
+        for y in [r, -r] {
+            let c = tangent_at(up, along(0.0), at(0.0, y, 80.0), tol);
+            assert!(c.is_some_and(|c| c.distance(at(0.0, 0.0, 80.0)) < 1e-12));
+        }
+        assert!(tangent_at(up, along(0.0), at(r, 0.0, 80.0), tol).is_none());
+        // the axes (0, 0, t) and (t, 2 R, 80)
+        assert!(tangent_at(up, along(2.0 * r), at(0.0, r, 80.0), tol).is_none());
+        // two tubes of unlike radii
+        let thin = Quadric::Cylinder(at(5.0, 0.0, 80.0), x, r - 1.0);
+        assert!(tangent_at(up, thin, at(0.0, r, 80.0), tol).is_none());
+    }
+
+    /// Two tubes of radius 40 whose axes cross at the origin, 30 degrees to either side of x.
+    fn leaning() -> [Quadric; 2] {
+        let (c, s) = (fmath::cos(PI / 6.0), fmath::sin(PI / 6.0));
+        [s, -s].map(|s| Quadric::Cylinder(Point3::ORIGIN, Vec3::new(c, s, 0.0), 40.0))
+    }
+
+    fn ellipse(centre: Point3, z: Vec3, x: Vec3, semi: [f64; 2]) -> Curve {
+        let frame = Frame::new(centre, z, x).unwrap();
+        let [a, b] = semi.map(Length::from_mm);
+        Ellipse::new(frame, a, b, Sense::Forward).unwrap().into()
+    }
+
+    /// A cap's rim is held to both tubes and its plane with one allowance (review 1326A): on a plane
+    /// three quarters of the tolerance off the axes, each arc lies on one tube and leaves the other
+    /// by 1.3 tolerances, though the tip, the centre and the half axes are each within one.
+    #[test]
+    fn a_rim_on_one_tube_and_off_the_other_is_no_cap() {
+        let (t, r) = (1e-5, 40.0);
+        let (cos, sin) = (fmath::cos(PI / 6.0), fmath::sin(PI / 6.0));
+        let [x, y] = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)];
+        let quarter = Extent1d::new(0.0, 0.5 * PI).unwrap();
+        // the sections of either tube by the plane y = c
+        for (c, side, held) in [
+            (0.0, 1.0, true),
+            (0.75 * t, 1.0, false),
+            (0.75 * t, -1.0, false),
+        ] {
+            let flat = (Point3::new(0.0, c, 0.0), y);
+            let arc = ellipse(
+                Point3::new(side * c * cos / sin, c, 0.0),
+                y,
+                x,
+                [r / sin, r],
+            );
+            let far = strays(&arc, quarter, flat, leaning()).unwrap();
+            assert_eq!(far.hi <= t, held, "{c}, {side}: {far:?}");
+            let off = if held { 0.0 } else { 2.0 * c * cos };
+            assert!((far.hi - off).abs() < 1e-9, "{c}, {side}: {far:?}");
+        }
+        // the chord between the two arcs' far ends, and one curve that is neither
+        let c = 0.75 * t;
+        let end = |s: f64| Point3::new(s * (r + c * cos) / sin, c, 0.0);
+        let chord = scx_curve::Line::through(end(-1.0), end(1.0)).unwrap();
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let flat = (Point3::new(0.0, c, 0.0), y);
+        let far = strays(&chord.into(), over, flat, leaning()).unwrap();
+        assert!((far.hi - 2.0 * c * cos).abs() < 1e-9, "{far:?}");
+    }
+
+    /// A chamfer with both ends of an edge on the cap's plane and its middle behind it is not on the
+    /// outer side (review 1326A): its middle stands half as far back as its control point.
+    #[test]
+    fn a_chamfer_is_ahead_by_its_whole_trim() {
+        let t = 1e-5;
+        let net = |middle: f64| {
+            let row = |z: [f64; 3], y| [[0.0, y, z[0]], [1.0, y, z[1]], [2.0, y, z[2]]];
+            let [a, b, c] = row([0.0, middle, 0.0], 0.0);
+            let [d, e, f] = row([1.0; 3], 1.0);
+            let knots = |k: &[f64], p| scx_nurbs::KnotVector::new(p, k.to_vec()).unwrap();
+            NurbsSurface::new(
+                knots(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], 2),
+                knots(&[0.0, 0.0, 1.0, 1.0], 1),
+                scx_nurbs_surface::Net::new(3, 2, vec![a, d, b, e, c, f]).unwrap(),
+                None,
+            )
+            .unwrap()
+        };
+        let plane = (Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
+        let shown = |middle: f64, spend: u64| {
+            let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+            let mut budget = Budget::new(spend);
+            net_ahead(&net(middle), over, plane, Ivl::from(0.0), t, &mut || {
+                Ok(budget.charge(1).map_err(CurveError::Exhausted)?)
+            })
+        };
+        assert!(!shown(-4.0 * t, 100_000).unwrap());
+        assert!(shown(-1.5 * t, 100_000).unwrap());
+        assert!(shown(4.0 * t, 100_000).unwrap());
+        assert!(shown(4.0 * t, 0).is_err());
+    }
+
+    fn list(l: &[(Curve, Extent1d)]) -> impl Iterator<Item = Arc<'_>> {
+        l.iter().filter_map(|(c, over)| match c {
+            Curve::Ellipse(x) => Some((c, x, *over)),
+            _ => None,
+        })
+    }
+
+    /// The closure at a cap is a new run of the mitre's own ellipse from the tip into the chamfer's side:
+    /// not the cap's ellipse, which has the same centre and tips, not one that was there before, and
+    /// not the other half's edge, which ends at the tip.
+    #[test]
+    fn only_a_new_run_past_the_tip_closes_the_gap() {
+        let r = 40.0;
+        let (cos, sin) = (fmath::cos(PI / 6.0), fmath::sin(PI / 6.0));
+        let [x, y] = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)];
+        // the cap in the plane y = 0, the chamfer at y > 0
+        let cap = Cap {
+            face: FaceId::from_raw(1),
+            by: FaceId::from_raw(2),
+            walls: [FaceId::from_raw(3), FaceId::from_raw(4)],
+            at: Point3::new(0.0, 0.0, r),
+            clear: 0.0,
+            centre: Point3::ORIGIN,
+            out: y,
+        };
+        let own = ellipse(Point3::ORIGIN, y, x, [r / sin, r]);
+        let mitre = ellipse(Point3::ORIGIN, x, y, [r / cos, r]);
+        // the tip is a quarter turn on, the chamfer's side before it
+        let q = 0.5 * PI;
+        let at = |curve: &Curve, t: f64| curve.point(t).distance(cap.at) < 1e-9;
+        assert!(at(&mitre, q) && mitre.point(0.0).y > 0.0);
+        let closes = |old: &[(&Curve, f64, f64)], made: &[(&Curve, f64, f64)]| {
+            let arcs = |l: &[(&Curve, f64, f64)]| -> Vec<(Curve, Extent1d)> {
+                l.iter()
+                    .map(|&(c, a, b)| (c.clone(), Extent1d::new(a, b).unwrap()))
+                    .collect()
+            };
+            let (old, made) = (arcs(old), arcs(made));
+            closes(list(&old), list(&made), &cap, 1e-5)
+        };
+        let (gap, rest) = ((&mitre, -q, q), (&mitre, q, 3.0 * q));
+        assert!(closes(&[], &[gap]));
+        assert!(closes(&[rest], &[rest, gap]));
+        // the two halves one curve, cut anywhere or at the tip itself
+        assert!(closes(&[rest], &[(&mitre, 0.3, 0.3 + TAU)]));
+        assert!(closes(&[rest], &[(&mitre, q, q + TAU)]));
+        assert!(!closes(&[], &[]));
+        assert!(!closes(&[rest], &[rest]));
+        assert!(!closes(&[], &[(&own, -q, q)]));
+        assert!(!closes(&[gap], &[gap]));
+    }
 }

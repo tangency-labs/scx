@@ -517,7 +517,7 @@ fn split(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, Unsplit> {
     let delete = |faces: &[FaceId], cx: &mut Cx<'_>| {
-        scx_local::delete_faces(body, faces, cx).map_err(OffsetError::Local)
+        scx_local::delete_picks_alone(body, faces, cx).map_err(OffsetError::Local)
     };
     // Each pocket's deletion alone, for whether it closes; a piece whose deletion refuses is no
     // feature to split off and stays in `A`, but for a landed one, which was chosen. A through

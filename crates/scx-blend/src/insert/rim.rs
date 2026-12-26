@@ -333,7 +333,7 @@ pub(super) fn over(
     let recognition = budget.used();
     let removed = cx
         .metered(&mut budget, |cx| {
-            scx_local::delete_faces(b, &belt.into_iter().collect::<Vec<_>>(), cx)
+            scx_local::delete_picks_alone(b, &belt.into_iter().collect::<Vec<_>>(), cx)
         })
         .map_err(|cause| match cause {
             scx_local::LocalError::Stopped => InsertError::Stopped,
