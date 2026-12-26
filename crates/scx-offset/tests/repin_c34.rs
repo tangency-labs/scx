@@ -83,13 +83,8 @@ fn region(corners: &[[f64; 2]]) -> Region {
     Region::new(sides, vec![], Document::default().resolution()).unwrap()
 }
 
-/// `b` is a sound solid of `faces` faces and `want` in volume, within `within`.
-fn holds(name: &str, b: &Brep, faces: usize, want: f64, within: f64) {
-    let doc = Document::default();
-    let report = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
-    assert_eq!(report.class, Class::Solid, "{name}: {report:?}");
-    assert_eq!(b.faces().len(), faces, "{name}");
-    let got = volume(
+fn size(b: &Brep) -> f64 {
+    volume(
         b,
         RelAccuracy::new(1e-12).unwrap(),
         &mut Scratch::new(),
@@ -97,7 +92,18 @@ fn holds(name: &str, b: &Brep, faces: usize, want: f64, within: f64) {
         &Stop::new(),
     )
     .unwrap()
-    .value;
+    .value
+}
+
+/// `b` is a sound solid of `faces` faces, its Full check without a finding, and `want` in volume,
+/// within `within`.
+fn holds(name: &str, b: &Brep, faces: usize, want: f64, within: f64) {
+    let doc = Document::default();
+    let report = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{name}: {report:?}");
+    assert!(report.is_clean(), "{name}: {report:?}");
+    assert_eq!(b.faces().len(), faces, "{name}");
+    let got = size(b);
     assert!((got - want).abs() <= within, "{name}: {got} for {want}");
 }
 
@@ -232,8 +238,13 @@ fn cylinders_crossing_by_a_hair_beside_a_seam_build() {
     }
 }
 
-/// #39042: a cone of half angle `atan(3/4)`, upright or leaning, its apex 0.02 or 0.2
-/// micrometres inside a block's top, joined to the block and met with it.
+/// #39042: a cone of half angle `atan(3/4)`, upright or leaning, its apex 2e-4 or 2e-5 mm inside
+/// a block's top, joined to the block and met with it. What they share is the cone's tip, a cone
+/// over the ellipse where it leaves the top.
+///
+/// At 2e-4 the tip's own volume is held, to 1e-6 of itself. 2e-5 is a test of the resolution: the
+/// tip is a few zones across, and its rim may be any curve on the cone within a zone of the top.
+/// There the rim is held to that, and the volume to what such a rim can add or take.
 #[test]
 fn a_leaning_cones_tip_a_hair_inside_a_block_joins_and_meets() {
     let block = slab([0.0; 3], [60.0, 40.0, 20.0]);
@@ -258,7 +269,28 @@ fn a_leaning_cones_tip_a_hair_inside_a_block_joins_and_meets() {
             let whole = 48_000.0 + PI * 7.5 * 7.5 * 10.0 / 3.0;
             holds(&name, &joined, 8, whole - tip, 1e-6);
             let common = op(&block, &cone, BooleanOp::Intersect);
-            holds(&name, &common, 2, tip, 1e-9);
+            if deep > 1e-4 {
+                holds(&name, &common, 2, tip, 1e-6 * tip);
+            } else {
+                let zone = Document::default().resolution().zone().mm();
+                let rim: Vec<EdgeId> = common
+                    .edges()
+                    .filter(|e| {
+                        let faces: Vec<FaceId> = e.fins().map(|x| x.face).collect();
+                        faces.len() == 2 && faces[0] != faces[1]
+                    })
+                    .map(scx_brep::Edge::id)
+                    .collect();
+                assert!(!rim.is_empty(), "{name}: no rim");
+                for e in rim {
+                    let near = on_edge(&common, e, |p| (p.z - 20.0).abs() <= zone);
+                    let shape = common.edge(e).unwrap().shape();
+                    assert!(near, "{name}: the rim leaves the top: {shape:?}");
+                }
+                let mouth = 3.0 * tip / deep;
+                holds(&name, &common, 2, tip, mouth * zone);
+                assert!(size(&common) > 0.0, "{name}: nothing in common");
+            }
         }
     }
 }
@@ -342,8 +374,8 @@ fn a_round_along_the_foot_of_a_drilled_low_wall_leaves_the_hole_open() {
     .unwrap()
     .done
     .body;
-    // At height z the arc stands `r - sqrt(r^2 - (r - z)^2)` nearer the wall than its centre,
-    // which is `reach` from the wall: the arc ends at the wall's top edge.
+    // At height z the arc stands `sqrt(2 r z - z^2)` from its centre towards the wall, and the
+    // centre `reach` from the wall: the arc ends at the wall's top edge.
     let reach = (r * r - (r - high) * (r - high)).sqrt();
     let depth = |z: f64| reach - (r * r - (r - z) * (r - z)).sqrt();
     let added = {
