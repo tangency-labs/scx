@@ -120,11 +120,14 @@ The range starts with the point enclosure used by `distance_range_with`.
 For general solids each stored face box contains some boundary point.
 Its farthest radius bounds the magnitude above. On an unresolved face,
 each accuracy-expanded rim vertex box supplies another upper bound.
-Every boundary point belongs to some face box, so the minimum of their
-lower separations can raise an already nonnegative lower bound. Radii
-round outwards and separations round down. If the enclosure overflows,
-a separating body-box plane can still give a lower bound. An unbounded
-endpoint is infinite. The numerical witness never sets an endpoint.
+Every boundary point belongs to some face box. Once the sign is known,
+the smallest box gap bounds the magnitude from below. At each face box
+take the Euclidean length of the three nonnegative axis gaps, rounding
+down. Scale by the largest gap before squaring and retain that axis
+bound even if the final product overflows. Radii round upwards.
+If the enclosure overflows, a separating body-box plane can still give a
+lower bound. An unbounded endpoint is infinite. The numerical witness
+never sets an endpoint.
 
 For a ball of radius r centered at the query, `range.lo > r` proves strict
 separation from this stored solid. An interval spanning zero leaves the
@@ -153,12 +156,19 @@ units total the report identifies the cap and encloses the distance within
 [0.999989, 1.000011] mm. Inside the body box the interval can be much wider.
 
 For point bounds on 64 or more faces, try the existing face index.
-A skipped subtree must be strictly farther than the farthest corner of
-an already visited face box. Its faces cannot lower either endpoint.
+Skip a subtree only if one axis gap strictly exceeds the farthest radius
+of a visited face box. Every descendant has at least that axis gap and
+its diagonal bound is at least as large, so none can lower either
+magnitude bound. Equality keeps the subtree.
 Below 64 faces a linear scan avoids the extra internal visits.
 When boxes overlap, a tree can still cost more than a scan.
 The [indexed test](src/native/tests/indexed.rs) compares all endpoints
 with and without the index on plates with 16 through 1,024 bores.
+On the 64-bore plate, (8, 6, 3.5) is inside the material and equally
+close to two bore walls. The distance to either is √20 − 1 mm. Using
+the diagonal raises the lower bound on the magnitude from about 2.999990
+to 3.162265 mm at the same 54 indexed work units. Scanning all face
+boxes takes 74 units.
 
 ## Shared work and cancellation
 
