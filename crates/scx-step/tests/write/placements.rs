@@ -667,3 +667,151 @@ fn a_distance_between_placements_is_read_in_its_own_unit() {
     assert_eq!((*shape, d.value), (4, Some(250.0)));
     assert_eq!(d.placements, Some(ways(&[12], &[11])));
 }
+
+/// Whose the faces are is asked of every usage an end's items come from, whichever stands first in
+/// the file: one of a placed part's makes the end one without its way.
+#[test]
+fn every_usage_of_an_end_has_to_be_of_the_part_it_is_on() {
+    const SHAPES: &str = "#23=SHAPE_DEFINITION_REPRESENTATION(#2,#20);
+#26=SHAPE_DEFINITION_REPRESENTATION(#4,#27);
+#27=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#28),$);
+#28=ADVANCED_FACE('',(),$,.T.);
+";
+    let usage = |id: u32, aspect: u32, plate: bool| {
+        let (rep, face) = if plate { (20, 22) } else { (27, 28) };
+        format!("#{id}=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#{aspect},#{rep},#{face});\n")
+    };
+    let aspect = |id: u32, kind: &str| format!("#{id}={kind}('',$,#4,.T.);\n");
+    // The faces the end on #82 is read with, from either side.
+    let faces_of = |more: &str| {
+        let ends = [("#82", "#61"), ("#61", "#82")].map(|(from, to)| {
+            let got = read_with(&format!(
+                "{SHAPES}{more}#92=DIMENSIONAL_LOCATION('linear distance','',{from},{to});
+#93=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#92,#43);"
+            ));
+            let Some((_, _, d)) = dimensions(&got).into_iter().find(|d| d.1 == 92) else {
+                let skipped = got.skipped.iter().find(|s| s.entity == 92);
+                return Err(skipped.expect("the dimension").why.clone());
+            };
+            let Measured::Distance { from: a, to: b, .. } = d.measured else {
+                panic!("{more}")
+            };
+            let ways = d.placements.unwrap();
+            let (own, way) = if from == "#82" {
+                (a, ways.from)
+            } else {
+                (b, ways.to)
+            };
+            assert_eq!(way, Vec::<u64>::new());
+            Ok(own)
+        });
+        assert_eq!(ends[0], ends[1], "{more}");
+        ends[0].clone()
+    };
+    let chain = Err(Skip::PlacementChain);
+    let own = Ok(faces(&[28]));
+
+    // Two usages of one aspect, the pair's own and the plate's.
+    let plain = aspect(82, "SHAPE_ASPECT");
+    for (a, b) in [(83, 84), (84, 83)] {
+        let both = plain.clone() + &usage(a, 82, false) + &usage(b, 82, true);
+        assert_eq!(faces_of(&both), chain);
+        let local = plain.clone() + &usage(a, 82, false) + &usage(b, 82, false);
+        assert_eq!(faces_of(&local), own);
+    }
+
+    // A second representation of the plate, or of the pair, before or after the first.
+    for id in [19, 86] {
+        for (shape, plate, want) in [(2, true, &chain), (4, false, &own)] {
+            let more = format!(
+                "#85=SHAPE_REPRESENTATION('',(),$);\n\
+                 #{id}=SHAPE_DEFINITION_REPRESENTATION(#{shape},#85);\n"
+            );
+            assert_eq!(&faces_of(&(more + &plain + &usage(84, 82, plate))), want);
+        }
+    }
+
+    // A feature of two components, a centre of two sides and a datum feature whose datum has the
+    // usages.
+    let two = |kind: &str, relationship: &str, part: &str| {
+        let leads = |id: u32, to: u32| format!("#{id}={relationship}('','',#82,#{to});\n");
+        aspect(82, kind) + &aspect(80, part) + &aspect(81, part) + &leads(87, 80) + &leads(88, 81)
+    };
+    let composite = two(
+        "COMPOSITE_SHAPE_ASPECT",
+        "SHAPE_ASPECT_RELATIONSHIP",
+        "SHAPE_ASPECT",
+    );
+    let centre = two(
+        "CENTRE_OF_SYMMETRY",
+        "SHAPE_ASPECT_DERIVING_RELATIONSHIP",
+        "SHAPE_ASPECT",
+    );
+    let datum = |id: u32| format!("#{id}=DATUM('',$,#4,.F.,'A');\n");
+    let datum = aspect(82, "DATUM_FEATURE")
+        + &datum(80)
+        + &datum(81)
+        + "#87=SHAPE_ASPECT_RELATIONSHIP('','',#82,#80);\n\
+           #88=SHAPE_ASPECT_RELATIONSHIP('','',#82,#81);\n";
+    let axis = Ok(vec![FileItem::Centre(28)]);
+    for (feature, local) in [(&composite, &own), (&centre, &axis)] {
+        for (a, b) in [(80, 81), (81, 80)] {
+            let mixed = feature.clone() + &usage(83, a, false) + &usage(84, b, true);
+            assert_eq!(faces_of(&mixed), chain);
+            let all = feature.clone() + &usage(83, a, false) + &usage(84, b, false);
+            assert_eq!(&faces_of(&all), local);
+        }
+        // The plate's alone, on one that says it is the pair's.
+        let plates = feature.clone() + &usage(83, 80, true) + &usage(84, 81, true);
+        assert_eq!(faces_of(&plates), chain);
+        // One that is said to be the plate's, and one with a way of its own.
+        let usages = usage(83, 80, false) + &usage(84, 81, false);
+        let of_plate = feature.replace("#81=SHAPE_ASPECT('',$,#4,", "#81=SHAPE_ASPECT('',$,#2,");
+        assert_ne!(&of_plate, feature);
+        assert_eq!(faces_of(&(of_plate + &usages)), chain);
+        let on = "#81=COMPONENT_PATH_SHAPE_ASPECT('',$,#4,.T.,#11,#31)";
+        let on_way = feature.replace("#81=SHAPE_ASPECT('',$,#4,.T.)", on);
+        assert_ne!(&on_way, feature);
+        assert_eq!(faces_of(&(on_way + &usages)), chain);
+    }
+    for (a, b) in [(80, 81), (81, 80)] {
+        for (plate, want) in [(true, &chain), (false, &own)] {
+            let more = datum.clone() + &usage(83, a, false) + &usage(84, b, plate);
+            assert_eq!(&faces_of(&more), want);
+        }
+    }
+
+    // The shape of a feature of the pair is the pair's.
+    let feature = "#85=PRODUCT_DEFINITION_SHAPE('','',#82);\n\
+        #86=SHAPE_DEFINITION_REPRESENTATION(#85,#89);\n\
+        #89=SHAPE_REPRESENTATION('',(#28),$);\n\
+        #84=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#82,#89,#28);\n";
+    assert_eq!(faces_of(&(plain + feature)), own);
+}
+
+/// A path that gives a way of its own is skipped by name, whatever else it names: the record has
+/// no place for that way, between placements or in a part.
+#[test]
+fn a_path_with_a_way_of_its_own_is_skipped() {
+    let along = |from: u32, to: u32, of: u32, usage: u32| {
+        let got = read_with(&format!(
+            "#26=SHAPE_DEFINITION_REPRESENTATION(#4,#27);
+#27=SHAPE_REPRESENTATION('',(#29),$);
+#29=EDGE_CURVE('',$,$,$,.T.);
+#82=COMPONENT_PATH_SHAPE_ASPECT('',$,#{of},.T.,#11,#31);
+#{usage}=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#82,#27,#29);
+#92=DIMENSIONAL_LOCATION_WITH_PATH('linear distance','',#{from},#{to},#82);
+#93=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#92,#43);"
+        ));
+        assert_eq!(dimensions(&got), own_two());
+        got.skipped
+            .into_iter()
+            .map(|s| (s.entity, s.why))
+            .collect::<Vec<_>>()
+    };
+    let chain = [(92, Skip::PlacementChain)];
+    for usage in [25, 83] {
+        assert_eq!(along(60, 61, 4, usage), chain);
+        assert_eq!(along(31, 33, 2, usage), chain);
+    }
+}

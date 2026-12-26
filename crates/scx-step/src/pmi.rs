@@ -942,8 +942,8 @@ pub(crate) struct Reader<'a> {
     all: InIdOrder<'a>,
     /// Each shape aspect's items, in file order.
     usages: BTreeMap<u64, Vec<u64>>,
-    /// Each shape aspect's representation, that of its first usage.
-    representations: BTreeMap<u64, u64>,
+    /// Each shape aspect's representations, those of its usages that say one, in file order.
+    representations: BTreeMap<u64, Vec<u64>>,
     /// Shape aspect relationships, relating to related, in file order.
     related: BTreeMap<u64, Vec<u64>>,
     /// Derived shape aspect to the aspects it derives from.
@@ -1082,7 +1082,7 @@ impl<'a> Reader<'a> {
                         .unwrap_or(p);
                     if let Some(aspect) = usage.get(2).and_then(Param::as_ref_id) {
                         if let Some(rep) = usage.get(3).and_then(Param::as_ref_id) {
-                            r.representations.entry(aspect).or_insert(rep);
+                            r.representations.entry(aspect).or_default().push(rep);
                         }
                         let items = r.usages.entry(aspect).or_default();
                         // A set of items is a `SET_REPRESENTATION_ITEM` (a defined type in a

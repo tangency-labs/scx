@@ -124,10 +124,8 @@ impl<'a> Reader<'a> {
                     .first()
                     .and_then(Param::as_ref_id);
                 let aspect = aspect.ok_or(Skip::Broken)?;
-                if !self.path_fits(aspect, shape, placements.as_ref(), room)? {
-                    return Err(Skip::PlacementChain);
-                }
-                path = self.items(aspect, room)?;
+                let part = self.path_part(aspect, shape, placements.as_ref())?;
+                path = self.items_on_part(part, aspect, room)?;
             }
         }
         let value = match self.values.get(&id) {
@@ -255,8 +253,10 @@ impl<'a> Reader<'a> {
         let end = |k: usize| p.get(k).and_then(Param::as_ref_id).ok_or(Skip::Broken);
         let (from, to) = (end(2)?, end(3)?);
         let shape = self.shape(from).ok_or(Skip::Broken)?;
-        let ([from, to], placements) = self.component_ends([from, to], room)?;
-        let (from, to) = (self.items(from, room)?, self.items(to, room)?);
+        let (ends, placements) = self.component_ends([from, to], room)?;
+        let [(from, one), (to, other)] = ends;
+        let from = self.items_on_part(one, from, room)?;
+        let to = self.items_on_part(other, to, room)?;
         if e.has("ANGULAR_LOCATION") {
             return Ok((shape, Measured::Angle { from, to }, placements));
         }

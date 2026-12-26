@@ -1195,12 +1195,18 @@ skipped as `NoItems`.
   one not of the part the aspect is of, or ends that start from two assemblies. So is a dimension
   from a component to an aspect of a part placed in the assembly, and one between aspects of two
   parts without a chain (read before as one of the first part): which placement is not said.
-- **Whose a face is.** An end without a way, the last part of a way and the path of such a dimension
-  have to be shown by a representation of that very part: where the file gives the one they name only
-  to others, by a `SHAPE_DEFINITION_REPRESENTATION` or one relationship without a placement away, the
-  face is of a part placed further down, and the cause is the same. The path has no way of its own in
-  the record, so it is on the assembly. A dimension with no component in it is not asked this and
-  reads as before: a file may give a single part's PMI to a product above it.
+- **Whose a face is.** Every item of an end without a way, of the last part of a way and of the path
+  of such a dimension has to be of that very part. The walk that collects the items asks it of each
+  aspect that supplies some, through components, centres and datums: the aspect does not say it is of
+  another part or give a way of its own, and the representation of each of its usages is not one the
+  file gives only to others (by any `SHAPE_DEFINITION_REPRESENTATION` of it, or of one that a
+  relationship without a placement puts beside it). Else the face is of a part placed further down,
+  and the cause is the same. The path has no way in the record, so it is on the assembly, and one that
+  is itself a `COMPONENT_PATH_SHAPE_ASPECT` is skipped in any dimension. A dimension with no component
+  in it is not asked the rest and reads as before: a file may give a single part's PMI to a product
+  above it.
+- **One level.** RP 4.1 §9.3.4 shows the way as a `MULTI_LEVEL_REFERENCE_DESIGNATOR`. The occurrence
+  itself in its place, for one level, is what this reader takes beside that; the schema allows it.
 - **Bounds.** The list of a chain, and what stands beside a representation, are counted in the read's
   room, for each dimension that names it, before they are gone through.
 - **Not written.** Without its ways the dimension would be one of a part's own, so both writers leave

@@ -20,9 +20,14 @@ struct End {
     aspect: u64,
     /// The occurrences to it, the outermost first.
     way: Vec<u64>,
+    /// The definition of that part, to which the last leads.
+    part: u64,
     /// The definition of the assembly the first is in.
     root: u64,
 }
+
+/// The shape aspects of a dimension's two ends, each with the definition its items have to be of.
+type PlacedEnds = [(u64, Option<u64>); 2];
 
 /// What the file's representations are of.
 #[derive(Default)]
@@ -36,12 +41,18 @@ pub(super) struct Shown {
 impl Shown {
     fn new(r: &Reader<'_>) -> Self {
         let mut all = Self::default();
-        for (&property, &rep) in &r.shapes {
-            if let Some(of) = definition_of(r.ex, property) {
-                all.of.entry(rep).or_default().push(of);
-            }
-        }
         for (_, e) in r.all.iter() {
+            // All of them: a part may have several representations.
+            if e.has("SHAPE_DEFINITION_REPRESENTATION") {
+                let p = e.record("PROPERTY_DEFINITION_REPRESENTATION");
+                let p = p.unwrap_or_else(|| e.params());
+                let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
+                if let (Some(property), Some(rep)) = (at(0), at(1))
+                    && let Some(of) = r.owner(property)
+                {
+                    all.of.entry(rep).or_default().push(of);
+                }
+            }
             if let Some((a, b)) = related(e) {
                 all.beside.entry(a).or_default().push(b);
                 all.beside.entry(b).or_default().push(a);
@@ -69,32 +80,32 @@ fn related(e: &Instance) -> Option<(u64, u64)> {
 }
 
 impl Reader<'_> {
-    /// The shape aspects that hold the items of a dimension's ends `from` and `to`, with the ways
-    /// to them: the ends themselves and none where neither is on a component.
+    /// The shape aspects that hold the items of a dimension's ends `from` and `to`, each with the
+    /// definition its items have to be of ([`Reader::items_on_part`]), and the ways to them: the ends
+    /// themselves, no definition and no ways where neither is on a component.
     pub(super) fn component_ends(
         &self,
         [from, to]: [u64; 2],
         room: &mut Room,
-    ) -> Why<([u64; 2], Option<Placements>)> {
+    ) -> Why<(PlacedEnds, Option<Placements>)> {
         let (one, other) = (self.on_component(from, room)?, self.on_component(to, room)?);
         let root = match (&one, &other) {
             // Between two parts, with no word of where either is placed.
             (None, None) if !self.of_one_part(self.shape(from), to) => {
                 return Err(Skip::PlacementChain);
             }
-            (None, None) => return Ok(([from, to], None)),
+            (None, None) => return Ok(([(from, None), (to, None)], None)),
             (Some(end), _) | (None, Some(end)) => end.root,
         };
         // An end without a way is on the assembly itself: on a part in it, it would be on every
         // placement of that part, and which is meant is not said.
-        let mut at = |end: Option<End>, aspect: u64| {
+        let at = |end: Option<End>, aspect: u64| {
             let held = if let Some(end) = end {
-                (end.root == root).then_some((end.aspect, end.way))
+                (end.root == root).then_some(((end.aspect, Some(end.part)), end.way))
             } else {
                 self.get(aspect)?;
-                let own =
-                    self.part_of(aspect) == Some(root) && self.shown_of(aspect, root, room)?;
-                own.then_some((aspect, Vec::new()))
+                let own = self.part_of(aspect) == Some(root);
+                own.then_some(((aspect, Some(root)), Vec::new()))
             };
             held.ok_or(Skip::PlacementChain)
         };
@@ -124,13 +135,10 @@ impl Reader<'_> {
         if self.part_of(aspect) != Some(root.0) || self.part_of(on) != Some(root.1) {
             return Err(Skip::PlacementChain);
         }
-        // The chain ends at an assembly, and the face is of a part placed further down.
-        if !self.shown_of(on, root.1, room)? {
-            return Err(Skip::PlacementChain);
-        }
         Ok(Some(End {
             aspect: on,
             way,
+            part: root.1,
             root: root.0,
         }))
     }
@@ -160,20 +168,21 @@ impl Reader<'_> {
         part.is_none() || self.part_of(aspect).is_none_or(|of| Some(of) == part)
     }
 
-    /// Whether the items the shape aspect `aspect` names may be of the definition `part` itself:
-    /// not where they are in a representation the file gives to others alone, as a face of a part
-    /// that is placed in it. What it looks at comes out of the read's `room`.
-    fn shown_of(&self, aspect: u64, part: u64, room: &mut Room) -> Why<bool> {
+    /// Whether the items the representation `rep` has may be of the definition `part` itself: not
+    /// where the file gives it, and those beside it, to others alone, as that of a part placed in
+    /// it. What it looks at is taken from `left`.
+    pub(super) fn shown_of(&self, rep: u64, part: u64, left: &mut usize) -> Why<bool> {
         let shown = self.shown.get_or_init(|| Shown::new(self));
-        let Some(rep) = self.representations.get(&aspect) else {
-            return Ok(true);
+        let mut take = |n: usize| -> Why<()> {
+            *left = left.checked_sub(n).ok_or(Skip::TooManyItems)?;
+            Ok(())
         };
-        let beside = shown.beside.get(rep).map_or(&[][..], Vec::as_slice);
-        room.take(beside.len())?;
+        let beside = shown.beside.get(&rep).map_or(&[][..], Vec::as_slice);
+        take(beside.len())?;
         let mut others = false;
-        for rep in beside.iter().chain([rep]) {
+        for rep in beside.iter().chain([&rep]) {
             let of = shown.of.get(rep).map_or(&[][..], Vec::as_slice);
-            room.take(of.len())?;
+            take(of.len())?;
             if of.contains(&part) {
                 return Ok(true);
             }
@@ -182,26 +191,34 @@ impl Reader<'_> {
         Ok(!others)
     }
 
-    /// Whether the way the shape aspect `path` gives is one a dimension of `shape` is measured
-    /// along: of the same part and, where the ends have `placements`, on the assembly itself, as
-    /// the record has a placement for each end and none for the path.
-    pub(super) fn path_fits(
+    /// The definition the items of the shape aspect `path` have to be of, for the path of a
+    /// dimension of `shape`: the assembly where the ends have `placements`, as the record has a way
+    /// for each end and none for the path. No path is of another part or gives a way of its own.
+    pub(super) fn path_part(
         &self,
         path: u64,
         shape: u64,
         placements: Option<&Placements>,
-        room: &mut Room,
-    ) -> Why<bool> {
-        let assembly = placements.and_then(|_| definition_of(self.ex, shape));
-        let own = match assembly {
-            Some(assembly) => self.shown_of(path, assembly, room)?,
-            None => true,
-        };
-        Ok(own && self.of_one_part(Some(shape), path))
+    ) -> Why<Option<u64>> {
+        let placed = self.find(path).is_some_and(|e| e.has(COMPONENT_PATH));
+        if placed || !self.of_one_part(Some(shape), path) {
+            return Err(Skip::PlacementChain);
+        }
+        Ok(placements.and_then(|_| definition_of(self.ex, shape)))
+    }
+
+    /// What the property `property` is of: for one of a shape aspect, the definition of its part.
+    fn owner(&self, property: u64) -> Option<u64> {
+        let of = definition_of(self.ex, property)?;
+        let part = self.shape(of).filter(|s| {
+            let e = self.find(*s);
+            e.is_some_and(|e| e.has("PRODUCT_DEFINITION_SHAPE"))
+        });
+        Some(part.and_then(|s| definition_of(self.ex, s)).unwrap_or(of))
     }
 
     /// The definition of the part the shape aspect `aspect` is of.
-    fn part_of(&self, aspect: u64) -> Option<u64> {
+    pub(super) fn part_of(&self, aspect: u64) -> Option<u64> {
         definition_of(self.ex, self.shape(aspect)?)
     }
 }
