@@ -13,7 +13,11 @@ fn hat(b: &mut GraphBuilder, t: Id, i: usize, zero: Id, one: Id) -> Result<Id, E
 impl State {
     /// Bilinear reconstruction, extended by zero samples outside the grid.
     /// A negative value means density above 0.5 inside the 6 mm slab.
+    /// Returns [`Error::Invalid`] unless the grid has exactly `WIDTH * HEIGHT` samples.
     pub fn graph(&self) -> Result<Graph, Error> {
+        if self.density.len() != WIDTH * HEIGHT {
+            return Err(Error::Invalid);
+        }
         let mut b = GraphBuilder::new();
         let [x, y, z] = b.coordinates()?;
         let zero = b.constant(0.)?;
@@ -22,14 +26,7 @@ impl State {
             .map(|i| hat(&mut b, x, i, zero, one))
             .collect::<Result<Vec<_>, _>>()?;
         let mut sum = zero;
-        for (j, row) in self
-            .density
-            .as_chunks::<WIDTH>()
-            .0
-            .iter()
-            .take(HEIGHT)
-            .enumerate()
-        {
+        for (j, row) in self.density.as_chunks::<WIDTH>().0.iter().enumerate() {
             let mut line = zero;
             for (&r, &h) in row.iter().zip(&xs) {
                 if r != 0. {

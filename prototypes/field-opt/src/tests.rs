@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 use super::*;
-use scx_field::{Field, Graph};
+use scx_field::{Error, Field, Graph};
 use scx_field_eval::Evaluator;
 
 fn strip() -> Model {
@@ -78,6 +78,30 @@ fn limits_and_singular_fixture() {
         m.solve(1, &mut Budget::unlimited(), &Stop::new()),
         Err(Failure::Solve(_))
     ));
+}
+
+#[test]
+fn graph_and_grid_reject_incomplete_or_extra_density_samples() {
+    let mut state = strip()
+        .solve(1, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .remove(0);
+    let n = WIDTH * HEIGHT;
+    for len in [0, n - WIDTH, n - 1, n + 1, n + WIDTH] {
+        state.density.resize(len, 0.);
+        let bytes: Vec<_> = state.density.iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert!(
+            matches!(
+                grid::Grid::from_asset(1, WIDTH, HEIGHT, &bytes),
+                Err(Error::Invalid)
+            ),
+            "grid accepted {len} samples"
+        );
+        assert!(
+            matches!(state.graph(), Err(Error::Invalid)),
+            "graph accepted {len} samples"
+        );
+    }
 }
 
 #[test]
