@@ -109,7 +109,8 @@ const CLOSE_DEPTH: u32 = 24;
 
 /// How many times a piece off that end is cut in the proof of the closing piece that stands
 /// for one shorter than the resolution ([`Tracer::close_from_back`]): deeper than
-/// [`CELL_DEPTH`], for this proof is not followed by a march that decides the rest.
+/// [`CELL_DEPTH`], for this proof is not followed by a march that decides the rest. So too the
+/// piece a run starts on ([`Tracer::start_at_tangent_end`]).
 const BACK_DEPTH: u32 = 10;
 
 /// How many stations, and steps that fail, [`Tracer::approach`] tries.
@@ -14703,7 +14704,10 @@ impl<'a> Tracer<'a> {
                 if self.short(c.from(), c.to()) {
                     return Ok(None);
                 }
-                if self.closing_on_faces(&c, open, CELL_DEPTH, Some(&own), budget, stop)? {
+                // cut as deep as the piece that ends there: a rail that leaves the end 0.01 off the
+                // edge its faces meet in is told from it by no shorter piece, only by finer cells
+                // (row PF5973)
+                if self.closing_on_faces(&c, open, BACK_DEPTH, Some(&own), budget, stop)? {
                     return Ok(Some((k, c)));
                 }
             }

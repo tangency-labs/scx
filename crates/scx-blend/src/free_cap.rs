@@ -4929,15 +4929,18 @@ impl Triangle {
         let cells = cut_cells(uv, self.beside_edges(f, uv)).unwrap_or_else(|| vec![uv]);
         // a face that is part of a longer net (a log's far side) can lie on one side of the plane
         // where the rest does not. Its uv box may pass its edge a little, where the net's next leg
-        // leaves the plane, so each cell cut beside the edges is read by itself, all of it (row PF7373)
+        // leaves the plane, so each cell cut beside the edges is read by itself, all of it (row PF7373),
+        // on the net's own copy where the face runs across its cut (row PF5973)
         let allow = self.tol / 64.0;
         if let Surface::Nurbs(ns) = s
             && cells.iter().all(|&c| {
                 f.side_of_cell(c) == Some(scx_brep::UvSide::Outside)
-                    || in_domain(s, c)
-                        && crate::insert::restricted_within(ns, &c, allow)
-                            .and_then(|part| hull_of(&part.into()))
-                            .is_some_and(|hull| self.clear_of_net(&hull, grow, allow))
+                    || scx_surface::on_own_copy(ns, &c).iter().all(|part| {
+                        in_domain(s, *part)
+                            && crate::insert::restricted_within(ns, part, allow)
+                                .and_then(|part| hull_of(&part.into()))
+                                .is_some_and(|hull| self.clear_of_net(&hull, grow, allow))
+                    })
             })
         {
             return true;

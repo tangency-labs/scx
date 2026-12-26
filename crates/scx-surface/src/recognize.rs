@@ -1716,7 +1716,8 @@ pub fn repaired_side(
 /// where rounding cannot tell a start at the cut from one just before it, the box starts before it
 /// and holds both sides. A part of a box thinner than its parameters are read to is widened
 /// into the copy ([`THIN`] of a period): more is proved, not less.
-fn on_own_copy(n: &NurbsSurface<3>, over: &Extent2d) -> Vec<Extent2d> {
+#[must_use]
+pub fn on_own_copy(n: &NurbsSurface<3>, over: &Extent2d) -> Vec<Extent2d> {
     let d = n.domain();
     let windows = |axis, want: Extent1d, have: Extent1d| -> Vec<Extent1d> {
         let (lo, hi, a, b) = (want.min(), want.max(), have.min(), have.max());

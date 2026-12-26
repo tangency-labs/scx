@@ -110,6 +110,8 @@ const ROUNDED: f64 = 64.0 * f64::EPSILON;
 /// - Past the seam of a net that closes on itself, its first and last control points the same to the bit
 ///   ([`closed_exactly`]), where `over` is all its turn: the net read round again is its own first strip,
 ///   which `over` holds, and the side proved there is the side past the seam.
+/// - Past the cut of a net that repeats, where `over` is all its turn, a point is a point of that turn: read
+///   there, however far past, with no distance to count (row `PF5973`).
 /// - At any other end nothing is known beyond, and no step is let by.
 ///
 /// The distance is of the net as stored, whose last piece runs on past the end: no further than the step by
@@ -125,6 +127,13 @@ fn overrun(f: Face<'_>, over: &Extent2d, poles: &[RepairedPole]) -> Option<f64> 
     };
     let seam =
         round && matches!(f.surface(), Surface::Nurbs(n) if closed_exactly(n, turn).is_some());
+    let repeats = matches!(f.surface(), Surface::Nurbs(n) if n.period(turn).is_some() && {
+        let own = n.domain();
+        match turn {
+            ParamAxis::U => over.x_min() <= own.x_min() && own.x_max() <= over.x_max(),
+            ParamAxis::V => over.y_min() <= own.y_min() && own.y_max() <= over.y_max(),
+        }
+    });
     let past = |axis, at: f64, above| {
         let ends = if axis == turn {
             seam
@@ -141,6 +150,9 @@ fn overrun(f: Face<'_>, over: &Extent2d, poles: &[RepairedPole]) -> Option<f64> 
         })
     };
     let ends = |axis, d: ParamDomain, (lo, hi): (f64, f64), (least, most): (f64, f64)| {
+        if axis == turn && repeats {
+            return Some((0.0, 0.0));
+        }
         let (cut_lo, cut_hi) = match d {
             ParamDomain::Bounded(e) => (least <= e.min(), e.max() <= most),
             _ => (false, false),
