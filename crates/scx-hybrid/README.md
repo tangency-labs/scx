@@ -62,9 +62,13 @@ meridian is a line, ray, semicircle or circle. Its local minima form a
 connected set of global minima. If a tied minimum survives inside the
 trim, the set crosses the rim on its way to the removed projection.
 The snapshot checks each sphere and cone's trim curves against its poles
-in full face order. An inconclusive check disables this argument for that
-face alone. Horn tori and projections in the coincidence band do not
-qualify.
+in full face order. On a sphere, subdivision can prove the trims stay
+between the poles. Where a trim continues past a pole, a separate check
+encloses the reflected strip at every longitude. Only when the strip fits
+the original surface box and lies strictly farther than the witness and
+its margins can the exterior projection rule apply. The check uses the
+cached strip after the charged rim search. Horn tori and projections in
+the coincidence band do not qualify.
 
 This relies on `scx-bodyq` comparing vertices and searching the trimmed
 edges, including secondary minima on conic arcs. `scx-brep` rejects a
