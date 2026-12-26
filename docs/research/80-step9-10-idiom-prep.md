@@ -18680,3 +18680,32 @@ The first is #41035: an edge that a larger round takes off whole gets its own ro
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 393 pin bodies changed, 276 of their rows annotated, 26 of them from ported to partial. 573 rows are added, unmapped, 2 re-keyed and 15 marked stale.
 
 **Tests.** 299 `#[test]` functions under `solidcore/` (240 added, 37 changed, 22 removed) and 1223 in SolidCraft outside it (962 added, 234 changed, 27 removed), 1073 of them app only. None is ported here.
+
+## repin-c34 as built (pin d3f0f86edc, 12-26)
+
+The pin moves from SolidCraft e5dbdcde30 to d3f0f86edc, whose `solidcore/` is the public mirror at a7b1147227 (tree 1683ab5e42). 61 first-parent PRs touch `solidcore/` in the range.
+
+**Rows.** PF9900 blends; PF9901 shells, offsets and moved faces; PF9902 Booleans; PF9903 lofts, sweeps and extrudes; PF9904 STEP and saved files; PF9905 meshes; PF9906 surfaces, patches and forms; PF9907 gaps measured on solid boundaries; PF9908 helpers only the application calls (C); PF9909 the SolidCraft tests of PRs without solidcore code (T).
+
+**Re-record.** All 45 suites at the new pin. Four answers go from refused to built, none the other way; they are in the table. 63 more move in their numbers, 56 of them by less than 1e-9 of themselves. The other seven are pin-test Booleans, and what moves there is the area: by 8e-9 to 4.05e-7 of itself, the most in `pt-58114a79075ab354`, 0.000226 mm² less. Volumes in the ten pin-test Booleans that move change by two ulps at most. No independent truth is at hand for the seven areas. The Boolean corpus changes in its header only.
+
+| answer | e5dbdcde30 | d3f0f86edc | truth | scx |
+|---|---|---|---|---|
+| `20515-chamfer-bar-top-end-edge-over-a-pocket-d5` #5 (chamfer 5 that opens a window into the pocket) | refused | 8293.000000 | 8293 | refuses (`blend_breaks_through`) |
+| the same, #20 (4.005) | refused | 8375.599925 | 8375.599925 | refuses |
+| the same, #23 (4.001) | refused | 8375.919997 | 8375.919997 | refuses |
+| `pt-66197eecf85b9978` #0 (a fin top's round, 0.93) | refused | 23751.998953190 | 23751.998953190 | the truth |
+
+The chamfers' truth is the case's own closed form at each size `s`, `18000 - 9464 - 10 s^2 + 7 (s - 4)^2`. They are a gap, PF9900. docs/12, `fin-top-round-refused-between-sizes-it-builds`, says what is fixed.
+
+**New case.** `29672-shell-closed-m12-rod-wall-uses-up-the-thread` (#36781), a threaded rod shelled 1.2 closed, the wall as thick as to use up the thread: 779.289261025. scx refuses it (`offset_unsupported_topology_change`). PF9901. No case leaves.
+
+**Shapes scx built before the pin did.** `crates/scx-offset/tests/repin_c34.rs` holds six PRs' shapes to closed forms or one-line integrals: #38199, #40371, #40852, #39042, #40919 and one wall of #39689.
+
+**Shapes of the PRs that mend wrong bodies, run on scx from plain values.** Right: #38129 (3 of 3), #33892 (a ring piece on either side of the axis, offset twice; not its ring of degree 11 nor its band), #41155 (rounded values). Wrong without a word: #38978, a surface between two bent edges that folds (the Full check finds it), PF9964; and #39590, a surface loft that jumps between two surfaces when a section moves by 1e-9 mm, PF9965. #38970: the crossing groove is refused as it should be, but a sound step with corners typed to 2 or 3 decimals is refused too, PF9966. #41077, two distances: scx measures the second along the round face, the pin's new test straight across it, a difference by decision (D59); at r 8 with distances 8 and 13.5 the truths are 436.635775 and 336.987521, and scx refuses. #41077, a distance and an angle: the cutting line itself fixes the second foot, so D59 does not come into it; 4.5 at 45 degrees on r 4 is 289.119098642, which the pin builds and scx refuses. Not run: #40347, #40661, #39745, #40788, #36159.
+
+**The lab.** The points stay at the pins they were taken at.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 251 pin bodies changed, 192 of their rows annotated, 39 of them from ported to partial. 423 rows are added, unmapped, 2 re-keyed and 4 marked stale.
+
+**Tests.** 237 `#[test]` functions under `solidcore/` (184 added, 52 changed, 1 removed) and 1043 in SolidCraft outside it (620 added, 417 changed, 6 removed), 934 of them app only.

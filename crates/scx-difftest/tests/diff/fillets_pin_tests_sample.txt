@@ -38,7 +38,7 @@ pt-61d0ea7276ba3ae2#0 built sampled pin=built owed=TraceMargin
 pt-629037fc819560e5#0 built sampled pin=built owed=TraceMargin
 pt-63b3a26ffac56e55#0 built sampled pin=built owed=PinRetry
 pt-641ebe9be4ffa493#0 built - pin=built -
-pt-66197eecf85b9978#0 built sampled pin=refused owed=TraceMargin
+pt-66197eecf85b9978#0 built sampled pin=built owed=TraceMargin
 pt-66300e06a28183d2#0 built sampled pin=built owed=BandCutSections differs=1e-5
 pt-68829d71fe5d5c98#0 built sampled pin=built owed=TraceMargin
 pt-6d530d9364573fab#0 built sampled pin=refused owed=InteriorStart

@@ -1,4 +1,4 @@
-# pin e5dbdcde309ddb6089e0bb2cc84c11d274b94a33 driver d7323f3f575e5a1f
+# pin d3f0f86edc71a31de23a30cc926052db829b0a53 driver d7323f3f575e5a1f
 10422-extrude-cut-from-the-top-face-of-a-cylinder-with-a-rounded-rim-r3%233 e01fda5d48f14a67 built ok 40d22dbea77b9b66 ok
 10843-fillet-plate-thinner-than-round-top-loop-r1-3%233 492470e63577b021 built ok 40a3a1bc0e653f71 ok
 10971-fillet-arc-ending-at-0-05-sliver-r1%239 d8ec69552c149e98 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.0500000000001819
@@ -81,11 +81,11 @@
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5%2311 f0eabee75bb1bd23 built ok 40c05c5c0e6afccf ok
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5%2314 14db66c1cea8b701 built ok 40c05c479e060fe5 ok
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5%2317 9fdefad2ac4b3bc5 built ok 40c05c1eb55ef1ff ok
-20515-chamfer-bar-top-end-edge-over-a-pocket-d5%2320 eed9c929f20b9250 refused too%20large:%20it%20builds%20at%20a%20Distance%20of%203.9900099999989775
-20515-chamfer-bar-top-end-edge-over-a-pocket-d5%2323 e004b3e5eb8b13bc refused too%20large:%20it%20builds%20at%20a%20Distance%20of%203.9900099999985335
+20515-chamfer-bar-top-end-edge-over-a-pocket-d5%2320 eed9c929f20b9250 built ok 40c05bccca57a785 ok
+20515-chamfer-bar-top-end-edge-over-a-pocket-d5%2323 e004b3e5eb8b13bc built ok 40c05bf5c27631b4 ok
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5%2326 b456f90d9c453f5b built ok 40c05c0a3d1cc0ff ok
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5%2329 d13a2a4ad189cc0b built ok 40c05c0000000000 ok
-20515-chamfer-bar-top-end-edge-over-a-pocket-d5%235 3313bd8e8a209190 refused too%20large:%20it%20builds%20at%20a%20Distance%20of%203.9900099999997476
+20515-chamfer-bar-top-end-edge-over-a-pocket-d5%235 3313bd8e8a209190 built ok 40c0328000000000 ok
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5%238 6a251ddd61f9b044 built ok 40c05c6645a1cabf ok
 20515-chamfer-bore-edge-under-a-square-pocket-d2%2310 2bae0b8092c8021f built ok 40c24e479d23161c ok
 20515-chamfer-bore-edge-under-a-square-pocket-d2%2313 bed828a9496e9ce2 built ok 40c24e43b940154b ok
