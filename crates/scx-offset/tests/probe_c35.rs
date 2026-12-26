@@ -395,3 +395,185 @@ fn c35_crown_beside_an_inward_corner() {
         }
     }
 }
+
+#[test]
+fn c35b_low_crest_warnings() {
+    let doc = Document::default();
+    for k in [1.0, 0.5, 0.2, 0.1, 0.05] {
+        let ys: Vec<f64> = [0.0, 0.0, 0.0, 0.00022, 0.00059, 0.0, -0.0694, 0.0]
+            .iter()
+            .map(|y| y * k)
+            .collect();
+        let mut s = wave(&ys);
+        for g in &s {
+            let top =
+                (0..=200)
+                    .map(|i| g.point_at(f64::from(i) / 200.0))
+                    .fold(
+                        (0.0f64, 0.0f64),
+                        |m, p| if p.y > m.1 { (p.x, p.y) } else { m },
+                    );
+            println!("C35 low x{k} span top {:.3e} at x {:.3}", top.1, top.0);
+        }
+        s.push(Segment::line(p2(7.0, ys[7]), p2(7.0, -3.0)));
+        s.push(Segment::line(p2(7.0, -3.0), p2(0.0, -3.0)));
+        s.push(Segment::line(p2(0.0, -3.0), p2(0.0, ys[0])));
+        let plate = prism(s, 0.0, 2.0);
+        let bx = prism(
+            poly(&[(-1.0, -5.0), (8.0, -5.0), (8.0, 0.0), (-1.0, 0.0)]),
+            -1.0,
+            3.0,
+        );
+        for (n, a, b, o) in [
+            ("a+b", &plate, &bx, BooleanOp::Union),
+            ("b+a", &bx, &plate, BooleanOp::Union),
+            ("a-b", &plate, &bx, BooleanOp::Subtract),
+        ] {
+            match boolean(a, b, o, &mut PlainCx::new().cx(&doc)) {
+                Err(e) => println!("C35 low x{k} {n} | refused {e:?}"),
+                Ok(m) => println!(
+                    "C35 low x{k} {n} | {} faces | warnings {:?}",
+                    m.body.faces().len(),
+                    m.report.warnings
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+fn c35b_crown_heights() {
+    let doc = Document::default();
+    for (name, c, crown) in [
+        (
+            "skew",
+            [(0.0, 0.0), (47.0, -14.0), (8.0, 5.0), (-9.0, 33.0)],
+            0.05,
+        ),
+        (
+            "wide",
+            [(0.0, 0.0), (40.0, 0.0), (16.0, 17.0), (0.0, 40.0)],
+            0.05,
+        ),
+        (
+            "wide",
+            [(0.0, 0.0), (40.0, 0.0), (16.0, 17.0), (0.0, 40.0)],
+            0.2,
+        ),
+    ] {
+        let flat = face(
+            &Surface::Plane(Plane::new(up([0.0; 3]))),
+            &Bound::Region(region(poly(&c))),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let m = match crown_sheet(&flat, crown, Continuity::G1, &mut PlainCx::new().cx(&doc)) {
+            Err(e) => {
+                println!("C35 line {name} {crown} | refused {e:?}");
+                continue;
+            }
+            Ok(m) => m,
+        };
+        let b = m.done.body;
+        let f = b.faces().next().unwrap();
+        let Surface::Nurbs(n) = f.surface() else {
+            continue;
+        };
+        let [du, dv] = [
+            scx_nurbs_surface::ParamAxis::U,
+            scx_nurbs_surface::ParamAxis::V,
+        ]
+        .map(|a| n.knot_vector(a).domain());
+        // the plan of the net is affine in its parameters
+        let at = |u: f64, v: f64| {
+            f.surface().point(p2(
+                (du.min() + (du.max() - du.min()) * u).clamp(du.min(), du.max()),
+                (dv.min() + (dv.max() - dv.min()) * v).clamp(dv.min(), dv.max()),
+            ))
+        };
+        let (o, a, d) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
+        let (ax, ay, dx, dy) = (a.x - o.x, a.y - o.y, d.x - o.x, d.y - o.y);
+        let det = ax * dy - ay * dx;
+        let over = |x: f64, y: f64| {
+            let (px, py) = (x - o.x, y - o.y);
+            at((px * dy - py * dx) / det, (ax * py - ay * px) / det)
+        };
+        let far = over(5.0, 5.0);
+        println!(
+            "C35 line {name} {crown} plan off {:.1e}",
+            (far.x - 5.0).hypot(far.y - 5.0)
+        );
+        let inside = |x: f64, y: f64| {
+            let mut odd = false;
+            for i in 0..4 {
+                let (p, q) = (c[i], c[(i + 1) % 4]);
+                if (p.1 > y) != (q.1 > y) && x < p.0 + (q.0 - p.0) * (y - p.1) / (q.1 - p.1) {
+                    odd = !odd;
+                }
+            }
+            odd
+        };
+        let (mut top, mut low) = ((0.0, 0.0, 0.0f64), 0.0f64);
+        for i in 0..240 {
+            for j in 0..240 {
+                let (x, y) = (-10.0 + 0.25 * f64::from(i), -15.0 + 0.25 * f64::from(j));
+                if inside(x, y) {
+                    let z = over(x, y).z;
+                    low = low.min(z);
+                    if z > top.2 {
+                        top = (x, y, z);
+                    }
+                }
+            }
+        }
+        println!("C35 line {name} {crown} top {top:?} lowest {low:.4}");
+        let mut worst = (0, (0.0, 0.0));
+        for i in 0..4 {
+            for s in 0..24 {
+                let t = (f64::from(s) + 0.37) / 24.0;
+                let (p, q) = (c[i], c[(i + 1) % 4]);
+                let rim = (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t);
+                let on = |w: f64| (top.0 + (rim.0 - top.0) * w, top.1 + (rim.1 - top.1) * w);
+                if !(1..100).all(|w| {
+                    let p = on(f64::from(w) / 100.0);
+                    inside(p.0, p.1)
+                }) {
+                    continue;
+                }
+                let z: Vec<f64> = (0..=200)
+                    .map(|w| {
+                        let p = on(f64::from(w) / 200.0);
+                        over(p.0, p.1).z
+                    })
+                    .collect();
+                let bend: Vec<f64> = z.windows(3).map(|w| w[0] - 2.0 * w[1] + w[2]).collect();
+                let most = bend.iter().fold(0.0f64, |m, b| m.max(b.abs()));
+                let signs: Vec<bool> = bend
+                    .iter()
+                    .filter(|b| b.abs() > 5e-3 * most)
+                    .map(|b| *b > 0.0)
+                    .collect();
+                let turns = signs.windows(2).filter(|w| w[0] != w[1]).count();
+                if turns > worst.0 {
+                    worst = (turns, rim);
+                }
+            }
+        }
+        println!(
+            "C35 line {name} {crown} most bends {} toward {:?}",
+            worst.0, worst.1
+        );
+        let line: Vec<String> = (0..=40)
+            .map(|w| {
+                let w = f64::from(w) / 40.0;
+                let p = (
+                    top.0 + (worst.1.0 - top.0) * w,
+                    top.1 + (worst.1.1 - top.1) * w,
+                );
+                format!("{:.4}", over(p.0, p.1).z)
+            })
+            .collect();
+        println!("C35 line {name} {crown} heights {}", line.join(" "));
+    }
+}
