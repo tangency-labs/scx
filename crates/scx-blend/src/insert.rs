@@ -36743,10 +36743,10 @@ enum Turned {
 /// that the loop keeps its place among the face's others; a loop with none (a new face's) onto the
 /// first use's. Where two such uses would need different moves, none is right.
 fn whole_loop(uses: &[EdgeUse], surface: &Surface, held: impl Fn(&EdgeUse) -> bool) -> Turned {
-    let domain = surface.domain();
-    let periods = [domain.u.period(), domain.v.period()];
     // a jump is a whole number of turns to the rounding of its uses' ends
     const NEAR: f64 = 1e-9;
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
     let jump = |a: Point2, b: Point2| -> [f64; 2] {
         let turns = |p: Option<f64>, d: f64| p.map_or(0.0, |p| d / p);
         let m = [turns(periods[0], a.x - b.x), turns(periods[1], a.y - b.y)];
