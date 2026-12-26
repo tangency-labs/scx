@@ -61,11 +61,25 @@ fn query_error(err: BodyqError) -> Error {
 // ray or circle. All local minima form one connected set of global
 // minima, including the circle-centre tie. If any survived in the
 // interior, this set would have crossed the searched boundary.
-fn round_support(surface: &scx_surface::Surface) -> bool {
+fn round_support(surface: &scx_surface::Surface, p: Point3) -> bool {
     use scx_surface::Surface;
     match surface {
         Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Cone(_) => true,
-        Surface::Torus(t) => t.major().mm() > t.minor().mm(),
+        // Away from a horn's collapsed parallel the ring argument
+        // still applies. At the pole, every meridian has tangent
+        // parallel to the axis. Nonzero axial height gives a strict
+        // descent direction there. A pole on a trim was searched as
+        // part of the rim. Keep equatorial queries on the fallback.
+        Surface::Torus(t) => {
+            t.major().mm() > t.minor().mm()
+                || (t.pole().is_some()
+                    && !scx_num::predicates::dot_sign(
+                        t.frame().origin(),
+                        p,
+                        t.frame().z().as_vec(),
+                    )
+                    .is_eq())
+        }
         _ => false,
     }
 }
@@ -221,7 +235,9 @@ impl BrepSolid {
                 continue;
             }
             let exterior = foot.side == Some(UvSide::Outside) && face.uses().next().is_some();
-            if exterior && self.round_domains.get(i) == Some(&true) && round_support(face.surface())
+            if exterior
+                && self.round_domains.get(i) == Some(&true)
+                && round_support(face.surface(), p)
             {
                 continue;
             }

@@ -595,26 +595,32 @@ fn a_far_conical_wall_cannot_hide_a_sphere_seam() -> Result<(), Error> {
 }
 
 #[test]
-fn ring_shortcut_excludes_a_horn() -> Result<(), Error> {
+fn horn_pole_needs_a_meridian_descent() -> Result<(), Error> {
     use scx_num::frame::Sense;
     use scx_surface::{Surface, Torus};
     let r = Length::from_mm(2.);
     let horn = Torus::horn(Frame::WORLD, r, Sense::Forward).map_err(|_| Error::Invalid)?;
     let ring = Torus::new(Frame::WORLD, Length::from_mm(5.), r, Sense::Forward)
         .map_err(|_| Error::Invalid)?;
-    assert!(round_support(&Surface::Torus(ring)));
-    assert!(!round_support(&Surface::Torus(horn)));
+    let p = Point3::new(1., 0., 0.);
+    assert!(round_support(&Surface::Torus(ring), p));
+    let horn = Surface::Torus(horn);
+    assert!(!round_support(&horn, p));
+    assert!(!round_support(&horn, Point3::ORIGIN));
+    for z in [-1., 1.] {
+        assert!(round_support(&horn, Point3::new(0., 0., z)));
+    }
     Ok(())
 }
 
 #[test]
-fn removed_azimuth_on_a_quarter_ball_and_a_quarter_ring() -> Result<(), Error> {
+fn removed_azimuth_on_a_quarter_ball_horn_and_ring() -> Result<(), Error> {
     use scx_num::vector2d::Point2;
     use scx_planar::{Region, Segment, Sense};
     use scx_surface::Surface;
     let doc = Document::default();
     let pt = Point2::new;
-    for major in [0., 5.] {
+    for major in [0., 2., 5.] {
         let c = pt(major, 0.);
         let bottom = pt(major, -2.);
         let top = pt(major, 2.);
@@ -639,7 +645,7 @@ fn removed_azimuth_on_a_quarter_ball_and_a_quarter_ring() -> Result<(), Error> {
             .faces()
             .find(|f| match f.surface() {
                 Surface::Sphere(_) => major == 0.,
-                Surface::Torus(_) => major == 5.,
+                Surface::Torus(t) => major == t.major().mm(),
                 _ => false,
             })
             .ok_or(Error::Defect)?;
