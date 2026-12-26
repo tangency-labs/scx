@@ -355,7 +355,7 @@ fn a_ball_moves_across_the_seam_of_its_chamfer() {
 }
 
 /// The union of two disks of radius `a` and `b`, their centres `d` apart.
-fn two_disks(a: f64, b: f64, d: f64) -> f64 {
+pub(super) fn two_disks(a: f64, b: f64, d: f64) -> f64 {
     let (small, large) = (a.min(b), a.max(b));
     if d <= large - small {
         return PI * large * large;
