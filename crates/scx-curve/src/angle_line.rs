@@ -26,6 +26,7 @@
 //! section (WR-680) is a rational curve in the azimuth, not in the edge's parameter.
 
 use scx_num::domain::ParamDomain;
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::jet::CurveJet2;
@@ -141,6 +142,52 @@ impl AngleLine2 {
     #[must_use]
     pub const fn offset(&self) -> f64 {
         self.offset
+    }
+
+    /// Whether a single arc is proved at or above `knot` (below when
+    /// `above` is false) along `axis` throughout `over`. For a trim at an
+    /// end of its patch, the usual interval can straddle the end from
+    /// rounding alone. A false result gives no proof either way.
+    #[must_use]
+    pub fn single_arc_stays(
+        &self,
+        axis: AngleAxis,
+        over: Extent1d,
+        knot: f64,
+        above: bool,
+    ) -> bool {
+        if !self.arcs.is_mobius()
+            || !knot.is_finite()
+            || !over.min().is_finite()
+            || !over.max().is_finite()
+        {
+            return false;
+        }
+        if axis != self.axis {
+            // The other coordinate of an on_arc line is constant.
+            return if above {
+                self.other >= knot
+            } else {
+                self.other <= knot
+            };
+        }
+        let first = Expansion::of(self.start);
+        let (lo, hi) = match self.sense {
+            Sense::Forward => (over.min(), over.max()),
+            Sense::Reversed => (-over.max(), -over.min()),
+        };
+        let (lo, hi) = (first.add(&Expansion::of(lo)), first.add(&Expansion::of(hi)));
+        // Stay on one pole-free branch, where tan is increasing and odd.
+        if lo.add(&Expansion::of(1.0)).sign() < 0 || hi.sub(&Expansion::of(1.0)).sign() > 0 {
+            return false;
+        }
+        if above {
+            self.arcs
+                .mobius_within(&lo.neg(), &Expansion::difference(self.offset, knot))
+        } else {
+            self.arcs
+                .mobius_within(&hi, &Expansion::difference(knot, self.offset))
+        }
     }
 
     /// The angle direction.
@@ -611,6 +658,22 @@ impl AngleWave2 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_single_arc_cannot_be_proved_from_ends_across_a_pole() {
+        let a = AngleLine2::on_arc(
+            Arcs::mobius(1.0).unwrap(),
+            0.,
+            AngleAxis::V,
+            0.,
+            Sense::Forward,
+            1.,
+        )
+        .unwrap();
+        let span = Extent1d::new(0., core::f64::consts::TAU).unwrap();
+        assert!(!a.single_arc_stays(AngleAxis::V, span, 2., false));
+        assert!(!a.single_arc_stays(AngleAxis::V, span, -2., true));
+    }
 
     /// A single arc's line carries its middle's parameter, which only `on_arc` takes: `new`
     /// refuses the arcs (a rebuild through it fails rather than dropping the middle), and

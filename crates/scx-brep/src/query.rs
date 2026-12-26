@@ -4,7 +4,7 @@
 //! entity's accuracy and the body's resolution, so it holds every point of the exact entity
 //! and every place within the resolution of one.
 
-use scx_curve::{Curve2, CurveError};
+use scx_curve::{AngleAxis, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::domain::ParamDomain;
@@ -167,7 +167,8 @@ impl UseGeom {
     /// Whether the whole of the use's image in uv is proved at `knot` or on one side of it along
     /// `axis`: `above` it or below. A line is read at its two ends and a NURBS curve by its
     /// control points (it lies in their hull), on the stored numbers with no rounding
-    /// ([`Expansion`]); any other kind by its enclosure.
+    /// ([`Expansion`]). A single conic arc can also prove a side by its
+    /// monotone angle map. Other kinds use their enclosure.
     ///
     /// A rational curve is `sum N_i q_i / sum N_i w_i` of its stored homogeneous points `q_i`, so
     /// with positive weights it stays where every `q_i - knot w_i` does. Its points `P_i` do not
@@ -218,7 +219,18 @@ impl UseGeom {
                     ParamAxis::U => p.x,
                     ParamAxis::V => p.y,
                 };
-                if above { x.lo >= knot } else { x.hi <= knot }
+                let enclosed = if above { x.lo >= knot } else { x.hi <= knot };
+                if enclosed {
+                    return true;
+                }
+                let Curve2::AngleLine(l) = curve else {
+                    return false;
+                };
+                let direction = match axis {
+                    ParamAxis::U => AngleAxis::U,
+                    ParamAxis::V => AngleAxis::V,
+                };
+                l.single_arc_stays(direction, over, knot, above)
             }
         }
     }
@@ -556,4 +568,46 @@ pub(crate) fn edge_box(t: &Tables, g: &EdgeGeom, resolution: Resolution) -> Opti
 pub(crate) fn vertex_box(v: &VertexRecord, resolution: Resolution) -> Option<Extent3d> {
     let acc = v.accuracy.as_deref().map(|r| r.acc);
     grown(Extent3d::from_point(v.point)?, margin(acc, resolution))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_curve::{AngleLine2, arcs::Arcs};
+    use scx_num::{extent1d::Extent1d, frame::Sense};
+
+    #[test]
+    fn a_single_arc_inside_its_patch_and_one_reaching_beyond_it() {
+        // For span 1 the arc parameter at angle 1/4 is
+        // tan(1/8)/(2 tan(pi/8)) = 0.15167916745076236... .
+        // These adjacent doubles bracket it for both the defining
+        // formula and the stored rate. Ordinary intervals straddle both.
+        let room = 0.151_679_167_450_762_38_f64;
+        for (axis, along, fixed) in [
+            (AngleAxis::U, ParamAxis::U, ParamAxis::V),
+            (AngleAxis::V, ParamAxis::V, ParamAxis::U),
+        ] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                for r in [room, room.next_down()] {
+                    let line = AngleLine2::on_arc(
+                        Arcs::mobius(1.).unwrap(),
+                        r,
+                        axis,
+                        -0.25 * sense.sign(),
+                        sense,
+                        1.,
+                    )
+                    .unwrap();
+                    let geom = UseGeom::Pcurve {
+                        curve: Curve2::AngleLine(line),
+                        interval: Extent1d::new(0., 0.5).unwrap(),
+                    };
+                    assert_eq!(geom.stays(along, 0., true), r == room);
+                    assert_eq!(geom.stays(along, 2. * r, false), r == room);
+                    assert!(geom.stays(fixed, 1., false));
+                    assert!(!geom.stays(fixed, 1.0_f64.next_down(), false));
+                }
+            }
+        }
+    }
 }
