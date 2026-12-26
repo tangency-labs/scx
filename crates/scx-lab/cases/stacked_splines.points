@@ -22,16 +22,14 @@ point one_level_nurbs
   expect ahead
 
 point one_level_5
-  note One shelf at the design's size. A failure: refused.
-  row PF9615
+  note One shelf at the design's size: 23567.767170 by an integral outside the kernels, which scx's body meets.
   mode sample
   param cut off
   param inner 5.0
   param levels one
   param nurbs off
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_strip","node":3,"outcome":"blend_strip","rank":0,"volume":null}
+  expect ahead
 
 point three_levels
   note Three levels at 0.5 build. How they are joined: each level is its column (20 high) and shelf in one union; the first and second levels are joined, then the third to that, before one blend rounds all six edges. The app reported this size refused.
@@ -44,13 +42,11 @@ point three_levels
   expect match
 
 point design
-  note Three levels rounded 5, where neighbouring rounds touch along a line, then cut in half. A failure: refused.
-  row PF9615
+  note Three levels rounded 5, where neighbouring rounds touch along a line, then cut in half: 41323.855419 by an integral outside the kernels, which scx's body meets.
   mode sample
   param cut on
   param inner 5.0
   param levels three
   param nurbs off
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":11,"outcome":"trace_undecided","rank":0,"volume":null}
+  expect ahead

@@ -9056,3 +9056,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, every fix on, run): nine faces. The web's tip runs on up to the bevel's plane, 0.022 over the top at 0.11. Too much by 7.0e-9, 1.48e-5 and 2.86e-5 mm3, which is the tip's volume over the top; every check passes.
 - scx gives the same body, Full clean, without a warning. A chamfer made at those widths is right in scx, with the ten faces.
 - Row: PF9669. Seen on PR #595. Evidence: the volumes above, by an integral over the web.
+
+### `pin-three-rounds-over-a-groove-floor-short`
+
+**A round that goes from a groove's floor over the round in its foot and up a wall takes too much.**
+
+- Input: the disc of radius 18 with a groove (floor of radius 5, ramp of 60 degrees) and a half disc with upright walls beside it (crates/scx-lab/cases/ramped_groove_disc.rhai, `edges` corner, `lean` 0). The floor's end on the disc's side, the half disc's foot and its upright at (18, 0, 0) are rounded 2 in one blend.
+- Truth: the foot is filled by the ball first, then the ball rolls in the solid along the disc's wall: up the upright, over the foot's round and along the floor, whose cylinder is carried on until the round dies out in the ramp. By two integrals made apart from each other and from both kernels: 17955.259885 and 17955.25918. At a radius of 1 the second gives 17901.85834.
+- solidcore (0b976da3bc, every fix on, run): 17953.589354, valid by its own check, 1.67 too little; at a radius of 1 17901.687122, 0.17 too little. Which of its faces is off was not looked into.
+- scx: 17955.259885 under Prove and 17955.259889 under Sample, and 17901.857917 at a radius of 1, no findings.
+- Row: PF9721; scx right since PF9719. Evidence: crates/scx-lab/cases/ramped_groove_disc.points `corner_straight`.

@@ -78,8 +78,7 @@ point uprights_straight
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":5,"outcome":"blend_unrolled","rank":0,"volume":null}
 
 point corner_straight
-  note Groove arc, foot and one upright meet at (18, 0, 0), no lean. A failure: refused; solidcore builds 17953.589354.
-  row PF9632
+  note Groove arc, foot and one upright meet at (18, 0, 0), no lean: 17955.259885 by an integral outside the kernels (the foot filled first, then the wall's edge rounded, the floor's round running on into the ramp); solidcore builds 17953.589354 (docs/12 pin-three-rounds-over-a-groove-floor-short).
   mode sample
   param edges corner
   param lean 0.0
@@ -87,8 +86,7 @@ point corner_straight
   param r 2.0
   param ramp 60.0
   pin {"area":4657.486275892665,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":17953.589353746658}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_run_out","node":5,"outcome":"geom_run_out","rank":0,"volume":null}
+  expect truth 17955.259885 tol 0.0001 bug pin-three-rounds-over-a-groove-floor-short
 
 point corner
   note The same three with the design's lean: inward and outward edges with a crease. A failure: both kernels refuse.

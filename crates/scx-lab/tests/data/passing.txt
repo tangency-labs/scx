@@ -40,7 +40,6 @@ pin concave_square_loft saved_seams_nurbs
 pin cone_flat_rim unblended_inside_nurbs
 pin cone_flat_rim unblended_touch_nurbs
 pin post_pushed_back under_7_push_nurbs
-pin ramped_groove_disc corner_straight
 pin ramped_groove_disc ends_flat
 pin ramped_groove_disc uprights
 pin ramped_groove_disc uprights_straight
@@ -369,6 +368,7 @@ scx post_pushed_back under_13_two_offset
 scx post_pushed_back under_27_offset
 scx ramp_foot_edges both_2
 scx ramp_foot_edges design
+scx ramped_groove_disc corner_straight
 scx ramped_groove_disc ends_disc_nurbs
 scx rounds_beside_chamfer over_each_other
 scx six_edge_vertex concave
@@ -454,7 +454,9 @@ scx spindles valleys_opposite
 scx spindles valleys_opposite_nurbs
 scx spline_plate arch_curvature_nurbs
 scx spline_plate s_curvature_nurbs
+scx stacked_splines design
 scx stacked_splines one_level
+scx stacked_splines one_level_5
 scx stacked_splines one_level_nurbs
 scx tapered_stadium fillet1_raised_1e_3_nurbs
 scx tapered_stadium pieces
