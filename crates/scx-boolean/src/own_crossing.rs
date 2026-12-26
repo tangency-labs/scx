@@ -1624,21 +1624,34 @@ impl<'a> Leaning<'a> {
                     height(t).abs() > 4.0 * reach * steep.min(1.0) + slack
                 };
                 let (lo, hi) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
-                let foot = nearest(line, other).filter(|&t| lo < t && t < hi);
+                let closest = nearest(line, other);
+                let foot = closest.filter(|&t| lo < t && t < hi);
                 let near = |t: f64, haze: f64| height(t).abs() <= reach + slack - haze;
                 // read by the line's closest point, and only where rounding leaves no doubt of it
-                let by = nearest(line, other).map_or(0.5 * (lo + hi), |t| t.clamp(lo, hi));
+                let by = closest.map_or(0.5 * (lo + hi), |t| t.clamp(lo, hi));
                 let dip = Dip::at(line, wall, other, by);
-                let sure = |haze: f64| {
+                let sure = |foot: Option<f64>, haze: f64| {
                     foot.filter(|&t| self.common && near(t, haze) && between(t, slack + haze))
                         .and_then(|_| dip.resolved(slack + haze, reach))
                 };
-                let parted = sure(0.0);
-                if parted.is_some() && sure(haze).is_none() {
+                let parted = sure(foot, 0.0);
+                if parted.is_some() && sure(foot, haze).is_none() {
                     return Ok(None);
                 }
                 let from = normal(wall, line.origin()).cross(common).length();
-                if parted.is_none() && from * wall.radius().mm() <= near_node {
+                let by_node = from * wall.radius().mm() <= near_node;
+                // The closest point by an end within its own move: whether it is between the ends is not
+                // told, and must not decide how the seam is read.
+                let speed = line.direction().length();
+                let at_an_end = closest.filter(|t| {
+                    let off = haze / angle + 2.0 * haze;
+                    [lo, hi].iter().any(|end| (t - end).abs() * speed <= off)
+                });
+                let decides = |met: Met| !self.slight || by_node || matches!(met, Met::Nowhere);
+                if sure(at_an_end, 0.0).is_some_and(decides) {
+                    return Ok(None);
+                }
+                if parted.is_none() && by_node {
                     return Ok(None);
                 }
                 if !(parted.is_some() || self.slight) {
@@ -1672,7 +1685,6 @@ impl<'a> Leaning<'a> {
                 };
                 // The least by which a crossing and an end are surely two places, in their order: the
                 // crossing may be `moved` off, and the end the line's rounding.
-                let speed = line.direction().length();
                 let told = moved + haze;
                 // An end that is not apart is the crossing the section runs to from there, where the
                 // line stays by the section on the way (read at quarters of it): the first of the two
