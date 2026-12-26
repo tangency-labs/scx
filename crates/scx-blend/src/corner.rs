@@ -5553,8 +5553,9 @@ fn a_rail_station_shift_along_the_run_does_not_move_the_foot() {
 /// section. On the inside of a bend one rail can be shorter
 /// than the advance of the other. If its ends would become the
 /// same vertex, hold the cap on the ruling instead. Read the
-/// crossing on the rail itself and keep a rail that goes away
-/// and comes back (the insert's short-link test).
+/// crossing on the rail itself. The rail is short where its end
+/// and its middle station are both within the insert's vertex
+/// reach of its start. The stations between them aren't read.
 fn short_roll(
     run: &Run,
     k: usize,
