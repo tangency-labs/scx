@@ -170284,6 +170284,7 @@ A lip thinner than the wall under an open side: scx kept the lip and left the si
   `krawczyk_by` and `crossing_on` prove nothing where the box they end with asks more than they counted. A strip's bound (`certify::Strip`) holds a 64th of the domain past an open end and is without bound further out.
   The copies of a net are counted along both directions, held to 2^20 points and charged to the budget before any is laid out.
 - Open: a pipe rounded 3 into a wider one (cov-fillet-tee-pipe-r8-into-pipe-r20-r3), on nets, is right and leaves two of its faces undecided in the check (row PF10065). Its twin had kept one face as it was, more than a turn round, until this set.
+  Seven more form twins that had kept a face are right and leave pairs undecided (row PF10080), and one is refused (row PF10081); on the same nets main refuses five of the seven and that one.
 - Open: a round across the cut of a log whose two end rows are 1e-7 apart states its distance (8.8e-6) on the copy at home and one turn on, and is refused `Uncertified` two turns back (`tests/over_cut.rs`).
 - `scx-blend` `rib_march.rs` `ends_along`: the cut of a net that repeats is no side of its domain, so a rib marched between two points either side of it goes the short way across it.
 - Owed: the round of 1 on two leaning walls written as nets (bore 5.5, turned 45), under Prove, leaves one pair of the check undecided where main leaves none: the crossing of the two walls themselves, under the round and past both trims, is not certified (row PF8686). The body and its volume are right.

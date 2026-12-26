@@ -11,6 +11,9 @@
 # PF8091: bt/20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#8 (no prior record, refused on every revision checked, as its r 1.9)
 # PF9493: 36165-round-a-rib-s-root-beside-a-boss-seam#6 36165-round-an-upright-edge-beside-a-cylinder-seam#4 (new in repin c32, no prior record: the same on a141f51a92; the bodies are right, the Full check leaves one pair undecided: faces 6/12 at (7.934, 6.087, 11.820), faces 1/5 at (8.315, 5.556, 18.000); any other finding is new)
 # PF9494: 38397-floor-round-a-hair-under-the-upright-ones#6 (new in repin c32, no prior record: refused on a141f51a92 too)
+# PF10065: cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 (the body is right; two nets undecided)
+# PF10080: cov-junction-tee-oblique-unequal-round#3 pt/pt-5ba3e9d103f3c406#0 pt/pt-6c2faaae7cefacf8#0 pt/pt-8e59ee54fac3b9e7#0 pt/pt-9997c6b98a5b2763#0 pt/pt-c716dcd61cbb66cb#0 pt/pt-e8ae46a488f22cc7#0 (the bodies are right; pairs of nets undecided since every face is a net)
+# PF10081: pt/pt-45445d632c949c75#0 (refused since every face is a net, as on main on the same nets)
 # differs PF6008: 11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 cov-fillet-section-chamfer-pipe-on-plate-2#3 pt/pt-2a9feb56ac5daa17#0 pt/pt-4952074070b19a50#0 pt/pt-7185e676043b4b4c#0 pt/pt-ac68784778b51b6f#0 pt/pt-fb315feef96198d4#0
 # differs PF6876: 32020-chamfer-ball-pocket-ends-meet-at-side-x-plus#4 32020-chamfer-ball-pocket-ends-meet-at-side-y-minus#4 32020-chamfer-ball-pocket-ends-meet-at-side-y-plus#4 32020-chamfer-ball-pocket-ends-meet-beside-seam#4
 # differs PF6877: pt/pt-a324a057b28c50aa#0
