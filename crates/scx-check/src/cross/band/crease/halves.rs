@@ -99,7 +99,7 @@ fn clean_on<'a>(
     let (Some(net), Some(far)) = (net_of(face.surface()), net_of(other.surface())) else {
         return false;
     };
-    let Some(n) = plane_of(face, shared) else {
+    let Some(n) = plane_of([face, other], shared) else {
         return false;
     };
     let (Some(a), Some(b), Some(uv)) = (heights(net, n), heights(far, n), face.uv_box()) else {
@@ -273,9 +273,11 @@ fn beside_a_side(net: &NurbsSurface<3>, n: Vec3, over: Extent2d, slopes: [Ivl; 2
 }
 
 /// A unit normal of the plane through points of the shared edges: one end, the point farthest
-/// from it, and the point farthest from the line through both (choices of method). `None` where
-/// the edges run along one line, which many planes hold.
-fn plane_of(face: Face<'_>, shared: &[EdgeId]) -> Option<Vec3> {
+/// from it, and the point farthest from the line through both (choices of method). Many planes
+/// hold edges that run along one line: of those the one square to the way across it from the
+/// corners of the one face to those of the other, on the mean. `None` where that way runs along
+/// the line too.
+fn plane_of([face, other]: [Face<'_>; 2], shared: &[EdgeId]) -> Option<Vec3> {
     let mut points: Vec<Point3> = Vec::new();
     for u in face.uses().filter(|u| shared.contains(&u.edge().id())) {
         let edge = u.edge();
@@ -296,10 +298,27 @@ fn plane_of(face: Face<'_>, shared: &[EdgeId]) -> Option<Vec3> {
     };
     let from = *points.first()?;
     let line = farthest(&|p| (p - from).length())? - from;
-    let n = (farthest(&|p| (p - from).cross(line).length())? - from).cross(line);
-    let len = n.length();
-    let least = f64::EPSILON.sqrt() * line.length() * line.length();
-    (len.is_finite() && len > least).then(|| n / len)
+    let unit = |n: Vec3, scale: f64| {
+        let len = n.length();
+        (len.is_finite() && len > f64::EPSILON.sqrt() * scale).then(|| n / len)
+    };
+    let off = (farthest(&|p| (p - from).cross(line).length())? - from).cross(line);
+    unit(off, line.dot(line)).or_else(|| {
+        let along = unit(line, 0.0)?;
+        let way = middle(other, from)? - middle(face, from)?;
+        unit(way - along * way.dot(along), way.length())
+    })
+}
+
+/// The mean of the starts of the face's edges, from `origin`; `None` for a face without edges.
+fn middle(face: Face<'_>, origin: Point3) -> Option<Vec3> {
+    let (sum, count) = face
+        .uses()
+        .map(|u| u.edge().start().point() - origin)
+        .fold((Vec3::new(0.0, 0.0, 0.0), 0.0), |(sum, n), p| {
+            (sum + p, n + 1.0)
+        });
+    (count > 0.0).then(|| sum / count)
 }
 
 /// [`super::beside`] with the direction, the range and the rise of the module doc.
@@ -552,8 +571,27 @@ mod tests {
         assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
     }
 
+    /// `(10 u + 4 v, 5 v, -v (0.8 + 4 u))` leaves the axis below the first sheet and comes up
+    /// through it at `v = 1/2`: they cross in the line `(x, 5/2, -x/5)`, at a slope of 0.16.
+    #[test]
+    fn a_sheet_that_comes_up_through_the_other_is_found() {
+        let through = [
+            [0.0; 3],
+            [4.0, 5.0, -0.8],
+            [10.0, 0.0, 0.0],
+            [14.0, 5.0, -4.8],
+        ];
+        let (b, edge) = joined([HALF, through], 0.0);
+        assert!(!decided(&b, edge, &mut Budget::new(1 << 20)));
+        let f = crossings(&b);
+        let cross = |x: &Finding| matches!(x, Finding::FacesCross { .. });
+        assert!(f.list.iter().any(cross), "{f:?}");
+    }
+
     /// `(10 u, 5 v (2 u - 1), -3 v (1 - u))` hangs steeply through the plane at its middle and
-    /// lies above the first sheet at `u = 1`: it crosses it on the way.
+    /// lies above the first sheet at `u = 1`: it crosses it on the way, where `8 u^2 = u + 3`, in
+    /// a line up from the axis. At its foot the two have one tangent plane, and the walk along the
+    /// axis may stall there: the crossing is found or the pair is left open, never clean.
     #[test]
     fn a_sheet_that_crosses_the_other_is_not_proved() {
         let through = [
@@ -565,7 +603,6 @@ mod tests {
         let (b, edge) = joined([HALF, through], 0.0);
         assert!(!decided(&b, edge, &mut Budget::new(1 << 20)));
         let f = crossings(&b);
-        let cross = |x: &Finding| matches!(x, Finding::FacesCross { .. });
-        assert!(f.list.iter().any(cross), "{f:?}");
+        assert!(!f.list.is_empty() || !f.undecided.is_empty(), "{f:?}");
     }
 }

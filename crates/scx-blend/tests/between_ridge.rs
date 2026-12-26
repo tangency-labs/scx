@@ -177,6 +177,11 @@ fn seams_anywhere_and_no_plate() {
     let pair = issue();
     let want = pair.volume([8.0; 2], [0.0, 30.0]);
     let plate = block([-60.0, -60.0, -10.0], [100.0, 60.0, 0.0]);
+    let below = [0.0, 40.0]
+        .iter()
+        .fold(block([-2.0, -2.0, -45.0], [42.0, 2.0, -38.0]), |b, &x| {
+            union(&b, &frustum([x, 0.0, -40.0], [6.4, 6.4], 40.0, 0.0))
+        });
     // in the plane the ridge lies in, under a rail, and away from the gap
     for (seams, on_plate) in [
         ([0.0, 0.5], true),
@@ -188,11 +193,9 @@ fn seams_anywhere_and_no_plate() {
             let x = [0.0, 40.0][i];
             frustum([x, 0.0, 0.0], [16.0, 10.0], 30.0, seams[i])
         });
-        let b = if on_plate {
-            union(&union(&plate, &one), &two)
-        } else {
-            union(&one, &two)
-        };
+        // without the plate the bosses touch nowhere: posts and a bar far below make one solid
+        let under = if on_plate { &plate } else { &below };
+        let b = union(&union(under, &one), &two);
         let out = run(&b, &[ask(&pair.sides(&b), 8.0)]).unwrap();
         full_clean(out.body(), &what);
         close(vol(out.body()) - vol(&b), want, 5e-7, &what);
