@@ -252,7 +252,11 @@ fn place(
                 Tie::Gap(d) => Some(Tied::Gap(d)),
             };
             for t in &f.tracks {
-                let t = Track { tie, ..t.clone() };
+                let t = Track {
+                    tie,
+                    from: f.gap.lo,
+                    ..t.clone()
+                };
                 if matches!(t.way, Way::Bare { .. }) {
                     bare.push(t);
                 } else {

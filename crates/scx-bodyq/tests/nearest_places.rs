@@ -17,7 +17,7 @@ use scx_bodyq::{
     BodyqError, BodyqRefusal, ContactError, GapRate, NearestPlaces, Place, RateBracket, Run,
     SmallMotion, SomePlaces, Spread, closest_to_point, faces_contact, nearest_places, nurbs_twin,
 };
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, Face, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, Face, FaceId, compound};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -301,6 +301,23 @@ fn check_tie(got: GapRate, k: usize, along: f64, against: f64) {
     }
 }
 
+/// The rate of pairs as near as each other whose tie no stored numbers prove, whatever the frame:
+/// the bracket starts at the rates `wants` of the tie, along and against. Neither end is above
+/// `speed`, the most any of the points moves by.
+#[track_caller]
+fn check_loose(got: GapRate, wants: [f64; 2], speed: f64) {
+    for (r, want) in [got.along, got.against].into_iter().zip(wants) {
+        assert!(
+            (r.lower() - want).abs() < 1e-6 && want - CLOSE <= r.upper(),
+            "{want} not the start of {r:?}"
+        );
+        assert!(
+            r.lower() >= -speed - 1e-6 && r.upper() <= speed + 1e-6,
+            "{r:?} past {speed}"
+        );
+    }
+}
+
 /// 1307G: a pin or a ball nearer to one side by less than the rounding of the coordinates. The
 /// nearest is then that side alone, and moving from it opens the gap: the rate is 1, not the -1 of
 /// a tie.
@@ -308,7 +325,7 @@ fn check_tie(got: GapRate, k: usize, along: f64, against: f64) {
 fn a_side_nearer_by_less_than_the_rounding_may_be_nearest_alone() {
     let far = Frame::new(Point3::new(0.0, 0.0, 1_048_576.0), Vec3::Z, Vec3::X).unwrap();
     let x = SmallMotion::shifted(Vec3::X);
-    for (f, off, listed) in [(Frame::WORLD, 1e-13, 2), (far, 1e-8, 2)] {
+    for (f, off, listed, by) in [(Frame::WORLD, 1e-13, 2, 1e-6), (far, 1e-8, 2, 1e-5)] {
         for off in [off, -off] {
             for (a, b, listed) in [
                 (channel(&f), ball(&f, off), listed),
@@ -322,7 +339,7 @@ fn a_side_nearer_by_less_than_the_rounding_may_be_nearest_alone() {
                     for (r, want) in [(r.along, want), (r.against, -want)] {
                         assert!(r.lower() <= want && want <= r.upper(), "{want}: {r:?}");
                         // (far out a direction over the 0.1 between them is read to 1e-6)
-                        assert!((r.lower() + 1.0).abs() < 1e-5 && r.upper() < 1.0 + 1e-5);
+                        assert!((r.lower() + 1.0).abs() < by && r.upper() < 1.0 + by);
                     }
                 }
             }
@@ -505,6 +522,144 @@ fn with_seam_moved(b: &Brep, at: Point3, by: f64) -> Option<Brep> {
         }
     }
     draft.finish(&Document::default()).ok().map(|(b, _)| b)
+}
+
+/// Checks that the places of `a` and `b` within `within` are `many` both ways, and that one of them
+/// is `gap` apart, to what a point 1e-7 off its rim is read to, and lies on the feature of `b` that
+/// `is_it` names.
+#[track_caller]
+fn check_listed(
+    [a, b]: [&Brep; 2],
+    within: f64,
+    many: usize,
+    gap: f64,
+    is_it: fn(Entity) -> bool,
+    case: &str,
+) {
+    for swap in [false, true] {
+        let got = if swap {
+            places(b, a, within)
+        } else {
+            places(a, b, within)
+        };
+        assert_eq!(
+            got.places().len(),
+            many,
+            "{case} {swap}: {:?}",
+            got.places()
+        );
+        let on = |p: &Place| p.on.iter().any(|&[x, y]| is_it(if swap { x } else { y }));
+        let of = |p: &Place| {
+            p.gap.lower() <= gap + 1e-12 && gap - 1e-12 <= p.gap.upper() && p.gap.width() < 2.1e-7
+        };
+        assert!(
+            got.places().iter().any(|p| on(p) && of(p)),
+            "{case} {swap}: {:?}",
+            got.places()
+        );
+    }
+}
+
+/// 1312Q: a closing vertex stored nearer than its rim, on a pin beside another that is nearer
+/// still. No way along the boundaries leads from the one pin to the other, so the vertex is a place
+/// of its own through the whole reach, though its flat is out of it. The same where the flat leans
+/// by less than the vertex stands off it, away from the vertex.
+#[test]
+fn a_vertex_stored_nearer_on_a_second_pin_is_listed() {
+    let doc = Document::default();
+    let a = block(&Frame::WORLD, [20.0, 10.0, 4.0].map(mm), &doc)
+        .unwrap()
+        .body;
+    let made = |foot: Point3, lean: f64| {
+        let f = Frame::new(foot, Vec3::new(-lean, 0.0, 1.0), Vec3::new(1.0, 0.0, lean));
+        cylinder(&f.unwrap(), mm(2.0), mm(4.0), &doc).unwrap().body
+    };
+    let other = made(Point3::new(15.0, 5.0, 6.99), 0.0);
+    let is_vertex = |e| matches!(e, Entity::Vertex(_));
+    let is_any = |_| true;
+    for lean in [0.0, 1e-8] {
+        let pin = made(Point3::new(5.0, 5.0, 7.0), lean);
+        let nearer = lowered(&pin, Point3::new(7.0, 5.0, 7.0 + 2.0 * lean), 1e-7);
+        let both = |p: &Brep| compound(&[p, &other], &doc).unwrap().0;
+        let (plain, stored) = (both(&pin), both(&nearer));
+        let vertex = 3.0 + 2.0 * lean - 1e-7;
+        // (the rim's lowest point is a place too where the pin leans)
+        let more = usize::from(lean > 0.0);
+        // the reach ends between the vertex and the rim, and past both
+        check_listed([&a, &stored], 0.009_999_95, 2, vertex, is_vertex, "near");
+        check_listed([&a, &stored], 0.011, 2 + more, vertex, is_vertex, "far");
+        check_listed([&a, &plain], 0.009_999_95, 1, 2.99, is_any, "plain, near");
+        check_listed(
+            [&a, &plain],
+            0.011,
+            2,
+            3.0 - 2.0 * lean,
+            is_any,
+            "plain, far",
+        );
+        // the rate is that of the other pin alone
+        let turn = SmallMotion::turned(-Vec3::Y, Point3::new(15.0, 5.0, 6.99));
+        for within in [0.009_999_95, 0.011] {
+            let got = places(&a, &stored, within);
+            assert_eq!(got.nearest().count(), 1);
+            check_rate(got.rate(&turn).unwrap(), -2.0, -2.0);
+        }
+    }
+}
+
+/// The same with the pins upright and the block leaning by 1e-8 along x, about the line under the
+/// middle of the first: its top is 2e-8 lower under the vertex than under the middle, less than the
+/// vertex stands off its rim.
+#[test]
+fn a_vertex_stored_nearer_over_a_leaning_block_is_listed() {
+    let doc = Document::default();
+    let lean = 1e-8;
+    let (up, x) = (Vec3::new(lean, 0.0, 1.0), Vec3::new(1.0, 0.0, -lean));
+    let corner = Point3::new(5.0, 0.0, 4.0) - up * 4.0 - x * 5.0;
+    let f = Frame::new(corner, up, x).unwrap();
+    let a = block(&f, [20.0, 10.0, 4.0].map(mm), &doc).unwrap().body;
+    let made = |x: f64, z: f64| {
+        let f = Frame::new(Point3::new(x, 5.0, z), Vec3::Z, Vec3::X).unwrap();
+        cylinder(&f, mm(2.0), mm(4.0), &doc).unwrap().body
+    };
+    let (pin, other) = (made(5.0, 7.0), made(15.0, 6.99));
+    let nearer = lowered(&pin, Point3::new(7.0, 5.0, 7.0), 1e-7);
+    let both = |p: &Brep| compound(&[p, &other], &doc).unwrap().0;
+    // the other pin is 2.99 + 8e-8 off, the vertex 3 - 8e-8 and the rim of its pin 3 - 2e-8: the
+    // reach ends 1e-8 past the vertex
+    let within = 0.009_999_85;
+    let vertex = 3.0 + 2.0 * lean - 1e-7;
+    let is_vertex = |e| matches!(e, Entity::Vertex(_));
+    check_listed([&a, &both(&nearer)], within, 2, vertex, is_vertex, "stored");
+    let other_gap = 2.99 + 8.0 * lean;
+    check_listed([&a, &both(&pin)], within, 1, other_gap, |_| true, "plain");
+}
+
+/// The same of a seam: a pin in the middle of its bore whose seam is stored nearer to the wall,
+/// beside a wider pin in a bore of its own.
+#[test]
+fn a_seam_stored_nearer_on_a_second_pin_is_listed() {
+    let doc = Document::default();
+    let far = Frame::new(Point3::new(100.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let a = compound(&[&plate(&Frame::WORLD), &plate(&far)], &doc)
+        .unwrap()
+        .0;
+    let made = |x: f64, r: f64| {
+        let f = Frame::new(Point3::new(x, 0.0, -5.0), Vec3::Z, Vec3::X).unwrap();
+        cylinder(&f, mm(r), mm(20.0), &doc).unwrap().body
+    };
+    let (pin, other) = (made(0.0, PIN), made(100.0, 4.91));
+    let nearer = with_seam_moved(&pin, Point3::new(PIN, 0.0, 0.0), 1e-7).unwrap();
+    let both = |p: &Brep| compound(&[p, &other], &doc).unwrap().0;
+    let is_edge = |e| matches!(e, Entity::Edge(_));
+    let gap = BORE - PIN;
+    for (within, plain) in [(0.009_999_95, 1), (0.011, 2)] {
+        let b = both(&nearer);
+        check_listed([&a, &b], within, 2, gap - 1e-7, is_edge, "seam");
+        let b = both(&pin);
+        let want = if plain == 1 { BORE - 4.91 } else { gap };
+        check_listed([&a, &b], within, plain, want, |_| true, "plain");
+    }
 }
 
 /// The same of the seam of a pin in the middle of its bore: a seam stored nearer to the wall is
@@ -1503,9 +1658,9 @@ fn faces_about_one_middle_are_nearest_all_over() {
         assert_eq!(got.places().len(), 1, "{:?}", got.places());
         check_gap(&got.places()[0], 5.0);
         // the wedge's faces lean in every frame, so its edge is on them but for a rounding
-        check_tie(got.rate(&shift(0.0, 0.0, -1.0)).unwrap(), LEANS, -1.0, low);
-        check_tie(got.rate(&shift(1.0, 0.0, 0.0)).unwrap(), LEANS, -out, -out);
-        check_tie(got.rate(&shift(0.0, 1.0, 0.0)).unwrap(), LEANS, 0.0, 0.0);
+        check_loose(got.rate(&shift(0.0, 0.0, -1.0)).unwrap(), [-1.0, low], 1.0);
+        check_loose(got.rate(&shift(1.0, 0.0, 0.0)).unwrap(), [-out, -out], 1.0);
+        check_loose(got.rate(&shift(0.0, 1.0, 0.0)).unwrap(), [0.0, 0.0], 1.0);
 
         // a cone of half slope with its apex 1.5 inside a countersink of the same slope
         let a = countersink(&f, [mm(1.0), mm(2.5)], mm(3.0), mm(3.5), &doc);
@@ -1523,15 +1678,22 @@ fn faces_about_one_middle_are_nearest_all_over() {
         let cos = 2.0 / 5.0_f64.sqrt();
         let sin = 1.0 / 5.0_f64.sqrt();
         check_gap(&got.places()[0], 1.5 * cos);
-        // (the seam of a cone is stored to a rounding in every frame, so it may be nearest alone)
-        check_tie(got.rate(&shift(0.0, 0.0, 1.0)).unwrap(), LEANS, sin, -sin);
-        check_tie(got.rate(&shift(1.0, 0.0, 0.0)).unwrap(), LEANS, -cos, -cos);
+        // (the seam of a cone is stored to a rounding in every frame, so it may be nearest alone; that
+        // of a pin along the axes is not, and its tie is as narrow as ever)
+        if is_square(k) {
+            let got = places(&plate(&f), &pin(&f, 0.0, 0.0), 0.001);
+            check_rate(got.rate(&shift(1.0, 0.0, 0.0)).unwrap(), -1.0, -1.0);
+        }
+        check_loose(got.rate(&shift(0.0, 0.0, 1.0)).unwrap(), [sin, -sin], 1.0);
+        check_loose(got.rate(&shift(1.0, 0.0, 0.0)).unwrap(), [-cos, -cos], 1.0);
         // about the middle of the countersink's upper rim the apex, 2 below, moves farthest along
         // the normal
         let turn = SmallMotion::turned(way(&f, 0.0, 1.0, 0.0), at(&f, 0.0, 0.0, 3.0));
         // (what the rims and the apex are off by is not known without a rounding, so they are no
         // proved tie with the area)
-        check_tie(got.rate(&turn).unwrap(), LEANS, -2.0 * cos, -2.0 * cos);
+        // (no point of the two walls is farther from the turn's axis than this)
+        let speed = fmath::hypot(2.5, 3.0);
+        check_loose(got.rate(&turn).unwrap(), [-2.0 * cos, -2.0 * cos], speed);
         check_swapped(&a, &b, 0.001, &[turn]);
     }
 }

@@ -40,6 +40,11 @@ pub(super) struct Patch<'a> {
     pub(super) bx: Extent3d,
     /// How far the faces' own trims may stand off the edge, or the edges off the vertex.
     stray: f64,
+    /// How far it stands off the faces beside it: an edge as it is stored, and a vertex off its edges
+    /// and those off their faces. For a face the most of its own: a point of its rim is nearer than
+    /// the next face by up to that. (A rim that closes and a seam hold their own ends, so what a
+    /// vertex stands off those is no part of its `stray`.)
+    stands: f64,
     /// The most an edge or a vertex of a face may stand off its faces or edges.
     rims: f64,
     /// Whether the faces are smooth there: a seam, or a vertex on one, at a pole or where a circle
@@ -62,6 +67,8 @@ pub(super) struct Side<'a> {
     pub(super) patches: Vec<Patch<'a>>,
     /// The patches of each face: itself, its edges and its vertices.
     of_face: BTreeMap<FaceId, Vec<usize>>,
+    /// The most each edge read so far stands off its faces ([`Self::stands`]).
+    stands: BTreeMap<EdgeId, f64>,
 }
 
 /// The lengths a search reads by.
@@ -97,8 +104,8 @@ pub(super) struct Find {
     pub(super) tracks: Vec<Track>,
     /// Whether its pairs are proved to be equally far apart.
     pub(super) tie: Tie,
-    /// Whether it is listed only where it may be the nearest: a mark's, or one whose points slide
-    /// nearer along the faces beside them, by those faces' own numbers.
+    /// Whether its points are proved to slide nearer along the faces beside them, by more than they
+    /// stand off those. Such a one is no place, and is kept only where it may be the nearest of all.
     pub(super) fallen: bool,
     /// The box of what it is found on in the first body.
     pub(super) bx: Extent3d,
@@ -202,6 +209,7 @@ impl<'a> Side<'a> {
             faces,
             patches: Vec::new(),
             of_face: BTreeMap::new(),
+            stands: BTreeMap::new(),
         };
         let mut edges: BTreeMap<EdgeId, Vec<usize>> = BTreeMap::new();
         let mut vertices: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
@@ -218,6 +226,7 @@ impl<'a> Side<'a> {
                 ground: Ground::Face(trimmed),
                 bx,
                 stray: 0.0,
+                stands: 0.0,
                 rims: 0.0,
                 mark: false,
                 on_face: None,
@@ -233,23 +242,42 @@ impl<'a> Side<'a> {
                 }
                 own.extend(edges.get(&edge.id()).into_iter().flatten());
                 let vertex = u.start();
-                vertices
-                    .entry(vertex.id())
-                    .or_insert_with(|| side.vertex(vertex));
+                if let Entry::Vacant(e) = vertices.entry(vertex.id()) {
+                    let made = side.vertex(vertex, touch, work)?;
+                    e.insert(made);
+                }
                 own.extend(vertices.get(&vertex.id()).into_iter().flatten());
             }
             // (the face itself stays first: its patch comes before any other of its own that is
             // new, and those that are not were made for an earlier face)
             let mut seen = BTreeSet::new();
             own.retain(|&i| seen.insert(i));
-            let strays = own.iter().filter_map(|&i| side.patches.get(i));
-            let rims = strays.map(|p| p.stray).fold(0.0, f64::max);
+            let on = || own.iter().filter_map(|&i| side.patches.get(i));
+            let rims = on().map(|p| p.stray).fold(0.0, f64::max);
+            let stands = on().map(|p| p.stands).fold(0.0, f64::max);
             if let Some(p) = own.first().and_then(|&i| side.patches.get_mut(i)) {
                 p.rims = rims;
+                p.stands = stands;
             }
             side.of_face.insert(face.id(), own);
         }
         Ok(side)
+    }
+
+    /// The most `edge` stands off any of the faces searched beside it, infinite where that is not
+    /// proved. (What [`trim::stray_of`] gives is the least: how far the nearest of them may be.)
+    fn stands(&mut self, edge: Edge<'_>, touch: f64, work: &mut Work<'_>) -> Result<f64, Halt> {
+        if let Some(&most) = self.stands.get(&edge.id()) {
+            return Ok(most);
+        }
+        let most = match trim::rim(edge, Some(self.faces)) {
+            Some(Part::Rim(r)) => r
+                .measure(Length::from_mm(touch), work.budget, work.stop)?
+                .unwrap_or(f64::INFINITY),
+            _ => 0.0,
+        };
+        self.stands.insert(edge.id(), most);
+        Ok(most)
     }
 
     /// Whether `edge` is a seam: both its uses in the faces searched are one smooth face's.
@@ -302,14 +330,13 @@ impl<'a> Side<'a> {
         let Some(rim) = Rim::of(edge) else {
             return Ok(Vec::new());
         };
+        let stands = self.stands(edge, touch, work)?;
         let mut stray = trim::stray_of(edge, Some(self.faces));
         if !stray.is_finite() {
-            let Some(Part::Rim(r)) = trim::rim(edge, Some(self.faces)) else {
+            stray = stands;
+            if !stray.is_finite() {
                 return Err(Halt::Fine);
-            };
-            stray = r
-                .measure(Length::from_mm(touch), work.budget, work.stop)?
-                .ok_or(Halt::Fine)?;
+            }
         }
         let beside: Vec<(FaceId, Shape)> = edge
             .uses()
@@ -336,6 +363,7 @@ impl<'a> Side<'a> {
                     shape: Some(Shape::Ball { o: at, r: 0.0 }),
                     bx: Extent3d::from_point(at).ok_or(Halt::Fine)?,
                     stray,
+                    stands,
                     rims: 0.0,
                     mark,
                     on_face,
@@ -354,6 +382,7 @@ impl<'a> Side<'a> {
                 shape: rim.shape,
                 bx: rim.bx,
                 stray,
+                stands,
                 rims: 0.0,
                 mark,
                 on_face,
@@ -365,10 +394,16 @@ impl<'a> Side<'a> {
     }
 
     /// The patch of a vertex. Where the faces searched are smooth it is a mark ([`Patch::mark`]).
-    fn vertex(&mut self, vertex: scx_brep::Vertex<'a>) -> Vec<usize> {
+    fn vertex(
+        &mut self,
+        vertex: scx_brep::Vertex<'a>,
+        touch: f64,
+        work: &mut Work<'_>,
+    ) -> Result<Vec<usize>, Halt> {
+        let faces = self.faces;
         let near = |e: &Edge<'_>| {
             e.uses()
-                .any(|u| self.faces.binary_search(&u.face().id()).is_ok())
+                .any(|u| faces.binary_search(&u.face().id()).is_ok())
         };
         let p = vertex.point();
         let mut kept = 0;
@@ -377,7 +412,9 @@ impl<'a> Side<'a> {
         let mut face = None;
         // its own point is exact; what ends at it and is read by it alone may end beside it
         let mut stray = vertex.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        let mut stands = 0.0_f64;
         for e in vertex.edges().filter(near) {
+            stands = stands.max(ends_off(e, vertex) + self.stands(e, touch, work)?);
             for u in e
                 .uses()
                 .filter(|u| self.faces.binary_search(&u.face().id()).is_ok())
@@ -404,7 +441,7 @@ impl<'a> Side<'a> {
             }
         }
         let Some(bx) = Extent3d::from_point(p) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let at = self.patches.len();
         self.patches.push(Patch {
@@ -413,13 +450,14 @@ impl<'a> Side<'a> {
             shape: Some(Shape::Ball { o: p, r: 0.0 }),
             bx,
             stray,
+            stands: stands.max(stray),
             rims: 0.0,
             mark: !apex && (kept == 0 || (kept == 1 && round)),
             on_face: (!apex && kept == 0).then_some(face).flatten(),
             beside: Vec::new(),
             kink: None,
         });
-        vec![at]
+        Ok(vec![at])
     }
 
     /// The most an edge of the faces searched may stand off them.
@@ -479,18 +517,21 @@ pub(super) fn solve<'a>(
         sizes,
     };
     let stray = pair.a.stray + pair.b.stray;
+    let stands = pair.a.stands + pair.b.stands;
     let mut finds = pair.places(work)?;
     let mut kept = Vec::new();
     for mut f in finds.drain(..) {
         let touches = f.gap.hi <= sizes.touch;
-        let mark = pair.a.mark || pair.b.mark;
-        f.fallen = (mark && !touches) || pair.falls(&f, work)?;
+        let falls = pair.falls(&f, 0.0, work)?;
         // a touch is read to a coincidence, and has the normal of those beside it that lead no
         // nearer; its gap stays
-        if touches && f.fallen {
+        if touches && falls {
             f.tracks.clear();
         }
-        f.fallen |= mark;
+        // a point stored nearer than its faces lead to is a place all the same: one is no place only
+        // where a step as long as a coincidence leads down by more than it stands off
+        f.fallen =
+            falls && (stands <= sizes.slack || pair.falls(&f, stands / sizes.touch, work)?);
         f.gap = Ivl::new((f.gap.lo - stray).max(0.0), f.gap.hi + stray);
         for t in &mut f.tracks {
             t.off += stray;
@@ -874,6 +915,7 @@ impl<'a> Pair<'_, 'a> {
             way,
             tie: None,
             sure: false,
+            from: 0.0,
             off: self.sizes.slack,
             skew: SLACK + self.sizes.slack / self.reach().far.max(f64::MIN_POSITIVE) + turn,
         }
@@ -1012,7 +1054,7 @@ impl<'a> Pair<'_, 'a> {
             } else {
                 (None, Some(&stand))
             };
-            if slide(first, second, n, [0.0; 2], 0.0, work)? == Slide::Holds {
+            if slide(first, second, n, [0.0; 3], 0.0, work)? == Slide::Holds {
                 return Ok(Some(n));
             }
         }
@@ -1943,8 +1985,8 @@ impl<'a> Pair<'_, 'a> {
     }
 
     /// Whether the points of a find slide nearer along the faces beside the edge or the vertex they
-    /// lie on.
-    fn falls(&mut self, f: &Find, work: &mut Work<'_>) -> Result<bool, Halt> {
+    /// lie on, with a slope above `steep`; where that is 0 by the bend of the faces too.
+    fn falls(&mut self, f: &Find, steep: f64, work: &mut Work<'_>) -> Result<bool, Halt> {
         let mut at = Vec::new();
         match &f.form {
             Form::Pair | Form::Area(_) => at.push(f.witness),
@@ -1974,7 +2016,7 @@ impl<'a> Pair<'_, 'a> {
             }
             let off = self.a.stray + self.b.stray + self.sizes.slack;
             let touch = self.sizes.touch;
-            if slide(Some(&a), Some(&b), n, [d, off], touch, work)? == Slide::Falls {
+            if slide(Some(&a), Some(&b), n, [d, off, steep], touch, work)? == Slide::Falls {
                 return Ok(true);
             }
         }

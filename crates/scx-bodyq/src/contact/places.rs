@@ -37,7 +37,9 @@
 //!    steps find it. Every bound is an interval, rounded outward.
 //!
 //! A least place of an edge or a vertex is dropped where moving into a face beside it brings the
-//! two nearer (`places/slide.rs`). What is left is united where it touches.
+//! two nearer (`places/slide.rs`), by more than the edge or the vertex is stored off the faces: one
+//! stored nearer than the faces beside it is a place of its own. So may a seam be, or the vertex
+//! where a circle closes. What is left is united where it touches.
 //!
 //! **Two limits of floating point.** Where the distance grows with the fourth power about its least
 //! value, as over a line that touches the circle below it, it is level to rounding over a length
@@ -131,7 +133,7 @@ impl NearestPlaces {
     /// turn about `o`. That is the derivative of a least value to one side [Danskin 1966]. The two
     /// are equal and opposite where the gap has a derivative along the motion, and are not where
     /// the nearest places disagree. Only the places as near as the gap count ([`Self::nearest`]),
-    /// so the number is the rate of the gap itself.
+    /// and of those the pairs that may be, so the number is the rate of the gap itself.
     ///
     /// Which of several pairs is the nearest may be closer than the rounding of the coordinates:
     /// a pin 1e-13 off the middle of its bore is nearest along one line, and one in the middle all
@@ -151,7 +153,7 @@ impl NearestPlaces {
     /// touch may be the only one: faces that touch beside it count only where the stored numbers
     /// prove that they do.
     pub fn rate(&self, motion: &SmallMotion) -> Result<GapRate, BodyqError> {
-        rate::gap_rate(self.nearest(), motion)
+        rate::gap_rate(self.nearest(), self.gap.upper(), motion)
     }
 }
 
@@ -174,7 +176,9 @@ impl Reached for SomePlaces {
 /// A place where two boundaries are nearest ([`nearest_places`]).
 #[derive(Debug, Clone)]
 pub struct Place {
-    /// How far apart its pairs of points are.
+    /// How far apart its pairs of points are. Where an edge or a vertex is stored a little nearer
+    /// than the run or the area it belongs to, the two are one place, and this is the distance of
+    /// the nearer.
     pub gap: Bracket,
     /// What its pairs of points make up.
     pub spread: Spread,
@@ -532,8 +536,8 @@ impl Search {
     /// The finds within reach.
     fn near(&self) -> Vec<parts::Find> {
         let most = self.least + self.within;
-        // a mark, or a point beside one that is nearer by the faces, counts only where it may be the
-        // nearest of all
+        // one that is proved to lead nearer is no place, and is kept only where its own numbers may
+        // make it the nearest of all
         let near = self
             .finds
             .iter()

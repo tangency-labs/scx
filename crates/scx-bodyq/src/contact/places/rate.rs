@@ -153,6 +153,8 @@ pub(super) struct Track {
     /// Whether its pairs are proved to be there, on both trims. One that is not says nothing of a
     /// tie others are proved to be in: it is in that, or it is no pair.
     pub(super) sure: bool,
+    /// Its pairs are no nearer than this.
+    pub(super) from: f64,
 }
 
 /// Pairs proved to be equally far apart.
@@ -346,9 +348,11 @@ impl Rates {
     }
 }
 
-/// The rate of the gap whose nearest places are `places` ([`super::NearestPlaces::rate`]).
+/// The rate of a gap of at most `most` whose nearest places are `places`
+/// ([`super::NearestPlaces::rate`]).
 pub(super) fn gap_rate<'p>(
     places: impl Iterator<Item = &'p Place>,
+    most: f64,
     motion: &SmallMotion,
 ) -> Result<GapRate, BodyqError> {
     let not_finite = BodyqError::Refused(BodyqRefusal::NotFinite);
@@ -358,7 +362,10 @@ pub(super) fn gap_rate<'p>(
     let back = motion.opposite();
     let mut rates = [Rates::default(), Rates::default()];
     for (at, place) in places.enumerate() {
-        for track in &place.tracks {
+        // a place holds what is stored beside its nearest pair too, which may be farther than the gap
+        let near = |t: &&Track| t.from <= most;
+        let any = place.tracks.iter().any(|t| near(&t));
+        for track in place.tracks.iter().filter(|t| !any || near(t)) {
             let [x, y] = [track.least(motion)?, track.least(&back)?];
             let key = match track.tie {
                 None => Key::Alone,

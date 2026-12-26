@@ -152,16 +152,17 @@ pub(super) enum Slide {
 
 /// Whether the points of `a` and `b`, `d` apart along the unit `n` from the first to the second,
 /// can move nearer; a side of `None` stays where it is. At a `d` of `touch` or less only slopes are
-/// read. The points are off by no more than `off`, so `n` is turned by that over `d`.
+/// read. The points are off by no more than `off`, so `n` is turned by that over `d`. With a `least`
+/// above 0 only a slope of more than that counts, and no bend.
 pub(super) fn slide(
     a: Option<&Stand<'_>>,
     b: Option<&Stand<'_>>,
     n: Vec3,
-    [d, off]: [f64; 2],
+    [d, off, least]: [f64; 3],
     touch: f64,
     work: &mut Work<'_>,
 ) -> Result<Slide, BodyqError> {
-    let steep = LEVEL + if d > touch { off / d } else { 0.0 };
+    let steep = least + LEVEL + if d > touch { off / d } else { 0.0 };
     let mut of = |s: Option<&Stand<'_>>| s.map_or(Ok(Some(Vec::new())), |s| lies(s, n, work));
     let (la, lb) = (of(a)?, of(b)?);
     let (Some(la), Some(lb)) = (la, lb) else {
@@ -176,7 +177,7 @@ pub(super) fn slide(
     if falls {
         return Ok(Slide::Falls);
     }
-    if d <= touch {
+    if d <= touch || least > 0.0 {
         return Ok(Slide::Holds);
     }
     let level = |l: &&Lie| {
