@@ -39,6 +39,10 @@
 //! **Past an end.** Where a moved face passes the floor of a hole in it or the top of a boss on
 //! it, the floor or the top is asked to go along ([`ends`]).
 //!
+//! **Each solid counts for itself.** A place is stock where the raw offset of some solid of the input
+//! winds there at least once. A hole moved out of its solid winds minus one, and takes nothing from a
+//! solid beside it. The walls of a void count with the solid the void is in (row `PF9262`).
+//!
 //! **What closes on the way.** Part of the raw offset turned inside out twice winds as if it had
 //! never turned. A move of every face on whose way that can matter is made in stages
 //! ([`Planar::Closes`], [`stages`]).
@@ -61,7 +65,7 @@ mod stages;
 
 pub(crate) use stages::BETWEEN;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Removal, Removed, Warning, WarningKind};
 use scx_brep::{
@@ -121,12 +125,15 @@ struct Pl {
 struct Poly {
     pts: Vec<usize>,
     src: Src,
+    /// The solid of the input it bounds. A void's walls bound the solid the void is in.
+    of: RegionId,
 }
 
 /// A face of the input: outward normal, plane constant, distance.
 #[derive(Debug, Clone, Copy)]
 struct In {
     id: FaceId,
+    of: RegionId,
     n: Vec3,
     h: f64,
     d: f64,
@@ -309,11 +316,15 @@ const SLAB_PROBE: f64 = 100.0;
 /// (winding one again), not solid.
 struct Slabs {
     faces: Vec<Slab>,
+    /// The solid each face of the body bounds.
+    of_face: BTreeMap<FaceId, RegionId>,
     tol: f64,
 }
 
 /// A face's plane (outward `n . x = h`), depth, frame and loops in its frame.
 struct Slab {
+    /// The solid it takes from.
+    of: RegionId,
     n: Vec3,
     h: f64,
     depth: f64,
@@ -357,6 +368,7 @@ impl Slabs {
                 })
                 .collect();
             faces.push(Slab {
+                of: me.of,
                 n: me.n,
                 h: me.h,
                 depth: -me.d,
@@ -368,14 +380,17 @@ impl Slabs {
         }
         Some(Self {
             faces,
+            of_face: ins.iter().map(|i| (i.id, i.of)).collect(),
             tol: body.resolution().zone().mm(),
         })
     }
 
-    /// Whether `q` lies inside some face's removal slab, clear of its bounds.
-    fn holds(&self, q: Vec3) -> bool {
+    /// Whether `q` lies inside some face's removal slab, clear of its bounds: of a face of one of the
+    /// solids `of`, as a solid beside it loses nothing there (row PF9262), or of any where `of` has none.
+    fn holds(&self, q: Vec3, of: &BTreeSet<RegionId>) -> bool {
         let pad = SLAB_PAD * self.tol;
-        self.faces.iter().any(|f| {
+        let near = |f: &&Slab| of.is_empty() || of.contains(&f.of);
+        self.faces.iter().filter(near).any(|f| {
             let depth = f.h - f.n.dot(q);
             if depth <= pad || depth >= f.depth - pad {
                 return false;
@@ -403,9 +418,9 @@ fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
         };
         let solid = |side| face.shell(side).region().is_solid();
         let z = pl.frame().z().as_vec();
-        let n = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
-            (false, true) => z,
-            (true, false) => -z,
+        let (n, side) = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+            (false, true) => (z, FaceSide::Back),
+            (true, false) => (-z, FaceSide::Front),
             _ => return None,
         };
         let d = asks
@@ -414,6 +429,7 @@ fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
             .map_or(0.0, |(_, d)| d.mm());
         ins.push(In {
             id: face.id(),
+            of: face.shell(side).region().id(),
             n,
             h: n.dot(pl.frame().origin().to_vec()),
             d,
@@ -673,6 +689,7 @@ impl Soup {
                 polys.push(Poly {
                     pts,
                     src: Src::Face(face.id()),
+                    of: me.of,
                 });
                 on.push(fk);
             }
@@ -714,6 +731,7 @@ impl Soup {
             polys.push(Poly {
                 pts,
                 src: Src::Step(edge.id()),
+                of: a.of,
             });
             on.push(s);
         }
@@ -816,7 +834,11 @@ impl Soup {
                 pts.pop();
             }
             if pts.len() >= 3 {
-                keep_polys.push(Poly { pts, src: poly.src });
+                keep_polys.push(Poly {
+                    pts,
+                    src: poly.src,
+                    of: poly.of,
+                });
                 keep_on.push(key);
             }
         }
@@ -1041,8 +1063,9 @@ impl Soup {
         let (x, y) = (frame.x().as_vec(), frame.y().as_vec());
         let flat = |p: Vec3| Point2::new((p - o).dot(x), (p - o).dot(y));
         let lift = |q: Point2| o + x * q.x + y * q.y;
-        let mut cop: Vec<(Vec<Point2>, bool, Src)> = Vec::new();
+        let mut cop: Vec<(Vec<Point2>, bool, &Poly)> = Vec::new();
         let mut above: Vec<Cover> = Vec::new();
+        let mut above_of: Vec<RegionId> = Vec::new();
         let mut segs: Vec<[Point2; 2]> = Vec::new();
         let mut moved = Moved {
             by: 0.0,
@@ -1061,7 +1084,7 @@ impl Soup {
                     ]);
                 }
                 let up = self.area(poly).dot(g.m) > 0.0;
-                cop.push((flat_pts, up, poly.src));
+                cop.push((flat_pts, up, poly));
                 continue;
             }
             let side: Vec<f64> = pts
@@ -1092,6 +1115,7 @@ impl Soup {
                 }
                 if keep_above && !square && clipped.len() >= 3 {
                     above.push(Cover::new(clipped.iter().map(|&p| flat(p)).collect()));
+                    above_of.push(poly.of);
                 }
             }
         }
@@ -1103,10 +1127,24 @@ impl Soup {
         budget
             .charge((pieces.len() * (segs.len() + 1)) as u64)
             .map_err(exhausted)?;
-        let w_plus = |q: Point2| above.iter().map(|p| wind(&p.pts, q)).sum::<i32>();
-        let w_minus = |q: Point2| w_plus(q) + cop.iter().map(|p| wind(&p.0, q)).sum::<i32>();
-        let solid_below = |q: Point2| w_minus(q) >= 1 && w_plus(q) <= 0;
-        let solid_above = |q: Point2| w_plus(q) >= 1 && w_minus(q) <= 0;
+        // Each solid of the input is counted by its own faces alone, and what any of them fills is
+        // stock: a hole that has left its solid takes nothing from another one (row PF9262).
+        let mut solids: Vec<RegionId> = above_of.clone();
+        solids.extend(cop.iter().map(|p| p.2.of));
+        solids.sort_unstable();
+        solids.dedup();
+        // Whether there is stock just above the plane at a point, and just below it.
+        let stock = |q: Point2| {
+            solids.iter().fold((false, false), |(up, down), &s| {
+                let own = above.iter().zip(&above_of).filter(|p| *p.1 == s);
+                let plus = own.map(|p| wind(&p.0.pts, q)).sum::<i32>();
+                let on = cop.iter().filter(|p| p.2.of == s);
+                let minus = plus + on.map(|p| wind(&p.0, q)).sum::<i32>();
+                (up || plus >= 1, down || minus >= 1)
+            })
+        };
+        let solid_below = |q: Point2| stock(q) == (false, true);
+        let solid_above = |q: Point2| stock(q) == (true, false);
         // Each piece's two samples, one on each side (`sampled`).
         let sides: Vec<(Point2, Point2)> = pieces
             .iter()
@@ -1135,7 +1173,7 @@ impl Soup {
                 let mut srcs: Vec<Src> = cop
                     .iter()
                     .filter(|p| p.1 == up && inside.iter().any(|&q| wind(&p.0, q) != 0))
-                    .map(|p| p.2)
+                    .map(|p| p.2.src)
                     .collect();
                 srcs.sort_unstable();
                 srcs.dedup();
@@ -1164,7 +1202,7 @@ impl Soup {
             // By name: the weld may have taken polygons out.
             let looks: Vec<bool> = cop
                 .iter()
-                .map(|p| self.swept.iter().find(|l| l.src == p.2))
+                .map(|p| self.swept.iter().find(|l| l.src == p.2.src))
                 .map(|l| l.is_some_and(|l| l.n.dot(g.m) > 0.0))
                 .collect();
             let stands = |f: &Out| {
@@ -1186,8 +1224,8 @@ impl Soup {
             let up = face.n.dot(g.m) > 0.0;
             let q = flat(face.inside);
             let mut round: BTreeMap<Src, i32> = BTreeMap::new();
-            for (pts, _, src) in cop.iter().filter(|p| !named.contains(&p.2)) {
-                *round.entry(*src).or_insert(0) += wind(pts, q);
+            for (pts, _, poly) in cop.iter().filter(|p| !named.contains(&p.2.src)) {
+                *round.entry(poly.src).or_insert(0) += wind(pts, q);
             }
             let here = round
                 .iter()
@@ -2260,12 +2298,27 @@ fn assemble(
     if let Some(slabs) = slabs {
         let eps = SLAB_PROBE * tol;
         let mut drop = vec![false; outs.len()];
+        let solid = |f: FaceId| slabs.of_face.get(&f).copied();
         for &s in &shells {
+            // The solids of the input the shell is made of.
+            let of: BTreeSet<RegionId> = outs
+                .iter()
+                .zip(&comp)
+                .filter(|&(_, &c)| c == s)
+                .flat_map(|(o, _)| &o.srcs)
+                .filter_map(|src| match src {
+                    Src::Face(f) => solid(*f),
+                    Src::Step(e) => {
+                        let fin = body.edge(*e).and_then(|e| e.fins().next());
+                        fin.and_then(|x| solid(x.face))
+                    }
+                })
+                .collect();
             let inner: Vec<bool> = outs
                 .iter()
                 .zip(&comp)
                 .filter(|&(_, &c)| c == s)
-                .map(|(o, _)| slabs.holds(o.inside - o.n * eps))
+                .map(|(o, _)| slabs.holds(o.inside - o.n * eps, &of))
                 .collect();
             if inner.iter().all(|&b| b) {
                 for (d, &c) in drop.iter_mut().zip(&comp) {
@@ -2687,6 +2740,7 @@ mod tests {
         let square = [Poly {
             pts: vec![0, 1, 2, 3],
             src: Src::Face(FaceId::from_raw(0)),
+            of: RegionId::OUTSIDE,
         }];
         assert_eq!(soup.swept(&square, 0.0), 0.0);
         let r = 1e-3;

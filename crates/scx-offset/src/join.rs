@@ -721,6 +721,45 @@ pub(crate) fn extend_resolved(
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
     kinds(body, asks, rounds)?;
+    // What closes by its own walls on a body of planes is taken out first, and the rest makes its
+    // move without it (row `PF9262`, `crate::gone`). A move that grows or shrinks the whole body is
+    // the winding route's, in stages (row `PF8509`). Chosen from the input.
+    if matches!(offsetting, Offsetting::Faces)
+        && rounds.is_empty()
+        && !crate::planar::grows(body, asks)
+        && let Some(closed) = crate::gone::closed(body, asks, cx)?
+    {
+        let made = match closed.without {
+            None => one_go(body, asks, rounds, offsetting, cx)?,
+            Some(pre) => {
+                let rest: Vec<(FaceId, Length)> = asks
+                    .iter()
+                    .copied()
+                    .filter(|&(f, d)| d.mm() != 0.0 && pre.body.face(f).is_some())
+                    .collect();
+                let mut made = if rest.is_empty() {
+                    Gated::unpassed(pre)
+                } else {
+                    one_go(&pre.body, &rest, rounds, offsetting, cx)?.after(|done| pre.then(done))
+                };
+                made.done.report.closed = crate::used_up::closures(body, asks, &made.done);
+                made
+            }
+        };
+        crate::gone::left_over(body, &made.done, &closed.left, asks)?;
+        return Ok(made);
+    }
+    one_go(body, asks, rounds, offsetting, cx)
+}
+
+/// [`extend_resolved_gated`] on a body from which nothing is to be taken out first.
+fn one_go(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    rounds: &[FaceId],
+    offsetting: Offsetting<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
     // Past the floor of a hole in a moved face, or the top of a boss on it, the floor or top goes
     // along (rows `PF8476`, `PF8492`, `crate::planar::past_ends`). Chosen from the input: on a
     // body of planes alone, and the winding route makes it.

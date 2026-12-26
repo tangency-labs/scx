@@ -53,6 +53,7 @@ mod flat_through;
 mod fold_past_face;
 mod folding_form_wall;
 mod form_box_shell;
+mod gone_by_its_own_walls;
 mod gone_whole;
 mod half_ball_poles;
 mod holed_block_reblend;

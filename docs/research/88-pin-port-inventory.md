@@ -171826,3 +171826,27 @@ Not a port: scx's own, by maxwxyz. The pin's reader knows no point cloud. It rea
 - Not told, as before: a property with no name or no value. Not read: `TRIANGULATED_POINT_CLOUD_DATASET` (`Unsupported`) and the scanner's data (named as unused). No writer writes a cloud.
 - sampled: none. retries: none. pin functions ported: none.
 - Tests: `scx-step` `tessellated::clouds`, `attributes`, `composite::read`, `validation_meshes`, `analytic`.
+
+## PF9262 as built (2026-12-26): only the end places count in one Offset Face call on a body of planes
+
+- **What was wrong.** A hole, boss or void whose own walls had passed each other both ways across came back turned inside out, clean and
+  unsaid: a 6 x 6 hole, walls in by 4 and 3.5, left 2 x 1. Closed one way it could still fill or cut what ended at its place: a second hole moved
+  over it lost 2 mm.
+- **Now** (`gone.rs`). A *feature* is a set of faces joined to the rest only through whole inner loops, or a whole void or solid. It is gone where the
+  moved half-spaces of its own faces have nothing in common, or a part thinner than the resolution at every point (`reach::common`, exact
+  bounds about its own centre; the sides are taken one at a time). It is taken out of the input, and the other faces make their whole move on what is left. No stages, no pairs of walls.
+  A part left out though something is left of it is `FeatureRemoved` with a record.
+- **Each solid counts for itself** (`planar.rs`): stock is where some solid of the input winds at least once. A void's walls count with the solid
+  the void is in. A face pushed in clears only its own solid.
+- **Left in**, and refused by name where the result holds one of its walls turned round: a feature that closes while another one that opens from it
+  stays (a recess over its stem, a pit round a boss or across a bore), and a neck by which the rest hangs together. Those close rightly one way
+  across and are refused both ways, where the count is wrong.
+- **Not convex, two faces on one plane, a mouth on another outline:** as before, and closed both ways across still wrong without a word: a
+  6 x 6 hole with one wall split in two on its plane, walls in by 4, is left 2 x 2 (71880 for 72000).
+  Not cured by the count: a result face covered only by faces that looked the other way, each with an edge turned round between two
+  that look at each other, was refused in a trial. That caught this hole and also refused right bodies, so it is not here.
+- **What is left is measured between the planes** as they are recorded, not between corners, which lie on them only to the resolution, and
+  something is left only where one point clears every side by half the zone, read exactly. Rounding, which grows with the body, picks
+  the sides and the points and decides nothing.
+- **Moves that `grows` takes** keep their stages (PF8509). The stages split at 0.31, 0.5 and 0.618, and this in place of the stages, give the same volumes in 6153 rows.
+- **Tests**: `scx-offset/tests/gone_by_its_own_walls.rs`, and three in `reach.rs`.
