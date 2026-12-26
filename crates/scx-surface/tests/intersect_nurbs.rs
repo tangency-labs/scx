@@ -711,7 +711,8 @@ fn a_curve_starting_within_reach_keeps_its_grazing_crossing() {
 /// PF9899: a curve that ends off a plane, passes through it, turns within the reach and comes back is
 /// its end, a touch, and the two crossings, each a place of its own farther than the reach from the end.
 /// The height is `k (x - a) (x - b)`: 2e-9 at the end, 4e-8 deep. A crossing within the reach of the end
-/// is the end's.
+/// is the end's. A curve that turns at its end itself, 9e-10 off, touches there: the crossing past it is
+/// that touch (PF1731).
 #[test]
 fn a_curve_ending_at_a_touch_keeps_the_crossings_past_it() {
     let s: Surface = Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])).into();
@@ -741,7 +742,12 @@ fn a_curve_ending_at_a_touch_keeps_the_crossings_past_it() {
             })
             .collect()
     };
-    for (a, b, want) in [(5e-5, 4e-3, vec![5e-5, 4e-3]), (5e-7, 4e-3, vec![4e-3])] {
+    let cases = [
+        (5e-5, 4e-3, vec![5e-5, 4e-3]),
+        (5e-7, 4e-3, vec![4e-3]),
+        (-3e-4, 3e-4, vec![]),
+    ];
+    for (a, b, want) in cases {
         let got = read(&c(0.01, a, b));
         assert_eq!(got.first(), Some(&(0.0, Contact::Tangent)), "{got:?}");
         assert_eq!(got.len(), 1 + want.len(), "{got:?}");
@@ -749,6 +755,54 @@ fn a_curve_ending_at_a_touch_keeps_the_crossings_past_it() {
             assert!((t - w).abs() < 1e-9 && *k == Contact::Crossing, "{got:?}");
         }
     }
+}
+
+/// A pair of crossings within the reach of each other is one place, the run's touch; it says nothing of
+/// a crossing farther along, which stays.
+#[test]
+fn a_close_pair_of_crossings_leaves_the_distant_one() {
+    let s: Surface = Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])).into();
+    let read = |xz: &[(f64, f64)]| -> Vec<(f64, Contact)> {
+        let n = xz.len();
+        let mut knots = vec![0.0];
+        knots.extend((0..n).map(|i| i as f64));
+        knots.push((n - 1) as f64);
+        let points = xz.iter().map(|&(x, z)| [x, 0.0, z]).collect();
+        hits_tol(&nurbs(1, knots, points, None), &s, 1e-5)
+            .unwrap()
+            .iter()
+            .map(|h| match *h {
+                CurveSurfaceHit::Point { point, contact, .. } => (point.x, contact),
+                CurveSurfaceHit::Overlap { .. } => panic!("{h:?}"),
+            })
+            .collect()
+    };
+    let check = |xz: &[(f64, f64)], want: &[f64]| {
+        let got = read(xz);
+        assert_eq!(got.first(), Some(&(0.0, Contact::Tangent)), "{got:?}");
+        assert_eq!(got.len(), 1 + want.len(), "{got:?}");
+        for ((x, k), w) in got.iter().skip(1).zip(want) {
+            assert!((x - w).abs() < 1e-9 && *k == Contact::Crossing, "{got:?}");
+        }
+    };
+    let close = [
+        (0.0, 1e-7),
+        (0.001996, -2e-6),
+        (0.002, 2e-6),
+        (0.002004, -2e-6),
+        (0.003, -1e-3),
+    ];
+    let first = 0.001996 / 21.0;
+    check(&close, &[first]);
+    // the same with the pair parted by more than the reach
+    let apart = [
+        (0.0, 1e-7),
+        (0.00198, -2e-6),
+        (0.002, 2e-6),
+        (0.00202, -2e-6),
+        (0.003, -1e-3),
+    ];
+    check(&apart, &[0.00198 / 21.0, 0.00199, 0.00201]);
 }
 
 /// A long polyline zigzagging far from a plane on both sides, with a vertex touching it, a

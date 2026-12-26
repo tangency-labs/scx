@@ -468,36 +468,63 @@ pub(super) fn isolate(
 /// grazes and crosses it 3.5e-3 on). So too where the curve turns farther on and comes back, all
 /// within the tolerance (PF9899: a crease of two rounds that ends 8e-10 off a third, crosses it
 /// 3.5e-5 on, dips 2.2e-9 and leaves it 4e-4 on): the touch is at the end, which says nothing of
-/// the crossings. Roots within the tolerance of each other are one place, a touch, and none is kept.
+/// the crossings.
 ///
-/// The sign changes are the curve's only where the distances of the end and of every turn of the run
-/// from the surface are beyond the rounding of an event's distance ([`distance_rounding`]): `g` is
-/// monotone from each of them to the next root, so the curve between stays within the tolerance
-/// (module `strays`) and keeps to one side. An end on the surface to rounding is where the curve
-/// meets it, and a root farther on is that rounding, not a crossing (PF3516: a round's rim tangent
-/// to a plane at its start vertex, 1e5 from the origin, read a root 1.17e-5 on, a hair past the
-/// reach, where the rim's height above the plane, 1.1e-11, meets the rounding of its
-/// coordinates).
+/// Each root is asked beside its neighbours along the curve alone:
+/// - a neighbour root within the tolerance makes the two one place, a touch, which the run's own hit
+///   stands for; a root farther along is another place, and stays;
+/// - an end or a turn next to it no farther from the surface than the rounding of an event's distance
+///   ([`distance_rounding`]) says nothing of the side the curve is on there. Elsewhere `g` is monotone
+///   from it to the root, so the curve between keeps to one side. Two roots with no turn between them
+///   are rounding too.
+///
+/// The way from the end to the nearest root holds no turn. An end where the curve turns, or a turn
+/// between, is a touch of its own, which the end stands for with the root past it: the foot of a rim
+/// tangent to a wall 9e-7 off it crosses the wall 3e-3 on, and a cylinder's side edge 7e-11 off its
+/// touch 2.8e-5 on (PF1731).
+///
+/// An end `t` on the surface to rounding is where the curve meets it, and a root farther on is that
+/// rounding, not a crossing (PF3516: a round's rim tangent to a plane at its start vertex, 1e5 from the
+/// origin, read a root 1.17e-5 on, a hair past the reach, where the rim's height above the plane,
+/// 1.1e-11, meets the rounding of its coordinates).
+// perf: one point of the curve per root and one per turn or end beside it, in the run's order
 fn passed_crossings(c: &Curve, target: &Target, run: &[Event], t: f64, tol: f64) -> Vec<f64> {
-    let of = |kind: Kind| run.iter().filter(move |e| e.kind == kind);
     let told = |e: &Event| e.distance > distance_rounding(c, target, e.t);
-    if !of(Kind::End).any(|e| e.t == t) || !of(Kind::End).chain(of(Kind::Turn)).all(told) {
+    if !run
+        .iter()
+        .any(|e| e.kind == Kind::End && e.t == t && told(e))
+    {
         return Vec::new();
     }
-    let roots: Vec<f64> = of(Kind::Root).map(|e| e.t).filter(|&r| r != t).collect();
-    // with no turn there is one sign change, and more are its rounding
-    if roots.len() > 1 && of(Kind::Turn).next().is_none() {
+    let way = |e: &Event| (e.t - t).abs();
+    let nearest = |kind: Kind| {
+        let of = run.iter().filter(|e| e.kind == kind).map(way);
+        of.fold(f64::INFINITY, f64::min)
+    };
+    if nearest(Kind::Turn) <= nearest(Kind::Root) {
         return Vec::new();
     }
-    let apart = |a: f64, b: f64| c.point(a).distance(c.point(b)) > tol;
-    let own = roots
+    let start = c.point(t);
+    // a knot's probe says nothing of where the curve turns or crosses
+    let run: Vec<&Event> = run.iter().filter(|e| e.kind != Kind::Probe).collect();
+    let roots: Vec<(usize, f64, Point3)> = run
         .iter()
         .enumerate()
-        .all(|(i, &a)| roots.iter().skip(i + 1).all(|&b| apart(a, b)));
-    if !own {
-        return Vec::new();
+        .filter(|(_, e)| e.kind == Kind::Root && e.t != t)
+        .map(|(i, e)| (i, e.t, c.point(e.t)))
+        .collect();
+    let mut own = Vec::new();
+    for (k, &(i, r, at)) in roots.iter().enumerate() {
+        let beside = [k.checked_sub(1), k.checked_add(1)];
+        let mut beside = beside.into_iter().flatten().filter_map(|k| roots.get(k));
+        let alone = beside.all(|n| n.2.distance(at) > tol);
+        let events = [i.checked_sub(1), i.checked_add(1)];
+        let mut events = events.into_iter().flatten().filter_map(|i| run.get(i));
+        if alone && at.distance(start) > tol && events.all(|e| e.kind != Kind::Root && told(e)) {
+            own.push(r);
+        }
     }
-    roots.into_iter().filter(|&r| apart(r, t)).collect()
+    own
 }
 
 /// On a plane, a bound on the curve's height above it over `ce` and the rounding of an

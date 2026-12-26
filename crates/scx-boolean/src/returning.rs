@@ -1,0 +1,221 @@
+// Written for solidcorex. Apache-2.0.
+//! An edge that ends a hair off a face and dips through it and back beside that end, all within the
+//! reach (PF9899).
+//!
+//! The intersector reads the touch at the end and each of the two crossings past it, as it knows only
+//! the surface. Whether the crossings are places of their own is the trim's to say:
+//! - where the face ends between them, or beside them, the crossing left on it is one: the edge comes
+//!   in or goes out there;
+//! - where the whole run lies on the face, it is one near run of an edge along a wall, read as one touch
+//!   at its nearest place as any such run is ([`scx_surface::Contact::Tangent`]), here the end. The edge
+//!   comes to the face and leaves it on one side.
+//!
+//! A crossing so near the end that the two places' neighbourhoods cover the edge between them is none of
+//! its own either: two edges between them would be one (a crease 1.3e-5 long beside the round's rim).
+//!
+//! The face's box does not tell the two apart: a hole or an edge may lie inside it. A seam is no end of
+//! the face.
+
+use scx_brep::{Edge, EdgeShape, Face};
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::units::Resolution;
+use scx_num::vector3d::Point3;
+use scx_surface::{Contact, CurveSurfaceHit, GapError, Short, Surface};
+
+use crate::error::BooleanError;
+use crate::faceface::{held_by_ends, stays_within, top_speed};
+use crate::geom::{Operands, Side, edge_foot};
+
+/// The place on the edge, its parameter and its point, and whether it is a crossing.
+type Place = (f64, Point3, bool);
+
+/// `hits` of the edge `ed` with the face `fc` of `side`, less the two crossings of a run that starts at a
+/// touch at an end of the edge and lies on the face whole, and less a first crossing the end's
+/// neighbourhood and its own cover the way to (the module's doc). Every other hit stays.
+///
+/// # Errors
+///
+/// [`BooleanError::Cancelled`], and as [`edge_foot`].
+// perf: nothing without a touch at an end and a crossing of a NURBS edge; with two crossings one gap
+// search, and one foot on each edge of the face whose box comes near.
+pub(crate) fn one_touch(
+    ops: Operands<'_>,
+    ed: Edge<'_>,
+    (side, fc): (Side, Face<'_>),
+    hits: Vec<CurveSurfaceHit>,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<CurveSurfaceHit>, BooleanError> {
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
+        return Ok(hits);
+    };
+    if !matches!(curve, Curve::Nurbs(_)) || hits.len() < 2 {
+        return Ok(hits);
+    }
+    let mut places: Vec<Place> = hits
+        .iter()
+        .filter_map(|h| match *h {
+            CurveSurfaceHit::Point {
+                t, point, contact, ..
+            } => Some((t, point, contact == Contact::Crossing)),
+            CurveSurfaceHit::Overlap { .. } => None,
+        })
+        .collect();
+    if places.len() < hits.len() {
+        return Ok(hits);
+    }
+    places.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut gone: Vec<Extent1d> = Vec::new();
+    for end in [interval.min(), interval.max()] {
+        if let [(t, p, false), (near, _, true), ref rest @ ..] = places[..]
+            && t == end
+            && let Some(first) = Extent1d::new(t.min(near), t.max(near))
+        {
+            let whole = match rest {
+                [(far, _, true), rest @ ..] => Extent1d::new(t.min(*far), t.max(*far))
+                    .filter(|run| rest.first().is_none_or(|r| !run.contains_value(r.0, 0.0))),
+                _ => None,
+            };
+            if let Some(run) = whole
+                && lies_on(ops, curve, run, p, (side, fc), reach, budget, stop)?
+            {
+                gone.push(run);
+            } else if held_by_ends(curve, first, reach) {
+                gone.push(first);
+            }
+        }
+        places.reverse();
+    }
+    let kept = |h: &CurveSurfaceHit| match h {
+        CurveSurfaceHit::Point { t, contact, .. } => {
+            *contact != Contact::Crossing || !gone.iter().any(|r| r.contains_value(*t, 0.0))
+        }
+        CurveSurfaceHit::Overlap { .. } => true,
+    };
+    Ok(hits.into_iter().filter(kept).collect())
+}
+
+/// `hits` of `curve` over `interval` with `surface`, read at the resolution `res`, less the crossings of
+/// a run that starts at a touch at an end of it: those to which the curve is proved within the
+/// resolution of the surface all the way from that end. The run is the touch, at that resolution.
+///
+/// # Errors
+///
+/// [`BooleanError::Cancelled`].
+// perf: nothing without a touch at an end of a NURBS edge; there one gap search per crossing of the run,
+// and one more past it.
+pub(crate) fn past_touch(
+    curve: &Curve,
+    interval: &Extent1d,
+    surface: &Surface,
+    mut hits: Vec<CurveSurfaceHit>,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<CurveSurfaceHit>, BooleanError> {
+    if !matches!(curve, Curve::Nurbs(_)) || hits.len() < 2 {
+        return Ok(hits);
+    }
+    for end in [interval.min(), interval.max()] {
+        let touch = |h: &CurveSurfaceHit| matches!(*h, CurveSurfaceHit::Point { t, contact: Contact::Tangent, .. } if t == end);
+        if !hits.iter().any(touch) {
+            continue;
+        }
+        let mut past: Vec<f64> = hits
+            .iter()
+            .filter_map(|h| match *h {
+                CurveSurfaceHit::Point {
+                    t,
+                    contact: Contact::Crossing,
+                    ..
+                } => Some(t),
+                _ => None,
+            })
+            .collect();
+        past.sort_by(|a, b| (a - end).abs().total_cmp(&(b - end).abs()));
+        let mut run = None;
+        for t in past {
+            let Some(to) = Extent1d::new(end.min(t), end.max(t)) else {
+                break;
+            };
+            if !proved(curve, to, surface, res.zone().mm(), budget, stop)? {
+                break;
+            }
+            run = Some(to);
+        }
+        hits.retain(|h| match (*h, run) {
+            (
+                CurveSurfaceHit::Point {
+                    t,
+                    contact: Contact::Crossing,
+                    ..
+                },
+                Some(run),
+            ) => !run.contains_value(t, 0.0),
+            _ => true,
+        });
+    }
+    Ok(hits)
+}
+
+/// Whether `curve` over `run` is proved within `reach` of `surface`. A search left open is no proof: the
+/// crossings it was asked for stand.
+fn proved(
+    curve: &Curve,
+    run: Extent1d,
+    surface: &Surface,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    match stays_within(curve, &run, surface, reach, budget, stop) {
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(BooleanError::Cancelled),
+        within => Ok(within.is_ok_and(|w| w)),
+    }
+}
+
+/// Whether `curve` over `run`, whose end `p` is on the face `fc` or on its rim, is proved within `reach`
+/// of its surface with no edge or vertex of the face within `reach` of the run, seams aside: the ball
+/// about `p` that holds the run, wider by the reach, holds none.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn lies_on(
+    ops: Operands<'_>,
+    curve: &Curve,
+    run: Extent1d,
+    p: Point3,
+    (side, fc): (Side, Face<'_>),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let ball = top_speed(curve, run) * run.length() + reach;
+    if !ball.is_finite() {
+        return Ok(false);
+    }
+    let id = fc.id();
+    for u in fc.uses() {
+        let rim = u.edge();
+        if rim.fins().filter(|f| f.face == id).count() >= 2 {
+            continue;
+        }
+        let ends = rim.ends().into_iter();
+        if ends
+            .filter_map(|v| ops.of(side).vertex(v))
+            .any(|v| v.point().distance(p) <= ball)
+        {
+            return Ok(false);
+        }
+        let near = rim.bounding_box().is_none_or(|b| b.contains_point(p, ball));
+        if near && edge_foot(rim, side, p, ball, budget, stop)?.is_some_and(|f| f.distance <= ball)
+        {
+            return Ok(false);
+        }
+    }
+    proved(curve, run, fc.surface(), reach, budget, stop)
+}

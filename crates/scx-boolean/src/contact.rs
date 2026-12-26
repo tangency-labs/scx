@@ -5399,6 +5399,8 @@ fn on_face(
             h => vec![h],
         })
         .collect();
+    // PF9899: which crossings of a run that ends in a touch are places of their own on this face.
+    let hits = crate::returning::one_touch(ops, ed, (fside, fc), hits, reach, budget, stop)?;
     for h in hits {
         match h {
             CurveSurfaceHit::Point {
