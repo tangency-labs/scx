@@ -85,6 +85,44 @@ cap beside one of 64 bores. The scalar query stops after 232 units. In 371
 units total the report identifies the cap and encloses the distance within
 [0.999989, 1.000011] mm. Inside the body box the interval can be much wider.
 
+## Nearest features and signed gradients
+
+Use `BrepSolid::projection_at` to ask for a numerical signed distance,
+one attaining point and its supporting face. A rim result also identifies
+an edge or vertex by replaying the selected face and matching the stored
+witness. The kernel's ordering picks a representative at a tie.
+
+For a unique closest point q away from the surface, the gradient with
+respect to the query p is (p − q) / |p − q| outside the body and its
+negative in material. Both point toward increasing signed distance.
+The projection reports one of three outcomes for this derivative.
+
+- `Direction` requires an interior foot on a plane, cylinder or sphere,
+  a query away from the axis or centre when relevant, and separation
+  from all other faces by their boxes or complete supporting surfaces.
+- `Competing` names a different face with a distinct point at the same
+  numerical distance within the coincidence zone. It is evidence of a
+  possible tie. The query stops at the first such competitor.
+- `Unresolved` retains the distance and feature without claiming a
+  derivative. This includes a selected edge, vertex or spline, which
+  can have a unique closest point even when these tests cannot prove it.
+
+An unresolved minimum or sign gives `Answer::Undecided` for the whole
+projection. A primitive scalar may be known even when a particular
+witness cannot be established. For instance, a cylinder axis can have
+an entire circle of nearest points.
+
+The existing primitive normal path is unchanged. For other bodies
+`normal_with` now attempts this search and yields `Unknown` without a
+usable direction. The derivative search can revisit every competing
+face. Each face, rim use and kernel operation draws on the caller's
+budget. A limit or cancellation leaves no partial projection. The
+scalar-only path does not pay these additional costs.
+
+These are numerical samples on the registered geometry. Neither
+uniqueness nor the result of a finite-difference check supplies a
+clearance bound.
+
 ## Shared work and cancellation
 
 For direct native queries, `BrepSolid::distance_at` takes an SCX `Point3`

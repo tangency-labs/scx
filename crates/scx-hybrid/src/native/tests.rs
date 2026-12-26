@@ -270,7 +270,12 @@ fn tilted_wall_is_never_snapped_to_an_axis() -> Result<(), Error> {
     .ok_or(Error::Invalid)?;
     let src = motor(&frame, 3.)?;
     assert!(src.primitive.is_none());
-    assert_eq!(src.normal([4., 0., 2.]), Err(Error::Unsupported));
+    // The projection follows the actual tilted axis. Its z component
+    // stays visible even though the box bound below straddles zero.
+    let g = src.normal([4., 0., 2.])?;
+    assert!((g[0] - 1.).abs() < 1e-12);
+    assert!(g[1].abs() < 1e-12);
+    assert!((g[2] + 1e-7).abs() < 1e-12);
     let range = src.distance_range(Aabb {
         min: [-1., -1., 1.],
         max: [1., 1., 2.],
@@ -280,6 +285,7 @@ fn tilted_wall_is_never_snapped_to_an_axis() -> Result<(), Error> {
 }
 
 mod indexed;
+mod projection;
 mod seat;
 mod work;
 

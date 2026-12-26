@@ -3,7 +3,9 @@
 //! point inversions. Cell bounds use only conservative geometric enclosures.
 mod index;
 mod primitive;
+mod projection;
 mod report;
+pub use projection::{Projection, ProjectionGradient};
 mod support;
 use crate::kernel_error;
 use crate::{NativeSolid, finite, point};
@@ -383,7 +385,16 @@ impl BrepSolid {
         if let Some(face) = unresolved {
             return Ok(Estimate::Undecided(DistanceLimit::Nearest { face }));
         }
-        let d = hit.distance.mm();
+        self.classified(point, hit.distance.mm(), budget, stop)
+    }
+
+    fn classified(
+        &self,
+        point: Point3,
+        d: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Estimate, Error> {
         scx_field::charge(budget, stop, 1)?;
         match classify_point(&self.body, point, budget, stop).map_err(query_error)? {
             PointClass::On(_) if d == 0.0 => Ok(Estimate::Value(0.0)),
@@ -423,9 +434,17 @@ impl NativeSolid for BrepSolid {
     fn normal_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Vec3, Error> {
         point(p)?;
         stop.check().map_err(|_| Error::Cancelled)?;
-        let shape = self.primitive.as_ref().ok_or(Error::Unsupported)?;
-        self.query(p, budget, stop)?;
-        shape.gradient(p)
+        if let Some(shape) = &self.primitive {
+            self.query(p, budget, stop)?;
+            return shape.gradient(p);
+        }
+        match self.projection_at(p.into(), budget, stop)? {
+            Answer::Value(Projection {
+                gradient: ProjectionGradient::Direction(g),
+                ..
+            }) => Ok(g),
+            _ => Err(Error::Unknown),
+        }
     }
 
     fn distance_range_with(

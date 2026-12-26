@@ -364,3 +364,45 @@ fn unresolved_plate_rim_still_has_positive_clearance() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[test]
+fn a_perforated_plate_names_a_bore_and_preserves_a_two_bore_tie() -> Result<(), Error> {
+    let src = drilled_plate()?;
+    let stop = Stop::new();
+    let query = |x, y| src.projection_at(Point3::new(x, y, 3.5), &mut Budget::unlimited(), &stop);
+    for d in [-0.25, 0.25] {
+        // The gradient of the material distance points into the hole.
+        let p = [4. + 0.6 * (1. - d), 4. + 0.8 * (1. - d), 3.5];
+        let Answer::Value(r) = query(p[0], p[1])? else {
+            return Err(Error::Unknown);
+        };
+        assert!((r.distance.mm() - d).abs() < 1e-12);
+        assert!(matches!(r.feature, Entity::Face(_)));
+        let ProjectionGradient::Direction(g) = r.gradient else {
+            panic!("{r:?}")
+        };
+        assert!((g[0] + 0.6).abs() < 1e-12 && (g[1] + 0.8).abs() < 1e-12 && g[2].abs() < 1e-12);
+        assert_eq!(src.normal_with(p, &mut Budget::unlimited(), &stop)?, g);
+    }
+    // On the line of centres one projection lands at the seam.
+    // Offset the probe along the bisector to keep both feet interior.
+    assert_eq!(
+        src.normal_with([8., 4., 3.5], &mut Budget::unlimited(), &stop),
+        Err(Error::Unknown)
+    );
+    let radial = hypot(4., 0.5);
+    let Answer::Value(r) = query(8., 4.5)? else {
+        return Err(Error::Unknown);
+    };
+    assert!((r.distance.mm() + radial - 1.).abs() < 1e-12);
+    let ProjectionGradient::Competing { face, point } = r.gradient else {
+        panic!("{r:?}")
+    };
+    assert_ne!(r.face, face);
+    assert!((point.distance(r.point) - (8. - 8. / radial)).abs() < 1e-12);
+    assert_eq!(
+        src.normal_with([8., 4.5, 3.5], &mut Budget::unlimited(), &stop),
+        Err(Error::Unknown)
+    );
+    Ok(())
+}
