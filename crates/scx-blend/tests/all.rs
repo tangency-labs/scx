@@ -446,6 +446,7 @@ mod roll_over_certified;
 mod roll_over_narrow;
 mod rolled_corner_curved_side;
 mod rolled_corner_on_cylinder;
+mod rolled_sections;
 mod rolling_ball_saddle;
 mod roof_cap;
 mod round_end_near_tangent;
