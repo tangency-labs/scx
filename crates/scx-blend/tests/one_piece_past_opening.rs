@@ -443,3 +443,205 @@ fn a_valley_between_two_bars_is_no_opening() {
         }
     }
 }
+
+/// `body` blended under `settings`, `at` its picks.
+fn blended_under(
+    b: &Brep,
+    at: &[[f64; 3]],
+    size: f64,
+    settings: &Settings,
+) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let edges: Vec<EdgeId> = at.iter().map(|p| edge_at(b, *p)).collect();
+    scx_blend::blend_with(
+        b,
+        &[chamfer_ask(edges, size)],
+        &BlendOptions::default(),
+        &mut Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace),
+    )
+}
+
+/// A solid far off, apart from the block, does not change the end: how near two places about the
+/// opening are one is read off the opening. A share of the whole body's size passed the 1.277 the
+/// chamfer goes beside the bore at 1.3 km, and the end came out square (58.796).
+#[test]
+fn a_solid_far_off_does_not_change_the_end() {
+    let bored = cut(&plain(), &opening(20.0, 0.0, 0.0, 0.0));
+    for far in [100.0, 1_277_300.0, 1_277_400.0, 1_500_000.0] {
+        let body = union(&bored, &block([far, 0.0, 0.0], [1.0; 3]));
+        ends_right(&format!("{far} off"), &body, LEFT, false, 2.0, 59.337_987);
+    }
+}
+
+/// With geometry promotion off no spline face is read as the plane or cylinder it is: a blend that
+/// passes beside the bore of an all-spline copy is refused by name, not ended square; one whose
+/// every line meets the bore's wall is the ordinary blend's, and so is any at a square slot. A
+/// spline face the filling never comes to takes nothing away.
+#[test]
+fn free_form_faces_are_not_read_as_simpler_ones_with_promotion_off() {
+    let body = cut(&plain(), &opening(0.0, 0.0, 1.0, 0.0));
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let slotted = cut(&plain(), &block([29.0, -1.0, 19.0], [2.0, 40.0, 5.0]));
+    let slotted = scx_bodyq::nurbs_twin(&slotted, &[]).unwrap().body;
+    let leaning = cut(&plain(), &opening(20.0, 0.0, 1.0, 0.0));
+    let back = leaning
+        .faces()
+        .find(|f| {
+            f.loops()
+                .flat_map(scx_brep::Loop::uses)
+                .flat_map(|u| u.edge().ends())
+                .all(|v| (leaning.vertex(v).unwrap().point().y - 30.0).abs() < 1e-9)
+        })
+        .unwrap()
+        .id();
+    let one_net = scx_bodyq::nurbs_twin_of(&leaning, &[back]).unwrap().body;
+    // with promotion on, a copy of the bore square to the front ends as the body drawn does: the
+    // section's lines meet the wall down to BORE under the top, and end half way below it
+    let truth: f64 = {
+        let n = 20000;
+        let below = 0.5 * (2.0 - BORE) * (2.0 - BORE) * 30.0;
+        let met: f64 = (0..n)
+            .map(|i| {
+                // t = BORE sin a, so the root is smooth
+                let a = core::f64::consts::FRAC_PI_2 * (f64::from(i) + 0.5) / f64::from(n);
+                let (t, half) = (BORE * fmath::sin(a), BORE * fmath::cos(a));
+                (2.0 - t) * (30.0 - half) * half
+            })
+            .sum();
+        below + met * core::f64::consts::FRAC_PI_2 / f64::from(n)
+    };
+    for b in [&body, &twin] {
+        ends_right("square bore", b, LEFT, false, 2.0, truth);
+    }
+    for proofs in MODES {
+        let off = Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(true);
+        match blended_under(&twin, &[LEFT], 2.0, &off) {
+            Err(InsertError::BesideOpening {
+                why: BesideWhy::FreeForm,
+                ..
+            }) => {}
+            Err(e) => panic!("{proofs:?}: {e:?}"),
+            Ok(d) => panic!("{proofs:?}: took {}", vol(&twin) - vol(&d.done.body)),
+        }
+        let took = |b: &Brep, size| {
+            let done = blended_under(b, &[LEFT], size, &off)
+                .unwrap_or_else(|e| panic!("{proofs:?} {size}: {e:?}"));
+            sound(&format!("{proofs:?} {size}"), &done.done.body);
+            vol(b) - vol(&done.done.body)
+        };
+        // the wall is met at 30 - sqrt(BORE^2 - t^2), `t` down from the top
+        let s: f64 = 0.4;
+        let n = 2000;
+        let truth: f64 = (0..n)
+            .map(|i| {
+                let t = s * (f64::from(i) + 0.5) / f64::from(n);
+                (s - t) * (30.0 - (BORE * BORE - t * t).sqrt()) * s / f64::from(n)
+            })
+            .sum();
+        let v = took(&twin, s);
+        assert!((v - truth).abs() < 1e-4, "{proofs:?}: {v}, not {truth}");
+        let v = took(&slotted, 2.0);
+        assert!((v - 58.0).abs() < 1e-4, "{proofs:?}: a slot took {v}");
+        let v = took(&one_net, 2.0);
+        assert!(
+            (v - 59.337_987).abs() < 1e-4,
+            "{proofs:?}: a net behind took {v}"
+        );
+    }
+}
+
+/// A foot parted by one bore and a top edge parted by another, chamfered 2 together: one piece of
+/// the one with both of the other, and one piece of each. Each opening is filled by the bend of its
+/// own edge, whatever the order of the picks.
+#[test]
+fn each_opening_is_filled_by_its_own_edges_bend() {
+    let foot = union(&plain(), &block([0.0, -10.0, 0.0], [60.0, 10.0, 40.0]));
+    let at_foot = opening(20.0, 0.0, 0.0, 0.0);
+    let (s, c) = (
+        fmath::sin(20.0_f64.to_radians()),
+        fmath::cos(20.0_f64.to_radians()),
+    );
+    let at_top = with_cx(|cx| {
+        let f = frame(
+            [20.0, 30.0 + 11.0 * c, 20.0 + 11.0 * s],
+            [0.0, -c, -s],
+            [1.0, 0.0, 0.0],
+        );
+        scx_make::cylinder(&f, mm(BORE), mm(100.0), cx)
+            .unwrap()
+            .body
+    });
+    let bored = |b: &Brep| cut(&cut(b, &at_foot), &at_top);
+    let body = bored(&foot);
+    let top = [[8.0, 30.0, 20.0], [45.3, 30.0, 20.0]];
+    // the foot's right piece gains this, the top's longer piece, 40 to its bore's axis, loses that
+    let (gains, loses) = (59.773_728, 59.337_987 + 20.0);
+    for proofs in MODES {
+        let whole = |at: [f64; 3]| {
+            vol(&bored(
+                &blended(&foot, &[at], false, 2.0, proofs).unwrap().done.body,
+            ))
+        };
+        let through_top = whole([30.0, 30.0, 20.0]);
+        let through_foot = whole([30.0, 0.0, 20.0]);
+        for (what, picks, truth) in [
+            (
+                "foot alone, top through",
+                vec![RIGHT, top[0], top[1]],
+                through_top + gains,
+            ),
+            (
+                "top alone, foot through",
+                vec![top[1], LEFT, RIGHT],
+                through_foot - loses,
+            ),
+            (
+                "each alone",
+                vec![RIGHT, top[1]],
+                vol(&body) + gains - loses,
+            ),
+        ] {
+            let turned: Vec<[f64; 3]> = picks.iter().rev().copied().collect();
+            for picks in [picks, turned] {
+                let case = format!("{proofs:?} {what} {picks:?}");
+                let done = blended(&body, &picks, false, 2.0, proofs)
+                    .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                sound(&case, &done.done.body);
+                let v = vol(&done.done.body);
+                assert!((v - truth).abs() < 5e-6, "{case}: {v}, not {truth}");
+            }
+        }
+    }
+}
+
+/// The route's readings, its preparation of spline faces with them, are on the operation's one
+/// balance: it builds on the work it reports, and on less it is out of budget and nothing else.
+#[test]
+fn the_route_is_paid_from_one_balance() {
+    let body = cut(&plain(), &opening(0.0, 0.0, 1.0, 0.0));
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    for (what, b) in [("analytic", &body), ("spline", &twin)] {
+        for proofs in MODES {
+            let under = |limit| {
+                let s = Settings::new().with_proofs(proofs).with_budget(limit);
+                blended_under(b, &[LEFT], 2.0, &s)
+            };
+            let work = under(u64::MAX)
+                .unwrap_or_else(|e| panic!("{what} {proofs:?}: {e:?}"))
+                .done
+                .report
+                .work;
+            under(work).unwrap_or_else(|e| panic!("{what} {proofs:?} at {work}: {e:?}"));
+            for limit in [work - 1, work / 2, work / 10, 10] {
+                match under(limit) {
+                    Err(e) if e.kind() == scx_num::error::ErrorKind::Exhausted => {}
+                    Err(e) => panic!("{what} {proofs:?} at {limit} of {work}: {e:?}"),
+                    Ok(_) => panic!("{what} {proofs:?}: built on {limit} of {work}"),
+                }
+            }
+        }
+    }
+}

@@ -27,9 +27,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::PastEnd;
+use scx_bodyq::{OpeningWall, PastEnd};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, EdgeId, Face, FaceId, Origin, Origins, VertexId};
+use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -71,6 +72,12 @@ pub enum BesideWhy {
     NotClear,
     /// Something of the part other than the edge's two faces lies where the flat end would.
     Crowded,
+    /// Picked edges of one opening bend both ways, or one's bend is not read.
+    MixedBends,
+    /// A face about the opening, or the edge, is free-form, and the operation may not read it as
+    /// the plane, cylinder, cone or line it could be
+    /// ([`scx_brep::op::Settings::disable_geometry_promotion`]).
+    FreeForm,
     /// A step gave nothing: a fill, the blend that ends in the flat face, or the cut.
     NotBuilt,
 }
@@ -90,6 +97,10 @@ impl std::fmt::Display for BesideWhy {
             }
             Self::NotClear => "something stands in the opening",
             Self::Crowded => "something else of the part lies where the flat end would",
+            Self::MixedBends => "the picked edges the opening parts do not bend one way",
+            Self::FreeForm => {
+                "the faces about it are free-form, and reading them as simpler ones is turned off"
+            }
             Self::NotBuilt => "a step of it was not built",
         })
     }
@@ -123,6 +134,17 @@ pub(crate) struct LoneEnd {
     bend: Bend,
     /// Whether the opening is filled first: a flat wall carried on needs none.
     fill: bool,
+    /// How near two places about this opening are one ([`allowance`]).
+    near: f64,
+}
+
+/// How near two places about one opening are taken for one: the document's and the body's
+/// resolution, a millionth of the `span` the places lie over (a direction read off a short piece
+/// of an edge is no better), and the rounding of coordinates as far out as `at`. Not a share of
+/// the whole body's size, which a solid far off would raise past the opening itself.
+fn allowance(body: &Brep, at: Point3, span: f64, cx: &Cx<'_>) -> f64 {
+    let zone = cx.doc.resolution().zone().max(body.resolution().zone());
+    zone.mm().max(FIND * span) + super::ROUNDING * at.to_vec().length()
 }
 
 /// The notch that ends the pick at its plane: a prism on `frame` over `sides` and `span`.
@@ -393,9 +415,10 @@ impl Forms {
     }
 
     /// The spline face `f` as the plane, cylinder or cone it is proved to be within the body's
-    /// resolution; `None` for any other face, and for one that is none of them.
+    /// resolution; `None` for any other face, for one that is none of them, and for all where the
+    /// operation may not promote geometry ([`Cx::promotes`]).
     fn net(&mut self, body: &Brep, f: FaceId, b: &mut Budget, cx: &Cx<'_>) -> super::Step<Surface> {
-        if !Self::is_net(body, f) {
+        if !cx.promotes() || !Self::is_net(body, f) {
             return Ok(None);
         }
         if let Some(known) = self.read.get(&f) {
@@ -511,10 +534,6 @@ fn read_ends(
         Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
         Err(_) => return Ok(out),
     };
-    let near = body
-        .bounding_box()
-        .map_or(1.0, |b| b.min().distance(b.max()))
-        * FIND;
     for (e, v, faces, wall) in ends {
         let Some(past) = past
             .iter()
@@ -524,6 +543,20 @@ fn read_ends(
         else {
             continue;
         };
+        let (PastEnd::Next { length, .. } | PastEnd::NotCrossed { length, .. }) = past.past else {
+            continue;
+        };
+        let Some((at, chord, _)) = end_onward(body, e, v) else {
+            continue;
+        };
+        let near = allowance(body, at, length.mm() + reach, cx);
+        let bulged = matches!(
+            past.past,
+            PastEnd::Next {
+                wall: OpeningWall::Bulged,
+                ..
+            }
+        );
         let next = match past.past {
             PastEnd::Next {
                 edge,
@@ -533,8 +566,8 @@ fn read_ends(
             } if !picked.contains(&edge) => Some((edge, leaves, length.mm(), false)),
             // a slot's or a notch's far wall may be another: its piece is found by the gap's length
             PastEnd::NotCrossed { length, .. } => match piece_past(body, e, v, length.mm(), near) {
-                Some((far, [near, leaves])) if !picked.contains(&far) => {
-                    let apart = !faces_at(body, near).contains(&wall);
+                Some((far, [enters, leaves])) if !picked.contains(&far) => {
+                    let apart = !faces_at(body, enters).contains(&wall);
                     Some((far, leaves, length.mm(), apart))
                 }
                 Some(_) => continue,
@@ -550,11 +583,21 @@ fn read_ends(
         let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
             continue;
         };
-        let tol = cx.doc.resolution().approx().mm();
-        let Some((_, line)) = crate::flat::line_of(curve, *interval, tol) else {
-            continue;
+        let refuse = |why| InsertError::BesideOpening { edge: e, wall, why };
+        // (the switch on promotion) what is not stored as a plane, cylinder, cone or line is not
+        // read as one
+        let unread = !cx.promotes()
+            && (!matches!(curve, Curve::Line(_))
+                || faces.iter().chain([&wall]).any(|f| Forms::is_net(body, *f)));
+        let line = if unread {
+            // no more is known of it than its chord; an arc has another where it ends
+            let middle = curve.point(interval.evaluate(0.5)) - at;
+            (middle.cross(chord).length() <= near + FIND * middle.length()).then_some(chord)
+        } else {
+            let tol = cx.doc.resolution().approx().mm();
+            crate::flat::line_of(curve, *interval, tol).map(|(_, line)| line)
         };
-        let Some((at, chord, _)) = end_onward(body, e, v) else {
+        let Some(line) = line else {
             continue;
         };
         let onward = if line.dot(chord) < 0.0 { -line } else { line };
@@ -580,6 +623,11 @@ fn read_ends(
         for f in faces {
             let out = crate::cliff::outward_at(body, f, at)
                 .or_else(|| nets.iter().find(|n| n.0 == f).map(|n| n.1));
+            if unread && Forms::is_net(body, f) {
+                // its tangent plane at the edge stands for it: the answer is a refusal at most
+                sides.extend(out.map(Side::Flat));
+                continue;
+            }
             let (Some(q), Some(out)) = (forms.quadric(body, f, budget, cx)?, out) else {
                 break;
             };
@@ -596,7 +644,15 @@ fn read_ends(
         let Some(about) = about(&sides, onward, (size, reach), bend) else {
             continue;
         };
-        let refuse = |why| InsertError::BesideOpening { edge: e, wall, why };
+        if unread {
+            if !bulged
+                && !square_flat(body, wall, (at, onward), (near, outward))
+                && beside_unread(body, wall, (at, onward), (&about, near), budget, cx)?
+            {
+                return Err(refuse(BesideWhy::FreeForm));
+            }
+            continue;
+        }
         let Some(far) = body.vertex(leaves) else {
             continue;
         };
@@ -633,6 +689,7 @@ fn read_ends(
                     sides,
                     bend,
                     fill: false,
+                    near,
                 });
             }
             continue;
@@ -691,9 +748,64 @@ fn read_ends(
             sides,
             bend,
             fill: true,
+            near,
         });
     }
     Ok(out)
+}
+
+/// Whether the free-form `wall` is seen flat and square to the edge that ends at `at` along
+/// `onward`: its outward normal `outward` there is the edge's direction, and the ends and middles
+/// of its edges lie on the plane. The ordinary blend's own flat end is right at such a wall.
+fn square_flat(
+    body: &Brep,
+    wall: FaceId,
+    (at, onward): (Point3, Vec3),
+    (near, outward): (f64, Vec3),
+) -> bool {
+    let level = |p: Point3| (p - at).dot(onward).abs() <= near + FIND * p.distance(at);
+    outward.cross(onward).length() <= FIND
+        && body.face(wall).is_some_and(|f| {
+            f.loops().flat_map(scx_brep::Loop::uses).all(|u| {
+                let e = u.edge();
+                super::edge_middle(body, e.id()).is_none_or(level)
+                    && e.ends()
+                        .into_iter()
+                        .filter_map(|v| body.vertex(v))
+                        .all(|v| level(v.point()))
+            })
+        })
+}
+
+/// Whether a line of the blend, along `onward` through a corner `about` its section, is not seen
+/// to meet the free-form `wall`. Met on the wall as it is stored, no form read for it.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn beside_unread(
+    body: &Brep,
+    wall: FaceId,
+    (at, onward): (Point3, Vec3),
+    (about, near): (&[Vec3], f64),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    // a rail lies on one of the edge's faces, whose border the wall ends at: read just inside
+    let n = f64::from(u32::try_from(about.len().max(1)).unwrap_or(u32::MAX));
+    let middle = about.iter().fold(Vec3::ZERO, |s, c| s + *c) * (1.0 / n);
+    for c in about.iter().filter(|c| c.length() > 0.0) {
+        let Some(inward) = (middle - *c).normalized() else {
+            return Ok(true);
+        };
+        let on = at + *c + Vec3::from(inward) * (2.0 * near);
+        match scx_bodyq::face_line_hits(body, wall, on, onward, budget, cx.stop) {
+            Ok(hits) if !hits.is_empty() => {}
+            Err(x) if stops(x.kind()) => return Err(stopped(x.kind(), cx)),
+            Ok(_) | Err(_) => return Ok(true),
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a blend of the picked edge `e` could pass beside its end face `wall` and end wrong: any
@@ -731,8 +843,10 @@ fn piece_past(
         [(a, b), (b, a)].into_iter().find_map(|(a, b)| {
             let (p, q) = (body.vertex(a)?.point(), body.vertex(b)?.point());
             let run = q - p;
-            (p.distance(on) <= near && run.dot(onward) > near && run.cross(onward).length() <= near)
-                .then_some((x.id(), [a, b]))
+            (p.distance(on) <= near
+                && run.dot(onward) > near
+                && run.cross(onward).length() <= near + FIND * run.length())
+            .then_some((x.id(), [a, b]))
         })
     })
 }
@@ -778,8 +892,6 @@ impl LoneEnd {
         &self,
         body: &Brep,
         (size, reach): (&Size, f64),
-        near: f64,
-        both: bool,
         cx: &Cx<'_>,
     ) -> Result<Vec<PastOpening>, BesideWhy> {
         // a wall's gap widens away from a cone's apex; the edge's own is the widest a line of the
@@ -802,7 +914,7 @@ impl LoneEnd {
             _ => None,
         };
         let first = self
-            .plan(body, self.wall, need, reach, near, both, cx)
+            .plan(body, self.wall, need, reach, cx)
             .ok_or(BesideWhy::NotBuilt)?;
         let stays =
             |reach: f64| at(reach).is_some_and(|[lo, hi]| lo > first.kept[0] && hi < first.kept[1]);
@@ -820,7 +932,7 @@ impl LoneEnd {
             seen.push(f);
             let deeper = deep(f)
                 .filter(|_| square)
-                .and_then(|need| self.plan(body, f, need, reach, near, both, cx));
+                .and_then(|need| self.plan(body, f, need, reach, cx));
             let Some(deeper) = deeper else {
                 // a floor, or a wall the plane does not halve
                 let (mut lo, mut hi) = (0.0, reach);
@@ -925,10 +1037,9 @@ impl LoneEnd {
         on: FaceId,
         need: [f64; 2],
         radius: f64,
-        near: f64,
-        both: bool,
         cx: &Cx<'_>,
     ) -> Option<Filling> {
+        let (near, both) = (self.near, self.bend == Bend::Convex);
         let [s0, s1] = faces_of(body, self.edge)[..] else {
             return None;
         };
@@ -942,10 +1053,12 @@ impl LoneEnd {
             return None;
         };
         let height = |p: Point3| (p - origin).dot(axis);
-        let ext = body.bounding_box()?;
+        // past the wall and the blend, however far off the rest of the part lies
+        let wall = body.face(on)?;
+        let ext = wall.bounding_box()?;
         let (a, b) = (ext.min(), ext.max());
         let margin = MARGIN * radius;
-        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut lo, mut hi) = (need[0] - margin, need[1] + margin);
         for i in 0..8 {
             let c = Point3::new(
                 if i & 1 == 0 { a.x } else { b.x },
@@ -956,7 +1069,6 @@ impl LoneEnd {
             hi = hi.max(height(c) + margin);
         }
         // the wall's own stretch along the axis
-        let wall = body.face(on)?;
         let (mut from, mut to) = (f64::INFINITY, f64::NEG_INFINITY);
         for u in wall.loops().flat_map(scx_brep::Loop::uses) {
             for v in u.edge().ends() {
@@ -1085,7 +1197,7 @@ impl LoneEnd {
             support(body, s0, self.at, &corners, reach)?,
             support(body, s1, self.at, &corners, reach)?,
         ];
-        let size = a.distance(b);
+        let size = a.distance(b).max(self.far);
         let own: Vec<Quadric> = [s0, s1]
             .into_iter()
             .filter_map(|f| Quadric::of(body, f))
@@ -1206,15 +1318,15 @@ pub(crate) fn beside_openings(
         let rim = rim.flat_map(scx_brep::Loop::uses).map(|u| u.edge().id());
         about.extend(rim.flat_map(|e| faces_of(body, e)));
     }
-    let mut budget = cx.budget();
-    for f in &about {
-        let read = forms.net(body, *f, &mut budget, cx);
-        if let Err(e) = read {
-            cx.scratch.note_charged(budget.used());
-            return Err(e);
-        }
-    }
-    cx.scratch.note_charged(budget.used());
+    // one balance from the reading that chose this route on
+    let mut meter = Meter::new(cx, spent, true, Some(wall))?;
+    let before = meter.used();
+    let read: Result<(), InsertError> = about.iter().try_for_each(|f| {
+        forms.net(body, *f, &mut meter.budget, cx)?;
+        Ok(())
+    });
+    cx.scratch.note_charged(meter.used().saturating_sub(before));
+    read?;
     let with: Vec<(FaceId, Surface)> = forms
         .read
         .iter()
@@ -1222,12 +1334,18 @@ pub(crate) fn beside_openings(
         .filter_map(|(f, s)| Some((*f, s.clone()?)))
         .collect();
     if with.is_empty() {
-        return on_quadrics(body, asks, opts, &ends, spent, cx)?
+        return on_quadrics(body, asks, opts, &ends, &mut meter, cx)?
             .map_err(|(edge, wall, why)| InsertError::BesideOpening { edge, wall, why });
     }
     let tol = cx.doc.resolution().approx().mm();
     let vertex = first.v;
-    let (flat, first) = match crate::flat::flatten(body, &with, tol, cx) {
+    let flat = meter.run(
+        cx,
+        |cx| crate::flat::flatten(body, &with, tol, cx),
+        // it charges the scratch itself
+        |_| 0,
+    )?;
+    let (flat, first) = match flat {
         Ok(flat) => flat,
         Err(cause) if matches!(cause.kind(), ErrorKind::Unsupported | ErrorKind::Refused) => {
             return Err(refuse(BesideWhy::NotBuilt));
@@ -1236,7 +1354,7 @@ pub(crate) fn beside_openings(
             return Err(InsertError::Flatten { vertex, cause });
         }
     };
-    let made = on_quadrics(&flat, asks, opts, &ends, spent, cx)?
+    let made = on_quadrics(&flat, asks, opts, &ends, &mut meter, cx)?
         .map_err(|(edge, wall, why)| InsertError::BesideOpening { edge, wall, why })?;
     let Blended {
         done,
@@ -1262,8 +1380,8 @@ fn planned(plans: &[PastOpening], walls: &[FaceId]) -> bool {
 /// Takes the pieces past the openings out of the origins of edges that do not lie on them. The
 /// filling makes one edge of the pick and the piece past the opening, so each edge of the blend
 /// would come from both: a saved pick of the unpicked piece would find the blend's rails.
-fn own_pieces(changes: &mut Changes, out: &Brep, body: &Brep, ends: &[LoneEnd], near: f64) {
-    for next in ends.iter().map(|l| l.next) {
+fn own_pieces(changes: &mut Changes, out: &Brep, body: &Brep, ends: &[LoneEnd]) {
+    for (next, near) in ends.iter().map(|l| (l.next, l.near)) {
         let Some(e) = body.edge(next) else { continue };
         let [Some(a), Some(b)] = e
             .ends()
@@ -1271,7 +1389,12 @@ fn own_pieces(changes: &mut Changes, out: &Brep, body: &Brep, ends: &[LoneEnd], 
         else {
             continue;
         };
-        let on = |p: Point3| (p.distance(a) + p.distance(b) - a.distance(b)).abs() <= near;
+        // near the piece itself: a length on the way round by `p` would grow with its square
+        let run = b - a;
+        let on = |p: Point3| {
+            let along = ((p - a).dot(run) / run.dot(run)).clamp(0.0, 1.0);
+            p.distance(a + run * along) <= near
+        };
         let own = |id: EdgeId| {
             super::edge_middle(out, id).is_some_and(on)
                 && out.edge(id).is_some_and(|e| {
@@ -1309,28 +1432,20 @@ fn on_quadrics(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     ends: &[LoneEnd],
-    spent: u64,
+    meter: &mut Meter,
     cx: &mut Cx<'_>,
 ) -> Result<Result<Blended, (EdgeId, FaceId, BesideWhy)>, InsertError> {
     let mark = cx.scratch.owed_mark();
     let Some(((size, section, reach), first)) = one_size(asks, opts).zip(ends.first()) else {
         return Err(InsertError::Stopped);
     };
-    let mut meter = Meter::new(cx, spent, true, Some(first.wall))?;
     let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
-    let Some(ext) = body.bounding_box() else {
-        return Ok(Err((first.edge, first.wall, BesideWhy::NotBuilt)));
-    };
-    let whole = ext.min().distance(ext.max());
-    let near = whole * FIND;
+    let mut near = ends.iter().map(|l| l.near).fold(0.0, f64::max);
     let mut plans: Vec<PastOpening> = Vec::new();
     let mut notches = Vec::with_capacity(ends.len());
-    let mut both = true;
+    // one filling serves every end on its opening: they bend one way
+    let mut bends: Vec<(FaceId, Bend)> = Vec::new();
     for l in ends {
-        let mut budget = cx.budget();
-        let bend = character(body, l.edge, reach, &mut budget, cx.stop);
-        cx.scratch.note_charged(budget.used());
-        both = matches!(bend, Ok(Character::Sharp(Bend::Convex)));
         let length = body
             .edge(l.edge)
             .map(scx_brep::Edge::ends)
@@ -1340,10 +1455,16 @@ fn on_quadrics(
             return Ok(Err((l.edge, l.wall, BesideWhy::PastThePart)));
         };
         notches.push(notch);
+        if l.fill {
+            if bends.iter().any(|(w, b)| *w == l.wall && *b != l.bend) {
+                return Ok(Err((l.edge, l.wall, BesideWhy::MixedBends)));
+            }
+            bends.push((l.wall, l.bend));
+        }
         if !l.fill || plans.iter().any(|p| p.walls.contains(&l.wall)) {
             continue;
         }
-        match l.fillings(body, (&size, reach), near, both, cx) {
+        match l.fillings(body, (&size, reach), cx) {
             Ok(fillings) => {
                 for p in fillings {
                     if !planned(&plans, &p.walls) {
@@ -1373,15 +1494,32 @@ fn on_quadrics(
         }
     }
     for at in &across {
+        // the filling lies within both faces' material or beside either, by the edge it parts
+        let before = meter.used();
+        let bend = character(body, at.edge, reach, &mut meter.budget, cx.stop);
+        cx.scratch.note_charged(meter.used().saturating_sub(before));
+        let bend = match bend {
+            Ok(Character::Sharp(b)) => Some(b),
+            Ok(_) => None,
+            Err(e) => meter.failed(e.kind(), || crate::insert::OverOpeningWhy::Plan(e), cx)?,
+        };
+        let Some(bend) = bend.filter(|b| bends.iter().all(|(w, x)| *w != at.wall || x == b)) else {
+            return Ok(Err((first.edge, at.wall, BesideWhy::MixedBends)));
+        };
+        bends.push((at.wall, bend));
         if planned(&plans, &[at.wall]) {
             continue;
         }
         let walls = [at.wall];
+        let span = 2.0 * at.radius + reach;
+        let by = allowance(body, at.end.0, span, cx);
+        near = near.max(by);
+        let both = bend == Bend::Convex;
         plans.extend(plan_over_at(
-            body, at, &walls, &across, reach, near, whole, both, cx,
+            body, at, &walls, &across, reach, by, span, both, cx,
         ));
     }
-    let columns = match columns(body, &plans, true, &mut meter, cx)? {
+    let columns = match columns(body, &plans, true, meter, cx)? {
         Columns::Made(c) => c,
         Columns::Inapplicable => {
             return Ok(Err((first.edge, first.wall, BesideWhy::NotClear)));
@@ -1401,10 +1539,10 @@ fn on_quadrics(
         clear: true,
         mark,
     };
-    match built(body, asks, opts, made, &mut meter, cx) {
+    match built(body, asks, opts, made, meter, cx) {
         Ok(done) => Ok(done
             .map(|mut d| {
-                own_pieces(&mut d.done.changes, &d.done.body, body, ends, near);
+                own_pieces(&mut d.done.changes, &d.done.body, body, ends);
                 d
             })
             .ok_or((first.edge, first.wall, BesideWhy::NotBuilt))),

@@ -19,7 +19,8 @@ point one_span
   expect truth 3311.002577 tol 0.0001 bug blend-of-one-piece-beside-an-opening-ends-square
 
 point one_span_nurbs
-  note NURBS twin of one_span: One span rounded 1.0 past the pocket's 0.3: it ends on the wall and, beside the pocket, in a flat through its axis (D161). Truth: the body's 3308.951751 and the case script's integral, 2.050826, by the midpoint rule on 400000 steps in sqrt(u). The pin ends square at the pick's end, 1.967757.
+  note NURBS twin of one_span. A measured failure: scx refuses it by name, for the lab builds a twin with geometry promotion off, and the end beside an opening is planned from the wall's cylinder, which a spline wall is not read as then (PF7443). Truth: that of one_span, 3311.002577. With promotion on scx builds it (scx-blend, one_piece_past_opening). The pin refuses the twin too.
+  row PF9084
   mode sample
   param a 1.3
   param blend round
@@ -32,6 +33,8 @@ point one_span_nurbs
   param r 1.0
   param spans one
   pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
-  expect ahead
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_beside_opening","node":5,"outcome":"blend_beside_opening","rank":0,"volume":null}
+  twin scx PF9084 verdict right=analytic
   twin pin blend-of-one-piece-beside-an-opening-ends-square verdict right=undecided
   equivalence required The same solid in either form.

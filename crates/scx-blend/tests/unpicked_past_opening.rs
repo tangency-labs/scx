@@ -163,6 +163,15 @@ fn a_square_end_on_a_fitted_rim_says_what_it_rests_on() {
             (v - truth).abs() < 1e-6,
             "{proofs:?} at {x}: {v}, not {truth}"
         );
+        // the chip is still there, whole: a block about it in the bore holds nothing else
+        let chip = vol(&common(
+            &done.done.body,
+            &block([29.9, 0.05, 19.65], [0.2; 3]),
+        ));
+        assert!(
+            (chip - 1e-3).abs() < 1e-9,
+            "{proofs:?} at {x}: a chip of {chip}"
+        );
         let owed = Owed::OneTouchHeld;
         let said = |w: &Warning| w.kind == WarningKind::Decided { owed };
         assert_eq!(

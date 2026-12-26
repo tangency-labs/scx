@@ -170818,3 +170818,19 @@ refuses (docs/12 `blend-of-one-piece-beside-an-opening-ends-square`).
   for that, and is refused by name.
 - A direct end on the plane inside the blend was weighed: it needs a leaning cap, both rails missing, a wall split by
   its seam and rewritten side faces, in `geom.rs` and `insert.rs`.
+
+**Corrected (12-26, review).**
+- *How near is near.* The first build compared places with a millionth of the whole body's size, so
+  a cube 1.3 km off turned the wall end square (58.796 for 59.337987). The allowance is now the
+  opening's own (`allowance`): the document's and the body's resolution, a millionth of the gap and
+  the blend, and the rounding of coordinates that far out. The filling's reach is read off the wall
+  and the blend, not off the body's box.
+- *The promotion switch.* With geometry promotion off no spline face or curve is read as a plane,
+  cylinder, cone or line. Where a free-form wall is not seen to meet every line of the blend, and is
+  no flat square to the edge, the end is refused by name (`BesideWhy::FreeForm`). So the case lab's
+  spline copies of a square bore, which slice 2's first build blended by that substitution, are
+  refused, as they were before slice 2 (row PF9084); with promotion on they build.
+- *Each opening by its own bend.* An opening is filled by the bend of the edges it parts, not the
+  last picked end's; edges of one opening that bend both ways are `BesideWhy::MixedBends`.
+- *One balance.* The bend is read once, and the reading of spline faces, their preparation and the
+  bends of the openings both of whose pieces are picked are charged to the route's balance.
