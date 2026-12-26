@@ -766,6 +766,57 @@ fn a_closed_spline_is_the_smooth_loop_through_its_points() {
     assert!(Profile::ClosedSpline { through }.pieces().is_none());
 }
 
+/// The loop of one Bezier curve (PF9589, `edge_of_one_face`'s outlines): three faces, one wall that
+/// closes on itself at a corner, the area the curve's own integral, either way round; and what is
+/// no such loop is refused by the script.
+#[test]
+fn a_bezier_loop_is_one_wall_that_meets_itself_at_a_corner() {
+    let script = |control: &str| {
+        format!(
+            r#"
+            describe("loop", "one Bezier curve extruded");
+            let d = extruded(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), bezier_loop({control}), 2.0);
+            expect(d, #{{ check: "clean", faces: 3, edges: 3, vertices: 2 }});
+            show(d);
+        "#
+        )
+    };
+    // half the integral of x dy - y dx: 400 / 7 for the quartic lobe, 9 for the cubic
+    // (3/20 of its two inner controls' cross product)
+    for (control, area) in [
+        (
+            "[[0, 0], [0, -10], [30, 30], [-10, 0], [0, 0]]",
+            400.0 / 7.0,
+        ),
+        (
+            "[[0, 0], [-10, 0], [30, 30], [0, -10], [0, 0]]",
+            400.0 / 7.0,
+        ),
+        ("[[0, 0], [10, -3], [10, 3], [0, 0]]", 9.0),
+    ] {
+        let m = sample(&script(control), &at(&[]));
+        volume_near(&m, area * 2.0);
+        assert_eq!(m.counts.map(|c| c[0]), Some(3), "{control}");
+    }
+    // cut at its middle: two walls, the same solid
+    let cut = script("[[0, 0], [10, -3], [10, 3], [0, 0]], [0.5]").replace(
+        "faces: 3, edges: 3, vertices: 2",
+        "faces: 4, edges: 6, vertices: 4",
+    );
+    let m = sample(&cut, &at(&[]));
+    volume_near(&m, 18.0);
+    assert_eq!(m.counts.map(|c| c[0]), Some(4));
+    for bad in [
+        "[[0, 0], [10, 0], [0, 0]]",
+        "[[0, 0], [10, -3], [10, 3], [0, 1]]",
+        "[[0, 0], [10, -3, 1], [10, 3], [0, 0]]",
+        "[[0, 0], [10, -3], [10, 3], [0, 0]], [0.5, 0.5]",
+        "[[0, 0], [10, -3], [10, 3], [0, 0]], [1.0]",
+    ] {
+        assert!(load(&script(bad), &at(&[])).is_err(), "{bad}");
+    }
+}
+
 /// PF7162: Fillet1 on the NURBS twin of the body with raised halves (every surface its net). The
 /// end faces' nets end at the break, so the round's cut at the far end runs on the net
 /// continued past its side, from a tangent end: taken from a trace it kept a knee tighter than

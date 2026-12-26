@@ -5,6 +5,11 @@
 //!
 //! - `extruded(frame, profile, height)`: the profile in the frame's `x, y` plane pulled along
 //!   its z. The neighbouring cubics of one fitted spline are named one curve.
+//! - `bezier_loop([[x, y], ...])` in the profile's place: the outline is one Bezier curve by its
+//!   control points, of degree 3 or more, that comes back to its start, the last point being the
+//!   first again (PF9589). Its ends may meet at a corner, so ONE wall lies on both sides of the
+//!   corner's upright edge, which no other profile draws. `bezier_loop(points, [t, ...])` cuts the
+//!   same curve at the parameters `t`, rising between 0 and 1, into curves and walls of their own.
 //! - `raised(shape, point, normal, height)`: the one plane face of `shape` in the plane through
 //!   `point` square to `normal`, its outline read back from the body's edges
 //!   ([`outline`]) and pulled `height` along `normal`. The spans of one edge are named one curve.
@@ -34,13 +39,79 @@ use crate::taper::{Piece, Profile, segment};
 /// The most control points and the largest coordinate an edge's image may have.
 const IMAGE_LIMITS: (usize, f64) = (100_000, 1e6);
 
+/// What a straight extrusion pulls up.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Drawn {
+    /// A profile, the tapered extrusion's too.
+    Profile(Profile),
+    /// One Bezier curve that comes back to its start (module docs), by its control points.
+    BezierLoop(BezierLoop),
+}
+
+/// A Bezier curve whose last control point is its first again, cut into curves at parameters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BezierLoop {
+    control: Vec<[f64; 2]>,
+    cuts: Vec<f64>,
+}
+
+impl BezierLoop {
+    /// The loop of `control` cut at `cuts`; `None` for a degree below 3, a last point that is not
+    /// the first, numbers that are not finite, or cuts that do not rise between 0 and 1.
+    #[must_use]
+    pub fn new(control: Vec<[f64; 2]>, cuts: Vec<f64>) -> Option<Self> {
+        let sound = control.len() >= 4
+            && control.first() == control.last()
+            && control.iter().flatten().all(|x| x.is_finite())
+            && cuts.iter().all(|t| *t > 0.0 && *t < 1.0)
+            && cuts.windows(2).all(|w| matches!(w, [a, b] if a < b));
+        sound.then_some(Self { control, cuts })
+    }
+
+    /// The control points, the first again at the end.
+    #[must_use]
+    pub fn control(&self) -> &[[f64; 2]] {
+        &self.control
+    }
+
+    /// The curves between the cuts, in order, each by its control points.
+    #[must_use]
+    pub fn curves(&self) -> Vec<Vec<[f64; 2]>> {
+        let mut out = Vec::new();
+        let (mut rest, mut from) = (self.control.clone(), 0.0);
+        for &t in &self.cuts {
+            let (before, after) = halves(rest, (t - from) / (1.0 - from));
+            out.push(before);
+            (rest, from) = (after, t);
+        }
+        out.push(rest);
+        out
+    }
+}
+
+/// The Bezier curve `row` cut at `t` (de Casteljau): the control points before and after.
+fn halves(mut row: Vec<[f64; 2]>, t: f64) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    while let (Some(&first), Some(&last)) = (row.first(), row.last()) {
+        before.push(first);
+        after.push(last);
+        row = row
+            .iter()
+            .zip(row.iter().skip(1))
+            .map(|(a, b)| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t])
+            .collect();
+    }
+    after.reverse();
+    (before, after)
+}
+
 /// A profile pulled straight up (module docs).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Extruded {
     /// The frame: the profile in its `x, y` plane, pulled along its z.
     pub at: Place,
     /// The profile.
-    pub profile: Profile,
+    pub profile: Drawn,
     /// The height.
     pub height: f64,
 }
@@ -63,8 +134,8 @@ pub struct Raised {
 pub enum Stretch {
     /// A profile's piece.
     Piece(Piece),
-    /// A polynomial Bezier of a degree past 3, by its control points: a span of the pin's contact
-    /// lines, which are of degree 5.
+    /// A polynomial Bezier by its control points: a span of the pin's contact lines, which are of
+    /// degree 5, or a [`BezierLoop`].
     Bezier(Vec<[f64; 2]>),
 }
 
@@ -85,10 +156,13 @@ impl Stretch {
     fn segment(&self) -> Option<Segment> {
         match self {
             Self::Piece(p) => segment(*p),
-            Self::Bezier(c) => {
-                let c: Vec<Point2> = c.iter().map(|q| Point2::new(q[0], q[1])).collect();
-                Segment::bezier(&c)
-            }
+            Self::Bezier(c) => match *c.as_slice() {
+                [start, c1, c2, end] => segment(Piece::Cubic { start, c1, c2, end }),
+                ref c => {
+                    let c: Vec<Point2> = c.iter().map(|q| Point2::new(q[0], q[1])).collect();
+                    Segment::bezier(&c)
+                }
+            },
         }
     }
 }
@@ -107,8 +181,19 @@ impl Extruded {
     /// or a profile that makes no region.
     #[must_use]
     pub fn outline(&self) -> Option<Outline> {
+        let profile = match &self.profile {
+            Drawn::Profile(p) => p,
+            Drawn::BezierLoop(b) => {
+                return Some(Outline {
+                    frame: frame(&self.at)?,
+                    curves: (b.curves().into_iter())
+                        .map(|c| vec![Stretch::Bezier(c)])
+                        .collect(),
+                });
+            }
+        };
         let mut curves: Vec<Vec<Stretch>> = Vec::new();
-        for piece in self.profile.pieces()? {
+        for piece in profile.pieces()? {
             let cubic = |p: &Stretch| matches!(p, Stretch::Piece(Piece::Cubic { .. }));
             let piece = Stretch::Piece(piece);
             match curves.last_mut() {
@@ -231,7 +316,15 @@ pub fn build(o: &Outline, height: f64, node: usize, cx: &mut Cx<'_>) -> Result<B
         .ok_or_else(|| named("unsupported", "lab_outline_degree"))?;
     let drawn = Region::drawn(segments, Vec::new(), cx.doc.resolution())
         .map_err(|e| named(e.kind().name(), e.name()))?;
-    if !drawn.lobes().is_empty() || drawn.region().outer().sources().given_len() != count(o) {
+    let span = Span::new(Length::ZERO, Length::from_mm(height));
+    let as_given = drawn.region().outer().sources().given_len() == count(o);
+    if drawn.lobes().is_empty() && !as_given && o.curves.iter().all(|c| c.len() == 1) {
+        // a curve that turns more than half a turn is halved in the region: one wall again
+        return scx_make::extrude_drawn(&drawn, &o.frame, span, cx)
+            .map(|m| m.body)
+            .map_err(|e| named(e.kind().name(), e.name()));
+    }
+    if !drawn.lobes().is_empty() || !as_given {
         return Err(named("unsupported", "lab_outline_not_as_given"));
     }
     // a later span goes on the one before it; a curve closed on itself goes on its last
@@ -240,7 +333,6 @@ pub fn build(o: &Outline, height: f64, node: usize, cx: &mut Cx<'_>) -> Result<B
         .iter()
         .flat_map(|c| (0..c.len()).map(|k| k > 0 || (o.curves.len() == 1 && c.len() > 1)))
         .collect();
-    let span = Span::new(Length::ZERO, Length::from_mm(height));
     scx_make::extrude_arcs_joined(drawn.region(), &[joins], &o.frame, span, cx)
         .map(|m| m.body)
         .map_err(|e| named(e.kind().name(), e.name()))
