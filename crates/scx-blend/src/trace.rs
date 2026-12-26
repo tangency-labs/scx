@@ -1062,6 +1062,17 @@ impl Run {
         Ok(())
     }
 
+    /// The run, traced to its own section at the spine parameter `t` past its end `end`, ended on
+    /// it with both rails, joined at `vertex`.
+    fn end_at(&mut self, end: usize, t: f64, vertex: VertexId) {
+        for (run, ends) in self.rails.iter_mut().zip(self.ends.iter_mut()) {
+            if let (Some(x), Some(e)) = (run.get_mut(end), ends.get_mut(end)) {
+                *x = t;
+                *e = TraceEnd::Join { vertex };
+            }
+        }
+    }
+
     /// The run ended at `end` at the rail parameters `at` on the plane `frame` of the Join
     /// section at `vertex`, joined there; `cones` the conic both links end on where that
     /// plane is the one its cone and the other link's meet on ([`Run::cones_meet`]).
@@ -2616,6 +2627,77 @@ fn trace_links<'a>(
             }
         }
     }
+    // the link the side edge leans toward owns the section (`across_of` ran the other on)
+    let owned = |(first, fe, second, se, v): (usize, usize, usize, usize, VertexId)| {
+        let second_owns = chain.behind_at(v)
+            && match (links.get(first), links.get(second)) {
+                (Some(a), Some(b)) => leans_to(v, a.end_piece(true), b.end_piece(false)),
+                _ => false,
+            };
+        if second_owns {
+            (second, se, first, fe)
+        } else {
+            (first, fe, second, se)
+        }
+    };
+    // where the owner's rail crosses the side edge its section stands past the vertex, on the
+    // owner's length of the rim. A chamfer held at its distances from the edge is held there from
+    // that length, which its own edge carried on misses by `l^2 / 2r` where the rim bends: it runs
+    // on along the owner's edge to the station of the same section, as at a smooth joint
+    // perf: a second trace of that link, at such a joint alone
+    let mut shared = vec![None; cuts.len()];
+    for (&at, slot) in cuts.iter().zip(&mut shared) {
+        let (first, fe, second, se, v) = at;
+        let (own, oe, other, xe) = owned(at);
+        let (Some(a), Some(b)) = (runs.get(own), runs.get(other)) else {
+            continue;
+        };
+        if !size_of(b.lead()).held_law(section)
+            || cones_plane(body, runs.get(first), fe, runs.get(second), se, v).is_some()
+        {
+            continue;
+        }
+        let Some(t) = a.side_crossing(oe, join_plane(body, Some(a), oe, v)?) else {
+            continue;
+        };
+        let along = LinkEdge::of(body, a.pieces())?.at_end(oe);
+        let near = LinkEdge::of(body, b.pieces())?;
+        let over = near.curve(body)?.1;
+        let theirs = if b.on_meeting {
+            next_rim(body, along, b.blend().size().length().mm(), budget, stop)?
+        } else {
+            None
+        };
+        let on = spine_past(
+            body,
+            &near,
+            b.blend().spine(),
+            over,
+            xe,
+            along,
+            size_of(b.lead()).scale().mm(),
+            true,
+            theirs.as_ref(),
+            Some(b.tolerance()),
+        )?;
+        let piece = on.as_ref().and_then(|on| {
+            if xe == 0 {
+                on.before().last()
+            } else {
+                on.after().last()
+            }
+        });
+        if let Some(s) = piece.map(|p| p.t(t))
+            && let Some((_, _, _, _, on, _)) = asked.get(other)
+            && let Some(to) = again.get_mut(other)
+            && let Some(to) = to.get_or_insert(*on).get_mut(xe)
+            && let Some(end) = spined.get_mut(other).and_then(|x| x.get_mut(xe))
+        {
+            *to = Some(s);
+            *end = true;
+            *slot = Some(s);
+        }
+    }
     for (((((r, on), (m, first, joins, beside, _, on_beside)), sp), cr), ran) in runs
         .iter_mut()
         .zip(again)
@@ -2625,7 +2707,11 @@ fn trace_links<'a>(
         .zip(ran_on)
     {
         if let Some(on) = on {
-            let across = across_of_edge(r.lead(), joins, beside);
+            // an end run on along the link across stops at its station, not at a plane past it
+            let mut across = across_of_edge(r.lead(), joins, beside);
+            for (a, on) in across.iter_mut().zip(sp) {
+                *a &= !on;
+            }
             // the route its first trace chose stands (row PF3165): the moved ends were read
             // on that run's spine
             let ask = LinkAsk {
@@ -2644,7 +2730,7 @@ fn trace_links<'a>(
     for (r, met) in runs.iter_mut().zip(met_along) {
         r.met_along = met;
     }
-    for (first, fe, second, se, v) in cuts {
+    for ((first, fe, second, se, v), shared) in cuts.into_iter().zip(shared) {
         // two cones of one quadratic form (equal chamfers on walls of one axis direction, row
         // PF1982) meet on a plane: both links end on it, their rib the common conic
         if let Some((frame, cone)) = cones_plane(body, runs.get(first), fe, runs.get(second), se, v)
@@ -2680,17 +2766,7 @@ fn trace_links<'a>(
             }
             continue;
         }
-        // the link the side edge leans toward owns the section (`across_of` ran the other on)
-        let second_owns = chain.behind_at(v)
-            && match (links.get(first), links.get(second)) {
-                (Some(a), Some(b)) => leans_to(v, a.end_piece(true), b.end_piece(false)),
-                _ => false,
-            };
-        let (own, oe, other, xe) = if second_owns {
-            (second, se, first, fe)
-        } else {
-            (first, fe, second, se)
-        };
+        let (own, oe, other, xe) = owned((first, fe, second, se, v));
         let frame = join_plane(body, runs.get(own), oe, v)?;
         // the pin's `make_join_topology`: on the side with the side edge between the links,
         // the Join section ends where the rail of the link the side edge leans toward crosses
@@ -2725,7 +2801,10 @@ fn trace_links<'a>(
             _ => None,
         };
         if let Some(r) = runs.get_mut(other) {
-            r.cut_at(xe, frame, v)?;
+            match shared {
+                Some(s) => r.end_at(xe, s, v),
+                None => r.cut_at(xe, frame, v)?,
+            }
         }
         if let Some((fa, fb)) = feet {
             for (k, end, at) in [(own, oe, fa), (other, xe, fb)] {
