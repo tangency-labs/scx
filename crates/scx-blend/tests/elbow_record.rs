@@ -15,17 +15,19 @@
 use core::f64::consts::FRAC_PI_2;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, ChamferCorner, EdgeTurn, InsertError, Size, TurnChoice,
-    blend_with,
+    BlendAsk, BlendOptions, Chamfer, ChamferCorner, EdgeTurn, InsertError, MixedChamfers, Size,
+    TurnChoice, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
+use scx_local::{DeleteRefusal, LocalError, LocalRefusal, NoClosure};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_surface::blend::{NetFit, Section};
 
+use crate::elbow_halves;
 use crate::mitre_elbow::{self, Fill};
 
 /// SolidCraft's operand (its capture, in scx record text).
@@ -242,6 +244,73 @@ fn both_halves_of_solidcrafts_elbow_chamfer_in_one_ask() {
     }
 }
 
+/// Row `PF9744`: the same with one flat face asked where a filled chamfer and a cut one meet
+/// ([`MixedChamfers::Flat`], as SolidCraft asks of every chamfer), wherever the tubes' seams cut the
+/// joint. The option takes out the vertices that only part one curve, so it joined the two halves where the
+/// tubes are tangent and the crease turns over, and the one edge was refused `LeavesWedge`. No
+/// face of the body but the tubes meets the joint there: there is no corner to be flat, and none is
+/// reported missing.
+#[test]
+fn both_halves_chamfer_in_one_ask_with_a_flat_corner_asked() {
+    let doc = Document::default();
+    let opts = BlendOptions {
+        mixed_chamfers: MixedChamfers::Flat,
+        ..BlendOptions::default()
+    };
+    for (seams, sizes) in [
+        // each seam ends off its half's middle, near (32, 24, -32) and (-24, -32, 24)
+        ([0.65, -2.2], &HALVES[..]),
+        ([FRAC_PI_2, -FRAC_PI_2], &HALVES[1..2]),
+        // a seam 0.43 and 1.03 mm short of a tangent point, where the inner chamfer has begun to
+        // narrow into it: the rails turn a corner on the piece the seam parts from the tip
+        ([1.56, 2.0], &HALVES[1..2]),
+        ([2.0, -1.545], &HALVES[1..2]),
+    ] {
+        let b = elbow_halves::cut_joint(
+            mitre_elbow::elbow(40.0, FRAC_PI_2, seams[0], seams[1]),
+            FRAC_PI_2,
+        );
+        let [inner, outer] = [1.0, -1.0].map(|sign| elbow_halves::half_at(&b, FRAC_PI_2, sign));
+        for &(d, adds, takes) in sizes {
+            // either order; the second at the middle size alone, for time
+            let orders = if d == 2.5 { 2 } else { 1 };
+            for edges in [
+                [inner.clone(), outer.clone()].concat(),
+                [outer.clone(), inner.clone()].concat(),
+            ]
+            .into_iter()
+            .take(orders)
+            {
+                let what = format!("{seams:?}, {d}, {edges:?}");
+                let ask = BlendAsk {
+                    edges,
+                    size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+                    section: Section::Chord,
+                };
+                let done = blend_with(&b, &[ask], &opts, &mut PlainCx::new().cx(&doc))
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                    .done;
+                let missed = |w: &scx_brep::op::Warning| {
+                    matches!(w.kind, scx_brep::op::WarningKind::PickNotHonoured { .. })
+                };
+                assert!(!done.report.warnings.iter().any(missed), "{what}");
+                // three faces a half
+                assert_eq!(done.body.faces().len(), b.faces().len() + 6, "{what}");
+                let report =
+                    scx_check::check(&done.body, &mut PlainCx::new().cx(&doc), Scope::Full)
+                        .unwrap();
+                assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
+                assert!(report.list.is_empty(), "{what}: {:?}", report.list);
+                let v = volume(&done.body) - volume(&b);
+                assert!(
+                    (v - (adds - takes)).abs() < TAPER_REL * (adds + takes),
+                    "{what}: added {v} against {adds} - {takes}"
+                );
+            }
+        }
+    }
+}
+
 /// Row `PF9400`: the outer half with one of the inner half's two edges. Only tube A's seam parts the
 /// inner two, so a chamfer of either runs on into the other (pin #2864), and by the inner
 /// half's turn they are one edge under one of their two ids. Either pick is both halves' chamfer,
@@ -335,5 +404,40 @@ fn a_chamfer_of_solidcrafts_elbow_deletes_with_all_its_faces() {
                 "{what}: {v} against {whole}"
             );
         }
+    }
+}
+
+/// Row `PF9744`: the outer half's chamfer picked by its one face, without the flat caps it ends in at the
+/// tangent points, is refused and the refusal names it: the caps stay, and the two tubes do not
+/// close the gap between them.
+#[test]
+fn the_outer_halfs_chamfer_alone_is_refused_by_name() {
+    let doc = Document::default();
+    let elbow = body();
+    for d in [0.5, 2.5, 6.0] {
+        let ask = BlendAsk {
+            edges: [19, 16].map(EdgeId::from_raw).to_vec(),
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+            section: Section::Chord,
+        };
+        let opts = BlendOptions::default();
+        let cut = blend_with(&elbow, &[ask], &opts, &mut PlainCx::new().cx(&doc))
+            .unwrap_or_else(|e| panic!("{d}: {e:?}"))
+            .done
+            .body;
+        let flat = |f: &scx_brep::Face<'_>| matches!(f.surface(), scx_surface::Surface::Plane(_));
+        let picked: Vec<_> = (cut.faces())
+            .filter(|f| elbow.face(f.id()).is_none() && !flat(f))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(picked.len(), 1, "{d}: {picked:?}");
+        let e = scx_local::delete_faces(&cut, &picked, &mut PlainCx::new().cx(&doc))
+            .expect_err("the caps stay");
+        assert!(
+            matches!(&e, LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+                faces, why: NoClosure::NoMeet, ..
+            })) if *faces == picked),
+            "{d}, {picked:?}: {e:?}"
+        );
     }
 }

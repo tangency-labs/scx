@@ -12909,6 +12909,18 @@ fn grow(aim: f64, Last { took, asked, bound }: Last) -> f64 {
     }
 }
 
+/// Whether a span whose feet moved by `moved`, less than the tolerance `tol`, strays farther than that
+/// from its rail, by a `bound` that keeps the next step from doubling (row `PF9744`): at least a
+/// sixteenth of the aim ([`grow`]'s fourth root at its cap of 2). A shorter span's remainder falls with the
+/// fourth power of its length, so a rail's own is far below its feet's motion there; a sliver
+/// cut at a break has only rounding for its bound, far below that sixteenth, and the steps
+/// after it double. The bound need not stop the growth: the creeping march's allows about 1.2 times, and
+/// its steps stay as they are. A sampled sign and no proof that the root is gone, so the
+/// march asks for two in a row.
+fn holds_down(tol: f64, moved: f64, bound: f64) -> bool {
+    moved < tol && bound > moved && 16.0 * bound > AIM * tol
+}
+
 /// What sizes the step after a span `cut` short at a break, where `before` sized the step
 /// that was cut (row `PF2552`). A span's bound is at least the proof's rounding, however short
 /// the span, so a span the break cut to a sliver says only that the next may be its length
@@ -15387,6 +15399,8 @@ impl<'a> Tracer<'a> {
         let mut open_step: Option<f64> = None;
         // row `PF1087` (a): the leg creeps toward a limit point past the edge's end
         let mut creeps = false;
+        // whether the span before strayed (row PF9744, [`Tracer::strays`])
+        let mut strayed = false;
         // the step's cap while a knot line refuses it, and how often it has been halved
         let mut shorter: Option<(f64, u32)> = None;
         // where a try of this step ended, the step to be taken again (row PF6129)
@@ -15903,6 +15917,21 @@ impl<'a> Tracer<'a> {
                     < (limit - knot.t()).abs()
             {
                 creeps = true;
+            }
+            // row PF9744: past the edge's end a sampled march can lose the root it follows (a chamfer
+            // run on along the next link's edge, a hair before the tubes turn tangent), its rate
+            // at a knot no longer the rail's. Then a span strays farther than its feet move however
+            // short it is, and that holds the step down: the march went on in steps of 1e-10,
+            // 65,000 or a million of them, until a station happened to be refused. The leg ends
+            // at the second such span in a row as it does at that refusal: one alone may be a short step at a
+            // break. A span that starts on the asked edge is never dropped so
+            let strays = here.sampled()
+                && !here.inside_edge(cur.t())
+                && !here.inside_edge(knot.t())
+                && here.strays(&cur, &knot, &span);
+            if std::mem::replace(&mut strayed, strays) && strays {
+                leg.out = !here.approach(&cur, dir, &mut leg, budget, stop)?;
+                break;
             }
             // toward a vanishing end the system turns singular: a span whose certified
             // bound passes the tolerance is not kept where the closing piece from the last
@@ -16581,6 +16610,11 @@ impl<'a> Tracer<'a> {
         let to = cur.ahead(h);
         (self.blend.supports().iter().zip(cur.near().uv).zip(to))
             .any(|((s, a), b)| s.surface().point(a).distance(s.surface().point(b)) > self.tol)
+    }
+
+    /// Whether `span`, from `cur` to `knot`, is one of a march that creeps ([`holds_down`]).
+    fn strays(&self, cur: &RailKnot, knot: &RailKnot, span: &RailSpan) -> bool {
+        holds_down(self.tol, reach(cur, knot), worst(span))
     }
 
     /// Where a step of the trace the caller samples from `cur` towards `t1` ends: where a
@@ -18105,6 +18139,26 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// Row `PF9744`: a creeping march's span (as printed on the elbow) holds the next step down; a short
+    /// legitimate one at a break has only rounding for its bound and does not, nor one whose bound is
+    /// under its feet's motion, nor a long one.
+    #[test]
+    fn only_a_span_that_strays_past_its_feet_holds_the_step_down() {
+        let tol = 1e-5;
+        assert!(holds_down(tol, 3.32e-8, 3.61e-6));
+        assert!(!holds_down(tol, 1e-13, 4e-12));
+        assert!(!holds_down(tol, 3e-6, 2e-6));
+        assert!(!holds_down(tol, 2e-5, 3e-5));
+        // where it says so the next step cannot double, and where a sliver does it does
+        let last = |bound| Last {
+            took: 1e-10,
+            asked: 1e-10,
+            bound,
+        };
+        assert!(grow(AIM * tol, last(3.61e-6)) < 1.2e-10);
+        assert!(grow(AIM * tol, last(4e-12)) >= 2e-10);
+    }
 
     /// The marches begun past a first station accepted, counted for the one test that asks
     /// ([`march_begins`]).
