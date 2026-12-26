@@ -12,20 +12,20 @@
 // them is the plain loft's skin there, read in each station's frame; a section's middle is
 // the centroid of the area its loop bounds (the plain loft's), not of its curves' length; a
 // point is on a plane within the resolution's zone, the rule by which the centerline's pieces
-// meet; the skin's parameters are the plain loft's chord lengths; the body is always a solid.
+// meet; stations are added wherever a step turns too far, not only where the pin's skin would wind
+// the section after it the other way, a rule this skin does not have; the skin's parameters are the plain loft's chord lengths; the body is always a solid.
 // Errors are typed.
 
 //! [`loft_centerline`]: a loft that follows a centerline. Between its sections are stations,
 //! each the plain loft there carried along the centerline by its rotation-minimising frame,
 //! and the skin goes through sections and stations.
 //!
-//! **The construction.** The centerline is a [`Path`] of lines and arcs meeting tangent. Each
-//! section's plane meets it ([`Path::plane_crossings`]) at a fraction `u_i` of its arc length:
+//! **The construction.** The centerline is a [`Centerline`] of lines, arcs and NURBS curves meeting
+//! tangent. Each section's plane meets it at a fraction `u_i` of its arc length:
 //! where the plane meets it more than once (the two ends of a U bend lie in one plane), at
 //! the crossing nearest the section's middle ([`centerline_crossings`]). The fractions run one
 //! way from the first section to the last. At a fraction `u` the path has its point `C(u)` and
-//! the rotation `R(u)` its rotation-minimising frame has turned through since the start
-//! ([`frames`]). Section `i` is moved to its **straightened** pose `X -> P + T s_i + R(u_i)^T
+//! the rotation `R(u)` its rotation-minimising frame has turned through since the start. Section `i` is moved to its **straightened** pose `X -> P + T s_i + R(u_i)^T
 //! (X - C(u_i))` ([`straightened`]), `P` and `T` the path's start and unit tangent there and
 //! `s_i = u_i L` the arc length to its crossing: where it would lie were the centerline pulled
 //! straight. There the sections stand one after another along `T`, as a plain loft's do, and
@@ -41,8 +41,12 @@
 //! its weights, so every station is an exact curve.
 //!
 //! **Where the stations go.** Each span between two sections gets as many stations as the
-//! sweep's convention puts on that stretch of the path ([`fractions`]: one per degree of the
+//! sweep's convention puts on that stretch of the path ([`spaced`]: one per degree of the
 //! tangent's turn, at least 16 on the whole path), at least one, evenly between the sections.
+//! A bend much shorter than that even step gets stations of its own: a step along which the
+//! tangent turns by more than ten degrees is halved until none is left, stations standing on the
+//! joints of the centerline's pieces between those sections ([`stations_between`]). The
+//! skin through sections on both sides of a hairpin and none inside would cut the bend off.
 //! The skin is the cubic interpolation through sections and stations at their chord lengths;
 //! its distance from the stations' law between them is not certified (as for a sweep's skin).
 //!
@@ -55,8 +59,11 @@
 //!
 //! [`FrameError::HelixCrossing`]: crate::FrameError::HelixCrossing
 
+mod along;
+
 use scx_brep::op::Cx;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
@@ -72,8 +79,10 @@ use super::section::{Section, middle};
 use super::slab::skinned;
 use crate::Made;
 use crate::error::{Defect, MakeError};
-use crate::frames::{Path, Station, Stop, frames};
-use crate::sweep::{PathFrame, Shape, fractions};
+use crate::frames::Station;
+use crate::sweep::spaced;
+use along::Reached;
+pub use along::{Centerline, CenterlinePiece};
 
 /// A section's plane and its middle, a point of the plane: where the plane meets the
 /// centerline more than once, the section is at the crossing nearest its middle.
@@ -89,7 +98,7 @@ pub struct CenterlinePlane {
 /// order: a section's middle and its plane's normal) meets it; a plane met more than once at
 /// the crossing nearest the middle.
 ///
-/// The work is one [`Path::plane_crossings`] per plane, and one station per crossing where a
+/// The work is one search of the centerline per plane, and one station per crossing where a
 /// plane is met more than once.
 ///
 /// # Errors
@@ -97,20 +106,21 @@ pub struct CenterlinePlane {
 /// [`MakeError::Loft`] refused for a centerline with a corner, a plane it does not meet or
 /// meets at two crossings as near the middle as each other (within `res`'s zone), and
 /// crossings that do not run one way; [`MakeError::Refused`] with the path's
-/// [`FrameError`](crate::FrameError) for a helix piece or a piece in a plane.
+/// [`FrameError`](crate::FrameError) for a helix piece or a piece in a plane; `budget`'s and
+/// `stop`'s, which a spline's search is held to.
 pub fn centerline_crossings(
-    centerline: &Path,
+    centerline: &Centerline,
     planes: &[(Point3, UnitVec3)],
     res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<f64>, MakeError> {
-    if let Some(c) = centerline.corners().next() {
-        return Err(refused(LoftRefusal::CenterlineCorner {
-            fraction: c.fraction,
-        }));
+    if let Some(&fraction) = centerline.corners().first() {
+        return Err(refused(LoftRefusal::CenterlineCorner { fraction }));
     }
     let mut out = Vec::with_capacity(planes.len());
     for (section, &(middle, normal)) in planes.iter().enumerate() {
-        let met = centerline.plane_crossings(middle, normal.as_vec(), res)?;
+        let met = centerline.plane_crossings(middle, normal, res, budget, stop)?;
         if let [u] = *met.as_slice() {
             out.push(u);
             continue;
@@ -234,12 +244,14 @@ pub fn rail_through_middles(sections: &[Section], rail: &[Point3]) -> bool {
 ///
 /// As [`centerline_crossings`].
 pub fn straightened(
-    centerline: &Path,
+    centerline: &Centerline,
     planes: &[CenterlinePlane],
     res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<CenterlinePlane>, MakeError> {
     let given: Vec<(Point3, UnitVec3)> = planes.iter().map(|p| (p.middle, p.frame.z())).collect();
-    let crossings = centerline_crossings(centerline, &given, res)?;
+    let crossings = centerline_crossings(centerline, &given, res, budget, stop)?;
     let line = Line::of(centerline)?;
     let stations = at(centerline, &crossings)?;
     planes
@@ -249,12 +261,15 @@ pub fn straightened(
         .map(|((p, &u), s)| {
             let back = s.turn.inverse();
             let moved = |x: Point3| line.at(u) + back.apply(x - s.at);
-            let frame = Frame::from_axes(
-                moved(p.frame.origin()),
-                back.apply(*p.frame.x()),
-                back.apply(*p.frame.z()),
-            )
-            .map_err(|_| MakeError::Defect(Defect::PlaneFrame))?;
+            let origin = moved(p.frame.origin());
+            let (x, z) = (back.apply(*p.frame.x()), back.apply(*p.frame.z()));
+            // A sampled turn's axes are made unit and square; a path's are, and kept bit for bit.
+            let frame = if centerline.is_sampled() {
+                Frame::new(origin, z, x)
+            } else {
+                Frame::from_axes(origin, x, z).ok()
+            }
+            .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
             Ok(CenterlinePlane {
                 frame,
                 middle: moved(p.middle),
@@ -265,7 +280,7 @@ pub fn straightened(
 
 /// The solid lofted through `sections` (two or more, in order) that follows `centerline`, its
 /// skin cubic through the sections and the stations between them (the [module](self)'s
-/// construction).
+/// construction). A [`Path`](crate::Path) is a centerline as it is.
 ///
 /// The work is the plain loft's on the straightened sections, one station per degree the
 /// centerline's tangent turns (at least one per span), and the skin through every wire.
@@ -277,12 +292,12 @@ pub fn straightened(
 /// or a piece lying in a section's plane.
 pub fn loft_centerline(
     sections: &[Section],
-    centerline: &Path,
+    centerline: impl Into<Centerline>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
-    let made = loft_centerline_within(sections, centerline, cx, &mut budget);
+    let made = loft_centerline_within(sections, &centerline.into(), cx, &mut budget);
     cx.scratch.note_charged(budget.used());
     crate::owing(made, cx, mark)
 }
@@ -296,12 +311,12 @@ pub fn loft_centerline(
 /// As [`loft_centerline`].
 pub fn loft_centerline_sheet(
     sections: &[Section],
-    centerline: &Path,
+    centerline: impl Into<Centerline>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
-    let made = skin_along(sections, centerline, cx, &mut budget).and_then(|s| {
+    let made = skin_along(sections, &centerline.into(), cx, &mut budget).and_then(|s| {
         let (body, walls, cuts) = s.plan.sheet(cx, &s.surface)?;
         if let Some(owed) = cuts.owed {
             cx.scratch.owe(owed, None);
@@ -327,7 +342,7 @@ pub fn loft_centerline_sheet(
 /// [`loft_centerline`] under the caller's `budget`.
 fn loft_centerline_within(
     sections: &[Section],
-    centerline: &Path,
+    centerline: &Centerline,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<LoftFaces>, MakeError> {
@@ -354,7 +369,7 @@ fn loft_centerline_within(
 /// construction), its caps' planes back where the sections were given.
 fn skin_along(
     sections: &[Section],
-    centerline: &Path,
+    centerline: &Centerline,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Skin, MakeError> {
@@ -377,9 +392,9 @@ fn skin_along(
             })
         })
         .collect::<Result<_, LoftError>>()?;
-    let moved = straightened(centerline, &planes, res)?;
+    let moved = straightened(centerline, &planes, res, budget, stop)?;
     let given: Vec<(Point3, UnitVec3)> = planes.iter().map(|p| (p.middle, p.frame.z())).collect();
-    let crossings = centerline_crossings(centerline, &given, res)?;
+    let crossings = centerline_crossings(centerline, &given, res, budget, stop)?;
     let (Some(&first), Some(&last)) = (crossings.first(), crossings.last()) else {
         return Err(LoftError::Defect(LoftDefect::Matching).into());
     };
@@ -399,7 +414,11 @@ fn skin_along(
         .collect();
     let plain = plan.skin(&plan.curves, &along)?;
     // the stations' fractions, span by span: as many as the sweep's convention puts there
-    let dense = fractions(centerline, &PathFrame::Shaped(Shape::PLAIN), &doc)?;
+    let dense = spaced(centerline.tangent_turn(), 0, centerline.joints());
+    if centerline.is_sampled() {
+        cx.scratch.owe(Owed::SpineFrame, None);
+    }
+    let mut retried = centerline.is_retried();
     let line = Line::of(centerline)?;
     let section_at = at(centerline, &crossings)?;
     // the wires in order: each section back where it was given, then its span's stations
@@ -416,16 +435,18 @@ fn skin_along(
         };
         let (lo, hi) = (a.min(b), a.max(b));
         let n = dense.iter().filter(|&&g| lo < g && g < hi).count().max(1);
-        let us: Vec<f64> = (1..=n)
-            .map(|j| a + (b - a) * (j as f64 / (n + 1) as f64))
-            .collect();
-        for (&u, s) in us.iter().zip(at(centerline, &us)?) {
+        let (between, again) = stations_between(centerline, i, [a, b], n, stop)?;
+        retried |= again;
+        for (u, s) in between {
             let row = plain
                 .surface
                 .iso(ParamAxis::V, (u - first) / (last - first))
                 .map_err(LoftError::from)?;
             wires.push(placed(&row, |x| s.at + s.turn.apply(x - line.at(u)))?);
         }
+    }
+    if retried {
+        cx.scratch.owe(Owed::PinRetry, None);
     }
     // the caps' planes back where they were given
     for ((p, s), &u) in plan.placed.iter_mut().zip(&section_at).zip(&crossings) {
@@ -458,6 +479,128 @@ fn skin_along(
     })
 }
 
+/// The most the tangent turns from one station to the next: 10 degrees (the pin's `MOST_TURN`).
+const MOST_TURN: f64 = core::f64::consts::PI / 18.0;
+
+/// The most times an even step is halved for a bend: a millionth of the step is left (the pin's).
+const MOST_HALVINGS: u32 = 20;
+
+/// The most times a step is halved in all, so also for the step beside it alone: from two even steps
+/// down to twice the shortest a joint and [`MOST_HALVINGS`] leave.
+const MOST_SPLITS: u32 = 2 * MOST_HALVINGS + 2;
+
+/// The longest a step may be against the one beside it: twice, and the rounding of a halving.
+const MOST_RATIO: f64 = 2.0 + 1e-6;
+
+/// The stations between sections `span` and `span + 1`, which are at the fractions `a` and `b`, each
+/// with its fraction: `n`, evenly spaced; then each step along which the tangent turns by more than
+/// [`MOST_TURN`] is halved until none is left, and so is a step more than twice as long as
+/// one beside it, so the skin's parameters do not jump at the bend (the pin's
+/// `stations_in_bends`). Before the halving, and only where a step turns too far, a station is moved
+/// onto each joint of the centerline's pieces: a joint inside a step is where the skin strays most.
+/// The turn is what the tangent goes through on the way, so a step that ends as it began, round a
+/// small loop, is seen. The stations are distinct and in order between `a` and `b`; where no number is
+/// left between two of them for a halving, or a step is to be halved more than [`MOST_SPLITS`] times,
+/// the span is refused ([`LoftRefusal::CenterlineSpacing`]). Also whether the frame of one of them, or of either section, owes the pin's
+/// retry.
+fn stations_between(
+    centerline: &Centerline,
+    span: usize,
+    [a, b]: [f64; 2],
+    n: usize,
+    stop: &Stop,
+) -> Result<(Vec<(f64, Station)>, bool), MakeError> {
+    // Each step: the fraction it ends at, the station there, how often it was halved.
+    let mut steps: Vec<(f64, Reached, u32)> = Vec::with_capacity(n + 1);
+    for j in 1..=n {
+        let u = a + (b - a) * (j as f64 / (n + 1) as f64);
+        steps.push((u, centerline.turned_at(u)?, 0));
+    }
+    steps.push((b, centerline.turned_at(b)?, 0));
+    let at_start = centerline.turned_at(a)?;
+    let start = (a, at_start.turned);
+    let mut from = at_start.turned;
+    let turns = steps.iter().any(|(_, s, _)| {
+        let too_far = (s.turned - from).abs() > MOST_TURN;
+        from = s.turned;
+        too_far
+    });
+    if turns {
+        // The curvature jumps at a joint: the nearest station that is not on one already moves there.
+        let mut on: Vec<f64> = vec![a, b];
+        let least = (b - a).abs() / (n + 1) as f64 / f64::from(1_u32 << MOST_HALVINGS);
+        for u in centerline.joints() {
+            let next = steps.partition_point(|s| (s.0 - u) * (b - a) < 0.0);
+            let inside = (u - a) * (b - a) > 0.0 && next < steps.len();
+            if !inside || on.iter().any(|at| (at - u).abs() <= least) {
+                continue;
+            }
+            let here = (u, centerline.turned_at(u)?, 0);
+            let free = [Some(next), next.checked_sub(1)].into_iter().flatten();
+            let nearest = free
+                .filter_map(|i| Some((i, steps.get(i)?.0)))
+                .filter(|(_, at)| !on.contains(at))
+                .min_by(|p, q| (p.1 - u).abs().total_cmp(&(q.1 - u).abs()));
+            match nearest.and_then(|(i, _)| steps.get_mut(i)) {
+                Some(step) => *step = here,
+                None => steps.insert(next, here),
+            }
+            on.push(u);
+        }
+    }
+    let no_room = || refused(LoftRefusal::CenterlineSpacing { span });
+    let mut last = a;
+    for &(u, ..) in &steps {
+        if (u - last) * (b - a).signum() <= 0.0 {
+            return Err(no_room());
+        }
+        last = u;
+    }
+    loop {
+        stop.check()?;
+        let mut from = start;
+        let mut before = None;
+        let mut next = Vec::with_capacity(steps.len());
+        for (i, &(u, station, halved)) in steps.iter().enumerate() {
+            let long = (u - from.0).abs();
+            let after = steps.get(i + 1).map(|s| (s.0 - u).abs());
+            let beside = [before, after]
+                .into_iter()
+                .flatten()
+                .any(|other| long > MOST_RATIO * other);
+            let turns = (station.turned - from.1).abs() > MOST_TURN;
+            if turns && halved >= MOST_HALVINGS {
+                return Err(refused(LoftRefusal::CenterlineBend { span }));
+            }
+            if turns || beside {
+                let middle = halfway(from.0, u).filter(|_| halved < MOST_SPLITS);
+                let middle = middle.ok_or_else(no_room)?;
+                next.push((middle, centerline.turned_at(middle)?, halved + 1));
+                next.push((u, station, halved + 1));
+            } else {
+                next.push((u, station, halved));
+            }
+            before = Some(long);
+            from = (u, station.turned);
+        }
+        let done = next.len() == steps.len();
+        steps = next;
+        if done {
+            break;
+        }
+    }
+    let retried = at_start.retried || steps.iter().any(|(_, s, _)| s.retried);
+    steps.pop();
+    let between = steps.into_iter().map(|(u, s, _)| (u, s.station));
+    Ok((between.collect(), retried))
+}
+
+/// The number halfway between `p` and `q`, where one is strictly between them.
+fn halfway(p: f64, q: f64) -> Option<f64> {
+    let middle = 0.5 * (p + q);
+    (p.min(q) < middle && middle < p.max(q)).then_some(middle)
+}
+
 /// A centerline loft's plan with its caps' planes back where they were given, its skin and
 /// what is proved of it.
 struct Skin {
@@ -474,9 +617,8 @@ struct Line {
 }
 
 impl Line {
-    fn of(path: &Path) -> Result<Self, MakeError> {
-        let s = frames(path, &[Stop::At(0.0)])?;
-        let s = s.first().ok_or(LoftError::Defect(LoftDefect::Matching))?;
+    fn of(path: &Centerline) -> Result<Self, MakeError> {
+        let s = path.at(0.0)?;
         Ok(Self {
             start: s.at,
             tangent: s.tangent.as_vec(),
@@ -491,9 +633,8 @@ impl Line {
 }
 
 /// The centerline's stations at the fractions `us`.
-fn at(path: &Path, us: &[f64]) -> Result<Vec<Station>, MakeError> {
-    let stops: Vec<Stop> = us.iter().map(|&u| Stop::At(u)).collect();
-    Ok(frames(path, &stops)?)
+fn at(path: &Centerline, us: &[f64]) -> Result<Vec<Station>, MakeError> {
+    us.iter().map(|&u| path.at(u)).collect()
 }
 
 /// `c` with every control point moved by `to`, its weights kept.
@@ -507,4 +648,50 @@ fn placed(c: &NurbsCurve<3>, to: impl Fn(Point3) -> Point3) -> Result<NurbsCurve
 
 fn refused(r: LoftRefusal) -> MakeError {
     LoftError::Refused(r).into()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// Two sections one number apart along a line leave no station between them, and two numbers
+    /// apart just one, either way round: refused by the span or given, never split for ever.
+    #[test]
+    fn sections_with_no_number_between_them_are_refused() {
+        let line = CenterlinePiece::Path(crate::Piece::Line {
+            from: Point3::ORIGIN,
+            to: Point3::new(100.0, 0.0, 0.0),
+        });
+        let res = scx_brep::Document::default().resolution();
+        let stop = Stop::new();
+        let line = Centerline::new(&[line], res, &mut Budget::unlimited(), &stop).unwrap();
+        let (a, next) = (0.5_f64, 0.5_f64.next_up());
+        for ends in [[a, next], [next, a]] {
+            for n in [1, 2, 16] {
+                let got = stations_between(&line, 3, ends, n, &stop);
+                assert!(
+                    matches!(
+                        got,
+                        Err(MakeError::Loft(LoftError::Refused(
+                            LoftRefusal::CenterlineSpacing { span: 3 }
+                        )))
+                    ),
+                    "{n} from {ends:?}"
+                );
+            }
+        }
+        let after = next.next_up();
+        assert_eq!(
+            [halfway(a, next), halfway(next, a), halfway(a, a)],
+            [None; 3]
+        );
+        assert_eq!([halfway(a, after), halfway(after, a)], [Some(next); 2]);
+        for ends in [[a, after], [after, a]] {
+            let (got, _) = stations_between(&line, 3, ends, 1, &stop).unwrap();
+            let at: Vec<f64> = got.iter().map(|s| s.0).collect();
+            assert_eq!(at, [next], "{ends:?}");
+            assert!(stations_between(&line, 3, ends, 2, &stop).is_err());
+        }
+    }
 }

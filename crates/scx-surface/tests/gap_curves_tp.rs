@@ -405,3 +405,200 @@ fn one_arc_at_two_parameters_is_no_gap_apart_within_a_few_thousand_points() {
         }
     }
 }
+
+/// A straight cubic, optionally reparameterised by unequal weights.
+/// Its nearest point is interior at distance exactly one.
+#[test]
+fn a_distant_spline_keeps_a_tight_point_distance() {
+    for x in [0., 630_000., -1_000_000.] {
+        for weights in [None, Some(vec![1., 0.5, 0.5, 1.])] {
+            let y = -x;
+            let c = nurbs(
+                3,
+                &[0., 0., 0., 0., 1., 1., 1., 1.],
+                &[(x, y), (x + 1., y), (x + 2., y), (x + 3., y)],
+                weights,
+            );
+            let width = 2.5e-9;
+            let gap = point_curve_gap(
+                Point3::new(x + 1.15, y + 1., 0.),
+                &c,
+                &over(0., 1.),
+                Aim::Width(width),
+                &mut Budget::new(256),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(gap.lower() <= 1. && 1. <= gap.upper());
+            assert!(gap.upper() - gap.lower() <= width);
+        }
+    }
+}
+
+/// The parabola `y = x^2` over `x` in `[-2, 2]`, moved by `(far, -far, far)`, in `spans` pieces:
+/// its control points `((a + b) / 2, a b)` over consecutive knots are exact in floats.
+/// `rational` is the same curve in one piece under unequal weights.
+fn parabola(far: f64, spans: i32, rational: bool) -> Curve {
+    let knot = |i: i32| -2.0 + 4.0 * f64::from(i.clamp(0, spans)) / f64::from(spans);
+    let at = |x: f64, y: f64| [x + far, y - far, far];
+    let (points, weights) = if rational {
+        // Weights 1, w, w^2 only reparameterise.
+        let p = vec![at(-2.0, 4.0), at(0.0, -4.0), at(2.0, 4.0)];
+        (p, Some(vec![1.0, 0.75, 0.5625]))
+    } else {
+        let p = (0..spans + 2)
+            .map(|i| (knot(i - 1), knot(i)))
+            .map(|(a, b)| at(f64::midpoint(a, b), a * b))
+            .collect();
+        (p, None)
+    };
+    let knots = (-2..=spans + 2).map(knot).collect();
+    let knots = KnotVector::new(2, knots).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, weights).unwrap()))
+}
+
+/// Near the origin and far from it, a point's distance from a spline is bracketed as asked in
+/// few points: `(0, 5/4)` is exactly 1 from `y = x^2` (`d^2 = c - 1/4`), the feet inside, and
+/// `(-2, 4)` is on its end, where the distance is nothing.
+#[test]
+fn a_far_spline_is_as_quick_to_measure_from_as_a_near_one() {
+    let width = 2.5e-9;
+    for far in [0.0, 1e3, 1e5, 1e6] {
+        for (spans, rational) in [(1, false), (1, true), (7, false), (300, false)] {
+            let c = parabola(far, spans, rational);
+            for (p, truth) in [([0.0, 1.25], 1.0), ([-2.0, 4.0], 0.0)] {
+                let mut budget = Budget::new(1500);
+                let gap = point_curve_gap(
+                    Point3::new(p[0] + far, p[1] - far, far),
+                    &c,
+                    &over(-2.0, 2.0),
+                    Aim::Width(width),
+                    &mut budget,
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|e| panic!("{far} {spans} {rational} {p:?}: {e:?}"));
+                assert!(gap.lower() <= truth && truth <= gap.upper(), "{gap:?}");
+                assert!(gap.upper() - gap.lower() <= width, "{gap:?}");
+            }
+        }
+    }
+}
+
+/// A closed, unclamped spline (a uniform quadratic on a square's corners) comes nearest its
+/// centre at its joints, its start and end among them, at distance exactly 1.
+#[test]
+fn a_far_closed_spline_is_measured_across_its_seam() {
+    for far in [0.0, 1e3, 1e5, 1e6] {
+        let corners = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)];
+        let points: Vec<_> = (0..6)
+            .map(|i| corners[i % 4])
+            .map(|(x, y)| (x + far, y - far))
+            .collect();
+        let knots: Vec<f64> = (-2..=6).map(f64::from).collect();
+        for weights in [None, Some(vec![0.7; 6])] {
+            let c = nurbs(2, &knots, &points, weights);
+            let gap = point_curve_gap(
+                Point3::new(far, -far, 0.0),
+                &c,
+                &over(0.0, 4.0),
+                Aim::Width(2.5e-9),
+                &mut Budget::new(1500),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(gap.lower() <= 1.0 && 1.0 <= gap.upper(), "{gap:?}");
+            assert!(gap.upper() - gap.lower() <= 2.5e-9, "{gap:?}");
+        }
+    }
+}
+
+/// A rational curve is its stored homogeneous points, which are rounded, and past its end the
+/// basis magnifies the rounding. A line at `x = b = 2^20 + 2^-32` with weights 11/8 and 1 stores
+/// its first numerator `3 2^-35` low, and at `t = 3.5`, where the basis is `(-5/2, 7/2)` and the
+/// weights sum to 1/16, it stands at `x = b + 15 2^-32`: 3.5e-9 off, and farther on. The distance
+/// holds that both for a point on the control points' line and for one on the stored curve. The
+/// basis magnifies every other rounding there too: a bracket closes to 2e-5, no nearer.
+#[test]
+fn a_far_rational_line_past_its_end_is_measured_as_it_is_stored() {
+    let d = 1.0 / 4_294_967_296.0;
+    let b = 1_048_576.0 + d;
+    let c = nurbs(
+        1,
+        &[0.0, 0.0, 1.0, 1.0],
+        &[(b, 0.0), (b, 1.0)],
+        Some(vec![1.375, 1.0]),
+    );
+    for (x, truth) in [(b, 15.0 * d), (b + 15.0 * d, 0.0)] {
+        for width in [1e-9, 1e-8, 1e-5, 1e-4] {
+            let got = point_curve_gap(
+                Point3::new(x, 56.0, 0.0),
+                &c,
+                &over(3.5, 3.51),
+                Aim::Width(width),
+                &mut Budget::new(2000),
+                &Stop::new(),
+            );
+            let gap = match got {
+                Ok(gap) => gap,
+                Err(GapError::Undecided { reached, .. }) if width < 1e-4 => reached,
+                Err(e) => panic!("{x} {width}: {e:?}"),
+            };
+            assert!(
+                gap.lower() <= truth && truth <= gap.upper(),
+                "{x} {width}: {gap:?}"
+            );
+            assert!(gap.upper().is_finite(), "{x} {width}: {gap:?}");
+        }
+    }
+}
+
+/// A range that runs past an end of the curve is measured on the curve continued there, however
+/// many spans it has: the line `y = 0` is exactly 1 from `(42, 1)` at its foot past the end, and
+/// `(3, 9)` lies on the parabola `y = x^2` past its end at 2.
+#[test]
+fn a_range_past_a_curves_end_is_measured_however_many_spans_it_has() {
+    let holds = |p: [f64; 3], c: &Curve, r: (f64, f64), truth: f64| {
+        for width in [1e-12, 1e-9, 1e-6] {
+            let got = point_curve_gap(
+                Point3::new(p[0], p[1], p[2]),
+                c,
+                &over(r.0, r.1),
+                Aim::Width(width),
+                &mut Budget::new(20_000),
+                &Stop::new(),
+            );
+            let gap = match got {
+                Ok(gap) => gap,
+                Err(GapError::Undecided { reached, .. }) if width < 1e-6 => reached,
+                Err(e) => panic!("{p:?} {r:?} {width}: {e:?}"),
+            };
+            assert!(
+                gap.lower() <= truth && truth <= gap.upper(),
+                "{p:?} {r:?} {width}: {gap:?}"
+            );
+        }
+    };
+    for spans in [4_i32, 40] {
+        let n = f64::from(spans);
+        let knots: Vec<f64> = (-1..=spans + 1)
+            .map(|i| f64::from(i.clamp(0, spans)))
+            .collect();
+        let up: Vec<(f64, f64)> = (0..=spans).map(|i| (f64::from(i), 0.0)).collect();
+        let down: Vec<(f64, f64)> = up.iter().rev().copied().collect();
+        let (up, down) = (nurbs(1, &knots, &up, None), nurbs(1, &knots, &down, None));
+        let p = [n + 2.0, 1.0, 0.0];
+        // Over the end, wholly past it, and over the whole curve and both its ends.
+        for (a, b) in [(n - 1.0, n + 3.0), (n + 1.0, n + 3.0), (-3.0, n + 3.0)] {
+            holds(p, &up, (a, b), 1.0);
+            holds(p, &down, (n - b, n - a), 1.0);
+        }
+        // Short of the foot: the nearest is the range's own end, sqrt 2 away.
+        holds(p, &up, (n - 1.0, n + 1.0), 2.0_f64.sqrt());
+        holds(p, &down, (-1.0, 1.0), 2.0_f64.sqrt());
+    }
+    for spans in [4, 300] {
+        let c = parabola(0.0, spans, false);
+        holds([3.0, 9.0, 0.0], &c, (1.5, 3.5), 0.0);
+        holds([-3.0, 9.0, 0.0], &c, (-3.5, -1.5), 0.0);
+    }
+}

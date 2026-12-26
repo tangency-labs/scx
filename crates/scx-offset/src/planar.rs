@@ -36,6 +36,9 @@
 //! planes joined may also differ in direction, and a tilt far under the zone still moves a
 //! far corner past the rounding (row `PF3478`).
 //!
+//! **Past an end.** Where a moved face passes the floor of a hole in it or the top of a boss on
+//! it, the floor or the top is asked to go along ([`ends`]).
+//!
 //! **Sources.** The fill rule for raw offsets: Chen and `McMains`, *Polygon Offsetting by
 //! Computing Winding Numbers* (ASME IDETC 2005); the same reading for solids: Zhou,
 //! Grinspun, Zorin and Jacobson, *Mesh Arrangements for Solid Geometry* (SIGGRAPH 2016),
@@ -48,6 +51,8 @@
 //! **Bounds of this build.** Planes only; each face with solid on one side, each edge a line
 //! between two faces; a vertex where a face's two neighbours are parallel has three edges.
 //! Anything else is `None` (not this path's input) or a typed refusal.
+
+mod ends;
 
 use std::collections::BTreeMap;
 
@@ -66,6 +71,8 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_surface::{Plane, Surface};
+
+pub(crate) use ends::{At, across, at, outer, past_ends, stock_behind};
 
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported};
 
@@ -256,6 +263,7 @@ fn one_join(joins: &[Join]) -> Option<Join> {
             how: first.removed.how,
             area: joins.iter().map(|j| j.removed.area).sum::<f64>() * up,
             bound: joins.iter().map(|j| j.removed.bound).sum::<f64>() * up,
+            owed: None,
         },
     })
 }
@@ -712,6 +720,7 @@ impl Soup {
                 how: Removal::Collapsed,
                 area,
                 bound: self.swept(&held, far + told),
+                owed: None,
             },
         })
     }
@@ -839,6 +848,7 @@ impl Soup {
                 how: Removal::Collapsed,
                 area,
                 bound: area * (g.gap + told) * (1.0 + gamma(1)),
+                owed: None,
             },
         })
     }
@@ -866,6 +876,7 @@ impl Soup {
                 how: Removal::Collapsed,
                 area,
                 bound: self.swept(&holding, moved.by + told),
+                owed: None,
             },
         })
     }
@@ -947,10 +958,10 @@ impl Soup {
             if side.iter().all(|&s| s < 0.0) {
                 continue;
             }
-            let square = self
-                .area(poly)
-                .normalized()
-                .is_none_or(|n| n.as_vec().dot(g.m).abs() < SQUARE);
+            // By its plane, not its area: one that crosses itself, a wall whose upper part the move
+            // turned over, may have none in all and still wind about its parts (PF8813).
+            let on = self.on.get(i).and_then(|&key| self.planes.get(key));
+            let square = on.is_none_or(|pl| pl.n.dot(g.m).abs() < SQUARE);
             for keep_above in [true, false] {
                 let (clipped, on_plane) = clip(&poly.pts, &pts, &side, keep_above);
                 if !on_plane.is_empty() && !moved.beside.contains(&i) {

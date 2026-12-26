@@ -74,6 +74,7 @@ pub(crate) fn law_hole(
     corner: &Corner,
 ) -> Result<Option<SetbackHole>, HoleError> {
     if crate::law_ball::takes(body, plan, asks, corner)
+        || crate::corner::quadric_ball::takes_laws(body, plan, asks, corner)
         || crate::law_coons::takes(body, plan, asks, corner)
     {
         return Ok(None);
@@ -450,6 +451,7 @@ pub(crate) fn hole_fill(
     }
     Ok((
         CornerFill {
+            retried: None,
             hole,
             sheet: made.body,
             faces: t.fill.faces,

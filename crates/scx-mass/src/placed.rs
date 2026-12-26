@@ -28,6 +28,15 @@
 //!   the control points that act there.
 //! - A strip and a fan are ruled between points bounded so.
 //!
+//! **The strips' and fans' own area** (PF7143). Each counts by the part of its area vector `N`
+//! along the face's unit normal `n`, which changes by at most `|dN| + |N| |dn|`. `|dN|` follows
+//! from the rails' differences as the flux does. `n` turns by at most `2 |d(S_u x S_v)|` over
+//! the length of `S_u x S_v`: for an affine image twice its share of the area element, for a net
+//! `2 B` over the least length, enclosed along the closed pieces ([`net_turn`]). A map a little off
+//! rigid adds four times that ([`Mass::moved`] scales the face's area whole, and a strip may count
+//! against it). Which of two normals a corner's fan was read along is no part of this: the
+//! source's error holds the whole fan whichever it was ([`crate::closure::fan`]).
+//!
 //! **How often a place is covered.** The integral takes `F` over the uv by the signed count
 //! `m(u, v)` of the boundary's crossings of the line `u` above `v`, `u` read in one period. The
 //! boundary closes but for whole periods, and its turns along `u` cancel (`face::pieces` refuses
@@ -51,6 +60,8 @@
 
 use scx_brep::{Brep, Face, FaceSide};
 use scx_curve::{Curve, Curve2};
+use scx_num::budget::Budget;
+use scx_num::domain::ParamDomain;
 use scx_num::eft::two_prod;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -61,12 +72,13 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
+use scx_surface::patch::Patch as Piecewise;
 
 use crate::body::{counts_in_area, volume_sign};
 use crate::closure::Strip;
-use crate::face::{Corner, Path, Piece, pieces};
+use crate::face::{Corner, EVAL_ROUNDINGS, Path, Piece, pieces};
 use crate::moved::{Motion, NEARLY_RIGID, off_rigid};
-use crate::rounding::Sum;
+use crate::rounding::{Sum, gamma};
 use crate::spec::{Mass, MassErrors, RelAccuracy, Sym3};
 
 /// Over what is left out of a bound that is a fixed factor of it: the stretch of a map as near
@@ -100,9 +112,9 @@ pub struct Placement {
     swept: f64,
     /// Their walls' area.
     walls: f64,
-    /// The counted area's change.
+    /// The counted area's change: the faces', and their strips' and fans'.
     area: f64,
-    /// Each counted face's area times how far it stands off.
+    /// Each counted face's area, and its strips' and fans', times how far it stands off.
     shifted: f64,
 }
 
@@ -119,6 +131,8 @@ struct Patch {
     /// The image's largest derivatives, and the difference's.
     speed: [f64; 2],
     slip: [f64; 2],
+    /// The most the unit normal turns, where one bound holds over the whole face.
+    turn: Option<f64>,
 }
 
 /// `q - A p` for the point `p = h / w` and its stored image `q`, both times `w`; for a
@@ -458,6 +472,7 @@ fn analytic_patch(a: &Affine, f: Face<'_>, g: Face<'_>, run: &Run) -> Option<Pat
         swept: e * (p.area + b),
         speed: p.speed,
         slip,
+        turn: Some(2.0 * (2.0 * turn + turn * turn)),
     })
 }
 
@@ -753,6 +768,80 @@ fn off_curve(a: &Affine, c: &Curve, d: &Curve, (lo, hi): (f64, f64)) -> Option<[
     }
 }
 
+/// The most the unit normal of a net turns along its closed `pieces`, `patch` its figures: the
+/// normal's length is enclosed over parts of each, halved while it may be zero. `None` where it
+/// still may be (a side drawn to a point): the copy is measured itself.
+// perf: at least 4 enclosures of the net's normal for each closed piece (row PF7143); the first
+// part that stays unread ends it.
+fn net_turn(surface: &Surface, pieces: &[Piece<'_>], patch: &Patch) -> Option<f64> {
+    let ([su, sv], [ku, kv]) = (patch.speed, patch.slip);
+    let off = su * kv + sv * ku + ku * kv;
+    let mut least = f64::INFINITY;
+    for p in pieces.iter().filter(|p| p.strip.is_some()) {
+        let at = |i: u32| p.lo + (p.hi - p.lo) * f64::from(i) / f64::from(PARTS);
+        let mut left: Vec<(f64, f64, u32)> =
+            (0..PARTS).rev().map(|i| (at(i), at(i + 1), 0)).collect();
+        while let Some((t0, t1, depth)) = left.pop() {
+            let whole = uv_over(p, Ivl::new(t0, t1))?;
+            let size = normal_run_on(surface, whole).map_or(0.0, |n| n.dot(n).sqrt().lo);
+            if size > 0.0 {
+                least = least.min(size);
+                continue;
+            }
+            let mid = f64::midpoint(t0, t1);
+            if depth == HALVINGS || !(t0 < mid && mid < t1) {
+                return None;
+            }
+            left.push((mid, t1, depth + 1));
+            left.push((t0, mid, depth + 1));
+        }
+    }
+    // Each of the two normals as computed: its partials round at their size, and so does each
+    // product of theirs, however much of it the cross product cancels.
+    let rounds = 2.0 * gamma(3 * EVAL_ROUNDINGS) * (su + ku) * (sv + kv);
+    Some(2.0 * (off + rounds) / least)
+}
+
+/// The normal of the net `surface` over `uv`, read as the integral reads it: past an end of the
+/// net, where a trim may run by a rounding ([`PAST`]), the end piece's own formula continued, its
+/// weight and its partials enclosed there as anywhere. `None` where it is not enclosed.
+fn normal_run_on(surface: &Surface, uv: Extent2d) -> Option<Vec3<Ivl>> {
+    let d = surface.domain();
+    let past = |d: ParamDomain, lo: f64, hi: f64| matches!(d, ParamDomain::Bounded(e) if lo < e.min() || e.max() < hi);
+    let (lo, hi) = (uv.min(), uv.max());
+    if !past(d.u, lo.x, hi.x) && !past(d.v, lo.y, hi.y) {
+        return surface.normal_over(uv);
+    }
+    if d.u.period().is_some() || d.v.period().is_some() {
+        // the other direction may pass its cut as well, and the spans beyond that are not read here
+        return None;
+    }
+    let (u, v) = (Ivl::new(lo.x, hi.x), Ivl::new(lo.y, hi.y));
+    let read = Piecewise::jet1_over_pieces(surface, u, v, &mut Budget::unlimited());
+    read.ok().flatten().map(|j| j.su.cross(j.sv))
+}
+
+/// Adds the area terms of the strip along a piece (the module's text), `turn` the most the face's
+/// normal turns.
+fn add_strip_area(
+    out: &mut Placement,
+    (face, piece): (&Patch, &Run),
+    [e, length, slip]: [f64; 3],
+    wide: f64,
+    turn: f64,
+) {
+    let along = |[x, y]: [f64; 2]| {
+        let [a, b] = piece.along;
+        a * x + b * y
+    };
+    let slips = 0.5 * (along(face.slip) + slip);
+    let run = 0.5 * (along(face.speed) + length) + slips;
+    let (off, both) = (e.max(face.e), e + face.e);
+    let wide = wide + both;
+    out.area += run * both + slips * wide + turn.min(2.0) * run * wide;
+    out.shifted += off * run * wide;
+}
+
 /// Adds the strip along a piece: ruled from the face's image to the edge, no wider than
 /// `size`, the body's box's diagonal. Its tube may widen by `gain`, over the edge's length.
 fn add_strip(
@@ -780,10 +869,15 @@ fn add_strip(
 
 /// A box of the uv at `t` of a piece.
 fn uv_at(p: &Piece<'_>, t: f64) -> Option<Extent2d> {
+    uv_over(p, Ivl::new(t, t))
+}
+
+/// A box of the uv over `t` of a piece.
+fn uv_over(p: &Piece<'_>, t: Ivl) -> Option<Extent2d> {
     let at = match p.path {
-        Path::Curve { curve, .. } => curve.point_over(Ivl::new(t, t)),
+        Path::Curve { curve, .. } => curve.point_over(t),
         Path::Segment { a, d } => {
-            let one = |a: f64, d: f64| Ivl::new(a, a) + Ivl::new(d, d) * Ivl::new(t, t);
+            let one = |a: f64, d: f64| Ivl::new(a, a) + Ivl::new(d, d) * t;
             Point2::new(one(a.x, d.x), one(a.y, d.y))
         }
     };
@@ -800,10 +894,13 @@ fn edge_at(c: &Curve, t: f64) -> Option<Extent3d> {
 }
 
 /// Adds a corner's fan: the triangles of its five points from their middle, and its ball.
+/// `counts` says whether the face counts in the volume, and `turn`, where it counts in the area,
+/// the most its normal turns.
 fn add_corner(
     a: &Affine,
     out: &mut Placement,
     face: (&Patch, &Surface),
+    (counts, turn): (bool, Option<f64>),
     c: &Corner<'_>,
     d: &Corner<'_>,
 ) -> Option<()> {
@@ -844,7 +941,16 @@ fn add_corner(
         }
     }
     let wide = wide + 2.0 * e;
-    // Five triangles, each of two spokes and a side no longer than `wide`.
+    // Five triangles, each of two spokes and a side no longer than `wide`, their ends off by
+    // `e` each.
+    let size = 2.5 * wide * wide;
+    if let Some(turn) = turn {
+        out.area += 10.0 * e * wide + turn.min(2.0) * size;
+        out.shifted += e * size;
+    }
+    if !counts {
+        return Some(());
+    }
     out.swept += e * 2.5 * wide * wide;
     out.walls += e * 15.0 * wide;
     let ball = tol.max(wide);
@@ -948,24 +1054,37 @@ impl Placement {
             _ => analytic_patch(a, f, g, &run)?,
         };
         self.drift = self.drift.max(patch.e);
+        let closed = b.pieces.iter().any(|p| p.strip.is_some());
+        let mut turn = None;
         if area {
             self.area += patch.b;
             self.shifted += patch.e * patch.a0;
+            if closed {
+                let own = match patch.turn {
+                    Some(t) => t,
+                    None => net_turn(f.surface(), &b.pieces, &patch)?,
+                };
+                turn = Some(own + 4.0 * off_rigid([a.x_axis(), a.y_axis(), a.z_axis()]));
+            }
         }
-        if !volume {
-            return Some(());
+        if volume {
+            self.swept += patch.swept;
+            let ([du, dv], [su, sv], [ku, kv]) = (run.along, patch.speed, patch.slip);
+            self.walls += patch.e * (du * (su + ku) + dv * (sv + kv));
         }
-        self.swept += patch.swept;
-        let ([du, dv], [su, sv], [ku, kv]) = (run.along, patch.speed, patch.slip);
-        self.walls += patch.e * (du * (su + ku) + dv * (sv + kv));
         for ((p, q), run) in b.pieces.iter().zip(&c.pieces).zip(&runs) {
             if let (Some(s), Some(t)) = (&p.strip, &q.strip) {
                 let edge = off_curve(a, s.edge, t.edge, (p.lo, p.hi))?;
-                add_strip(self, (&patch, run), (s, t), edge, size);
+                if volume {
+                    add_strip(self, (&patch, run), (s, t), edge, size);
+                }
+                if let Some(turn) = turn {
+                    add_strip_area(self, (&patch, run), edge, size + s.tol, turn);
+                }
             }
         }
         for (p, q) in b.corners.iter().zip(&c.corners) {
-            add_corner(a, self, (&patch, f.surface()), p, q)?;
+            add_corner(a, self, (&patch, f.surface()), (volume, turn), p, q)?;
         }
         Some(())
     }
@@ -1412,6 +1531,9 @@ mod tests {
             },
             area: 6.0,
             area_first: Vec3::new(0.0, 0.0, 0.0),
+            area_edges: 0.0,
+            gaps_proved: true,
+            area_owed: None,
             error: MassErrors::default(),
             reach: 0.75_f64.sqrt(),
             guard: 1.0,
@@ -1473,6 +1595,18 @@ mod tests {
         assert!(cube().placed(&gone, acc(1.0)).is_none());
     }
 
+    /// How far the stored edges stand off the faces is the body's, not its place's (PF7143).
+    #[test]
+    fn a_move_keeps_the_edges_stand_off() {
+        let own = Mass {
+            area_edges: 0.25,
+            ..cube()
+        };
+        let a = Affine::rotation(Point3::new(1.0, 0.0, 0.0), Vec3::Z, 0.7).unwrap();
+        let m = own.placed(&exact(Motion::from(a)), RelAccuracy::new(1e-9).unwrap());
+        assert_eq!(m.unwrap().area_edges.to_bits(), 0.25_f64.to_bits());
+    }
+
     /// The inertia's bound holds the shift of the first moment squared: a volume that may be all
     /// but gone, and a first moment off by its own size.
     #[test]
@@ -1487,5 +1621,97 @@ mod tests {
         // Off by a tenth: `x` = reach / 10 and `x^2 / 0.9`, twice over, beside the trace 1/2.
         let own = cube().placed_for_inertia(&at(0.01), acc).unwrap();
         assert!(own.error.first.x >= 0.0086, "{}", own.error.first.x);
+    }
+
+    /// Row PF7143 (t2 1230K): `x = W u / (1 + (W - 1) u)` on one span of degree 1, its end weights 1
+    /// and `W = 1e8`. From `u = 0` to `-1e-9`, a rounding past the net's end, the weight falls to
+    /// 0.9 only and `x'` grows by 23 %: the normal's enclosure there holds it. Past the weight's zero
+    /// at `-1.00000001e-8` nothing is enclosed, and a copy is measured.
+    #[test]
+    fn a_weighted_end_past_the_net_is_enclosed_or_declined() {
+        let w = 1e8;
+        let ends = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![[0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 1., 0.]];
+        let weights = Net::new(2, 2, vec![1.0, 1.0, w, w]).unwrap();
+        let points = Net::new(2, 2, points).unwrap();
+        let net = NurbsSurface::new(ends(), ends(), points, Some(weights)).unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(net));
+        let slope = |u: f64| {
+            let low = 1.0 + (w - 1.0) * u;
+            w / (low * low)
+        };
+        for u in [-1e-9, -5e-10, -1e-12] {
+            let over = Extent2d::from_bounds(u, 0.25, 0.0, 0.5).unwrap();
+            let n = normal_run_on(&s, over).unwrap().z;
+            assert!(n.lo <= slope(0.0) && n.hi >= slope(u), "{u:e}: {n:?}");
+            assert!(n.lo > 0.0 && n.hi < 2.0 * slope(u), "{u:e}: {n:?}");
+        }
+        assert!(slope(-1e-9) > 1.2 * slope(0.0));
+        let over = Extent2d::from_bounds(-1.1e-8, 0.25, 0.0, 0.5).unwrap();
+        assert!(normal_run_on(&s, over).is_none());
+    }
+
+    /// A quarter of a cone on its net from `r` round to 1, and a copy one of whose corners is
+    /// off by `d`: near the pole its normal turns by about `d / r`, and the bound of a corner's fan
+    /// there holds that. At the pole itself there is no bound, and the copy is measured.
+    #[test]
+    fn a_fan_near_a_pole() {
+        let net = |r: f64, d: f64| {
+            let h = std::f64::consts::FRAC_1_SQRT_2;
+            let arc = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+            let mut ps: Vec<[f64; 3]> = (arc.iter())
+                .flat_map(|[x, y]| [r, 1.0].map(|r| [r * x, r * y, r]))
+                .collect();
+            ps[0][2] += d;
+            let u = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+            let v = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+            let weights = Net::new(3, 2, vec![1.0, 1.0, h, h, 1.0, 1.0]).unwrap();
+            NurbsSurface::new(u, v, Net::new(3, 2, ps).unwrap(), Some(weights)).unwrap()
+        };
+        let edge = Curve::Line(scx_curve::Line::new(Point3::new(0., 0., 0.), Vec3::X).unwrap());
+        let strip = Strip {
+            edge: &edge,
+            tol: 1e-6,
+            proved: true,
+            start: Point3::new(0., 0., 0.),
+            end: Point3::new(1., 0., 0.),
+            terms: crate::closure::EdgeTerms::of(&edge),
+        };
+        let side = |a: [f64; 2], b: [f64; 2]| Piece {
+            path: Path::Segment {
+                a: Point2::new(a[0], a[1]),
+                d: Point2::new(b[0], b[1]) - Point2::new(a[0], a[1]),
+            },
+            lo: 0.0,
+            hi: 1.0,
+            strip: Some(strip),
+        };
+        let pieces = [side([0.0, 0.0], [1.0, 0.0]), side([0.0, 1.0], [0.0, 0.0])];
+        let run = rect([0.0; 2], [1.0; 2]);
+        for r in [1e-1, 1e-2, 1e-3] {
+            let d = 1e-7;
+            let (own, copy) = (net(r, 0.0), net(r, d));
+            let patch = net_patch(&Affine::IDENTITY, &own, &copy, &run).unwrap();
+            let [own, copy] = [own, copy].map(|n| Surface::Nurbs(std::sync::Arc::new(n)));
+            let most = net_turn(&own, &pieces, &patch).unwrap();
+            let mut seen = 0.0_f64;
+            for p in &pieces {
+                for i in 0..=32 {
+                    let uv = match p.path {
+                        Path::Segment { a, d } => a + d * (f64::from(i) / 32.0),
+                        Path::Curve { .. } => panic!("a straight path"),
+                    };
+                    let n = |s: &Surface| s.normal(uv, [Approach::Above; 2]).unwrap().as_vec();
+                    seen = seen.max((n(&own) - n(&copy)).length());
+                }
+            }
+            assert!(seen > 0.1 * d / r, "{r}: {seen:e}");
+            assert!(most >= seen, "{r}: {most:e} of {seen:e}");
+            assert!(most <= 1e3 * d / r, "{r}: {most:e}");
+        }
+        let (own, copy) = (net(0.0, 0.0), net(0.0, 1e-7));
+        let patch = net_patch(&Affine::IDENTITY, &own, &copy, &run).unwrap();
+        let own = Surface::Nurbs(std::sync::Arc::new(own));
+        assert!(net_turn(&own, &pieces, &patch).is_none());
     }
 }

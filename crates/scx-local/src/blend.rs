@@ -36,7 +36,7 @@
 //!
 //! 1. by its *stored definition* ([`Identified::Stored`]): a procedural face carrying a
 //!    [`Definition::Blend`] is a round ([`RoundKind::Blend`]) when its net is certified
-//!    (a finite bound; else [`NotAFillet::Unproven`]) and a face on each support's surface
+//!    (a finite bound) or marked sampled (else [`NotAFillet::Unproven`]) and a face on each support's surface
 //!    lies beside it (else [`NotAFillet::SupportsNotBeside`]); the edges to those faces are
 //!    its rails, every other edge transverse. The definition is the round: no proof is run;
 //! 2. by the predicate above with `BL4`'s *certificate* ([`Identified::Certified`]): for a
@@ -113,8 +113,8 @@ pub enum NotAFillet {
     /// Its surface is not a cylinder, cone, torus, sphere or NURBS surface, nor a stored
     /// blend definition (planes, other procedural faces).
     Kind,
-    /// A stored blend definition whose net is not certified within its aim: the face is only
-    /// near the round, by a bound that may be infinite.
+    /// A stored blend definition whose net is neither certified within its aim nor marked
+    /// sampled: the face is only near the round, by a bound that may be infinite.
     Unproven {
         /// The net's bound, mm (infinite where a span is undecided).
         bound: f64,
@@ -404,6 +404,35 @@ fn read_chain(
         closed,
         how,
     }))
+}
+
+/// Whether `a` and `b` share an edge along the whole of which they are proved tangent within
+/// the pin's 5 degrees (module `nurbs`), as [`identify`] proves a rail beside a net. Two faces
+/// that share no edge are not.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`], and [`crate::LocalError::SeamProofExhausted`] where a proof runs
+/// out of work.
+pub fn smooth_between(
+    body: &Brep,
+    a: FaceId,
+    b: FaceId,
+    cx: &mut Cx<'_>,
+) -> Result<bool, LocalError> {
+    let face = body.face(a).ok_or(LocalRefusal::NoFace(a))?;
+    let mut budget = cx.budget();
+    let mut smooth = Ok(false);
+    for e in face.uses().map(scx_brep::Use::edge) {
+        if a != b && e.fins().any(|x| x.face == b) {
+            smooth = nurbs::tangent(body, e.id(), &mut budget, cx.stop);
+            if !matches!(smooth, Ok(false)) {
+                break;
+            }
+        }
+    }
+    cx.scratch.note_charged(budget.used());
+    smooth
 }
 
 /// `body` with every face of `chains` deleted and the gap closed by their supports: `LO5`'s
@@ -928,11 +957,13 @@ fn tangent_of(
 }
 
 /// A face carrying the stored blend `b`: a round by its definition, when its net is
-/// certified and its supports are the faces beside it. Its rails are the edges to a face
+/// certified or marked sampled and its supports are the faces beside it. Its rails are the edges to a face
 /// on a support's surface (its base's, moved by the net's `place`; [`on_support`]), every
 /// other edge is transverse. No tangency proof: the definition is the round.
 fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Local {
-    if !b.bound().is_finite() {
+    // a net marked sampled claims no bound (a held chamfer's, row PF1992), but its definition and
+    // supports are the blend's all the same; only one with neither a bound nor a mark is no blend
+    if !b.bound().is_finite() && b.base().sampled().is_none() {
         return Local::Not(NotAFillet::Unproven { bound: b.bound() });
     }
     let blend = b.base().blend();
@@ -991,8 +1022,10 @@ fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Local {
         return Local::Not(NotAFillet::SupportsNotBeside);
     }
     let [a, c] = sides;
+    // the definition's radius is in the lengths it was made in (row PF8767); under a map that
+    // is no similarity the section is no circle
     let radius = match blend.size() {
-        Size::Constant(r) => Some(r.mm()),
+        Size::Constant(r) => b.scale().map(|k| k * r.mm()),
         _ => None,
     };
     Local::Round(Box::new(Round {

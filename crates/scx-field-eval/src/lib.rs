@@ -18,6 +18,8 @@ pub use query::{Answer, QueryError};
 pub use regional::Regional;
 #[cfg(test)]
 mod conformance;
+mod distance;
+pub use distance::{DistanceWitness, ZeroDistance};
 mod enclosure;
 mod interference;
 mod lanes;
@@ -65,6 +67,7 @@ struct Frame {
 /// A reusable plan. The provider is queried by revision at evaluation time.
 pub struct Evaluator<'a> {
     packed: bool,
+    continuous_when_defined: bool,
     tape: Vec<(usize, Instruction, Id)>,
     frames: Vec<Frame>,
     provider: Option<&'a dyn Provider>,
@@ -90,6 +93,7 @@ impl<'a> Evaluator<'a> {
         }
         graph.validate()?;
         let mut tape = Vec::new();
+        let mut continuous_when_defined = true;
         let mut frames = Vec::new();
         let mut slots = BTreeMap::<(Id, usize), usize>::new();
         let mut stack = vec![Visit(graph.root, 0)];
@@ -171,10 +175,12 @@ impl<'a> Evaluator<'a> {
                 ),
             };
             slots.insert((id, frame), tape.len());
+            continuous_when_defined &= instruction.continuous_when_defined();
             tape.push((frame, instruction, id));
         }
         Ok((
             Self {
+                continuous_when_defined,
                 packed: !tape
                     .iter()
                     .any(|(_, op, _)| matches!(op, Instruction::External(..))),

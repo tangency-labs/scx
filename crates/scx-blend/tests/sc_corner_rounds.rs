@@ -475,7 +475,20 @@ fn a_and_b_give(bx: &Brep, r: f64, taken: TakenWhole, v: f64, n: Option<usize>, 
         if let Some(n) = n {
             assert_eq!(faces(out), n, "{what}");
         }
-        assert_eq!(got.done.report.warnings, want, "{what}");
+        // A film a round's intersection leaves out names what its amount owes (PF7597): at R30.93,
+        // where R2's sliver under the resolution lies between a round and a plane, and nowhere else.
+        let film = Warning {
+            entity: Entity::Region(scx_brep::RegionId::from_raw(0)),
+            kind: WarningKind::Sampled {
+                owed: scx_num::cert::Owed::FilmLocal,
+            },
+        };
+        let warned: Vec<_> = (r == 30.93)
+            .then_some(film)
+            .into_iter()
+            .chain(want.clone())
+            .collect();
+        assert_eq!(got.done.report.warnings, warned, "{what}");
     }
 }
 

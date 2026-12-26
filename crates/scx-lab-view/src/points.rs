@@ -90,7 +90,7 @@ impl Points {
 #[must_use]
 pub fn status_text(p: &TestPoint) -> String {
     use scx_lab::points::Expect;
-    match &p.expect {
+    let mut text = match &p.expect {
         Expect::Match => "matches the pin".to_string(),
         Expect::Ahead => "scx ahead of the pin".to_string(),
         Expect::Known(a) => {
@@ -112,7 +112,12 @@ pub fn status_text(p: &TestPoint) -> String {
             "a corner of free shape, held to its tangency, not to the pin's corner".to_string()
         }
         Expect::Refused(r) => format!("nothing to build ({}): the pin's miss (docs/12)", r.name),
+    };
+    // a branch's CI run skips it (PF8070)
+    if p.full_only {
+        text.push_str(", full runs only");
     }
+    text
 }
 
 /// A truth point's comparison (PF6093), a line each: the truth and its docs/12 entry, scx's

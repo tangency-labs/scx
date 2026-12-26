@@ -13,8 +13,10 @@ or walled round's exact net is the same under both arms and is not marked.
 The site is also the net of a crease ring's round (`scx-blend` `crease_ring`, row PF3782: a
 round at a boss's foot whose rail runs off the other face): the net's crossings with the faces
 beside it choose the round's loops (one arc, a pair across the seam, a dip, a far cut, or a
-refusal), so under Prove and Defer it is certified and under Sample it is the same sampled fit,
-the round's uses and the creases recorded `Basis::Decided` and the operation noted. Its test in
+refusal), so under Prove and Defer it is certified. Under Sample the round is traced by samples
+(`Owed::SampledTrace`, row PF7140) and its net is the sampled fit on that trace, under the trace's
+kind; this kind is the net's where the trace's fork keeps the certified one. The round's uses, the
+creases and the loop's vertices are recorded `Basis::Decided` and the operation noted. Its test in
 all three modes, either side of both changes of topology, is
 `scx-blend` `lean_boss_round_past_rod_end`.
 Twin: scx-difftest::t_fillets::a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only

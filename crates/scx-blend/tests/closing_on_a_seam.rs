@@ -11,11 +11,12 @@
 
 use scx_blend::{BlendAsk, Chain, Size, blend, trace};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -108,8 +109,9 @@ fn mass(b: &Brep) -> f64 {
     .value
 }
 
-/// Every placement builds the one round: a solid under the full contract, nothing sampled, of
-/// the volume integrated on its own.
+/// Every placement builds the one round: a solid under the full contract, of the volume
+/// integrated on its own. At every placement and radius its net has spans that stopped at the
+/// bisection floor: its two rails say so (row `PF8087`), and nothing else is sampled.
 #[test]
 fn a_round_closing_on_a_pipes_seam_is_the_round_off_it() {
     for (name, main, branch) in placements() {
@@ -128,7 +130,11 @@ fn a_round_closing_on_a_pipes_seam_is_the_round_off_it() {
                 assert_eq!(report.class, Class::Solid, "{name}, r {r}: {report:?}");
                 scx_check::contract(out, cx, Contacts::Refused).unwrap();
             });
-            assert!(sampled_warnings(out).is_empty(), "{name}, r {r}");
+            let owed: Vec<_> = sampled_warnings(out).iter().map(|w| w.kind).collect();
+            let floor = WarningKind::Sampled {
+                owed: Owed::NetSpanFloor,
+            };
+            assert_eq!(owed, [floor; 2], "{name}, r {r}");
             let got = mass(out);
             assert!((got - v).abs() < 1e-7, "{name}, r {r}: {got}, {v}");
         }

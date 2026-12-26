@@ -18,13 +18,14 @@ use std::sync::Arc;
 
 use scx_blend::rolling_corner::RollingBallWhy;
 use scx_blend::{
-    BlendAsk, BlendOptions, CornerChoice, FillError, InsertError, SetBack, Size, TurnChoice,
-    blend_with,
+    BlendAsk, BlendOptions, Chamfer, CornerChoice, CornerError, FillError, InsertError, SetBack,
+    SetbackWhy, Size, TurnChoice, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Class, Scope};
 use scx_num::budget::Stop;
+use scx_num::fmath;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::KnotVector;
@@ -515,40 +516,33 @@ fn a_setback_asked_at_an_ls_inside_corner_is_the_planes_on_its_twin() {
     }
 }
 
-/// An L's inside corner whose one edge is shorter than the radius and ends at another round:
-/// no ball swings there, and the planes mitre, as does the twin put on its planes. On the nets
-/// themselves the mitre is asked too, not a fill, and is refused by name: the rounds touch at
-/// the foot of the corner, a contact not traced (row `PF7426`).
+/// An L's inside corner whose one edge, `short` long, is shorter than the radius and ends at
+/// another round: no ball swings there, and the two rounds mitre, on nets as on planes (row
+/// `PF7426`). The inside mitre takes what two rounds share once more and the outside one once
+/// less, so the three take their strips alone. Before, the twin was refused with promotion off:
+/// the short round was traced half its side face past the corner, and the rounds' rails cross 4
+/// past it.
 #[test]
-fn a_short_round_about_an_inside_corner_mitres_or_is_refused_by_name() {
-    let l = [
-        [0.0, 0.0],
-        [40.0, 0.0],
-        [40.0, 20.0],
-        [20.0, 20.0],
-        [20.0, 23.0],
-        [0.0, 23.0],
-    ];
-    let body = extrude_xy(polygon(&l), vec![], 0.0, 40.0);
-    let net = twin(&body);
-    let edges = [[30.0, 20.0, 40.0], [20.0, 21.5, 40.0], [10.0, 23.0, 40.0]];
-    let run = |on: &Brep, promote| {
-        rounded(
-            on,
-            &[(&edges, R)],
-            Proofs::Sample,
-            promote,
-            TurnChoice::Auto,
-        )
-    };
-    let want = run(&body, true).unwrap();
-    let got = run(&net, true).unwrap();
-    held("short", &got, want.faces().count(), vol(&want));
-    let refused = run(&net, false);
-    assert!(
-        matches!(refused, Err(InsertError::Mitre { .. })),
-        "{refused:?}"
-    );
+fn a_short_round_about_an_inside_corner_mitres_on_its_twin_as_on_planes() {
+    for short in [1.0, 3.0] {
+        let end = 20.0 + short;
+        let l = [
+            [0.0, 0.0],
+            [40.0, 0.0],
+            [40.0, 20.0],
+            [20.0, 20.0],
+            [20.0, end],
+            [0.0, end],
+        ];
+        let body = extrude_xy(polygon(&l), vec![], 0.0, 40.0);
+        let edges = [
+            [30.0, 20.0, 40.0],
+            [20.0, 20.0 + 0.5 * short, 40.0],
+            [10.0, end, 40.0],
+        ];
+        let want = 40.0 * (800.0 + 20.0 * short) - (40.0 + short) * strip();
+        as_planes("short", &body, &edges, 11, want);
+    }
 }
 
 /// The rolling ball asked at a cube's corner is Auto's there, on the twin as on planes, promotion
@@ -601,6 +595,375 @@ fn a_rolling_ball_asked_on_a_twin_is_the_planes() {
                 ),
                 "{proofs:?} {promote}: {unlike:?}"
             );
+        }
+    }
+}
+
+/// The chamfers of `d` at `edges` of the L on planes and on its twin, in both modes, with
+/// promotion and without.
+fn chamfered_as_planes(
+    name: &str,
+    d: f64,
+    pick: &dyn Fn(&Brep) -> Vec<EdgeId>,
+    want: (usize, f64),
+) {
+    let body = ell();
+    let net = twin(&body);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (on, promote) in [(&body, true), (&net, true), (&net, false)] {
+            let asks = [BlendAsk {
+                edges: pick(on),
+                size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                section: Section::Chord,
+            }];
+            let label = format!("{name} {d}, {proofs:?}, promote {promote}");
+            let got = asked(on, &asks, &BlendOptions::default(), proofs, promote)
+                .unwrap_or_else(|e| panic!("{label}: {e}"));
+            held(&label, &got, want.0, want.1);
+        }
+    }
+}
+
+/// The L's inside upright chamfered with the two top edges at its end (row `PF7426`): the top
+/// chamfers run on over the upright's wedge until all three meet. By slices at depth `t`: above
+/// `d` the top pair takes `40 s + s^2`, `s = d - t`, `d^3 / 3 + 20 d^2` in all; the wedge, `d^2 / 2`
+/// in section, is cut back to a triangle of legs `2 (t - d)` short over the next `d / 2`, so adds
+/// `d^2 / 2` over `40 - 3 d / 2` and `d^3 / 6` more. The sum is `48000 - 11 d^3 / 12`. Before, the
+/// twin was refused: its top nets end at their rails, short of where the three meet.
+#[test]
+fn chamfers_of_both_convexities_on_an_ls_twin_mitre_as_on_planes() {
+    let edges = [INNER[0], INNER[1], [20.0, 20.0, 20.0]];
+    for d in [1.0, 4.0, 7.0] {
+        let want = 48000.0 - 11.0 / 12.0 * d * d * d;
+        let pick = |b: &Brep| edges.iter().map(|p| edge_at(b, *p)).collect();
+        chamfered_as_planes("three", d, &pick, (11, want));
+    }
+}
+
+/// All the L's edges chamfered. Within `d` of each end the outline is set in by `s` and its five
+/// outside uprights cut, `(1200 - 160 s + 4 s^2) - 5 (d - 2 s)^2 / 2` in section (the last while
+/// `2 s < d`); between, `1200 - 5 d^2 / 2 + d^2 / 2`, short by `d^3 / 12` at each end where the
+/// inside wedge is cut back.
+#[test]
+fn every_edge_of_an_ls_twin_chamfered_is_the_planes() {
+    let d = 4.0;
+    let cube = d * d * d;
+    let end = 1200.0 * d - 80.0 * d * d + 4.0 / 3.0 * cube - 5.0 / 12.0 * cube;
+    let middle = (40.0 - 2.0 * d) * (1200.0 - 2.0 * d * d) - cube / 6.0;
+    let want = 2.0 * end + middle;
+    let pick = |b: &Brep| b.edges().map(scx_brep::Edge::id).collect();
+    chamfered_as_planes("every", d, &pick, (26, want));
+}
+
+/// The Gauss points and weights of order 5 on `[-1, 1]`.
+const GAUSS: [(f64, f64); 5] = [
+    (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
+    (-0.538_469_310_105_683, 0.478_628_670_499_366_5),
+    (0.0, 0.568_888_888_888_888_9),
+    (0.538_469_310_105_683, 0.478_628_670_499_366_5),
+    (0.906_179_845_938_664, 0.236_926_885_056_189_1),
+];
+
+/// The integral of `f` between each two neighbours of `at` (sorted here), by [`GAUSS`].
+fn over(mut at: Vec<f64>, f: &dyn Fn(f64) -> f64) -> f64 {
+    at.sort_by(f64::total_cmp);
+    at.windows(2)
+        .map(|w| {
+            let (m, h) = (0.5 * (w[0] + w[1]), 0.5 * (w[1] - w[0]));
+            h * GAUSS.iter().map(|(x, g)| g * f(m + h * x)).sum::<f64>()
+        })
+        .sum()
+}
+
+/// The cube less a post of radius 40 about `(60, 20)` past `y = 20`: at `(20, 20)` a plane wall
+/// and a round one stand square, as at the L's inside corner.
+fn bent() -> Brep {
+    let post = crate::sc::common(
+        &crate::sc::cylinder([60.0, 20.0, -1.0], [0.0, 0.0, 1.0], 40.0, 42.0),
+        &block([0.0, 20.0, -2.0], [90.0, 60.0, 60.0]),
+    );
+    cut(&cube(), &post)
+}
+
+/// The volume of [`bent`] with its three edges at `(20, 20, 40)` chamfered `d`, with no kernel:
+/// slices at depth `t`, strips in `y`. The top chamfers are the plane `d - t` in from the plane
+/// wall and the cone `d - t` in from the round one, both run on past the walls; the upright's is
+/// the plane through its two rails, `(ax, 20)` and `(bx, by)`.
+fn bent_chamfered(d: f64, ax: f64, [bx, by]: [f64; 2]) -> f64 {
+    let round = |r: f64, y: f64| 60.0 - (r * r - (y - 20.0) * (y - 20.0)).sqrt();
+    let slice = |t: f64| {
+        let s = d - t;
+        let strip = |y: f64| {
+            let wall = if y > 20.0 { round(40.0, y) } else { 40.0 };
+            let filled = if y > 20.0 && y < by {
+                wall.max(ax + (bx - ax) * (y - 20.0) / (by - 20.0))
+            } else {
+                wall
+            };
+            if y > 20.0 - s {
+                filled.min(round(40.0 + s, y))
+            } else {
+                filled
+            }
+        };
+        let mut at: Vec<f64> = (0..=60)
+            .map(|i| 20.0 - d + 0.05 * d * f64::from(i))
+            .collect();
+        at.extend([0.0, 20.0, by, (20.0 - s).min(40.0), 40.0]);
+        over(at, &strip)
+    };
+    let mut at: Vec<f64> = (0..=32).map(|i| d / 16.0 * f64::from(i)).collect();
+    at.push(40.0);
+    over(at, &slice)
+}
+
+/// Chamfers of both convexities where one wall is round (row `PF7426`): on the exact faces the
+/// three run on until they meet, and take what the slices say, the upright's rails `d` along
+/// each wall. On nets, promoted or not, they are refused by name: a chamfer beside a curved net
+/// is cut to another size there (row `PF6008`).
+#[test]
+fn chamfers_of_both_convexities_at_a_round_wall_take_what_the_slices_say() {
+    let body = bent();
+    let net = twin(&body);
+    let edges = [
+        [30.0, 20.0, 40.0],
+        [60.0 - 1500.0_f64.sqrt(), 30.0, 40.0],
+        [20.0, 20.0, 20.0],
+    ];
+    for d in [2.0, 4.0] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            for (on, promote) in [(&body, true), (&net, true), (&net, false)] {
+                let asks = [BlendAsk {
+                    edges: edges.iter().map(|p| edge_at(on, *p)).collect(),
+                    size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                    section: Section::Chord,
+                }];
+                let label = format!("bent {d}, {proofs:?}, promote {promote}");
+                let got = asked(on, &asks, &BlendOptions::default(), proofs, promote);
+                if core::ptr::eq(on, &raw const net) {
+                    let named = matches!(
+                        got,
+                        Err(InsertError::CornerSolve {
+                            cause: CornerError::ChamferOnNet { .. },
+                            ..
+                        })
+                    );
+                    assert!(named, "{label}: {:?}", got.map(|b| vol(&b)));
+                    continue;
+                }
+                let got = got.unwrap_or_else(|e| panic!("{label}: {e}"));
+                // the upright's rails end on the foot, clear of the cube's own corners
+                let feet: Vec<_> = got
+                    .vertices()
+                    .map(scx_brep::Vertex::point)
+                    .filter(|p| p.z.abs() < 1e-9 && p.x < 30.0 && p.y < 30.0 && p.x > 1.0)
+                    .collect();
+                let [a, b] = feet[..] else {
+                    panic!("{label}: {feet:?}")
+                };
+                let (a, b) = if a.y < b.y { (a, b) } else { (b, a) };
+                assert!((a.y - 20.0).abs() < 1e-9, "{label}: {a:?}");
+                held(&label, &got, 11, bent_chamfered(d, a.x, [b.x, b.y]));
+            }
+        }
+    }
+}
+
+/// The pyramid on the base corners `base` at `z = 0`, in order, its apex at `(0, 0, h)`.
+fn pyramid(base: &[[f64; 2]], h: f64) -> Brep {
+    let n = base.len();
+    let mut at: Vec<_> = base.iter().map(|[x, y]| Point3::new(*x, *y, 0.0)).collect();
+    at.push(Point3::new(0.0, 0.0, h));
+    let mut rings = vec![(0..n).rev().collect::<Vec<_>>()];
+    rings.extend((0..n).map(|i| vec![i, (i + 1) % n, n]));
+    crate::corner_style::solid(&at, &rings)
+}
+
+/// `n` corners of a regular base about the origin, its sides `d` from it.
+fn regular(n: usize, d: f64) -> Vec<[f64; 2]> {
+    let step = PI / n as f64;
+    (0..n)
+        .map(|i| {
+            let (s, c) = fmath::sin_cos(step * (2 * i + 1) as f64);
+            [d / fmath::cos(step) * c, d / fmath::cos(step) * s]
+        })
+        .collect()
+}
+
+/// The apex edges of [`pyramid`] rounded `r` with the corner style `corner`.
+fn apex_rounded(
+    (on, base, h): (&Brep, &[[f64; 2]], f64),
+    r: f64,
+    corner: CornerChoice,
+    proofs: Proofs,
+    promote: bool,
+) -> Result<Brep, InsertError> {
+    let edges = base
+        .iter()
+        .map(|[x, y]| edge_at(on, [0.5 * x, 0.5 * y, 0.5 * h]))
+        .collect();
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }];
+    let opts = BlendOptions {
+        corner,
+        ..BlendOptions::default()
+    };
+    asked(on, &asks, &opts, proofs, promote)
+}
+
+/// What rounding the apex edges of a pyramid by `r` leaves, its base a regular `n`-gon with
+/// sides `h` from the centre, `h` its height (so its sides lean 45 degrees). One ball touches all
+/// the sides, `r sqrt(2)` under the apex. Past the planes square to the edges through its centre,
+/// each edge loses the strip between its two sides and the round, to the base, which cuts it at
+/// a slant (so its length is the one at the strip's centroid). Nearer the apex the sides' kites
+/// about the ball stand on its centre, `r / 3` times their area, less the ball's part, `r^3 / 3`
+/// times the spherical polygon of the sides' normals.
+fn rounded_pyramid(n: usize, h: f64, r: f64) -> f64 {
+    let half = PI / n as f64;
+    let base = n as f64 * h * h * fmath::tan(half);
+    // the edges' lean: `h` high over the base's corners, `h / cos(half)` out
+    let out = h / fmath::cos(half);
+    let edge = (h * h + out * out).sqrt();
+    // half the turn of the normal over an edge
+    let turn = fmath::asin(fmath::sin(half) / 2.0_f64.sqrt());
+    let (kite, sector) = (fmath::tan(turn), turn);
+    // the centroid's distance in from the edge, over the kite less the sector
+    let deep = 1.0 / fmath::cos(turn);
+    let of_kite = (deep + fmath::tan(turn) * fmath::sin(turn)) / 3.0;
+    let of_sector = deep - 2.0 * fmath::sin(turn) / (3.0 * turn);
+    let strip = (kite - sector) * r * r;
+    let inward = (kite * of_kite - sector * of_sector) / (kite - sector) * r;
+    // from the edge's foot of the ball's centre to the base
+    let first = r * 2.0_f64.sqrt() * h / edge;
+    let long = edge - first - inward * out / h;
+    // each side's kite has its right angles at the feet on the edges
+    let foot = r * kite;
+    let kites = n as f64 * first * foot;
+    // the angle of each side at the apex, and the polygon's
+    let angle = 2.0 * fmath::asin(h * fmath::tan(half) / edge);
+    let polygon = 2.0 * PI - n as f64 * angle;
+    let apex = r / 3.0 * kites - r * r * r / 3.0 * polygon;
+    base * h / 3.0 - n as f64 * strip * long - apex
+}
+
+/// A pyramid's apex, all its edges rounded alike, on a twin (row `PF7984`): one ball touches all
+/// the sides, so Auto and the rolling ball give it on the nets as on planes, promotion or not.
+/// Before, Auto filled the twin's corner (17 faces, 1324.380988 for the square base of 20 and
+/// `r` 1.5) and the rolling ball was refused there for its shape.
+#[test]
+fn a_pyramids_apex_on_its_twin_is_the_planes_ball() {
+    for (n, r) in [(4, 0.5), (4, 1.5), (4, 3.0), (5, 1.5)] {
+        let (base, h) = (regular(n, 10.0), 10.0);
+        let body = pyramid(&base, h);
+        let net = twin(&body);
+        let want = rounded_pyramid(n, h, r);
+        for corner in [CornerChoice::Auto, CornerChoice::RollingBall] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                for (on, promote) in [(&body, true), (&net, true), (&net, false)] {
+                    let label = format!("{n} sides, r {r}, {corner:?}, {proofs:?}, {promote}");
+                    let got = apex_rounded((on, &base, h), r, corner, proofs, promote)
+                        .unwrap_or_else(|e| panic!("{label}: {e}"));
+                    held(&label, &got, 2 * n + 2, want);
+                }
+            }
+        }
+    }
+}
+
+/// The pyramid on an oblong base has no one ball: two and the round of the ridge between them,
+/// 631.765288105 by the edges' strips, the sides' prisms on the two centres and the ridge's axis,
+/// and the balls' sectors, with no kernel (`bug:oblong-pyramid-apex-filled`: the pin fills it),
+/// on planes and on a twin put on its planes (row `PF7984`). On the nets themselves they are not
+/// built (row `PF7985`): the rolling ball is refused there for the nets, not given the fill. The
+/// setback asked is the same fill everywhere.
+#[test]
+fn an_oblong_pyramids_apex_on_its_twin_is_the_planes_ridge() {
+    let (base, h) = (
+        [[10.0, 6.0], [-10.0, 6.0], [-10.0, -6.0], [10.0, -6.0]],
+        8.0,
+    );
+    let body = pyramid(&base, h);
+    let net = twin(&body);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let run = |on, corner, promote| apex_rounded((on, &base, h), 1.5, corner, proofs, promote);
+        let ridge = run(&body, CornerChoice::Auto, true).unwrap();
+        let fill = run(&body, CornerChoice::Setback, true).unwrap();
+        held("planes", &ridge, 12, 631.765_288_105);
+        assert!((vol(&ridge) - vol(&fill)).abs() > 0.05);
+        for corner in [CornerChoice::Auto, CornerChoice::RollingBall] {
+            let got = run(&net, corner, true).unwrap();
+            held("ridge", &got, 12, 631.765_288_105);
+        }
+        let refused = run(&net, CornerChoice::RollingBall, false);
+        assert!(
+            matches!(
+                refused,
+                Err(InsertError::ViaSetback {
+                    why: SetbackWhy::NotPlanar,
+                    ..
+                })
+            ),
+            "{proofs:?}: {:?}",
+            refused.map(|b| vol(&b))
+        );
+        for promote in [true, false] {
+            let got = run(&net, CornerChoice::Setback, promote).unwrap();
+            held("fill", &got, fill.faces().count(), vol(&fill));
+        }
+    }
+}
+
+/// Which face of the body is first does not decide what an apex is (row `PF7984`, t2 1247Y): the
+/// square pyramid with one side leaning more by `near` times about the tolerance, its sides made in every
+/// order of a first and a last, on nets, and with two of them left planes. One ball at `near` 1;
+/// at 40 the setback's fill, as before, and the rolling ball refused for the nets.
+#[test]
+fn an_apexs_ball_does_not_depend_on_the_order_of_its_faces() {
+    let (h, r) = (10.0, 1.0);
+    let approx = Document::default().resolution().approx().mm();
+    for near in [1.0, 40.0] {
+        let a = 1.0 + near * 1.08 * 2.0_f64.sqrt() * approx;
+        let base = [[h, -a * h], [h, h], [-h, h], [-h, -a * h]];
+        let mut at = base.map(|[x, y]| Point3::new(x, y, 0.0)).to_vec();
+        at.push(Point3::new(0.0, 0.0, h));
+        let mut first = None;
+        for (k, order) in [[0, 1, 2, 3], [2, 3, 1, 0], [1, 3, 0, 2], [3, 0, 2, 1]]
+            .into_iter()
+            .enumerate()
+        {
+            let mut rings: Vec<_> = order.map(|i| vec![i, (i + 1) % 4, 4]).to_vec();
+            rings.push(vec![3, 2, 1, 0]);
+            let body = crate::corner_style::solid(&at, &rings);
+            let planes: Vec<_> = body.faces().map(scx_brep::Face::id).take(2).collect();
+            for keep in [vec![], planes] {
+                let on = scx_bodyq::nurbs_twin(&body, &keep).unwrap().body;
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let run = |corner| apex_rounded((&on, &base, h), r, corner, proofs, false);
+                    let label = format!("{near}, order {k}, {} planes, {proofs:?}", keep.len());
+                    let got = run(CornerChoice::Auto).unwrap_or_else(|e| panic!("{label}: {e}"));
+                    let v = *first.get_or_insert_with(|| vol(&got));
+                    held(&label, &got, if near == 1.0 { 10 } else { 17 }, v);
+                    let ball = run(CornerChoice::RollingBall);
+                    if near == 1.0 {
+                        held(&label, &ball.unwrap(), 10, v);
+                    } else {
+                        assert!(
+                            matches!(
+                                ball,
+                                Err(InsertError::ViaSetback {
+                                    why: SetbackWhy::NotPlanar,
+                                    ..
+                                })
+                            ),
+                            "{label}: {:?}",
+                            ball.map(|b| vol(&b))
+                        );
+                    }
+                }
+            }
         }
     }
 }

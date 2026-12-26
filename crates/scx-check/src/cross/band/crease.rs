@@ -45,6 +45,11 @@
 //!
 //! - **Apart**: the enclosure of `h` over it misses `R`. No common point has its
 //!   parameters there.
+//! - **Aside** (row `PF7708`): the flat face is a plane, and the parameters on it of the cell's
+//!   image are proved outside that face, by its own cell test. A common point `S(x) = P(y)` has
+//!   `y` among them, and no point of the plane's face is there. The heights alone say nothing
+//!   past an end of the edge, where the net runs on through the plane beside the plane's face
+//!   (a shell's rim past the corner of a cavity wall).
 //! - **Outside**: the face's own cell test proves it outside the face (`Face::side_of_cell`).
 //!   No point of the face is there.
 //! - **At an end**: its image's box lies within the allowance of an end of the shared edge.
@@ -64,6 +69,14 @@
 //!   the face's boundary. Where that is within the allowance no common point of the cell
 //!   scores past it (`sd` is at most the distance to any boundary point).
 //!
+//!   *Past an end* (row `PF7708`). Where `T` is the whole edge and `l` over the cell still runs
+//!   past `l(p(T))` by at most `m`, take `w` with `l(w) = 1`: some `r = m' w`, `|m'| <= m`,
+//!   brings `x + r` back within the range, so `x = p(t) + s d - r`, exactly. The segment from
+//!   `p(t)` to `x` lies in `H` as before, and `|s| g <= e + m |n . J w|`, `|S(x) - S(p(t))| <=
+//!   |s| |J d| + m |J w|`. With `m = 0` this is the bound above. A round whose edge is a whole
+//!   side of its box is so decided in a few cells: its box ends where the pcurve does, to the
+//!   rounding of the two, and the cells there were halved down to the corner's allowance.
+//!
 //! No common point of the faces then has a score past the allowance: the pair holds no
 //! crossing, decided from certified enclosures before the intersector is called. Nothing here
 //! reads the crease's angle; `e |J d| / g` is the crease's `e / sin theta`, the band's
@@ -77,10 +90,11 @@
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
-use scx_brep::{EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide};
+use scx_brep::{CellSides, EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::Budget;
 use scx_num::extent2d::Extent2d;
+use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -95,6 +109,20 @@ use crate::gaps::trim_bound_charged;
 /// as before. A choice of method (the cells are a proof search; a cell left is never
 /// decided by default).
 const MAX_CELLS: usize = 4096;
+
+/// The most cells a pair is cut into where the proof is tried before the side bands of an edge
+/// they could band ([`Cells::Few`]): some levels of halving at each of the edge's two corners. A
+/// choice of method: a pair not decided within it is banded and asked as it was.
+const FEW_CELLS: usize = 160;
+
+/// How far [`plane_crease_clean`] cuts a pair before it is left to the search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::cross) enum Cells {
+    /// [`MAX_CELLS`]: the search it spares is the dearer.
+    Most,
+    /// [`FEW_CELLS`]: before the bands of an edge along a side.
+    Few,
+}
 
 /// How many times the parameter range about a cell's nearest edge point is doubled while
 /// looking for one whose ends bracket the cell ("Beside the edge"). A search over a stated
@@ -238,6 +266,29 @@ pub(in crate::cross) fn has_flat<'a>(
     faces.into_iter().any(plane) || plane_and_wall(faces, allowed, kept).is_some()
 }
 
+/// Whether the pair is a flat net and a net that is not flat: the crease proof is then tried at
+/// the first ask its bands leave, as for a plane and a net. Two flat nets are left out: their
+/// bands and cheap asks decide them for less.
+pub(in crate::cross) fn flat_beside_curved<'a>(
+    faces: [Face<'a>; 2],
+    allowed: f64,
+    kept: &mut BTreeMap<FaceId, Kept<'a>>,
+) -> bool {
+    let [a, b] = faces;
+    let mut flat = |f: Face<'a>| {
+        let net = net_of(f.surface())?;
+        let h = (*kept
+            .entry(f.id())
+            .or_insert_with(|| Kept::new(f.surface()))
+            .heights
+            .get_or_init(|| Heights::of(net)))?;
+        Some(h.range.hi - h.range.lo < allowed)
+    };
+    // A net with no height reading is not flat.
+    let nets = [a, b].iter().all(|f| net_of(f.surface()).is_some());
+    nets && flat(a).unwrap_or(false) != flat(b).unwrap_or(false)
+}
+
 /// An enclosure of `n . S` over `over` for the net `net` of `surface`, `h` its [`Heights`]: the
 /// hull of its control points' heights, which holds every point over its domain (positive
 /// weights), and, where a pcurve's enclosure runs out of the domain, as far again as the height
@@ -327,6 +378,7 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
     allowed: f64,
     zone: f64,
     kept: &mut BTreeMap<FaceId, Kept<'a>>,
+    most: Cells,
     budget: &mut Budget,
 ) -> bool {
     if shared.is_empty() || allowed.is_nan() || allowed <= 0.0 {
@@ -378,6 +430,14 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
     if !r.is_finite() {
         return false;
     }
+    let mut aside = match flat {
+        Surface::Plane(p) => Some(Aside::of(plane_face, p.frame())),
+        _ => None,
+    };
+    let most = match most {
+        Cells::Most => MAX_CELLS,
+        Cells::Few => FEW_CELLS,
+    };
     let creases: Option<Vec<Crease<'_>>> = shared
         .iter()
         .map(|&e| crease(face, plane_face, e, r, n_len, zone, allowed, budget))
@@ -389,7 +449,18 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
     // knot-span height and derivative bounds, keeping the original face
     // for the pcurves and the side of each cell.
     let mut decide = |s: &Surface, along: &mut AlongKept<'_>| {
-        cells(face, s, along, uv, n, r, &creases, allowed, budget)
+        cells(
+            face,
+            s,
+            along,
+            uv,
+            (n, r),
+            aside.as_mut(),
+            &creases,
+            allowed,
+            most,
+            budget,
+        )
     };
     if let Surface::Procedural(p) = surface {
         let Some(n) = p.exact_shared_net() else {
@@ -528,25 +599,62 @@ pub(super) fn nodes_of(pcurve: &Curve2, (t0, t1): (f64, f64)) -> Vec<(f64, Point
         .collect()
 }
 
-/// Whether every cell of `uv` is decided (module doc, "The proof"), within [`MAX_CELLS`] and
-/// the budget (one unit a cell).
+/// A plane's face and the frame its parameters are read in ("Aside").
+struct Aside<'a> {
+    sides: CellSides<'a>,
+    origin: Point3<Ivl>,
+    x: Vec3<Ivl>,
+    y: Vec3<Ivl>,
+}
+
+impl<'a> Aside<'a> {
+    fn of(face: Face<'a>, frame: &Frame) -> Self {
+        let lift = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
+        let o = frame.origin();
+        Self {
+            sides: face.cell_sides(),
+            origin: Point3::new(Ivl::from(o.x), Ivl::from(o.y), Ivl::from(o.z)),
+            x: lift(frame.x().as_vec()),
+            y: lift(frame.y().as_vec()),
+        }
+    }
+
+    /// Whether every point of the plane in the box `image` is proved outside the face: its
+    /// parameters `u, v` solve `p - origin = u x + v y`, dotted with `x` and `y` (the frame's
+    /// axes as stored, read neither as unit nor as square to each other).
+    fn misses(&mut self, &[x, y, z]: &[Ivl; 3]) -> bool {
+        let p = Point3::new(x, y, z) - self.origin;
+        let (px, py) = (p.dot(self.x), p.dot(self.y));
+        let (xx, xy, yy) = (self.x.dot(self.x), self.x.dot(self.y), self.y.dot(self.y));
+        let det = xx * yy - xy * xy;
+        let u = (px * yy - py * xy).div_ulp(det);
+        let v = (py * xx - px * xy).div_ulp(det);
+        Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)
+            .is_some_and(|cell| self.sides.side_of(cell) == Some(UvSide::Outside))
+    }
+}
+
+/// Whether every cell of `uv` is decided (module doc, "The proof"), within `most` cells and
+/// the budget (one unit a cell). `n` and `r` are the plane's normal and heights, `aside` the
+/// plane's face where it is a plane's.
 #[allow(clippy::too_many_arguments)]
 fn cells(
     face: Face<'_>,
     surface: &Surface,
     kept: &mut AlongKept<'_>,
     uv: Extent2d,
-    n: Vec3,
-    r: Ivl,
+    (n, r): (Vec3, Ivl),
+    mut aside: Option<&mut Aside<'_>>,
     creases: &[Crease<'_>],
     allowed: f64,
+    most: usize,
     budget: &mut Budget,
 ) -> bool {
     let mut stack = vec![uv];
     let mut count = 0usize;
     while let Some(cell) = stack.pop() {
         count += 1;
-        if count > MAX_CELLS || budget.charge(1).is_err() {
+        if count > most || budget.charge(1).is_err() {
             return false;
         }
         // The same bits as `surface.along(n, cell)`, its whole knot spans kept.
@@ -565,6 +673,9 @@ fn cells(
             Ivl::new(image.y_min(), image.y_max()),
             Ivl::new(image.z_min(), image.z_max()),
         ];
+        if aside.as_mut().is_some_and(|a| a.misses(&image)) {
+            continue;
+        }
         // At an end: every point of the cell within the allowance of a boundary point.
         if creases
             .iter()
@@ -675,26 +786,46 @@ fn beside(surface: &Surface, c: &Crease<'_>, cell: Extent2d, n: Vec3, allowed: f
         }
         let (ga, gb) = (g(ta), g(tb));
         let bracketed = (ga.hi < lc.lo && lc.hi < gb.lo) || (gb.hi < lc.lo && lc.hi < ga.lo);
-        if !bracketed {
-            if ta <= t0 && tb >= t1 {
+        let past = if bracketed {
+            0.0
+        } else if ta <= t0 && tb >= t1 {
+            // The whole edge: how far the cell runs past the nearer way round ("Past an end").
+            let over = |lo: Ivl, hi: Ivl| {
+                (Ivl::from(lo.hi) - Ivl::from(lc.lo))
+                    .hi
+                    .max((Ivl::from(lc.hi) - Ivl::from(hi.lo)).hi)
+                    .max(0.0)
+            };
+            let (lo, hi) = if ga.lo <= gb.lo { (ga, gb) } else { (gb, ga) };
+            if lo.hi > hi.lo {
                 return false;
             }
+            let m = over(lo, hi);
+            // Sizing only: a cell that runs past by more than the allowance at the node's speed
+            // is not decided, and is not enclosed to learn it.
+            let jet = surface.jet::<1>(at, [Approach::Above; 2]);
+            let reach = [jet.get(1, 0), jet.get(0, 1)].map(|v| v.map_or(0.0, Vec3::length));
+            if m.is_nan() || m * (reach[0] * d.y.abs()).max(reach[1] * d.x.abs()) > allowed {
+                return false;
+            }
+            m
+        } else {
             continue;
-        }
-        return held(surface, c, cell, (ta, tb), n, d, allowed);
+        };
+        return held(surface, c, cell, (ta, tb), n, (d, past), allowed);
     }
     false
 }
 
-/// The bound of "Beside the edge" over the range `(ta, tb)` that brackets `cell` along `d`:
-/// whether it is within `allowed`.
+/// The bound of "Beside the edge" over the range `(ta, tb)` that brackets `cell` along `d`, but
+/// for `past` ("Past an end"): whether it is within `allowed`.
 fn held(
     surface: &Surface,
     c: &Crease<'_>,
     cell: Extent2d,
     (ta, tb): (f64, f64),
     n: Vec3,
-    d: Vec2,
+    (d, past): (Vec2, f64),
     allowed: f64,
 ) -> bool {
     let q = c.pcurve.enclose_over(ta, tb);
@@ -703,25 +834,42 @@ fn held(
     };
     let h = cell.union(qb);
     let (du, dv) = (Ivl::from(d.x), Ivl::from(d.y));
+    // `w = (d.y, -d.x) / |d|^2`, so that `l(w) = 1`.
+    let square = du * du + dv * dv;
+    let (wu, wv) = (dv.div_ulp(square), (-du).div_ulp(square));
+    let normal = [n.x, n.y, n.z].map(Ivl::from);
     // `e |J d| / g + acc`, rounded up; `None` where the climb `g` is not proved above zero.
     // Outward interval arithmetic throughout, so a wider jet never gives a smaller bound:
     // the jet is read part by part and given up at the first hull already past the
     // allowance (`Surface::jet1_over_unless`, row PF3774).
     let bound = |jet: &Jet1| {
-        let jd = [
-            jet.su.x * du + jet.sv.x * dv,
-            jet.su.y * du + jet.sv.y * dv,
-            jet.su.z * du + jet.sv.z * dv,
-        ];
-        let climb = jd[0] * Ivl::from(n.x) + jd[1] * Ivl::from(n.y) + jd[2] * Ivl::from(n.z);
+        let along = |u: Ivl, v: Ivl| {
+            [
+                jet.su.x * u + jet.sv.x * v,
+                jet.su.y * u + jet.sv.y * v,
+                jet.su.z * u + jet.sv.z * v,
+            ]
+        };
+        let height = |x: [Ivl; 3]| x[0] * normal[0] + x[1] * normal[1] + x[2] * normal[2];
+        let length = |x: [Ivl; 3]| (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt().hi;
+        let jd = along(du, dv);
+        let climb = height(jd);
         let g = climb.mig();
         if g.is_nan() || g <= 0.0 || !climb.is_finite() {
             return None;
         }
-        let len = (jd[0] * jd[0] + jd[1] * jd[1] + jd[2] * jd[2]).sqrt().hi;
+        let len = length(jd);
+        let (e, aside) = if past > 0.0 {
+            let (jw, past) = (along(wu, wv), Ivl::from(past));
+            (
+                Ivl::from(c.e) + past * Ivl::from(height(jw).mag()),
+                past * Ivl::from(length(jw)),
+            )
+        } else {
+            (Ivl::from(c.e), Ivl::from(0.0))
+        };
         Some(
-            (Ivl::from(c.e) * Ivl::from(len))
-                .div_ulp(Ivl::from(g))
+            ((e * Ivl::from(len)).div_ulp(Ivl::from(g)) + aside)
                 .add_ulp(Ivl::from(c.acc))
                 .hi,
         )
@@ -767,7 +915,7 @@ mod tests {
     use scx_curve::{Curve, Line};
     use scx_num::budget::Stop;
     use scx_num::extent1d::Extent1d;
-    use scx_num::frame::{Frame, Sense};
+    use scx_num::frame::Sense;
     use scx_surface::Plane;
 
     use crate::Finding;
@@ -845,6 +993,10 @@ mod tests {
     }
 
     fn decided(body: &Brep, faces: [FaceId; 2], edge: EdgeId) -> bool {
+        decided_in(body, faces, edge, Cells::Most)
+    }
+
+    fn decided_in(body: &Brep, faces: [FaceId; 2], edge: EdgeId, most: Cells) -> bool {
         let faces = faces.map(|f| body.face(f).unwrap());
         let zone = body.resolution().zone().mm();
         let mut budget = Budget::new(1 << 20);
@@ -854,6 +1006,7 @@ mod tests {
             1e-5,
             zone,
             &mut BTreeMap::new(),
+            most,
             &mut budget,
         )
     }
@@ -885,6 +1038,53 @@ mod tests {
         assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
     }
 
+    /// Row `PF7708`: the wall run on past `B` and down beside the sheet, whose side ends at `B`:
+    /// the wall's heights cross the sheet's plane there, over no point of the sheet.
+    #[test]
+    fn a_wall_run_on_down_beside_the_sheet_is_decided_from_the_sheets_sides() {
+        let (body, faces, edge) = body(
+            &[[0.0, -3.0], [10.0, -3.0]],
+            &[[13.0, -1.0], [16.0, -1.0], [16.0, 2.0], [0.0, 2.0]],
+        );
+        assert!(decided(&body, faces, edge));
+        let f = crossings(&body);
+        assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
+    }
+
+    /// Row `PF7708`: as above, the sheet running on beyond `B` below the wall's line, so that its
+    /// box holds the wall there and its own sides do not (a comb's end beside one tooth).
+    #[test]
+    fn a_wall_run_on_down_through_a_sheets_box_beside_it_is_decided_from_its_sides() {
+        let sheet = [
+            [0.0, -3.0],
+            [18.0, -3.0],
+            [18.0, 5.0],
+            [17.0, 5.0],
+            [17.0, 0.0],
+            [10.0, 0.0],
+        ];
+        let (body, faces, edge) = body(
+            &sheet,
+            &[[13.0, -1.0], [16.0, -1.0], [16.0, 2.0], [0.0, 2.0]],
+        );
+        assert!(decided(&body, faces, edge));
+        let f = crossings(&body);
+        assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
+    }
+
+    /// Row `PF7708`: a wall ending where its edge does is decided in some cells, its corners not
+    /// halved down to the allowance; one through the sheet is not decided in any number.
+    #[test]
+    fn a_wall_as_long_as_its_edge_is_decided_in_few_cells() {
+        let along = body(&[[0.0, -3.0], [10.0, -3.0]], &[[10.0, 2.0], [0.0, 2.0]]);
+        assert!(decided_in(&along.0, along.1, along.2, Cells::Few));
+        let through = body(
+            &[[0.0, -3.0], [18.0, -3.0], [18.0, 5.0]],
+            &[[13.0, -1.0], [16.0, -1.0], [16.0, 2.0], [0.0, 2.0]],
+        );
+        assert!(!decided_in(&through.0, through.1, through.2, Cells::Few));
+    }
+
     #[test]
     fn a_wall_run_on_down_through_the_sheet_is_not_decided_and_crosses() {
         let (body, faces, edge) = body(
@@ -902,6 +1102,7 @@ mod tests {
                 1e-5,
                 body.resolution().zone().mm(),
                 &mut BTreeMap::new(),
+                Cells::Most,
                 &mut budget,
             );
             assert!(!clean);

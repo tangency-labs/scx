@@ -5,6 +5,8 @@
 # PF6886: crashes/2992-join-disk-and-36-twisted-loft-blades#111
 # PF7007: ladder/06-threads/018-external-m10-both-hands#6
 # differs PF4788: pt/pin_tests/pt-e3278b7c7aa5cf53#0
+# PF6252's call below: the net form is right, one solid that passes the Full check; the analytic form's two solids are wrong, as the pin's are (docs/12 rod-sunk-just-under-the-zone-two-lumps)
+# differs PF6252: pt/pin_tests/pt-3b8bf0258c7598a8#0
 # differs PF7786: booleans/17439-cylinder-cavity-along-x-touching-the-floor#8 booleans/17439-cylinder-cavity-touching-a-wall-along-a-line#8 booleans/17439-cylinder-cavity-touching-two-walls-along-lines#8 booleans/3665-join-extrude-column-on-floor-and-curved-walls#6 ladder/02-booleans/018-hole-tangent-to-side-face#6 ladder/05-holes-and-taps/010-hole-tangent-to-end-face#6 pt/pin_tests/pt-151cc6945ca4e0b2#0 pt/pin_tests/pt-29f5d3d7b945ada1#0 pt/pin_tests/pt-349009423d041cca#0 pt/pin_tests/pt-7ee2f7520715f428#0 pt/pin_tests/pt-9705ec53cfeb94ca#0 pt/pin_tests/pt-b27c3f1fa1925788#0 pt/pin_tests/pt-d47e0671e1b91fe1#0 pt/pin_tests/pt-e8d94a282b86bd83#0
 booleans/1107-join-hollow-hub-with-nine-blades#30 held
 booleans/114-extrude-join-on-curved-body-coincident-wall#6 held faces 3->4 edges 5->6
@@ -596,7 +598,7 @@ pt/pin_tests/pt-3ac0547e88b518b7#0 held
 pt/pin_tests/pt-3ad10bea4fe3095f#0 held
 pt/pin_tests/pt-3b4f5d5a28b80898#0 held
 pt/pin_tests/pt-3b733932ae544759#0 held
-pt/pin_tests/pt-3b8bf0258c7598a8#0 held (base not Full-clean)
+pt/pin_tests/pt-3b8bf0258c7598a8#0 differs area 7005.398042820035 vs 7003.788074025336 (differ 1.610e0, band 2.774e-2) edges 15->20 (base not Full-clean)
 pt/pin_tests/pt-3bd26e44237e54df#0 invalid 1 undecided, first FacesCross { a: FaceId(92), b: FaceId(108), depth: Bracket { lower: 0.0, upper: 4.564861823406559e-5 }, allowed: Length(4.486753382848703e-5), why: AtAllowance }
 pt/pin_tests/pt-3bfe2a3d0a2dbe2e#0 held (base not Full-clean)
 pt/pin_tests/pt-3c337f3d5fcc4ed1#0 refuses thin_wall

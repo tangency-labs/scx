@@ -830,7 +830,7 @@ pub fn clip_end(
         .map(|&f| (f, crate::replace::Verdict::Holds))
         .collect();
 
-    crate::replace::loops_hold_read(&made, &ids, &read)?;
+    crate::replace::loops_hold_read(&made, &ids, &read, cx.stop)?;
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     Ok(Some(Done::new(
         made,

@@ -375,8 +375,8 @@ type On<'a> = &'a dyn Fn(&Brep) -> Vec<EdgeId>;
 /// rail meets the mouth, and the trimmed face kept its loop outside itself, a body that passed
 /// the check with the hole's volume wrong. Where the mouth lies strictly inside the band the
 /// round opens the hole, as drilling after it does (the blend keeps the cut, row `PT202`;
-/// row `PF809`), and so where it touches the contact line (row `PF7372`). A hole through the
-/// block (its wall not cut off by the one rim) is still refused `Consumed`. A hole across the rail and one
+/// row `PF809`), and so where it touches the contact line (row `PF7372`) and where the hole goes
+/// through the block (row `PF8643`). A hole across the rail and one
 /// clear of the strip build, to the body drilled after the round.
 #[test]
 fn a_hole_in_the_strip_a_round_takes_is_not_lost() {
@@ -440,7 +440,7 @@ fn a_hole_in_the_strip_a_round_takes_is_not_lost() {
             &block,
             &side,
             drill([9.0, 1.0, -5.0], z, 0.4, 30.0),
-            false,
+            true,
         ),
         (
             "block, across",
@@ -539,6 +539,59 @@ fn turned_drill(o: [f64; 3], up: bool, r: f64, turn: f64) -> Brep {
     cylinder(&frame, mm(r), mm(20.0), &mut plain.cx(&doc))
         .unwrap()
         .body
+}
+
+/// The block 40 x 20 x 10 less a hole of radius `rh` through it at `y = yc`, its `n` edges along x at
+/// y = 20 rounded `r`: each round is `r - sqrt(r^2 - (y - (20 - r))^2)` deep past `y = 20 - r`.
+fn holed_block(yc: f64, rh: f64, r: f64, n: u32) -> f64 {
+    let n = f64::from(n);
+    8000.0
+        - n * 40.0 * r * r * (1.0 - 0.25 * PI)
+        - over_disc(yc, rh, 20.0 - r, |y, w| {
+            let h = (y - 20.0 + r).max(0.0);
+            2.0 * w * (10.0 - n * (r - (r * r - h * h).sqrt()))
+        })
+}
+
+/// Row `PF8643`: a hole through the block whose mouth lies in the strip a round takes opens into
+/// the round, as a blind one does, on the block and on its NURBS twin (row `PF8157`): the hole r 3 at
+/// (20, 14.5) under one round, whose contact line crosses the mouth at r 8.4, touches it at 8.5 and
+/// leaves it whole in the strip from there on; and a hole r 1 between two rounds, each mouth in a
+/// strip. The pin builds r 9.2 (7017.324665).
+#[test]
+fn a_hole_through_the_block_in_the_strip_a_round_takes_opens() {
+    assert!((holed_block(14.5, 3.0, 9.2, 1) - 7_017.324_67).abs() < 1e-5);
+    let block = rect(0.0, 0.0, 40.0, 20.0, 0.0, 10.0);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    for (yc, rh, r, tops) in [
+        (14.5, 3.0, 8.4, [10.0].as_slice()),
+        (14.5, 3.0, 8.5, &[10.0]),
+        (14.5, 3.0, 8.6, &[10.0]),
+        (14.5, 3.0, 9.2, &[10.0]),
+        (14.5, 3.0, 10.0, &[10.0]),
+        (17.5, 1.0, 4.5, &[0.0, 10.0]),
+    ] {
+        let tool = drill([20.0, yc, -5.0], z, rh, 30.0);
+        let body = combine(&block, &tool, BooleanOp::Subtract);
+        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        let want = holed_block(yc, rh, r, u32::try_from(tops.len()).unwrap());
+        for (what, b) in [("planes", &body), ("nets", &twin)] {
+            let on = edges_where(b, |q| {
+                (q.y - 20.0).abs() < 1e-9 && tops.iter().any(|t| (q.z - t).abs() < 1e-9)
+            });
+            assert_eq!(on.len(), tops.len());
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let out = blend(b, &[round(on, r)], &mut cx)
+                .unwrap_or_else(|e| panic!("{what}, r {r}: {e:?}"))
+                .done
+                .body;
+            let v = vol(&out);
+            assert!((v - want).abs() < 1e-5, "{what}, r {r}: {v} for {want}");
+            full(&out);
+        }
+    }
 }
 
 /// The places of a mouth's start vertex: at the touch, across from it, and between.

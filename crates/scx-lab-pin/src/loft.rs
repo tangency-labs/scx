@@ -26,7 +26,7 @@ const MAX_SEGS: usize = 20_000;
 
 /// The pin's segments of `profile` in its plane's coordinates, `None` where
 /// [`Profile::pieces`] makes none.
-fn segments(profile: &Profile) -> Option<Vec<Seg2>> {
+pub(crate) fn segments(profile: &Profile) -> Option<Vec<Seg2>> {
     let v = |p: [f64; 2]| Vec2::new(p[0], p[1]);
     Some(
         profile
@@ -120,7 +120,7 @@ fn joins(segs: &[Seg2]) -> Vec<bool> {
 }
 
 /// `frame`'s `x, y` plane as the pin's record.
-fn plane(frame: &Frame) -> Plane {
+pub(crate) fn plane(frame: &Frame) -> Plane {
     let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
     Plane {
         origin: v(frame.origin().to_array()),

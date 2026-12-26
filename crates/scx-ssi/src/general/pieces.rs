@@ -43,7 +43,7 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::arc_length::point_rounding;
 use scx_nurbs_surface::ParamAxis;
@@ -51,9 +51,16 @@ use scx_surface::{AlongPart, Hull, Hulls, Surface};
 
 use super::field;
 use super::implicit::Implicit;
+use super::local::Room;
 use super::net::Net;
 use super::patch::ByBox;
 use crate::error::SsiError;
+
+mod sides;
+
+#[cfg(test)]
+pub(super) use sides::{Part, Stretch};
+
 /// Where [`Candidates::leave_found`] and the survey's split (`loops::halves`, row PF961) cut a piece, as a fraction of its side. Not the middle: a
 /// Where [`Candidates::leave_found`] cuts a piece, as a fraction of its side. Not the middle: a
 /// curve that runs along a cut is on a side of the pieces each way, and the survey refuses it
@@ -69,6 +76,28 @@ const LEAF_SIDE: f64 = 0.001;
 /// The pin's side, as a part of the domain's, above which a leaf's other side is cut instead
 /// of a side under [`LEAF_SIDE`] (`uv_size / 100.0`, `surface_cache/p2.rs`).
 const LEAF_OTHER: f64 = 0.01;
+
+/// The most pairs [`Candidates::one_sided`] halves for one choice of directions: a limit of
+/// effort, not of proof. The most a sweep needs is about 43000 (a disc round a tight stadium).
+const MOST_SIDED: usize = 1 << 16;
+
+/// The most flat pairs [`Candidates::one_sided`] looks at: a limit of effort, not of proof.
+const MOST_FLAT: usize = 1 << 12;
+
+/// The most pairs beside each other, counted from either, in a region of [`Candidates::one_sided`],
+/// and the most directions a pair is tried along: limits of effort, not of proof. The sweeps' pairs
+/// have up to 67 directions.
+const MOST_NEAR: usize = 1 << 18;
+const MOST_WAYS: usize = 1 << 8;
+
+/// How far [`Candidates::one_sided`] has got with one choice of directions in a region.
+struct SideLook {
+    /// For each pair of the region the directions along which the second surface is not to stand
+    /// over the first there: its own and those of the pairs beside it.
+    ups: Vec<Vec<Vec3>>,
+    /// The pairs not yet proved, each with its place in `ups`, the next one last.
+    left: Vec<(PiecePair, usize)>,
+}
 
 /// One piece of a surface: a uv rectangle on one Bézier cell (or a part of one) and the
 /// certified box of the surface over it.
@@ -149,8 +178,12 @@ pub(crate) struct CellStore {
     /// Each surface moved into a pair's local frame ([`Local::surface`](super::local)), by
     /// its [`SideId`] (its place and the frame's bits), `None` where the move is refused (row
     /// PF3625: a dense net was copied and moved again for every ask of a pair). The
-    /// same move gives the same bits.
-    pub(super) moved: BTreeMap<SideId, Option<Arc<Surface>>>,
+    /// same move gives the same bits. With each, how far it stands
+    /// off its exact place ([`Local::asked`](super::local)).
+    pub(super) moved: BTreeMap<SideId, Option<super::local::Asked>>,
+    /// How far each surface can be moved exactly ([`Room`]), by its place; `None` for a kind that
+    /// is not moved.
+    pub(super) rooms: BTreeMap<usize, Option<Room>>,
 }
 
 impl CellStore {
@@ -265,7 +298,7 @@ impl SideCells {
 }
 
 /// Surface `s`'s cells over `extent` ([`SideCells::new`]), `charge` called before each cell is
-/// enclosed. `None` when a box cannot be enclosed.
+/// enclosed. `None` when a box cannot be enclosed or the lines between them cannot be told.
 ///
 /// # Errors
 ///
@@ -298,9 +331,12 @@ fn cells(
             ),
         ),
         Err(_) => (
-            vec![extent.x_min(), extent.x_max()],
-            vec![extent.y_min(), extent.y_max()],
+            Some(vec![extent.x_min(), extent.x_max()]),
+            Some(vec![extent.y_min(), extent.y_max()]),
         ),
+    };
+    let (Some(us), Some(vs)) = (us, vs) else {
+        return Ok(None);
     };
     let mut out = Vec::with_capacity(us.len().saturating_sub(1) * vs.len().saturating_sub(1));
     for u in us.windows(2) {
@@ -660,27 +696,11 @@ impl<'s> Candidates<'s> {
         };
         let pieces = [&pair.a, &pair.b];
         self.surfaces.iter().zip(pieces).any(|(s, p)| {
-            let (lo, hi, m) = (p.uv.min(), p.uv.max(), p.uv.mid());
-            [
-                (Point2::new(lo.x, m.y), false),
-                (Point2::new(hi.x, m.y), false),
-                (Point2::new(m.x, lo.y), true),
-                (Point2::new(m.x, hi.y), true),
-            ]
-            .into_iter()
-            .any(|(at, along_u)| {
-                let jet = s.jet::<1>(at, [Approach::Above; 2]);
-                let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
-                    return false;
-                };
-                let side = if along_u { su } else { sv };
-                // Any direction proves: this one needs no certificate.
-                let Some(t) = su.cross(sv).cross(side).normalized() else {
-                    return false;
-                };
-                let t = t.as_vec();
-                self.ranges_apart(ha.range_along(t), hb.range_along(t), t)
-            })
+            // Any direction proves: these need no certificate.
+            square_to_sides(s, p)
+                .into_iter()
+                .flatten()
+                .any(|t| self.ranges_apart(ha.range_along(t), hb.range_along(t), t))
         })
     }
 
@@ -693,17 +713,7 @@ impl<'s> Candidates<'s> {
         // The one patch the piece is in, not the whole net's: a net of 16000 patches was
         // decomposed for every ask that came here, to cut a few of them (row PF6367).
         let patch = s.bezier_patch_holding(&hull.uv())?;
-        // `clipped` cuts a line of the net at the rounded share `(t - a) / (b - a)` of the patch's
-        // side, off by at most `1.5 eps` of it, and the second cut of a direction carries the first
-        // one's error: together under `6 eps` of the larger end. Cutting this much outside `p`
-        // keeps all of it.
-        let all = patch.uv()?;
-        let slack = |a: f64, b: f64| 16.0 * f64::EPSILON * a.abs().max(b.abs());
-        let (lo, hi) = (all.min(), all.max());
-        let (du, dv) = (slack(lo.x, hi.x), slack(lo.y, hi.y));
-        let (lo, hi) = (p.uv.min(), p.uv.max());
-        let wide = Extent2d::from_bounds(lo.x - du, lo.y - dv, hi.x + du, hi.y + dv)?;
-        patch.clipped(&wide)?.hull()
+        patch.clipped(&p.uv)?.hull()
     }
 
     /// Whether the ranges `ra` and `rb` along `axis` are further apart than the coincidence,
@@ -784,7 +794,7 @@ impl<'s> Candidates<'s> {
         };
         let normal = s
             .normal(uv.mid(), [Approach::Above; 2])
-            .map(scx_num::vector3d::UnitVec3::as_vec);
+            .map(UnitVec3::as_vec);
         let axes = [hull.and_then(Hull::axis).or(normal), normal];
         let slab = |axis: Option<Vec3>| {
             let n = axis?;
@@ -832,36 +842,475 @@ impl<'s> Candidates<'s> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<PiecePair>, SsiError> {
-        // The hinted piece first; the other when it cannot be split.
+        let Some(halves) = self.halves(pair, split) else {
+            return Err(pair.unresolved());
+        };
+        let mut out = Vec::with_capacity(2);
+        for child in halves {
+            budget.charge(1)?;
+            stop.check()?;
+            if let Some((next, axis)) = self.prove(&child) {
+                out.push(PiecePair {
+                    next,
+                    axis,
+                    ..child
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// `pair` with one of its pieces in two by `split`: the hinted piece, or the other where that
+    /// cannot be split. `None` where neither can (no larger than the resolution, or not
+    /// splittable in `f64`).
+    fn halves(
+        &self,
+        pair: &PiecePair,
+        split: impl Fn(usize, &Piece) -> Option<[Piece; 2]>,
+    ) -> Option<[PiecePair; 2]> {
         let order = if pair.next == 0 { [0, 1] } else { [1, 0] };
-        for which in order {
+        order.into_iter().find_map(|which| {
             let piece = if which == 0 { &pair.a } else { &pair.b };
             if piece.bbox.max_length() <= self.floor {
-                continue;
+                return None;
             }
-            let Some(halves) = split(which, piece) else {
-                continue;
-            };
-            let mut out = Vec::with_capacity(2);
-            for h in halves {
-                budget.charge(1)?;
-                stop.check()?;
-                let child = if which == 0 {
+            Some(split(which, piece)?.map(|h| {
+                if which == 0 {
                     PiecePair::new(h, pair.b)
                 } else {
                     PiecePair::new(pair.a, h)
+                }
+            }))
+        })
+    }
+
+    /// Whether the two patches are proved to have no crossing that would cut either: they do
+    /// not pass through each other by more than the coincidence `tol` anywhere inside both, and no side of the
+    /// one meets the other but on a rim of both ([`Self::sides_on_sides`]). What meeting they have is
+    /// a touch inside both, which this does not exclude, or lies on a rim of both (row
+    /// PF4788: a sweep's wall resting on the next one's along the rim they share, tangent there).
+    /// `false` is "not proved".
+    ///
+    /// The second condition is asked first. What follows it shows nothing where one patch ends on
+    /// the other's inside: it is on one side of it then, and the patch that goes on from that side may be on
+    /// the other, the crossing between the two being this pair's to give (t2's control: a square
+    /// that ends on another it stands across).
+    ///
+    /// The surviving pairs are cut until both pieces are flat ([`Self::flat_pairs`]) and taken by
+    /// **region**, the pairs joined by a chain of pairs each **beside** the next: whose boxes meet
+    /// on both surfaces. Each pair of a region is given a direction, the normal of its piece of
+    /// one surface, turned so that the directions of any two pairs beside each other are
+    /// within a right angle: one side of that surface over the whole region. Then along the
+    /// direction of each pair the second surface is shown never to stand over the first by more than
+    /// `tol` on that pair and all those beside it: none of them holds points `a`, `b` with
+    /// `b - a = t n` and `t > tol` ([`Self::not_over`]).
+    ///
+    /// That excludes a crossing inside both patches. Where the surfaces meet there at `(p, q)`, every pair that holds
+    /// `(p, q)` survives and they are beside each other, so along one direction the
+    /// surfaces keep their order on whole flat pieces all round `p` and `q`. Surfaces that cross
+    /// there have differences `b - a` in every direction, of any length up to what those pieces
+    /// reach past the crossing. A side read for each piece by its own normal alone shows no
+    /// such thing: two pieces either side of a crossing may each be on the same side by their own.
+    /// Nor do pieces cut down to the coincidence, which are within it on both sides: so pieces are
+    /// cut here only until they are flat, and what is cut further to prove a pair keeps every
+    /// part of it, those apart from the other surface too.
+    ///
+    /// Tried are the normals of the one surface and of the other, each both ways, in turn, a
+    /// halving each.
+    ///
+    /// perf: up to [`MOST_SIDED`] halvings for each of four choices in a region, depth
+    /// first; a choice that shows nothing mostly ends at the first few, where a point is seen to
+    /// breach it ([`Self::seen_over`]); and a test of boxes for each two flat pairs of a region.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Budget`] and [`SsiError::Stopped`].
+    pub(crate) fn one_sided(&self, budget: &mut Budget, stop: &Stop) -> Result<bool, SsiError> {
+        if !self.sides_on_sides(budget, stop)? {
+            return Ok(false);
+        }
+        let Some(mut left) = self.flat_pairs(budget, stop)? else {
+            return Ok(false);
+        };
+        while let Some(first) = left.pop() {
+            let mut region = vec![first];
+            let mut next = 0;
+            while let Some(&at) = region.get(next) {
+                budget.charge(1)?;
+                stop.check()?;
+                region.extend(left.extract_if(.., |p| beside(&at, p)));
+                next += 1;
+            }
+            if !self.region_one_sided(&region, budget, stop)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// A piece in two across its longer side in space.
+    fn halved(&self, side: usize, p: &Piece) -> Option<[Piece; 2]> {
+        let s = *self.surfaces.get(side)?;
+        let chosen = parts(s, p, longer_along_u(s, p), |a, b| 0.5 * (a + b))?;
+        self.pieces_in(side, chosen)
+    }
+
+    /// Whether the two pieces of `pair` are proved apart by more than the coincidence along a direction
+    /// square to a side of one of them in its surface, at the side's middle. `false` is "not
+    /// proved". A net's piece is read by its own control points where they can be cut
+    /// ([`Self::cut`], as [`Self::apart_square`] does): a straight side is one point then.
+    fn apart_sideways(&self, pair: &PiecePair) -> bool {
+        let [a, b] = self.surfaces;
+        let ways = [square_to_sides(a, &pair.a), square_to_sides(b, &pair.b)];
+        self.apart_by(pair, ways.as_flattened())
+    }
+
+    /// Whether the two pieces of `pair` are proved apart by more than the coincidence along one of `ways`, any
+    /// directions: these need no certificate. `false` is "not proved".
+    fn apart_by(&self, pair: &PiecePair, ways: &[Option<Vec3>]) -> bool {
+        let cut = [self.cut(0, &pair.a), self.cut(1, &pair.b)];
+        let range = |side: usize, p: &Piece, m: Vec3| match cut.get(side) {
+            Some(Some(hull)) => Some(hull.range_along(m)),
+            _ => self.range(side, p, m),
+        };
+        ways.iter()
+            .flatten()
+            .any(|&m| match (range(0, &pair.a, m), range(1, &pair.b, m)) {
+                (Some(ra), Some(rb)) => self.ranges_apart(ra, rb, m),
+                _ => false,
+            })
+    }
+
+    /// The surviving pairs cut until both pieces are flat ([`Self::is_flat`]), those proved apart
+    /// left out. `None` where a piece can be cut no further before it is, or there are more than
+    /// [`MOST_FLAT`].
+    pub(super) fn flat_pairs(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec<PiecePair>>, SsiError> {
+        let (mut stack, mut out) = (self.pairs.clone(), Vec::new());
+        while let Some(pair) = stack.pop() {
+            budget.charge(1)?;
+            stop.check()?;
+            let next = match [self.is_flat(0, &pair.a), self.is_flat(1, &pair.b)] {
+                [true, true] => {
+                    if out.len() >= MOST_FLAT {
+                        return Ok(None);
+                    }
+                    out.push(pair);
+                    continue;
+                }
+                [flat, _] => usize::from(flat),
+            };
+            let split = |side, p: &Piece| self.split_longer(side, p);
+            match self.divide(&PiecePair { next, ..pair }, split, budget, stop) {
+                Ok(parts) if out.len() + stack.len() + parts.len() > MOST_FLAT => return Ok(None),
+                Ok(parts) => stack.extend(parts),
+                Err(SsiError::Unresolved { .. }) => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// The directions of `region`'s pairs along the normals of surface `side`, turned one way over
+    /// the whole region, the first pair's as it stands or `turned`; for each pair its own and
+    /// then those of the pairs beside it. `None` where a piece has no normal or two pairs beside
+    /// each other come to directions not within a right angle, or a pair has more than
+    /// [`MOST_WAYS`]. Charges a unit for each pair and each beside it, and polls `stop`.
+    fn directions(
+        &self,
+        region: &[PiecePair],
+        near: &[Vec<usize>],
+        side: usize,
+        turned: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec<Vec<Vec3>>>, SsiError> {
+        let mut looked = || -> Result<(), SsiError> {
+            budget.charge(1)?;
+            stop.check()?;
+            Ok(())
+        };
+        let Some(s) = self.surfaces.get(side) else {
+            return Ok(None);
+        };
+        let mut normals: Vec<Vec3> = Vec::with_capacity(region.len());
+        for p in region {
+            looked()?;
+            let uv = if side == 0 { p.a.uv } else { p.b.uv };
+            let Some(n) = s.normal(uv.mid(), [Approach::Above; 2]) else {
+                return Ok(None);
+            };
+            normals.push(n.as_vec());
+        }
+        let mut ups: Vec<Option<Vec3>> = vec![None; region.len()];
+        let (Some(&first), Some(slot)) = (normals.first(), ups.first_mut()) else {
+            return Ok(None);
+        };
+        *slot = Some(if turned { -first } else { first });
+        let mut stack = vec![0];
+        while let Some(k) = stack.pop() {
+            let (Some(&Some(up)), Some(beside)) = (ups.get(k), near.get(k)) else {
+                return Ok(None);
+            };
+            for &j in beside {
+                looked()?;
+                let (Some(&n), Some(slot)) = (normals.get(j), ups.get_mut(j)) else {
+                    return Ok(None);
                 };
-                if let Some((next, axis)) = self.prove(&child) {
-                    out.push(PiecePair {
-                        next,
-                        axis,
-                        ..child
-                    });
+                match slot {
+                    Some(other) if up.dot(*other) > 0.0 => {}
+                    Some(_) => return Ok(None),
+                    None => {
+                        *slot = Some(if up.dot(n) > 0.0 { n } else { -n });
+                        stack.push(j);
+                    }
                 }
             }
-            return Ok(out);
         }
-        Err(pair.unresolved())
+        // perf: pairs along a ruling have the same normal, which is kept once for each pair.
+        let mut out = Vec::with_capacity(region.len());
+        for (k, beside) in near.iter().enumerate() {
+            let mut all: Vec<Vec3> = Vec::new();
+            for &j in core::iter::once(&k).chain(beside) {
+                looked()?;
+                let Some(&Some(up)) = ups.get(j) else {
+                    return Ok(None);
+                };
+                if !all.contains(&up) {
+                    if all.len() >= MOST_WAYS {
+                        return Ok(None);
+                    }
+                    all.push(up);
+                }
+            }
+            out.push(all);
+        }
+        Ok(Some(out))
+    }
+
+    /// Whether one choice of directions is shown for `region` ([`Self::one_sided`]).
+    fn region_one_sided(
+        &self,
+        region: &[PiecePair],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SsiError> {
+        let (mut near, mut count) = (Vec::with_capacity(region.len()), 0);
+        for (k, p) in region.iter().enumerate() {
+            budget.charge(1)?;
+            stop.check()?;
+            let mut by = Vec::new();
+            for (j, q) in region.iter().enumerate() {
+                if j == k || !beside(p, q) {
+                    continue;
+                }
+                count += 1;
+                if count > MOST_NEAR {
+                    return Ok(false);
+                }
+                by.push(j);
+            }
+            near.push(by);
+        }
+        let mut looks = Vec::with_capacity(4);
+        for (side, turned) in [(0, false), (0, true), (1, false), (1, true)] {
+            let Some(ups) = self.directions(region, &near, side, turned, budget, stop)? else {
+                continue;
+            };
+            let left = self.not_proved(region.iter().copied().zip(0..), &ups, budget, stop)?;
+            if left.is_empty() {
+                return Ok(true);
+            }
+            let look = SideLook { ups, left };
+            looks.push(look);
+        }
+        for _ in 0..MOST_SIDED {
+            let mut open = Vec::with_capacity(looks.len());
+            for mut look in looks {
+                match self.look_on(&mut look, budget, stop)? {
+                    Some(true) => return Ok(true),
+                    Some(false) => {}
+                    None => open.push(look),
+                }
+            }
+            if open.is_empty() {
+                return Ok(false);
+            }
+            looks = open;
+        }
+        Ok(false)
+    }
+
+    /// `look` taken on by a halving: `Some(true)` where no pair is left, so that its directions
+    /// are shown, `Some(false)` where they are not to be, `None` where pairs are left.
+    ///
+    /// perf: a pair that a point shows to breach them ([`Self::seen_over`]) ends it at once.
+    /// That rests on a sampled point, but only `true` is a proof here.
+    fn look_on(
+        &self,
+        look: &mut SideLook,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<bool>, SsiError> {
+        let Some((pair, k)) = look.left.pop() else {
+            return Ok(Some(true));
+        };
+        if let Some(&up) = look.ups.get(k).and_then(|u| u.first())
+            && self.seen_over(&pair, up)
+        {
+            return Ok(Some(false));
+        }
+        let Some(halves) = self.halves(&pair, |side, p| self.split(side, p, pair.axis)) else {
+            return Ok(Some(false));
+        };
+        let open = self.not_proved(halves.map(|h| (h, k)), &look.ups, budget, stop)?;
+        look.left.extend(open);
+        Ok(look.left.is_empty().then_some(true))
+    }
+
+    /// Those of `pairs`, each with its place in `ups`, that are not proved
+    /// ([`Self::not_over`]), the one where the second surface may reach furthest over the first
+    /// last. Charges one unit a pair and polls `stop` after each.
+    fn not_proved(
+        &self,
+        pairs: impl IntoIterator<Item = (PiecePair, usize)>,
+        ups: &[Vec<Vec3>],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<(PiecePair, usize)>, SsiError> {
+        let mut open = Vec::new();
+        for (pair, k) in pairs {
+            budget.charge(1)?;
+            stop.check()?;
+            let ups = ups.get(k).map_or(&[][..], Vec::as_slice);
+            if let Some((reach, pair)) = self.not_over(&pair, ups) {
+                open.push((reach, (pair, k)));
+            }
+        }
+        open.sort_by(|(p, _), (q, _)| p.total_cmp(q));
+        Ok(open.into_iter().map(|(_, open)| open).collect())
+    }
+
+    /// Whether the second surface is seen to stand over the first along `up` by more than twice the
+    /// coincidence, at the middle of either piece. A sample: neither answer is a proof.
+    fn seen_over(&self, pair: &PiecePair, up: Vec3) -> bool {
+        let [a, b] = self.surfaces;
+        let (p, q) = (pair.a.uv, pair.b.uv);
+        let far = |t: Option<f64>| t.is_some_and(|t| t > 2.0 * self.tol);
+        far(self.reach_from(a, p, b.point(q.mid()), up))
+            || far(self.reach_from(b, q, a.point(p.mid()), -up))
+    }
+
+    /// The `t` with `s(uv) + t up = q` for a place `uv` of the part `over` of `s`, by Newton's steps
+    /// from its middle; `None` where they leave it or do not come within half the coincidence.
+    fn reach_from(&self, s: &Surface, over: Extent2d, q: Point3, up: Vec3) -> Option<f64> {
+        let mut uv = over.mid();
+        for _ in 0..6 {
+            let jet = s.jet::<1>(uv, [Approach::Above; 2]);
+            let (su, sv, to) = (jet.get(1, 0)?, jet.get(0, 1)?, q - s.point(uv));
+            // `su du + sv dv + t up = to`
+            let n = su.cross(sv);
+            let det = n.dot(up);
+            let t = to.dot(n) / det;
+            if (to - up * t).length() <= 0.5 * self.tol {
+                return Some(t);
+            }
+            uv = Point2::new(
+                uv.x + to.cross(sv).dot(up) / det,
+                uv.y + su.cross(to).dot(up) / det,
+            );
+            let (lo, hi) = (over.min(), over.max());
+            if !(lo.x <= uv.x && uv.x <= hi.x && lo.y <= uv.y && uv.y <= hi.y) {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// `None` where no points `a`, `b` of the two pieces of `pair` have `b - a = s up / |up|` with a
+    /// distance `s` over the coincidence, for any `up` of `ups`; else the most `s` may be there and
+    /// the pair with what to halve next. Such an `s` runs from the coincidence to the most that `b`
+    /// reaches over `a` along `up`, over `|up|`: `(b - a) . up = s |up|`. Along any
+    /// direction `m` `(b - a) . m` is then `s (up . m) / |up|`, so one `m` whose certified ranges allow no
+    /// such value proves it: either piece's own slab axes, which part pieces that lie along each
+    /// other, and the direction square to the first `up` from the one piece to the other, which
+    /// parts those beside each other. A direction is a unit vector to rounding only: its length is
+    /// enclosed, and every bound taken outward.
+    pub(super) fn not_over(&self, pair: &PiecePair, ups: &[Vec3]) -> Option<(f64, PiecePair)> {
+        let open = Some((f64::INFINITY, *pair));
+        let ranges = |m: Vec3| Some([self.range(0, &pair.a, m)?, self.range(1, &pair.b, m)?]);
+        let ups: Option<Vec<(Vec3, Ivl)>> = ups
+            .iter()
+            .map(|&up| {
+                let long = exact(up).norm();
+                (long.lo > 0.0 && long.hi.is_finite()).then_some((up, long))
+            })
+            .collect();
+        let Some(ups) = ups else {
+            return open;
+        };
+        let Some(&(own, _)) = ups.first() else {
+            return open;
+        };
+        let to = pair.b.bbox.mid() - pair.a.bbox.mid();
+        let across = (to - own * to.dot(own)).normalized().map(UnitVec3::as_vec);
+        let slabs = pair.a.slabs.iter().chain(&pair.b.slabs).flatten();
+        // Each `m` with whether it guides the next cut, the ranges and `up . m / |up|`. Pieces that share a
+        // side overlap by nothing along the direction across it however small they are cut,
+        // so that one proves and does not say where to cut.
+        let axes = slabs.map(|s| (s.axis, true));
+        let axes: Vec<_> = axes
+            .chain(across.map(|m| (m, false)))
+            .filter_map(|(m, guides)| {
+                let cos = ups.iter().map(|&(up, long)| exact(up).dot(exact(m)) / long);
+                Some((m, guides, ranges(m)?, cos.reduce(Ivl::hull)?))
+            })
+            .collect();
+        let proves = |most: f64| {
+            axes.iter().any(|&(_, _, [a, b], cos)| {
+                let (has, needs) = (b - a, Ivl::new(self.tol, most) * cos);
+                has.hi < needs.lo || needs.hi < has.lo
+            })
+        };
+        // perf: no `s` is longer than the diagonal of the two boxes' union, which mostly proves as much
+        // as the ranges along every `up` would.
+        let all = pair.a.bbox.union(pair.b.bbox);
+        let (lo, hi) = (exact(all.min().to_vec()), exact(all.max().to_vec()));
+        let longest = (hi - lo).norm().hi.max(self.tol);
+        if !longest.is_finite() {
+            return open;
+        }
+        if proves(longest) {
+            return None;
+        }
+        let mut most = f64::NEG_INFINITY;
+        for &(up, long) in &ups {
+            match ranges(up).map(|[a, b]| (Ivl::from((b - a).hi) / long).hi) {
+                Some(reach) if reach.is_finite() => most = most.max(reach),
+                _ => return open,
+            }
+        }
+        if most <= self.tol || proves(most) {
+            return None;
+        }
+        let mut best: Option<(f64, usize, Vec3)> = None;
+        for &(m, guides, [a, b], cos) in &axes {
+            let (has, needs) = (b - a, Ivl::new(self.tol, most) * cos);
+            let overlap = has.hi.min(needs.hi) - has.lo.max(needs.lo);
+            let wider = usize::from(b.hi - b.lo > a.hi - a.lo);
+            if guides && overlap.is_finite() && best.is_none_or(|(o, _, _)| overlap < o) {
+                best = Some((overlap, wider, m));
+            }
+        }
+        let next = best.map_or(*pair, |(_, next, m)| PiecePair {
+            next,
+            axis: Some(m),
+            ..*pair
+        });
+        Some((most, next))
     }
 
     /// Halves `pair` and its survivors, round by round, until none survives (`Ok(None)`:
@@ -899,6 +1348,30 @@ impl<'s> Candidates<'s> {
         }
         Ok(None)
     }
+}
+
+/// A vector's coordinates as the points they are.
+fn exact(v: Vec3) -> Vec3<Ivl> {
+    Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z))
+}
+
+/// The sides of the extent `whole` that `uv`, a part of it, reaches, each over that part: low and high `u`,
+/// low and high `v`.
+fn sides_of(uv: &Extent2d, whole: &Extent2d) -> [Option<Extent2d>; 4] {
+    let (lo, hi, l, h) = (uv.min(), uv.max(), whole.min(), whole.max());
+    [
+        (lo.x <= l.x, [lo.x, lo.y, lo.x, hi.y]),
+        (hi.x >= h.x, [hi.x, lo.y, hi.x, hi.y]),
+        (lo.y <= l.y, [lo.x, lo.y, hi.x, lo.y]),
+        (hi.y >= h.y, [lo.x, hi.y, hi.x, hi.y]),
+    ]
+    .map(|(on, [a, b, c, d])| Extent2d::from_bounds(a, b, c, d).filter(|_| on))
+}
+
+/// Whether two pairs are beside each other: their pieces' boxes meet on both surfaces. Pieces
+/// that share a point of their surface have boxes that meet, across a seam or at a pole too.
+fn beside(p: &PiecePair, q: &PiecePair) -> bool {
+    !boxes_apart(&p.a.bbox, &q.a.bbox, 0.0) && !boxes_apart(&p.b.bbox, &q.b.bbox, 0.0)
 }
 
 /// Whether a pair is near what is found, told whether both its pieces are flat, charging
@@ -1138,19 +1611,7 @@ impl Candidates<'_> {
     fn split_longer(&self, side: usize, p: &Piece) -> Option<[Piece; 2]> {
         let s = *self.surfaces.get(side)?;
         let e = self.extents.get(side)?;
-        let mid = p.uv.mid();
-        let length = |along_u: bool| -> f64 {
-            let at = |i: u8| {
-                let f = 0.25 * f64::from(i);
-                s.point(if along_u {
-                    Point2::new(p.uv.x_interval().evaluate(f), mid.y)
-                } else {
-                    Point2::new(mid.x, p.uv.y_interval().evaluate(f))
-                })
-            };
-            (0..4).map(|i| (at(i + 1) - at(i)).length()).sum()
-        };
-        let longer = length(true) >= length(false);
+        let longer = longer_along_u(s, p);
         let (x, y) = (p.uv.x_length(), p.uv.y_length());
         let small = [x < LEAF_SIDE * e.x_length(), y < LEAF_SIDE * e.y_length()];
         let big = [x > LEAF_OTHER * e.x_length(), y > LEAF_OTHER * e.y_length()];
@@ -1173,6 +1634,41 @@ impl Candidates<'_> {
             self.piece_in(side, b.0, b.1, None, None)?,
         ])
     }
+}
+
+/// At the middle of each side of a piece the direction in the surface's tangent plane there square
+/// to the side, one of its two ways; `None` where there is none.
+fn square_to_sides(s: &Surface, p: &Piece) -> [Option<Vec3>; 4] {
+    let (lo, hi, m) = (p.uv.min(), p.uv.max(), p.uv.mid());
+    [
+        (Point2::new(lo.x, m.y), false),
+        (Point2::new(hi.x, m.y), false),
+        (Point2::new(m.x, lo.y), true),
+        (Point2::new(m.x, hi.y), true),
+    ]
+    .map(|(at, along_u)| {
+        let jet = s.jet::<1>(at, [Approach::Above; 2]);
+        let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
+        let side = if along_u { su } else { sv };
+        su.cross(sv).cross(side).normalized().map(UnitVec3::as_vec)
+    })
+}
+
+/// Whether a piece is at least as long along `u` as along `v` in space, across its middle.
+fn longer_along_u(s: &Surface, p: &Piece) -> bool {
+    let mid = p.uv.mid();
+    let length = |along_u: bool| -> f64 {
+        let at = |i: u8| {
+            let f = 0.25 * f64::from(i);
+            s.point(if along_u {
+                Point2::new(p.uv.x_interval().evaluate(f), mid.y)
+            } else {
+                Point2::new(mid.x, p.uv.y_interval().evaluate(f))
+            })
+        };
+        (0..4).map(|i| (at(i + 1) - at(i)).length()).sum()
+    };
+    length(true) >= length(false)
 }
 
 /// The two parts of a piece cut across `u` (else `v`) at `at(low, high)` of that side, the
@@ -1288,7 +1784,10 @@ pub(super) fn onto_knots(s: &Surface, extent: &Extent2d, acc: Accuracy) -> Exten
         (across.norm() * (Ivl::from(b) - Ivl::from(a))).hi <= acc
     };
     let snap = |axis: ParamAxis, lo: f64, hi: f64| -> (f64, f64) {
-        let knots: Vec<f64> = n.knot_lines(axis, lo, hi).map(|k| k.at).collect();
+        // where the lines cannot be told, nothing is taken off
+        let knots: Vec<f64> = (n.knot_lines(axis, lo, hi).into_iter().flatten())
+            .map(|k| k.at)
+            .collect();
         let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
             return (lo, hi);
         };
@@ -1324,15 +1823,15 @@ fn apart_across(s: &Surface, p: Point2, q: Point2, degree: usize, acc: f64) -> b
 
 /// The distinct knots of a direction strictly inside `[lo, hi]`, on whichever copy of a closed
 /// net the range lies ([`NurbsSurface::knot_lines`](scx_nurbs_surface::NurbsSurface::knot_lines)),
-/// with `lo` and `hi` themselves as the ends.
+/// with `lo` and `hi` themselves as the ends. `None` where they cannot be told.
 pub(super) fn breaks(
     n: &scx_nurbs_surface::NurbsSurface<3>,
     axis: ParamAxis,
     lo: f64,
     hi: f64,
-) -> Vec<f64> {
+) -> Option<Vec<f64>> {
     let mut out = vec![lo];
-    out.extend(n.knot_lines(axis, lo, hi).map(|k| k.at));
+    out.extend(n.knot_lines(axis, lo, hi)?.map(|k| k.at));
     out.push(hi);
-    out
+    Some(out)
 }

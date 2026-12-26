@@ -30,6 +30,11 @@
 //! read on the surface (a sphere's band, a torus's half: the size across the closed direction
 //! is not affine along the seam, so the gap inside can pass the standoff).
 //!
+//! A seam edge that cannot be tilted (an exporter's spline arc, kept as written where its
+//! vertex stands past the spline's end, its pcurve read through the surface's chart: PF8032,
+//! SolidCraft's #36732) leaves the whole rim beside it to be turned round onto the seam
+//! ([`turned`]).
+//!
 //! A gap past the file's stated accuracy is kept too, as the pin keeps its clamped rim
 //! (PF4265): the pin covers the gap with the edge's tolerance, raised and named in a warning
 //! (`raise_edges`, `cover_edge`); scx records the certified gap on the use, and the caller
@@ -382,10 +387,18 @@ fn seated(
             }
         }
         if let Some(seam) = seam {
-            let mut group = tilted(uses, &ends, seam, k, lo, hi, round, chord, zone);
-            group.sort_unstable();
-            if !group.is_empty() {
-                out.tilts.push(group);
+            // Told from the seam edge's own form: a line's place along `k` can be tilted; a
+            // spline's or a chart's cannot, and the rims beside it are turned onto it.
+            if [seam.a, seam.b].iter().all(|&i| tilts(uses.get(i), k)) {
+                let mut group = tilted(uses, &ends, seam, k, lo, hi, round, chord, zone);
+                group.sort_unstable();
+                if !group.is_empty() {
+                    out.tilts.push(group);
+                }
+            } else {
+                for rim in turned(uses, &ends, seam, k, lo, hi, round, chord, zone) {
+                    out.tilts.push(vec![rim]);
+                }
             }
         }
     }
@@ -394,7 +407,8 @@ fn seated(
 }
 
 /// The uses [`seated`] moved: NURBS pcurves put on the seam, and each tilt's group of seam
-/// uses (its uses' indices), kept only where every use's gap can be read.
+/// uses (its uses' indices), or a rim turned onto the seam alone, kept only where every use's
+/// gap can be read.
 #[derive(Debug, Default, PartialEq)]
 struct Seated {
     moved: Vec<usize>,
@@ -578,6 +592,84 @@ fn tilted(
         }
     }
     done
+}
+
+/// Whether the place of `u` along `k` can be shifted affinely ([`affine_along`]).
+fn tilts(u: Option<&(Sense, UseGeom)>, k: usize) -> bool {
+    let Some((_, UseGeom::Pcurve { curve, interval })) = u else {
+        return false;
+    };
+    affine_along(curve, k, interval.min(), interval.max(), 0.0, 0.0).is_some()
+}
+
+/// Turns onto the seam each whole rim that starts past the period beside a seam edge that
+/// cannot be tilted (an exporter's spline arc, read through the surface's chart).
+///
+/// The rim is one use between the seam edge's two, a circle whose angle runs along `k`. Both
+/// its ends stand off the seam by the vertex's standoff round the rim, and its start angle is
+/// turned back by that angle: its two ends are then the seam uses' ends, so each row of the
+/// face covers one period. The circle is the same set of points; each is off its place at one
+/// parameter by the standoff's chord at most, which the caller certifies and records. As in
+/// [`tilted`], a standoff within `zone`, a rim that only ends past the period, and one written
+/// a turn off stay as written. Returns the uses turned.
+fn turned(
+    uses: &mut [(Sense, UseGeom)],
+    ends: &[(Point2, Point2)],
+    Seam { a, b, .. }: Seam,
+    k: usize,
+    lo: f64,
+    hi: f64,
+    round: f64,
+    chord: &dyn Fn(Point2, Point2) -> f64,
+    zone: f64,
+) -> Vec<usize> {
+    let n = uses.len();
+    let mut out = Vec::new();
+    for (before, after) in [(a, b), (b, a)] {
+        let rim = (before + 1) % n;
+        if (rim + 1) % n != after {
+            continue;
+        }
+        let (Some(&(_, from)), Some(&(start, end)), Some(&(to, _))) =
+            (ends.get(before), ends.get(rim), ends.get(after))
+        else {
+            continue;
+        };
+        let (ds, de) = (co(start, k) - co(from, k), co(end, k) - co(to, k));
+        let past = co(start, k) < lo - round || co(start, k) > hi + round;
+        if !past || ds.abs() >= 0.5 * (hi - lo) || (ds - de).abs() > round {
+            continue;
+        }
+        if chord(start, start + along(k) * -ds) <= zone {
+            continue;
+        }
+        let Some((_, UseGeom::Pcurve { curve, .. })) = uses.get_mut(rim) else {
+            continue;
+        };
+        let Curve2::AngleLine(l) = &*curve else {
+            continue;
+        };
+        let angle_k = match l.axis() {
+            AngleAxis::U => 0,
+            AngleAxis::V => 1,
+        };
+        if angle_k != k || l.arcs().is_mobius() {
+            continue;
+        }
+        let back = l.arcs().angle(co(from, k)) - l.arcs().angle(co(start, k));
+        if let Ok(line) = AngleLine2::new(
+            l.arcs(),
+            l.axis(),
+            l.start() + back,
+            l.sense(),
+            l.other(),
+            l.rate(),
+        ) {
+            *curve = Curve2::AngleLine(line);
+            out.push(rim);
+        }
+    }
+    out
 }
 
 /// `curve` with its coordinate `k` shifted by `d0` at `t0` and `d1` at `t1` and affinely

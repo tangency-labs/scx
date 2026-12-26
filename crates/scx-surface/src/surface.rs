@@ -48,7 +48,7 @@ use crate::error::SurfaceError;
 use crate::invert::Inversion;
 use crate::nurbs_invert;
 use crate::procedural::{TurnAt, WallLine};
-use crate::to_nurbs::restrict;
+use crate::to_nurbs::{ABOUT, Enclosed, restrict, restrict_about};
 use crate::{Cone, Cylinder, Plane, Procedural, Sphere, Torus};
 use crate::{cone, sphere, torus};
 
@@ -426,6 +426,35 @@ impl Surface {
         dispatch!(self, k => k.to_nurbs(over), n => restrict(n, over), p => p.to_nurbs(over))
     }
 
+    /// [`Surface::to_nurbs`] over `over`, the box enclosing a trimmed region that itself
+    /// reaches only `held` (a face's `uv_box` and `uv_extent`). Where an end of `over` passes
+    /// a joint of the surface's net by a rounding and the region stops at the joint, the image
+    /// has no span of that rounding: the span beside it runs on to the end of `over` (PF7771).
+    /// No point then moves, at the same uv, by more than `within` or by more than the rounding
+    /// of its own coordinates; an end where one would is cut as [`Surface::to_nurbs`] cuts it,
+    /// and so is an end of the net's own domain. An analytic kind's
+    /// arcs run on past their breaks to such an end wherever they are the surface at the same uv
+    /// to a rounding (PF8396).
+    ///
+    /// # Errors
+    ///
+    /// As [`Surface::to_nurbs`].
+    pub fn to_nurbs_about(
+        &self,
+        over: &Extent2d,
+        held: &Extent2d,
+        within: f64,
+    ) -> Result<NurbsSurface<3>, SurfaceError> {
+        let trim = Enclosed {
+            held: *held,
+            within,
+        };
+        dispatch!(self,
+            k => k.image_about(over, ABOUT),
+            n => restrict_about(n, over, &trim),
+            p => p.to_nurbs_about(over, &trim))
+    }
+
     /// Whether a procedural surface is affine in `v` at each `u`: an extrusion `G(u) + v d`
     /// and a drafted wall `place(G(u) + v (k + t n(u)))` for any generator; and a line
     /// generator `G(v)` carried by a motion that places the profile by an affine map at each
@@ -541,6 +570,11 @@ impl Surface {
     #[must_use]
     pub fn principal_curvatures(&self, uv: Point2, side: [Approach; 2]) -> Option<[f64; 2]> {
         let n = self.normal(uv, side)?.as_vec();
+        // a ball bends alike everywhere, at its poles too, where its chart's partials do not say
+        // so (row PF7490)
+        if let Self::Sphere(s) = self {
+            return Some([s.curvature(uv); 2]);
+        }
         let jet = self.curvature_jet(uv, side);
         let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
         let (suu, suv, svv) = (jet.get(2, 0)?, jet.get(1, 1)?, jet.get(0, 2)?);
@@ -568,10 +602,23 @@ impl Surface {
     /// From the first and second fundamental forms of the jet, so exact for the analytic
     /// kinds up to rounding.
     ///
-    /// `None` where there is no normal, the partials are degenerate, or `d` has no part in
-    /// the tangent plane.
+    /// `None` where there is no normal, the partials are degenerate (not on a sphere, read from
+    /// its radius), or `d` has no part in the tangent plane.
     #[must_use]
     pub fn normal_curvature(&self, uv: Point2, side: [Approach; 2], d: Vec3) -> Option<NormalBend> {
+        if let Self::Sphere(k) = self {
+            // a sphere bends alike every way, by its radius about its centre: read so, as the
+            // fundamental forms have no inverse at its poles (row PF1992: a held chamfer's
+            // wedge read where its edge ends at a pole)
+            let n = k.normal(uv).as_vec();
+            let r = k.radius().mm();
+            let along = -n.dot(k.point(uv) - k.frame().origin()) / (r * r);
+            let tangent = d - n * n.dot(d);
+            return (tangent.length() > 0.0 && along.is_finite()).then_some(NormalBend {
+                along,
+                largest: 1.0 / r,
+            });
+        }
         let n = self.normal(uv, side)?.as_vec();
         let jet = self.jet::<2>(uv, side);
         let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
@@ -662,10 +709,21 @@ impl Surface {
     ///
     /// An analytic kind's foot is its closed form (each kind's `invert`), which takes no
     /// budget and cannot fail. A NURBS surface's is a certified search over its Bezier
-    /// patches ([`crate::nurbs_invert`]): the global nearest to a gap of `1e-12` of the
-    /// control net's size, charged to `budget` and polled against `stop`; `near` is a warm
-    /// start for it (the analytic arms ignore it), which changes only the work, not the
-    /// foot's place beyond that gap.
+    /// patches ([`crate::nurbs_invert`]): the nearest of the points at floating point `uv`s,
+    /// to a gap of `1e-12` of the control net's size plus the distance, or to the rounding of
+    /// the net's own coefficients where that is more; charged to `budget` and polled against
+    /// `stop`. `near` is a warm start for it (the analytic arms ignore it). It changes the work, and
+    /// may change which of several feet as near to within that gap is found: the guarantee is of
+    /// the foot's distance, and says nothing of how far those feet are from one another.
+    ///
+    /// The gap is not one of the continuous surface: over a knot span with no floating point
+    /// value inside, the surface between the span's two edges is at no `uv` this could return,
+    /// and may be nearer than the foot by any amount. A caller that needs a lower bound of the
+    /// distance to all of the surface asks [`Self::invert_gapped`], whose gap holds those
+    /// points too, or [`Self::all_farther_than`], which then proves nothing.
+    ///
+    /// A foot outside `domain` is given as the domain's own point, inside, only where that is
+    /// as near to within the `1e-12` above, or is proved the same point (a side that is one).
     ///
     /// # Errors
     ///
@@ -740,10 +798,13 @@ impl Surface {
     }
 
     /// [`Self::invert`] of a NURBS surface with the gap its search certified: no point of the
-    /// surface is nearer to `p` than the foot less the gap ([`crate::nurbs_invert`]'s `eps`,
-    /// `1e-12` of the control net's diagonal plus the distance, or wider where a piece closed
-    /// at its rounding). `None` for every other kind, whose foot carries no certified gap
-    /// here.
+    /// surface, at a floating point `uv` or between two, is nearer to `p` than the foot less
+    /// the gap. It is [`crate::nurbs_invert`]'s `eps`, `1e-12` of the control net's diagonal
+    /// plus the distance, or wider: by a rounding where a piece closed at its own, and by up
+    /// to the whole distance where a knot span with no floating point value inside may pass
+    /// nearer. A caller that needs the distance to a given width compares the gap with it: a
+    /// wider one says the search could not give that. `None` for every other kind, whose foot
+    /// carries no certified gap here.
     ///
     /// # Errors
     ///
@@ -1521,6 +1582,40 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(k1, k2, "({u}, {v})");
             assert!((k1.abs() * 4.0 - 1.0).abs() <= 1e-12, "({u}, {v}): {k1}");
+        }
+    }
+
+    /// Row `PF7490`: a ball's curvatures at its poles are those beside them, on either side of it.
+    #[test]
+    fn a_balls_poles_bend_as_the_rest_of_it() {
+        for (sense, k) in [(Sense::Forward, -0.25), (Sense::Reversed, 0.25)] {
+            let ball = Sphere::new(Frame::WORLD, Length::from_mm(4.0), sense).unwrap();
+            let s = Surface::from(ball);
+            for v in [0.0, 0.1, 0.5, 0.999, 1.0] {
+                let got = s.principal_curvatures(Point2::new(0.3, v), [Approach::Above; 2]);
+                assert_eq!(got, Some([k, k]), "{sense:?}, v {v}");
+            }
+        }
+    }
+
+    /// Row `PF7490`: a small ball so far out that its placed points round to its centre bends as it
+    /// does at home, at its equator, at its poles and past one, where its chart's normal turns.
+    #[test]
+    fn a_ball_far_out_bends_as_at_home() {
+        let far = Point3::new(17_592_186_044_416.0, 0.0, 0.0); // 2^44
+        let frame = Frame::new(far, Vec3::Z, Vec3::X).unwrap();
+        for (sense, k) in [(Sense::Forward, -1024.0), (Sense::Reversed, 1024.0)] {
+            let ball = Sphere::new(frame, Length::from_mm(1.0 / 1024.0), sense).unwrap();
+            assert_eq!(
+                ball.point(Point2::new(0.0, 0.5)),
+                far,
+                "rounded to the centre"
+            );
+            let s = Surface::from(ball);
+            for (v, k) in [(0.5, k), (0.0, k), (1.0, k), (1.1, -k), (-0.1, -k)] {
+                let got = s.principal_curvatures(Point2::new(0.0, v), [Approach::Above; 2]);
+                assert_eq!(got, Some([k, k]), "{sense:?}, v {v}");
+            }
         }
     }
 

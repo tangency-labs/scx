@@ -66,11 +66,13 @@ fn signed_region_survives_serialization_at_knots_and_in_spans() -> Result<(), Er
     for axis in Axis::ALL {
         let a = surface(axis, &XS, &YS, false, false)?;
         let b = below(&a, axis)?;
-        let graph = graph_between_caps([&b.swapped(), &a], axis, &mut work, &stop)?;
+        let field = graph_between_caps([&b.swapped(), &a], axis, &mut work, &stop)?;
         assert_eq!(
-            graph,
+            field,
             graph_between_caps([&a.swapped(), &b], axis, &mut work, &stop)?
         );
+        assert_eq!(field.height_error, 0.);
+        let graph = field.graph;
         assert!(
             !graph
                 .nodes
@@ -126,7 +128,7 @@ fn one_span_interior_bounds_and_caller_controls() -> Result<(), Error> {
     let used = work.used();
     assert_eq!(run(&mut Budget::new(used))?, graph);
     assert_eq!(run(&mut Budget::new(used - 1)), Err(Error::Limit));
-    let eval = Evaluator::new(&graph, None)?;
+    let eval = Evaluator::new(&graph.graph, None)?;
     let [x, y, z] = a
         .point([2.25, -0.5], [Above; 2])
         .map_err(|_| Error::Defect)?;
@@ -146,14 +148,86 @@ fn one_span_interior_bounds_and_caller_controls() -> Result<(), Error> {
 }
 
 #[test]
-fn reject_a_single_step_of_drift_weighting_contact_and_crossing() -> Result<(), Error> {
+fn bound_a_single_step_of_drift_and_require_room_for_both_caps() -> Result<(), Error> {
+    let axis = Axis::Z;
+    let mut xs = XS;
+    xs[1] = xs[1].next_up();
+    let a = surface(axis, &xs, &YS, false, false)?;
+    let regular = surface(axis, &XS, &YS, false, false)?;
+    let check =
+        |x: &Cap, y: &Cap| graph_between_caps([x, y], axis, &mut Budget::unlimited(), &Stop::new());
+    let b = below(&regular, axis)?;
+    let field = check(&a, &b)?;
+    assert_eq!(field.graph, check(&regular, &b)?.graph);
+    assert_eq!(field, check(&b.swapped(), &a.swapped())?);
+    // Max adjacent height change in x is 1/2. The derivative bound is
+    // 2 * 3 * (1/2) / 3 = 1, so the height allowance is one x step.
+    let step = xs[1] - XS[1];
+    assert!(step <= field.height_error && field.height_error < 1.01 * step);
+    let close = a
+        .with_points(a.points().map(|&[x, y, z]| [x, y, z - 2. * step]))
+        .map_err(|_| Error::Defect)?;
+    // The gap covers either error alone but not both together.
+    assert!(check(&regular, &close).is_ok());
+    assert_eq!(check(&a, &close), Err(Error::Unknown));
+    Ok(())
+}
+
+#[test]
+fn a_half_inch_plate_from_repeated_bisection_has_a_bounded_height_error() -> Result<(), Error> {
+    use Node::{Constant, Sub, X, Z};
+    use scx_field_mesh::sheet::height_sheet_pair;
+    use scx_hybrid::quilt::quilt;
+    let upper = Evaluator::new(
+        &Graph {
+            nodes: vec![Z, X, Sub(0, 1)],
+            root: 2,
+        },
+        None,
+    )?;
+    let lower = Evaluator::new(
+        &Graph {
+            nodes: vec![X, Constant(1.), Sub(0, 1), Z, Sub(2, 3)],
+            root: 4,
+        },
+        None,
+    )?;
+    let domain = Aabb {
+        min: [0., 0., -2.],
+        max: [12.7, 1., 14.],
+    };
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let [a, b] = height_sheet_pair(
+        [&upper, &lower],
+        domain,
+        Axis::Z,
+        0.5,
+        4096,
+        &mut work,
+        &stop,
+    )?;
+    assert_eq!(a.shape(), [33, 33]);
+    let a = quilt(&a, 2., &mut work, &stop)?;
+    let b = quilt(&b, 2., &mut work, &stop)?;
+    let field = graph_between_caps([a.surface(), b.surface()], Axis::Z, &mut work, &stop)?;
+    assert!(field.height_error > 0. && field.height_error < 1e-13);
+    let eval = Evaluator::new(&field.graph, None)?;
+    let p = [6.35, 0.5, 5.85];
+    let inside = eval.bounds_with(Aabb { min: p, max: p }, &mut work, &stop)?;
+    assert!(inside.hi < -field.height_error);
+    Ok(())
+}
+
+#[test]
+fn reject_uneven_grids_weighting_contact_and_crossing() -> Result<(), Error> {
     let a = surface(Axis::Z, &XS, &YS, false, false)?;
     let b = below(&a, Axis::Z)?;
     let check = |x: &Cap, y: &Cap| {
         graph_between_caps([x, y], Axis::Z, &mut Budget::unlimited(), &Stop::new())
     };
     let mut drift = XS;
-    drift[1] = drift[1].next_up();
+    drift[1] = 1.6;
     for bad in [
         surface(Axis::Z, &drift, &YS, false, false)?,
         surface(Axis::Z, &XS, &YS, true, false)?,
@@ -216,7 +290,7 @@ fn repeated_pairs_fit_the_preview_limit_without_losing_lower_detail() -> Result<
     let stop = Stop::new();
     let mut work = Budget::unlimited();
     let g = graph_between_caps([&a, &b], axis, &mut work, &stop)?;
-    assert!(g.nodes.len() <= 2048, "{} nodes", g.nodes.len());
+    assert!(g.graph.nodes.len() <= 2048, "{} nodes", g.graph.nodes.len());
     let used = work.used();
     assert_eq!(
         graph_between_caps([&b, &a], axis, &mut Budget::new(used), &stop)?,
@@ -226,7 +300,7 @@ fn repeated_pairs_fit_the_preview_limit_without_losing_lower_detail() -> Result<
         graph_between_caps([&a, &b], axis, &mut Budget::new(used - 1), &stop),
         Err(Error::Limit)
     );
-    let eval = Evaluator::new(&g, None)?;
+    let eval = Evaluator::new(&g.graph, None)?;
     for (p, expected) in [
         ([0., 16., 0.], 0.375),
         ([16., 0., 0.], 0.25),
@@ -255,8 +329,8 @@ fn unique_pairs_keep_the_smaller_row_graph() -> Result<(), Error> {
     let stop = Stop::new();
     let mut work = Budget::unlimited();
     let g = graph_between_caps([&a, &b], axis, &mut work, &stop)?;
-    assert!(g.nodes.len() <= 2420);
-    let eval = Evaluator::new(&g, None)?;
+    assert_eq!(g.graph.nodes.len(), 2420);
+    let eval = Evaluator::new(&g.graph, None)?;
     let sample = eval.sample_with([4., 8., 2.], &mut work, &stop)?;
     assert!((sample - (1. - 516. / 1024.)).abs() < 1e-12);
     Ok(())

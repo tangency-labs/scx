@@ -267,21 +267,28 @@ fn a_root_round_off_the_corner_rolls_on_its_rim_cut_by_the_plate_s_sides() {
         assert!((t.minor().mm() - r).abs() < 1e-12, "{t:?}");
         // the pin's 11 less its wall split at the cylinder's seam
         assert_eq!(out.faces().count(), 10, "h {h} r {r}");
-        // no retry owed on an edge of the result; the split of the roll's region tool owes its own retry, cut away with
-        // the tool's edges, which the result states at body level (row PF3476)
-        let retried = WarningKind::Sampled {
-            owed: Owed::ScxRetry,
+        // the split of the roll's region tool owes its own retry, cut away with the tool's edges,
+        // which the result states at body level (row PF3476). An edge of the result states one at
+        // h 1, r 1.5 alone, beside its foot's proof, which hid it before row PF7569
+        let warnings = &got.done.report.warnings;
+        let owing = |kind: Owed| -> Vec<Entity> {
+            let of = (warnings.iter()).filter(|w| w.kind == WarningKind::Sampled { owed: kind });
+            of.map(|w| w.entity)
+                .filter(|e| matches!(e, Entity::Edge(_) | Entity::Vertex(_)))
+                .collect()
         };
-        assert!(
-            !got.done
-                .report
-                .warnings
-                .iter()
-                .any(|w| w.kind == retried
-                    && matches!(w.entity, Entity::Edge(_) | Entity::Vertex(_))),
-            "h {h} r {r}: {:?}",
-            got.done.report.warnings
-        );
+        let retried = owing(Owed::ScxRetry);
+        if (h, r) == (1.0, 1.5) {
+            let [at @ Entity::Edge(_)] = retried[..] else {
+                panic!("h {h} r {r}: {warnings:?}");
+            };
+            assert!(
+                owing(Owed::NurbsEdgeFoot).contains(&at),
+                "h {h} r {r}: {warnings:?}"
+            );
+        } else {
+            assert!(retried.is_empty(), "h {h} r {r}: {warnings:?}");
+        }
     }
 }
 
@@ -306,10 +313,9 @@ fn plate_rim(body: &Brep) -> EdgeId {
 
 /// Row PF1972: the boss's root round asked with the plate's far top rim (on `x = -30`, round
 /// of 1) in one call. The root round is off its face, so it goes first alone (the pin's
-/// `overflow_first`), taking a single open round's seam turn (`off_open_round`, the pin's
-/// `seam_turns_for_open_round`, as its one-edge `together` pass does); the rim then goes on
+/// `overflow_first`), the boss's seam left where it is (row `PF7082`); the rim then goes on
 /// its body, apart. The pin's whole volumes (12-08, pin ba1011fe0d, the boss's seam at `+x`)
-/// for the boss at (28, 28) and at the corner (30, 30); the boss's seam turned elsewhere off
+/// for the boss at (28, 28) and at the corner (30, 30); the boss's seam elsewhere off
 /// the foot gives the same solid. The two rounds are apart: the plate's round takes
 /// `(1 - pi / 4)` of its 60 long besides what the root round adds.
 #[test]

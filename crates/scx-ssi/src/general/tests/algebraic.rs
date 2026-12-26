@@ -11,9 +11,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Sphere, Surface, Torus};
 
-use super::super::algebraic::{Fitted, Fitter, monomials, null_vector};
+use super::super::algebraic::{Fitted, Fitter, Formed, monomials, null_vector, trace};
 use super::super::field::periods;
-use super::super::{OnSurface, intersect, intersect_sampled};
+use super::super::{OnSurface, Traced, intersect, intersect_sampled};
 
 fn frame() -> Frame {
     Frame::new(
@@ -156,9 +156,12 @@ fn a_whole_nurbs_tube_has_its_extent_as_a_period() {
     assert_eq!(periods(&t, &half, 1e-9), [None, None]);
 }
 
-/// Two crossing NURBS tubes (the bicylinder of radii 2 and 1.5): `intersect` refuses them,
-/// and `intersect_sampled` traces them against the quadric fitted to one, cut at its seam,
-/// owing `FittedForm`. Every branch's samples lie on both tubes within its bound, and the
+/// Two crossing NURBS tubes (the bicylinder of radii 2 and 1.5): `intersect` proves
+/// their two loops, one of which crosses both tubes' seams at one point (refused until row PF8339,
+/// which closed it on the wrong side of one), and the Sampled tier's trace, asked itself
+/// since the proof stands before it, follows them against the quadric fitted to one, cut at its
+/// seam. Both answers are the two loops
+/// whole. Every branch's samples lie on both tubes within its bound, and the
 /// image of each pcurve within its side's bound (on the field side too: its uv is read
 /// across the seam, not jumping a turn).
 #[test]
@@ -188,21 +191,7 @@ fn crossing_nurbs_tubes_are_traced_against_a_fitted_quadric() {
     let stop = scx_num::budget::Stop::new();
     let mut budget = scx_num::budget::Budget::unlimited();
     let (a, b) = (&pipe, &branch);
-    assert!(
-        intersect(
-            &a.0,
-            &a.1,
-            &b.0,
-            &b.1,
-            acc,
-            res,
-            res.approx(),
-            &mut budget,
-            &stop
-        )
-        .is_err()
-    );
-    let (t, owed) = intersect_sampled(
+    let proved = intersect(
         &a.0,
         &a.1,
         &b.0,
@@ -214,18 +203,55 @@ fn crossing_nurbs_tubes_are_traced_against_a_fitted_quadric() {
         &stop,
     )
     .unwrap();
-    assert_eq!(owed, Some(scx_num::cert::Owed::FittedForm));
-    assert!(!t.branches.is_empty(), "{t:?}");
+    two_loops_of_the_tubes(&proved, [a, b], res.approx().mm());
+    // the Sampled tier answers by the same proof, and owes no fitted form
+    let (same, owed) = intersect_sampled(
+        &a.0,
+        &a.1,
+        &b.0,
+        &b.1,
+        acc,
+        res,
+        res.approx(),
+        &mut budget,
+        &stop,
+    )
+    .unwrap();
+    assert_eq!(owed, None);
+    assert_eq!(same, proved);
+    let fitted = trace(
+        [&a.0, &b.0],
+        [&a.1, &b.1],
+        acc,
+        res,
+        res.approx(),
+        false,
+        &mut budget,
+        &stop,
+    );
+    let Ok(Some(Formed::Whole(t))) = fitted else {
+        panic!("no fitted answer");
+    };
+    two_loops_of_the_tubes(&t, [a, b], res.approx().mm());
+}
+
+/// `t`'s branches on both `tubes` within their bounds (at most `most`), and together the two loops
+/// once each: on either side of `x = 0`, `(+-sqrt(4 - y^2), y, z)` with `y^2 + z^2 = 1.5^2`.
+fn two_loops_of_the_tubes(t: &Traced, tubes: [&(Surface, Extent2d); 2], most: f64) {
+    let mut long = [0.0; 2];
     for br in &t.branches {
         let bound = br.certificate.curve.to_surfaces().mm();
-        assert!(bound <= res.approx().mm(), "{bound}");
+        assert!(bound <= most, "{bound}");
         let (lo, hi) = br.curve.knot_vector().ends();
+        let mut last: Option<Point3> = None;
         for i in 0..=64 {
             let s = lo + (hi - lo) * f64::from(i) / 64.0;
             let [x, y, z] = br.curve.point(s, scx_nurbs::Approach::Above).unwrap();
+            let p = Point3::new(x, y, z);
+            long[usize::from(x < 0.0)] += last.replace(p).map_or(0.0, |q| q.distance(p));
             assert!((fmath::hypot(x, y) - 2.0).abs() <= bound + 1e-12, "{s}");
             assert!((fmath::hypot(y, z) - 1.5).abs() <= bound + 1e-12, "{s}");
-            for (k, side) in [a, b].iter().enumerate() {
+            for (k, side) in tubes.iter().enumerate() {
                 let OnSurface::Within(reach) = br.certificate.on_surface[k] else {
                     panic!("{br:?}");
                 };
@@ -234,6 +260,15 @@ fn crossing_nurbs_tubes_are_traced_against_a_fitted_quadric() {
                 assert!(d <= reach.mm() + 1e-12, "{k} {s} {d} {reach:?}");
             }
         }
+    }
+    let at = |i: u32| {
+        let (sn, cs) = fmath::sin_cos(core::f64::consts::TAU * f64::from(i) / 4096.0);
+        let y = 1.5 * sn;
+        Point3::new((4.0 - y * y).sqrt(), y, 1.5 * cs)
+    };
+    let once: f64 = (0..4096).map(|i| at(i).distance(at(i + 1))).sum();
+    for l in long {
+        assert!((l - once).abs() < 5e-3 * once, "{long:?} of {once}");
     }
 }
 
@@ -287,7 +322,7 @@ fn a_touch_against_a_fitted_form_lies_on_both_patches() {
     let stop = scx_num::budget::Stop::new();
     for (s, se, o, oe) in [(&a, &ea, &b, &eb), (&b, &eb, &a, &ea)] {
         let mut budget = scx_num::budget::Budget::new(10_000_000);
-        let got = super::super::algebraic::trace(
+        let got = trace(
             [s, o],
             [se, oe],
             [acc, acc],
@@ -298,7 +333,7 @@ fn a_touch_against_a_fitted_form_lies_on_both_patches() {
             &stop,
         )
         .unwrap();
-        let Some(super::super::algebraic::Formed::Whole(t)) = got else {
+        let Some(Formed::Whole(t)) = got else {
             continue;
         };
         for touch in &t.touches {
@@ -352,4 +387,44 @@ fn the_strided_rows_read_alone_are_every_cells_rows_a_stride_apart() {
         }
     }
     fits(&s, &e, 4);
+}
+
+/// A fitted form's touches are the answer where they hold every start the sides leave, though
+/// the sides' own reading finds fewer (row PF7324). The whole NURBS tube of radius 2 along `x`,
+/// and over it the patch `z = 2 + c x^2 (1/2 - x)` on `[-1/2, 1/2]^2`, which stands on the tube at
+/// `(0, 0, 2)` and at `(1/2, 0, 2)` on its side and off it elsewhere: `z - 2 >= 0`, and the tube
+/// is under `z = 2` away from `y = 0`.
+#[test]
+fn a_fitted_form_s_touches_are_kept_past_the_sides_reading() {
+    let axis = Frame::new(
+        Point3::new(-1.5, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, -1.0),
+    )
+    .unwrap();
+    let (tube, over) = nurbs_tube(axis, 2.0, 3.0);
+    let res = scx_num::units::Resolution::new(mm(1e-6)).unwrap();
+    let acc = [scx_num::units::Accuracy::new(mm(1e-6)).unwrap(); 2];
+    let stop = scx_num::budget::Stop::new();
+    for c in [1.0, 0.1, 0.01] {
+        // The cubic's control points: the blossom of x^2 (1/2 - x) at the ends' mixes.
+        let points = [-0.5, -1.0 / 6.0, 1.0 / 6.0, 0.5]
+            .into_iter()
+            .zip([0.25, -1.0 / 6.0, 1.0 / 12.0, 0.0])
+            .flat_map(|(x, z)| [-0.5, 0.5].map(|y| [x, y, 2.0 + c * z]))
+            .collect();
+        let (sheet, all) = bezier(3, 1, points);
+        for (s, se, o, oe) in [(&tube, &over, &sheet, &all), (&sheet, &all, &tube, &over)] {
+            let mut budget = scx_num::budget::Budget::unlimited();
+            let (t, owed) =
+                intersect_sampled(s, se, o, oe, acc, res, mm(1e-3), &mut budget, &stop).unwrap();
+            assert_eq!(owed, Some(scx_num::cert::Owed::FittedForm));
+            assert!(t.branches.is_empty() && t.coincident.is_empty(), "{t:?}");
+            for x in [0.0, 0.5] {
+                let at = Point3::new(x, 0.0, 2.0);
+                let here = t.touches.iter().filter(|q| q.point.distance(at) <= 1e-3);
+                assert_eq!(here.count(), 1, "{x}: {:?}", t.touches);
+            }
+        }
+    }
 }

@@ -176,6 +176,7 @@ pub(super) fn coplanar(
                 res,
                 Order::PlaneFirst,
                 super::Rims::default(),
+                super::Beyond::default(),
             )
             .map(Intersection::swapped)
         } else {
@@ -188,6 +189,7 @@ pub(super) fn coplanar(
                 res,
                 Order::PlaneSecond,
                 super::Rims::default(),
+                super::Beyond::default(),
             )
         };
         match answer {

@@ -88,11 +88,12 @@ pub struct OnFace {
     /// closed forms in uv; Sampled ([`Owed::ProjectTrim`]) where the cut is sampled, and
     /// ([`Owed::ProjectFit`]) where the image itself is the fitter's traced branch.
     pub basis: Basis,
-    /// What a result built from this run owes for a retry the fitter's intersector took,
-    /// `None` where it took none ([`scx_ssi::general::Traced::owed`]: [`Owed::ScxRetry`] where
-    /// a crossing run was written by the dense cubic after the march's proof of it refused,
-    /// row PF1216). The query holds no `cx`: a caller that holds one notes it there.
-    pub retried: Option<Owed>,
+    /// What a result built from this run owes for the fitter's intersector, empty where it owes
+    /// nothing ([`scx_ssi::general::Traced::debts`]: [`Owed::ScxRetry`] where a crossing run was
+    /// written by the dense cubic after the march's proof of it refused, row PF1216;
+    /// [`Owed::NodeArmRead`] where a branch was found by reading a node's arm). The query holds no
+    /// `cx`: a caller that holds one notes it there.
+    pub owes: Vec<Owed>,
 }
 
 /// `curve` over `extent` projected along `along` onto the body's faces, or onto `faces` only,
@@ -322,7 +323,7 @@ fn keep(
             extent,
             from,
             basis,
-            retried: None,
+            owes: Vec::new(),
         });
     }
     Ok(())
@@ -652,6 +653,7 @@ fn fit(
     // (PF5142).
     let near = coincidence(body, face.accuracy()).max(fit_within.mm());
     let start = out.len();
+    let owes: Vec<Owed> = traced.debts().collect();
     for branch in traced.branches {
         stop.check()?;
         // The pin's marcher emits Hermite cubic spans within the caller's tolerance, where the
@@ -698,9 +700,9 @@ fn fit(
         };
         keep(near, face, &image, &cuts, &back, basis, budget, stop, out)?;
     }
-    // the tracing's own retry (PF1216), owed by every run cut from its branches
+    // the tracing's own debts (PF1216, PF8202), owed by every run cut from its branches
     for run in out.iter_mut().skip(start) {
-        run.retried = traced.owed;
+        run.owes.clone_from(&owes);
     }
     Ok(())
 }

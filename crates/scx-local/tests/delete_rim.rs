@@ -220,6 +220,46 @@ fn a_taper_s_flat_that_touches_the_small_rim_is_deleted_everywhere() {
     everywhere("touching", &flat(&left, 10.0, 0.0), counts(&left), volume);
 }
 
+/// PF7952: the flat that touches the small rim alone, its point on the wall's seam and opposite
+/// it. The wall goes whole round again and takes its seam at the point.
+#[test]
+fn a_taper_s_only_flat_that_touches_the_small_rim_is_deleted_everywhere() {
+    let volume = PI * 17.0 / 3.0 * (121.0 + 110.0 + 100.0);
+    for turned in [0.0, PI] {
+        let f = Frame::new(
+            Point3::ORIGIN,
+            Vec3::Z,
+            Vec3::new(-fmath::cos(turned), 0.0, 0.0),
+        );
+        let made = with_cx(|cx| scx_make::cone(&f.unwrap(), [mm(11.0), mm(10.0)], mm(17.0), cx));
+        let whole = made.unwrap().body;
+        everywhere("alone", &flat(&whole, 10.0, 0.0), counts(&whole), volume);
+    }
+}
+
+/// PF7953: the touching flat meets the next one along an edge, on either side of it: the next
+/// flat and the lower end run on to their corner. A taper of radii 12 and 5, 17 high, less
+/// `x > 5` and `y > 4.75` (or `y < -4.75`); the volume left by the other flat is the taper's
+/// less its segments' over the height.
+#[test]
+fn a_taper_s_touching_flat_that_meets_the_next_is_deleted_everywhere() {
+    let made = with_cx(|cx| scx_make::cone(&upright(0.0), [mm(12.0), mm(5.0)], mm(17.0), cx));
+    let whole = made.unwrap().body;
+    // The segments' areas over the radius, in closed form, and the taper's 17 / 7 mm of height
+    // to each of radius.
+    let to = |r: f64| {
+        let (d, half) = (4.75, (r * r - 4.75 * 4.75).sqrt());
+        fmath::powi(r, 3) / 3.0 * fmath::acos(d / r) - 2.0 / 3.0 * d * r * half
+            + fmath::powi(d, 3) / 3.0 * fmath::ln(r + half)
+    };
+    let volume = PI * 17.0 / 3.0 * (144.0 + 60.0 + 25.0) - (to(12.0) - to(5.0)) * 17.0 / 7.0;
+    assert!((volume - 3_328.900_379_904_7).abs() < 1e-9, "{volume}");
+    for side in [PI / 2.0, -PI / 2.0] {
+        let left = flat(&whole, 4.75, side);
+        everywhere("meeting", &flat(&left, 5.0, 0.0), counts(&left), volume);
+    }
+}
+
 #[test]
 fn a_ball_cap_s_flat_deleted_gives_a_whole_rim_everywhere() {
     let ball = scx_make::sphere(&upright(0.0), mm(11.0), &mut PlainCx::new().cx(&doc()));

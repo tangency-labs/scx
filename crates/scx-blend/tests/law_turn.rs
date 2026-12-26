@@ -650,7 +650,7 @@ fn law_corners_with_rails_apart_on_two_faces_take_the_n_sided_fill() {
         );
         assert!(rails_at_law(out, &laws) >= 6 * 9, "{laws:?}");
         // every edge of the fill is proved G1 (and the fill claims no more)
-        let fill: Vec<_> = got.fills[0].faces().to_vec();
+        let fill: Vec<_> = got.fills()[0].faces().to_vec();
         assert!((5..=6).contains(&fill.len()), "{laws:?}: one quad a side");
         let tol = scx_bodyq::ContinuityTolerances {
             gap: mm(1e-6),
@@ -736,7 +736,7 @@ fn the_rolling_ball_takes_laws_ending_on_one_ball() {
         for (i, opts) in rolling_both(&body).iter().enumerate() {
             let (_, out) = rounded_with(&laws, opts);
             let out = out.unwrap_or_else(|e| panic!("{laws:?} {i}: {e:?}"));
-            assert!(out.fills.is_empty(), "{laws:?} {i}");
+            assert!(out.fills().is_empty(), "{laws:?} {i}");
             let out = out.done.body;
             assert_eq!(class(&out), Class::Solid, "{laws:?} {i}");
             assert_eq!(out.faces().count(), 10, "{laws:?} {i}");

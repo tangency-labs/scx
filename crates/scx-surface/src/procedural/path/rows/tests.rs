@@ -2,7 +2,7 @@
 //! The row bound (row PF4175) against sampled distances: it holds `|F - S|` on every cell of a
 //! fit, of a fit moved off its definition, through twist, scale, a placement and a mirror,
 //! across a profile's knot and a path's joint; it closes on the sampled distance; and it
-//! applies only to a polynomial profile on a path.
+//! applies only to a polynomial profile or a conic on a path.
 
 use core::f64::consts::PI;
 use std::sync::Arc;
@@ -146,7 +146,33 @@ fn sweeps() -> Vec<(&'static str, Procedural)> {
         0.5,
         1.1,
     );
+    // an arc of 0.3 rad of a circle of radius 26 beside a bend, turned a quarter turn on the
+    // way (the twisted star's wall, PF8132), and three quarters of a small circle, twisted and
+    // scaled, across its own quarter arcs and the coil's joint
+    let round = |centre: Point3, r: f64, (x, y): (Vec3, Vec3)| {
+        let frame = scx_num::frame::Frame::new(centre, x.cross(y), x).unwrap();
+        let sense = scx_num::frame::Sense::Forward;
+        Curve::Circle(scx_curve::Circle::new(frame, Length::from_mm(r), sense).unwrap())
+    };
+    let bend = Path::new(
+        &[Piece::Helix {
+            centre: p(30.0, 0.0, 0.0),
+            axis: UnitVec3::Y,
+            start: p(0.0, 0.0, 0.0),
+            angle: PI / 2.0,
+            rise: 0.0,
+        }],
+        res(),
+    )
+    .unwrap();
+    let wall = round(p(0.0, -24.0, 0.0), 26.0, (Vec3::X, Vec3::Y));
+    let star = sweep(bend, &wall, (1.2, 1.5), PI / 2.0, 1.0);
+    let ring = sweep(coil(), &round(start, 0.7, (x, y)), (0.4, 4.9), 0.7, 1.3);
+    let (ring_moved, _) = ring.transformed(&place).unwrap();
     vec![
+        ("star", star),
+        ("ring", ring),
+        ("moved ring", ring_moved),
         ("upright", upright),
         ("parallel", parallel),
         ("far", far),
@@ -219,7 +245,7 @@ fn sampled(s: &Procedural, net: &NurbsSurface<3>, b: Extent2d) -> f64 {
 /// takes it).
 fn bound(s: &Procedural, net: &NurbsSurface<3>, b: Extent2d) -> f64 {
     let (profile, m) = parts(s);
-    let r = rows(profile, m, net, b).unwrap();
+    let r = rows(profile, m, &super::Kept::default(), net, b).unwrap();
     let whole = r.bound();
     let quarters = r
         .quarters()
@@ -240,7 +266,7 @@ fn nudged(net: &NurbsSurface<3>, i: usize, j: usize, d: Vec3) -> NurbsSurface<3>
 }
 
 /// On every box of every sweep's own net, and of the net with an inner point moved, the row
-/// bound holds the sampled distance; on the fitted nets it is within twice it (plus the
+/// bound holds the sampled distance; on the fitted nets it is within 2.56 times it (plus the
 /// rounding of the coordinates), so it decides as the distance does.
 #[test]
 fn the_rows_hold_the_distance_and_close_on_it() {
@@ -257,15 +283,19 @@ fn the_rows_hold_the_distance_and_close_on_it() {
                     "{name} {which} {b:?}: bound {got} under {seen}"
                 );
                 if which == "fit" {
+                    // a cubic with its source's values and rates at both ends is off by about
+                    // c t^2 (1 - t)^2, at most c / 16; the largest coefficient of that in
+                    // degree 5 is c / 10, 1.6 times as much, and so each way
+                    let near = 1.6 * 1.6;
                     assert!(
-                        got <= 2.0 * seen + 1e-12 * 64.0,
+                        got <= near * seen + 1e-12 * 64.0,
                         "{name} {b:?}: bound {got} far past {seen}"
                     );
                 }
             }
         }
         // A fresh fit is within its bound, which is at most the aim.
-        if !matches!(name, "moved" | "mirrored" | "far") {
+        if !matches!(name, "moved" | "mirrored" | "far" | "moved ring") {
             assert!(
                 s.bound() <= m.aim(),
                 "{name}: {} past {}",
@@ -276,26 +306,136 @@ fn the_rows_hold_the_distance_and_close_on_it() {
     }
 }
 
-/// A conic profile, a screw's motion and a fit past quintic along keep the interval
-/// certificate.
+/// A weighted profile and a fit past quintic along keep the interval certificate.
 #[test]
-fn only_a_polynomial_profile_on_a_path_is_bounded_by_rows() {
-    let c = coil();
-    let circle = Curve::Circle(
-        scx_curve::Circle::new(
-            scx_num::frame::Frame::new(p(3.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap(),
-            Length::from_mm(0.5),
-            scx_num::frame::Sense::Forward,
-        )
-        .unwrap(),
+fn only_a_polynomial_profile_or_a_conic_on_a_path_is_bounded_by_rows() {
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = vec![[3.0, 0.0, 0.0], [3.5, 0.0, 0.0], [3.5, 0.0, 0.5]];
+    let weighted = NurbsCurve::new(knots, pts, Some(vec![1.0, 0.5, 1.0])).unwrap();
+    let ring = sweep(
+        straight(),
+        &Curve::Nurbs(Arc::new(weighted)),
+        (0.0, 1.0),
+        0.3,
+        1.0,
     );
-    let ring = sweep(c, &circle, (0.0, core::f64::consts::TAU), 0.0, 1.0);
     let (profile, m) = parts(&ring);
     assert!(!applies(profile, &Motion::Path(m.clone()), 3));
-    let (_, gear) = sweeps().swap_remove(1);
-    let (profile, m) = parts(&gear);
+    let all = sweeps();
+    let (_, gear) = all.iter().find(|(n, _)| *n == "gear").unwrap();
+    let (profile, m) = parts(gear);
     let motion = Motion::Path(m.clone());
     assert!(applies(profile, &motion, 3));
     assert!(applies(profile, &motion, super::super::WINDOW_ALONG));
     assert!(!applies(profile, &motion, 6));
+}
+
+/// An error that varies along the motion alone bends along it alone (row PF8132): the second
+/// differences across stop at each row's end. Read past it into the next row, they gave half
+/// the bend along to the direction across, and the search halved both ways for an error in one
+/// (a 6 mm arc's wall on a bend took 390 spans across for 8).
+#[test]
+fn an_error_along_the_motion_does_not_bend_across() {
+    for q in [1, 3, 5] {
+        let e = (0..=super::ALONG)
+            .flat_map(|j| {
+                let x = f64::from(u32::try_from(j * j).unwrap());
+                vec![[x, 0.0, 0.0].map(scx_num::interval::Ivl::from); q + 1]
+            })
+            .collect();
+        let form = super::Rows {
+            e,
+            q,
+            rounding: 0.0,
+            left: 0.0,
+        };
+        assert_eq!(form.bends(), (2.5 * 2.0, 0.0), "degree {q} across");
+    }
+}
+
+/// Between two neighbouring floats the middle rounds to an end, here the path's joint at 1 or
+/// the conic's break at 0.25, where a series is the next piece's: a straight run into a tangent
+/// arc, the profile off the axis, turns at another rate past the joint. No row is formed there,
+/// before the joint, after it or on the motion reversed; two floats' width has a middle inside
+/// and its rows hold the distance.
+#[test]
+fn a_box_between_neighbouring_floats_at_a_break_has_no_rows() {
+    let path = Path::new(
+        &[
+            Piece::Line {
+                from: p(0.0, 0.0, -1.0),
+                to: p(0.0, 0.0, 0.0),
+            },
+            Piece::Helix {
+                centre: p(2.0, 0.0, 0.0),
+                axis: UnitVec3::Y,
+                start: p(0.0, 0.0, 0.0),
+                angle: PI / 2.0,
+                rise: 0.0,
+            },
+        ],
+        res(),
+    )
+    .unwrap();
+    let line = Curve::Line(Line::through(p(0.5, 0.0, -1.0), p(0.5, 1.0, -1.0)).unwrap());
+    let there = sweep(path, &line, (0.0, 1.0), 0.0, 1.0);
+    let (back, _) = there.reversed(ParamAxis::U);
+    let (below, above) = (1.0_f64.next_down(), 1.0_f64.next_up());
+    for (name, s, joint, narrow) in [
+        ("forward", &there, 1.0, [(below, 1.0), (1.0, above)]),
+        ("reversed", &back, -1.0, [(-1.0, -below), (-above, -1.0)]),
+    ] {
+        let (_, m) = parts(s);
+        assert_eq!(m.joints(), [joint], "{name}");
+        let of = |(a, b): (f64, f64)| Extent2d::from_bounds(a, 0.25, b, 0.5).unwrap();
+        for ends in narrow {
+            assert!(bound(s, s.net(), of(ends)).is_infinite(), "{name} {ends:?}");
+        }
+        for ends in [
+            (joint.next_down().next_down(), joint),
+            (joint, joint.next_up().next_up()),
+        ] {
+            let b = of(ends);
+            let (got, seen) = (bound(s, s.net(), b), sampled(s, s.net(), b));
+            assert!(
+                got.is_finite() && got >= seen,
+                "{name} {ends:?}: {got} {seen}"
+            );
+        }
+    }
+    let (_, ring) = sweeps().swap_remove(1);
+    let (profile, _) = parts(&ring);
+    let formed = |c, d| super::profile_points(profile, c, d).is_some();
+    let q = 0.25_f64;
+    assert!(!formed(q.next_down(), q) && !formed(q, q.next_up()));
+    assert!(formed(q.next_down().next_down(), q) && formed(q, q.next_up().next_up()));
+}
+
+/// The interval certificate's source reads a conic on the quarter arc its box is on, a box one
+/// float wide before a break included: the arc's second derivative steps there.
+#[test]
+fn a_box_one_float_before_a_conics_break_is_read_on_its_own_arc() {
+    use crate::approximate::SurfaceFn;
+    use scx_num::interval::Ivl;
+    let (_, ring) = sweeps().swap_remove(1);
+    let Definition::Sweep(s) = ring.definition() else {
+        unreachable!()
+    };
+    let source = super::super::Source::new(&s.profile, &s.motion, ring.net().domain());
+    let q = 0.25_f64;
+    let bend = |c: f64, d: f64| {
+        let j = source.partials_over(Ivl::new(1.0, 1.5), Ivl::new(c, d));
+        j.get(0, 2).unwrap()
+    };
+    let inside = bend(q - 1e-9, q - 1e-10);
+    let last = bend(q.next_down(), q);
+    let next = bend(q, q + 1e-10);
+    let apart = |a: [Ivl; 3], b: [Ivl; 3]| {
+        a.iter()
+            .zip(&b)
+            .map(|(a, b)| (a.mid() - b.mid()).abs())
+            .fold(0.0, f64::max)
+    };
+    assert!(apart(inside, next) > 0.1, "the second derivative steps");
+    assert!(apart(inside, last) < 1e-3 * apart(inside, next));
 }

@@ -143,7 +143,7 @@ fn run_section(
     let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
     scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
-    assert_eq!(got.fills.len(), 1);
+    assert_eq!(got.fills().len(), 1);
     got
 }
 
@@ -202,7 +202,7 @@ const TOL: ContinuityTolerances = ContinuityTolerances {
 /// where they run into the block's other faces (measured over a radian), are not seams.
 fn all_seams_g2(got: &Blended) -> usize {
     let b = &got.done.body;
-    let fill: Vec<FaceId> = got.fills[0].faces().to_vec();
+    let fill: Vec<FaceId> = got.fills()[0].faces().to_vec();
     let made: Vec<FaceId> = got.made.iter().map(scx_blend::MadeFace::face).collect();
     let mut n = 0;
     for e in b.edges() {
@@ -232,7 +232,7 @@ fn all_seams_g2(got: &Blended) -> usize {
 /// 9 x 9 grid of each fill face's uv box.
 fn off_symmetry(got: &Blended, a: &Affine) -> f64 {
     let b = &got.done.body;
-    let fill: Vec<FaceId> = got.fills[0].faces().to_vec();
+    let fill: Vec<FaceId> = got.fills()[0].faces().to_vec();
     let mut worst = 0.0_f64;
     for &f in &fill {
         let t = trimmed_face(b, f).unwrap();

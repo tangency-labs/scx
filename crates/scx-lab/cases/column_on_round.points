@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point chamfer_1
   note The column's edge chamfered 1, down to the foot of its side: it ends on the cube's top.
@@ -9,7 +9,7 @@ point chamfer_1
   param front rounded
   param front_r 9.0
   param nurbs off
-  pin {"area":2755.513805035272,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":8821.172512351932}
+  pin {"area":2755.5138050352716,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":8821.172512351932}
   expect match
 
 point chamfer_1_nurbs
@@ -31,7 +31,7 @@ point chamfer_2
   param front rounded
   param front_r 9.0
   param nurbs off
-  pin {"area":2749.6559406590027,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8806.172512351934}
+  pin {"area":2749.655940659002,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8806.172512351934}
   expect truth 8806.167876988 tol 0.000001 bug chamfer-stops-above-the-face-its-end-runs-on-into
 
 point chamfer_2_nurbs
@@ -53,7 +53,7 @@ point chamfer_5
   param front rounded
   param front_r 9.0
   param nurbs off
-  pin {"area":2732.082347530196,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8701.172512351932}
+  pin {"area":2732.0823475301954,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8701.172512351932}
   expect truth 8699.962572204 tol 0.000001 bug chamfer-stops-above-the-face-its-end-runs-on-into
 
 point chamfer_5_nurbs
@@ -75,7 +75,7 @@ point chamfer_9
   param front rounded
   param front_r 9.0
   param nurbs off
-  pin {"area":2708.6508900251197,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8421.172512351932}
+  pin {"area":2708.650890025119,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8421.172512351932}
   expect truth 8400.228318575 tol 0.000001 bug chamfer-stops-above-the-face-its-end-runs-on-into
 
 point chamfer_9_nurbs
@@ -123,7 +123,7 @@ point round_9
   param front rounded
   param front_r 9.0
   param nurbs off
-  pin {"area":2722.7433388230816,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8652.345024703865}
+  pin {"area":2722.743338823081,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8652.345024703865}
   expect truth 8648.498542 tol 0.00001 bug round-never-rolls-down-past-its-foot
 
 point round_9_nurbs

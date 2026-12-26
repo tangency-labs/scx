@@ -15,6 +15,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
+use scx_nurbs::span_tree::{SpanBox, span_box};
 use scx_planar::{Region, Segment};
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{Closed, Surface};
@@ -176,15 +177,28 @@ impl<'a> Operands<'a> {
         q: Option<Accuracy>,
         rims: analytic::Rims,
     ) -> Result<Closed<Intersection>, BooleanError> {
-        self.closed_form_lens([a, b], [ae, be], p, q, rims, analytic::ThinLens::Touch)
+        self.closed_form_lens(
+            [a, b],
+            [ae, be],
+            p,
+            q,
+            rims,
+            analytic::ThinLens::Touch,
+            analytic::Beyond::default(),
+        )
     }
 
     /// [`Self::closed_form`], a lens under the tolerance between two leaning cylinders read
-    /// as `lens` says ([`analytic::ThinLens`]: a union keeps it as their crossing).
+    /// as `lens` says ([`analytic::ThinLens`]: a union keeps it as their crossing), and the
+    /// surfaces going on over the faces' seams as `beyond` says ([`analytic::Beyond`]).
     ///
     /// # Errors
     ///
     /// As [`Self::closed_form`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the pair, its extents, accuracies and how it is read"
+    )]
     pub(crate) fn closed_form_lens(
         self,
         [a, b]: [&Surface; 2],
@@ -193,6 +207,7 @@ impl<'a> Operands<'a> {
         q: Option<Accuracy>,
         rims: analytic::Rims,
         lens: analytic::ThinLens,
+        beyond: analytic::Beyond<'_>,
     ) -> Result<Closed<Intersection>, BooleanError> {
         let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)))
             .ok_or_else(crate::imprint::unbounded)?;
@@ -205,6 +220,7 @@ impl<'a> Operands<'a> {
             self.a.resolution(),
             rims,
             lens,
+            beyond,
         ))
     }
 
@@ -227,6 +243,7 @@ impl<'a> Operands<'a> {
         q: Option<Accuracy>,
         rims: analytic::Rims,
         lens: analytic::ThinLens,
+        beyond: analytic::Beyond<'_>,
     ) -> Result<scx_num::cert::Decision<Closed<Intersection>>, BooleanError> {
         let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)))
             .ok_or_else(crate::imprint::unbounded)?;
@@ -240,6 +257,7 @@ impl<'a> Operands<'a> {
             self.a.resolution(),
             rims,
             lens,
+            beyond,
         ))
     }
 }
@@ -668,37 +686,26 @@ pub(crate) fn passes_within(
     Ok(curve.foot_within(&interval, p, inv).distance <= reach)
 }
 
-/// Whether every span of `n` over `interval` has its control points' box farther than
-/// `reach` from `p` (a rational curve's weights are positive, so each span lies in its
-/// points' hull). `false` when `interval` runs past the knots' domain, where the end
+/// Whether every span of `n` over `interval` has its box farther than `reach` from `p`
+/// ([`span_box`]: a rational curve's weights are positive, so each span lies in its points'
+/// hull, and the box holds the curve as it is stored too). `false` when `interval` runs past the knots' domain, where the end
 /// pieces continue beyond the hull.
 fn hull_beyond(n: &NurbsCurve<3>, interval: Extent1d, p: Point3, reach: f64) -> bool {
     let domain = n.domain();
     if interval.min() < domain.min() || interval.max() > domain.max() {
         return false;
     }
-    let (deg, knots, points) = (n.degree(), n.knots(), n.points());
+    let (deg, knots) = (n.degree(), n.knots());
     let q = [p.x, p.y, p.z];
-    (deg..points.len()).all(|j| {
+    (deg..n.points().len()).all(|j| {
         let (Some(&k0), Some(&k1)) = (knots.get(j), knots.get(j + 1)) else {
             return false;
         };
         if k1 <= k0 || k1 < interval.min() || k0 > interval.max() {
             return true;
         }
-        let Some(span) = points.get(j - deg..=j) else {
-            return false;
-        };
-        let (lo, hi) = span.iter().fold(
-            ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
-            |(mut lo, mut hi), c| {
-                for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(c) {
-                    *l = l.min(x);
-                    *h = h.max(x);
-                }
-                (lo, hi)
-            },
-        );
+        // the span as stored as well as its control points (row PF8573)
+        let SpanBox { lo, hi } = span_box(n, j);
         let gap2: f64 = q
             .iter()
             .zip(lo.iter().zip(&hi))
@@ -719,7 +726,22 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made::block;
 
-    use super::Operands;
+    use super::{Operands, hull_beyond};
+
+    /// A curve whose control points stand `2^-16` off the origin and whose stored numerators
+    /// are zero there, at a weight of `2^-1060`: it passes through the origin, and no span of
+    /// it is beyond a reach of `2^-18` (row PF8573).
+    #[test]
+    fn a_curve_whose_numerators_underflow_is_not_beyond() {
+        use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+        let y = 1.0 / 65_536.0;
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[-1.0, y, 0.0], [0.0, y, 0.0], [1.0, y, 0.0]];
+        let c = NurbsCurve::new(k, points, Some(vec![f64::from_bits(1 << 14); 3])).unwrap();
+        assert_eq!(c.point(0.5, Approach::Above).unwrap(), [0.0; 3]);
+        assert!(!hull_beyond(&c, c.domain(), Point3::ORIGIN, y / 4.0));
+        assert!(hull_beyond(&c, c.domain(), Point3::new(0.0, 1.0, 0.0), 0.5));
+    }
 
     /// An axis block of side `s` with its low corner at `(x, 0, 0)`.
     fn cube(x: f64, s: f64, doc: Document) -> Brep {

@@ -1847,8 +1847,8 @@ fn a_waisted_loft_through_three_circles_passes_the_check() {
 
 /// The rig's `sweeps/2570-loft-circle-to-a-non-star-shaped-comb` (PF2124): a ruled loft from
 /// a 20-edge comb at z = 0 to a circle of radius 10 about (0, 8) at z = 40 in 20 arcs, edge
-/// i with arc i. The body crosses itself, so SolidCraft's check rightly fails it
-/// (`FacesCross`). The witness, apart from the check and from how a wall pairs the points of
+/// i with arc i. The body would cross itself, so the loft is refused by name
+/// (PF7906). The witness, apart from the refusal and from how a wall pairs the points of
 /// its edge and arc: at a height `t` of the way up, the right-hand wall's section runs from
 /// the ruling through (18, 0) to the one through (18, 16) with y increasing (its edge and its
 /// arc both rise), so it is a graph `x = f_t(y)`, and every point of it has
@@ -1922,15 +1922,9 @@ fn a_ruled_loft_from_a_comb_to_a_circle_crosses_itself() {
         list(&edges),
         list(&arcs)
     );
-    let b = go("loft", &p, &[]).unwrap();
-    // the pin's (SolidCraft's rig) volume for the same call
-    close(volume(&b), 13_440.951_857_702_818);
-    let doc = Document::default();
-    let v = scx_rig::check::verdict(&b, &mut PlainCx::new().cx(&doc)).unwrap();
-    assert!(
-        matches!(&v, scx_rig::check::Verdict::Fails(k) if k.iter().any(|k| k == "FacesCross")),
-        "{v:?}"
-    );
+    // The pin builds it (13440.951857702818).
+    let refused = go("loft", &p, &[]).err();
+    assert_eq!(refused, Some(Land::Refused("loft_walls_cross".into())));
     // the witness: the corner ruling against the right-hand wall, up to t = 0.6
     let circle = |a: f64| {
         [

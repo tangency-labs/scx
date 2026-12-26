@@ -298,7 +298,8 @@ fn a_hill_trimmed_on_a_spline_pcurve_thickens_out_and_in() {
                     .flat_map(|lp| lp.uses().collect::<Vec<_>>())
                     .collect::<Vec<_>>()
             })
-            .filter(|u| u.bound().is_some())
+            // an exact image's use records what its proof leaves, about 1e-12 (row PF7143)
+            .filter(|u| u.bound().is_some_and(|b| b.acc.length().mm() > 1e-9))
             .count();
         assert_eq!(fitted, 1, "{name}: the fitted image's use records its gap");
         let want = steiner(&s, t, diagonal, 16);

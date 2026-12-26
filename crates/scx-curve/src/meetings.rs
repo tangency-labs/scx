@@ -19,9 +19,8 @@
 //! does not prove is sampled ([`Meetings::owed`]).
 //!
 //! Steps 2 and 3 are found, not proved, except where no overlap is found and in every place
-//! left one curve is proved to come near the other in one run ([`Curve::one_run`], the
-//! pin's WR-647 touch and conic certificates, or [`Curve::one_touch`] at a conic's touch):
-//! each place then holds one meeting. Two ways
+//! left one curve is proved to come near the other in one run ([`Curve::one_run`], for the
+//! pin's WR-647 conic and touch certificates): each place then holds one meeting. Two ways
 //! they can be wrong are known: an overlap could part by more than the reach between two
 //! samples, and a run within the reach that no break of either curve bounds (a touch, or two
 //! fits of one curve) is given as one point.
@@ -774,13 +773,10 @@ impl Search<'_, '_> {
         }
         // hulls that part everywhere prove that there is no meeting; without overlaps,
         // places where one curve is proved to come near the other in one run hold one
-        // meeting each (`Curve::one_run`, or at a touch of a conic `Curve::one_touch`)
+        // meeting each (`Curve::one_run`)
         let sure = overlaps.is_empty()
             && places.iter().all(|at| {
-                a.one_run(b, at[1])
-                    || b.one_run(a, at[0])
-                    || a.one_touch(b, at[1], reach)
-                    || b.one_touch(a, at[0], reach)
+                a.one_run(over, b, at[1], reach) || b.one_run(other_over, a, at[0], reach)
             });
         Ok(Route {
             places,

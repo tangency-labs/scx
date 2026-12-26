@@ -5,7 +5,8 @@
 //! ([`DecisionSite::CoincidenceCheck`]), and (row PF3756) for where that edge meets the face
 //! ([`DecisionSite::CurveSurfaceSeeds`]). Stage 4's piece read along a face's edge with no
 //! closed form is read at the pin's coincidence samples ([`edge_coincides`],
-//! [`DecisionSite::EdgeCoincidenceSampled`], row PF4447). Each takes the arm's licence, so none can be called
+//! [`DecisionSite::EdgeCoincidenceSampled`], row PF4447), and two touches of a fitted edge are one as
+//! the curve is held ([`touch_as_held`], [`DecisionSite::OneTouchHeld`], row PF8742). Each takes the arm's licence, so none can be called
 //! from a Prove arm. A refusal is the Prove arm's own ([`Refusal`]): the budget, the stop, a
 //! surface's defect.
 //!
@@ -13,6 +14,7 @@
 //! [`DecisionSite::CoincidenceCheck`]: scx_num::cert::DecisionSite::CoincidenceCheck
 //! [`DecisionSite::CurveSurfaceSeeds`]: scx_num::cert::DecisionSite::CurveSurfaceSeeds
 //! [`DecisionSite::EdgeCoincidenceSampled`]: scx_num::cert::DecisionSite::EdgeCoincidenceSampled
+//! [`DecisionSite::OneTouchHeld`]: scx_num::cert::DecisionSite::OneTouchHeld
 
 use scx_brep::{EdgeId, Face};
 use scx_curve::{Curve, CurveGapSamples, sampled_curve_curve_gap};
@@ -156,6 +158,14 @@ pub(crate) fn classified(
     crate::classify::classify(ops, ff, m, Reading::sampled(licence), run.0, run.1)
         .map(|c| licence.unproved(c))
         .map_err(Refusal::of)
+}
+
+/// The sampled arm of `DecisionSite::OneTouchHeld` (row PF8742): yes. It is asked only where
+/// [`crate::one_touch`] has shown that the curves as they are held touch once; that the true
+/// curve of a fitted edge does too is what stays unproved.
+#[allow(clippy::unnecessary_wraps)] // the fork's arm type
+pub(crate) fn touch_as_held(licence: &Licence<'_>) -> Result<Unproved<bool>, Refusal> {
+    Ok(licence.unproved(true))
 }
 
 /// The sampled arm of `DecisionSite::EdgeCoincidenceSampled` (row PF4447) beside the paired

@@ -32,7 +32,7 @@
 //! | errors of the solve ignored | the range, tolerance, budget and stop as typed causes |
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -41,10 +41,11 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
 use crate::Curve;
-use crate::property::{PropertyError, charge, pieces, tolerance};
+use crate::property::{PropertyError, charge, charge_units, pieces, tolerance};
 
 mod diff;
 mod extremes;
+mod fold;
 mod least;
 mod ray;
 mod stretch;
@@ -384,6 +385,13 @@ fn spread(p: Point3<Ivl>) -> f64 {
     cmax(cmax(w.x, w.y), w.z)
 }
 
+/// How far apart two points of an enclosure can be, bounded: its diagonal.
+fn diameter(p: Point3<Ivl>) -> f64 {
+    let side = |x: Ivl| Ivl::from(x.hi).sub_ulp(Ivl::from(x.lo));
+    let r = sum_sq([side(p.x), side(p.y), side(p.z)]).sqrt();
+    Ivl::outward_ulp(r.lo, r.hi).hi
+}
+
 /// `x²` enclosed, never below zero.
 fn square(x: Ivl) -> Ivl {
     let m = Ivl::new(x.mig(), x.mag());
@@ -484,7 +492,8 @@ pub struct PairZero {
     pub within: [Extent1d; 2],
     /// For one answer, whether exactly one is proved within `within` (`at` then polished to
     /// it); otherwise one is not ruled out there, and each curve's points over its range
-    /// spread less than the tolerance. For a stretch, whether it is proved (see `to`).
+    /// spread less than the tolerance. For a stretch, whether it is proved (see `to`);
+    /// [`Curve::pair_crossings`] says what it proves of one.
     pub proved: bool,
     /// For a stretch of answers, its other end (`at` is its first): a curve of parameters
     /// from `at` to `to`, one curve's parameter running over its range and the other's a
@@ -492,6 +501,10 @@ pub struct PairZero {
     /// tolerance (as [`Curve::pair_zeros`] scales it). Its ends are known within the
     /// tolerance. `None` for one answer.
     pub to: Option<[f64; 2]>,
+    /// For a stretch of [`Curve::pair_crossings`], the range of each curve proved to lie on it,
+    /// where one is: no farther than the near side of either end's enclosure, and without the
+    /// undecided places its ends are taken to. `None` for every other answer.
+    pub sure: [Option<Extent1d>; 2],
 }
 
 impl Curve {
@@ -533,7 +546,7 @@ impl Curve {
     ) -> Result<Vec<PairZero>> {
         let tol = tolerance(tol)?;
         let sys = Sys::new([self, other], equations)?;
-        let zeros = zero_search(&sys, [over, other_over], tol, &|_| true, budget, stop)?;
+        let zeros = zero_search(&sys, [over, other_over], tol, &|_| true, None, budget, stop)?;
         match equations {
             PairEquations::Sighted { eye, normal } => {
                 let mut kept = Vec::with_capacity(zeros.len());
@@ -546,6 +559,64 @@ impl Curve {
             }
             _ => Ok(zeros),
         }
+    }
+
+    /// The pairs that meet seen along `view`, as [`Curve::pair_zeros`] finds them for
+    /// [`PairEquations::Crossing`], for a `tol` that may be far wider than the crossings are
+    /// apart: where the two curves run nearly along each other and part one way (the gap
+    /// between them bending one way, or growing one way) the crossings are read off the gap
+    /// (module `fold`), not searched for in pieces of `tol`. There every crossing is proved,
+    /// however near the next, and a touch is one unproved place as long as the rounding leaves
+    /// it, found in a few steps. A place left wider than that is one where the gap is not known
+    /// to bend one way: any number of crossings may lie in it.
+    ///
+    /// What neither settles at `tol` (a piece as small as that, or two curves within it of each
+    /// other over a length) is searched on down to `exact`, the rounding, the widest pieces
+    /// first, for at most 2048 halvings in all: a crossing there is proved once the pieces are
+    /// small enough. What is left after them is answered as at `tol`, an unproved place or a
+    /// stretch. Every crossing proved is answered, whatever stretch runs beside it or over it.
+    ///
+    /// A stretch is `proved` where the two are one curve as far as the rounding tells: within
+    /// `exact` of each other all along it, from an end of either (an end of a piece, on a NURBS
+    /// curve) to another. Two pieces of analytic curves one over a length are one until either
+    /// ends, so a run that ends elsewhere is a contact of high order. That one, and one left at
+    /// `tol`, is not `proved`: any number of crossings may lie in it.
+    ///
+    /// Each end of a stretch is a point of the place it is known in: one proved to hold the end,
+    /// no two points of either curve over it farther apart than `tol`, or an undecided place taken
+    /// as the end. How far the two curves are from each other there is known only as seen along
+    /// `view`, not along it. What needs a curve to be on the stretch reads [`PairZero::sure`]; what
+    /// needs all the stretch may be reads `within`, proved to hold the whole of it with every
+    /// undecided place taken as part of it, which may reach past its ends.
+    ///
+    /// Two crossings whose ranges meet are given as one only where the two curves are proved to
+    /// cross no more than once over both; else both are given, and may be one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Curve::pair_zeros`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn pair_crossings(
+        &self,
+        over: Extent1d,
+        other: &Self,
+        other_over: Extent1d,
+        view: Vec3,
+        [tol, exact]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<PairZero>> {
+        let (tol, exact) = (tolerance(tol)?, tolerance(exact)?);
+        let sys = Sys::new([self, other], PairEquations::Crossing { view })?;
+        zero_search(
+            &sys,
+            [over, other_over],
+            tol,
+            &|_| true,
+            Some(Folds { view, exact }),
+            budget,
+            stop,
+        )
     }
 
     /// Whether a zero of [`PairEquations::Sighted`] is a meeting in the picture. Its
@@ -581,12 +652,27 @@ impl Curve {
     }
 }
 
-/// The search of [`Curve::pair_zeros`], skipping the pairs of ranges `keep` refuses.
+/// How many halvings below the tolerance [`Curve::pair_crossings`] makes: a crossing of two nets
+/// at a small angle takes some tens to some hundreds.
+const LOOKS: usize = 2048;
+
+/// How crossings are read off the gap of two curves running along each other ([`fold`]).
+#[derive(Clone, Copy)]
+struct Folds {
+    /// The view they are seen along.
+    view: Vec3,
+    /// The tolerance what is left undecided is searched on to.
+    exact: f64,
+}
+
+/// The search of [`Curve::pair_zeros`], skipping the pairs of ranges `keep` refuses. For
+/// crossings read by `folds`, an undecided pair is first read as two graphs ([`fold`]).
 fn zero_search(
     sys: &Sys<'_>,
     overs: [Extent1d; 2],
     tol: f64,
     keep: &dyn Fn([[f64; 2]; 2]) -> bool,
+    folds: Option<Folds>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<PairZero>> {
@@ -609,13 +695,53 @@ fn zero_search(
     let mut proved: Vec<PairZero> = Vec::new();
     let mut near: Vec<[[f64; 2]; 2]> = Vec::new();
     let mut pieces = Vec::new();
+    let mut looks = LOOKS;
+    // the ends of a stretch of crossings are enclosed, to the tolerance asked
+    let ends = folds.map(|_| tol);
+    // the pairs undecided at the tolerance, searched on below it first come first served, so
+    // the widest first and none at the cost of the rest
+    let mut later = VecDeque::new();
     // each pair carries whether its answers are already proved isolated (no stretch in it,
     // nor in its parts), so the stretch test is not run again on its parts
-    while let Some((ranges, limits, isolated)) = stack.pop() {
+    loop {
+        let (next, below) = match stack.pop() {
+            Some(next) => (next, None),
+            None => match later.pop_front() {
+                Some(next) => (next, folds.map(|f| f.exact)),
+                None => break,
+            },
+        };
+        let (ranges, limits, isolated) = next;
         if !keep(ranges) {
             continue;
         }
-        match normal_test(sys, ranges, limits, tol) {
+        // whether what stays undecided here is searched on
+        let more = folds.is_some() && looks > 0;
+        let tol = below.filter(|_| more).unwrap_or(tol);
+        // whether a stretch found here is one to the tolerance asked
+        let exact = folds.is_none() || (more && below.is_some());
+        let test = normal_test(sys, ranges, limits, tol);
+        // widened as a small pair is, so that a crossing on the pair's edge is inside; what
+        // lies in the widening alone is its neighbour's to find
+        if let (Some(Folds { view, .. }), Normal::Small | Normal::Split(_)) = (folds, &test)
+            && let Some(found) = fold::crossings(sys.curves, view, widened(ranges, limits))
+        {
+            charge(budget, stop)?;
+            for z in found {
+                let [a, b] = z.within.map(|e| [e.min(), e.max()]);
+                let [[a0, a1], [b0, b1]] = ranges;
+                if a[0] > a1 || a[1] < a0 || b[0] > b1 || b[1] < b0 {
+                    continue;
+                }
+                if z.proved {
+                    proved.push(z);
+                } else {
+                    near.push([a, b]);
+                }
+            }
+            continue;
+        }
+        match test {
             Normal::None => {}
             Normal::One(at, within, tested) => {
                 // an answer found before inside the ranges tested is this one: they hold
@@ -635,19 +761,34 @@ fn zero_search(
                         within,
                         proved: true,
                         to: None,
+                        sure: [None; 2],
                     });
                 }
             }
+            Normal::Small if more && below.is_none() => {
+                later.push_back((ranges, limits, isolated));
+            }
             Normal::Small if isolated => near.push(ranges),
-            Normal::Small => match stretch::stretch(sys, ranges, limits, tol) {
-                Stretch::Line(piece) => pieces.push(piece),
+            Normal::Small => match stretch::stretch(sys, ranges, limits, tol, ends) {
+                Stretch::Line(piece) => pieces.push(piece.left_at(exact)),
                 Stretch::Isolated | Stretch::Open => near.push(ranges),
             },
+            // the halvings below the tolerance are spent: answered as at the tolerance
+            Normal::Split(_) if below.is_some() && !more => {
+                match stretch::stretch(sys, ranges, limits, tol, ends) {
+                    Stretch::Line(piece) if !isolated => pieces.push(piece.left_at(exact)),
+                    _ => near.push(ranges),
+                }
+            }
             Normal::Split(spread) => {
                 let isolated = isolated
-                    || match stretch::stretch(sys, ranges, limits, tol) {
+                    || match stretch::stretch(sys, ranges, limits, tol, ends) {
+                        Stretch::Line(_) if more && below.is_none() => {
+                            later.push_back((ranges, limits, false));
+                            continue;
+                        }
                         Stretch::Line(piece) => {
-                            pieces.push(piece);
+                            pieces.push(piece.left_at(exact));
                             continue;
                         }
                         Stretch::Isolated => true,
@@ -655,6 +796,11 @@ fn zero_search(
                     };
                 charge(budget, stop)?;
                 match halves(ranges, spread) {
+                    Some([lo, hi]) if below.is_some() => {
+                        looks -= 1;
+                        later.push_back((lo, limits, isolated));
+                        later.push_back((hi, limits, isolated));
+                    }
                     Some([lo, hi]) => {
                         stack.push((hi, limits, isolated));
                         stack.push((lo, limits, isolated));
@@ -664,14 +810,65 @@ fn zero_search(
             }
         }
     }
-    let mut out = proved;
-    out.extend(stretch::settle(pieces, joined(near)));
+    let near = joined(&near, budget, stop)?;
+    if folds.is_none() {
+        let mut out = proved;
+        out.extend(stretch::settle(pieces, near, None, budget, stop)?);
+        return Ok(ordered(out));
+    }
+    // a crossing on the edge of two pairs is found from both
+    let mut out: Vec<PairZero> = Vec::with_capacity(proved.len());
+    for z in proved {
+        if !out.iter().any(|o| fold::overlap(o, &z) && sys.once(o, &z)) {
+            out.push(z);
+        }
+    }
+    let spread = |c: &Curve, over: Extent1d| spread(c.point_over(Ivl::new(over.min(), over.max())));
+    let long = |z: &PairZero| {
+        let [s, t] = z.within;
+        spread(this, s) > tol || spread(other, t) > tol
+    };
+    // a gap between two pieces of one stretch no longer than the rounding is none
+    let shut = |curve: usize, [lo, hi]: [f64; 2]| {
+        let c = if curve == 0 { this } else { other };
+        folds.is_some_and(|f| diameter(c.point_over(Ivl::new(lo, hi))) <= f.exact)
+    };
+    let places = stretch::Places {
+        long: &long,
+        shut: &shut,
+    };
+    // the ends of the pieces of either curve that are one analytic curve each
+    let ends = [(this, over), (other, other_over)]
+        .into_iter()
+        .zip(&cuts)
+        .map(|((c, over), cuts)| match c {
+            Curve::Nurbs(_) => cuts.clone(),
+            _ => vec![over.min(), over.max()],
+        })
+        .collect::<Vec<_>>();
+    let at_end = |x: [f64; 2]| {
+        sys.curves.iter().zip(x).zip(&ends).any(|((c, u), ends)| {
+            let p = c.point(u);
+            ends.iter().any(|&e| c.point(e).distance(p) <= tol)
+        })
+    };
+    for mut z in stretch::settle(pieces, near, Some(places), budget, stop)? {
+        if let Some(to) = z.to {
+            z.proved = z.proved && at_end(z.at) && at_end(to);
+        }
+        out.push(z);
+    }
+    Ok(ordered(out))
+}
+
+/// Answers in order of the first parameter, then the second.
+fn ordered(mut out: Vec<PairZero>) -> Vec<PairZero> {
     out.sort_by(|p, q| {
         p.at[0]
             .total_cmp(&q.at[0])
             .then(p.at[1].total_cmp(&q.at[1]))
     });
-    Ok(out)
+    out
 }
 
 /// The range a small pair may be widened within: its piece on a NURBS curve, whose breaks
@@ -752,6 +949,22 @@ impl<'a> Sys<'a> {
             diff::equations::<diff::Dual>(self.equations, &diff::derivs2(a), &diff::derivs2(b));
         ([e0.v, e1.v], [[e0.s, e0.t], [e1.s, e1.t]])
     }
+
+    /// Whether the ranges of `a` and `b` together are proved to hold no more than one answer:
+    /// two there would be parted by a direction a matrix within the Jacobian's rows over them
+    /// takes to nought, and none of those is singular.
+    fn once(&self, a: &PairZero, b: &PairZero) -> bool {
+        let [ja, jb] = [0, 1].map(|i| {
+            let (p, q) = (a.within.get(i)?, b.within.get(i)?);
+            let over = Ivl::new(p.min().min(q.min()), p.max().max(q.max()));
+            Some(self.curves.get(i)?.enclose_derivs_over::<2>(over))
+        });
+        let (Some(ja), Some(jb)) = (ja, jb) else {
+            return false;
+        };
+        let (_, [[j00, j01], [j10, j11]]) = self.equations(&ja, &jb);
+        !holds_zero(j00.mul_ulp(j11).sub_ulp(j01.mul_ulp(j10)))
+    }
 }
 
 /// What the Krawczyk test says of a pair of ranges.
@@ -784,11 +997,7 @@ fn normal_test(sys: &Sys<'_>, ranges: [[f64; 2]; 2], limits: [[f64; 2]; 2], tol:
             // a common normal on the edge of a pair (a break of a piece, or a halving
             // line) is never strictly inside one: try the pair widened to three times
             // about its middle
-            let widen = |[a, b]: [f64; 2], [lo, hi]: [f64; 2]| {
-                let w = b - a;
-                [(a - w).max(lo), (b + w).min(hi)]
-            };
-            let wide = [widen(ranges[0], limits[0]), widen(ranges[1], limits[1])];
+            let wide = widened(ranges, limits);
             match krawczyk(sys, wide) {
                 Kraw::One(at, within) => Normal::One(at, within, wide),
                 _ => Normal::Small,
@@ -796,6 +1005,15 @@ fn normal_test(sys: &Sys<'_>, ranges: [[f64; 2]; 2], limits: [[f64; 2]; 2], tol:
         }
         Kraw::Open(spread) => Normal::Split(spread),
     }
+}
+
+/// `ranges` widened to three times about their middle, within `limits`.
+fn widened(ranges: [[f64; 2]; 2], limits: [[f64; 2]; 2]) -> [[f64; 2]; 2] {
+    let widen = |[a, b]: [f64; 2], [lo, hi]: [f64; 2]| {
+        let w = b - a;
+        [(a - w).max(lo), (b + w).min(hi)]
+    };
+    [widen(ranges[0], limits[0]), widen(ranges[1], limits[1])]
 }
 
 fn krawczyk(sys: &Sys<'_>, ranges: [[f64; 2]; 2]) -> Kraw {
@@ -951,53 +1169,175 @@ fn extents(ranges: [[f64; 2]; 2]) -> Option<[Extent1d; 2]> {
     Some([Extent1d::spanning(a0, a1)?, Extent1d::spanning(b0, b1)?])
 }
 
-/// The small pairs of ranges joined where they touch, each group one unproved answer at the
-/// middle of its hull.
-fn joined(mut near: Vec<[[f64; 2]; 2]>) -> Vec<PairZero> {
-    let touch = |p: &[[f64; 2]; 2], q: &[[f64; 2]; 2]| {
-        (0..2).all(|i| match (p.get(i), q.get(i)) {
-            (Some([a0, a1]), Some([b0, b1])) => a0 <= b1 && b0 <= a1,
-            _ => false,
-        })
-    };
-    let mut out = Vec::new();
-    while let Some(first) = near.pop() {
-        let mut group = vec![first];
-        let mut grew = true;
-        while grew {
-            grew = false;
-            let mut k = 0;
-            while k < near.len() {
-                let hit = near
-                    .get(k)
-                    .is_some_and(|q| group.iter().any(|p| touch(p, q)));
-                if hit {
-                    group.push(near.swap_remove(k));
-                    grew = true;
-                } else {
-                    k += 1;
+/// Box comparisons that cost one unit of the budget: each is a few numbers read, against a
+/// unit of about 1 us ([`Budget`]).
+const COMPARED: usize = 64;
+
+/// Adds one box and its `n` comparisons to those `due`, and charges the whole units of them
+/// ([`COMPARED`] a unit), polling the stop. What is left under a unit stays due, so a few boxes
+/// cost nothing.
+fn compared(due: &mut usize, n: usize, budget: &mut Budget, stop: &Stop) -> Result<()> {
+    *due = due.saturating_add(n).saturating_add(1);
+    if *due < COMPARED {
+        return Ok(());
+    }
+    let units = u64::try_from(*due / COMPARED).unwrap_or(u64::MAX);
+    *due %= COMPARED;
+    charge_units(budget, stop, units)
+}
+
+/// The groups of `boxes` that `connected` chains together, for boxes that are connected only
+/// where they touch: for each box, the lowest box of its group.
+///
+/// A sweep in order of the first range, so a box is compared only with those whose first ranges
+/// reach it. Charged by the comparisons: a search leaves as many boxes as its budget has
+/// units, and comparing them all with each other, uncharged, ran for minutes past the
+/// budget and the stop (row PF7794).
+fn grouped(
+    boxes: &[[[f64; 2]; 2]],
+    connected: impl Fn(usize, usize) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<usize>> {
+    stop.check().map_err(|_| PropertyError::Stopped)?;
+    let mut order: Vec<(usize, [f64; 2])> = boxes.iter().map(|&[s, _]| s).enumerate().collect();
+    order.sort_by(|p, q| p.1[0].total_cmp(&q.1[0]));
+    let mut root: Vec<usize> = (0..boxes.len()).collect();
+    let mut active: Vec<(usize, f64)> = Vec::new();
+    let mut due = 0;
+    for (i, [lo, hi]) in order {
+        compared(&mut due, active.len(), budget, stop)?;
+        active.retain(|&(_, end)| end >= lo);
+        for &(j, _) in &active {
+            if connected(i, j) {
+                let (p, q) = (lowest(&mut root, i), lowest(&mut root, j));
+                if let Some(slot) = root.get_mut(p.max(q)) {
+                    *slot = p.min(q);
                 }
             }
         }
-        let hull = group.iter().fold(first, |h, r| {
-            [
-                [h[0][0].min(r[0][0]), h[0][1].max(r[0][1])],
-                [h[1][0].min(r[1][0]), h[1][1].max(r[1][1])],
-            ]
-        });
-        if let Some(within) = extents(hull) {
-            out.push(PairZero {
-                at: [within[0].mid(), within[1].mid()],
-                within,
-                proved: false,
-                to: None,
-            });
-        }
+        active.push((i, hi));
     }
-    out
+    Ok((0..boxes.len()).map(|i| lowest(&mut root, i)).collect())
+}
+
+/// The lowest box of the group of box `i` in `root`, each box naming a lower one of its group
+/// or itself; the way there is shortened.
+fn lowest(root: &mut [usize], mut i: usize) -> usize {
+    while let Some(&r) = root.get(i) {
+        if r == i {
+            break;
+        }
+        let up = root.get(r).copied().unwrap_or(r);
+        if let Some(slot) = root.get_mut(i) {
+            *slot = up;
+        }
+        i = r;
+    }
+    i
+}
+
+/// The small pairs of ranges joined where they touch, each group one unproved answer at the
+/// middle of its hull.
+fn joined(near: &[[[f64; 2]; 2]], budget: &mut Budget, stop: &Stop) -> Result<Vec<PairZero>> {
+    let touch = |i: usize, j: usize| match (near.get(i), near.get(j)) {
+        (Some(p), Some(q)) => p
+            .iter()
+            .zip(q)
+            .all(|([a0, a1], [b0, b1])| a0 <= b1 && b0 <= a1),
+        _ => false,
+    };
+    let roots = grouped(near, touch, budget, stop)?;
+    let mut hulls: BTreeMap<usize, [[f64; 2]; 2]> = BTreeMap::new();
+    for (r, root) in near.iter().zip(roots) {
+        hulls
+            .entry(root)
+            .and_modify(|h| {
+                for ([lo, hi], [a, b]) in h.iter_mut().zip(r) {
+                    (*lo, *hi) = (lo.min(*a), hi.max(*b));
+                }
+            })
+            .or_insert(*r);
+    }
+    Ok(hulls
+        .into_values()
+        .filter_map(extents)
+        .map(|within| PairZero {
+            at: [within[0].mid(), within[1].mid()],
+            within,
+            proved: false,
+            to: None,
+            sure: [None; 2],
+        })
+        .collect())
 }
 
 fn holds_zero(x: Ivl) -> bool {
     // a NaN end holds everything
     !(x.lo > 0.0 || x.hi < 0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// `n` boxes `1.5 step` wide, one step on from the last along the diagonal, a gap after every
+    /// `run`th: chains of `run` boxes, in an order that is not the chains'.
+    fn chains(n: u32, run: u32) -> Vec<[[f64; 2]; 2]> {
+        (0..n)
+            .map(|i| u32::try_from(u64::from(i) * 7919 % u64::from(n)).unwrap())
+            .map(|i| {
+                let at = f64::from(i + i / run);
+                [[at, at + 1.5], [at, at + 1.5]]
+            })
+            .collect()
+    }
+
+    /// Each chain is one answer at the middle of its hull.
+    #[test]
+    fn touching_small_pairs_are_one_answer() {
+        let mut out = joined(&chains(1000, 100), &mut Budget::unlimited(), &Stop::new()).unwrap();
+        out.sort_by(|p, q| p.at[0].total_cmp(&q.at[0]));
+        assert_eq!(out.len(), 10);
+        for (k, z) in (0_u32..).zip(&out) {
+            let lo = f64::from(k * 101);
+            for e in z.within {
+                assert_eq!([e.min(), e.max()], [lo, lo + 100.5]);
+            }
+            assert_eq!(z.at, [lo + 50.25; 2]);
+            assert!(!z.proved && z.to.is_none());
+        }
+    }
+
+    /// The million small pairs two circles 1e-5 apart leave are joined in time in proportion,
+    /// and the joining ends where the budget or the caller does (PF7794: it did neither, for
+    /// longer than ten minutes).
+    #[test]
+    fn joining_small_pairs_is_charged_and_stops() {
+        let near = chains(1_000_003, 1_000_003);
+        let mut budget = Budget::new(1 << 22);
+        assert_eq!(joined(&near, &mut budget, &Stop::new()).unwrap().len(), 1);
+        assert!(budget.used() >= 1_000_003 / 64);
+
+        let short = joined(&near, &mut Budget::new(1000), &Stop::new());
+        assert!(matches!(short, Err(PropertyError::Exhausted(_))));
+
+        let stop = Stop::new();
+        stop.set();
+        let stopped = joined(&near, &mut Budget::unlimited(), &stop);
+        assert_eq!(stopped.unwrap_err(), PropertyError::Stopped);
+
+        // every box over every other's first range: the comparisons are what is charged
+        let piled: Vec<_> = (0..2000)
+            .map(|i| [[0.0, 1.0], [f64::from(2 * i); 2]])
+            .collect();
+        let mut budget = Budget::unlimited();
+        assert_eq!(
+            joined(&piled, &mut budget, &Stop::new()).unwrap().len(),
+            2000
+        );
+        assert!(budget.used() > 2000 * 2000 / 2 / 64);
+    }
 }

@@ -8,16 +8,16 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, Document};
-use scx_check::Scope;
+use scx_brep::op::{Mm, PlainCx, Scratch, WarningKind};
+use scx_brep::{Brep, Document, Entity};
+use scx_check::{Finding, Scope};
 use scx_make::{
-    Motion, Span, SweepSolidError, Swept, Turn, block, cylinder, extrude, revolve, sweep_solid,
-    torus,
+    Motion, Span, SweepSolidError, SweepSolidUnsupported, Swept, Turn, block, cylinder, extrude,
+    revolve, sweep_solid, torus,
 };
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{acos, cos};
-use scx_num::frame::Frame;
+use scx_num::fmath::{acos, cos, sin};
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -221,6 +221,29 @@ fn ring(big: f64, small: f64, axis: Vec3, x: Vec3) -> Brep {
     .body
 }
 
+/// What a ring of radii `big` and `small` slid `l` in its own plane fills, `l` shorter than its
+/// hole is wide everywhere: each slice's outer disc met by its move, a stadium, less the lens
+/// the hole's disc shares with itself moved by `l`. Over `z = small sin a`, where it is smooth
+/// (Simpson, 2000 steps).
+fn slid_short(big: f64, small: f64, l: f64) -> f64 {
+    let slice = |w: f64| {
+        let (out, hole) = (big + small * w, big - small * w);
+        let lens = 2.0 * hole * hole * acos(l / (2.0 * hole))
+            - l / 2.0 * (4.0 * hole * hole - l * l).sqrt();
+        PI * out * out + 2.0 * out * l - lens
+    };
+    let n = 2000;
+    let step = PI / f64::from(n);
+    let sum: f64 = (0..=n)
+        .map(|k| {
+            let c = sin(step * f64::from(k));
+            let weight = f64::from(if k == 0 || k == n { 1 } else { 2 + 2 * (k % 2) });
+            weight * slice(c) * c
+        })
+        .sum();
+    sum * small * step / 3.0
+}
+
 /// #36449: a ring slid past its hole in its own plane fills each height's stadium:
 /// `4 R r L + pi r^2 L + pi (2 R^2 r + pi R r^2 + 4 r^3 / 3)`; along its axis, itself and
 /// `4 pi R r L`.
@@ -244,8 +267,13 @@ fn a_torus_carried_along_a_line_keeps_its_holes_track() {
             whole(1.862, 0.514, 3.84),
             1e-9,
         ),
+        (3.0, 1.0, [2.5, 0.0, 0.0], 117.962_854_036_691_8, 1e-6),
+        (3.0, 1.0, [-1.5, 2.0, 0.0], 117.962_854_036_691_8, 1e-6),
+        (3.0, 1.0, [5.0, 0.0, 0.0], 165.925_114_690_665_9, 1e-6),
+        (40.0, 15.0, [60.0, 0.0, 0.0], 439_048.525_831_718_9, 1e-6),
         (3.0, 1.0, [0.0, 0.0, 4.0], axial(3.0, 1.0, 4.0), 1e-9),
         (3.0, 1.0, [0.0, 0.0, -0.5], axial(3.0, 1.0, 0.5), 1e-9),
+        (10.0, 1.0, [0.5, 0.0, 0.0], 237.389_825_574_840_1, 1e-6),
     ] {
         let tool = ring(big, r, Vec3::Z, Vec3::X);
         let motion = slide(by[0], by[1], by[2]);
@@ -254,20 +282,189 @@ fn a_torus_carried_along_a_line_keeps_its_holes_track() {
     wrong.none();
 }
 
+/// A ring of radii `big` and `r` standing on its edge, its seam along `x`, moved by `by`.
+fn stood(wrong: &mut Tally, big: f64, r: f64, x: Vec3, by: [f64; 3]) {
+    let l = Vec3::from_array(by).length();
+    let what = format!("{big} / {r}, seam {x:?}, by {by:?}");
+    let motion = slide(by[0], by[1], by[2]);
+    let tool = ring(big, r, Vec3::X, x);
+    wrong.ask(&what, &tool, &motion, slid_short(big, r, l), 1e-6);
+}
+
+/// #36449 and #36739: a ring standing on its edge, moved a little in its own plane, its seam
+/// ahead of the move, square to it and between.
+#[test]
+fn a_standing_ring_moved_a_little_is_whole() {
+    let known = slid_short(3.0, 1.0, 0.3);
+    assert!((known - 66.415_574_118).abs() < 1e-8, "{known}");
+    let mut wrong = Tally::default();
+    for (big, r, x, by) in [
+        (3.0, 1.0, Vec3::Y, [0.0, 1.0, 0.0]),
+        (3.0, 1.0, Vec3::Z, [0.0, 1.5, 2.0]),
+        (2.0, 0.419, Vec3::Y, [0.0, 0.0, -0.4]),
+        (3.0, 1.128, Vec3::Z, [0.0, 0.0, 0.6]),
+    ] {
+        stood(&mut wrong, big, r, x, by);
+    }
+    wrong.none();
+}
+
+/// #36739's own rings, moved a hundredth of their size: the two walls of what the hole keeps
+/// lie close beside each other, and the three sweeps with their Full checks take 25 s on CI
+/// (PF8280). Not here: the ring of radii 3 and 1.172, its seam along y, moved by
+/// (0, 0.02154, 0.02872), refused since two of its tori's walls are left unresolved (PF8279).
+#[test]
+#[ignore = "several minutes in a debug build (three sweeps and their Full checks): CI's slow tier"]
+fn a_standing_ring_moved_a_hundredth_is_whole() {
+    let mut wrong = Tally::default();
+    for (big, r, x, by) in [
+        (3.0, 0.898, Vec3::Y, [0.0, 0.032, 0.0]),
+        (2.0, 0.865, Vec3::Z, [0.0, 0.0, -0.0276]),
+        (3.0, 1.0, Vec3::Z, [0.0, 0.1, 0.0]),
+    ] {
+        stood(&mut wrong, big, r, x, by);
+    }
+    wrong.none();
+}
+
+/// A ring of radii 0.2 and 0.05 slid 0.3, just as far as its hole is wide at the middle: the hole
+/// is wider at every other height, so a pit is left open above and one below, and they touch at
+/// the middle of the slide. The solid touches itself there and says so; nothing else is wrong
+/// with it.
+#[test]
+fn a_ring_slid_by_the_width_of_its_hole_touches_itself_at_a_point() {
+    let made = sweep(&ring(0.2, 0.05, Vec3::X, Vec3::Y), &slide(0.0, 0.3, 0.0)).unwrap();
+    let want = slid_short(0.2, 0.05, 0.3);
+    let got = volume(&made.body);
+    assert!((got - want).abs() <= 1e-6 * want, "{got}, want {want}");
+    let full = scx_check::check(
+        &made.body,
+        &mut PlainCx::new().cx(&Document::default()),
+        Scope::Full,
+    )
+    .unwrap();
+    let [Finding::VertexNotManifold { vertex, pieces: 2 }] = full.list[..] else {
+        panic!("{:?}", full.list);
+    };
+    let said: Vec<_> = made
+        .warnings
+        .iter()
+        .filter_map(|w| match w.kind {
+            WarningKind::Pinched { at } => Some((w.entity, at.map(Mm::mm))),
+            _ => None,
+        })
+        .collect();
+    let [(Entity::Vertex(v), at)] = said[..] else {
+        panic!("{said:?}");
+    };
+    assert_eq!(v, vertex);
+    let off = Point3::from_array(at).distance(Point3::new(0.0, 0.15, 0.0));
+    assert!(off < 1e-5, "{at:?}");
+}
+
+/// The same drum with one straight lip: its step falls outwards by 2^-14, six zones, from the
+/// bore's edge to radius 1.125 and is level from there. Refused where it stands about the z axis
+/// and as far as 2^27 along x, which no height depends on.
+#[test]
+fn a_stepped_bore_with_a_lip_is_refused_wherever_it_stands() {
+    let low = 1.0 - 1.0 / 16_384.0;
+    let lip = [
+        [1.0, 0.0],
+        [5.0, 0.0],
+        [5.0, 2.0],
+        [4.0, 2.0],
+        [4.0, low],
+        [1.125, low],
+        [1.0, 1.0],
+    ];
+    for x in [0.0, 134_217_728.0] {
+        let drum = turned(lines(&lip), &at([x, 0.0, 0.0], -Vec3::Y, Vec3::X));
+        let made = sweep(&drum, &slide(2.5, 0.0, 0.0)).map(|m| volume(&m.body));
+        assert!(
+            matches!(
+                made,
+                Err(SweepSolidError::Unsupported(SweepSolidUnsupported::Gap))
+            ),
+            "at x = {x}: {made:?}"
+        );
+    }
+}
+
 /// The profile `corners` (radius, height) turned whole about the z axis.
 fn upright(corners: &[[f64; 2]]) -> Brep {
+    turned(lines(corners), &at([0.0; 3], -Vec3::Y, Vec3::X))
+}
+
+/// The closed outline through `corners`.
+fn lines(corners: &[[f64; 2]]) -> Vec<Segment> {
     let next = corners.iter().cycle().skip(1);
-    let sides = corners
+    corners
         .iter()
         .zip(next)
         .map(|(a, b)| Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1])))
-        .collect();
+        .collect()
+}
+
+/// The profile `sides` in `plane` turned whole about its y axis.
+fn turned(sides: Vec<Segment>, plane: &Frame) -> Brep {
     let doc = Document::default();
     let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
-    let plane = at([0.0; 3], -Vec3::Y, Vec3::X);
-    revolve(&region, &plane, Turn::Full, &mut PlainCx::new().cx(&doc))
+    revolve(&region, plane, Turn::Full, &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body
+}
+
+/// A drum of radius 5 and height 2 with a bore of radius 1 to half its height and 4 above, slid
+/// 2.5: the narrow half is filled, the wide one keeps its lens open. With the step not level but
+/// falling outwards in twenty arcs, 0.0004 along and 0.000008 down each, less than the zone but
+/// 16 zones in all, the drum has a lip: at a height just under the bore's edge the hollow is a
+/// disc and a ring about it, and what the slide leaves open is not what the hollow shares with
+/// itself moved. That is refused.
+#[test]
+fn a_stepped_bore_is_slid_and_one_whose_step_falls_in_small_arcs_is_refused() {
+    let lens = 32.0 * acos(2.5 / 8.0) - 1.25 * (64.0_f64 - 6.25).sqrt();
+    let want = 2.0 * (25.0 * PI + 25.0) - lens;
+    let step = [
+        [1.0, 0.0],
+        [5.0, 0.0],
+        [5.0, 2.0],
+        [4.0, 2.0],
+        [4.0, 1.0],
+        [1.0, 1.0],
+    ];
+    let level = at([0.0; 3], -Vec3::Y, Vec3::X);
+    // The y axis leans (0, 0.6, 0.8), away from the origin.
+    let leaning = at([70.0, -30.0, 20.0], Vec3::new(0.0, -0.8, 0.6), Vec3::X);
+    let by = slide(2.5, 0.0, 0.0);
+    let mut wrong = Tally::default();
+    wrong.ask("level", &turned(lines(&step), &level), &by, want, 1e-9);
+    wrong.ask("leaning", &turned(lines(&step), &leaning), &by, want, 1e-9);
+    wrong.none();
+
+    let (along, down) = (0.0004, 0.000_008);
+    let r = (along * along + down * down) / (2.0 * down);
+    let top = |k: i32| Point2::new(1.0 + along * f64::from(k), 1.0 - down * f64::from(k));
+    let mut sides = lines(&step);
+    sides.truncate(3);
+    sides.push(Segment::line(
+        Point2::new(4.0, 2.0),
+        Point2::new(4.0, top(20).y),
+    ));
+    sides.push(Segment::line(Point2::new(4.0, top(20).y), top(20)));
+    for k in (0..20).rev() {
+        let centre = Point2::new(top(k).x, top(k).y - r);
+        sides.push(Segment::arc(centre, top(k + 1), top(k), Sense::Forward));
+    }
+    sides.push(Segment::line(top(0), Point2::new(1.0, 0.0)));
+    let made = sweep(&turned(sides, &level), &by);
+    assert!(
+        matches!(
+            made,
+            Err(SweepSolidError::Unsupported(SweepSolidUnsupported::Gap))
+        ),
+        "{:?}",
+        made.map(|m| (volume(&m.body), want))
+    );
 }
 
 /// #36449: convex tools slid level and aslant: the tool and its silhouette along the path times
@@ -341,13 +538,25 @@ fn hollow_tools_carried_a_little_or_a_lot() {
     // The quarter turn's track: the disc of radius 3 and a quarter of the ring from 7 to 13.
     let quarter = turn_at([10.0, 0.0, 0.0], 1.0, FRAC_PI_2);
     let turned = 4.0 * (9.0 * PI + 30.0 * PI);
-    let long = 36.0 * PI + 216.0;
+    let (long, little) = (36.0 * PI + 216.0, 36.0 * PI + 24.0);
     let mut wrong = Tally::default();
     for (name, tool, motion, want) in [
         ("tube far", &tube, slide(9.0, 0.0, 0.0), long),
+        (
+            "tube near",
+            &tube,
+            slide(0.6, 0.8, 0.0),
+            little - 4.0 * lens(2.0, 1.0),
+        ),
         ("tube up", &tube, slide(0.0, 0.0, 2.0), 30.0 * PI),
         ("tube turned", &tube, quarter, turned),
         ("cup far", &cup, slide(9.0, 0.0, 0.0), long),
+        (
+            "cup near",
+            &cup,
+            slide(0.6, 0.8, 0.0),
+            little - 3.0 * lens(2.0, 1.0),
+        ),
         ("cup up", &cup, slide(0.0, 0.0, 2.0), 42.0 * PI),
         ("cup down", &cup, slide(0.0, 0.0, -2.0), 42.0 * PI),
         ("cup turned", &cup, quarter, turned),

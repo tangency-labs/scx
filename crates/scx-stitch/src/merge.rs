@@ -815,7 +815,7 @@ fn join_edges(
         }
         for &v in verts.iter().skip(1).take(edges.len() - 1) {
             interior.insert(v);
-            join_at(draft, v, protected, report);
+            join_at(draft, v, protected, report, doc);
         }
     }
     // Equal curves that are not lines (two arcs of one circle).
@@ -831,14 +831,20 @@ fn join_edges(
         if matches!(&a.geometry().shape, EdgeShape::Curve { curve, .. } if !matches!(curve, Curve::Line(_)))
             && matches!((&a.geometry().shape, &b.geometry().shape), (EdgeShape::Curve { curve: c, .. }, EdgeShape::Curve { curve: d, .. }) if c == d)
         {
-            join_at(draft, v, protected, report);
+            join_at(draft, v, protected, report, doc);
         }
     }
     Ok(())
 }
 
-fn join_at(draft: &mut Draft, v: VertexId, protected: &BTreeSet<EdgeId>, report: &mut MergeReport) {
-    match draft.join_edges_at(v, protected) {
+fn join_at(
+    draft: &mut Draft,
+    v: VertexId,
+    protected: &BTreeSet<EdgeId>,
+    report: &mut MergeReport,
+    doc: Document,
+) {
+    match draft.join_edges_at(v, protected, &doc) {
         Ok(j) => report.edges.push(j),
         Err(Refusal::Left(why)) => report.left.push(MergeLeft::Kept {
             at: Entity::Vertex(v),

@@ -1,0 +1,202 @@
+points 1
+pin 0711cd35e3
+
+point far_cut
+  note The loft less the block past the plane: 692.019051924 by the integral (header).
+  row PF7363
+  mode sample
+  param dip 0.2
+  param lean 0.0
+  param nurbs off
+  param op cut
+  param side far
+  param wide 13.0
+  pin {"area":1030.0273941547196,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":692.0190519239426}
+  expect match
+
+point far_cut_nurbs
+  note NURBS twin of far_cut: The loft less the block past the plane: 692.019051924 by the integral (header).
+  mode sample
+  param dip 0.2
+  param lean 0.0
+  param nurbs on
+  param op cut
+  param side far
+  param wide 13.0
+  pin {"area":1030.0273941547193,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":692.0190519239424}
+  expect match
+
+point far_wedge
+  note The block past the plane less the loft.
+  row PF7363
+  mode sample
+  param dip 0.2
+  param lean 0.0
+  param nurbs off
+  param op wedge
+  param side far
+  param wide 13.0
+  pin {"area":17904.329715108754,"edges":25,"faces":12,"outcome":"valid","rank":4,"vertices":16,"volume":118081.35288311222}
+  expect match
+
+point far_wedge_nurbs
+  note NURBS twin of far_wedge: The block past the plane less the loft.
+  mode sample
+  param dip 0.2
+  param lean 0.0
+  param nurbs on
+  param op wedge
+  param side far
+  param wide 13.0
+  pin {"area":17904.32971510875,"edges":25,"faces":12,"outcome":"valid","rank":4,"vertices":16,"volume":118081.35288311222}
+  expect match
+
+point far_common
+  note What the loft holds past the plane: 9918.647116888 by the integral.
+  row PF7363
+  mode sample
+  param dip 0.2
+  param lean 0.0
+  param nurbs off
+  param op common
+  param side far
+  param wide 13.0
+  pin {"area":2790.311008450372,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":9918.647116887763}
+  expect match
+
+point far_common_nurbs
+  note NURBS twin of far_common: What the loft holds past the plane: 9918.647116888 by the integral.
+  mode sample
+  param dip 0.2
+  param lean 0.0
+  param nurbs on
+  param op common
+  param side far
+  param wide 13.0
+  pin {"area":2790.311061771516,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":9918.647116887762}
+  expect match
+
+point far_union
+  note The loft and the block past the plane.
+  row PF7363
+  mode sample
+  param dip 0.2
+  param lean 0.0
+  param nurbs off
+  param op union
+  param side far
+  param wide 13.0
+  pin {"area":16144.0461008131,"edges":21,"faces":10,"outcome":"valid","rank":4,"vertices":14,"volume":128692.01905192394}
+  expect match
+
+point far_union_nurbs
+  note NURBS twin of far_union: The loft and the block past the plane.
+  mode sample
+  param dip 0.2
+  param lean 0.0
+  param nurbs on
+  param op union
+  param side far
+  param wide 13.0
+  pin {"area":16144.0461008131,"edges":21,"faces":10,"outcome":"valid","rank":4,"vertices":14,"volume":128692.01905192394}
+  expect match
+
+point near_cut
+  note The other side of the same plane, right before PF7363 too.
+  row PF7363
+  mode sample
+  param dip 0.2
+  param lean 0.0
+  param nurbs off
+  param op cut
+  param side near
+  param wide 13.0
+  pin {"area":2790.311008450372,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":9918.647116887763}
+  expect match
+
+point near_cut_nurbs
+  note NURBS twin of near_cut: The other side of the same plane, right before PF7363 too.
+  mode sample
+  param dip 0.2
+  param lean 0.0
+  param nurbs on
+  param op cut
+  param side near
+  param wide 13.0
+  pin {"area":2790.3110617715165,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":9918.647116887763}
+  expect match
+
+point deep_cut
+  note A dip of 2: 521.075110717 by the integral.
+  row PF7363
+  mode sample
+  param dip 2.0
+  param lean 0.0
+  param nurbs off
+  param op cut
+  param side far
+  param wide 13.0
+  pin {"area":821.0323543515755,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":521.0751107169815}
+  expect match
+
+point deep_cut_nurbs
+  note NURBS twin of deep_cut: A dip of 2: 521.075110717 by the integral.
+  mode sample
+  param dip 2.0
+  param lean 0.0
+  param nurbs on
+  param op cut
+  param side far
+  param wide 13.0
+  pin {"area":821.0323543515755,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":521.0751107169814}
+  expect match
+
+point leaning_cut
+  note The wall over the arc twists.
+  row PF7363
+  mode sample
+  param dip 0.2
+  param lean 2.0
+  param nurbs off
+  param op cut
+  param side far
+  param wide 13.0
+  pin {"area":1029.1458842235284,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":692.1137202109308}
+  expect match
+
+point leaning_cut_nurbs
+  note NURBS twin of leaning_cut: The wall over the arc twists.
+  mode sample
+  param dip 0.2
+  param lean 2.0
+  param nurbs on
+  param op cut
+  param side far
+  param wide 13.0
+  pin {"area":1029.1458842235277,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":692.1137202109311}
+  expect match
+
+point narrow_common
+  note A top narrower than the base: the loft lies past the plane whole.
+  row PF7363
+  mode sample
+  param dip 0.2
+  param lean 0.0
+  param nurbs off
+  param op common
+  param side far
+  param wide 8.0
+  pin {"area":2100.2979098536716,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":6481.776924428202}
+  expect match
+
+point narrow_common_nurbs
+  note NURBS twin of narrow_common: A top narrower than the base: the loft lies past the plane whole.
+  mode sample
+  param dip 0.2
+  param lean 0.0
+  param nurbs on
+  param op common
+  param side far
+  param wide 8.0
+  pin {"area":2100.297963174816,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":6481.776924428203}
+  expect match

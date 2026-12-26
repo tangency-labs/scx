@@ -1,9 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! [`mesh_boolean`]: a Boolean of a body with a closed triangle mesh, for tools that come as
 //! meshes (a thread's swept groove, an imported part), the body keeping its exact faces (row
-//! KC-8; SolidCraft's kernel crate `faceted_boolean`, `crates/kernel/src/polybool.rs`).
+//! KC-8; `SolidCraft`'s kernel crate `faceted_boolean`, `crates/kernel/src/polybool.rs`).
 //!
-//! | SolidCraft | here |
+//! | `SolidCraft` | here |
 //! |---|---|
 //! | `welded`: corners at the very same point made one vertex | the caller's [`TriMesh`] (by [`crate::weld`] with [`crate::Weld::Exact`], the same rule) |
 //! | `coplanar_groups(tol)`, `group_faces`, `sew_touching_with_sources` | [`faceted`]: a face per run of triangles within the resolution of their seed's plane, accepted by the two-sided proof at `fit` |
@@ -11,11 +11,11 @@
 //! | the history over `[a, b]` with the tool's faces put back as triangles (`tool_history`) | [`MeshBoolean`]: the Boolean's changes over the body and the faceted body, and the faceted body's faces with their triangles, so a caller reads a result face back to triangles in one step |
 //! | `MAX_TRIANGLES` cap | none: the work is charged to the budget |
 //!
-//! Deviation (truth over the app's shape): SolidCraft joins triangles into one face when their
+//! Deviation (truth over the app's shape): `SolidCraft` joins triangles into one face when their
 //! corners lie within `tol` of their neighbours' plane, so a face may stand for triangles up to
 //! `tol` off it; here a face joins only triangles coincident with its seed's plane, and `fit` is
 //! the bound the faceted body is proved within, never a widening of the faces. A mesh whose
-//! near-coplanar triangles SolidCraft would merge gives more, smaller faces here, each exact.
+//! near-coplanar triangles `SolidCraft` would merge gives more, smaller faces here, each exact.
 
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::Brep;

@@ -1298,7 +1298,7 @@ fn onto_knots_by_bound(s: &Surface, extent: &Extent2d, acc: f64) -> Extent2d {
         (across.norm() * (Ivl::from(b) - Ivl::from(a))).hi <= acc
     };
     let snap = |axis: ParamAxis, lo: f64, hi: f64| -> (f64, f64) {
-        let knots: Vec<f64> = n.knot_lines(axis, lo, hi).map(|k| k.at).collect();
+        let knots: Vec<f64> = n.knot_lines(axis, lo, hi).unwrap().map(|k| k.at).collect();
         let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
             return (lo, hi);
         };

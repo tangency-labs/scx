@@ -131,11 +131,14 @@ pub fn check(root: &Path) -> Result<String, String> {
             );
         }
     }
+    let direct = layers.external.iter().map(|a| &a.name);
+    let pulled = layers.locked.iter().map(|(n, _)| n);
     for (list, names) in [
-        ("external", &layers.external),
-        ("tool-external", &layers.tool_external),
+        ("external", direct.collect::<Vec<_>>()),
+        ("external-locked", pulled.collect()),
+        ("tool-external", layers.tool_external.iter().collect()),
     ] {
-        for n in names.iter().filter(|n| is_serde(n)) {
+        for n in names.into_iter().filter(|n| is_serde(n)) {
             let _ = writeln!(
                 bad,
                 "layers.txt [{list}] lists {n} (no serde in a library or tool)"

@@ -181,14 +181,18 @@ impl Set {
         }
     }
 
-    /// The first component that is a volume term: the closure of a gap adds to these alone,
-    /// the area terms having no counterpart there.
-    pub(crate) const fn volume_start(self) -> usize {
+    /// How many area terms, the components before the volume's: `|n|`, then `p |n|`.
+    pub(crate) const fn area_terms(self) -> usize {
         match self {
             Self::Area => 1,
             Self::Volume => 0,
             Self::Full => FIRST_MONOMIAL,
         }
+    }
+
+    /// The first component that is a volume term, after the area's.
+    pub(crate) const fn volume_start(self) -> usize {
+        self.area_terms()
     }
 
     /// Each component's length dimension past the area's: the power of a length its size

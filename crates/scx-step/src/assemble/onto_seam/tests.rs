@@ -339,3 +339,36 @@ fn a_rim_written_a_turn_off_does_not_tilt_the_seam_a_turn() {
     assert!(flat(seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 0.0)).is_empty());
     assert_eq!(uses, written);
 }
+
+/// A seam edge that is a spline cannot be tilted: the whole rim is turned back onto it, its ends
+/// on the seam's, and the seam and the other rim stay. A rim at its place, or within the zone of
+/// it, is left as written.
+#[test]
+fn a_whole_rim_is_turned_onto_a_seam_edge_that_cannot_be_tilted() {
+    let splined = |d: f64| {
+        let (mut uses, twin) = rod(vec![rim(0.8, Sense::Reversed, d, TAU + d)]);
+        uses[1] = side([HI, 0.2], [HI, 0.8]);
+        uses[3] = side([0.0, 0.8], [0.0, 0.2]);
+        (uses, twin)
+    };
+    let d = 1e-3;
+    let (written, twin) = splined(d);
+    let mut uses = written.clone();
+    let seat = |uses: &mut [(Sense, UseGeom)], zone: f64| {
+        flat(seated(uses, &twin, &CLOSED, &cylinder_chord, zone))
+    };
+    assert_eq!(seat(&mut uses, 0.0), vec![2]);
+    let top = ends(&uses[2]);
+    assert!((top.0 - Point2::new(HI, 0.8)).length() < 1e-12, "{top:?}");
+    assert!((top.1 - Point2::new(0.0, 0.8)).length() < 1e-12, "{top:?}");
+    for i in [0, 1, 3] {
+        assert_eq!(uses[i], written[i]);
+    }
+    let mut near = written.clone();
+    assert!(seat(&mut near, 2.0 * d).is_empty());
+    assert_eq!(near, written);
+    let (on, _) = splined(0.0);
+    let mut uses = on.clone();
+    assert!(seat(&mut uses, 0.0).is_empty());
+    assert_eq!(uses, on);
+}

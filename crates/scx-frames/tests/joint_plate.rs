@@ -802,6 +802,52 @@ fn a_member_s_side_that_grazes_an_arc_edge() {
     assert_near(area(&past), 0.0, 1e-6);
 }
 
+/// The part of a plate up to one line, SolidCraft's tests of `clip_half_plane`: a member's left
+/// side is the line, square to `deg` at `at`, and its other side is far past the plate.
+#[test]
+fn a_plate_is_cut_at_a_line() {
+    let up_to = |plate: &Plate, deg: f64, at: f64| {
+        let parts = contact(plate, &strip(deg, at - 500.0, 1000.0, None));
+        assert!(parts.len() <= 1, "{parts:?}");
+        area(&parts)
+    };
+    let past = |plate: &Plate, deg: f64, at: f64| {
+        contact(plate, &strip(deg, at + 500.0, 1000.0, None)).is_empty()
+    };
+    // A circle in one piece and in quarters. The line stands off it each way in turn, so that it
+    // touches it where the piece starts, at its middle and between.
+    let r: f64 = 260.0;
+    let on = [(r, 0.0), (0.0, r), (-r, 0.0), (0.0, -r)].map(|(x, y)| p(x, y));
+    let quarters = (0..4)
+        .map(|i| Segment::arc(p(0.0, 0.0), on[i], on[(i + 1) % 4], Sense::Forward))
+        .collect();
+    let quarters =
+        Plate::new(Region::new(quarters, Vec::new(), Resolution::default()).unwrap()).unwrap();
+    let whole = PI * r * r;
+    // The cap past the line at 100: its chord subtends 2 acos(100 / r) at the centre.
+    let turn = 2.0 * fmath::acos(100.0 / r);
+    let cap = r * r / 2.0 * (turn - fmath::sin(turn));
+    for plate in [&disc(r), &quarters] {
+        for deg in [0.0, 90.0, 180.0, 270.0] {
+            assert_near(up_to(plate, deg, 100.0), whole - cap, 1e-6);
+            // A line that touches the circle keeps all of it on one side, nothing on the other.
+            assert_near(up_to(plate, deg, r), whole, 1e-6);
+            assert!(past(plate, deg, r), "{deg}");
+        }
+    }
+    // A square from 0 to 10, cut across x: a member along -y has +x on its left.
+    let ten = polygon(&[p(0.0, 0.0), p(10.0, 0.0), p(10.0, 10.0), p(0.0, 10.0)]);
+    for (x, want) in [(4.0, 40.0), (5.0, 50.0), (10.0, 100.0), (20.0, 100.0)] {
+        assert_near(up_to(&ten, 270.0, x), want, 1e-9);
+    }
+    // The other way round, from x = 4 on.
+    assert_near(up_to(&ten, 90.0, -4.0), 60.0, 1e-9);
+    // Short of the square, or with only its side on the line, nothing is left.
+    for x in [-1.0, 0.0] {
+        assert_near(up_to(&ten, 270.0, x), 0.0, 0.0);
+    }
+}
+
 /// A member across the two legs of a U: two parts, where the pin joins them along the member's
 /// side into one loop that is not simple.
 #[test]

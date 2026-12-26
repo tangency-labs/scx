@@ -71,6 +71,8 @@
 //! patch above lies in its plane exactly, and how far its points are apart beside their coordinates
 //! changes with where the part stands, not with which way it faces.
 
+pub(super) mod repaired;
+
 use std::cell::OnceCell;
 
 use scx_num::budget::{Budget, Stop};
@@ -703,7 +705,8 @@ fn piece_sign(given: &Surface, r: &Extent2d, forward: Forward, poles: &Poles) ->
     let p = boxed(b);
     let f = forward.over(p);
     let n = given.normal_direction_over(*r);
-    if let Some(neg) = normal_sign(given, r, f, n, poles) {
+    let jet = |e| given.swept_jet_over(e).map(|j| [j.su, j.sv, j.suv]);
+    if let Some(neg) = normal_sign(jet, r, f, n, poles) {
         return Piece::Sign(neg);
     }
     // a torus piece whose box about the world axes is wider than the tube: its field read
@@ -717,7 +720,7 @@ fn piece_sign(given: &Surface, r: &Extent2d, forward: Forward, poles: &Poles) ->
             (Some(a), Some(b)) => meet(a, b),
             (a, b) => a.or(b),
         };
-        if let Some(neg) = turned.and_then(|t| normal_sign(given, r, t, n, poles)) {
+        if let Some(neg) = turned.and_then(|t| normal_sign(jet, r, t, n, poles)) {
             return Piece::Sign(neg);
         }
     }
@@ -817,11 +820,12 @@ fn meet(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Option<Vec3<Ivl>> {
     Some(Vec3::new(one(a.x, b.x)?, one(a.y, b.y)?, one(a.z, b.z)?))
 }
 
-/// The sign of the given normal over `r` against the field's box `f`, or `None`; `n` is
+/// The sign of the given normal over `r` against the field's box `f`, or `None`; `jet` encloses the
+/// surface's `S_u`, `S_v` and `S_uv` ([`Surface::swept_jet_over`]) and `n` is
 /// [`Surface::normal_direction_over`] over `r`. On a line that is one point to rounding only the
 /// mean-value form settles nothing: `None`, and the piece is read short of it ([`Strips`]).
 fn normal_sign(
-    given: &Surface,
+    jet: impl Fn(Extent2d) -> Option<[Vec3<Ivl>; 3]>,
     r: &Extent2d,
     f: Vec3<Ivl>,
     n: Option<Vec3<Ivl>>,
@@ -863,7 +867,7 @@ fn normal_sign(
         (ParamAxis::V, true) => ([at, lo.y, hi.x, hi.y], [at, lo.y, at, hi.y], [lo.x, hi.x]),
         (ParamAxis::V, false) => ([lo.x, lo.y, at, hi.y], [at, lo.y, at, hi.y], [hi.x, lo.x]),
     };
-    let jet = |[a, b, c, d]: [f64; 4]| given.swept_jet_over(Extent2d::from_bounds(a, b, c, d)?);
+    let jet = |[a, b, c, d]: [f64; 4]| jet(Extent2d::from_bounds(a, b, c, d)?);
     let [near_end, far_end] = far.map(|t| {
         let t = Ivl::from(t) - Ivl::from(at);
         if l.low { t } else { t * Ivl::from(-1.0) }
@@ -872,27 +876,23 @@ fn normal_sign(
     if !l.exact && !(near_end.lo > 0.0) {
         return None;
     }
-    let j = jet(whole)?;
+    let [su, sv, suv] = jet(whole)?;
     // the partial along the line over the distance from it
-    let by = if l.low {
-        j.suv
-    } else {
-        j.suv * Ivl::from(-1.0)
-    };
+    let by = if l.low { suv } else { suv * Ivl::from(-1.0) };
     let by = if l.exact {
         by
     } else {
-        let j = jet(line)?;
+        let [on_u, on_v, _] = jet(line)?;
         let left = match l.along {
-            ParamAxis::U => j.su,
-            ParamAxis::V => j.sv,
+            ParamAxis::U => on_u,
+            ParamAxis::V => on_v,
         };
         let t = Ivl::new(near_end.lo, far_end.hi);
         by + left.map(|x| x / t)
     };
     let n = match l.along {
-        ParamAxis::U => by.cross(j.sv),
-        ParamAxis::V => j.su.cross(by),
+        ParamAxis::U => by.cross(sv),
+        ParamAxis::V => su.cross(by),
     };
     sign(n)
 }

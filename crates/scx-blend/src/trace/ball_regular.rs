@@ -69,7 +69,6 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::EdgeShape;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 #[cfg(doc)]
@@ -825,9 +824,8 @@ fn refine(
 
 /// Whether `tracer`'s edge is closed: one vertex at both its ends, on a curve.
 fn edge_closed(tracer: &Tracer<'_>) -> bool {
-    tracer.body.edge(tracer.edge).is_some_and(|e| {
-        e.start().id() == e.end().id() && matches!(e.shape(), EdgeShape::Curve { .. })
-    })
+    let closed = tracer.edge.is_closed(tracer.body);
+    closed.is_ok_and(|c| c) && tracer.edge.curve(tracer.body).is_ok()
 }
 
 /// The pin's `DIP_DEPTH`: the least depth in degrees of a wedge's dip below the nearer of its
@@ -896,10 +894,13 @@ fn face_normals_at(
             Err(SurfaceError::Stopped) => return Err(TraceError::Stopped),
             Err(_) => return Ok(None),
         };
-        let n = s.surface().normal(uv, ABOVE).ok_or(TraceError::NoFoot {
-            edge: tracer.edge,
-            face,
-        })?;
+        let n = s
+            .surface()
+            .normal(uv, ABOVE)
+            .ok_or_else(|| TraceError::NoFoot {
+                edge: tracer.edge.named(),
+                face,
+            })?;
         *normal = n.as_vec() * s.side().sign();
     }
     Ok(Some(normals))

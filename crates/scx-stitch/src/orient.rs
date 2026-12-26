@@ -24,8 +24,8 @@
 //!    [`Owed::VolumeSign`] (PF3500) reads the side as the pin's stitch does, by its ray
 //!    fire ([`scx_bodyq::outside_of_shell`]): no thin test, recorded `Basis::Decided` on
 //!    each unit's least face.
-//! 4. **Nesting.** A unit whose box holds another's may hold it: a point of the inner
-//!    unit is classified ([`classify_point`]) against a body of the outer unit alone, made
+//! 4. **Nesting.** A unit whose box holds every vertex of another may hold it: a point of the inner
+//!    unit is classified ([`scx_bodyq::classify_point`]) against a body of the outer unit alone, made
 //!    solid on its outward side. Each unit's parent is its deepest container. Units at
 //!    even depth bound solids; at odd depth, cavities (a void region, its outer side a
 //!    shell of the parent's solid). The ray is certified against NURBS faces (88
@@ -42,10 +42,15 @@
 //! run on smoothly into each other across an edge of three or more sheets then face as the
 //! first given (`runs_on.rs`, row `PF7242`).
 
+mod crossed;
+mod fill;
+mod loose;
+mod skin;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_algo::box_tree::BoxTree;
-use scx_bodyq::{BodyqError, BodyqUnsupported, PointClass, classify_point};
+use scx_bodyq::{BodyqError, BodyqUnsupported};
 use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
     Brep, Changes, Document, Draft, Drafting, EdgeId, EdgeShape, Entity, FaceId, Operand, RegionId,
@@ -55,7 +60,8 @@ use scx_mass::{MassError, MassUnsupported, Sign, solid_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{DecisionSite, Owed};
 use scx_num::extent3d::Extent3d;
-use scx_num::vector3d::{Axis, Vec3};
+use scx_num::units::Resolution;
+use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
 use crate::error::{
@@ -65,6 +71,9 @@ use crate::error::{
 use crate::report::Left;
 use crate::runs_on::FaceSet;
 use crate::stitch::Build;
+
+pub(crate) use fill::Fill;
+use fill::is_sheet;
 
 /// A connected set of faces of one sheet shell, closed and labelled by parity.
 struct Unit {
@@ -142,21 +151,7 @@ impl Build<'_> {
             }
             by_shell.entry(front).or_default().push(f.id());
         }
-        for s in d.shells() {
-            let rec = s.record();
-            if let Some(&e) = rec.wires.first() {
-                let (operand, edge) = self.name_edge(e);
-                return Err(not_solid(operand, Entity::Edge(edge), SolidFault::Wire));
-            }
-            if let Some(&v) = rec.lone_vertices.first() {
-                let (operand, vertex) = self.name_vertex(v);
-                return Err(not_solid(
-                    operand,
-                    Entity::Vertex(vertex),
-                    SolidFault::LoneVertex,
-                ));
-            }
-        }
+        self.nothing_loose()?;
         let mut units = Vec::new();
         for (shell, faces) in by_shell {
             let mut label: BTreeMap<FaceId, bool> = BTreeMap::new();
@@ -286,7 +281,8 @@ impl Build<'_> {
         if units.len() < 2 {
             return Ok(plan);
         }
-        // Candidate pairs: one unit's box inside another's.
+        // Candidate pairs: the boxes meet. A box is only an enclosure, so one that reaches past
+        // another's does not put its unit outside; a vertex past the other's does.
         let mut boxes = Vec::with_capacity(units.len());
         for u in units {
             let mut bx: Option<Extent3d> = None;
@@ -305,10 +301,10 @@ impl Build<'_> {
             let (Some(bi), Some(bj)) = (boxes.get(i), boxes.get(j)) else {
                 return Err(lost());
             };
-            if inside(bj, bi) {
+            if !past(body, units.get(j).ok_or_else(lost)?, bi, doc.resolution())? {
                 holds.entry(i).or_default().push(j);
             }
-            if inside(bi, bj) {
+            if !past(body, units.get(i).ok_or_else(lost)?, bj, doc.resolution())? {
                 holds.entry(j).or_default().push(i);
             }
         }
@@ -345,8 +341,9 @@ impl Build<'_> {
     }
 
     /// Whether unit `k` lies inside unit `outer`, by a vertex of `k` classified against
-    /// `alone` (unit `outer` alone, `region` its solid). A vertex on `outer` gives way to
-    /// the next.
+    /// `alone` (unit `outer` alone, `region` its solid). A vertex on `outer`, or whose record
+    /// reaches it, gives way to the next. One point stands for the unit only as the two units'
+    /// faces do not cross: a space to fill asks that first ([`skin`]), sheets alone do not.
     fn held(
         &self,
         alone: &Brep,
@@ -367,19 +364,13 @@ impl Build<'_> {
                     if !seen.insert(v) {
                         continue;
                     }
-                    let p = body.vertex(v).ok_or_else(lost)?.point();
-                    match classify_point(alone, p, budget, stop) {
-                        Ok(PointClass::In(r)) => return Ok(r == region),
-                        Ok(PointClass::On(_)) => {}
-                        Ok(_) => {
+                    match loose::side_of(alone, region, body, v, budget, stop) {
+                        Ok(Some(within)) => return Ok(within),
+                        Ok(None) => {}
+                        Err(e) => {
                             let (operand, face) = self.first_face(units, k)?;
-                            return Err(StitchError::Unsupported(StitchUnsupported::Nesting {
-                                operand,
-                                at: Entity::Face(face),
-                                why: NestingPending::Unclear,
-                            }));
+                            return Err(self.nesting_error(e, (operand, Entity::Face(face)), v));
                         }
-                        Err(e) => return Err(self.nesting_error(e, units, k, v)),
                     }
                 }
             }
@@ -622,8 +613,13 @@ impl Build<'_> {
         }
     }
 
-    /// A classification error for a vertex `v` of unit `k`.
-    fn nesting_error(&self, e: BodyqError, units: &[Unit], k: usize, v: VertexId) -> StitchError {
+    /// A classification error for the vertex `v` of the piece named `at`.
+    fn nesting_error(
+        &self,
+        e: BodyqError,
+        (operand, at): (Operand, Entity),
+        v: VertexId,
+    ) -> StitchError {
         let why = match e {
             BodyqError::Exhausted { limit } => return StitchError::Exhausted { limit },
             BodyqError::Cancelled => return StitchError::Cancelled,
@@ -637,14 +633,7 @@ impl Build<'_> {
                 });
             }
         };
-        match self.first_face(units, k) {
-            Ok((operand, face)) => StitchError::Unsupported(StitchUnsupported::Nesting {
-                operand,
-                at: Entity::Face(face),
-                why,
-            }),
-            Err(e) => e,
-        }
+        StitchError::Unsupported(StitchUnsupported::Nesting { operand, at, why })
     }
 }
 
@@ -702,11 +691,21 @@ fn unit_alone(
     Ok((alone, region))
 }
 
-/// `a` within `b` on every axis.
-fn inside(a: &Extent3d, b: &Extent3d) -> bool {
-    Axis::ALL
-        .iter()
-        .all(|&x| a.min_at(x) >= b.min_at(x) && a.max_at(x) <= b.max_at(x))
+/// Whether a vertex of `u` lies past `outer`, the box of another unit, by more than it may
+/// stand from its faces: `u` is then outside that unit, whose faces do not cross its own.
+fn past(body: &Brep, u: &Unit, outer: &Extent3d, res: Resolution) -> Result<bool, StitchError> {
+    for &(f, _) in &u.faces {
+        let face = body.face(f).ok_or_else(lost)?;
+        for use_ in face.record().loops.iter().flat_map(|l| &l.uses) {
+            for v in body.edge(use_.edge).ok_or_else(lost)?.ends() {
+                let v = body.vertex(v).ok_or_else(lost)?;
+                if loose::box_floor(outer, v.point()) > scx_brep::need::reach(v.accuracy(), res) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn not_solid(operand: Operand, at: Entity, why: SolidFault) -> StitchError {

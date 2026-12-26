@@ -1613,3 +1613,296 @@ fn sc_a_box_splits_by_a_cone_narrowing_along_its_axis() {
         close(side_volume(&s.done.body, &s.front), 48000.0 - inside);
     }
 }
+
+/// The high rim touches the cutter at the wall seam. The wall
+/// section must reach that vertex from both directions, even after
+/// the rim and the tool have been placed separately far from zero.
+#[test]
+fn a_tangent_rim_does_not_clip_the_wall_section_short() {
+    use scx_num::math::Affine;
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let body = cylinder(&frame([0.; 3], [0., 0., 1.]), mm(10.), mm(17.), &doc)
+        .unwrap()
+        .body;
+    let cone = Surface::Cone(
+        Cone::new(
+            frame([0., 0., 16.25], [0., 0., 1.]),
+            mm(10.),
+            -PI / 4.,
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.7).unwrap();
+    for distance in [0., 630_000.] {
+        let shift = Affine::translation(Vec3::new(distance, -0.35 * distance, 1.1 * distance));
+        let mut draft = body.edit();
+        draft.transform(&turn, &doc).unwrap();
+        draft.transform(&shift, &doc).unwrap();
+        let input = draft.finish(&doc).unwrap().0;
+        let tool = cone
+            .transformed(&turn)
+            .unwrap()
+            .0
+            .transformed(&shift)
+            .unwrap()
+            .0;
+        let Surface::Cone(c) = &tool else {
+            unreachable!()
+        };
+        for (offset, expected) in [
+            (0.75, (4, 4, 2)),
+            (0.74998, (4, 5, 3)),
+            (0.75002, (4, 6, 4)),
+        ] {
+            let by = Affine::translation(c.frame().x().as_vec() * offset);
+            let cutter = tool.transformed(&by).unwrap().0;
+            let sides = cut(&input, &Tool::Surface(&cutter)).unwrap();
+            let part = sides.done.body.part(&sides.back, &doc).unwrap().0;
+            assert_eq!(
+                (
+                    part.faces().len(),
+                    part.edges().len(),
+                    part.vertices().len()
+                ),
+                expected,
+                "{distance} {offset}"
+            );
+            // At first touch the discarded ring pinches to zero thickness.
+            // The portion inside the cone is a manifold at all three positions.
+            let check = run(|cx| scx_check::check(&part, cx, scx_check::Scope::Import)).unwrap();
+            assert!(check.is_clean(), "{:?}", check.list);
+            assert_eq!(check.class, scx_check::Class::Solid);
+            if offset != 0.75 {
+                closed_parts(&sides);
+            }
+            if offset == 0.75 {
+                close(volume(&part), 5_314.645_217_324);
+            }
+        }
+    }
+}
+
+/// The same at every wall whose `v` is a height, whatever touches its rim: a rod or a horn
+/// (radius 4 at its foot, 10 at its top), 17 high, and a tool whose circle in the top plane has
+/// radius 9.25 and touches the rim from inside at x = 10 (the leaning rod's is an ellipse, 8 / cos
+/// 0.3 by 8). Both volumes are the integral over the height of the common area of the two
+/// sections, taken outside the kernel.
+#[test]
+fn a_tangent_rim_of_any_wall_does_not_clip_its_section_short() {
+    use scx_num::math::Affine;
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let up = [0., 0., 1.];
+    let rod = cylinder(&frame([0.; 3], up), mm(10.), mm(17.), &doc)
+        .unwrap()
+        .body;
+    let horn =
+        scx_testkit::bodies::made::cone(&frame([0.; 3], up), [mm(4.), mm(10.)], mm(17.), &doc)
+            .unwrap()
+            .body;
+    let ball = Surface::Sphere(
+        Sphere::new(
+            frame([0.75, 0., 12.], up),
+            mm(110.5625_f64.sqrt()),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let cone = Surface::Cone(
+        Cone::new(
+            frame([0.75, 0., 16.25], up),
+            mm(10.),
+            -PI / 4.,
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let post = Surface::Cylinder(
+        Cylinder::new(frame([0.75, 0., 0.], up), mm(9.25), Sense::Forward).unwrap(),
+    );
+    let (sin, cos) = (scx_num::fmath::sin(0.3), scx_num::fmath::cos(0.3));
+    let leaning = Surface::Cylinder(
+        Cylinder::new(
+            frame([10. - 8. / cos, 0., 17.], [-sin, 0., cos]),
+            mm(8.),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let turns = [
+        Affine::rotation(Point3::ORIGIN, Vec3::new(0., 0., 1.), 0.).unwrap(),
+        Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.7).unwrap(),
+    ];
+    let [still, turned] = &turns;
+    for (name, body, tool, turn, far, counts, inside, outside) in [
+        (
+            "rod, ball",
+            &rod,
+            &ball,
+            turned,
+            63_000.,
+            (3, 5, 3),
+            3_833.854_159_393,
+            1_506.853_351_710,
+        ),
+        (
+            "horn, ball",
+            &horn,
+            &ball,
+            turned,
+            63_000.,
+            (4, 6, 3),
+            2_619.461_101_352,
+            157.706_804_421,
+        ),
+        (
+            "horn, cone",
+            &horn,
+            &cone,
+            turned,
+            63_000.,
+            (4, 4, 2),
+            2_758.117_476_133,
+            19.050_429_640,
+        ),
+        (
+            "horn, post",
+            &horn,
+            &post,
+            turned,
+            63_000.,
+            (4, 4, 2),
+            2_706.454_775_576,
+            70.713_130_197,
+        ),
+        (
+            "rod, leaning rod",
+            &rod,
+            &leaning,
+            still,
+            63_000.,
+            (4, 5, 3),
+            3_000.282_967_491,
+            2_340.424_543_612,
+        ),
+    ] {
+        for distance in [0., far] {
+            let shift = Affine::translation(Vec3::new(distance, -0.35 * distance, 1.1 * distance));
+            let mut draft = body.edit();
+            draft.transform(turn, &doc).unwrap();
+            draft.transform(&shift, &doc).unwrap();
+            let input = draft.finish(&doc).unwrap().0;
+            let tool = tool.transformed(turn).unwrap().0;
+            let tool = tool.transformed(&shift).unwrap().0;
+            let sides = cut(&input, &Tool::Surface(&tool)).unwrap();
+            let part = sides.done.body.part(&sides.back, &doc).unwrap().0;
+            assert_eq!(
+                (
+                    part.faces().len(),
+                    part.edges().len(),
+                    part.vertices().len()
+                ),
+                counts,
+                "{name} at {distance}"
+            );
+            let check = run(|cx| scx_check::check(&part, cx, scx_check::Scope::Import)).unwrap();
+            assert!(check.is_clean(), "{name} at {distance}: {:?}", check.list);
+            close(volume(&part), inside);
+            // What is left outside the tool pinches to nothing at the touch.
+            close(side_volume(&sides.done.body, &sides.front), outside);
+        }
+    }
+}
+
+/// A rod (radius 10, 17 high) and a cone standing about it from `z = -1` to `top`, its radius
+/// `26.25 - z`, its axis 0.75 off: they touch at the seam of both, on the rod's top rim. Both
+/// moved by `(1000, -350, 1100)`: each operation in either order against closed forms, the common
+/// volume an integral over the height taken outside the kernel.
+fn rod_and_cone_touching(top: f64) {
+    use scx_num::math::Affine;
+    const COMMON: f64 = 5_314.645_217_324;
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let up = [0., 0., 1.];
+    let shift = Affine::translation(Vec3::new(1000., -350., 1100.));
+    let placed = |b: Brep| {
+        let mut draft = b.edit();
+        draft.transform(&shift, &doc).unwrap();
+        draft.finish(&doc).unwrap().0
+    };
+    let rod = placed(
+        cylinder(&frame([0.; 3], up), mm(10.), mm(17.), &doc)
+            .unwrap()
+            .body,
+    );
+    let ends = [27.25, 26.25 - top];
+    let cone = placed(
+        scx_testkit::bodies::made::cone(
+            &frame([0.75, 0., -1.], up),
+            ends.map(mm),
+            mm(top + 1.),
+            &doc,
+        )
+        .unwrap()
+        .body,
+    );
+    let of_rod = PI * 1700.;
+    let of_cone =
+        PI * (top + 1.) / 3. * (ends[0] * ends[0] + ends[0] * ends[1] + ends[1] * ends[1]);
+    for (name, a, b, op, expected) in [
+        ("rod and cone", &rod, &cone, BooleanOp::Intersect, COMMON),
+        ("cone and rod", &cone, &rod, BooleanOp::Intersect, COMMON),
+        (
+            "rod or cone",
+            &rod,
+            &cone,
+            BooleanOp::Union,
+            of_rod + of_cone - COMMON,
+        ),
+        (
+            "cone or rod",
+            &cone,
+            &rod,
+            BooleanOp::Union,
+            of_rod + of_cone - COMMON,
+        ),
+        (
+            "rod less cone",
+            &rod,
+            &cone,
+            BooleanOp::Subtract,
+            of_rod - COMMON,
+        ),
+        (
+            "cone less rod",
+            &cone,
+            &rod,
+            BooleanOp::Subtract,
+            of_cone - COMMON,
+        ),
+    ] {
+        let got = run(|cx| boolean(a, b, op, cx)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let v = volume(&got.body);
+        assert!((v - expected).abs() <= 1e-6, "{name}: {v} for {expected}");
+        if op == BooleanOp::Intersect {
+            let check =
+                run(|cx| scx_check::check(&got.body, cx, scx_check::Scope::Import)).unwrap();
+            assert!(check.is_clean(), "{name}: {:?}", check.list);
+        }
+    }
+}
+
+/// The cone runs on past the rod's rim, and its seam goes through the touch: a seam is no rim, so
+/// the rod's window is still moved by the rounding. Without that the cone's wall was refused (`Trace`).
+#[test]
+fn a_touch_on_the_tool_s_seam_builds_in_either_order() {
+    rod_and_cone_touching(18.);
+}
+
+/// The cone ends in the plane of the rod's top, the touch on both rims.
+#[test]
+fn two_rims_touching_in_one_plane_build_in_either_order() {
+    rod_and_cone_touching(17.);
+}

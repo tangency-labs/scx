@@ -35,7 +35,8 @@
 //!   two side faces and nowhere else. A rib whose top is the flat and whose drafted walls meet
 //!   far past the body (1 degree: the feet 57 mm down, past the walls) answers as before; one
 //!   whose walls meet within reach (10 or 30 degrees) is rounded as its pointed twin is.
-//! - **Chamfers** (row `PF4028`, reading A of the owner's 12-14 ruling): one chamfer across
+//! - **Chamfers**, only where one plane is asked for ([`ChamfersMeet::OnePlane`], row `PF8849`: else
+//!   each stands alone, [`crate::swallowed`]; row `PF4028`, reading A of the owner's 12-14 ruling): one chamfer across
 //!   the corner, set back `d` from the flat's own edges along `A` and `B` (measured from what
 //!   is there, not from the cut-off corner `K`): the two-distance chamfer of `K`, its setbacks
 //!   `d` plus each edge's distance from `K`. Its feet lie on `A` and `B` (the same strip test).
@@ -78,6 +79,22 @@
 //! corner's leaves: its axis too lies `r` behind the flat, in front of the corner's. That pick
 //! goes with the flat, answered by the corner as the flat's other picks are.
 //!
+//! **A flat of an earlier chamfer between two picks** (row `PF8950`, the pin's
+//! `blend::fill_past_flat`, #38369). At a step's foot one inside edge and two outside ones meet.
+//! With one outside edge chamfered before, its flat `F` stands between the other two, which then
+//! share no vertex: chamfered now, each ended on `F`'s plane, and the fill stopped there with a
+//! small tetrahedron of the floor left open beside it, unsaid. [`earlier`] reads such a corner,
+//! where the three chamfers' flats meet on the fill's own flat, strictly between its two edges
+//! (an earlier flat wider than that ends both picks, as before). `F` then goes as a flat corner's
+//! does, and its edge is chamfered again at the setbacks `F` stood at, beside the picks: the
+//! mitre the three make in one call. `F` keeps its name in the changes and is not reported made.
+//! The pin joins the tetrahedron on after its chamfers instead; the bodies are the same, but
+//! where an equal pick's rail runs through `F`'s own corner the picks alone do not trim here.
+//! Read from planes and lines, so a flat drawn in a sketch is read as a chamfer's. Where a pick is
+//! an edge of `F` itself, on the side or at its top, it would go with `F`, and without the cure the
+//! notch stays open: refused by name ([`InsertError::FlatPicked`]), as is any other pick the
+//! deletion does not leave the edge it was. A pick on `F`'s floor or wall edge is answered as before.
+//!
 //! **Not taken** (the blend answers as before): a round on one edge and a chamfer on the other,
 //! unequal chamfers, conic chamfers, concave flats, curved faces, a flat with an end
 //! edge asked but as above, turn rules or setbacks on the picks, or a corner whose sliver
@@ -98,10 +115,11 @@
 //! in the strip that bound and the sliver assume. An end face that collapses to a point over
 //! the corner (a sphere's pole, a cone's apex, a horn torus's or a procedural revolution's
 //! pole, [`Surface::pole_lines`]) is not taken: the deletion cannot carry a face through it.
-
 use scx_brep::op::{Cx, Mm, NotHonoured, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
@@ -113,10 +131,12 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use crate::corner::BlendOptions;
+use crate::corner::{BlendOptions, ChamfersMeet};
+use crate::edge_reach::{Found, Framed};
 use crate::flat::line_of;
+use crate::plan::Character;
 use crate::runout::outward;
-use crate::{BlendAsk, Chamfer, InsertError, Size};
+use crate::{Bend, BlendAsk, Chamfer, InsertError, Size};
 
 /// A narrow flat whose two asked edges are one corner ([`find`]).
 #[derive(Debug, Clone)]
@@ -152,7 +172,7 @@ enum Pick {
 }
 
 /// A line edge's point and unit direction, within `tol`.
-fn line(body: &Brep, e: EdgeId, tol: f64) -> Option<(Point3, Vec3, f64)> {
+pub(crate) fn line(body: &Brep, e: EdgeId, tol: f64) -> Option<(Point3, Vec3, f64)> {
     let edge = body.edge(e)?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
@@ -164,7 +184,7 @@ fn line(body: &Brep, e: EdgeId, tol: f64) -> Option<(Point3, Vec3, f64)> {
 }
 
 /// The two faces of `e`, `None` unless it has exactly two distinct ones.
-fn two_faces(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
+pub(crate) fn two_faces(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
     let fins: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
     match fins.as_slice() {
         [a, b] if a != b => Some([*a, *b]),
@@ -217,6 +237,7 @@ pub(crate) fn find(
                 &asked,
                 flat,
                 e1,
+                opts.chamfers_meet,
                 (tol, resolution.zone().mm(), resolution.xsect().mm()),
             ) && !found.edges.iter().chain(&found.ends).any(|&e| turned(e))
             {
@@ -225,6 +246,258 @@ pub(crate) fn find(
         }
     }
     None
+}
+
+/// A flat between a picked inside edge and a picked outside one (module docs).
+#[derive(Debug, Clone)]
+pub(crate) struct EarlierFlat {
+    /// The flat.
+    pub(crate) flat: FaceId,
+    /// The faces it was cut from: the inside edge's wall, then the outside edge's side.
+    pub(crate) sides: [FaceId; 2],
+    /// The chamfer it is of their corner, its first distance along the wall.
+    pub(crate) size: Size,
+    /// A picked edge of the flat itself, on the side or at its top, that would go with it.
+    pub(crate) picked: Option<EdgeId>,
+}
+
+/// A plane by a point on it and its normal.
+type At = (Point3, Vec3);
+
+/// The point three planes meet in, solved about `near`; `None` where they meet in none.
+fn meet([p, q, r]: [At; 3], near: Point3) -> Option<Point3> {
+    let (qr, rp, pq) = (q.1.cross(r.1), r.1.cross(p.1), p.1.cross(q.1));
+    let det = p.1.dot(qr);
+    // unit normals: a corner flatter than this holds no point worth the name (the pin's CORNER)
+    if det.is_nan() || det.abs() <= 1e-9 {
+        return None;
+    }
+    let off = |s: At| (s.0 - near).dot(s.1);
+    Some(near + (qr * off(p) + rp * off(q) + pq * off(r)) / det)
+}
+
+/// The part of `to` square to the unit `n`, of length 1.
+fn square(to: Vec3, n: Vec3) -> Option<Vec3> {
+    (to - n * to.dot(n)).normalized().map(Vec3::from)
+}
+
+/// The first flat of an earlier chamfer that stands between two picks whose chamfers meet past it
+/// (module docs), or `None`.
+pub(crate) fn earlier(
+    body: &Brep,
+    asks: &[BlendAsk],
+    resolution: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EarlierFlat>, crate::PlanError> {
+    let mut bend = |e: EdgeId, d: f64| match crate::plan::character(body, e, d, budget, stop) {
+        Ok(Character::Sharp(b)) => Ok(Some(b)),
+        Err(x @ (crate::PlanError::Exhausted(_) | crate::PlanError::Stopped)) => Err(x),
+        Ok(_) | Err(_) => Ok(None),
+    };
+    let mut chamfers: Vec<(EdgeId, f64)> = Vec::new();
+    // (any other pick is blended beside them)
+    let picks: Vec<EdgeId> = asks.iter().flat_map(|a| &a.edges).copied().collect();
+    for &e in &picks {
+        if let Some(Pick::Chamfer(d)) = pick_of(asks, e) {
+            chamfers.push((e, d));
+        }
+    }
+    if chamfers.len() < 2 {
+        return Ok(None);
+    }
+    for &(e, d) in &chamfers {
+        for at_end in [false, true] {
+            for swapped in [false, true] {
+                // the shape first, from planes and lines alone; how its edges bend after
+                let read = earlier_at(
+                    body,
+                    (&picks, &chamfers),
+                    (e, d),
+                    [at_end, swapped],
+                    resolution,
+                );
+                let Some((found, [low, wall_side, flat_side, convex])) = read else {
+                    continue;
+                };
+                let (inside, outside) = (Some(Bend::Concave), Some(Bend::Convex));
+                if bend(e, d)? == inside
+                    && bend(low, d)? == inside
+                    && bend(wall_side, d)? == outside
+                    && bend(flat_side, d)? == outside
+                    && bend(convex, d)? == outside
+                {
+                    return Ok(Some(found));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// [`earlier`] past one end of the pick `e` chamfered `d`, its first face the floor or, `swapped`,
+/// its second; with the flat's edges on the floor, on the wall and on the side, and the other
+/// pick.
+fn earlier_at(
+    body: &Brep,
+    (picks, chamfers): (&[EdgeId], &[(EdgeId, f64)]),
+    (e, d): (EdgeId, f64),
+    [at_end, swapped]: [bool; 2],
+    resolution: Resolution,
+) -> Option<(EarlierFlat, [EdgeId; 4])> {
+    let tol = resolution.approx().mm();
+    let asked = |e: EdgeId| chamfers.iter().find(|c| c.0 == e).map(|c| c.1);
+    let ([f0, f1], edge) = (two_faces(body, e)?, body.edge(e)?);
+    let (floor, wall) = if swapped { (f1, f0) } else { (f0, f1) };
+    let (v, back) = if at_end {
+        (edge.end(), edge.start())
+    } else {
+        (edge.start(), edge.end())
+    };
+    // the two edges beside `x` at `v`, the one on `f` first
+    let others = |v: scx_brep::Vertex<'_>, x: EdgeId, f: FaceId| -> Option<[EdgeId; 2]> {
+        let all: Vec<EdgeId> = v
+            .edges()
+            .map(scx_brep::Edge::id)
+            .filter(|&o| o != x)
+            .collect();
+        let [a, b] = *all.as_slice() else {
+            return None;
+        };
+        let on = |o| two_faces(body, o).map(|fs| fs.contains(&f));
+        match (on(a)?, on(b)?) {
+            (true, false) => Some([a, b]),
+            (false, true) => Some([b, a]),
+            _ => None,
+        }
+    };
+    let [low, wall_side] = others(v, e, floor)?;
+    let flat = side(body, floor, low)?;
+    if flat == wall
+        || !two_faces(body, wall_side)?.contains(&wall)
+        || side(body, wall, wall_side)? != flat
+    {
+        return None;
+    }
+    let along_low = body.edge(low)?;
+    let far = if along_low.start().id() == v.id() {
+        along_low.end()
+    } else {
+        along_low.start()
+    };
+    let [convex, flat_side] = others(far, low, floor)?;
+    let beside = side(body, floor, convex)?;
+    if [floor, wall, flat].contains(&beside)
+        || !two_faces(body, flat_side)?.contains(&flat)
+        || side(body, flat, flat_side)? != beside
+        // a pick on the flat's floor or wall edge has the flat between two picks of its own: as before
+        || picks.contains(&low)
+        || picks.contains(&wall_side)
+    {
+        return None;
+    }
+    let dc = asked(convex)?;
+    // the flat is one loop of four lines
+    let ring: Vec<EdgeId> = match body.face(flat)?.loops().collect::<Vec<_>>().as_slice() {
+        [l] => l.uses().map(|u| u.edge().id()).collect(),
+        _ => return None,
+    };
+    let [high] = *(ring.iter().copied())
+        .filter(|x| ![low, wall_side, flat_side].contains(x))
+        .collect::<Vec<_>>()
+        .as_slice()
+    else {
+        return None;
+    };
+    if ring.len() != 4 {
+        return None;
+    }
+    for x in [e, low, wall_side, flat_side, convex, high] {
+        line(body, x, tol)?;
+    }
+    let normal = |f: FaceId| outward(body, f);
+    let (up, n_w, n_f, n_s) = (
+        normal(floor)?,
+        normal(wall)?,
+        normal(flat)?,
+        normal(beside)?,
+    );
+    let (at, far_at) = (v.point(), far.point());
+    let out: Vec3 = (at - back.point()).normalized()?.into();
+    // the fill's flat (its floor runs out before the wall, its wall up from the floor) and the
+    // cut's (each face runs back from the edge)
+    let plane = |p: Point3, a: Vec3, b: Vec3, t: Vec3, d: f64| -> Option<At> {
+        Some((p + a * d, t.cross(b - a).normalized()?.into()))
+    };
+    let along_cut = line(body, convex, tol)?.1;
+    let fill = plane(at, square(n_w, up)?, square(up, n_w)?, out, d)?;
+    let cut = plane(far_at, -square(n_s, up)?, -square(up, n_s)?, along_cut, dc)?;
+    let (ground, level) = ((at, up), (at, n_f));
+    let on_flat = meet([fill, level, ground], at)?;
+    let on_cut = meet([fill, cut, ground], at)?;
+    let meets = meet([cut, level, ground], at)?;
+    let top = meet([fill, cut, level], at)?;
+    // the three flats meet above the floor and before the wall, inside the side; the fill's rail
+    // runs from the flat's plane to the other pick's rail, both within their edges; and that rail
+    // leaves the floor short of the flat's far end. The pin also asks that it leave the floor no
+    // further back than the inside edge's end (picks no larger than the earlier chamfer), which
+    // its tetrahedron needs and the mitre does not
+    let low_line = (far_at - at).normalized().map(Vec3::from)?;
+    let on_low = |p: Point3| (p - at).dot(low_line);
+    let length = |a: Point3, b: Point3| (a - b).length();
+    let cut_edge = body.edge(convex)?;
+    let holds = (top - at).dot(up) > tol
+        && (top - at).dot(n_w) > tol
+        && (top - far_at).dot(n_s) < -tol
+        && (on_cut - on_flat).dot(out) > tol
+        && (on_cut - at).dot(n_f) > tol
+        && (at - on_flat).dot(out) < length(at, back.point()) - tol
+        && length(on_cut, far_at) < length(cut_edge.start().point(), cut_edge.end().point()) - tol
+        && on_low(on_flat) < -tol
+        && on_low(meets) < length(far_at, at) - tol;
+    if !holds {
+        return None;
+    }
+    // the corner the flat was cut from, and how far each of its edges stands from it
+    let k = meet([(at, n_w), (far_at, n_s), ground], at)?;
+    let t: Vec3 = n_w.cross(n_s).normalized()?.into();
+    let legs = [at, far_at].map(|p| {
+        let off = p - k;
+        (off - t * off.dot(t)).length()
+    });
+    // the sliver the flat's deletion fills is clear of the rest of the body
+    let cap = side(body, flat, high)?;
+    let sliver = Sliver::new(
+        body,
+        (flat, n_f),
+        [(at, n_w), (far_at, n_s)],
+        (k, t),
+        [low, high],
+        (tol, resolution.zone().mm(), resolution.xsect().mm()),
+    )?;
+    if sliver.met(body, &[flat, wall, beside, floor, cap])? {
+        return None;
+    }
+    let [first, second] = legs.map(Length::from_mm);
+    let size = Size::Chamfer(if (legs[0] - legs[1]).abs() <= tol {
+        Chamfer::Equal(first)
+    } else {
+        Chamfer::Distances {
+            first,
+            second,
+            along: wall,
+        }
+    });
+    let sides = [wall, beside];
+    Some((
+        EarlierFlat {
+            flat,
+            sides,
+            size,
+            picked: [flat_side, high].into_iter().find(|x| picks.contains(x)),
+        },
+        [low, wall_side, flat_side, convex],
+    ))
 }
 
 /// The side face across `e` from `flat`.
@@ -240,6 +513,7 @@ fn flat_at(
     asked: &[EdgeId],
     flat: FaceId,
     e1: EdgeId,
+    meet: ChamfersMeet,
     (tol, zone, reach): (f64, f64, f64),
 ) -> Option<FlatCorner> {
     let face = body.face(flat)?;
@@ -300,7 +574,9 @@ fn flat_at(
     // the plane square to the edges at q1 (one 3 x 3 solve by Cramer's rule); A and B
     // parallel hold no corner
     let den = n_a.dot(n_b.cross(t1));
-    if den.abs() <= f64::EPSILON {
+    // (parallel too where they part by no more than the tolerance over the flat, as two nets put
+    // on their planes do by their roundings: the corner would be as far off as those say)
+    if den.abs() * len1.max(len2).max(w) <= tol {
         return None;
     }
     let at = |ha: f64, hb: f64| -> Point3 {
@@ -340,6 +616,8 @@ fn flat_at(
             }
             Corner::Round { r1, r2 }
         }
+        // each stands alone unless one plane is asked for (row PF8849, Brett D159)
+        (Pick::Chamfer(_), Pick::Chamfer(_)) if meet.is_ridge() => return None,
         (Pick::Chamfer(d1), Pick::Chamfer(d2)) => {
             // equal chamfers whose bands on the flat overlap (each sets back d along it):
             // one chamfer across the corner, set back d from the flat's own edges on A and B
@@ -380,7 +658,7 @@ fn flat_at(
         ends,
         (tol, zone, reach),
     )?;
-    if sliver.met(body, [flat, sa, sb, caps[0], caps[1]])? {
+    if sliver.met(body, &[flat, sa, sb, caps[0], caps[1]])? {
         return None;
     }
     // a curved end face that collapses to a point over the corner (a sphere's pole or a
@@ -414,6 +692,7 @@ fn flat_at(
         // exact: the sliver between the flat and the corner is inside what the blend
         // takes, so the volume stands nowhere off the exact one
         bound: 0.0,
+        owed: None,
     };
     let (edges, sides, size, section, smaller) = match blend {
         Corner::Round { r1, r2 } if r2 > r1 + tol => (
@@ -512,16 +791,18 @@ fn overlap(
     let n = outward(body, f)?;
     let n_e = outward(body, side(body, f, e)?)?;
     let n_g = outward(body, side(body, f, g)?)?;
-    overlap_on(body, asks, [e, g], [n, n_e, n_g], tol)
+    overlap_on(body, asks, [e, g], [n, n_e, n_g], tol, 0.0)
 }
 
-/// [`overlap`] with the outward normals of the shared face and of the face past each edge.
+/// [`overlap`] with the outward normals of the shared face and of the face past each edge, each
+/// size read `more` larger than asked.
 fn overlap_on(
     body: &Brep,
     asks: &[BlendAsk],
     [e, g]: [EdgeId; 2],
     [n, n_e, n_g]: [Vec3; 3],
     tol: f64,
+    more: f64,
 ) -> Option<bool> {
     let (p, q) = (pick_of(asks, e)?, pick_of(asks, g)?);
     let (at_e, t, len_e) = line(body, e, tol)?;
@@ -535,25 +816,29 @@ fn overlap_on(
         return Some(false);
     }
     let bands = match (p, q) {
-        (Pick::Round(r), Pick::Round(s)) => r * half_turn_tan(n_e, n) + s * half_turn_tan(n_g, n),
-        (Pick::Chamfer(d), Pick::Chamfer(c)) => d + c,
+        (Pick::Round(r), Pick::Round(s)) => {
+            (r + more) * half_turn_tan(n_e, n) + (s + more) * half_turn_tan(n_g, n)
+        }
+        (Pick::Chamfer(d), Pick::Chamfer(c)) => d + c + 2.0 * more,
         _ => return Some(false),
     };
     Some(off.length() < bands)
 }
 
 /// The nets to put on the planes they are before `asks` are read (row `PF7483`): where the
-/// bands of two asked edges overlap on a face they share and one of the faces read there is a
+/// bands of two asked edges overlap, or meet within the edges' accuracy, on a face they share and one of the faces read there is a
 /// NURBS face proved a plane, every such face round the asked edges. Everything that reads
 /// overlapping bands ([`find`], [`each_alone`], the insert's tie of crossing bands) reads
-/// planes, so a body on nets answers as the body does. Empty where no bands overlap so: the
-/// nets then stay.
+/// planes, so a body on nets answers as the body does. So too where a boss, a hole or a pocket on
+/// one of an asked edge's two faces comes into its band ([`feature_in_band`], row `PF8697`): what
+/// keeps it ([`crate::keep_features`]) reads planes. Empty where neither holds: the nets then stay.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
 // perf: the lines of the asked edges beside a net; its recognition only where two of them on
-// one face are parallel
+// one face are parallel, or where a face beside a net has an inner loop, whose edges are read
+// against the band: their boxes, and the curves of those whose boxes come over it
 pub(crate) fn nets(
     body: &Brep,
     asks: &[BlendAsk],
@@ -576,6 +861,25 @@ pub(crate) fn nets(
         })
         .collect();
     let mut flats = crate::flat::Flats::default();
+    let all = || asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    for &(e, on, ..) in &picks {
+        if !on.iter().any(|&f| net(f))
+            || !on
+                .iter()
+                .any(|&f| inner_loops(body, asks, f).next().is_some())
+        {
+            continue;
+        }
+        let [Some(a), Some(b)] = [
+            flats.outward(body, on[0], budget, cx)?,
+            flats.outward(body, on[1], budget, cx)?,
+        ] else {
+            continue;
+        };
+        if feature_in_band(body, asks, e, (on, [a, b]), tol, budget, cx.stop)? {
+            return flats.round_edges(body, &all(), budget, cx);
+        }
+    }
     for (k, &(e, on_e, t, long)) in picks.iter().enumerate() {
         for &(g, on_g, u, other) in picks.iter().skip(k + 1) {
             if !on_e.iter().chain(&on_g).any(|&f| net(f))
@@ -594,13 +898,171 @@ pub(crate) fn nets(
             let (Some(n), Some(n_e), Some(n_g)) = (normal(f)?, normal(a)?, normal(b)?) else {
                 continue;
             };
-            if overlap_on(body, asks, [e, g], [n, n_e, n_g], tol) == Some(true) {
-                let all = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
-                return flats.round_edges(body, &all, budget, cx);
+            // bands that meet within the edges' accuracy too: the face between is taken at its
+            // limit ([`crate::taken_whole`], row `PF7618`). Its own test allows some roundings
+            // more than that accuracy; read twice as wide this one always holds first
+            let more = [e, g]
+                .iter()
+                .filter_map(|&x| body.edge(x))
+                .map(|x| 2.0 * crate::chain::accuracy(body, x))
+                .fold(0.0, f64::max);
+            if overlap_on(body, asks, [e, g], [n, n_e, n_g], tol, more) == Some(true) {
+                return flats.round_edges(body, &all(), budget, cx);
             }
         }
     }
     Ok(Vec::new())
+}
+
+/// The inner loops of `f` with no asked edge: a boss's foot or the mouth of a hole or pocket. The
+/// outer loop, a record's first, is none of these: an edge asked round a boss's foot or a basin's
+/// rim has it all round.
+fn inner_loops<'a>(
+    body: &'a Brep,
+    asks: &'a [BlendAsk],
+    f: FaceId,
+) -> impl Iterator<Item = scx_brep::Loop<'a>> {
+    let asked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
+    body.face(f)
+        .into_iter()
+        .flat_map(|f| f.loops().skip(1))
+        .filter(move |l| l.uses().all(|u| !asked(u.edge().id())))
+}
+
+/// Whether the band of the asked line edge `e` reaches a loop inside one of its two faces `on`,
+/// planes facing out along the normals given: an edge of the loop comes over the rectangle
+/// between the edge's ends and as wide as the band ([`overlap_on`]'s), or within `tol` of it. A
+/// box in the world's axes grows as the body turns, so an edge's box only shows that it does not.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn feature_in_band(
+    body: &Brep,
+    asks: &[BlendAsk],
+    e: EdgeId,
+    (on, [a, b]): ([FaceId; 2], [Vec3; 2]),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let (Some((at, along, len)), Some(edge), Some(pick)) =
+        (line(body, e, tol), body.edge(e), pick_of(asks, e))
+    else {
+        return Ok(false);
+    };
+    let width = match pick {
+        Pick::Round(r) => r * half_turn_tan(a, b),
+        Pick::Chamfer(d) => d,
+    };
+    for (f, out) in on.into_iter().zip([a, b]) {
+        // the band's frame: along the edge's chord, into the face, off the face. A fitted edge is a
+        // line within `tol`, but its tangent at an end may point well off the chord. The face lies
+        // to its loop's left about its own normal, which runs into a solid in front of it
+        let frame = body.face(f).and_then(|face| {
+            let u = face.uses().find(|u| u.edge().id() == e)?;
+            let solid = face.shell(FaceSide::Front).region().is_solid();
+            let with = u.start().id() == edge.start().id();
+            let off = if solid == with { -out } else { out };
+            Frame::new(at, off, along)
+        });
+        let Some(frame) = frame else {
+            continue;
+        };
+        for u in inner_loops(body, asks, f).flat_map(scx_brep::Loop::uses) {
+            if edge_over(&u.edge(), &frame, [len, width], tol, budget, stop)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether edge `x` comes over the rectangle from `frame`'s origin to `size` in its plane, or
+/// within `tol` of it: a straight one clipped by the four sides, any other by enclosures of its
+/// pieces ([`Framed::least`]). An edge that is not read does.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn edge_over(
+    x: &scx_brep::Edge<'_>,
+    frame: &Frame,
+    size: [f64; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    budget.charge(1)?;
+    let clear = |lo: f64, hi: f64, size: f64| hi < -tol || lo > size + tol;
+    if let Some(over) = x.bounding_box() {
+        let at = over.corners().map(|p| frame.to_local(p));
+        let span = |of: fn(&Point3) -> f64| {
+            let of = at.iter().map(of);
+            (
+                of.clone().fold(f64::INFINITY, f64::min),
+                of.fold(f64::NEG_INFINITY, f64::max),
+            )
+        };
+        let ((x0, x1), (y0, y1)) = (span(|p| p.x), span(|p| p.y));
+        if clear(x0, x1, size[0]) || clear(y0, y1, size[1]) {
+            return Ok(false);
+        }
+    }
+    let EdgeShape::Curve { curve, interval } = x.shape() else {
+        return Ok(true);
+    };
+    curve_over(curve, *interval, frame, size, tol, budget, stop)
+}
+
+/// [`edge_over`] of the edge's curve.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn curve_over(
+    curve: &Curve,
+    interval: Extent1d,
+    frame: &Frame,
+    size: [f64; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    // one that is a line only within `tol` is read by its own pieces: its chord may miss by less
+    // than the curve stands off it
+    let clear = |lo: f64, hi: f64, size: f64| hi < -tol || lo > size + tol;
+    if matches!(curve, Curve::Line(_)) {
+        let [p, q] = [interval.min(), interval.max()].map(|t| frame.to_local(curve.point(t)));
+        // the part of the segment, 0 to 1, between each pair of sides
+        let (mut from, mut to) = (0.0_f64, 1.0_f64);
+        for (p, q, size) in [(p.x, q.x, size[0]), (p.y, q.y, size[1])] {
+            if clear(p.min(q), p.max(q), size) {
+                return Ok(false);
+            }
+            if p != q {
+                let [s, t] = [-tol, size + tol].map(|side| (side - p) / (q - p));
+                from = from.max(s.min(t));
+                to = to.min(s.max(t));
+            }
+        }
+        return Ok(from <= to);
+    }
+    let Some(seen) = Framed::of(curve, interval, frame) else {
+        return Ok(true);
+    };
+    let found = seen.least(tol, budget, stop, |_, _, piece| {
+        let [[x0, x1], [y0, y1], _] = piece.spans;
+        let mid = piece.mid;
+        if clear(x0, x1, size[0]) || clear(y0, y1, size[1]) {
+            Found::Clear
+        } else if clear(mid.x, mid.x, size[0]) || clear(mid.y, mid.y, size[1]) {
+            Found::Above(0.0)
+        } else {
+            Found::At(0.0)
+        }
+    })?;
+    Ok(found.is_some())
 }
 
 /// The flats in a row on each of which the bands of two asked edges overlap, each flat beside
@@ -734,11 +1196,15 @@ impl Run {
 /// the pin's plan asks (`run_out::plan_past_swallowed_edges`): the faces past `flat` make a
 /// convex corner (past parallel or closing ones the size is refused as too large), and no
 /// other asked edge ends where these do (a ball corner is no crossing of two rounds).
+///
+/// Two chamfers that are to meet in a ridge (`meet`, row `PF8849`) stand alone on one flat too, and
+/// whatever the faces past it do.
 pub(crate) fn each_alone(
     body: &Brep,
     asks: &[BlendAsk],
     flat: FaceId,
     edges: [EdgeId; 2],
+    meet: ChamfersMeet,
     tol: f64,
 ) -> bool {
     let read = || -> Option<bool> {
@@ -746,6 +1212,7 @@ pub(crate) fn each_alone(
         if !overlap(body, asks, flat, edges, tol)? {
             return Some(false);
         }
+        let ridge = meet.is_ridge() && matches!(pick_of(asks, e)?, Pick::Chamfer(_));
         let n = outward(body, flat)?;
         let n_e = outward(body, side(body, flat, e)?)?;
         let n_g = outward(body, side(body, flat, g)?)?;
@@ -754,7 +1221,7 @@ pub(crate) fn each_alone(
             let d = m.cross(t);
             if d.dot(n) > 0.0 { -d } else { d }
         };
-        if away(n_e).dot(n_g) >= -f64::EPSILON || away(n_g).dot(n_e) >= -f64::EPSILON {
+        if !ridge && (away(n_e).dot(n_g) >= -f64::EPSILON || away(n_g).dot(n_e) >= -f64::EPSILON) {
             return Some(false);
         }
         for x in edges {
@@ -769,6 +1236,9 @@ pub(crate) fn each_alone(
             if met {
                 return Some(false);
             }
+        }
+        if ridge {
+            return Some(true);
         }
         let run = Run::of(body, asks, flat, edges, tol)?;
         Some(run.flats.len() > 1 && run.one_corner(body, asks, tol) != Some(true))
@@ -789,12 +1259,16 @@ enum Corner {
 /// The sliver between a narrow flat and its virtual corner (row `PF4058`): the prism over the
 /// triangle of the flat's two asked edges' lines and the corner line, between the end planes
 /// (each an end face's plane, or the plane square to the edges through the flat's farthest
-/// point that way where the end face is curved), as half-spaces `n . x <= h`.
-struct Sliver {
-    /// The half-spaces: `A`'s and `B`'s planes, the flat's (outside it), the two ends'.
-    sides: [(Vec3, f64); 5],
-    /// Its six corners: the asked edges' and the corner's lines at each end plane.
-    corners: [[Point3; 3]; 2],
+/// point that way where the end face is curved), as half-spaces `n . x <= h`. Also the space
+/// between a corner face and the sharp corner of its three sides (row `PF8547`,
+/// [`crate::corner_face`]).
+pub(crate) struct Sliver {
+    /// The half-spaces: `A`'s and `B`'s planes, the flat's (outside it), the two ends'; a
+    /// corner's three sides and the plane of the face's vertices (outside it).
+    sides: Vec<(Vec3, f64)>,
+    /// Its corners: the asked edges' and the corner's lines at each end plane; a corner's
+    /// vertex and its face's.
+    corners: Vec<Point3>,
     /// Its own frame, from the body alone: the corner `K`, `z` along the edges, `x` the
     /// flat's outward normal. A face read by its box is boxed in it, so the read does not
     /// depend on where the part stands in the world.
@@ -894,20 +1368,49 @@ impl Sliver {
         }
         let face = |n: Vec3, p: Point3| (n, n.dot(p - Point3::ORIGIN));
         Some(Self {
-            sides: [
+            sides: vec![
                 face(n_a, q1),
                 face(n_b, q2),
                 face(-n_f, q1),
                 planes[0],
                 planes[1],
             ],
-            corners,
+            corners: corners.into_iter().flatten().collect(),
             frame,
             local,
             zone,
             tol,
             reach,
             span,
+        })
+    }
+
+    /// The space between the sharp corner `k` of three planes of outward normals `n` and the
+    /// plane through `at`, a point on each of its edges (row `PF8547`); `None` where the three
+    /// points lie on one line.
+    pub(crate) fn of_corner(
+        k: Point3,
+        n: [Vec3; 3],
+        at: [Point3; 3],
+        (tol, zone, reach): (f64, f64, f64),
+    ) -> Option<Self> {
+        let [p, q, r] = at;
+        let up = (q - p).cross(r - p);
+        let size = up.length();
+        (size > 0.0).then_some(())?;
+        // out of the space is away from the corner
+        let up = if up.dot(k - p) > 0.0 { -up } else { up } / size;
+        let frame = Frame::new(k, up, q - p)?;
+        let face = |n: Vec3, p: Point3| (n, n.dot(p - Point3::ORIGIN));
+        Some(Self {
+            sides: vec![face(n[0], k), face(n[1], k), face(n[2], k), face(up, p)],
+            corners: vec![k, p, q, r],
+            frame,
+            local: frame.to_affine().inverse()?,
+            zone,
+            tol,
+            reach,
+            span: (0.0, 0.0),
         })
     }
 
@@ -924,7 +1427,7 @@ impl Sliver {
     /// [`Self::reach`] (Sutherland-Hodgman: one half-space at a time keeps a polygon's sense).
     fn clipped_area(&self, pts: &[Point3], n: Vec3) -> f64 {
         let mut poly = pts.to_vec();
-        for (m, h) in self.sides {
+        for &(m, h) in &self.sides {
             let d = |p: Point3| m.dot(p - Point3::ORIGIN) - (h - self.reach);
             let mut next = Vec::with_capacity(poly.len() + 1);
             for (i, &p) in poly.iter().enumerate() {
@@ -960,20 +1463,17 @@ impl Sliver {
     /// sliver's by more than four zones along every axis (the deletion's own box gate), and
     /// that no side of the sliver shrunk by the reach and the zone keeps out, is taken as
     /// meeting it. Neither read depends on the world frame.
-    fn met(&self, body: &Brep, skip: [FaceId; 5]) -> Option<bool> {
+    pub(crate) fn met(&self, body: &Brep, skip: &[FaceId]) -> Option<bool> {
         let (tol, zone) = (self.tol, self.zone);
-        let world = Extent3d::hull(self.corners.iter().flatten().copied())?;
-        let own = Extent3d::hull(
-            self.corners
-                .iter()
-                .flatten()
-                .map(|p| self.frame.to_local(*p)),
-        )?;
+        let world = Extent3d::hull(self.corners.iter().copied())?;
+        let own = Extent3d::hull(self.corners.iter().map(|p| self.frame.to_local(*p)))?;
         // the sides in the sliver's frame: n . x <= h is n' . x' <= h - n . o
         let o = self.frame.origin() - Point3::ORIGIN;
-        let sides = self
+        let sides: Vec<(Vec3, f64)> = self
             .sides
-            .map(|(n, h)| (self.frame.dir_to_local(n), h - n.dot(o)));
+            .iter()
+            .map(|&(n, h)| (self.frame.dir_to_local(n), h - n.dot(o)))
+            .collect();
         for face in body.faces() {
             if skip.contains(&face.id()) {
                 continue;
@@ -1012,11 +1512,7 @@ impl Sliver {
                 if let Surface::Plane(plane) = face.surface() {
                     let n = Vec3::from(plane.frame().z());
                     let h = n.dot(plane.frame().origin() - Point3::ORIGIN);
-                    let d = self
-                        .corners
-                        .iter()
-                        .flatten()
-                        .map(|c| n.dot(*c - Point3::ORIGIN) - h);
+                    let d = self.corners.iter().map(|c| n.dot(*c - Point3::ORIGIN) - h);
                     let (lo, hi) = d.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
                         (lo.min(x), hi.max(x))
                     });
@@ -1342,4 +1838,162 @@ pub(crate) fn warnings(found: &FlatCorner) -> Vec<Warning> {
 /// [`InsertError::FlatCorner`] for the flat's deletion refused.
 pub(crate) fn deleted(flat: FaceId, cause: scx_local::LocalError) -> InsertError {
     InsertError::FlatCorner { face: flat, cause }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_make::Span;
+    use scx_num::frame::Sense;
+    use scx_planar::{Region, Segment};
+
+    /// A 30 x 12 x 5 plate on nets with `hole` right through it, turned by `turn` about z, the
+    /// top's edge along y = 0 asked round 1: how many faces go to their planes.
+    fn on_planes(hole: Vec<Segment>, turn: f64) -> usize {
+        flattened(hole, turn, 5.0, None)
+    }
+
+    /// The quadratic with these poles over 0 to 1.
+    fn quadratic(poles: [Point3; 3]) -> Curve {
+        let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let poles = poles.map(Point3::to_array).to_vec();
+        let curve = scx_nurbs::NurbsCurve::<3>::new(knots, poles, None).unwrap();
+        Curve::Nurbs(std::sync::Arc::new(curve))
+    }
+
+    /// [`on_planes`] with the edge along y = 0 at height `z` asked, written, where `hook` is given,
+    /// as a quadratic whose middle pole stands `4 t` from its end `hook` along it and `t / 2` into
+    /// the plate, `t` the approximation: a line within `t` whose tangent there turns by an eighth.
+    fn flattened(hole: Vec<Segment>, turn: f64, z: f64, hook: Option<usize>) -> usize {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let corners = [[0.0, 0.0], [30.0, 0.0], [30.0, 12.0], [0.0, 12.0]];
+        let region = Region::new(outline(&corners), vec![hole], doc.resolution()).unwrap();
+        let (s, c) = scx_num::fmath::sin_cos(turn);
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(5.0));
+        let plate = scx_make::extrude(&region, &frame, span, &mut cx)
+            .unwrap()
+            .body;
+        let mut body = scx_bodyq::nurbs_twin(&plate, &[]).unwrap().body;
+        let picked: Vec<EdgeId> = body
+            .edges()
+            .filter(|e| {
+                [e.start(), e.end()].iter().all(|v| {
+                    let p = frame.to_local(v.point());
+                    p.y.abs() < 1e-9 && (p.z - z).abs() < 1e-9
+                })
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert_eq!(picked.len(), 1);
+        if let Some(hook) = hook {
+            let edge = body.edge(picked[0]).unwrap();
+            let ends = [edge.start(), edge.end()].map(scx_brep::Vertex::point);
+            let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+            let t = doc.resolution().approx().mm();
+            let along = (ends[1 - hook] - ends[hook]) / 30.0;
+            let into = Vec3::new(-s, c, 0.0);
+            let middle = ends[hook] + along * (4.0 * t) + into * (0.5 * t);
+            let curve = quadratic([ends[0], middle, ends[1]]);
+            let interval = Extent1d::new(0.0, 1.0).unwrap();
+            assert!(line_of(&curve, interval, t).is_some());
+            let mut d = body.edit();
+            d.edge_mut(picked[0]).unwrap().shape = EdgeShape::Curve { curve, interval };
+            for f in faces {
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let proofs = scx_brep::op::Proofs::Prove;
+                d.write_pcurves_fitting(f, &doc, proofs, &mut budget, &stop)
+                    .unwrap();
+            }
+            body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        }
+        let asks = [BlendAsk {
+            edges: picked,
+            size: Size::Radius(Length::from_mm(1.0)),
+            section: Section::Circle,
+        }];
+        nets(&body, &asks, &mut Budget::unlimited(), &cx)
+            .unwrap()
+            .len()
+    }
+
+    fn outline(corners: &[[f64; 2]]) -> Vec<Segment> {
+        let p = |i: usize| {
+            let [x, y] = corners[i % corners.len()];
+            Point2::new(x, y)
+        };
+        (0..corners.len())
+            .map(|i| Segment::line(p(i), p(i + 1)))
+            .collect()
+    }
+
+    /// Row `PF8697`: only a hole the round's band reaches sends the nets to their planes, however
+    /// the body is turned. The band is 1 wide. Turned by 45 degrees, the boxes in the world's axes
+    /// of the holes that miss it come over it: the rectangle 2 past it, the circle 1.5 past it, and
+    /// the two that miss it by less than a slanted side's or an arc's box shows.
+    #[test]
+    fn a_hole_counts_as_in_the_band_only_where_it_is() {
+        let square = |y: f64| outline(&[[10.0, y], [20.0, y], [20.0, y + 1.0], [10.0, y + 1.0]]);
+        let round = |y: f64| vec![Segment::circle(Point2::new(15.0, y), 2.0, Sense::Forward)];
+        let slanted = |y: f64| outline(&[[10.0, y + 4.0], [15.0, y], [20.0, y + 4.0]]);
+        for turn in [0.0, 0.3, core::f64::consts::FRAC_PI_4, 2.0] {
+            for (what, hole, hit) in [
+                ("a rectangle 2 past it", square(3.0), false),
+                ("a rectangle across its edge", square(0.5), true),
+                ("a circle 1.5 past it", round(4.5), false),
+                ("a circle 0.01 past it", round(3.01), false),
+                ("a circle 0.01 in it", round(2.99), true),
+                ("a corner 0.01 past it", slanted(1.01), false),
+                ("a corner 0.01 in it", slanted(0.99), true),
+            ] {
+                assert_eq!(on_planes(hole, turn) > 0, hit, "{what}, turned {turn}");
+            }
+        }
+    }
+
+    /// Row `PF8697`: the band runs along the picked edge's chord. A fitted edge's tangent at an end
+    /// may turn off it by an eighth, and the band read along that misses a hole it holds or takes one
+    /// beside it. The top's loop runs with the edge and the bottom's against it.
+    #[test]
+    fn a_band_runs_along_a_fitted_edge_s_chord() {
+        let hole = |y: f64| outline(&[[15.0, y], [18.0, y], [18.0, y + 0.5], [15.0, y + 0.5]]);
+        for z in [0.0, 5.0] {
+            for hook in [None, Some(0), Some(1)] {
+                for turn in [0.0, 0.3] {
+                    for (y, hit) in [(0.25, true), (1.5, false)] {
+                        let got = flattened(hole(y), turn, z, hook) > 0;
+                        assert_eq!(got, hit, "hole at {y}, z {z}, hook {hook:?}, turn {turn}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Row `PF8697`: a loop's edge that is a line only within the tolerance counts by where it runs,
+    /// not by its chord: the chord here misses the band by more than the tolerance either way.
+    #[test]
+    fn a_fitted_edge_beside_the_band_counts_by_its_curve() {
+        let t = Document::default().resolution().approx().mm();
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        for (off, hit) in [(1.3, true), (1.7, false)] {
+            let y = 1.0 + off * t;
+            for flip in [false, true] {
+                let mut poles = [[10.0, y], [15.0, y - 0.99 * t], [20.0, y]]
+                    .map(|[x, y]| Point3::new(x, y, 0.0));
+                if flip {
+                    poles.reverse();
+                }
+                let curve = quadratic(poles);
+                assert!(line_of(&curve, interval, t).is_some());
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let size = [30.0, 1.0];
+                let got = curve_over(&curve, interval, &Frame::WORLD, size, t, &mut budget, &stop);
+                assert_eq!(got.unwrap(), hit, "{off}, flipped {flip}");
+            }
+        }
+    }
 }

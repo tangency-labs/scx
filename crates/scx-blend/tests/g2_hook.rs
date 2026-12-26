@@ -112,7 +112,7 @@ fn run(
     let report = scx_check::check(&got.done.body, &mut cx, scope).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
     assert!(report.list.is_empty(), "{report:?}");
-    assert_eq!(got.fills.len(), 1);
+    assert_eq!(got.fills().len(), 1);
     got
 }
 
@@ -146,7 +146,7 @@ fn along(body: &Brep, e: EdgeId, from: VertexId, n: usize) -> Vec<Point3> {
 /// measured against the rails of the rounds that end on it.
 pub(crate) fn walls(got: &Blended) -> Vec<(FaceId, Wall)> {
     let b = &got.done.body;
-    let fill: Vec<FaceId> = got.fills[0].faces().to_vec();
+    let fill: Vec<FaceId> = got.fills()[0].faces().to_vec();
     let made: Vec<FaceId> = got.made.iter().map(scx_blend::MadeFace::face).collect();
     let point = |v: VertexId| b.vertex(v).unwrap().point();
     let mut out = Vec::new();

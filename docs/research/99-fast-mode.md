@@ -115,7 +115,7 @@ impl Cx<'_> { pub const fn proves(&self) -> bool; pub fn defer(&mut self, owed: 
   | PF2483 | `scx_ssi::general::march::March::certify` | 7.6% | `MarchCert` | none known: the pin's marcher has no span proof (to confirm) |
 
   Codes and final names come from the coordinator when each slice starts.
-- **Join order:** `Basis::join` gives Sampled over Deferred over everything else. A value read
+- **Join order:** (since PF7569 a join keeps every debt; this is the order in which one leads.) `Basis::join` gives Sampled over Deferred over everything else. A value read
   from a Deferred one is Deferred; one that also carries parity debt stays Sampled (the debt
   outlives the caller's choice). Of two Deferred, the lesser kind is kept, for determinism.
   The join is for values read from records; a note settled on a result (`Brep::owe`) is not

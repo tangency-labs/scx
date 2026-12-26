@@ -11,7 +11,8 @@
 //! seam is an interior knot line, which the march crosses with a [`scx_surface::RailJoint`]
 //! as any other.
 //!
-//! The end rows are compared bit for bit (weights included) and `L` and the outer ends are
+//! The end rows are compared bit for bit (weights and homogeneous points included), every copy
+//! holds the face's homogeneous points as they are stored, and `L` and the outer ends are
 //! proved exact sums, so the middle copy is the face's own surface. The outer copies' inner
 //! knots `k -+ L` may round; [`copy_gap`] bounds how far such a copy lies from the face
 //! moved by `L`, and a rail piece named on the face across the seam owes that gap in its
@@ -37,10 +38,27 @@ fn exact_sum(x: f64, y: f64) -> Option<f64> {
     (s.is_finite() && err == 0.0).then_some(s)
 }
 
+pub(crate) use scx_nurbs_surface::closure::closed_exactly;
 /// The axis along which a NURBS surface closes exactly across its domain's ends, with that
 /// domain's length ([`scx_nurbs_surface::closure::closed_exactly_axis`], the one test the
 /// check reads too).
 pub(crate) use scx_nurbs_surface::closure::closed_exactly_axis as closed_axis;
+
+/// The most the unit normals on the two sides of a cut may be apart for one support to run on
+/// across it: the angle in radians up to which the offset takes an edge as smooth.
+const CUT_NORMALS: f64 = 1e-4;
+
+/// Whether the oriented tangent planes of `n` on the two sides of its cut across `axis`, where it
+/// closes ([`closed_axis`]), are shown to be one to [`CUT_NORMALS`] all along the cut
+/// ([`NurbsSurface::seam_normals_within`], the offset by 1 closing to that): a ball rolls on
+/// across it. The partials across the cut alone do not say it, as
+/// [`NurbsSurface::with_smooth_periods`] reads them: where they lean along the cut by far more
+/// than they leave it, they are near each other over a right angle between the normals. A cut
+/// that is not decided is not smooth here.
+pub(crate) fn one_plane_at_cut(n: &NurbsSurface<3>, axis: ParamAxis) -> bool {
+    n.seam_normals_within(axis, 1.0, 2.0 * CUT_NORMALS)
+        .unwrap_or(false)
+}
 
 /// Whole lengths moved per axis, with the lengths ([`scx_brep::pcurve::shifted`]'s `m` and
 /// `periods`).
@@ -51,28 +69,59 @@ pub(crate) type Moves = ([f64; 2], [Option<f64>; 2]);
 /// [`scx_brep::pcurve::shifted`]); `uv` itself and `None` where it is inside or `s` does
 /// not close.
 pub(crate) fn home(s: &Surface, uv: Point2) -> (Point2, Option<Moves>) {
-    let Some((axis, l, d)) = closed_on(s) else {
-        return (uv, None);
-    };
-    let x = match axis {
-        ParamAxis::U => uv.x,
-        ParamAxis::V => uv.y,
-    };
-    let k = if x > d.max() {
-        -((x - d.min()) / l).floor()
-    } else if x < d.min() {
-        ((d.max() - x) / l).floor()
-    } else {
-        0.0
-    };
-    if k == 0.0 || !k.is_finite() {
-        return (uv, None);
+    let (mut at, mut m, mut lengths) = ([uv.x, uv.y], [0.0; 2], [None; 2]);
+    for (i, closing) in closings(s).into_iter().enumerate() {
+        let (Some((_, l, d)), Some(x)) = (closing, at.get_mut(i)) else {
+            continue;
+        };
+        let k = if *x > d.max() {
+            -((*x - d.min()) / l).floor()
+        } else if *x < d.min() {
+            ((d.max() - *x) / l).floor()
+        } else {
+            0.0
+        };
+        if k == 0.0 || !k.is_finite() {
+            continue;
+        }
+        *x += k * l;
+        if let (Some(m), Some(length)) = (m.get_mut(i), lengths.get_mut(i)) {
+            (*m, *length) = (k, Some(l));
+        }
     }
-    let moved = x + k * l;
-    match axis {
-        ParamAxis::U => (Point2::new(moved, uv.y), Some(([k, 0.0], [Some(l), None]))),
-        ParamAxis::V => (Point2::new(uv.x, moved), Some(([0.0, k], [None, Some(l)]))),
+    let moved = lengths.iter().any(Option::is_some);
+    (Point2::new(at[0], at[1]), moved.then_some((m, lengths)))
+}
+
+/// Each axis `s` closes on, u then v: a net closed both ways (a torus's) has two
+/// ([`closed_on`] names the axis of one closed one way only).
+fn closings(s: &Surface) -> [Option<(ParamAxis, f64, Extent1d)>; 2] {
+    if let Surface::Nurbs(n) = s {
+        return [ParamAxis::U, ParamAxis::V].map(|axis| {
+            let l = closed_exactly(n, axis)?;
+            Some((axis, l, n.knot_vector(axis).domain()))
+        });
     }
+    match closed_on(s) {
+        Some(c) if c.0 == ParamAxis::U => [Some(c), None],
+        c => [None, c],
+    }
+}
+
+/// `uv` on `s` moved to `line`'s side of the cut: where `s` closes along `line`'s axis (0 for u,
+/// 1 for v) and `uv` is at the other end of its domain than `line`'s value, by the whole length
+/// between them. The two are one point of `s` in space; a face beside the cut holds only its own.
+/// This picks the nearest copy for a seed, no more: a closed net that records no period need not
+/// read the same a little past the cut and a little inside its other end, so what is solved from the
+/// seed is still held to its place.
+pub(crate) fn beside(s: &Surface, uv: Point2, line: (usize, f64)) -> Point2 {
+    let (axis, value) = line;
+    let mut at = [uv.x, uv.y];
+    let length = closings(s).get(axis).copied().flatten().map(|c| c.1);
+    if let (Some(l), Some(x)) = (length, at.get_mut(axis)) {
+        *x += ((value - *x) / l).round() * l;
+    }
+    Point2::new(at[0], at[1])
 }
 
 /// Where pcurve `c`, over `over` and near its parameter `t`, crosses the line `s` is cut open
@@ -170,6 +219,12 @@ fn closed_on(s: &Surface) -> Option<(ParamAxis, f64, Extent1d)> {
 /// the speed, at most `p D (1 + R) / (h w_min)` with `D` the largest step `|Q_i+1 - Q_i|`
 /// along `axis` (the derivative's control points over spans at least `h`). The sum is
 /// rounded outward by a relative `2^-40`, far above its few roundings.
+///
+/// `M`, `D` and `w_min` are read from the homogeneous points scaled together by one exact power
+/// of two, the largest of their numbers near 1 ([`scx_nurbs::homogeneous_near_one`]): weights
+/// alike of `2^-600` are the same surface, and the squares of what they give are 0 (review
+/// 1248T). Then `M` is at least 1, so what a sum loses below the least float is far under the
+/// widening; `None` where the numbers do not scale so, or the bound itself is that small.
 pub(crate) fn copy_gap(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<f64> {
     let kv = n.knot_vector(axis);
     let d = kv.domain();
@@ -199,24 +254,18 @@ pub(crate) fn copy_gap(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<f
         return None;
     }
     let p = f64::from(u32::try_from(kv.degree()).ok()?);
-    let weight = |i: usize| {
-        n.weights()
-            .map_or(Some(1.0), |w| w.points().get(i).copied())
-    };
     let pts = n.points().points();
-    let (mut m, mut r, mut w_min) = (0.0_f64, 0.0_f64, f64::INFINITY);
-    let mut hom = Vec::with_capacity(pts.len());
-    for (i, q) in pts.iter().enumerate() {
-        let w = weight(i)?;
-        let h4 = [w * q[0], w * q[1], w * q[2], w];
-        m = m.max(norm(&h4));
-        r = r.max(norm(q));
-        w_min = w_min.min(w);
-        hom.push(h4);
-    }
-    if w_min.is_nan() || w_min <= 0.0 {
-        return None;
-    }
+    // as stored: made again from `P` and `w` they round, which a step far from the origin loses
+    let (points, weights) = match n.weights().zip(n.weighted_points()) {
+        Some((w, x)) => scx_nurbs::homogeneous_near_one(x.points(), w.points())?,
+        None => scx_nurbs::homogeneous_near_one(pts, &vec![1.0; pts.len()])?,
+    };
+    let hom: Vec<[f64; 4]> = (points.iter().zip(&weights))
+        .map(|(&[x, y, z], &w)| [x, y, z, w])
+        .collect();
+    let m = hom.iter().fold(0.0_f64, |m, q| m.max(norm(q)));
+    let r = pts.iter().fold(0.0_f64, |r, q| r.max(norm(q)));
+    let w_min = weights.iter().copied().fold(f64::INFINITY, f64::min);
     let net = Net::new(n.points().nrows(), n.points().ncols(), hom).ok()?;
     let mut step = 0.0_f64;
     for i in 1..line_count(n, axis) {
@@ -227,11 +276,16 @@ pub(crate) fn copy_gap(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<f
             })));
         }
     }
-    let homog = 8.0 * p * e * m / gap;
-    let moved = e * p * step * (1.0 + r) / (h * w_min);
-    let total = (homog * (1.0 + r) / w_min + moved) * (1.0 + fmath_tiny());
-    total.is_finite().then_some(total)
+    // the ratios first: `h w_min` may be below the least float where neither is
+    let homog = 8.0 * p * (e / gap) * m;
+    let moved = (e / h) * p * step;
+    let total = (homog + moved) * (1.0 + r) / w_min * (1.0 + fmath_tiny());
+    (total.is_finite() && e / h >= RATIO).then_some(total)
 }
+
+/// The least part of a span a knot's rounding may be for [`copy_gap`]'s products of it to keep
+/// their accuracy (`2^-900`, the products' other factors being at least a half).
+const RATIO: f64 = f64::from_bits((1023 - 900) << 52);
 
 /// The relative widening (`2^-40`) that covers a bound's few roundings.
 fn fmath_tiny() -> f64 {
@@ -249,8 +303,12 @@ fn norm(v: &[f64]) -> f64 {
 pub(crate) fn home_gap(s: &Surface) -> Option<f64> {
     match s {
         Surface::Nurbs(n) => {
-            let (axis, l) = closed_axis(n)?;
-            copy_gap(n, axis, l)
+            let gaps = closings(s).into_iter().flatten();
+            let mut all = None;
+            for (axis, l, _) in gaps {
+                all = Some(all.unwrap_or(0.0) + copy_gap(n, axis, l)?);
+            }
+            all
         }
         // the face is read by its definition, whose period is exact: the copy the rail was
         // traced on is its support's, whose gap the rail's bound carries already
@@ -295,13 +353,18 @@ pub(crate) fn past_copies(
     over: Extent1d,
     budget: &mut Budget,
 ) -> Result<Option<f64>, Exhausted> {
-    let (Some((axis, _, own)), Surface::Nurbs(n)) = (closed_on(face), support) else {
+    let Surface::Nurbs(n) = support else {
+        return Ok(Some(0.0));
+    };
+    // the one axis the support is the face's copies along
+    let copied = closings(face).into_iter().flatten().find(|(axis, _, own)| {
+        let all = n.knot_vector(*axis).domain();
+        all.min() < own.min() && own.max() < all.max()
+    });
+    let Some((axis, _, own)) = copied else {
         return Ok(Some(0.0));
     };
     let all = n.knot_vector(axis).domain();
-    if !(all.min() < own.min() && own.max() < all.max()) {
-        return Ok(Some(0.0));
-    }
     let side = match axis {
         ParamAxis::U => n.knot_vector(ParamAxis::V).domain(),
         ParamAxis::V => n.knot_vector(ParamAxis::U).domain(),
@@ -418,49 +481,15 @@ pub(crate) fn unrolled(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<N
     knots.extend(core::iter::repeat_n(exact_sum(b, l)?, p + 1));
     let knots = KnotVector::new(p, knots).ok()?;
     copy_gap(n, axis, l)?;
-    let count = line_count(n, axis);
-    // copy -1's lines, then copy 0's and copy 1's without their first (the joint's line,
-    // the same as the line before it)
-    let order: Vec<usize> = (0..count).chain(1..count).chain(1..count).collect();
-    let points = tile(n.points(), axis, &order)?;
-    let weights = match n.weights() {
-        Some(w) => Some(tile(w, axis, &order)?),
-        None => None,
-    };
-    let (u, v) = match axis {
-        ParamAxis::U => (knots, n.knot_vector(ParamAxis::V).clone()),
-        ParamAxis::V => (n.knot_vector(ParamAxis::U).clone(), knots),
-    };
-    NurbsSurface::new(u, v, points, weights).ok()
-}
-
-/// `net`'s lines across `axis` taken in `order`.
-fn tile<P: Copy>(net: &Net<P>, axis: ParamAxis, order: &[usize]) -> Option<Net<P>> {
-    let (rows, cols) = (net.nrows(), net.ncols());
-    match axis {
-        ParamAxis::U => {
-            let mut out = Vec::with_capacity(order.len() * cols);
-            for &i in order {
-                out.extend_from_slice(net.row(i)?);
-            }
-            Net::new(order.len(), cols, out).ok()
-        }
-        ParamAxis::V => {
-            let mut out = Vec::with_capacity(rows * order.len());
-            for i in 0..rows {
-                let row = net.row(i)?;
-                for &j in order {
-                    out.push(*row.get(j)?);
-                }
-            }
-            Net::new(rows, order.len(), out).ok()
-        }
-    }
+    // copy -1's lines, then copy 0's and copy 1's without their first (the joint's line, the same
+    // as the line before it), the homogeneous points as the face stores them (row `PF7982`)
+    n.laid(axis, knots, 3)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::frame::{Frame, Sense};
     use scx_num::interval::round_up;
     use scx_nurbs::Approach;
 
@@ -511,6 +540,52 @@ mod tests {
                     let gap = (0..3).map(|i| (got[i] - at[i]).abs()).fold(0.0, f64::max);
                     assert!(gap < 1e-12, "u {u} copy {c}: {gap}");
                 }
+            }
+        }
+    }
+
+    /// A closed wall 50 high over one span of degree 5, its first leg leaning along the cut by
+    /// 10 for 0.0005 off it, its last leg `last`.
+    fn leaning(last: [f64; 3]) -> NurbsSurface<3> {
+        let u = KnotVector::new(5, [[0.0; 6], [1.0; 6]].concat()).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let end = [0.0; 3];
+        let before = last.map(|x| 0.0 - x);
+        let rows = [
+            end,
+            [0.0005, 0.0, 10.0],
+            [2.0, 0.0, 0.0],
+            [0.0, -2.0, 0.0],
+            before,
+            end,
+        ];
+        let pts = rows
+            .iter()
+            .flat_map(|p| [0.0, 50.0].map(|z| [p[0], p[1], p[2] + z]))
+            .collect();
+        NurbsSurface::new(u, v, Net::new(6, 2, pts).unwrap(), None).unwrap()
+    }
+
+    /// Row `PF7311`: the legs of the two sides are within 1e-4 of each other's length, and the
+    /// normals at a right angle: a crease, whichever parameter closes. The same wall with its
+    /// last leg as its first is smooth, and so is a ball's image, whose cut ends at its poles.
+    #[test]
+    fn a_crease_whose_legs_lean_along_the_cut_is_not_one_plane() {
+        let ten = scx_num::units::Length::from_mm(10.0);
+        let ball = scx_surface::Sphere::new(Frame::WORLD, ten, Sense::Forward).unwrap();
+        let over = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let ball = ball.to_nurbs(&over).unwrap();
+        for (n, smooth) in [
+            (leaning([0.0, 0.0005, 10.0]), false),
+            (leaning([0.0005, 0.0, 10.0]), true),
+            (ball, true),
+        ] {
+            for n in [n.swapped(), n] {
+                let (axis, _) = closed_axis(&n).unwrap();
+                assert_eq!(one_plane_at_cut(&n, axis), smooth, "{axis:?}");
+                // what the partials alone say
+                let said = std::sync::Arc::new(n).with_smooth_periods();
+                assert!(said.period(axis).is_some(), "{axis:?}");
             }
         }
     }
@@ -588,6 +663,113 @@ mod tests {
                     // two evaluations' rounding
                     assert!(d <= gap + 1e-12, "u {u} copy {c}: {d} > {gap}");
                 }
+            }
+        }
+    }
+
+    /// Row `PF7982`: every copy is the face's own surface where its numerators are not its points
+    /// times their weights. A square tube at `C = 2^40` over weights 1.5, the numerators `1.5 (C +
+    /// x) + d` with `d = 2^-12`, a float's spacing there: the points are stored rounded, so
+    /// numerators made of them again are `d` off, and the copies, the middle one too, were `2 d /
+    /// 3` (1.6e-4 mm) from the face with no gap stated.
+    #[test]
+    fn the_copies_hold_the_face_s_homogeneous_points() {
+        let (far, step) = (1_099_511_627_776.0_f64, 1.0 / 4096.0);
+        let ring = [[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0], [0.0, 0.0]];
+        let rows: Vec<[f64; 3]> = (ring.iter())
+            .flat_map(|[x, y]| [0.0, 1.0].map(|z| [1.5 * (far + x) + step, 1.5 * y, 1.5 * z]))
+            .collect();
+        let n = NurbsSurface::from_homogeneous(
+            KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 2, rows).unwrap(),
+            Net::new(5, 2, vec![1.5; 10]).unwrap(),
+        )
+        .unwrap();
+        // the control: made again from the points and the weights it is another surface
+        let again = NurbsSurface::new(
+            n.knot_vector(ParamAxis::U).clone(),
+            n.knot_vector(ParamAxis::V).clone(),
+            n.points().clone(),
+            n.weights().cloned(),
+        )
+        .unwrap();
+        let x = |s: &NurbsSurface<3>, i: usize| s.weighted_points().unwrap().get(i, 0).unwrap()[0];
+        assert_eq!((x(&n, 0) - x(&again, 0)).abs(), step);
+
+        for (n, axis) in [(n.clone(), ParamAxis::U), (n.swapped(), ParamAxis::V)] {
+            let (on, l) = closed_axis(&n).unwrap();
+            assert_eq!((on, l), (axis, 1.0));
+            assert_eq!(copy_gap(&n, axis, l), Some(0.0));
+            let w = unrolled(&n, axis, l).unwrap();
+            let own = line_count(&n, axis) - 1;
+            for i in 0..=3 * own {
+                let from = if i == 0 { 0 } else { (i - 1) % own + 1 };
+                let of = |s: &NurbsSurface<3>, i: usize| {
+                    let x = line(s.weighted_points().unwrap(), axis, i).unwrap();
+                    (x, line(s.points(), axis, i).unwrap())
+                };
+                assert_eq!(of(&w, i), of(&n, from), "{axis:?} {i}");
+            }
+        }
+    }
+
+    /// Review 1248T: the bound does not see the scale of the weights. The closed triangle (0, 0),
+    /// (100, 0), (0, 100) whose first knot `h = 2^-32 + 2^-53` rounds when moved by the period 1:
+    /// at `1 + 2^-33` the copy is `50 - 50 / (1 + 2^-21)` from the face, 2.38e-5 mm. Every weight
+    /// 2^-600 is the same surface; the squares of its numerators are 0, and so was the bound.
+    #[test]
+    fn a_copy_s_gap_is_the_same_at_any_scale_of_the_weights() {
+        let two = |k: i64| scx_num::rational::scale_by_pow2(1.0, k);
+        let points: Vec<[f64; 3]> = [[0.0, 0.0], [100.0, 0.0], [0.0, 100.0], [0.0, 0.0]]
+            .iter()
+            .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 7.0]])
+            .collect();
+        let h = two(-32) + two(-53);
+        let net = |w: Option<f64>| {
+            NurbsSurface::new(
+                KnotVector::new(1, vec![0.0, 0.0, h, 0.5, 1.0, 1.0]).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(4, 2, points.clone()).unwrap(),
+                w.map(|w| Net::new(4, 2, vec![w; 8]).unwrap()),
+            )
+            .unwrap()
+        };
+        let truth = 50.0 - 50.0 / (1.0 + two(-21));
+        assert!(truth > 2.38e-5);
+        let one = copy_gap(&net(None), ParamAxis::U, 1.0).unwrap();
+        for w in [
+            None,
+            Some(1.0),
+            Some(two(-600)),
+            Some(two(-1000)),
+            Some(two(600)),
+        ] {
+            let n = net(w);
+            for (n, axis) in [(n.clone(), ParamAxis::U), (n.swapped(), ParamAxis::V)] {
+                assert_eq!(closed_axis(&n), Some((axis, 1.0)));
+                let gap = copy_gap(&n, axis, 1.0).unwrap();
+                assert_eq!(gap, one, "{w:?} {axis:?}");
+                assert_eq!(
+                    home_gap(&Surface::Nurbs(std::sync::Arc::new(n.clone()))),
+                    Some(gap)
+                );
+                let long = unrolled(&n, axis, 1.0).unwrap();
+                let at = |s: &NurbsSurface<3>, t: f64| {
+                    let uv = match axis {
+                        ParamAxis::U => [t, 0.3],
+                        ParamAxis::V => [0.3, t],
+                    };
+                    s.point(uv, [Approach::Above; 2]).unwrap()
+                };
+                let (a, b) = (at(&long, 1.0 + two(-33)), at(&n, two(-33)));
+                let off = norm(&[a[0] - b[0], a[1] - b[1], a[2] - b[2]]);
+                assert!((off - truth).abs() <= 1e-12, "{w:?} {axis:?}: {off}");
+                // its formula with M, R and D here is (8 x 100.3 + 141.5) x 101 / 50 of the truth
+                assert!(
+                    off <= gap && gap <= 2000.0 * off,
+                    "{w:?} {axis:?}: {off} {gap}"
+                );
             }
         }
     }

@@ -1,0 +1,9 @@
+points 1
+pin d917cbe37f
+
+point joined
+  note The acid test's stage 5: overlaps of 2e-5, a cut 2e-5 deep, four rounds. Derived volume 153772.111.
+  mode sample
+  param nurbs off
+  pin {"area":21121.21836172369,"edges":47,"faces":18,"outcome":"valid","rank":4,"vertices":33,"volume":153772.11099940477}
+  expect match

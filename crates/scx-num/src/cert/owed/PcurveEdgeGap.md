@@ -25,6 +25,10 @@ edge, or a Join's section, whose curve is seen at most `s` from its pcurve's ima
 within the reach the search would run to (the zone, or a Join's intersection tolerance)
 records `2 s`, at least a thousandth of the zone, deferred and skips `pcurve_edge_gap`; one not seen, or seen
 past the reach, is searched as under Prove, so an `Unbounded` refusal is always proved.
+A join of two edges of different curves (`Draft::join_curves_at_kept` and
+`join_curves_at_fitting`, row PF8014) reads so, under `Proofs::Sample` only, how far a piece that
+states no accuracy stands off its faces: `2 s` within the zone, with no least width, counts in the
+joined edge's record, which owes it.
 Owed: `pcurve_edge_gap` over each span of the use's pcurve against its edge and surface,
 to the recorded bound (a span not proved within it refits, as the search under Prove
 would), after which the use's bound is certified.

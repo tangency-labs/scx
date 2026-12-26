@@ -32,11 +32,12 @@
 //! The face's loops are then written on the analytic surface ([`Draft::fitted_loops`]: exact
 //! pcurves where they exist, else a fit); a face whose fit is not proved or raises an edge
 //! keeps its net, decided before the face is changed. So does a face that reaches a pole of its net
-//! beside which the net's side is not proved ([`Recognized::side_holds`], row `PF6664`). A surface of revolution or of extrusion
+//! beside which the net's side is not proved ([`Recognized::side_holds`], row `PF6664`), but for a caller that
+//! takes a ball's net with its rounded poles made points and says so ([`with_analytics_repaired`], row `PF8809`). A surface of revolution or of extrusion
 //! the pin also reads is not read here (scx writes those as procedural surfaces from their
 //! definitions, and no net is read back as one): those faces keep their nets.
 
-use scx_brep::op::Proofs;
+use scx_brep::op::{Proofs, carry_debts};
 use std::collections::BTreeSet;
 
 use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId, FitCause, PcurveWriteError};
@@ -55,6 +56,9 @@ use scx_surface::{
 use crate::error::BooleanError;
 
 mod circles;
+mod poles;
+
+pub use poles::{Repair, poles_stay, repaired};
 
 /// Each NURBS face of `draft` that is a plane, cone, cylinder or sphere, written as that surface
 /// with its loops written again on it.
@@ -67,6 +71,23 @@ pub(crate) fn add(
     draft: &mut Draft,
     doc: Document,
     proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    write(draft, doc, proofs, None, budget, stop)
+}
+
+/// [`add`]; with `repairs`, the body `draft` edits and what is told of it, a face that reaches a pole its
+/// net is a point at by rounding alone is written too, on its sphere, where the net with those poles made
+/// points is proved to take the sphere's side ([`repaired`]) and the poles stay ([`poles_stay`]), and is
+/// told there.
+///
+/// perf: one more proof of a side, and only for a face [`add`] would have left on such a net.
+fn write(
+    draft: &mut Draft,
+    doc: Document,
+    proofs: Proofs,
+    mut repairs: Option<(&Brep, &mut Vec<(FaceId, Repair)>)>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
@@ -87,9 +108,15 @@ pub(crate) fn add(
             continue;
         };
         // the sphere or cone takes the net's side over the face: one not proved there keeps the net
-        if !read.side_holds(domain, || view.uv_enclosure()) {
+        let repair = if read.side_holds(domain, || view.uv_enclosure()) {
+            None
+        } else if let Some(given) = repairs.as_ref().and_then(|(body, _)| body.face(f))
+            && let Some(repair) = made_points(given, &read, acc, budget, stop)?
+        {
+            Some(repair)
+        } else {
             continue;
-        }
+        };
         let found = read.surface;
         let loops: Vec<Vec<(EdgeId, Sense)>> = view
             .record()
@@ -97,24 +124,62 @@ pub(crate) fn add(
             .iter()
             .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
             .collect();
-        let written = match draft.fitted_loops(&found, &loops, &[], &doc, proofs, budget, stop) {
-            Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => w,
-            Err(PcurveWriteError::Fit {
-                cause: FitCause::Exhausted(x),
-                ..
-            }) => return Err(BooleanError::of_budget(x)),
-            Err(PcurveWriteError::Fit {
-                cause: FitCause::Stopped,
-                ..
-            }) => return Err(BooleanError::Cancelled),
-            Ok(_) | Err(_) => continue,
-        };
+        let (mut written, fitted) =
+            match draft.fitted_loops(&found, &loops, &[], &doc, proofs, budget, stop) {
+                Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => (w, fit),
+                Err(PcurveWriteError::Fit {
+                    cause: FitCause::Exhausted(x),
+                    ..
+                }) => return Err(BooleanError::of_budget(x)),
+                Err(PcurveWriteError::Fit {
+                    cause: FitCause::Stopped,
+                    ..
+                }) => return Err(BooleanError::Cancelled),
+                Ok(_) | Err(_) => continue,
+            };
+        crate::imprint::record_left_off(
+            draft,
+            written.iter().flat_map(|l| &l.uses),
+            &fitted,
+            &found,
+            doc.resolution().zone().mm(),
+            budget,
+            stop,
+        )?;
         draft.edit_face(f, |r| {
+            let uses = r.loops.iter().flat_map(|l| &l.uses);
+            let was: Vec<_> = uses
+                .filter_map(|u| Some((u.edge, u.sense, u.bound.clone()?)))
+                .collect();
+            carry_debts(&was, &mut written);
             r.surface = found;
             r.loops = written;
         });
+        if let (Some(repairs), Some(repair)) = (repairs.as_mut(), repair) {
+            repairs.1.push((f, repair));
+        }
     }
     Ok(())
+}
+
+/// The repair that puts `f` on the sphere `read` though a pole it reaches is one by rounding alone
+/// ([`repaired`] over what the face covers of its net); `None` where there is none.
+fn made_points(
+    f: scx_brep::Face<'_>,
+    read: &Recognized,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Repair>, BooleanError> {
+    // cut to the net's ends; `repaired` asks that nothing of the face went with it
+    let over = f.uv_cover();
+    let Some(over) = over.filter(|_| poles_stay(f, &read.surface, 0.5 * acc.length().mm())) else {
+        return Ok(None);
+    };
+    repaired(f, read, &over, acc, budget, stop).map_err(|e| match e {
+        SurfaceError::Exhausted(x) => BooleanError::of_budget(x),
+        _ => BooleanError::Cancelled,
+    })
 }
 
 /// `body` with each NURBS face that is a plane, cone, cylinder or sphere written as that surface
@@ -145,6 +210,41 @@ pub fn with_analytics(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Brep>, BooleanError> {
+    written(body, *doc, proofs, None, budget, stop)
+}
+
+/// A body with its nets read, and each face whose net's rounded poles were made points for it.
+pub type ReadRepaired = (Brep, Vec<(FaceId, Repair)>);
+
+/// [`with_analytics`], a ball's face that reaches a pole its net is a point at by rounding alone put on its
+/// sphere too, where the net with those poles made points is proved to take the sphere's side
+/// ([`repaired`], row `PF8809`), and told with what the repair moved: the caller says so of its result
+/// ([`Repair::warning`]).
+///
+/// # Errors
+///
+/// As [`with_analytics`].
+pub fn with_analytics_repaired(
+    body: &Brep,
+    doc: &Document,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<ReadRepaired>, BooleanError> {
+    let mut repairs = Vec::new();
+    let made = written(body, *doc, proofs, Some(&mut repairs), budget, stop)?;
+    Ok(made.map(|b| (b, repairs)))
+}
+
+/// [`with_analytics`], with `repairs` as [`write`] takes them.
+fn written(
+    body: &Brep,
+    doc: Document,
+    proofs: Proofs,
+    repairs: Option<&mut Vec<(FaceId, Repair)>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Brep>, BooleanError> {
     if body.resolution() != doc.resolution() {
         return Err(BooleanError::Refused(
             crate::BooleanRefusal::OtherDocument {
@@ -161,7 +261,14 @@ pub fn with_analytics(
         return Ok(None);
     }
     let mut draft = body.edit();
-    add(&mut draft, *doc, proofs, budget, stop)?;
+    write(
+        &mut draft,
+        doc,
+        proofs,
+        repairs.map(|r| (body, r)),
+        budget,
+        stop,
+    )?;
     let written: BTreeSet<FaceId> = body
         .faces()
         .filter(|f| is_nurbs(f.surface()))
@@ -192,7 +299,7 @@ pub fn with_analytics(
             .map_err(|_| crate::trim::defect())?;
     }
     draft
-        .finish_sides_carried(doc, &[body])
+        .finish_sides_carried(&doc, &[body])
         .map(|(b, _)| Some(b))
         .map_err(|_| crate::trim::defect())
 }

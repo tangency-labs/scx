@@ -6,8 +6,8 @@
 //! top) whose bore, of radius `1.5 + w`, leans `a` radians about y from the point `(w, 0, 1)`
 //! on the hole's axis, half a unit under the counterbore's floor. In each level cut the bore's
 //! circle stands `d = w + (z - 1) tan a` off the hole's: the plate keeps the crescent of the
-//! bore's disc outside the hole, `d` thick at most, from `0.5 a + w` at the floor to
-//! `1.5 a + w` at the top.
+//! bore's disc outside the hole, `d + w` thick at most, from `0.5 a + 2 w` at the floor to
+//! `1.5 a + 2 w` at the top.
 //!
 //! The bore's wall meets the hole's in lines along the walls (where the circles cross). The
 //! closed form clips them to the bore's uv box, and the floor's rim, a level cut of a leaning
@@ -27,8 +27,10 @@
 //!   Where the walls cross at a small angle the band within the tolerance about each crossing is
 //!   one place (PF670), so the kept crescent lies between the exact one and the part of it more
 //!   than the tolerance thick.
-//! - With the bore wider, at 3e-5: refused `ThinnerThanResolution` (the rim's run along the
-//!   hole's wall about the crossing, a wall pinched to an edge, PF2740). The pin fails it too.
+//! - The bore `a / 4` wider at 3e-5 is one of these, `3e-5` thick at the floor. It was refused
+//!   `ThinnerThanResolution`: the walls' section was read as two ellipses crossing in nodes, and the
+//!   floor's rim ran along the hole's wall about a crossing (PF2740). The walls do not cross there:
+//!   their branches pass each other `2 sqrt(2 r dr / a)` = 1.7 apart (PF7179). The pin fails it.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The operands' geometry and the closed forms the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
@@ -178,14 +180,20 @@ fn thinner(got: &Result<Brep, BooleanError>) -> bool {
     )
 }
 
-/// The crescent thinner than the resolution at the floor (`0.5 a + w` under the zone):
+/// The crescent thinner than the resolution at the floor (`0.5 a + 2 w` under the zone):
 /// refused as a wall thinner than the resolution, never a defect. On main
 /// `Defect(LooseSection)`.
 #[test]
 fn a_tilted_bore_whose_crescent_is_thinner_than_the_resolution_at_the_floor_is_refused() {
     let plate = plate();
     let mut wrong = Vec::new();
-    for (a, w) in [(8e-6, 0.0), (8e-6, 2e-6), (1.5e-5, 0.0)] {
+    for (a, w) in [
+        (8e-6, 0.0),
+        (8e-6, 2e-6),
+        (1.5e-5, 0.0),
+        // `a / 4` wider, 9.5e-6 at the floor.
+        (9.5e-6, 2.375e-6),
+    ] {
         let got = run(&plate, &ring(a, w), BooleanOp::Subtract);
         if !thinner(&got) {
             wrong.push(format!("{a} {w}: {:?}", got.map(|b| b.faces().count())));
@@ -196,9 +204,9 @@ fn a_tilted_bore_whose_crescent_is_thinner_than_the_resolution_at_the_floor_is_r
 
 /// The crescent past the resolution everywhere: built, its contract held, and the crescent
 /// kept, between the exact one and its part more than the zone thick (the band about each
-/// crossing, PF670). On main `Defect(LooseSection)` for the wider bore at 1.5e-5. The full
-/// check is not asked: it leaves the hole's wall and the counterbore's floor undecided
-/// (`FacesCross`, its search exhausted), as for the counterbore off axis.
+/// crossing, PF670). Before PF2858 `Defect(LooseSection)` for the wider bore at 1.5e-5. The full
+/// check finds nothing; what it leaves undecided is not asked: the hole's wall and the counterbore's
+/// floor (`FacesCross`, its search exhausted), as for the counterbore off axis.
 #[test]
 fn a_tilted_bore_whose_crescent_is_past_the_resolution_builds() {
     let plate = plate();
@@ -206,7 +214,13 @@ fn a_tilted_bore_whose_crescent_is_past_the_resolution_builds() {
     // The ring's material within the plate on axis: radius 3 less the hole's 1.5, 1 high.
     let ring_cut = core::f64::consts::PI * (9.0 - 2.25);
     let mut wrong = Vec::new();
-    for (a, w) in [(1.5e-5, 3.75e-6), (3e-5, 0.0)] {
+    for (a, w) in [
+        // `a / 4` wider, 1.05e-5, 1.5e-5 and 3e-5 at the floor.
+        (1.05e-5, 2.625e-6),
+        (1.5e-5, 3.75e-6),
+        (3e-5, 7.5e-6),
+        (3e-5, 0.0),
+    ] {
         let body = match run(&plate, &ring(a, w), BooleanOp::Subtract) {
             Ok(b) => b,
             Err(e) => {
@@ -219,6 +233,11 @@ fn a_tilted_bore_whose_crescent_is_past_the_resolution_builds() {
         if let Err(e) = scx_check::contract(&body, &mut plain.cx(&doc), Contacts::Radial) {
             wrong.push(format!("{a} {w}: contract {e:?}"));
         }
+        match scx_check::check(&body, &mut plain.cx(&doc), scx_check::Scope::Full) {
+            Ok(found) if found.list.is_empty() => {}
+            Ok(found) => wrong.push(format!("{a} {w}: check {:?}", found.list)),
+            Err(e) => wrong.push(format!("{a} {w}: check {e:?}")),
+        }
         let kept = ring_cut - (whole - volume(&body));
         let r = 1.5 + w;
         let (lo, hi) = (crescent(a, w, r - ZONE), crescent(a, w, r));
@@ -229,15 +248,6 @@ fn a_tilted_bore_whose_crescent_is_past_the_resolution_builds() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-/// The bore `a / 4` wider at 3e-5: the floor's rim runs within the zone of the hole's wall
-/// about the crossing, a wall pinched to an edge: refused (PF2740). On main
-/// `Defect(LooseSection)`; the pin fails it too.
-#[test]
-fn a_wider_tilted_bore_whose_rim_runs_along_the_hole_is_refused() {
-    let got = run(&plate(), &ring(3e-5, 7.5e-6), BooleanOp::Subtract);
-    assert!(thinner(&got), "{:?}", got.map(|b| b.faces().count()));
 }
 
 /// The plate whose pilot hole steps at `h` from radius `lo` below to 1.5 above: the hole's

@@ -1353,18 +1353,17 @@ fn ellipses_on_a_plane_shared_or_touching() {
     same(&piece_areas(&done, top), &g);
 }
 
-/// The owed notes `split_faces` leaves, and its answer.
+/// What `split_faces` owes, on its body, or in the scratch where it is refused; and its answer.
 fn cut_owing(body: &Brep, faces: &[FaceId], tools: &[Tool<'_>]) -> (Res, Vec<scx_num::cert::Owed>) {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let mark = cx.scratch.owed_mark();
     let r = split_faces(body, faces, tools, &mut cx);
-    let owed = cx
-        .scratch
-        .take_owed(mark)
-        .into_iter()
-        .map(|o| o.owed)
+    let left = cx.scratch.take_owed(mark).into_iter().map(|o| o.owed);
+    let on_body = r.iter().flat_map(|d| d.body.noted());
+    let owed = left
+        .chain(on_body.filter_map(|b| b.owed().or_else(|| b.decided())))
         .collect();
     (r, owed)
 }

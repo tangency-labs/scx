@@ -387,8 +387,14 @@ fn solid(design: Part) -> Result<(String, Vec<u8>), String> {
         }
     };
     let before = work.used();
-    let portable = graph_between_caps([a, b], axis, &mut work, &stop)
+    let recovered = graph_between_caps([a, b], axis, &mut work, &stop)
         .map_err(|e| format!("cap graph {e:?}"))?;
+    // These examples use exact affine grids. The SCFG file alone would
+    // lose a nonzero error bound against the exchanged supports.
+    if recovered.height_error != 0. {
+        return Err(format!("cap grid error {} mm", recovered.height_error));
+    }
+    let portable = recovered.graph;
     let bytes = portable.to_bytes().map_err(|e| format!("{e:?}"))?;
     let decoded = Graph::from_bytes(&bytes).map_err(|e| format!("{e:?}"))?;
     if decoded != portable {

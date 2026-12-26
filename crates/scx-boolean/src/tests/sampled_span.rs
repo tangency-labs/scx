@@ -94,7 +94,7 @@ fn the_span_test_takes_the_intersection_and_refuses_a_curve_off_it() {
 fn a_branch_of_many_chords_is_refitted_to_few_spans_on_the_same_ends() {
     let [a, b] = planes();
     let (on, pcurves) = branch(4096, 0.0);
-    let (curve, fitted, Taken { dev, owed }) = refit(
+    let (curve, fitted, Taken { dev, owed, .. }) = refit(
         &on,
         &pcurves,
         Contact::Transversal,
@@ -211,7 +211,7 @@ fn a_tangent_contact_line_is_taken_by_the_pins_measure_and_owes_its_proof() {
     // Refitted: the span ends solve onto the plane, their tangents the branch's own in the
     // plane; taken, owing the tangent proof.
     let (spike, pcurves) = branch(4096, 1e-5);
-    let (curve, _, Taken { dev, owed }) = refit(
+    let (curve, _, Taken { dev, owed, .. }) = refit(
         &spike,
         &pcurves,
         Contact::Transversal,
@@ -462,7 +462,7 @@ fn a_refit_held_to_the_domain_keeps_its_image_in_the_zone() {
             [&patch, &wall],
             TOL,
             None,
-            true,
+            Some(TOL),
             [false; 2],
             &mut Budget::unlimited(),
             &Stop::new(),
@@ -530,6 +530,60 @@ fn over(y: [f64; 4]) -> [[f64; 2]; 4] {
     [[0.0, a], [1.0 / 3.0, b], [2.0 / 3.0, c], [1.0, d]]
 }
 
+/// Row PF8770: the crossing itself runs past a side, as a bevel's rail fitted to it may: an upright
+/// wall crosses the flat square's plane `short` outside the square, all along its side `y = 0`. Held
+/// to the side, every image there reads `short` however short the span, so under a hold of the bar
+/// nothing passes past it. A hold of the zone takes it and records it; past the zone it refuses.
+/// Not held, it is the crossing.
+#[test]
+fn a_crossing_past_a_side_is_held_within_the_zone() {
+    let flat = square(0.0);
+    let ask = |short: f64, held: Option<f64>| {
+        let y = -short;
+        let upright = unit_patch(&[
+            vec![[0.0, y, -1.0], [1.0, y, -1.0]],
+            vec![[0.0, y, 1.0], [1.0, y, 1.0]],
+        ]);
+        let guide = cubic(over([y; 4]).map(|[x, y]| [x, y, 0.0]));
+        let pcurves = [over([y; 4]), over([0.5; 4])].map(|p| Curve2::Nurbs(Arc::new(cubic(p))));
+        refit_keeping(
+            &guide,
+            &pcurves,
+            Contact::Transversal,
+            &[],
+            [&flat, &upright],
+            TOL,
+            None,
+            held,
+            [false; 2],
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    // just inside the bar the hold is as before, whatever it may leave; just past it nothing passes
+    for most in [TOL, ZONE] {
+        let (_, _, taken) = ask(4.9e-6, Some(most)).unwrap();
+        assert!(!taken.past && taken.dev <= TOL, "{taken:?}");
+    }
+    assert!(ask(5.1e-6, Some(TOL)).is_none());
+    // and so at the zone, where the hold may leave an image that far
+    assert!(ask(1.01e-5, Some(ZONE)).is_none());
+    for short in [5.1e-6, 9.9e-6] {
+        let (curve, held, taken) = ask(short, Some(ZONE)).unwrap();
+        assert!(taken.past, "{short}: {taken:?}");
+        assert!((taken.dev - short).abs() <= ABOVE, "{short}: {taken:?}");
+        // the curve is the crossing, and its image the side
+        let Curve2::Nurbs(n) = &held[0] else {
+            panic!("{held:?}");
+        };
+        assert!(curve.points().iter().all(|q| (q[1] + short).abs() <= ABOVE));
+        assert!(n.points().iter().all(|q| q[1] == 0.0));
+    }
+    let (_, _, taken) = ask(1.01e-5, None).unwrap();
+    assert!(!taken.past && taken.dev <= ABOVE, "{taken:?}");
+}
+
 /// PF6984, PF7069 (t2's strip): a span proved against the walls as traced (`1e-12`) grazes a
 /// side of the flat square, its controls past the side. The bound is of the pcurve as traced, so
 /// the span may not be kept with its controls clamped: it was, `6.25e-5` off, recorded so. It is
@@ -555,7 +609,7 @@ fn a_strip_span_the_domain_moves_is_retraced() {
             [&flat, &leaning],
             TOL,
             None,
-            held,
+            held.then_some(TOL),
             [false; 2],
             &mut Budget::unlimited(),
             &Stop::new(),

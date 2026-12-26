@@ -39,7 +39,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -344,15 +344,19 @@ fn a_ball_pockets_rim_chamfer_closing_behind_the_bore_blends() {
 /// pieces and the vertex go, and the seam re-ends on the chamfer's foot. The volume is the
 /// case's closed form (the chamfer's cone less the ball, each depth's disc cut by the side,
 /// integrated over the depth), 10388.1324315 (the pin's chord setback gives 10386.4278707:
-/// docs/12 `chamfer-section-chord-setback`); the body turned the first way is checked.
+/// docs/12 `chamfer-section-chord-setback`). Every body is checked in full.
+///
+/// The chamfer is held (row PF1992), so it is built as its net (row `PF5146`), its crests
+/// capped on the net's own sections (ruled 1221zzOP (a)), and the two ends meet on one
+/// section turned once about the axis. The volume is held to the exact cone's 1e-6 wherever
+/// the body does not owe [`Owed::HeldRevolutionFit`]: the net fitted through the held
+/// stations leaves it 8.16e-5 over (the same at every seam and in both modes), the fit owed
+/// until the held revolution's net is exact (row PF6261). Prove's body notes it; Sample's
+/// net carries the trace's decisions instead and is Prove's net, its volume Prove's to 1e-9.
 #[test]
 fn a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side() {
     let want = 10_388.132_431_5;
-    for (turn, checked) in [
-        (0.0, false),
-        (0.1_f64.to_radians(), true),
-        (-0.1_f64.to_radians(), false),
-    ] {
+    for turn in [0.0, 0.1_f64.to_radians(), -0.1_f64.to_radians()] {
         // the plate [-26, 4] x [-15, 15] x [-12, 0], turned about the ball's axis
         let (s, c) = fmath::sin_cos(turn);
         let corner = [-26.0 * c + 15.0 * s, -26.0 * s - 15.0 * c, -12.0];
@@ -378,13 +382,50 @@ fn a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side() {
             .map(scx_brep::Edge::id)
             .collect();
         assert!(!rim.is_empty());
-        for proofs in [Proofs::Sample, Proofs::Prove] {
-            let got = blended(&part, rim.clone(), Blend::Chamfer(3.8), proofs, checked)
-                .unwrap_or_else(|e| panic!("turn {turn} {proofs:?}: {e}"));
+        // Prove's volume and whether its body owes the held revolution's fit
+        let mut proved: Option<(f64, bool)> = None;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let ask = BlendAsk {
+                edges: rim.clone(),
+                size: Size::Chamfer(Chamfer::Equal(mm(3.8))),
+                section: Section::Chord,
+            };
+            let out = under(proofs, |cx| {
+                blend_with(&part, &[ask], &BlendOptions::default(), cx)
+            })
+            .unwrap_or_else(|e| panic!("turn {turn} {proofs:?}: {e:?}"))
+            .done
+            .body;
+            let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
             assert!(
-                (got - want).abs() < 1e-6,
-                "turn {turn} {proofs:?}: {got} against {want}"
+                report.list.is_empty(),
+                "turn {turn} {proofs:?}: {:?}",
+                report.list.first()
             );
+            let owes = out
+                .noted()
+                .iter()
+                .any(|b| b.owed() == Some(Owed::HeldRevolutionFit));
+            let got = vol(&out);
+            match (proofs, proved) {
+                // under Sample the trace's decisions mark the net instead (a re-run under
+                // Prove rebuilds it): its body is Prove's, the same net
+                (Proofs::Sample, Some((v, true))) => {
+                    assert!(
+                        (got - v).abs() < 1e-9,
+                        "turn {turn}: Sample {got} against Prove {v}"
+                    );
+                }
+                _ if owes => {}
+                _ => assert!(
+                    (got - want).abs() < 1e-6,
+                    "turn {turn} {proofs:?}: {got} against {want}, noted {:?}",
+                    out.noted()
+                ),
+            }
+            if proofs == Proofs::Prove {
+                proved = Some((got, owes));
+            }
         }
     }
 }

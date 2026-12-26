@@ -34,7 +34,7 @@ pub(super) fn creases(
     let (Size::Constant(radius), Section::Circle) = (blend.size(), blend.section()) else {
         return Ok(lic.unproved(Ok(false)));
     };
-    let found = Centres::of(blend, over, radius.mm(), budget, stop).and_then(|c| {
+    let found = Centres::resolved(blend, over, radius.mm(), budget, stop).and_then(|c| {
         if c.planes_meet(blend) {
             return Err(NoCrease::Centres);
         }

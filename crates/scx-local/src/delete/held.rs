@@ -58,10 +58,56 @@ fn shared(frames: Vec<[Vec3; 3]>, dirs: &[Vec3]) -> Option<[Vec3; 3]> {
         .find(|axes| dirs.iter().all(|d| axes.iter().any(|a| parallel(a, d))))
 }
 
+/// The frame of a net that is a revolution ([`scx_surface::net_revolution`]) or flat, as the
+/// surface it stands for has one, and whether it turns about its `z` (row PF7739: a ring of
+/// bores in a drum, every face a net): `z` its axis or its normal, `x` along the net. Only the choice of
+/// frame rests on it, so a net read a rounding off its surface costs tightness, never a
+/// certificate.
+fn net_axes(n: &NurbsSurface<3>) -> Option<([Vec3; 3], bool)> {
+    let points: Vec<Point3> = n
+        .points()
+        .points()
+        .iter()
+        .map(|p| Point3::from_array(*p))
+        .collect();
+    let square = |v: Vec3, z: Vec3| (v - z * v.dot(z)).normalized().map(|u| *u);
+    let farthest = |from: Point3, z: Vec3| {
+        let off = |p: &Point3| (*p - from) - z * (*p - from).dot(z);
+        let far = points
+            .iter()
+            .max_by(|a, b| off(a).length_squared().total_cmp(&off(b).length_squared()))?;
+        square(off(far), z)
+    };
+    if let Some(r) = scx_surface::net_revolution(n) {
+        let z = r.axis.normalized().map(|z| *z)?;
+        let x = farthest(r.centre, z)?;
+        return Some(([x, z.cross(x), z], true));
+    }
+    let o = *points.first()?;
+    // along the first row of the net where it has a length (a side, on a net of four)
+    let row = n
+        .points()
+        .ncols()
+        .checked_sub(1)
+        .and_then(|k| points.get(k));
+    let x = row
+        .and_then(|p| (*p - o).normalized().map(|u| *u))
+        .or_else(|| farthest(o, Vec3::ZERO))?;
+    let y = farthest(o, x)?;
+    let z = x.cross(y);
+    let size = points.iter().map(|p| (*p - o).length()).fold(0.0, f64::max);
+    points
+        .iter()
+        .all(|p| (*p - o).dot(z).abs() <= ALONG_AXES * size)
+        .then_some(([x, y, z], false))
+}
+
 /// The direction of a surface's own frame that fixes it: a plane's normal, a cylinder's,
-/// cone's or torus's axis; none for a sphere, a NURBS or procedural surface.
+/// cone's or torus's axis, and the same of a net that stands for one ([`net_axes`]); none
+/// for a sphere, any other NURBS or a procedural surface.
 fn direction(s: &Surface) -> Option<Vec3> {
     match s {
+        Surface::Nurbs(n) => net_axes(n).map(|([_, _, z], _)| z),
         Surface::Plane(s) => Some(*s.frame().z()),
         Surface::Cylinder(s) => Some(*s.frame().z()),
         Surface::Cone(s) => Some(*s.frame().z()),
@@ -197,7 +243,8 @@ impl Held {
     /// The frame of the piece whose deleted faces are `faces`, decided from all of them: the
     /// first of their surfaces' frames (a plane, cylinder, cone, sphere or torus), turned about
     /// the origin, along whose axes every face's own direction lies (a plane's normal, a
-    /// cylinder's, cone's or torus's axis; a sphere, a NURBS or procedural surface has none).
+    /// cylinder's, cone's or torus's axis, those of a net that stands for one ([`net_axes`]);
+    /// a sphere, any other NURBS or a procedural surface has none).
     /// A surface of revolution is the same turned about its axis, so its frame's other axes
     /// are not its own: they are taken from another deleted face's direction square to the
     /// axis where one is, else from the kept faces nearest the piece ([`body_square`]: a hole
@@ -218,6 +265,13 @@ impl Held {
         let mut made = Vec::with_capacity(faces.len());
         let mut dirs = Vec::with_capacity(faces.len());
         for f in faces.iter().filter_map(|&f| body.face(f)) {
+            if let Surface::Nurbs(n) = f.surface() {
+                if let Some((axes, round)) = net_axes(n) {
+                    made.push((axes, round));
+                    dirs.push(axes[2]);
+                }
+                continue;
+            }
             let (frame, dir, round) = match f.surface() {
                 Surface::Plane(s) => (s.frame(), Some(*s.frame().z()), false),
                 Surface::Cylinder(s) => (s.frame(), Some(*s.frame().z()), true),

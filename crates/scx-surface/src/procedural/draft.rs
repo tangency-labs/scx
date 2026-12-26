@@ -57,10 +57,12 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
+use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -273,7 +275,19 @@ impl DraftWall {
 
     /// `S(u, v)` in any [`Trig`] scalar, the generator's formulas those of the arc holding
     /// `near` (a NURBS generator's span picked by `side`).
+    /// On a wall that closes, every turn of `u` is its own ([`DraftWall::home`]).
     pub(crate) fn eval<T: Trig>(&self, u: T, v: T, near: f64, side: Approach) -> Point3<T> {
+        if self.closes && self.past(u) {
+            return self.home(
+                u,
+                side,
+                |u, side| {
+                    let (g, w) = self.column(u, near, side);
+                    self.at(g, w, v)
+                },
+                join_points,
+            );
+        }
         let (g, w) = self.column(u, near, side);
         self.at(g, w, v)
     }
@@ -282,7 +296,8 @@ impl DraftWall {
     /// point `g` and the rise `w = k + t n(u)`, in any [`Trig`] scalar, the generator's
     /// formulas those of the arc holding `near`. Neither depends on `v`, so a run of samples
     /// along one iso-`u` line reads the generator once ([`DraftWall::at`]); [`DraftWall::eval`]
-    /// is the two composed, so both give the same bits.
+    /// is the two composed, so both give the same bits. `u` is the generator's own: a caller
+    /// past the range of a wall that closes takes it there first ([`DraftWall::home_at`]).
     pub(crate) fn column<T: Trig>(&self, u: T, near: f64, side: Approach) -> (Point3<T>, Vec3<T>) {
         let g = self.profile.point_on(D1::u(u), near, side);
         self.rise(
@@ -291,7 +306,89 @@ impl DraftWall {
         )
     }
 
-    /// [`DraftWall::column`] over a box jet in `u` of total order `W - 1`, from one reading
+    /// Whether `u` has an end past the generator's range.
+    #[inline]
+    fn past<T: Trig>(&self, u: T) -> bool {
+        let (lo, hi) = u.ends();
+        lo < self.profile.range.min() || hi > self.profile.range.max()
+    }
+
+    /// The parameter and side of the generator that the wall's line at `u` is read at:
+    /// themselves, or on a wall that closes the ones [`DraftWall::home`] moves them to.
+    #[inline]
+    pub(super) fn home_at(&self, u: f64, side: Approach) -> (f64, Approach) {
+        if self.closes && self.past(u) {
+            self.home(u, side, |u, side| (u, side), |a, _| a)
+        } else {
+            (u, side)
+        }
+    }
+
+    /// The period of `u` and its start: the generator's range where the wall closes
+    /// ([`DraftWall::closes`]), as [`Procedural::domain`](super::Procedural::domain) states it.
+    pub(super) fn turn(&self) -> Option<ParamDomain> {
+        let r = self.profile.range;
+        (self.closes)
+            .then(|| ParamDomain::periodic(r.max() - r.min(), r.min()))
+            .flatten()
+    }
+
+    /// `read` at `u` moved by whole periods into the generator's range, where the wall closes
+    /// and `u` lies past it: the parts of a wide `u` in each copy it meets, joined.
+    /// The pin's `EvalSurface::wrap`: a parameter in the range is kept, its two ends included (row
+    /// `PF8949`: the generator read past its knots runs on along its end span, which is no
+    /// part of a closed wall, and no enclosure that takes `u` into the period held it). `u` is
+    /// moved by the domain's own reduction ([`ParamDomain::turned_to`], for a box
+    /// [`ParamDomain::turned_back`]), as the enclosures move theirs, and keeps its derivatives.
+    // Out of line: a point on the wall's own turn pays the test alone.
+    #[cold]
+    #[inline(never)]
+    fn home<T: Trig, R>(
+        &self,
+        u: T,
+        side: Approach,
+        read: impl Fn(T, Approach) -> R,
+        join: impl Fn(R, R) -> R,
+    ) -> R {
+        let (lo, hi) = u.ends();
+        let turn = self.turn();
+        let Some((turn, first, last)) = turn.and_then(|d| Some((d, d.turns(lo)?, d.turns(hi)?)))
+        else {
+            // not finite: undefined, as the generator reads it
+            return read(u, side);
+        };
+        let r = self.profile.range;
+        // the lower end moved, and `u` from there, which keeps its derivatives
+        let from = u - T::lift(lo);
+        let back = |k: f64| {
+            if lo == hi {
+                let at = turn.turned_to(lo, k).clamp(r.min(), r.max());
+                return (T::lift(at) + from).clip(at, at);
+            }
+            let at = turn.turned_back(Ivl::from(lo), k);
+            (from + T::lift(at.lo).join(T::lift(at.hi))).clip(r.min(), r.max())
+        };
+        if lo == hi {
+            // a cut between two copies read from below is the end of the lower one
+            let at = back(first);
+            return if side == Approach::Below && at.ends().0 <= r.min() {
+                read(back(first - 1.0), side)
+            } else {
+                read(at, side)
+            };
+        }
+        let mut out = read(back(first), side);
+        if last > first {
+            // every copy between the first and the last is met whole: one stands for them
+            if last > first + 1.0 {
+                out = join(out, read(back(first + 1.0), side));
+            }
+            out = join(out, read(back(last), side));
+        }
+        out
+    }
+
+    /// [`DraftWall::column`] over the box `u` as a jet of total order `W - 1`, from one reading
     /// of the generator in a jet `V = W + 1` (one order higher): its point is that jet to
     /// order `W - 1` and `G'` its `u` partial, exact to the same order. [`DraftWall::column`]
     /// reads the generator in a dual of jets, which carries `G` and `G'` as two jets of
@@ -299,13 +396,35 @@ impl DraftWall {
     /// enclosures over its boxes are most of a drafted spline wall's build).
     pub(crate) fn column_jet<const V: usize, const W: usize>(
         &self,
-        u: BoxJet<V>,
+        u: Ivl,
         near: f64,
     ) -> (Point3<BoxJet<W>>, Vec3<BoxJet<W>>) {
-        let g = self.profile.point_on(u, near, Approach::Above);
-        self.rise(
+        if self.closes && self.past(u) {
+            return self.home(
+                u,
+                Approach::Above,
+                |u, _| self.line_of::<V, W>(self.profile.box_jet(u, near)),
+                |a, b| (join_points(a.0, b.0), join_vecs(a.1, b.1)),
+            );
+        }
+        self.line_of::<V, W>(self.profile.box_jet(u, near))
+    }
+
+    /// The wall's line from the generator's point as a jet in `u` of one order more:
+    /// [`Self::rise`] with one reciprocal root in place of a root and a division for each
+    /// coordinate, each of which composes a series with the jet (PF8349).
+    fn line_of<const V: usize, const W: usize>(
+        &self,
+        g: Point3<BoxJet<V>>,
+    ) -> (Point3<BoxJet<W>>, Vec3<BoxJet<W>>) {
+        let gp = Vec3::new(g.x.partial(0), g.y.partial(0), g.z.partial(0));
+        let k = self.up.as_vec().map(Ring::lift);
+        let c = k.cross(gp);
+        let r = c.dot(c).recip_sqrt();
+        let n = (c * r).map(|x| x.clip(-1.0, 1.0));
+        (
             Point3::new(g.x.to_order(), g.y.to_order(), g.z.to_order()),
-            Vec3::new(g.x.partial(0), g.y.partial(0), g.z.partial(0)),
+            k + n * Ring::lift(self.slope),
         )
     }
 
@@ -378,6 +497,17 @@ impl DraftWall {
             Point3::new(along_u(g.x, g1.x), along_u(g.y, g1.y), along_u(g.z, g1.z)),
             Vec3::new(along_u(w.x, dw.x), along_u(w.y, dw.y), along_u(w.z, dw.z)),
         )
+    }
+
+    /// [`DraftWall::column_over`] of a conic or line generator over `u`, within the arc that
+    /// holds `near`: its jet over `u` to the second order ([`Profile::box_jet`]), which
+    /// encloses `G`, `G'` and `G''` there.
+    pub(crate) fn closed_column_over(&self, u: Ivl, near: f64) -> (Point3<D1<Ivl>>, Vec3<D1<Ivl>>) {
+        let g = self.profile.box_jet::<3>(u, near);
+        let j = BoxJet::partials::<3, 2>(&[g.x, g.y, g.z]);
+        let d = |i: usize| Vec3::from_array(j.get(i, 0).unwrap_or([Ivl::whole(); 3]));
+        let p = d(0);
+        self.column_over(Point3::new(p.x, p.y, p.z), d(1), d(2))
     }
 
     /// `[S, S_u, S_v]` at `v` from a first-order line at `u` ([`DraftWall::column_first`]):
@@ -454,7 +584,18 @@ impl DraftWall {
         to: Extent2d,
     ) -> Result<Option<(Self, Vec<f64>)>, crate::SurfaceError> {
         let (tu, tv) = (to.x_interval(), to.y_interval());
-        let profile = self.profile.extended(ParamAxis::U, tu)?;
+        // Every turn of a wall that closes is the wall already; past a period it has no more.
+        let profile = match self.turn() {
+            Some(d) if super::within(d, tu) => None,
+            Some(_) => {
+                return Err(crate::SurfaceError::OutsideDomain {
+                    axis: ParamAxis::U,
+                    min: tu.min(),
+                    max: tu.max(),
+                });
+            }
+            None => self.profile.extended(ParamAxis::U, tu)?,
+        };
         let wide = !(self.heights.min() <= tv.min() && tv.max() <= self.heights.max());
         if profile.is_none() && !wide {
             return Ok(None);
@@ -469,6 +610,14 @@ impl DraftWall {
             .map_err(crate::SurfaceError::Procedural)?;
         Ok(Some((w, at)))
     }
+}
+
+fn join_points<T: Trig>(a: Point3<T>, b: Point3<T>) -> Point3<T> {
+    Point3::new(a.x.join(b.x), a.y.join(b.y), a.z.join(b.z))
+}
+
+fn join_vecs<T: Trig>(a: Vec3<T>, b: Vec3<T>) -> Vec3<T> {
+    Vec3::new(a.x.join(b.x), a.y.join(b.y), a.z.join(b.z))
 }
 
 /// Whether the wall of `profile` along `up` closes on itself smoothly across the profile's
@@ -695,18 +844,14 @@ impl SurfaceFn<3> for Source<'_> {
     /// infinite and the search halved `v` as well as `u` (row `PF2052`).
     fn partials_over(&self, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; 3], 3> {
         let (lo, hi) = u.ends();
-        let (g, w) = self
-            .wall
-            .column_jet::<5, 4>(BoxJet::variable(u, 0), lo + (hi - lo) / 2.0);
+        let (g, w) = self.wall.column_jet::<5, 4>(u, lo + (hi - lo) / 2.0);
         let p = self.wall.at(g, w, BoxJet::variable(v, 1));
         affine_in_v(&BoxJet::partials(&[p.x, p.y, p.z]))
     }
 
     /// As [`Source::partials_over`], at the point.
     fn partials_at(&self, u: f64, v: f64) -> SurfaceJet<[Ivl; 3], 2> {
-        let (g, w) = self
-            .wall
-            .column_jet::<4, 3>(BoxJet::variable(Ivl::from(u), 0), u);
+        let (g, w) = self.wall.column_jet::<4, 3>(Ivl::from(u), u);
         let p = self.wall.at(g, w, BoxJet::variable(Ivl::from(v), 1));
         affine_in_v(&BoxJet::partials(&[p.x, p.y, p.z]))
     }
@@ -779,7 +924,10 @@ pub(super) fn fit_over(
     Ok((fit.surface, fit.bound.value(), fit.ended))
 }
 
+mod pieces;
 mod ruled;
+
+pub use pieces::MAX_WALL_ORDER;
 
 #[cfg(test)]
 mod tests;

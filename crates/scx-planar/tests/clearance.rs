@@ -8,7 +8,7 @@ use core::f64::consts::PI;
 use scx_num::cert::{Basis, Owed};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_planar::{Loop2, Region, Region2, Seg2, Segment, Sense, regions_apart};
+use scx_planar::{InnerLine, Loop2, Region, Region2, Seg2, Segment, Sense, regions_apart};
 
 fn res() -> Resolution {
     Resolution::new(Length::from_mm(1e-6)).unwrap_or(Resolution::DEFAULT)
@@ -260,4 +260,164 @@ fn a_corner_nearer_a_long_edge_than_the_gap_is_not_apart() {
         1.0,
     ));
     assert!(regions_apart(&[tri(4.0), clear], gap));
+}
+
+/// Lines inside a square: two from one corner share it, whichever comes first and drawn either
+/// way; two that cross, one that ends on another, one laid along another and one that leaves the
+/// square do not hold. An end near a corner but not named on the loop touches it.
+#[test]
+fn lines_in_a_region_share_only_the_ends_they_name() {
+    let square = region(square(0.0, 0.0, 10.0), vec![]);
+    let line = |a: (f64, f64), b: (f64, f64), names: [u32; 2], on_loop: [bool; 2]| InnerLine {
+        ends: [p(a.0, a.1), p(b.0, b.1)],
+        names,
+        on_loop,
+        spread: 0.0,
+    };
+    let foot = [true, false];
+    let one = line((0.0, 0.0), (5.0, 5.0), [0, 1], foot);
+    let two = line((0.0, 0.0), (5.0, 2.0), [0, 2], foot);
+    let two_back = line((5.0, 2.0), (0.0, 0.0), [2, 0], [false, true]);
+    let on = line((5.0, 5.0), (5.0, 8.0), [1, 3], [false, false]);
+    for held in [
+        vec![one],
+        vec![one, two],
+        vec![two_back, one],
+        vec![one, on],
+        vec![on, one, two],
+    ] {
+        assert!(square.holds_lines(&held), "{held:?}");
+    }
+    let across = line((10.0, 0.0), (1.0, 4.0), [4, 5], foot);
+    let ends_on = line((10.0, 0.0), (3.0, 3.0), [4, 6], foot);
+    let along = line((0.0, 0.0), (8.0, 8.0), [0, 7], foot);
+    let out = line((0.0, 0.0), (12.0, 5.0), [0, 8], foot);
+    let outside = line((0.0, 0.0), (-5.0, -5.0), [0, 9], foot);
+    let unnamed = line((0.0, 0.0), (5.0, 5.0), [0, 1], [false, false]);
+    for broken in [
+        vec![one, across],
+        vec![one, ends_on],
+        vec![one, along],
+        vec![out],
+        vec![outside],
+        vec![unnamed],
+    ] {
+        assert!(!square.holds_lines(&broken), "{broken:?}");
+    }
+    // Two lines 1.5 resolutions apart at their tips, each standing for traces up to 0.9 off it,
+    // are not shown apart, nor is one so near a side; drawn once they are.
+    let r = res().zone().mm();
+    let spread = |l: InnerLine, by: f64| InnerLine {
+        spread: by * r,
+        ..l
+    };
+    let left = line((2.0, 0.0), (5.0 - 0.75 * r, 5.0), [10, 11], [false; 2]);
+    let right = line((8.0, 0.0), (5.0 + 0.75 * r, 5.0), [12, 13], [false; 2]);
+    let lift = |l: InnerLine| InnerLine {
+        ends: l.ends.map(|e| p(e.x, e.y + 1.0)),
+        ..l
+    };
+    let (left, right) = (lift(left), lift(right));
+    assert!(square.holds_lines(&[left, right]));
+    assert!(!square.holds_lines(&[spread(left, 0.9), spread(right, 0.9)]));
+    let beside = line((1.5 * r, 2.0), (1.5 * r, 8.0), [14, 15], [false; 2]);
+    assert!(square.holds_lines(&[beside]));
+    assert!(!square.holds_lines(&[spread(beside, 0.9)]));
+    // From a corner at a slope of 1 in 15, a trace 0.9 off may cross the side, or another line
+    // from there, past the joint; square to it, or drawn once, none does.
+    let low = line((0.0, 0.0), (150.0 * r, 10.0 * r), [0, 16], foot);
+    assert!(square.holds_lines(&[low]));
+    assert!(!square.holds_lines(&[spread(low, 0.9)]));
+    let steep = line((0.0, 0.0), (100.0 * r, 100.0 * r), [0, 17], foot);
+    let near = line((0.0, 0.0), (100.0 * r, 110.0 * r), [0, 18], foot);
+    assert!(square.holds_lines(&[spread(steep, 0.9)]));
+    assert!(square.holds_lines(&[steep, near]));
+    assert!(!square.holds_lines(&[steep, spread(near, 0.9)]));
+    assert!(!square.holds_lines(&[spread(near, 0.9), steep]));
+    // From one point inside, square to each other: a line no longer than the joint's reach is
+    // not decided once its traces stray, whichever comes first; one past it is.
+    let from = |x: f64, y: f64, tip: u32| {
+        let ends = (5.0 + x * r, 5.0 + y * r);
+        line((5.0, 5.0), ends, [20, tip], [false; 2])
+    };
+    let (short, past, long) = (from(3.0, 0.0, 21), from(20.0, 0.0, 22), from(0.0, 20.0, 23));
+    for (pair, by, holds) in [
+        ([short, long], 0.1, false),
+        ([long, short], 0.1, false),
+        ([short, long], 0.0, true),
+        ([long, short], 0.0, true),
+        ([past, long], 0.1, true),
+        ([long, past], 0.1, true),
+    ] {
+        let pair = pair.map(|l| spread(l, by));
+        assert_eq!(square.holds_lines(&pair), holds, "{pair:?}");
+    }
+}
+
+/// Lines whose ends of one name lie a little apart are held at one point, the same in every order
+/// they are given in and drawn either way: the corner where the end is on the boundary, else the
+/// least of the points by x. Offsets are in resolutions, from (5, 5) and from a corner. Ends strung
+/// out over more than the resolution have no one point and do not hold.
+#[test]
+fn where_lines_share_an_end_does_not_turn_on_their_order() {
+    let r = res().zone().mm();
+    let whole = region(square(0.0, 0.0, 10.0), vec![]);
+    let line = |o: (f64, f64), a: (f64, f64), b: (f64, f64), names: [u32; 2], on: bool| InnerLine {
+        ends: [
+            p(o.0 + a.0 * r, o.1 + a.1 * r),
+            p(o.0 + b.0 * r, o.1 + b.1 * r),
+        ],
+        names,
+        on_loop: [on, false],
+        spread: 0.1 * r,
+    };
+    let holds = |square: &Region, lines: &[InnerLine], want: bool| {
+        let back = |l: &InnerLine| InnerLine {
+            ends: [l.ends[1], l.ends[0]],
+            names: [l.names[1], l.names[0]],
+            on_loop: [l.on_loop[1], l.on_loop[0]],
+            ..*l
+        };
+        for turn in 0..lines.len() {
+            let mut all = lines.to_vec();
+            all.rotate_left(turn);
+            for _ in 0..2 {
+                assert_eq!(square.holds_lines(&all), want, "{all:?}");
+                let drawn_back: Vec<_> = all.iter().map(back).collect();
+                assert_eq!(square.holds_lines(&drawn_back), want, "{drawn_back:?}");
+                all.reverse();
+            }
+        }
+    };
+    let inner = |a, b, names| line((5.0, 5.0), a, b, names, false);
+    let up = inner((0.5, 0.0), (0.0, 20.0), [1, 3]);
+    // both held at (0, 0), where the short one is 4.25 long, past the joint's reach of 4
+    holds(&whole, &[inner((0.0, 0.0), (4.25, 0.0), [1, 2]), up], true);
+    // held at (0, 0) the other way about, the short one is 3.75 long
+    let left = inner((0.5, 0.0), (-3.75, 0.0), [1, 2]);
+    holds(
+        &whole,
+        &[left, inner((0.0, 0.0), (0.0, 20.0), [1, 3])],
+        false,
+    );
+    // three ends in a string 1.6 long, and in one 0.8 long
+    let three = |step: f64| {
+        [
+            inner((0.0, 0.0), (-20.0, 0.0), [1, 2]),
+            inner((step, 0.0), (0.0, 20.0), [1, 3]),
+            inner((2.0 * step, 0.0), (20.0, 0.0), [1, 4]),
+        ]
+    };
+    holds(&whole, &three(0.8), false);
+    holds(&whole, &three(0.4), true);
+    // one name at two places far apart is two ends
+    let far = inner((0.0, 400.0), (20.0, 400.0), [1, 5]);
+    holds(&whole, &[up, far], true);
+    // at the corner (0, 0), 0.9 of the way to it from either side: both are held on it
+    let foot = |a, b, names| line((0.0, 0.0), a, b, names, true);
+    let at_corner = [
+        foot((0.9, 0.0), (100.0, 40.0), [1, 2]),
+        foot((0.0, 0.9), (40.0, 100.0), [1, 3]),
+    ];
+    holds(&whole, &at_corner, true);
 }

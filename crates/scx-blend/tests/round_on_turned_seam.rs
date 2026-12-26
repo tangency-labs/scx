@@ -213,13 +213,6 @@ fn the_top_rim_split_by_the_moved_seam_rounds_as_one_chain() {
     }
 }
 
-/// The pin's volume of the post's cut edges chamfered 1 with its seam at 180 degrees, off the
-/// cut (pin 64e7045992, `scx-lab-pin run post_cross_cut_seam.rhai blend=chamfer r=1
-/// seam=180`). With the seam at 0, on the cut's curve, the pin builds 4335.947164 instead, and
-/// its volume moves with the seam from there to 75 degrees (docs/12
-/// `chamfer-wedge-at-link-middle`); scx's is the same at every seam.
-const PIN_CHAMFER_1: f64 = 4_348.686_125_992_961;
-
 /// The truth of the cut edges chamfered 1 (row PF6132; ruling D59 under D70 B): at every
 /// station each foot stands 1 along its face's section in the plane square to the edge, the
 /// chamfer the line between them; the two chamfers run on past the top corners and the body
@@ -229,19 +222,15 @@ const PIN_CHAMFER_1: f64 = 4_348.686_125_992_961;
 /// `int (|P'| A - M . T')` with each section's area `A` and first moment `M` integrated
 /// exactly in polar form about the edge's point (its boundaries met in closed form, the feet
 /// walked 1 along each face's section, clipped by the top and the top's wedge), adaptive
-/// Gauss-Kronrod to 1e-10 at each level.
+/// Gauss-Kronrod to 1e-10 at each level. The pin's offsets, fixed at one wedge (docs/12
+/// `equal-chamfer-distance-held-at-one-station`), build 4348.686125993 with the seam at 180
+/// degrees and move with it (4335.947164 at 0, docs/12 `chamfer-wedge-at-link-middle`).
 const TRUTH_CHAMFER_1: f64 = 4_345.196_443;
 
-/// Both kernels' law today (row PF1992's carried bug, docs/12
-/// `equal-chamfer-distance-held-at-one-station`): the sizes become fixed offsets 1 at one wedge,
-/// so at `y = 0` the feet stand `sqrt 120 - 10` = 0.954451 down the wall and `10 asin(1 / 11)`
-/// = 0.910348 round the cut instead of 1 and 1.
-const CARRIED_CHAMFER_1: f64 = 4_348.689_497_966;
-
-/// The post's cut edges, the curve and the straight edge across the top, chamfered 1 with the
+/// The post's cut edges, the curve and the straight edge across the top, chamfered `d` with the
 /// post's seam made toward `seam`: the volume, Full clean, the post's bottom and wall, the cut,
 /// the top and the two chamfers.
-fn cut_edges_chamfered(seam: f64, proofs: Proofs) -> f64 {
+fn cut_edges_chamfered(seam: f64, d: f64, proofs: Proofs) -> f64 {
     let x = 10.0 - 75f64.sqrt();
     let body = cut_post(seam, proofs);
     let mut edges = chain_at(&body, on_curve(3.039, -1.0));
@@ -251,7 +240,7 @@ fn cut_edges_chamfered(seam: f64, proofs: Proofs) -> f64 {
         2,
         "{proofs:?} seam {seam}: the curve and the top line"
     );
-    let done = chamfer(&body, edges, 1.0, proofs);
+    let done = chamfer(&body, edges, d, proofs);
     let b = &done.done.body;
     full_clean(b, proofs, "chamfer");
     // the post's bottom and wall, the cut, the top and the two chamfers (as the lab's point
@@ -260,56 +249,76 @@ fn cut_edges_chamfered(seam: f64, proofs: Proofs) -> f64 {
     vol(b)
 }
 
-/// Today's law (rows PF1992 and PF6132): delete when PF1992 lands (the truth test below then
-/// runs).
-#[test]
-fn the_cut_edges_chamfer_at_both_top_corners() {
-    let mut built = Vec::new();
-    for proofs in PROOFS {
-        // either side of the seam on the curve's middle, and at 60 degrees, away from the
-        // mirror plane
-        for seam in [-1.0, 1.0, 60.0] {
-            built.push((proofs, seam, cut_edges_chamfered(seam, proofs)));
-        }
-    }
-    let v0 = built[0].2;
-    // Prove and Sample fit the curve's chamfer apart by 3.2e-5 (4348.689466, 4348.689498)
-    assert!(
-        (v0 - CARRIED_CHAMFER_1).abs() < 1e-4,
-        "{v0}: the fixed offsets' {CARRIED_CHAMFER_1}"
-    );
-    for &(proofs, seam, v) in &built {
-        assert!(
-            (v - v0).abs() <= 1e-6 * v0,
-            "{proofs:?} seam {seam}: {v} against {v0}"
-        );
-        // scx measures a chamfer's distances along its faces' sections (ruling D59), the pin
-        // as the straight line (docs/12 `chamfer-section-chord-setback`): on the cut's cylinder
-        // (radius 10) the top chamfer's foot is 1 of arc round scx and 20 asin(0.05) =
-        // 1.000417 round the pin's, its section 1.8e-4 mm2 smaller, 3.56e-3 mm3 over the
-        // top's whole 19.82 mm and a little less over the part the corners leave (the wall's
-        // chamfer is read on straight sections by both)
-        let gap = v - PIN_CHAMFER_1;
-        assert!(
-            (3.0e-3..=3.56e-3).contains(&gap),
-            "{proofs:?} seam {seam}: {v}, {gap} above the pin's"
-        );
-    }
-}
-
 /// Ruling D59 under D70 B (row PF6132): the chamfer holds 1 along each face's section from
 /// the edge at every station, the same body at every seam and in both proof settings, Full
 /// clean. The tolerance is the derivation's spread with room for fitted nets; it rejects the
 /// fixed offsets' 3.49 by far.
 #[test]
-#[ignore = "PF1992: a chamfer keeps its one-wedge offsets until it is held from the edge"]
 fn the_cut_edges_chamfer_holds_its_distance_at_every_station() {
     for proofs in PROOFS {
         for seam in [-1.0, 1.0] {
-            let v = cut_edges_chamfered(seam, proofs);
+            let v = cut_edges_chamfered(seam, 1.0, proofs);
             assert!(
                 (v - TRUTH_CHAMFER_1).abs() < 1e-4,
                 "{proofs:?} seam {seam}: {v} against the held law's {TRUTH_CHAMFER_1}"
+            );
+        }
+    }
+}
+
+/// Row PF8804: the chamfer builds, right, where the face turns across the section at the end of
+/// the curve by more than the tolerance. That section stands past the top (its wall foot at z
+/// 21.2 at 2.4), and the mitre with the top edge's chamfer trims the whole stretch away. Read
+/// before the corner was solved, it was refused `geom_joint_past_rail`: from 2.27 under Sample,
+/// from 2.5 under Prove. The truths are the law's of [`TRUTH_CHAMFER_1`], from a second integral
+/// written apart from that one (Gauss-Legendre over the stations and the polar angle, the feet
+/// walked along the faces), which gives 4345.196443 at 1 and moves by under 2e-5 between steps.
+#[test]
+fn a_wide_chamfer_past_the_top_corner_is_not_cut_at_the_edges_end() {
+    for (d, truth) in [(2.28, 4_204.480_524), (3.0, 4_080.737_871)] {
+        for proofs in PROOFS {
+            for seam in [-1.0, 1.0] {
+                let v = cut_edges_chamfered(seam, d, proofs);
+                assert!(
+                    (v - truth).abs() < 1e-4,
+                    "{d} {proofs:?} seam {seam}: {v} against {truth}"
+                );
+            }
+        }
+    }
+}
+
+/// Row PF8804: the curve chamfered 3 beside a smaller chamfer of the top edge. With 0.05 there the
+/// mitre leaves the section at the curve's end on the face: its foot on the cut stands at z
+/// 19.824, below that chamfer's foot there at 19.957, and its other end past the top. With 0.5 the
+/// mitre trims the section away. Both build, to the same six faces under either mode: refused
+/// under Sample at 0.05 (`geom_joint_past_rail`) when the row was made, where the section was read
+/// to cut a corner off the kept face. The truths are the integral's of
+/// [`a_wide_chamfer_past_the_top_corner_is_not_cut_at_the_edges_end`].
+#[test]
+fn a_wide_chamfer_beside_a_small_one_of_the_top_edge_builds() {
+    for (top, truth) in [(0.05, 4_142.426_26), (0.5, 4_140.904_78)] {
+        for proofs in PROOFS {
+            let body = cut_post(-1.0, proofs);
+            let ask = |at: Point3, d: f64| BlendAsk {
+                edges: chain_at(&body, at),
+                size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                section: Section::Chord,
+            };
+            let asks = [
+                ask(on_curve(3.039, -1.0), 3.0),
+                ask(Point3::new(10.0 - 75f64.sqrt(), 0.0, 20.0), top),
+            ];
+            let b = with(proofs, |cx| blend(&body, &asks, cx))
+                .unwrap()
+                .done
+                .body;
+            assert_eq!(b.faces().count(), 6, "{top} {proofs:?}");
+            full_clean(&b, proofs, "beside a smaller chamfer");
+            let v = vol(&b);
+            assert!(
+                (v - truth).abs() < 1e-4,
+                "{top} {proofs:?}: {v} against {truth}"
             );
         }
     }

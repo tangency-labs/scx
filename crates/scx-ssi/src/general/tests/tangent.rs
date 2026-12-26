@@ -12,6 +12,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Accuracy;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Plane, Sphere, Surface};
@@ -509,8 +510,10 @@ fn twisted_strip(f: &Frame, turn: f64) -> Patch {
 /// pin's case; and at other angles), touch at the origin with the normal `z` and cross along
 /// the lines at `45 + turn / 2` and `135 + turn / 2` degrees through it (15 and 105).
 /// The pin traced the line at 15 degrees passing the origin a little off it and then split it
-/// where the normals' sine is least, moving both pieces' ends to the point. Here the march
-/// stalls there and the tangent pass's crossing mode solves the point: four branches, each
+/// where the normals' sine is least, moving both pieces' ends to the point. Here the point is
+/// proved a crossing node and the march answers from it, owing nothing (before PF6453 the first
+/// step from the node, 5 long, ran past the strips' sides 1 away and stalled there, and the tangent
+/// pass's crossing mode answered, owed): four branches, each
 /// ending at the one crossing node at the origin, along the two lines, their pcurves inside
 /// both strips' extents (#24416: the pin's move onto the point keeps them there; here nothing
 /// moves).
@@ -524,7 +527,7 @@ fn twisted_strips_cross_at_a_branch_point_their_curves_end_at() {
         for pair in [[&a, &b], [&b, &a]] {
             let (_, sampled) = both(pair[0], pair[1], &mut Budget::unlimited(), &Stop::new());
             let (traced, owed) = sampled.unwrap();
-            assert_eq!(owed, Some(Owed::TangentTrace));
+            assert_eq!(owed, None);
             let [node] = traced.nodes.as_slice() else {
                 panic!("{:?}", traced.nodes);
             };
@@ -555,12 +558,11 @@ fn twisted_strips_cross_at_a_branch_point_their_curves_end_at() {
                     }
                 }
                 let [x, y, _] = local(&f, tip);
-                angles.push(fmath::atan2(y, x).to_degrees().rem_euclid(360.0));
+                // Less half the turn, so that none lies where the angles start again.
+                angles.push((fmath::atan2(y, x).to_degrees() - turn / 2.0).rem_euclid(360.0));
             }
             angles.sort_by(f64::total_cmp);
-            let mut want = [45.0, 135.0, 225.0, 315.0].map(|a| (a + turn / 2.0).rem_euclid(360.0));
-            want.sort_by(f64::total_cmp);
-            for (got, want) in angles.iter().zip(want) {
+            for (got, want) in angles.iter().zip([45.0, 135.0, 225.0, 315.0]) {
                 assert!((got - want).abs() < 1e-3, "{turn} {angles:?}");
             }
         }
@@ -616,4 +618,45 @@ fn the_march_ends_at_a_proved_crossing_node_without_making_another() {
             }
         }
     }
+}
+
+/// Row `PF8464`: a net of period `3/8 + 2e` climbs 1 in `2^-30` up to its knot `1/4 + e`, whose line on turn -3
+/// is written `3e` below where it stands: the surface there is still on the climb, `3 / 2^24` under
+/// the top. A plane at that height meets it at the line; one `2^-20` under the top does not.
+#[test]
+fn a_point_on_a_line_that_rounds_meets_the_plane_through_it() {
+    let e = 0.25 * f64::EPSILON;
+    let (k, p) = (0.25 + e, 0.375 + 2.0 * e);
+    let u = vec![0.0, 0.0, k - fmath::powi(2.0, -30), k, 0.3125, p, p];
+    let z = [0.0, 0.0, 1.0, 1.0, 0.0];
+    let points = z.iter().flat_map(|&z| [[0.0, 0.0, z], [0.0, 1.0, z]]);
+    let n = scx_nurbs_surface::NurbsSurface::new(
+        scx_nurbs::KnotVector::new(1, u).unwrap(),
+        scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        scx_nurbs_surface::Net::new(5, 2, points.collect()).unwrap(),
+        None,
+    )
+    .unwrap()
+    .with_period(scx_nurbs_surface::ParamAxis::U)
+    .unwrap();
+    let s = Surface::Nurbs(std::sync::Arc::new(n));
+    let line = k + -3.0 * p;
+    let at = s.point(Point2::new(line, 0.4));
+    assert!(
+        (1.0 - at.z - 3.0 * fmath::powi(2.0, -24)).abs() < 1e-12,
+        "{}",
+        at.z
+    );
+    let e = Extent2d::from_bounds(-2.0, 0.0, 2.0, 1.0).unwrap();
+    let meets = |z: f64| {
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let plane = Surface::Plane(Plane::new(f.unwrap()));
+        Tracer::new([&s, &plane], [e, e], TOL, 2.0).meets(&[line, 0.4, 0.0, 0.4])
+    };
+    assert_eq!(meets(at.z), Some(true));
+    assert_eq!(meets(1.0 - fmath::powi(2.0, -20)), Some(false));
 }

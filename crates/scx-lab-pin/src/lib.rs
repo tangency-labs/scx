@@ -90,6 +90,7 @@
 pub mod extruded;
 pub mod loft;
 pub mod points;
+pub mod railed;
 pub mod revolved;
 pub mod sheet;
 pub mod side;

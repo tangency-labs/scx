@@ -1,6 +1,28 @@
-# SCX field preview on WebGPU
+# scx-field-gpu
 
-`scx_field_gpu::compile(&graph)` emits a WGSL compute shader for a validated graph. The Rust library depends only on scx-field. Select GPU f32 preview before submitting the job. The host owns device initialization and dispatch. Failures go back to the application without an automatic retry.
+Turns a field graph from [scx-field](../scx-field/README.md) into a WGSL compute shader, for fast
+previews on a GPU. It writes the shader's text only. The host application owns the device, the
+buffers and the dispatch.
+
+## What it handles
+
+- Self-contained graphs: spheres, boxes, Boolean operators, rigid placements and scalar arithmetic.
+- Direct dispatch, and an optional indirect dispatch through a small queue.
+- The same count of work per point as the CPU evaluator, for shared budgets.
+
+## Main entry points
+
+- `compile`: a `Graph` to WGSL.
+- `compile_with_work`: the WGSL and its `SampleWork`.
+- `WORKGROUP_SIZE`.
+
+Samples are in single precision. Use them for display, never to decide geometry. For values with
+bounds, use [scx-field-eval](../scx-field-eval/README.md).
+
+## How it fits
+
+- Builds on [scx-field](../scx-field/README.md).
+- No other crate here depends on it; applications use it directly.
 
 ## Host contract
 
@@ -24,7 +46,7 @@ Binding 1 stores f32 bits as u32 so a rejected sample can be written as
 Queries use the rounded transpose pullback Rᵀ(p − t). The entire graph is checked, including unused nodes. External geometry and nonzero parameters that do not round to a normal f32 return Unsupported. Graphs larger than 2,048 nodes or requiring more than 2,048 reachable
 (node, logical frame) pairs return Limit.
 
-## Graph specialization
+## How the shader is built
 
 The compiler walks the reachable graph iteratively and emits one
 straight-line WGSL function shared by both dispatch paths. Each rigid
@@ -94,10 +116,6 @@ one submission. No workgroup waits on a sibling.
    allows deliberate short reservations for diagnostics. Public `sample`
    still requires a complete result and discards any stopped job.
 
-These two paths both use portable WebGPU. Device checks on Mesa llvmpipe
-cover direct and indirect execution only. Native wgpu-hal mapped control,
-variable-cost queue scans and physical GPU latency remain untested.
-
 ## Optional host
 
 `examples/host.py` uses wgpu-py without pulling graphics dependencies into Rust.
@@ -113,171 +131,28 @@ skips empty jobs. Omitting the budget disables accounting. The low-level
 `Exhausted`, `CancelledError`, `Unsupported` and device errors propagate to
 the caller. Finite f32 results can still suffer severe cancellation.
 
-## Reproduction
+## Checking it on a device
 
-From the workspace root, test code generation without a device with
-`cargo test -p scx-field-gpu` and check layering with `cargo xtask layers`.
-For device tests install `wgpu==0.33.0` in a Python 3.12 virtual environment.
-Use the same environment for all commands.
+`cargo test -p scx-field-gpu` tests code generation and needs no device. For device tests, install
+`wgpu==0.33.0` in a Python 3.12 virtual environment, then run from the repository root:
 
 ```sh
 set -o pipefail
 python3 -B crates/scx-field-gpu/examples/test_host.py
 cargo run -q -p scx-field-gpu --example preview |
-  python3 -B crates/scx-field-gpu/examples/check_queue.py
+  python3 -B crates/scx-field-gpu/examples/check.py
 cargo run -q -p scx-field-gpu --example preview -- --scalar |
   python3 -B crates/scx-field-gpu/examples/check.py --scalar --queued
-cargo run -q -p scx-field-gpu --example preview |
-  python3 -B crates/scx-field-gpu/examples/check.py
-cargo run -q -p scx-field-gpu --example preview -- --bench |
-  python3 -B crates/scx-field-gpu/examples/check.py --bench
-cargo run -q -p scx-field-gpu --example preview -- --scalar |
-  python3 -B crates/scx-field-gpu/examples/check.py --scalar
 cargo run -q -p scx-field-gpu --example preview -- --range |
   python3 -B crates/scx-field-gpu/examples/check.py --range
-cargo run --release -p scx-field-eval --example bench
 ```
 
-Append `--hardware` to a `check.py` command to reject a software or unknown
-adapter. A skipped hardware comparison does not establish a GPU crossover.
-
-The first fixture covers every node type in the supported subset, including a
-rotated box, boundary points and nearby samples that round onto the boundary.
-The 1,025-point case also verifies forced splitting. The second fixture uses
-the CPU benchmark's box minus sphere and identical grid. Both compare f32
-samples against independent binary64 world-space formulas including input
-packing error. The ambiguity bands of 2e-6 and 1e-5 mm respectively are
-empirical regression thresholds for these fixtures only. The range check uses
-a sphere of radius 1e-30 and samples at 0, 2e-30 and 1e25 mm.
-
-Times are host wall-clock medians of eleven warm runs. Total measures a
-single upload, dispatch, synchronization and readback with prepacked inputs
-and reusable device buffers. It excludes adapter setup, shader compilation,
-packing and validation. Isolated phases include separate synchronization,
-so adding them does not predict total time. Readback includes staging.
-Compare total microseconds multiplied by 1,000 and divided by point count
-against Rust ns/point. The Rust batch path also allocates its output.
-
-## Specialization regression
-
-Build the release preview and use the same virtual environment as above.
-
-```sh
-cargo build --locked --release -p scx-field-gpu --example preview
-bin="${CARGO_TARGET_DIR:-target}/release/examples"
-python3 -B crates/scx-field-gpu/examples/sharing.py "$bin/preview"
-python3 -B crates/scx-field-gpu/examples/sharing.py "$bin/preview" --depth 128 --queued
-```
-
-Starting from local X, each step computes `sqrt(v * v)` with two reads
-of the previous result. Three placements at −2, −2 and +2 mm are combined
-with union. Compare 65,536 samples against `min(|x+2|, |x−2|)` and check
-that full logical work is charged even for the identical placements.
-To reproduce the old compiler comparison, pass a preview executable
-built at `12a982b10` to the first Python command.
-
-On the Mesa llvmpipe software adapter described below, all three runs
-returned zero maximum absolute error on this dyadic grid. The 1,016
-ambiguous values were exact zeros. Pipeline creation is a single host
-wall-clock observation. Dispatch and full job times are warm medians.
-
-| Depth | Compiler and path | WGSL bytes | Units/point | Pipeline ms | Dispatch ms | Job ms |
-| ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| 7 | Previous direct | 5,378 | 50 | 14,636 | 40.53 | 41.23 |
-| 7 | Specialized direct | 4,911 | 50 | 553 | 21.17 | 30.30 |
-| 128 | Specialized indirect | 22,899 | 776 | 3,745 | 172.73 | 162.45 |
-
-The old compiler rejects depth 128. The saved wing below went from
-6,220 to 4,706 WGSL bytes with the same 38 units per point. Specialized
-direct and queued wing results agreed at all 262,145 points, charging
-9,961,510 units per job. Maximum absolute error against CPU f64 was
-2.798e-5 field units rounded up, with 16 ambiguous signs. Competing
-builds and driver caching make the timings noisy. Independent phase
-medians can exceed the job median. These measurements establish neither
-a portable speedup nor a physical GPU crossover.
-
-## Earlier software run before specialization
-
-Only Mesa 25.0.7 llvmpipe (LLVM 19.1.7, OpenGL, CPU) was exposed on this
-Xeon Platinum 8573C VM. The rotated fixture's 32,769 points had maximum
-error 7.216e-7 mm, six ambiguous signs and no sign errors outside the band.
-The extreme norm check passed.
-
-Box minus sphere, wgpu-py 0.33.0, times in microseconds per job.
-
-| Points | Upload | Dispatch | Read | Total | Max error mm | Ambiguous |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 1625.3 | 351.8 | 345.1 | 470.3 | 8.499e-7 | 0 |
-| 256 | 152.2 | 273.1 | 296.8 | 578.8 | 2.131e-6 | 0 |
-| 65,536 | 4178.4 | 1018.5 | 466.3 | 6164.7 | 2.288e-6 | 3,220 |
-
-At 256 points the software path took 2,261 ns/point compared with 400.6
-scalar and 44.6 vectorized batch ns/point in the
-[CPU run](../scx-field-eval/README.md). At 65,536 those figures were 94.1,
-382.1 and 139.4 respectively. These were separate runs during competing
-builds on a shared VM. This reversal warrants a controlled rerun. No
-physical GPU timing, bus transfer cost or hardware crossover was measured.
-
-## Saved wing comparison
-
-`preview --graph` reads SCXF on stdin and emits WGSL on stdout. Test the
-wing example with the Python environment above and an unused output path.
-
-```sh
-cargo build --release --locked -p scx-field-eval --example query -p scx-field-gpu --example preview
-cargo run --release --locked -p scx-field-eval --example wing -- wing.scxf
-bin="${CARGO_TARGET_DIR:-target}/release/examples"
-python3 -B crates/scx-field-gpu/examples/wing.py wing.scxf "$bin/preview" "$bin/query" --queued
-```
-
-On the llvmpipe CPU adapter above, the 315-byte SCXF v2 wing produced the
-following warm timings in microseconds before specialization. CPU single-point and batched f64
-queries agreed on all 262,145 positions. The set includes three screening
-probes, nine near-surface probes and deterministic random points across and
-beyond the wing. No sign disagreement occurred outside a 0.0002 field-unit
-ambiguity band. This threshold is specific to this fixture. The wing field
-is not a distance function and the measured errors do not bound surface error.
-
-| Points | Upload | Dispatch | Read | Total | Max field error | Ambiguous |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 256 | 124.4 | 252.6 | 136.1 | 389.6 | 9.162e-6 | 9 |
-| 65,536 | 336.9 | 646.3 | 171.4 | 1,317.8 | 2.538e-5 | 13 |
-| 262,145 | 1,085.1 | 2,134.4 | 794.6 | 3,978.4 | 2.797e-5 | 16 |
-
-`Preview.sample(packed, cancelled=callback)` polls before and after chunks
-of at most 65,536 points. A true result raises `CancelledError` without
-returning partial samples. A submitted dispatch runs to completion. The wing
-test cancels after the first chunk and checks the ordered retry against one
-large dispatch. Timings above exclude the separate cancellation test.
-
-The scalar checks also reject subnormal packed inputs, multiplication and
-division underflow from nonzero operands, and overflow hidden by a union.
-Inputs already rounded to zero before packing cannot be recovered.
-
-### Same-machine hardware crossover
-
-Build the two release examples and run the comparison on a machine with a
-graphics driver accessible to wgpu. A CUDA-only container may lack Vulkan
-or OpenGL access even when the GPU is visible to nvidia-smi.
+The checks compare the shader's samples with independent binary64 formulas. Append `--hardware` to
+a `check.py` command to refuse a software adapter. `check_queue.py` checks the indirect path,
+`sharing.py` the sharing of repeated terms, and `wing.py` a saved SCXF file. To compare the CPU and a
+GPU on one machine:
 
 ```sh
 cargo build --release --locked -p scx-field-eval --example bench -p scx-field-gpu --example preview
 python3 -B crates/scx-field-gpu/examples/crossover.py target/release/examples results.json
 ```
-
-The default selects a reported discrete GPU first, then an integrated GPU.
-It fails before measuring if neither is exposed. Confirm the adapter and
-driver in the report. Use `--diagnostic` to exercise the suite on software
-without publishing a crossover. The output path must be new.
-
-The harness measures the same box-minus-sphere fixture on one machine at
-nine sizes from 1 through 65,536 points. It verifies the queue cutoff,
-cancellation, order and field error before reporting. CPU job times are
-medians of five runs using the Rust benchmark's per-point averages. GPU
-times use 11 warm repetitions per measurement. Total time includes upload,
-dispatch and synchronous readback with preallocated buffers. Each phase is
-timed separately with synchronization, so summing the phases overstates
-cost. Input preparation, compilation and correctness checks are outside
-the timed loop. CPU times include output allocation. A first faster sample
-size indicates one observed win, with no interpolation or claim that all
-larger sizes win. A null means no measured win.

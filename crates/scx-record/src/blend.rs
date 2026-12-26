@@ -36,6 +36,7 @@ use scx_num::Length;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::Accuracy;
@@ -44,16 +45,16 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{
     ArcLengthMap, Blend, BlendError, BlendNet, Fullness, KnotLine, Law, LawRound, Measure,
-    NetError, NetFit, NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff, Section, Side, Size,
-    SmoothOrder, SpanClaim, Spine, Support, Undecided,
+    NetError, NetFit, NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff, SeamVertex, Section,
+    Side, Size, SmoothOrder, SpanClaim, Spine, Support, Undecided,
 };
 use scx_surface::{BlendSurface, Procedural, ProceduralError, StandIn, Surface, SurfaceError};
 
-use crate::error::{ReadCause, ReadError, WriteError};
+use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::geom::{Record, surface_at};
 use crate::tag::Tag;
 use crate::tags;
-use crate::wire::{Sink, Source, WrittenBy};
+use crate::wire::{FORMAT_VERSION, Sink, Source, WrittenBy};
 
 tags! {
     /// A [`Side`] on the wire, and whether the support is led ([`Support::leads`]): a led
@@ -66,8 +67,8 @@ tags! {
         FrontLed = 2, "front_led";
         /// [`SideTag::FrontLed`] on the back.
         BackLed = 3, "back_led";
-        /// Since format version 24: a list of the faces rolled off, at least one, in the
-        /// order [`Support::led_by`] added them (row `PF6336`).
+        /// Format versions 24 to 33: a list of every face rolled off, with no side of its seam
+        /// ([`RolledOff::fin`], row `PF5695`): read from the blend ([`sided`]).
         FrontLeads = 4, "front_leads";
         /// [`SideTag::FrontLeads`] on the back.
         BackLeads = 5, "back_leads";
@@ -76,11 +77,22 @@ tags! {
         FrontStanding = 6, "front_standing";
         /// [`SideTag::FrontStanding`] on the back.
         BackStanding = 7, "back_standing";
-        /// Since format version 25: [`SideTag::FrontLeads`] on a support standing for an
+        /// Format versions 25 to 33: [`SideTag::FrontLeads`] on a support standing for an
         /// analytic surface, which follows the rail, before the list (row `PF6347`).
         FrontLeadsStanding = 8, "front_leads_standing";
         /// [`SideTag::FrontLeadsStanding`] on the back.
         BackLeadsStanding = 9, "back_leads_standing";
+        /// Since format version 34: a list of the faces rolled off, at least one, in the
+        /// order [`Support::led_by`] added them (row `PF6336`), each with the leads it was
+        /// itself rolled off after ([`put_chain`], row `PF1992`).
+        FrontLeadsSided = 10, "front_leads_sided";
+        /// [`SideTag::FrontLeadsSided`] on the back.
+        BackLeadsSided = 11, "back_leads_sided";
+        /// Since format version 34: [`SideTag::FrontLeadsSided`] on a support standing for an
+        /// analytic surface, which follows the rail, before the list (rows `PF6347`, `PF1992`).
+        FrontLeadsSidedStanding = 12, "front_leads_sided_standing";
+        /// [`SideTag::FrontLeadsSidedStanding`] on the back.
+        BackLeadsSidedStanding = 13, "back_leads_sided_standing";
     }
 }
 
@@ -97,12 +109,26 @@ tags! {
         /// leads: refused on read ([`ReadCause::UnledChords`]).
         UnledChords = 6, "chords";
         /// [`Size::Chords`] since format version 21, its supports' leads recorded.
+        /// Of a link its faces turn tangent at no end of.
         Chords = 7, "chords_led";
+        /// Since format version 34: [`Size::Chords`] of a link whose faces turn tangent at an
+        /// end, which it narrows to: after its distances which ends ([`EndsTag`], row
+        /// `PF5703`).
+        ChordsNarrowing = 8, "chords_narrowing";
         /// A cross-section [`Size::Law`] read along its edge's arc length (format version
         /// 28, row PF5833): [`SizeTag::Law`]'s fields, then the map's table.
         LawAlong = 9, "law_along";
         /// A rolling-ball [`Size::Law`] read along its edge's arc length (format version 28).
         BallLawAlong = 10, "ball_law_along";
+    }
+}
+
+tags! {
+    /// The ends of its link a held chamfer narrows to ([`Blend::narrows`]).
+    pub(crate) enum EndsTag: "narrows_to" {
+        Lower = 0, "lower";
+        Upper = 1, "upper";
+        Both = 2, "both";
     }
 }
 
@@ -141,21 +167,112 @@ tags! {
     }
 }
 
+/// The format versions, first and last, whose writers spelled a field one way: a tag's, or of a
+/// blend read so far, those that wrote every tag met.
+#[derive(Debug, Clone, Copy)]
+struct Written([u16; 2]);
+
+impl Written {
+    /// Every version.
+    const ANY: Self = Self([1, FORMAT_VERSION]);
+
+    /// This version and every one after it.
+    const fn since(first: u16) -> Self {
+        Self([first, FORMAT_VERSION])
+    }
+
+    /// The versions that wrote both, or `None` where no version did.
+    fn and(self, Self([lo, hi]): Self) -> Option<Self> {
+        let both = [self.0[0].max(lo), self.0[1].min(hi)];
+        (both[0] <= both[1]).then_some(Self(both))
+    }
+
+    /// Refuses `tag`, read at `at`, in a record whose header names a version that did not write
+    /// it: it is no tag of that version ([`ReadCause::BadTag`]). A record read without a header
+    /// names none, and there the tags of one blend are held to each other ([`one_writer`]).
+    fn check<R: Source, T: Tag>(self, r: &R, tag: T, at: usize) -> Result<Self, ReadError> {
+        let [lo, hi] = self.0;
+        if r.version().is_none_or(|v| lo <= v && v <= hi) {
+            return Ok(self);
+        }
+        Err(ReadError::new(
+            at,
+            ReadCause::BadTag {
+                record: T::RECORD,
+                found: tag.code(),
+            },
+        ))
+    }
+}
+
+/// The versions that wrote both `so_far` and the field of `record` read at `at`: refused there
+/// where no one version did ([`ReadCause::NonCanonical`]), as a support with its leads' sides
+/// beside one without them. Read on, the side of one would be told from the blend for both.
+fn one_writer(
+    so_far: Written,
+    next: Written,
+    record: &'static str,
+    at: usize,
+) -> Result<Written, ReadError> {
+    so_far
+        .and(next)
+        .ok_or_else(|| ReadError::new(at, ReadCause::NonCanonical { record }))
+}
+
+impl SideTag {
+    /// The versions that wrote this tag. The one-lead tags are refused by their own cause
+    /// ([`take_one_lead`]).
+    const fn written(self) -> Written {
+        match self {
+            Self::Front | Self::Back => Written::ANY,
+            Self::FrontLed | Self::BackLed => Written([21, 23]),
+            Self::FrontLeads | Self::BackLeads => Written([24, 33]),
+            Self::FrontStanding | Self::BackStanding => Written::since(25),
+            Self::FrontLeadsStanding | Self::BackLeadsStanding => Written([25, 33]),
+            Self::FrontLeadsSided
+            | Self::BackLeadsSided
+            | Self::FrontLeadsSidedStanding
+            | Self::BackLeadsSidedStanding => Written::since(34),
+        }
+    }
+}
+
+impl SizeTag {
+    /// The versions that wrote this tag. Version 20's [`SizeTag::UnledChords`] is refused by its
+    /// own cause in every version.
+    const fn written(self) -> Written {
+        match self {
+            Self::Constant
+            | Self::ChordWidth
+            | Self::Offsets
+            | Self::Law
+            | Self::Setbacks
+            | Self::BallLaw
+            | Self::UnledChords => Written::ANY,
+            Self::Chords => Written::since(21),
+            Self::LawAlong | Self::BallLawAlong => Written::since(28),
+            Self::ChordsNarrowing => Written::since(34),
+        }
+    }
+}
+
 fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
-    WriteError::new(w.at(), crate::error::WriteCause::NoRecord { record })
+    WriteError::new(w.at(), WriteCause::NoRecord { record })
 }
 
 /// The surface, the side's tag, then the rail; on a support standing for an analytic surface
-/// ([`Support::standing_for`], tags 6 to 9, format version 25, row `PF6347`) that surface;
-/// on a led support ([`SideTag::FrontLeads`], [`SideTag::BackLeads`] and their standing
-/// tags) the list of every face rolled off after it ([`put_lead`]), in order (row `PF6336`:
-/// before, only the first was written, and a link led past both its ends read back led past
-/// one). A lead whose surface or seam has no record refuses with
-/// [`crate::error::WriteCause::NoRecord`], so a cache replays the operation rather than store
-/// a support without it (row `PF5550`). Format versions 21 to 23 wrote
-/// one lead with no count ([`SideTag::FrontLed`], [`SideTag::BackLed`]), read by
-/// [`take_one_lead`]; a list of one is the one spelling written now. An empty list is no
-/// writer's spelling and is refused ([`ReadCause::NonCanonical`]).
+/// ([`Support::standing_for`], format version 25, row `PF6347`) that surface; on a led support
+/// ([`SideTag::FrontLeadsSided`], [`SideTag::BackLeadsSided`] and their standing tags) the list of
+/// every face rolled off after it ([`put_chain`]), in order (row `PF6336`: before, only the first
+/// was written, and a link led past both its ends read back led past one). A lead whose surface or
+/// seam has no record refuses with [`WriteCause::NoRecord`], so a cache replays the operation
+/// rather than store a support without it (row `PF5550`). Format versions 21 to 23 wrote one lead
+/// with no count ([`SideTag::FrontLed`], [`SideTag::BackLed`]), read by [`take_one_lead`], and
+/// versions 24 to 33 a list ([`SideTag::FrontLeads`], [`SideTag::BackLeads`] and, since 25, their
+/// standing tags), none with the side of the seam a lead's face lies on: [`take_support`] says so
+/// and [`sided`] reads it from the blend; a support read alone with such a lead is refused
+/// ([`ReadCause::UnsidedLead`]). An empty list is no writer's spelling and is refused
+/// ([`ReadCause::NonCanonical`]).
 ///
 /// The analytic surface is an input of [`Blend::exact`]'s class, so it is written with the
 /// scope it was proved over ([`StandIn`]): the uv box of the support's surface, four numbers
@@ -174,12 +291,12 @@ impl Record for Support {
         w.tag(match (self.side(), leads.is_empty(), claim.is_some()) {
             (Side::Front, true, false) => SideTag::Front,
             (Side::Back, true, false) => SideTag::Back,
-            (Side::Front, false, false) => SideTag::FrontLeads,
-            (Side::Back, false, false) => SideTag::BackLeads,
+            (Side::Front, false, false) => SideTag::FrontLeadsSided,
+            (Side::Back, false, false) => SideTag::BackLeadsSided,
             (Side::Front, true, true) => SideTag::FrontStanding,
             (Side::Back, true, true) => SideTag::BackStanding,
-            (Side::Front, false, true) => SideTag::FrontLeadsStanding,
-            (Side::Back, false, true) => SideTag::BackLeadsStanding,
+            (Side::Front, false, true) => SideTag::FrontLeadsSidedStanding,
+            (Side::Back, false, true) => SideTag::BackLeadsSidedStanding,
         });
         self.rail().put(w)?;
         if let Some(claim) = claim {
@@ -188,57 +305,92 @@ impl Record for Support {
         if leads.is_empty() {
             Ok(())
         } else {
-            w.list(leads, |w, lead| put_lead(w, lead))
+            w.list(leads, |w, lead| put_chain(w, lead))
         }
     }
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
-        let surface = Surface::take(r)?;
-        let at = r.at();
-        let tag: SideTag = r.tag()?;
-        let (side, led, standing) = match tag {
-            SideTag::Front => (Side::Front, false, false),
-            SideTag::Back => (Side::Back, false, false),
-            SideTag::FrontLed => return take_one_lead(r, surface, Side::Front, at),
-            SideTag::BackLed => return take_one_lead(r, surface, Side::Back, at),
-            SideTag::FrontLeads => (Side::Front, true, false),
-            SideTag::BackLeads => (Side::Back, true, false),
-            SideTag::FrontStanding => (Side::Front, false, true),
-            SideTag::BackStanding => (Side::Back, false, true),
-            SideTag::FrontLeadsStanding => (Side::Front, true, true),
-            SideTag::BackLeadsStanding => (Side::Back, true, true),
-        };
-        if standing && r.version().is_some_and(|v| v < STANDING_SINCE) {
-            return Err(ReadError::new(
-                at,
-                ReadCause::BadTag {
-                    record: SideTag::RECORD,
-                    found: tag.code(),
-                },
-            ));
+        let read = take_support(r)?;
+        match read.unsided {
+            None => Ok(read.support),
+            Some(at) => Err(ReadError::new(at, ReadCause::UnsidedLead)),
         }
-        let rail = Curve2::take(r)?;
-        let support = if standing {
-            let claim = take_stand_in(r, &surface)?;
-            Self::standing_for(Arc::new(surface), side, rail, claim)
-        } else {
-            Self::new(Arc::new(surface), side, rail)
-        };
-        if !led {
-            return Ok(support);
-        }
-        let at = r.at();
-        let leads = r.list(take_lead)?;
-        if leads.is_empty() {
-            return Err(ReadError::new(
-                at,
-                ReadCause::NonCanonical {
-                    record: SideTag::RECORD,
-                },
-            ));
-        }
-        Ok(support.led_by_all(leads))
     }
+}
+
+/// A support [`take_support`] read.
+struct ReadSupport {
+    support: Support,
+    /// Where its side's tag stands.
+    at: usize,
+    /// The versions that wrote that tag.
+    written: Written,
+    /// Where its leads are spelled with no side of their seams ([`RolledOff::fin`]; format
+    /// versions 21 to 33), the place of the tag that says so: each then stands with a side not
+    /// read from the record, which [`sided`] gives it.
+    unsided: Option<usize>,
+}
+
+/// A [`Support`]; a side's tag the header's version did not write is refused
+/// ([`ReadCause::BadTag`]).
+fn take_support<R: Source>(r: &mut R) -> Result<ReadSupport, ReadError> {
+    let surface = Surface::take(r)?;
+    let at = r.at();
+    let tag: SideTag = r.tag()?;
+    // the side, whether a list of leads follows and with their sides, whether it stands for a
+    // surface
+    let (side, led, standing) = match tag {
+        SideTag::Front => (Side::Front, None, false),
+        SideTag::Back => (Side::Back, None, false),
+        SideTag::FrontLed => return take_one_lead(r, surface, Side::Front, at),
+        SideTag::BackLed => return take_one_lead(r, surface, Side::Back, at),
+        SideTag::FrontLeads => (Side::Front, Some(false), false),
+        SideTag::BackLeads => (Side::Back, Some(false), false),
+        SideTag::FrontStanding => (Side::Front, None, true),
+        SideTag::BackStanding => (Side::Back, None, true),
+        SideTag::FrontLeadsStanding => (Side::Front, Some(false), true),
+        SideTag::BackLeadsStanding => (Side::Back, Some(false), true),
+        SideTag::FrontLeadsSided => (Side::Front, Some(true), false),
+        SideTag::BackLeadsSided => (Side::Back, Some(true), false),
+        SideTag::FrontLeadsSidedStanding => (Side::Front, Some(true), true),
+        SideTag::BackLeadsSidedStanding => (Side::Back, Some(true), true),
+    };
+    let written = tag.written().check(r, tag, at)?;
+    let rail = Curve2::take(r)?;
+    let support = if standing {
+        let claim = take_stand_in(r, &surface)?;
+        Support::standing_for(Arc::new(surface), side, rail, claim)
+    } else {
+        Support::new(Arc::new(surface), side, rail)
+    };
+    let Some(has_sides) = led else {
+        return Ok(ReadSupport {
+            support,
+            at,
+            written,
+            unsided: None,
+        });
+    };
+    let at_list = r.at();
+    let leads = if has_sides {
+        r.list(take_chain)?
+    } else {
+        r.list(take_unsided)?
+    };
+    if leads.is_empty() {
+        return Err(ReadError::new(
+            at_list,
+            ReadCause::NonCanonical {
+                record: SideTag::RECORD,
+            },
+        ));
+    }
+    Ok(ReadSupport {
+        support: support.led_by_all(leads),
+        at,
+        written,
+        unsided: (!has_sides).then_some(at),
+    })
 }
 
 /// The rest of a led support of format versions 21 to 23, its side's tag read at `at`: the
@@ -249,13 +401,13 @@ impl Record for Support {
 /// first ([`WrittenBy::ScxMain`]) and this lead is not that one, so no other followed it. A
 /// record read without a header states no version ([`Source::version`]) and is taken as one of
 /// 23. Else refused at the tag ([`ReadCause::FirstLeadOnly`]), as in any other version, none of
-/// which wrote these tags.
+/// which wrote these tags. The lead has no side of its seam ([`take_support`]).
 fn take_one_lead<R: Source>(
     r: &mut R,
     surface: Surface,
     side: Side,
     at: usize,
-) -> Result<Support, ReadError> {
+) -> Result<ReadSupport, ReadError> {
     let first_only = || ReadError::new(at, ReadCause::FirstLeadOnly);
     let start_first = match (r.version(), r.writer()) {
         (Some(21 | 22), _) => false,
@@ -263,15 +415,54 @@ fn take_one_lead<R: Source>(
         _ => return Err(first_only()),
     };
     let rail = Curve2::take(r)?;
-    let lead = take_lead(r)?;
-    if start_first && matches!(lead.past, Some((_, false))) {
+    let lead = take_unsided(r)?;
+    if start_first && matches!(lead.on, [None, Some(_)]) {
         return Err(first_only());
     }
-    Ok(Support::new(Arc::new(surface), side, rail).led_by(lead))
+    let support = Support::new(Arc::new(surface), side, rail).led_by(lead);
+    Ok(ReadSupport {
+        support,
+        at,
+        written: SideTag::FrontLed.written(),
+        unsided: Some(at),
+    })
 }
 
-/// The first format version with a support that stands for an analytic surface (row `PF6347`).
-const STANDING_SINCE: u16 = 25;
+/// `blend` with the sides its leads were recorded without (`unsided`: where, [`take_support`]),
+/// read from the blend over the spine parameters `range` ([`Blend::with_lead_sides`]). Those
+/// versions defined the section's way on across a seam as away from the spine's point, so that is
+/// the side they meant; every record they read is read.
+fn sided(blend: Blend, unsided: Option<usize>, range: [f64; 2]) -> Blend {
+    if unsided.is_some() {
+        blend.with_lead_sides(range)
+    } else {
+        blend
+    }
+}
+
+/// The spine parameters a blend read with no net is on: a NURBS rail's domain, else the
+/// stretch from its leads' joints, or 0, on by one unit each way (a line's rail bounds nothing).
+fn unbounded_run(blend: &Blend) -> [f64; 2] {
+    let [first, second] = blend.supports().each_ref().map(|s| match s.rail() {
+        Curve2::Nurbs(n) => Some([n.domain().min(), n.domain().max()]),
+        _ => None,
+    });
+    first.or(second).unwrap_or_else(|| {
+        let joints = blend
+            .supports()
+            .iter()
+            .flat_map(Support::leads)
+            .flat_map(|l| l.on.into_iter().flatten());
+        let [lo, hi] = joints.fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], t| {
+            [lo.min(t), hi.max(t)]
+        });
+        if lo <= hi {
+            [lo - 1.0, hi + 1.0]
+        } else {
+            [-1.0, 1.0]
+        }
+    })
+}
 
 /// What a support stands for: the analytic surface, the uv box it was proved over and the
 /// accuracy it was proved within.
@@ -328,26 +519,128 @@ fn stood(blend: &Blend, range: Option<Extent1d>, at: usize) -> Result<(), ReadEr
 }
 
 /// A support's face rolled off ([`RolledOff`], row `PF5145`): its surface, the seam's curve,
-/// the seam's parameter interval, the seed's `uv`, then whether it is rolled off only past a
-/// joint and, if so, the joint's spine parameter and whether past means after it.
+/// the seam's parameter interval, the side of the seam the face lies on ([`RolledOff::fin`],
+/// a sense, row `PF5695`, format version 34), the seed's `uv`, then the stretch of the spine
+/// it is rolled off on ([`RolledOff::on`], format version 29): whether it has a lower bound
+/// and, if so, the bound, then the same for the upper.
 fn put_lead<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
     lead.surface.put(w)?;
     lead.seam.put(w)?;
     w.f64(lead.span[0])?;
     w.f64(lead.span[1])?;
+    crate::geom::put_sense(w, lead.fin);
     w.f64(lead.seed.x)?;
     w.f64(lead.seed.y)?;
-    w.bool(lead.past.is_some());
-    if let Some((joint, after)) = lead.past {
-        w.f64(joint)?;
-        w.bool(after);
+    for bound in lead.on {
+        w.bool(bound.is_some());
+        if let Some(t) = bound {
+            w.f64(t)?;
+        }
     }
     Ok(())
 }
 
-/// The face rolled off [`put_lead`] wrote; an inverted seam interval is refused
-/// ([`ReadCause::BadInterval`]).
-fn take_lead<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
+/// The most leads in one chain ([`RolledOff::before`]) a record is read with: a roll-on
+/// chains at most eight pieces (scx-blend's `MOST_PIECES`), each one lead more; a longer
+/// chain is refused ([`ReadCause::TooMany`]) before anything is read of it.
+const MOST_LEADS: u32 = 16;
+
+/// One entry of a support's leads (row `PF1992`): the length of its chain
+/// ([`RolledOff::before`]; 1 where the spine's point lies on its face), then each lead
+/// outermost first ([`put_lead`]), each followed by whether a vertex follows
+/// ([`RolledOff::vertex`]) and, if so, its spine parameter and end. A chain past
+/// [`MOST_LEADS`] is refused ([`WriteCause::TooMany`], t2 1218zzBX): its reader refuses it,
+/// so written it would be a record that does not read back. Collecting stops at the lead
+/// past the cap.
+fn put_chain<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
+    let mut chain = vec![lead];
+    while let Some(earlier) = chain.last().and_then(|l| l.before.as_deref()) {
+        chain.push(earlier);
+        if u32::try_from(chain.len()).map_or(true, |n| n > MOST_LEADS) {
+            return Err(WriteError::new(
+                w.at(),
+                WriteCause::TooMany {
+                    count: chain.len(),
+                    limit: MOST_LEADS,
+                },
+            ));
+        }
+    }
+    w.count(chain.len())?;
+    for l in chain {
+        put_lead(w, l)?;
+        w.bool(l.vertex.is_some());
+        if let Some(v) = l.vertex {
+            w.f64(v.t)?;
+            w.bool(v.at_end);
+        }
+    }
+    Ok(())
+}
+
+/// The chain [`put_chain`] wrote, its leads linked innermost first; a chain longer than
+/// [`MOST_LEADS`] or of no lead is refused ([`ReadCause::TooMany`], [`ReadCause::Truncated`]).
+fn take_chain<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
+    let at = r.at();
+    let count = r.u32()?;
+    if count > MOST_LEADS {
+        return Err(ReadError::new(
+            at,
+            ReadCause::TooMany {
+                count,
+                limit: MOST_LEADS,
+            },
+        ));
+    }
+    let mut leads = Vec::new();
+    for _ in 0..count {
+        let mut lead = take_lead(r)?;
+        if r.bool()? {
+            lead.vertex = Some(SeamVertex {
+                t: r.f64()?,
+                at_end: r.bool()?,
+            });
+        }
+        leads.push(lead);
+    }
+    let mut inner: Option<RolledOff> = None;
+    while let Some(mut lead) = leads.pop() {
+        lead.before = inner.take().map(Arc::new);
+        inner = Some(lead);
+    }
+    inner.ok_or_else(|| ReadError::new(at, ReadCause::Truncated))
+}
+
+/// A face rolled off as format versions 21 to 33 wrote it: as [`put_lead`] with no side of the
+/// seam, then the seed, then whether it is rolled off past a joint only and, if so, the joint's
+/// spine parameter and whether past means after it. The side it stands with here is not the
+/// record's ([`sided`] sets it).
+fn take_unsided<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
+    let (surface, seam, span) = take_seam(r)?;
+    let seed = Point2::new(r.f64()?, r.f64()?);
+    let mut on = [None; 2];
+    if r.bool()? {
+        let joint = r.f64()?;
+        on = if r.bool()? {
+            [Some(joint), None]
+        } else {
+            [None, Some(joint)]
+        };
+    }
+    Ok(RolledOff {
+        surface: Arc::new(surface),
+        seam,
+        span,
+        fin: Sense::Forward,
+        seed,
+        on,
+        vertex: None,
+        before: None,
+    })
+}
+
+/// The surface rolled off, the seam's curve and its interval, as every version wrote them.
+fn take_seam<R: Source>(r: &mut R) -> Result<(Surface, Curve, [f64; 2]), ReadError> {
     let surface = Surface::take(r)?;
     let seam = Curve::take(r)?;
     let at = r.at();
@@ -355,111 +648,151 @@ fn take_lead<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
     if span[0] > span[1] {
         return Err(ReadError::new(at, ReadCause::BadInterval));
     }
+    Ok((surface, seam, span))
+}
+
+/// The face rolled off [`put_lead`] wrote; an inverted seam interval or stretch is refused
+/// ([`ReadCause::BadInterval`]).
+fn take_lead<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
+    let (surface, seam, span) = take_seam(r)?;
+    let fin = crate::geom::take_sense(r)?;
     let seed = Point2::new(r.f64()?, r.f64()?);
-    let past = if r.bool()? {
-        Some((r.f64()?, r.bool()?))
-    } else {
-        None
-    };
+    let at = r.at();
+    let mut on = [None; 2];
+    for bound in &mut on {
+        if r.bool()? {
+            *bound = Some(r.f64()?);
+        }
+    }
+    if matches!(on, [Some(lo), Some(hi)] if lo > hi) {
+        return Err(ReadError::new(at, ReadCause::BadInterval));
+    }
     Ok(RolledOff {
         surface: Arc::new(surface),
         seam,
         span,
+        fin,
         seed,
-        past,
+        on,
+        vertex: None,
+        before: None,
     })
 }
 
 /// The size's tag and its length in millimetres (two for [`Size::Offsets`],
-/// [`Size::Setbacks`] and [`Size::Chords`]; for a
+/// [`Size::Setbacks`] and [`Size::Chords`], the last followed by the ends it narrows to where
+/// there is one, [`Blend::narrows`]; for a
 /// [`Size::Law`] its measure, origin, scale and values).
-impl Record for Size {
-    fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
-        match *self {
-            Self::Constant(l) => {
-                w.tag(SizeTag::Constant);
-                w.f64(l.mm())
-            }
-            Self::ChordWidth(l) => {
-                w.tag(SizeTag::ChordWidth);
-                w.f64(l.mm())
-            }
-            Self::Offsets([a, b]) => {
-                w.tag(SizeTag::Offsets);
-                w.f64(a.mm())?;
-                w.f64(b.mm())
-            }
-            Self::Setbacks([a, b]) => {
-                w.tag(SizeTag::Setbacks);
-                w.f64(a.mm())?;
-                w.f64(b.mm())
-            }
-            Self::Chords([a, b]) => {
-                w.tag(SizeTag::Chords);
-                w.f64(a.mm())?;
-                w.f64(b.mm())
-            }
-            Self::Law(ref law) => {
-                w.tag(match (law.round(), law.arc_length().is_some()) {
-                    (LawRound::CrossSection, false) => SizeTag::Law,
-                    (LawRound::RollingBall, false) => SizeTag::BallLaw,
-                    (LawRound::CrossSection, true) => SizeTag::LawAlong,
-                    (LawRound::RollingBall, true) => SizeTag::BallLawAlong,
-                });
-                w.tag(match law.measure() {
-                    Measure::Radius => MeasureTag::Radius,
-                    Measure::ChordWidth => MeasureTag::ChordWidth,
-                });
-                w.f64(law.origin())?;
-                w.f64(law.scale())?;
-                w.count(law.values().len())?;
-                for v in law.values() {
-                    w.f64(*v)?;
-                }
-                match law.arc_length() {
-                    Some(map) => put_map(w, map),
-                    None => Ok(()),
-                }
-            }
-            #[allow(unreachable_patterns)]
-            _ => Err(no_record(w, "blend_size")),
+fn put_size<S: Sink>(w: &mut S, blend: &Blend) -> Result<(), WriteError> {
+    match *blend.size() {
+        Size::Constant(l) => {
+            w.tag(SizeTag::Constant);
+            w.f64(l.mm())
         }
+        Size::ChordWidth(l) => {
+            w.tag(SizeTag::ChordWidth);
+            w.f64(l.mm())
+        }
+        Size::Offsets([a, b]) => {
+            w.tag(SizeTag::Offsets);
+            w.f64(a.mm())?;
+            w.f64(b.mm())
+        }
+        Size::Setbacks([a, b]) => {
+            w.tag(SizeTag::Setbacks);
+            w.f64(a.mm())?;
+            w.f64(b.mm())
+        }
+        Size::Chords([a, b]) => {
+            let ends = match blend.narrows() {
+                [false, false] => None,
+                [true, false] => Some(EndsTag::Lower),
+                [false, true] => Some(EndsTag::Upper),
+                [true, true] => Some(EndsTag::Both),
+            };
+            w.tag(ends.map_or(SizeTag::Chords, |_| SizeTag::ChordsNarrowing));
+            w.f64(a.mm())?;
+            w.f64(b.mm())?;
+            if let Some(ends) = ends {
+                w.tag(ends);
+            }
+            Ok(())
+        }
+        Size::Law(ref law) => {
+            w.tag(match (law.round(), law.arc_length().is_some()) {
+                (LawRound::CrossSection, false) => SizeTag::Law,
+                (LawRound::RollingBall, false) => SizeTag::BallLaw,
+                (LawRound::CrossSection, true) => SizeTag::LawAlong,
+                (LawRound::RollingBall, true) => SizeTag::BallLawAlong,
+            });
+            w.tag(match law.measure() {
+                Measure::Radius => MeasureTag::Radius,
+                Measure::ChordWidth => MeasureTag::ChordWidth,
+            });
+            w.f64(law.origin())?;
+            w.f64(law.scale())?;
+            w.count(law.values().len())?;
+            for v in law.values() {
+                w.f64(*v)?;
+            }
+            match law.arc_length() {
+                Some(map) => put_map(w, map),
+                None => Ok(()),
+            }
+        }
+        #[allow(unreachable_patterns)]
+        _ => Err(no_record(w, "blend_size")),
     }
+}
 
-    fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
-        let at = r.at();
-        let kind: SizeTag = r.tag()?;
-        let mm = Length::from_mm;
-        Ok(match kind {
-            SizeTag::Constant => Self::Constant(mm(r.f64()?)),
-            SizeTag::ChordWidth => Self::ChordWidth(mm(r.f64()?)),
-            SizeTag::Offsets => {
-                let a = mm(r.f64()?);
-                Self::Offsets([a, mm(r.f64()?)])
+/// The size [`put_size`] wrote and the ends it narrows to, of a blend whose supports the versions
+/// `supports` wrote; a kind the header's version did not write is refused ([`ReadCause::BadTag`]),
+/// and one none of `supports` did ([`one_writer`]).
+fn take_size<R: Source>(r: &mut R, supports: Written) -> Result<(Size, [bool; 2]), ReadError> {
+    let mut narrows = [false; 2];
+    let at = r.at();
+    let kind: SizeTag = r.tag()?;
+    let written = kind.written().check(r, kind, at)?;
+    one_writer(supports, written, SizeTag::RECORD, at)?;
+    let mm = Length::from_mm;
+    let size = match kind {
+        SizeTag::Constant => Size::Constant(mm(r.f64()?)),
+        SizeTag::ChordWidth => Size::ChordWidth(mm(r.f64()?)),
+        SizeTag::Offsets => {
+            let a = mm(r.f64()?);
+            Size::Offsets([a, mm(r.f64()?)])
+        }
+        SizeTag::Setbacks => {
+            let a = mm(r.f64()?);
+            Size::Setbacks([a, mm(r.f64()?)])
+        }
+        SizeTag::Chords | SizeTag::ChordsNarrowing => {
+            let a = mm(r.f64()?);
+            let size = Size::Chords([a, mm(r.f64()?)]);
+            if kind == SizeTag::ChordsNarrowing {
+                narrows = match r.tag()? {
+                    EndsTag::Lower => [true, false],
+                    EndsTag::Upper => [false, true],
+                    EndsTag::Both => [true; 2],
+                };
             }
-            SizeTag::Setbacks => {
-                let a = mm(r.f64()?);
-                Self::Setbacks([a, mm(r.f64()?)])
-            }
-            SizeTag::Chords => {
-                let a = mm(r.f64()?);
-                Self::Chords([a, mm(r.f64()?)])
-            }
-            // format version 20 wrote no support's lead, so its supports may stand for
-            // another definition than the one built (row PF5550): refused, not guessed
-            SizeTag::UnledChords => return Err(ReadError::new(at, ReadCause::UnledChords)),
-            SizeTag::Law => Self::Law(take_law(r, LawRound::CrossSection)?),
-            SizeTag::BallLaw => Self::Law(take_law(r, LawRound::RollingBall)?),
-            SizeTag::LawAlong => {
-                let law = take_law(r, LawRound::CrossSection)?;
-                Self::Law(law.along(Arc::new(take_map(r)?)))
-            }
-            SizeTag::BallLawAlong => {
-                let law = take_law(r, LawRound::RollingBall)?;
-                Self::Law(law.along(Arc::new(take_map(r)?)))
-            }
-        })
-    }
+            size
+        }
+        // format version 20 wrote no support's lead, so its supports may stand for
+        // another definition than the one built (row PF5550): refused, not guessed
+        SizeTag::UnledChords => return Err(ReadError::new(at, ReadCause::UnledChords)),
+        SizeTag::Law => Size::Law(take_law(r, LawRound::CrossSection)?),
+        SizeTag::BallLaw => Size::Law(take_law(r, LawRound::RollingBall)?),
+        SizeTag::LawAlong => {
+            let law = take_law(r, LawRound::CrossSection)?;
+            Size::Law(law.along(Arc::new(take_map(r)?)))
+        }
+        SizeTag::BallLawAlong => {
+            let law = take_law(r, LawRound::RollingBall)?;
+            Size::Law(law.along(Arc::new(take_map(r)?)))
+        }
+    };
+    Ok((size, narrows))
 }
 
 /// A law's arc-length map (row PF5833): its interval, `s0` and scale, and its table, a
@@ -593,21 +926,26 @@ impl Record for Blend {
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
         let at = r.at();
-        let blend = take_fields(r)?;
+        let (blend, unsided) = take_blend(r)?;
         stood(&blend, None, at)?;
-        Ok(blend)
+        let run = unbounded_run(&blend);
+        Ok(sided(blend, unsided, run))
     }
 }
 
-/// The blend [`put_fields`] wrote.
-fn take_fields<R: Source>(r: &mut R) -> Result<Blend, ReadError> {
-    let a = Support::take(r)?;
-    let b = Support::take(r)?;
+/// A [`Blend`], and where a support of it was recorded with no side of its leads' seams
+/// ([`take_support`]). Where one was, no lead of the blend has its side recorded, whatever the
+/// header or without one ([`one_writer`]), so [`sided`] sets none that was read.
+fn take_blend<R: Source>(r: &mut R) -> Result<(Blend, Option<usize>), ReadError> {
+    let (a, b) = (take_support(r)?, take_support(r)?);
+    let supports = one_writer(a.written, b.written, SideTag::RECORD, b.at)?;
+    let unsided = a.unsided.or(b.unsided);
     let spine = Curve::take(r)?;
     let at = r.at();
-    let size = Size::take(r)?;
+    let (size, narrows) = take_size(r, supports)?;
     let section = Section::take(r)?;
-    Blend::new([a, b], spine, size, section)
+    Blend::new([a.support, b.support], spine, size, section)
+        .map(|blend| (blend.narrowing_to(narrows), unsided))
         .map_err(|e| ReadError::new(at, ReadCause::Blend(Box::new(e))))
 }
 
@@ -617,7 +955,7 @@ fn put_fields<S: Sink>(w: &mut S, blend: &Blend) -> Result<(), WriteError> {
     a.put(w)?;
     b.put(w)?;
     blend.spine().own().put(w)?;
-    blend.size().put(w)?;
+    put_size(w, blend)?;
     blend.section().put(w)
 }
 
@@ -668,6 +1006,7 @@ fn respined(blend: Blend, pieces: Option<Pieces>, at: usize) -> Result<Blend, Re
         blend.size().clone(),
         blend.section(),
     )
+    .map(|b| b.narrowing_to(blend.narrows()))
     .map_err(refused)
 }
 
@@ -932,7 +1271,8 @@ fn take_parts<R: Source>(
     pieces: Option<Pieces>,
 ) -> Result<Surface, ReadError> {
     let at_blend = r.at();
-    let blend = respined(take_fields(r)?, pieces, at_blend)?;
+    let (blend, unsided) = take_blend(r)?;
+    let blend = respined(blend, pieces, at_blend)?;
     r.line();
     let tolerance = r.f64()?;
     let fit = match r.tag()? {
@@ -974,6 +1314,11 @@ fn take_parts<R: Source>(
             r.bool()?
         }
     };
+    let run = parts
+        .revolved
+        .unwrap_or_else(|| parts.net.knot_vector(ParamAxis::U).domain());
+    let run = [run.min(), run.max()];
+    parts.blend = sided(parts.blend, unsided, run);
     let across = if across {
         let (lo, hi) = (r.f64()?, r.f64()?);
         Some(Extent1d::new(lo, hi).ok_or_else(|| face_refused(at)(ProceduralError::NotFinite))?)
@@ -993,9 +1338,10 @@ fn take_parts<R: Source>(
 /// certified run; a net sampled, closed at a tangent end, joined or widened reads back as
 /// another one or is refused, which is why version 3 stores it.
 pub(crate) fn take_rebuilt<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
-    let blend = Blend::take(r)?;
+    let (blend, unsided) = take_blend(r)?;
     r.line();
     let (t0, t1, tolerance) = (r.f64()?, r.f64()?, r.f64()?);
+    let blend = sided(blend, unsided, [t0, t1]);
     let at_fit = r.at();
     let (code, bound) = (r.u8()?, r.f64()?);
     r.line();

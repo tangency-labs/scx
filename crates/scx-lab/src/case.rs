@@ -278,6 +278,29 @@ impl Overflow {
     }
 }
 
+/// What closes a round's end where the face its edge ends on stops at the wall
+/// (`#{ surface: "tangent" | "follow" }`): scx's `scx_blend::SurfaceExtension`. The pin always
+/// follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extension {
+    /// The face's tangent plane at the wall.
+    Tangent,
+    /// The face's own surface carried on.
+    Follow,
+}
+
+impl Extension {
+    /// The law a script names.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "tangent" => Some(Self::Tangent),
+            "follow" => Some(Self::Follow),
+            _ => None,
+        }
+    }
+}
+
 /// One shape of the recipe. Operands are earlier nodes, by index.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
@@ -334,16 +357,28 @@ pub enum Node {
         kind: BlendKind,
         /// The radius or chamfer distance.
         size: f64,
+        /// A round's own radius for each selection of `from`, all in one blend (PF8694); none
+        /// where `size` is every selection's. An edge two selections pick takes the first's.
+        sizes: Vec<f64>,
         /// The overflow law asked, else each kernel's default (both keep the edges).
         overflow: Option<Overflow>,
         /// What the blend does at a wall's foot inside its band, else scx's default (it stops).
         wall_foot: Option<Foot>,
+        /// The surface extension asked, else scx's default (the pin has one law, follow).
+        extension: Option<Extension>,
+        /// One plane in place of a flat both of whose edges are chamfered wider than it, and of its
+        /// two edges, where the default is a ridge (`#{ one_plane: true }`: scx's
+        /// `scx_blend::ChamfersMeet`, PF8849). The pin has no such choice and builds the ridge.
+        one_plane: bool,
         /// A round's radius law along its edges, `size` its radius at the start
         /// ([`crate::law`], PF6354); none for a constant size.
         law: Option<crate::law::Law>,
         /// How far back along its edges every corner of three or more of them is set
         /// (PF6565), else each kernel's default.
         setback: Option<f64>,
+        /// Whether a corner of two of them beside an edge that stays sharp is set back and
+        /// filled (row PF8521), else each kernel's default (a mitre).
+        turns_set_back: bool,
     },
     /// A tapered extrusion of a profile ([`crate::taper`]).
     Tapered(crate::taper::Tapered),
@@ -353,10 +388,14 @@ pub enum Node {
     Raised(crate::extruded::Raised),
     /// A loft from one profile to another ([`crate::loft`]).
     Loft(crate::loft::Loft),
+    /// A loft through two or more profiles held to guide rails ([`crate::railed`]).
+    Railed(crate::railed::Railed),
     /// A profile swept along a path, twisted and scaled ([`crate::swept`], PF6366).
     Swept(crate::swept::Swept),
     /// A profile turned the whole way round an axis ([`crate::revolved`], PF7134).
     Revolved(crate::revolved::Revolved),
+    /// Faces of a shape moved along their normals ([`crate::push`], PF7643).
+    Pushed(crate::push::Pushed),
     /// A copy of a shape turned about a line ([`crate::revolved::Turned`], PF7134).
     Turned(crate::revolved::Turned),
     /// An open sheet, a path pulled straight sideways ([`crate::sheet`], PF6665).
@@ -380,11 +419,20 @@ pub enum Node {
         /// The point the piece kept is at.
         at: [f64; 3],
     },
+    /// A body hollowed to a wall ([`crate::hollow::Shell`], PF7686).
+    Shell(crate::hollow::Shell),
+    /// Faces of a body drafted ([`crate::hollow::Draft`], PF7687).
+    Draft(crate::hollow::Draft),
 }
 
 /// Which edges of its body a blend takes, chosen by the faces they bound.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edges {
+    /// The edges of the blended body at these points ([`crate::hollow::edges_at`], PF7686).
+    At {
+        /// A point on each edge.
+        points: Vec<[f64; 3]>,
+    },
     /// `between(a, b)`: those between a face side `a` picks and a face side `b` picks
     /// ([`Pick`]: a shape's primitives' faces, or one named face of a primitive).
     Between(Pick, Pick),
@@ -564,6 +612,8 @@ impl Edges {
         match *self {
             Self::Between(a, b) => vec![a.node(), b.node()],
             Self::Side { ref of, .. } => of.shapes(),
+            // chosen on the blended body itself
+            Self::At { .. } => Vec::new(),
             Self::InPlane { of, .. }
             | Self::Meeting { of, .. }
             | Self::Bent { of, .. }
@@ -661,13 +711,18 @@ pub struct Expect {
     pub edges: Option<usize>,
     /// The vertex count.
     pub vertices: Option<usize>,
+    /// The count of solids it is: its lumps ([`Brep::lumps`](scx_brep::Brep::lumps)).
+    pub solids: Option<usize>,
+    /// Its volume and the allowance it is known to, in mm³: a figure derived outside both
+    /// kernels, never one of theirs.
+    pub volume: Option<(f64, f64)>,
     /// A variable round's rails gate ([`crate::law`], PF6354): the shape is a round with a law.
     pub rails: Option<crate::law::Rails>,
     /// A corner's tangency gate (PF7097).
     pub smooth: Option<SmoothNear>,
-    /// How many of its edges lie inside one smooth surface (PF7701): proved G2 by
-    /// [`scx_bodyq::join`] at the tolerances SolidCraft hides an edge by, every other edge
-    /// proved a crease. An edge proved neither fails it.
+    /// How many of its curve edges are proved G2 (PF7701), by [`scx_bodyq::join`] at the
+    /// tolerances SolidCraft hides an edge by, with no crease above 1e-9 rad witnessed on them;
+    /// every other one has to be proved a crease. An edge proved neither fails it.
     pub seams: Option<usize>,
     /// Why the shape is held to less than its case's full gate (PF6354): shown with the
     /// report, never a failure.
@@ -782,6 +837,7 @@ impl Case {
                     | Node::Extruded(_)
                     | Node::Raised(_)
                     | Node::Loft(_)
+                    | Node::Railed(_)
                     | Node::Swept(_)
                     | Node::Revolved(_)
                     | Node::Sheet(_),
@@ -794,6 +850,9 @@ impl Case {
                 }
                 Some(Node::Blend { body, .. }) => todo.push(*body),
                 Some(Node::Turned(t)) => todo.push(t.body),
+                Some(Node::Shell(s)) => todo.push(s.body),
+                Some(Node::Draft(d)) => todo.push(d.body),
+                Some(Node::Pushed(p)) => todo.push(p.body),
                 None => {}
             }
         }
@@ -852,7 +911,7 @@ impl Case {
     }
 
     /// The node whose inputs the NURBS switch converts and those inputs, once each in order:
-    /// the shown shape and its operands (a Boolean's, a trim's or a split's two, a blend's body). `None` for a
+    /// the shown shape and its operands (a Boolean's, a trim's or a split's two, a blend's, a shell's, a draft's or a push's body). `None` for a
     /// primitive or a turned copy shown, or no shape: there is no final operation to run on NURBS inputs.
     #[must_use]
     pub fn final_operation(&self) -> Option<(usize, Vec<usize>)> {
@@ -865,6 +924,9 @@ impl Case {
             }
             Node::Trim { body, tool, .. } | Node::Split { body, tool, .. } => vec![*body, *tool],
             Node::Blend { body, .. } => vec![*body],
+            Node::Shell(s) => vec![s.body],
+            Node::Draft(d) => vec![d.body],
+            Node::Pushed(p) => vec![p.body],
             Node::Cylinder { .. }
             | Node::Sphere { .. }
             | Node::Torus { .. }
@@ -873,6 +935,7 @@ impl Case {
             | Node::Extruded(_)
             | Node::Raised(_)
             | Node::Loft(_)
+            | Node::Railed(_)
             | Node::Swept(_)
             | Node::Revolved(_)
             | Node::Turned(_)

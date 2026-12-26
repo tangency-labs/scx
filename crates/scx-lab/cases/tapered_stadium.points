@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point design
   note The design: bosses 10 past the stadium's top, exact tangent lines. Both kernels: 8 faces, no sliver.
@@ -34,7 +34,7 @@ point flush
   param side right
   param size 1.0
   param split none
-  pin {"area":2928.6793867743763,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":8612.288449276672}
+  pin {"area":2928.6793867743763,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":8612.288449276673}
   expect match
 
 point tall
@@ -144,7 +144,7 @@ point above
   param side right
   param size 1.0
   param split none
-  pin {"area":3929.0608690054996,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":13358.568704980547}
+  pin {"area":3929.0608690055005,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":13358.568704980553}
   expect match
 
 point round
@@ -198,7 +198,7 @@ point round_flush
   param side right
   param size 1.0
   param split none
-  pin {"area":2887.3161547229142,"edges":25,"faces":12,"outcome":"valid","rank":4,"vertices":15,"volume":8592.008161965026}
+  pin {"area":2887.3161547229147,"edges":25,"faces":12,"outcome":"valid","rank":4,"vertices":15,"volume":8592.008161965025}
   expect match
 
 point design_fillet1

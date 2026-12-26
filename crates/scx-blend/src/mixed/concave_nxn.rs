@@ -642,6 +642,7 @@ pub(crate) fn corner(
         None => (lay(all, true)?, Filling::Pin),
     };
     let pin = matches!(filling, Filling::Pin);
+    let ring = matches!(filling, Filling::Ring(_));
     let Laid {
         pcs: [pc_k, pc_a, pc_b],
         sides: [side_k, side_a, side_b],
@@ -778,6 +779,11 @@ pub(crate) fn corner(
         over: unit,
     };
     Ok(Solved {
+        shape: if ring {
+            crate::made_corner::CornerShape::RollingBall
+        } else {
+            crate::made_corner::CornerShape::MixedPatch
+        },
         faces: vec![CornerFace {
             vertex: v,
             surface: face,
@@ -894,7 +900,7 @@ fn pin_face(
         FillBlend::Homogeneous,
     )
     .map_err(patch)?;
-    let face = tangent_to_sides(&srf, &on).map_err(patch)?;
+    let face = tangent_to_sides(&srf, &on, crate::MixedPatch::Current).map_err(patch)?;
     Ok(Surface::Nurbs(Arc::new(face)))
 }
 
@@ -2113,7 +2119,7 @@ impl NetEnd {
 /// A mate's parameter is not found by inverting its point again (PF2388): that lands within
 /// rounding of the start's, but where it is not the same to the bit the side is no longer a
 /// constant-`u` line ([`in_params`]), and its image and the corner face built from it differ
-/// (`a_concave_nxn_corner_with_a_rail_leaving_past_it_on_a_cylinder_takes_the_pins_fill`: one
+/// (`a_concave_nxn_corner_with_a_rail_leaving_past_it_on_a_cylinder_is_the_rolled_ball`: one
 /// corner face of four mirror images had area 4.84454438 for the others' 4.84400619).
 pub(crate) fn net_patch(
     f: &BlendFace,
@@ -3255,13 +3261,14 @@ mod tests {
             rails: [rail(0, o0, 0.0), rail(1, o1, 1.0)],
             ends: [end.clone(), end],
             turned: [None, None],
-            ends_owed: [[None; 2]; 2],
-            side_meet: [None; 2],
+            ends_owed: crate::geom::EndSlots::default(),
+            meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
             moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
+            later: Vec::new(),
         }
     }
 

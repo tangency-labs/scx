@@ -71,3 +71,7 @@ fuselage, one NURBS wall of sixty-one sections between two planar caps.
 radius 1 disc square to the axis at radius 10, screwed 0.78 turns at a lead of 0.5. Its two
 walls meet at rims about 0.016 mm apart, turning from the axis's direction to radial within a
 hundredth of a millimetre: a knife edge far finer than the display chord. Built by scx.
+
+`touching_bevel.txt` and `touching_bevel_narrow.txt` are a cylinder of radius 10 and height 17 cut by
+a cone at 45 degrees, a bevel 0.75 and 0.2 wide, moved sideways until its inner rim touches the
+cylinder's wall. The narrow one is moved 0.103 of a turn round, its contact off both seams.

@@ -33,9 +33,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{ShellSide, shell_box, shell_side};
+use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, ShellId, VertexId};
 use scx_mass::{Sign, SignedVolume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Point3;
 
@@ -96,6 +98,133 @@ pub(crate) fn nested(
         }
     }
     Ok(())
+}
+
+/// What [`shells_placed`] finds of the shells of a body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placed {
+    /// Each lies on its region's side of the region's other shells.
+    Well,
+    /// This one is proved not to: a closed cavity left standing in a hole that grew past it, or
+    /// outside the skin that shrank past it.
+    Wrong(ShellId),
+    /// None is proved wrong, and this one's side, or its region's skin, is not settled.
+    Open(ShellId),
+}
+
+/// Whether each shell of `body` lies on its region's side of the region's other shells, as
+/// [`contract`](crate::contract) asks. The faces of shells that do not are not beside each
+/// other and need not cross, so no search of the pairs of faces finds it.
+///
+/// A ray that ends on the region's own side of a shell does not tell a skin from a cavity's
+/// lining, seen from outside the cavity. So a bounded region's skin is found first ([`skin_of`])
+/// and every other shell must be seen from inside it; of two linings a point of one only must
+/// not be past the other.
+///
+/// Reads nothing of a region of one shell, and asks no side of a sheet, which has none.
+///
+/// # Errors
+///
+/// The budget spent and the stop flag. Any other failure leaves its pair [`Placed::Open`] and
+/// the rest are asked.
+pub fn shells_placed(
+    body: &Brep,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Placed, ContractError> {
+    let mut open = None;
+    for region in body.regions() {
+        // A shell of wires or a point alone has no side to lie on the wrong one of.
+        let shells: Vec<ShellId> = region
+            .shells()
+            .filter(|s| s.faces().next().is_some())
+            .map(scx_brep::Shell::id)
+            .collect();
+        if shells.len() < 2 {
+            continue;
+        }
+        let skin = if region.is_outside() {
+            None
+        } else {
+            let skin = skin_of(body, &shells, budget, cx)?;
+            if skin.is_none() {
+                open = open.or_else(|| shells.first().copied());
+            }
+            skin
+        };
+        let mut boxes: BTreeMap<ShellId, Option<Extent3d>> = BTreeMap::new();
+        for &s in &shells {
+            boxes.insert(
+                s,
+                settled(shell_box(body, s).map_err(ContractError::Nest))?.flatten(),
+            );
+        }
+        for &y in shells.iter().filter(|&&y| parts(body, y)) {
+            for &x in shells.iter().filter(|&&x| x != y) {
+                let side = match (
+                    boxes.get(&x).copied().flatten(),
+                    boxes.get(&y).copied().flatten(),
+                ) {
+                    (Some(bx), Some(by)) if bx.intersect(by).is_none() => {
+                        Some(ShellSide::Unbounded)
+                    }
+                    _ => settled(side_of(body, x, y, budget, cx.stop))?,
+                };
+                match side {
+                    Some(ShellSide::Of(r)) if r != region.id() => return Ok(Placed::Wrong(x)),
+                    Some(ShellSide::Unbounded) if skin == Some(y) => return Ok(Placed::Wrong(x)),
+                    Some(_) => {}
+                    None => open = open.or(Some(x)),
+                }
+            }
+        }
+    }
+    Ok(open.map_or(Placed::Well, Placed::Open))
+}
+
+/// Whether shell `s` parts its region from another, as a sheet's does not.
+fn parts(body: &Brep, s: ShellId) -> bool {
+    body.shell(s).is_some_and(|s| {
+        s.faces()
+            .any(|(f, side)| f.shell(side.other()).region().id() != s.region().id())
+    })
+}
+
+/// The skin of a bounded region of the shells `shells`: the one with the outside across it, as
+/// the outside lies in no cavity; else the one whose certified volume is positive. `None` where
+/// neither tells.
+fn skin_of(
+    body: &Brep,
+    shells: &[ShellId],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<ShellId>, ContractError> {
+    let outer = shells.iter().copied().find(|&s| {
+        body.shell(s).is_some_and(|s| {
+            s.faces()
+                .any(|(f, side)| f.shell(side.other()).region().is_outside())
+        })
+    });
+    if outer.is_some() {
+        return Ok(outer);
+    }
+    for &s in shells {
+        let sign = scx_mass::net_volume_sign(body, s, cx.scratch, budget, cx.stop);
+        if settled(sign.map_err(ContractError::Mass))? == Some(Sign::Positive) {
+            return Ok(Some(s));
+        }
+    }
+    Ok(None)
+}
+
+/// `read`, `None` where it failed for a reason of its own: the budget and the stop flag end the
+/// caller's search too.
+fn settled<T>(read: Result<T, ContractError>) -> Result<Option<T>, ContractError> {
+    match read {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => Err(e),
+        Err(_) => Ok(None),
+    }
 }
 
 /// The side of `y` that shell `x` lies on, from the first of `x`'s points that decides.

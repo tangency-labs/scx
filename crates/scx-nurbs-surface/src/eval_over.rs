@@ -24,6 +24,37 @@ impl<const D: usize> NurbsSurface<D> {
     /// that is not finite gives [`Ranged::undefined`] in every coordinate.
     #[must_use]
     pub fn point_over<T: Ranged>(&self, uv: [T; 2], side: [Approach; 2]) -> [T; D] {
+        self.over_pieces(uv, side, |u, v, wide| {
+            if wide {
+                self.point_piece::<T, FULL>(u, v)
+            } else {
+                self.point_piece::<T, SMALL>(u, v)
+            }
+        })
+    }
+
+    /// `S(u, v) - o` over a scalar: the basis sums to one, so it is the sum over the control
+    /// points less `o`, each difference taken in `T`: of the stored `w P` less `w o` where there
+    /// are weights, the numbers [`NurbsSurface::point`] reads.
+    #[must_use]
+    pub fn point_less<T: Ranged>(&self, uv: [T; 2], side: [Approach; 2], o: [f64; D]) -> [T; D] {
+        self.over_pieces(uv, side, |u, v, wide| {
+            if wide {
+                self.piece_less::<T, FULL>(u, v, &o)
+            } else {
+                self.piece_less::<T, SMALL>(u, v, &o)
+            }
+        })
+    }
+
+    /// The join of `piece` over the pieces `uv` meets, each with the parameters clipped to it and
+    /// whether a degree asks for the wide scratch; undefined where one of them is.
+    fn over_pieces<T: Ranged>(
+        &self,
+        uv: [T; 2],
+        side: [Approach; 2],
+        piece: impl Fn((usize, T), (usize, T), bool) -> Option<[T; D]>,
+    ) -> [T; D] {
         let undefined = [T::undefined(); D];
         let [u, v] = uv;
         let (Some(us), Some(vs)) = (
@@ -36,12 +67,7 @@ impl<const D: usize> NurbsSurface<D> {
         let mut all: Option<[T; D]> = None;
         for &(su, u) in &us {
             for &(sv, v) in &vs {
-                let piece = if wide {
-                    self.point_piece::<T, FULL>((su, u), (sv, v))
-                } else {
-                    self.point_piece::<T, SMALL>((su, u), (sv, v))
-                };
-                let Some(p) = piece else {
+                let Some(p) = piece((su, u), (sv, v), wide) else {
                     return undefined;
                 };
                 all = Some(all.map_or(p, |acc| join(acc, p)));
@@ -113,6 +139,30 @@ impl<const D: usize> NurbsSurface<D> {
         let s = tensor(point, first, nu, nv)?;
         let [sw] = tensor(|i, j| w.get(i, j).map(|&x| [T::lift(x)]), first, nu, nv)?;
         Some(moved(s.map(|x| x / sw), o))
+    }
+
+    /// `S - o` on the pieces `(span u, span v)` ([`NurbsSurface::point_less`]).
+    fn piece_less<T: Ranged, const N: usize>(
+        &self,
+        (su, u): (usize, T),
+        (sv, v): (usize, T),
+        o: &[f64; D],
+    ) -> Option<[T; D]> {
+        let (p, q) = (self.degree(ParamAxis::U), self.degree(ParamAxis::V));
+        let nu: [T; N] = self.knot_vector(ParamAxis::U).values_over(su, u)?;
+        let nv: [T; N] = self.knot_vector(ParamAxis::V).values_over(sv, v)?;
+        let first = (su - p, sv - q);
+        let (nu, nv) = (nu.get(..=p)?, nv.get(..=q)?);
+        let Some((wp, w)) = self.weighted_points().zip(self.weights()) else {
+            let less = |i, j| Some(about(self.points().get(i, j)?, 1.0, Some(*o)));
+            return tensor(less, first, nu, nv);
+        };
+        // the stored `w P` less `w o`, as [`NurbsSurface::point`] sums it: a `P` divided out of
+        // it is rounded already, by its distance from the world's origin
+        let less = |i, j| Some(about(wp.get(i, j)?, *w.get(i, j)?, Some(*o)));
+        let s = tensor(less, first, nu, nv)?;
+        let [sw] = tensor(|i, j| w.get(i, j).map(|&x| [T::lift(x)]), first, nu, nv)?;
+        Some(s.map(|x| x / sw))
     }
 
     /// The local origin a box `uv` is evaluated about: the first control point of its piece,

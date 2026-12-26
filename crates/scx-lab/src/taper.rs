@@ -18,9 +18,11 @@
 //! list a straight side, PF7661), `ellipse(centre, [a, b][, breaks[, one_wall]])` (the ellipse of
 //! semi-axes `a` along x and `b` along y, a conic from each axis end to the next as SolidCraft's
 //! sketch holds it, cut again at the angles `breaks` and starting at the first of them, PF7701;
-//! `one_wall` true: a straight extrusion makes one wall of it, its seam at that start) or
+//! `one_wall` true: a straight extrusion makes one wall of it, its seam at that start),
 //! `ellipse_arcs([[centre, [a, b], from, to], ...])` (a closed outline of such arcs, each
-//! counter-clockwise from the angle `from` to `to`) and extrudes it with
+//! counter-clockwise from the angle `from` to `to`) or `closed_spline([[x, y], ...])` (the closed
+//! smooth cubic spline through the points, its parameter the chord length, PF7687) and extrudes
+//! it with
 //! `tapered(frame, profile, height, draft)`: `draft` degrees, positive narrowing the section
 //! upward (both kernels sign it so; SolidCraft's taper field writes the same narrowing as a
 //! negative angle). A disc's draft makes a frustum, a cone's wall about the frame's z axis
@@ -40,6 +42,9 @@
 //! |---|---|---|
 //! | `tapered(frame, disc / stadium, h, draft)` | `scx_taper::extrude` of the [`scx_planar::Region`], [`Corner::Extend`], span `0..h` | `solidcore_ops::sweep::extrude` of the curves along z, `h`, the draft in radians, `DraftCorner::Curvature`, capped, then the frame |
 //!
+//! `tapered(frame, profile, h, draft, corner)` names the rule at a sharp corner: `"extend"`, as
+//! without it, or `"tangent"` ([`Corner::Tangent`], `DraftCorner::Tangent`).
+//!
 //! Both kernels get the profile from [`Profile::pieces`], the same points to the bit.
 
 use rhai::{Array, Dynamic, Engine, EvalAltResult};
@@ -58,6 +63,13 @@ use crate::run::NotMade;
 /// A profile a tapered extrusion takes, in its frame's `x, y` plane.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Profile {
+    /// The closed smooth curve through `through` in order (PF7687), as SolidCraft's periodic
+    /// fit spline draws it: one cubic a span, all one curve, so its
+    /// extrusion with no draft has one wall.
+    ClosedSpline {
+        /// The points it passes through.
+        through: Vec<[f64; 2]>,
+    },
     /// The disc of `radius` about `centre`.
     Disc {
         /// The centre.
@@ -226,6 +238,17 @@ pub enum Piece {
     },
 }
 
+/// How a tapered extrusion closes a sharp corner of its profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CornerRule {
+    /// Each wall runs on as itself: only where every piece at a corner is a line or an arc.
+    #[default]
+    Extend,
+    /// The walls run on as their tangent planes: SolidCraft's rule for a profile with a corner
+    /// and a piece that is neither a line nor an arc.
+    Tangent,
+}
+
 /// A tapered extrusion of a profile, a primitive of the recipe.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tapered {
@@ -237,6 +260,8 @@ pub struct Tapered {
     pub height: f64,
     /// The walls' draft, degrees, positive narrowing upward.
     pub draft: f64,
+    /// How its sharp corners are closed.
+    pub corner: CornerRule,
 }
 
 /// The angle of `p - c`, radians in `(-pi, pi]`.
@@ -582,6 +607,43 @@ fn ellipse_pieces(arcs: &[EllipseArc]) -> Option<Vec<Piece>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// The pieces of a [`Profile::ClosedSpline`], counter-clockwise, one cubic from each point to
+/// the next; `None` where scx's closed fit refuses the points or they enclose no area (the
+/// sense is the polygon's through them).
+fn closed_spline(through: &[[f64; 2]]) -> Option<Vec<Piece>> {
+    let &first = through.first()?;
+    // signed area local to the first point, so it does not depend on the sketch's origin
+    let twice_area: f64 = through
+        .iter()
+        .zip(through.iter().skip(1))
+        .map(|(p, q)| (p[0] - first[0]) * (q[1] - first[1]) - (q[0] - first[0]) * (p[1] - first[1]))
+        .sum();
+    if twice_area == 0.0 || !twice_area.is_finite() {
+        return None;
+    }
+    // the fit takes a loop with its first point again at the end
+    let mut points: Vec<Point2> = through
+        .iter()
+        .chain(core::iter::once(&first))
+        .map(|q| Point2::new(q[0], q[1]))
+        .collect();
+    if twice_area < 0.0 {
+        points.reverse();
+    }
+    let fit = scx_planar::spline::fit_beziers(&points, scx_planar::spline::Closure::Closed).ok()?;
+    let xy = |q: Point2| [q.x, q.y];
+    Some(
+        fit.iter()
+            .map(|&[a, c1, c2, b]| Piece::Cubic {
+                start: xy(a),
+                c1: xy(c1),
+                c2: xy(c2),
+                end: xy(b),
+            })
+            .collect(),
+    )
+}
+
 /// The pieces of a [`Profile::SplinePolygon`], counter-clockwise; `None` for fewer than two
 /// corners or no point to pass through, two equal neighbours, a spline the fit refuses, or no
 /// area (the sense is the polygon's through the corners and the spline's points).
@@ -782,6 +844,7 @@ impl Profile {
             Self::SplinePolygon { corners, through } => spline_polygon(corners, through),
             Self::SplineSides { corners, through } => spline_sides(corners, through),
             Self::EllipseArcs { arcs, .. } => ellipse_pieces(arcs),
+            Self::ClosedSpline { through } => closed_spline(through),
             &Self::Disc {
                 centre,
                 radius,
@@ -927,7 +990,7 @@ pub(crate) fn segment(piece: Piece) -> Option<Segment> {
 }
 
 /// `t` built on scx in `frame` (its [`Tapered::at`]): the profile's region extruded from 0 to
-/// the height with [`Corner::Extend`]. A failure is node `node`'s, by the kernel's name:
+/// the height with its corner rule. A failure is node `node`'s, by the kernel's name:
 /// `lab_profile_degenerate` for a profile [`Profile::pieces`] refuses, the region's
 /// [`scx_planar::PlanarError`] or the taper's [`scx_taper::TaperError`].
 ///
@@ -949,9 +1012,16 @@ pub fn build(t: &Tapered, node: usize, frame: &Frame, cx: &mut Cx<'_>) -> Result
     let region = Region::new(segments, Vec::new(), cx.doc.resolution())
         .map_err(|e| named(e.kind().name(), e.name()))?;
     let span = Span::new(Length::ZERO, Length::from_mm(t.height));
-    let taper = Taper::new(t.draft.to_radians(), Corner::Extend);
+    let corner = match t.corner {
+        CornerRule::Extend => Corner::Extend,
+        CornerRule::Tangent => Corner::Tangent,
+    };
+    let taper = Taper::new(t.draft.to_radians(), corner);
     let joins = match &t.profile {
-        Profile::EllipseArcs { one_wall: true, .. } => vec![vec![true; pieces]],
+        // a closed spline's cubics are one curve: one wall with one seam, as SolidCraft joins them
+        Profile::EllipseArcs { one_wall: true, .. } | Profile::ClosedSpline { .. } => {
+            vec![vec![true; pieces]]
+        }
         _ => Vec::new(),
     };
     scx_taper::extrude_joined(&region, &joins, frame, span, taper, cx)
@@ -1048,7 +1118,7 @@ fn arcs(corners: &Array, sags: &Array, how: &rhai::Map) -> Fallible<Profile> {
 }
 
 /// Registers the profiles' script functions, `disc`, `stadium`, `waist`, `polygon`, `arcs`, `arc_polygon`,
-/// `spline_polygon`, `ellipse` and `ellipse_arcs` (module docs), and the
+/// `spline_polygon`, `ellipse`, `ellipse_arcs` and `closed_spline` (module docs), and the
 /// `Profile` type. `tapered` itself is registered with the other shapes (`script`).
 pub(crate) fn register(e: &mut Engine) {
     e.register_type_with_name::<Profile>("Profile");
@@ -1082,6 +1152,19 @@ pub(crate) fn register(e: &mut Engine) {
             })
             .collect::<Fallible<Vec<_>>>()?;
         checked(Profile::Polygon(corners), "polygon")
+    });
+    e.register_fn("closed_spline", |through: Array| -> Fallible<Profile> {
+        let through = through
+            .iter()
+            .map(|c| {
+                c.read_lock::<Array>()
+                    .ok_or_else(|| -> Box<EvalAltResult> {
+                        "closed_spline point: not [x, y]".into()
+                    })
+                    .and_then(|a| point(&a, "closed_spline point"))
+            })
+            .collect::<Fallible<Vec<_>>>()?;
+        checked(Profile::ClosedSpline { through }, "closed_spline")
     });
     e.register_fn("arcs", |corners: Array, sags: Array| {
         arcs(&corners, &sags, &rhai::Map::new())

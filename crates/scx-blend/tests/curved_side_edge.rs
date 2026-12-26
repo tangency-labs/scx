@@ -16,7 +16,8 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, InsertError, RollWhy, Size, blend_with};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
 use scx_check::{Class, Scope};
@@ -40,6 +41,8 @@ struct Block {
     doc: Document,
     body: Brep,
     edge: EdgeId,
+    /// The side's far edge, at y = 0, z = 0.
+    far: EdgeId,
 }
 
 /// The block, its side bowed out by `out` half way down: `y = -4 out s (1 - s)`, `s = z / 10`.
@@ -67,20 +70,48 @@ fn bowed(out: f64) -> Block {
     block(doc, body)
 }
 
-/// `body` with its edge from (0, 0, 10) along x.
+/// `body` with its edge from (0, 0, 10) along x and the one below it.
 fn block(doc: Document, body: Brep) -> Block {
-    let mid = Point3::new(20.0, 0.0, 10.0);
-    let edge = body
-        .edges()
-        .find(|e| match e.shape() {
-            EdgeShape::Curve { curve, interval } => {
-                (curve.point(interval.mid()) - mid).length() < 1e-6
-            }
-            EdgeShape::Collapsed => false,
-        })
+    let along = |z: f64| {
+        let mid = Point3::new(20.0, 0.0, z);
+        body.edges()
+            .find(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    (curve.point(interval.mid()) - mid).length() < 1e-6
+                }
+                EdgeShape::Collapsed => false,
+            })
+            .unwrap()
+            .id()
+    };
+    let (edge, far) = (along(10.0), along(0.0));
+    Block {
+        doc,
+        body,
+        edge,
+        far,
+    }
+}
+
+/// [`bowed`] with a pocket in its side, 4 deep from y = 0, x from 10 to 30, z from 3 to 7.
+fn slotted(out: f64) -> Block {
+    let b = bowed(out);
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&b.doc, &settings, &mut scratch, &stop, &NoTrace);
+    let q = [(-1.0, 3.0), (4.0, 3.0), (4.0, 7.0), (-1.0, 7.0)].map(|(y, z)| Point2::new(y, z));
+    let segs = q
+        .iter()
+        .zip(q.iter().cycle().skip(1))
+        .map(|(a, b)| Segment::line(*a, *b))
+        .collect();
+    let region = Region::new(segs, vec![], b.doc.resolution()).unwrap();
+    let frame = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+    let span = Span::new(Length::from_mm(10.0), Length::from_mm(30.0));
+    let tool = extrude(&region, &frame, span, cx).unwrap().body;
+    let body = boolean(&b.body, &tool, BooleanOp::Subtract, cx)
         .unwrap()
-        .id();
-    Block { doc, body, edge }
+        .body;
+    block(b.doc, body)
 }
 
 /// How far the crease of [`creased`] draws the `k`-th of a cubic's 7 control points out, of 1 at
@@ -243,21 +274,56 @@ fn crease(out: f64) -> impl Fn(f64) -> f64 {
     move |z| -out * (if z >= 5.0 { 10.0 - z } else { z }) / 5.0
 }
 
-/// The far edge is never passed unasked.
-fn refused(b: &Block, r: f64, what: &str) {
+/// The far edge is never passed unasked: the refusal names it, or the size that fits, smaller than
+/// the one asked. The size named, where it is.
+fn refused(b: &Block, r: f64, what: &str) -> Option<f64> {
+    let mut fit = None;
     for proofs in PROOFS {
         let got = b.rounded(r, proofs, EdgeOverflow::KeepEdges);
         println!("{what} r {r} {proofs:?}: {got:?}");
-        let e = got.expect_err(what);
-        assert!(
-            !matches!(e, InsertError::Exhausted(_) | InsertError::Stopped),
-            "{what} r {r} {proofs:?}: {e:?}"
-        );
+        match got.expect_err(what) {
+            InsertError::TooLarge { fits, .. } => {
+                assert!(
+                    0.0 < fits && fits < r,
+                    "{what} r {r} {proofs:?}: fits {fits}"
+                );
+                fit = Some(fits);
+            }
+            InsertError::Unrolled {
+                why: RollWhy::FarEdge { edge },
+                ..
+            } => assert_eq!(edge, b.far, "{what} r {r} {proofs:?}"),
+            e => panic!("{what} r {r} {proofs:?}: {e:?}"),
+        }
     }
+    fit
 }
 
-/// `r` built as `truth` leaves it, or refused where `may_refuse`.
-fn builds(b: &Block, r: f64, over: EdgeOverflow, truth: f64, may_refuse: bool, what: &str) {
+/// A refusal that is an answer, not a stop or a spent budget.
+fn an_answer(_: Proofs, e: &InsertError) -> bool {
+    !matches!(e, InsertError::Exhausted(_) | InsertError::Stopped)
+}
+
+/// The traced region is not made.
+fn traced_wall(_: Proofs, e: &InsertError) -> bool {
+    matches!(
+        e,
+        InsertError::Unrolled {
+            why: RollWhy::TracedWall { .. },
+            ..
+        }
+    )
+}
+
+/// `r` built as `truth` leaves it, or refused where `may_refuse` takes the refusal.
+fn builds(
+    b: &Block,
+    r: f64,
+    over: EdgeOverflow,
+    truth: f64,
+    may_refuse: fn(Proofs, &InsertError) -> bool,
+    what: &str,
+) {
     for proofs in PROOFS {
         let got = b.rounded(r, proofs, over);
         println!("{what} r {r} {over:?} {proofs:?}: {got:?} against {truth}");
@@ -266,7 +332,10 @@ fn builds(b: &Block, r: f64, over: EdgeOverflow, truth: f64, may_refuse: bool, w
                 (v - truth).abs() < 2e-3,
                 "{what} r {r} {over:?} {proofs:?}: {v} against {truth}"
             ),
-            Err(e) => assert!(may_refuse, "{what} r {r} {over:?} {proofs:?}: {e:?}"),
+            Err(e) => assert!(
+                may_refuse(proofs, &e) && an_answer(proofs, &e),
+                "{what} r {r} {over:?} {proofs:?}: {e:?}"
+            ),
         }
     }
 }
@@ -277,11 +346,24 @@ fn builds(b: &Block, r: f64, over: EdgeOverflow, truth: f64, may_refuse: bool, w
 fn a_round_wider_than_a_bowed_side_does_not_pass_the_far_edge_unasked() {
     for out in [0.05, -0.3] {
         let b = bowed(out);
-        refused(&b, 12.0, &format!("bow {out}"));
+        if let Some(fits) = refused(&b, 12.0, &format!("bow {out}")) {
+            let truth = pushed(bow(out), fits, 0.0);
+            let what = format!("bow {out}, the size named");
+            builds(
+                &b,
+                fits,
+                EdgeOverflow::KeepEdges,
+                truth,
+                |_, _| false,
+                &what,
+            );
+        }
         let past = pushed(bow(out), 12.0, -20.0);
         let what = format!("bow {out} past");
         // out by 0.05 the traced region is not always made (`TracedWall`)
-        builds(&b, 12.0, EdgeOverflow::RollPast, past, out > 0.0, &what);
+        let may: fn(Proofs, &InsertError) -> bool =
+            if out > 0.0 { traced_wall } else { |_, _| false };
+        builds(&b, 12.0, EdgeOverflow::RollPast, past, may, &what);
     }
 }
 
@@ -293,9 +375,64 @@ fn a_round_that_fits_a_bowed_side_is_built_under_both_settings() {
         for r in [4.0, 8.0] {
             let truth = pushed(bow(out), r, 0.0);
             for over in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
-                builds(&b, r, over, truth, false, &format!("bow {out}"));
+                builds(&b, r, over, truth, |_, _| false, &format!("bow {out}"));
             }
         }
+    }
+}
+
+/// The ball's foot is on the far edge at `r = 10 / (1 + s / sqrt(1 + s^2))`, `s` the bow's slope
+/// there: a hair under it is built, a hair over it is past the edge.
+#[test]
+fn a_round_a_hair_wider_than_a_bowed_side_is_past_the_far_edge() {
+    for out in [0.05, -0.3] {
+        let (b, s) = (bowed(out), 0.4 * out);
+        let limit = 10.0 / (1.0 + s / (1.0 + s * s).sqrt());
+        let r = limit * (1.0 - 1e-4);
+        let truth = pushed(bow(out), r, 0.0);
+        let what = format!("bow {out} under {limit}");
+        builds(&b, r, EdgeOverflow::KeepEdges, truth, |_, _| false, &what);
+        refused(&b, limit * (1.0 + 1e-4), &format!("bow {out} over {limit}"));
+    }
+}
+
+/// A pocket in the bowed side takes the ball's foot, 5 above the far edge: that edge is not passed,
+/// and the side is what it is without the pocket.
+#[test]
+fn a_foot_in_a_pocket_of_a_bowed_side_is_not_past_the_far_edge() {
+    let r = 5.0;
+    for out in [0.05, -0.3] {
+        let b = slotted(out);
+        let n = 4000;
+        let c = (0..=n)
+            .map(|k| 10.0 * f64::from(k) / f64::from(n))
+            .map(|z| bow(out)(z) + (r * r - (z - 5.0).powi(2)).max(0.0).sqrt())
+            .fold(f64::MIN, f64::max);
+        // the pocket takes what the round has left of it
+        let pocket: f64 = (0..n)
+            .map(|k| 3.0 + 4.0 * (f64::from(k) + 0.5) / f64::from(n))
+            .map(|z| {
+                let arc = c - (r * r - (z - 5.0).powi(2)).sqrt();
+                let left = if z > 5.0 {
+                    arc.max(bow(out)(z))
+                } else {
+                    bow(out)(z)
+                };
+                4.0 - left
+            })
+            .sum();
+        let truth = pushed(bow(out), r, 0.0) - 20.0 * pocket * 4.0 / f64::from(n);
+        // bowed in, the traced region is not proved made (`TracedWall`)
+        let may: fn(Proofs, &InsertError) -> bool = if out < 0.0 {
+            |proofs, e| proofs == Proofs::Prove && traced_wall(proofs, e)
+        } else {
+            |_, _| false
+        };
+        for over in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+            builds(&b, r, over, truth, may, &format!("bow {out} pocket"));
+        }
+        // and past it all the same where the ball is wider than the whole side
+        refused(&b, 12.0, &format!("bow {out} pocket"));
     }
 }
 
@@ -309,15 +446,14 @@ fn a_round_wider_than_a_creased_side_does_not_pass_the_far_edge_unasked() {
         for r in [11.0, 12.0] {
             refused(&b, r, &what);
             let past = pushed(crease(out), r, -30.0);
-            builds(&b, r, EdgeOverflow::RollPast, past, true, &what);
+            builds(&b, r, EdgeOverflow::RollPast, past, an_answer, &what);
         }
     }
 }
 
 /// Widths whose foot comes before the crease and past it on the lower half: the ball the whole side
-/// lets in, or refused. (At 5 the ball in a side drawn out touches both halves, and the truth is no one
-/// body. Drawn out by 1, widths of 5.5 and 6 are built wrong, under both settings: the
-/// ball rolls on the upper half and cuts into the lower. Row `PF7920`, not asked here.)
+/// lets in, or refused. (Drawn out, widths just over 5 have a foot on the upper half while the ball
+/// stands out past the lower one: [`a_round_short_of_a_crease_is_tangent_to_the_half_beside_the_edge`].)
 #[test]
 fn a_round_over_a_crease_is_the_ball_the_whole_side_lets_in() {
     for (out, widths) in [
@@ -331,7 +467,50 @@ fn a_round_over_a_crease_is_the_ball_the_whole_side_lets_in() {
             for over in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
                 // the ball that rides the crease drawn in is not built
                 let rides = out < 0.0 && (r - 5.0_f64).abs() < 0.1;
-                builds(&b, r, over, truth, rides, &format!("crease {out}"));
+                let may: fn(Proofs, &InsertError) -> bool =
+                    if rides { an_answer } else { |_, _| false };
+                builds(&b, r, over, truth, may, &format!("crease {out}"));
+            }
+        }
+    }
+}
+
+/// [`creased`] with its side as two flat faces that meet at the crease.
+fn two_faced(out: f64) -> Block {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let q = [
+        (0.0, 10.0),
+        (-out, 5.0),
+        (0.0, 0.0),
+        (20.0, 0.0),
+        (20.0, 10.0),
+    ]
+    .map(|(y, z)| Point2::new(y, z));
+    let segs = q
+        .iter()
+        .zip(q.iter().cycle().skip(1))
+        .map(|(a, b)| Segment::line(*a, *b))
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(40.0));
+    let body = extrude(&region, &frame, span, cx).unwrap().body;
+    block(doc, body)
+}
+
+/// A round whose foot is on the half beside the edge, short of the crease, is tangent to that half and
+/// ends there, though its ball stands out past the lower half. With `w` the top's angle with the upper
+/// half, 101.31 degrees, what is left is
+/// `8200 - 40 r^2 (cot(w / 2) - (pi - w) / 2)`.
+/// The same whether the side is one creased face or two (row `PF7920`).
+#[test]
+fn a_round_short_of_a_crease_is_tangent_to_the_half_beside_the_edge() {
+    for (r, truth) in [(5.5, 8038.944742), (6.0, 8008.330932)] {
+        for (b, what) in [(creased(1.0), "one face"), (two_faced(1.0), "two faces")] {
+            for over in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+                builds(&b, r, over, truth, |_, _| false, what);
             }
         }
     }

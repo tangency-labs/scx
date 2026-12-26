@@ -43,8 +43,8 @@ use super::touches::{Meets, meets};
 /// [module](self) has the rules. `folds` lists for each section the later ones it is not read
 /// against ([`Loft::folds`](super::Loft::folds)). Each pair of sections charges one unit, and
 /// one more for each span read.
-// perf: each section's curve split in Bezier spans once, and each two sections' boxes compared:
-// sections squared. Where the boxes meet, the one's control points' heights over the other's
+// perf: each section's curve split in Bezier spans once, and each two sections' boxes compared
+// once, grown by the zone before: sections squared. Where the boxes meet, the one's control points' heights over the other's
 // plane are read, and roots sought on a span that reaches it; at each place found the height is
 // read again, enclosed only where that reading is within the zone, and the winding is taken only
 // at one proved on the plane (PF3287).
@@ -72,21 +72,30 @@ pub(super) fn lies_back(
         .zip(&plan.placed)
         .map(|(c, on)| CapPlane::new(c, on.n))
         .collect();
-    let near = |k: usize, l: usize| match (boxes.get(k), boxes.get(l)) {
-        (Some(Some(a)), Some(Some(b))) => {
-            a.expanded(zone).is_none_or(|a| a.intersect(*b).is_some())
-        }
+    // `None` where a section has no box, or none that much larger: near every other.
+    let grown: Vec<Option<Extent3d>> = boxes
+        .iter()
+        .map(|b| b.and_then(|b| b.expanded(zone)))
+        .collect();
+    let near = |a: Option<&Extent3d>, l: usize| match (a, boxes.get(l)) {
+        (Some(a), Some(Some(b))) => !a.are_disjoint(b, 0.0),
         _ => true,
     };
     let folded = |k: usize, l: usize| folds.get(k.min(l)).is_some_and(|r| r.contains(&k.max(l)));
     for (k, row) in rows.iter().enumerate() {
         stop.check().map_err(LoftError::Stopped)?;
         budget.charge(count as u64).map_err(LoftError::Exhausted)?;
-        for (l, (on, other)) in planes.iter().zip(&wires).enumerate() {
+        let around = grown.get(k).and_then(Option::as_ref);
+        // the first section, then every later one, the last among them
+        let first = usize::from(k > 0);
+        for l in (0..first).chain(k + 1..count) {
             let end = l == 0 || l + 1 == count;
-            if l == k || !(end || l > k) || folded(k, l) || !near(k, l) {
+            if !near(around, l) || folded(k, l) {
                 continue;
             }
+            let (Some(on), Some(other)) = (planes.get(l), wires.get(l)) else {
+                continue;
+            };
             budget
                 .charge(row.spans() as u64)
                 .map_err(LoftError::Exhausted)?;

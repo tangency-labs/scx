@@ -762,6 +762,7 @@ impl<'m> Reader<'m> {
                 Err(
                     BuildError::Unfinished(_)
                     | BuildError::NotOrientable { .. }
+                    | BuildError::Unfitted { .. }
                     | BuildError::Pending {
                         waits: Waits::PcurveFit,
                         ..
@@ -1165,7 +1166,9 @@ const MAX_LEFT_OUT_ROUNDS: usize = 8;
 fn named_plan(plans: &[Plan], why: &BuildError) -> Option<usize> {
     let e = match *why {
         BuildError::Pending { entity, .. } | BuildError::Geometry { entity, .. } => entity,
-        BuildError::Pcurve { face, .. } | BuildError::PastPatch { face, .. } => face,
+        BuildError::Pcurve { face, .. }
+        | BuildError::Unfitted { face, .. }
+        | BuildError::PastPatch { face, .. } => face,
         _ => return None,
     };
     plans

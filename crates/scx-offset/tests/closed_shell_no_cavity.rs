@@ -21,7 +21,9 @@ use scx_check::{Class, Scope, Undecided};
 use scx_make::{Span, extrude};
 use scx_num::fmath::{cos, hypot, sin};
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 use scx_offset::{Join, shell};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::{LawRound, Measure, Section};
@@ -74,6 +76,27 @@ fn rounded_cone_by(values: [f64; 3]) -> Brep {
         .unwrap_or_else(|e| panic!("{e:?}"))
         .done
         .body
+}
+
+/// The rounded cone scaled by 4, by -4 and by 1/4 and shelled by a wall scaled alike is the hollow
+/// below at that size: the law is read in the lengths the body shows (row `PF8767`).
+#[test]
+fn a_scaled_cone_with_a_variable_rim_round_is_the_hollow_at_that_size() {
+    let solid = rounded_cone();
+    for k in [4.0_f64, -4.0, 0.25] {
+        let doc = Document::default();
+        let mut d = solid.edit();
+        let map = Affine::uniform_scaling(Point3::new(1.0, 2.0, 3.0), k).unwrap();
+        d.transform(&map, &doc).unwrap();
+        let scaled = d.finish(&doc).unwrap().0;
+        let k = k.abs();
+        let made = with_cx(|cx| shell(&scaled, &[], mm(-0.12 * k), Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{k}: {e:?}"))
+            .body;
+        let v = vol(&made) / (k * k * k);
+        assert!((v - 5.000_195_565).abs() < 1e-5, "{k}: {v}");
+        assert_eq!(solid_shells(&made), 2);
+    }
 }
 
 /// The rounded cone shelled `0.12` inward with no face open is the hollow (row `PF4819`).

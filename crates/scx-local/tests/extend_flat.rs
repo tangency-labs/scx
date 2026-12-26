@@ -603,3 +603,105 @@ fn a_hook_run_back_to_its_own_face_is_decided_by_where_it_stops() {
         "{said:?}"
     );
 }
+
+/// `chain` in z = 0, a line then the hook, extruded 20: SolidCraft's sheet of two faces, the hook
+/// met tangent by a flat face before it.
+fn hook_after_a_flat() -> Brep {
+    let [a, b, c, d] = HOOK.map(|q| p2(q[0], q[1]));
+    walls(
+        vec![Segment::line(p2(-10.0, 0.0), a), Segment::cubic(a, b, c, d)],
+        0.0,
+        20.0,
+    )
+}
+
+/// SolidCraft's `a_tangent_extension_of_the_issues_two_face_sheet_runs_off_flat_at_every_distance`
+/// and `.._builds_flat_at_every_distance` (#35135): the quarter strip with a flat one (y = 0, x
+/// from 10 to 20) beside it, one sheet. The strip's side at (0, 10) runs off flat alone on
+/// y = 10, `20 d` more, clear of both faces; naturally it goes on round the cylinder, 26 of 90 to
+/// 239 degrees; with the flat face's far side too, that runs on in its plane, `20 d` more again.
+#[test]
+fn one_face_of_a_two_face_sheet_runs_off_flat() {
+    let b = walls(
+        vec![Segment::line(p2(20.0, 0.0), p2(10.0, 0.0)), quarter(10.0)],
+        0.0,
+        20.0,
+    );
+    assert_eq!(b.faces().count(), 2);
+    let base = 100.0 * PI + 200.0;
+    let (side, far) = ([0.0, 10.0, 10.0], [20.0, 0.0, 10.0]);
+    let is = |out: &Brep, want: f64, lo: f64, hi: f64, what: &str| {
+        let a = total_area(out);
+        assert!(rel(a, want) < 1e-9, "{what}: {a} for {want}");
+        let bx = vbox(out);
+        assert!(
+            (bx[0] - lo).abs() < 1e-9 && (bx[3] - hi).abs() < 1e-9 && (bx[4] - 10.0).abs() < 1e-9,
+            "{what}: {bx:?}"
+        );
+        assert_eq!(
+            (out.faces().count(), class(out)),
+            (2, Class::Sheet),
+            "{what}"
+        );
+    };
+    for d in [15.0, 26.0, 30.0, 40.0] {
+        let out = built(&b, side, d, Continuation::Ruled);
+        is(&out, base + 20.0 * d, -d, 20.0, &format!("{d}"));
+    }
+    let round = built(&b, side, 26.0, Continuation::Natural);
+    assert!(rel(total_area(&round), base + 520.0) < 1e-9);
+    assert_eq!(round.faces().count(), 2);
+    let picks = [side, far].map(|at| edge_through(&b, at));
+    for d in [15.0, 26.0] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let done = grown(&b, &picks, d, Continuation::Ruled, proofs).unwrap();
+            assert!(
+                done.report.warnings.is_empty(),
+                "{d}: {:?}",
+                done.report.warnings
+            );
+            is(
+                &done.body,
+                base + 40.0 * d,
+                -d,
+                20.0 + d,
+                &format!("both {d}"),
+            );
+        }
+    }
+}
+
+/// SolidCraft's `a_hooked_face_of_a_two_face_sheet_run_back_through_itself_is_never_passed_in_silence`
+/// and `a_two_face_hook_saved_through_itself_by_0_69_0_is_refused_when_opened` (#35135): the hook
+/// with a flat face before it. Its run-off meets no other face, only the hook itself, at y = 0.34:
+/// 3 on it stops short and builds, 10 on it is refused, naming the hook, as a sheet of one face is.
+#[test]
+fn a_hook_beside_another_face_run_back_through_itself_is_refused() {
+    let b = hook_after_a_flat();
+    assert_eq!(b.faces().count(), 2);
+    let end = [4.0, 6.0, 10.0];
+    let out = built(&b, end, 3.0, Continuation::Ruled);
+    let want = 20.0 * (10.0 + length(HOOK) + 3.0);
+    assert!(
+        rel(total_area(&out), want) < 1e-9,
+        "{} for {want}",
+        total_area(&out)
+    );
+    assert_eq!(out.faces().count(), 2);
+    assert!(vbox(&out)[1].abs() < 1e-9, "{:?}", vbox(&out));
+    let e = edge_through(&b, end);
+    let hook = b
+        .faces()
+        .find(|f| !matches!(f.surface(), Surface::Plane(_)))
+        .unwrap()
+        .id();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        match grown(&b, &[e], 10.0, Continuation::Ruled, proofs) {
+            Err(LocalError::Refused(LocalRefusal::Extend(r))) => {
+                assert_eq!(r, ExtendRefusal::RunsBack(hook), "{proofs:?}");
+            }
+            Err(x) => panic!("{proofs:?}: {x}"),
+            Ok(done) => panic!("{proofs:?}: built, {:?}", done.report.warnings),
+        }
+    }
+}

@@ -168,6 +168,9 @@ fn chamfer_chain_ending_at_single_branch_tangent_cusp_builds_both_hands() {
         assert_eq!(chain.len(), 3, "{label}: {chain:?}");
         let got = run(&b, chain, chamfer(0.4)).unwrap_or_else(|e| panic!("{label}: {e:?}"));
         sound(label, &got);
-        assert!(vol(&got) < before, "{label}");
+        // each foot 0.4 along its own side in the plane square to the edge (D59), integrated apart
+        // from both kernels over the sections of the three edges
+        let removed = before - vol(&got);
+        assert!((removed - 0.714_460).abs() < 2e-5, "{label}: {removed}");
     }
 }

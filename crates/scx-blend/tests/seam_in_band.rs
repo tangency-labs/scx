@@ -229,7 +229,7 @@ fn rounded(seam: f64) -> (f64, f64) {
 /// from the cut's edge than the radius; 95 between the edge's turn and the rail) builds the
 /// body of the seam on the far side; asked in the reverse order and an ask for each edge too
 /// (the cut's two edges are a closed cycle: they share both ends on the top rim); and at 120,
-/// outside the band, where the seam is turned to the middle of the gap.
+/// outside the band.
 #[test]
 fn a_seam_in_the_band_is_no_feature() {
     let (v0, a0) = rounded(180.0);
@@ -331,13 +331,11 @@ fn is_line(b: &Brep, e: EdgeId) -> bool {
 }
 
 /// The stress control at r 4.8 (t2's): the rail on the wall reaches where cos theta = -r / (10 - r)
-/// at z 15, about 157.4 degrees, far past the cut's edge at 90; a seam at 154 lies in
-/// the gap's middle third but inside the band (the middle third alone left it there: two
-/// crossings, `LoopsCross`), and the seam goes to the gap's middle. It builds the body of the
-/// seam on the far side (the lab's sweep, 0 to 355 by 5 and 151 to 159, 202 to 209, all
-/// agree). Under `Sample`, the reports' mode, where it runs in seconds.
+/// at z 15, about 157.4 degrees, far past the cut's edge at 90; a seam at 154 is
+/// inside the band, and the rail crosses it twice. It builds the body of the
+/// seam on the far side. Under `Sample`, the reports' mode, where it runs in seconds.
 #[test]
-fn a_seam_in_a_wide_band_goes_to_the_gap_middle() {
+fn a_seam_in_a_wide_band_is_no_feature() {
     let at = |seam: f64| {
         let b = cut_post(seam);
         let edges = cut_edges(&b);
@@ -351,12 +349,10 @@ fn a_seam_in_a_wide_band_goes_to_the_gap_middle() {
 }
 
 /// The cut post with a small pocket low on its back (the block x -12 to -8, y -1 to 1, z 1 to
-/// 3, t2's): the middle of the gap the cut leaves, 180 degrees, lies in the pocket, where no
-/// seam can go. With the seam at 100 or 260 it goes to the middle of the widest gap clear of
-/// the pocket as well, and the round builds the body of the seam at 170 (the clear control,
-/// where it stays); with the seam left in the band the rail would cross it.
+/// 3, t2's), in the middle of the gap the cut leaves. With the seam at 100 or 260 the round
+/// builds the body of the seam at 170, which its band does not reach.
 #[test]
-fn a_seam_in_the_band_avoids_another_loop_of_the_wall() {
+fn a_seam_in_the_band_beside_another_loop_of_the_wall_is_no_feature() {
     let at = |seam: f64| {
         let b = cut_post(seam);
         let doc = Document::default();

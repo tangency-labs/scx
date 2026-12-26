@@ -42,8 +42,11 @@
 //!   [`Mass::placed`] adds it.
 //! - **Gap closure.** A use whose pcurve carries a recorded accuracy is closed onto its
 //!   edge's curve by a strip and a corner fan (the `closure` module), so the faces bound one
-//!   closed surface; a use with none costs nothing extra. The closure's integration error
-//!   and the tube it cannot count are in the stated error.
+//!   closed surface, and each face's area is that of its surface up to its edges; a use with
+//!   none costs nothing extra. The closure's integration error and what it cannot count (a
+//!   volume's tube along the gap, an area's share of the normal's turn across it) are in the
+//!   stated error. How far a face's surface itself stands from its edges is not: no measure
+//!   of the body can tell.
 //! - **Faceted bodies.** [`faceted_volume`] measures a body whose faces are all planes
 //!   bounded by lines as the polygons' closed-form sum, formed exactly and rounded once,
 //!   and refuses any other body by its first curved face ([`MassRefusal::NotFaceted`]).
@@ -79,15 +82,15 @@ mod spec;
 mod tseries;
 mod turn;
 
-pub use body::{area, face_area, mass, shell_estimate, volume};
+pub use body::{area, face_area, face_area_moment, mass, shell_estimate, volume};
 pub use edge::edge_length;
 pub use enclose::{
     CELL_BUDGET, ORDER, Settle, Sign, SignedVolume, VolumeEnclosure, enclose_net_volume,
     enclose_shell, enclose_volume, net_volume_certified, net_volume_sign, net_volume_signed,
-    net_volume_since, outward, solid_sign, volume_sign, volume_signed,
+    net_volume_since, outward, resolved_sign, shell_closed, solid_sign, volume_sign, volume_signed,
 };
 pub use error::{MassDefect, MassError, MassRefusal, MassUnsupported};
 pub use faceted::faceted_volume;
 pub use moved::Motion;
 pub use placed::Placement;
-pub use spec::{Estimate, Mass, MassErrors, MassSpec, RelAccuracy, Sym3};
+pub use spec::{AreaMoment, Estimate, Mass, MassErrors, MassSpec, RelAccuracy, Sym3};

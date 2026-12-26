@@ -43,6 +43,11 @@ const R: f64 = 6.1;
 /// top's front edge is one edge too: one degree-1 NURBS curve through the fold's vertex, a
 /// `C0` knot there (as E136 crosses its support's knot lines inside one edge).
 fn folded(deg: f64, one_edge: bool) -> Brep {
+    folded_from(deg, one_edge, 0.0)
+}
+
+/// [`folded`], the top's parameter `u = h + x`.
+fn folded_from(deg: f64, one_edge: bool, h: f64) -> Brep {
     let doc = Document::default();
     let drop = (L - XK) * fmath::tan(deg.to_radians());
     let profile = [[0.0, 0.0], [L, 0.0], [L, H - drop], [XK, H], [0.0, H]];
@@ -59,7 +64,7 @@ fn folded(deg: f64, one_edge: bool) -> Brep {
     .unwrap();
     let span = Span::new(Length::from_mm(-W), Length::ZERO);
     let body = made::extrude(&region, &frame, span, &doc).unwrap().body;
-    let u = KnotVector::new(1, vec![0.0, 0.0, XK, L, L]).unwrap();
+    let u = KnotVector::new(1, [0.0, 0.0, XK, L, L].map(|x| h + x).to_vec()).unwrap();
     let v = KnotVector::new(1, vec![0.0, 0.0, W, W]).unwrap();
     let rows = [0.0, XK, L].map(|x| {
         let z = H - (x - XK).max(0.0) * fmath::tan(deg.to_radians());
@@ -323,7 +328,7 @@ fn a_folded_top_s_cap_side_piece_keeps_one_rail_to_the_cap_s_cut() {
             section: Section::Circle,
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample).unwrap();
+        let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample.into()).unwrap();
         let sample = Proofs::Sample;
         let got = faces_under(&b, &p, 0, tol, NetFit::Exact, sample, &mut budget, &stop).unwrap();
         // one face, the far piece, its valley end at the cap's side carrying the piece
@@ -400,7 +405,7 @@ fn the_folded_top_s_round_is_split_at_the_change_over_one_face_per_piece() {
     let tol = Length::from_mm(5e-6);
     let within = 2.0 * tol.mm();
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample).unwrap();
+    let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample.into()).unwrap();
     let sample = Proofs::Sample;
     let got = faces_under(&b, &p, 0, tol, NetFit::Exact, sample, &mut budget, &stop).unwrap();
     assert_eq!(got.len(), 2, "{got:?}");
@@ -516,8 +521,22 @@ fn vol(b: &Brep) -> f64 {
 /// `2 r L 5e-6` (2.4e-3; the lune's wedge alone is 0.238).
 #[test]
 fn the_folded_top_s_round_builds_its_lune_between_the_pieces() {
+    folded_top_rounds(0.0);
+}
+
+/// t2 1221zzXC: [`the_folded_top_s_round_builds_its_lune_between_the_pieces`] with the top's
+/// parameter started at `2^18`, where the pin's margin about its fold line (`1e-9 (1 + |k|)`)
+/// is `2.6e-4`: the march still stops at the fold for the joint there, and the solid is the
+/// same. From `2^20` on the round is refused at another step, the fit of its rail's pcurve
+/// (`RailOff`), as it was before.
+#[test]
+fn the_folded_top_s_round_is_the_same_wherever_its_parameter_starts() {
+    folded_top_rounds(262_144.0);
+}
+
+fn folded_top_rounds(h: f64) {
     let theta = 0.36_f64.to_radians();
-    let b = folded(0.36, true);
+    let b = folded_from(0.36, true, h);
     let body = one(&b, 10.0, Proofs::Sample).unwrap_or_else(|e| panic!("{e} {e:?}"));
     let a = R * fmath::tan(0.5 * theta);
     let area = R * R * (1.0 - core::f64::consts::FRAC_PI_4);
@@ -548,7 +567,7 @@ fn the_folded_top_s_round_builds_its_lune_between_the_pieces() {
         })
         .collect();
     assert_eq!(spheres.len(), 1, "{spheres:?}");
-    let s = spheres[0];
+    let s = spheres.first().copied().unwrap();
     assert!(
         s.frame().origin().distance(centre) <= 1e-5 && (s.radius().mm() - R).abs() <= 1e-5,
         "{s:?}"

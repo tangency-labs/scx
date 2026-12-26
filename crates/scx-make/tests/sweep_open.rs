@@ -31,6 +31,7 @@ use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Polycurve, Segment};
+use scx_testkit::bodies::{past_trims, past_trims_over};
 
 fn doc() -> Document {
     Document::default()
@@ -671,7 +672,13 @@ fn a_chain_by_laws_or_rails_along_a_smooth_path() {
     let k = FRAC_PI_2 / 10.0;
     let root = (1.0 + k * k).sqrt();
     let helicoid = 10.0 * (root + fmath::ln(k + root) / k);
-    near(area_of(&body), helicoid, 1e-9);
+    // The area runs up to the edges as stored, and the rims are helices fitted as splines: the
+    // closed form and what lies between them and the exact ones (row PF7143).
+    let between = past_trims(&body);
+    assert!(between.abs() < 1e-6, "{between:e}");
+    let finer = past_trims_over(&body, 16_000) - between;
+    assert!(finer.abs() < 1e-10 * helicoid, "not settled: {finer:e}");
+    near(area_of(&body), helicoid + between, 1e-9);
 
     let out = chain(&[[0.0, 0.0], [4.0, 0.0]]);
     let square = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();

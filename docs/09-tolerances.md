@@ -124,7 +124,11 @@ Two quantities, never one field serving both.
   is missing (an unproved span, the field path, a gap that is no certified bound) it records
   δ plus the angle form above with θ sampled along the section, as Sampled owing `NetGap`. A
   contact (a curve on both surfaces) records δ + max εᵢ, since it bounds each surface and not
-  the crossing. A pcurve records its residual plus its own side's ε.
+  the crossing. A NURBS face read as a plane (PF907) stands off its reading in the same way, so a crossing
+  of two faces read as planes records the angle form of the two bounds as well (PF8316, 12-24); its certificate still
+  claims the distance from each face alone. One found on a cylinder or a torus read records the angle form at the least
+  angle the readings are proved to meet at along it (PF8483, 12-24); through or beside a touch, where the crossing may lie
+  any way off, it records the distance from each face and owes the other (`Owed::NetGap`). A pcurve records its residual plus its own side's ε.
 - **For imported data**, it is the stated value, raised only to an enclosed gap and recorded
   (§6 below).
 - **It never grows to let a check pass.**
@@ -159,7 +163,13 @@ covers every edge and p-curve end the merge moves. A component whose contacts' p
 midpoint of the two members; tangent hits, placed only along their stretch, left out) spread
 farther apart than twice the largest coincidence among its contacts is refused by name
 (`BooleanRefusal::SpreadPastCoincidence`), not chained into one point (Brett's 12-10
-sub-resolution ruling, clause (f), PF2789). Likewise a chain of lens or strip collapses may carry an
+sub-resolution ruling, clause (f), PF2789). One exception, for a single event (PF8437, the coordinator's
+12-24 ruling): contacts that all name the same two edges, where the edges are proved to stay within the
+coincidence of each other over the whole stretch between the contacts, and their squared separation is
+proved to have a unique interior minimum there. They are one point. It is placed at a representative of
+that minimum, found by Newton's steps inside a proved bracket and not itself proved the minimum; its gap is
+the farthest a contact stands from the representative, at most the capture distance, and no other vertex or
+contact lies within its ball. What isn't proved is refused. Likewise a chain of lens or strip collapses may carry an
 edge's geometry at most twice the coincidence of the edges it joins in total
 (`BooleanRefusal::CollapsedPastResolution`).
 

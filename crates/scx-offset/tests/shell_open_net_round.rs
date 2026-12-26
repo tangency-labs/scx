@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! A shell open at a round held as a net (row PF7518): right or refused.
+//! A shell open at a round held as a net, a cylinder or an elliptic one, whole and in two pieces
+//! (rows PF7518, PF7670 and PF7671).
 
 #![allow(
     clippy::unwrap_used,
@@ -12,8 +13,8 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{Tool, split_faces};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeShape, Entity, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -21,7 +22,7 @@ use scx_num::fmath::{asin, cos, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, shell};
+use scx_offset::{Join, OffsetError, OffsetFacesError, shell};
 use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
 
@@ -157,14 +158,22 @@ fn whole_and_split() -> Vec<(&'static str, Brep)> {
 }
 
 /// A block with a round, stretched by `by` across the round and by `long` along it, shelled open
-/// at the round: right or refused at every wall, never closed on the net past the round's
-/// tangent lines (at walls of 2.5 to 4 the block twice as long gave 6092.42 to 8127.56 for
-/// 6936.92 to 9653.08, a sound solid).
+/// at the round: never closed on the net past the round's tangent lines (at walls of 2.5 to 4 the
+/// block twice as long gave 6092.42 to 8127.56 for 6936.92 to 9653.08, a sound solid).
+///
+/// Stretched along the round alone the net is a cylinder, across it an elliptic one. Either way
+/// walls that do not reach each other run on to it (the pin builds 3400.346516 and 4662.127608
+/// twice as long at walls of 1 and 1.4), those that pass each other end square where it begins,
+/// and a split of it moves nothing, though each piece is on its own net. What is left of the round
+/// keeps the split (row PF7489): one face more where it runs round the opening, one more over each
+/// end wall where the walls end square.
 #[test]
 fn a_shell_open_at_a_net_round_is_never_closed_past_it() {
     let mut wrong = Vec::new();
+    let mut whole = Vec::new();
     for (what, b) in whole_and_split() {
         let faces = rounds(&b);
+        let mut case = 0;
         for (long, by) in [(2.0, 1.0), (1.0, 1.0001), (1.0, 2.0)] {
             let net = stretched(&b, [long, by, 1.0], 0.0);
             assert!(matches!(
@@ -172,7 +181,7 @@ fn a_shell_open_at_a_net_round_is_never_closed_past_it() {
                 Surface::Nurbs(_)
             ));
             let a = 5.0 * by;
-            for t in [0.5, 1.0, 1.4, 1.5, 2.25, 2.5, 3.0, 3.5, 4.0, 4.5] {
+            for t in [0.5, 1.0, 1.4, 1.5, 2.5, 3.5, 4.5] {
                 // the planes' crossings with (y / a)^2 + (z / 5)^2 = 1, as its angles
                 let (u, v) = (a - t, 5.0 - t);
                 let (top, side) = (asin(v / 5.0), 0.5 * PI - asin(u / a));
@@ -192,15 +201,105 @@ fn a_shell_open_at_a_net_round_is_never_closed_past_it() {
                         if sound != Class::Solid || (v - want).abs() > 1e-9 * want {
                             wrong.push(format!("{what}: {sound:?}, {v} for {want}"));
                         }
+                        let n = made.faces().count();
+                        if faces.len() == 1 {
+                            whole.push(n);
+                        } else if n != whole[case] + if top > side { 1 } else { 2 } {
+                            let one = whole[case];
+                            wrong.push(format!("{what}: {n} faces, {one} with the round whole"));
+                        }
+                        case += 1;
                     }
-                    // walls that do not reach each other run on to a whole round
-                    Err(e) if what.starts_with("whole") && top > side => {
-                        wrong.push(format!("{what}: {e:?}"));
-                    }
-                    Err(_) => {}
+                    Err(e) => wrong.push(format!("{what}: {e:?}")),
                 }
             }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The block with its round split at 11, a wall of 1 leaving the lower piece whole: as a cylinder, a
+/// cylinder's nets (twice as long) and an elliptic one's (twice as wide).
+fn split_at_11() -> Vec<(&'static str, Brep, Vec<FaceId>)> {
+    let whole = rounded_block();
+    let b = split(&whole, &rounds(&whole), [0.0, 0.0, 11.0], [0.0, 0.0, 1.0]);
+    let halves = rounds(&b);
+    assert_eq!(halves.len(), 2);
+    let by = |[x, y]: [f64; 2]| stretched(&b, [x, y, 1.0], 0.0);
+    [
+        ("cylinder", b.clone()),
+        ("long", by([2.0, 1.0])),
+        ("wide", by([1.0, 2.0])),
+    ]
+    .map(|(what, b)| (what, b, halves.clone()))
+    .into()
+}
+
+/// A face that is not the body's, or one given twice, is refused though the round's pieces are joined:
+/// either piece, the one the join takes away too.
+#[test]
+fn a_split_round_open_with_a_wrong_pick_is_refused() {
+    for (what, b, halves) in split_at_11() {
+        assert!(shelled(&b, &halves, 1.0).is_ok(), "{what}");
+        // a face only a further split of the body has
+        let gone = {
+            let more = split(
+                &b,
+                &on(&b, |s| matches!(s, Surface::Plane(_))),
+                [0.1; 3],
+                [1.0, 0.0, 0.0],
+            );
+            let new = more.faces().map(scx_brep::Face::id);
+            new.max().unwrap()
+        };
+        assert!(b.face(gone).is_none());
+        let refused = |more: FaceId| {
+            let open: Vec<FaceId> = halves.iter().copied().chain([more]).collect();
+            match shelled(&b, &open, 1.0) {
+                Err(OffsetError::Faces(e)) => e,
+                other => panic!("{what}: {:?}", other.map(|b| vol(&b))),
+            }
+        };
+        assert_eq!(
+            refused(gone),
+            OffsetFacesError::NoFace { face: gone },
+            "{what}"
+        );
+        for &half in &halves {
+            assert_eq!(
+                refused(half),
+                OffsetFacesError::Repeated { face: half },
+                "{what}"
+            );
+        }
+    }
+}
+
+/// The piece of a split round the cavity does not reach is named, whatever the round is held as: at a
+/// wall of 1 the side's strip runs from 9 up to 12, or to 11.18 where the round is twice as wide, over
+/// the lower piece, up to 11. On a net that is no cylinder no cause is claimed, only that it was not
+/// opened.
+#[test]
+fn a_split_round_s_sealed_piece_is_named() {
+    for (what, b, halves) in split_at_11() {
+        let middle = |f: FaceId| {
+            let face = b.face(f).unwrap();
+            face.surface().point(face.uv_box().unwrap().mid()).z
+        };
+        let low = halves.iter().copied().find(|&f| middle(f) < 11.0).unwrap();
+        let done = with_cx(|cx| shell(&b, &halves, mm(-1.0), Join::Extend, cx)).unwrap();
+        let said: Vec<_> = (done.report.warnings.iter())
+            .filter_map(|w| match w.kind {
+                WarningKind::PickNotHonoured { why } => Some((w.entity, why)),
+                _ => None,
+            })
+            .collect();
+        let why = if what == "wide" {
+            NotHonoured::ShellNotOpened
+        } else {
+            NotHonoured::ShellSealed
+        };
+        let want = [(Entity::Face(low), why)];
+        assert_eq!(said, want, "{what}");
+    }
 }

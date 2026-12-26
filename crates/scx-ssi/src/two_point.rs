@@ -13,7 +13,14 @@
 //!   through the guess across the previous tangent ([`Pair::refine`]).
 //! - **Span test.** The tangent's turn within [`TURN`], and at five inner stations the sides'
 //!   points at the span's Hermite in their parameters within `tol` of the span's 3D Hermite
-//!   ([`Pair::gap`]).
+//!   ([`Pair::gap`]). Beyond the pin (row PF8590): the Hermite there also lies within `2 tol`
+//!   of the line the sides cross in ([`Pair::off`]). Sides that meet at a thin edge hold a
+//!   curve to `tol` each while they cross `tol / sin(angle)` away from it, one running
+//!   through the other between the two.
+//! - **Gap.** Beyond the pin (row PF8787): what a trace states of its distance from the sides is
+//!   read on the spans it returns, a merged one's own and not those it replaced, at their ends
+//!   too, with the sag between the points read (`general::sampled`'s `record`, as the march
+//!   records its spans). A reading, not a bound.
 //! - **Parameter.** Each point's parameter is the previous one's plus the 3D chord, and a last
 //!   span under a tenth of the one before is merged into it where the merged span holds.
 //!
@@ -35,7 +42,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_RAD, EFF_ZERO_SQRT};
 
-use crate::general::{PIN_SPAN_TURN, node_direction};
+use crate::general::{PIN_SPAN_TURN, node_direction, record};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -62,6 +69,8 @@ pub struct Station<const N: usize> {
     pub rate: [f64; N],
     /// The chord-length parameter.
     pub s: f64,
+    /// How far each side's point at `x` lies from `p` ([`Pair::gap`] there).
+    pub stands: [f64; 2],
 }
 
 /// The two sides of a trace, as [`trace`] reads them, in parameters `x` of `N` coordinates
@@ -115,12 +124,24 @@ pub trait Pair<const N: usize> {
         tol: f64,
     ) -> Result<Option<[f64; N]>, Self::Error>;
 
-    /// How far the sides' points at `x` lie from `c`, the larger.
+    /// How far each side's point at `x` lies from `c`.
     ///
     /// # Errors
     ///
     /// The sides'.
-    fn gap(&self, x: [f64; N], c: Point3) -> Result<f64, Self::Error>;
+    fn gap(&self, x: [f64; N], c: Point3) -> Result<[f64; 2], Self::Error>;
+
+    /// How far `c`, near the sides' points at `x`, lies from the line the sides cross in, to
+    /// first order (the line their tangent planes share). `None` where the sides give no such
+    /// line (they are parallel there, or close on the touch the trace ends on), or do not say.
+    ///
+    /// # Errors
+    ///
+    /// The sides'.
+    fn off(&self, x: [f64; N], c: Point3) -> Result<Option<f64>, Self::Error> {
+        let _ = (x, c);
+        Ok(None)
+    }
 
     /// Where a step of length `h` from `prev` reaches the trace's far end: the step clipped
     /// to it and the end's parameters; `None` where it stops short.
@@ -170,13 +191,44 @@ pub enum TraceError<E> {
     Stopped,
 }
 
-/// A trace: its stations from the start to the far end, and the largest span distance read.
+/// A trace: its stations from the start to the far end, and how far its spans stand off the
+/// sides.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trace<const N: usize> {
     /// The stations, the first at the start and the last at the far end.
     pub stations: Vec<Station<N>>,
-    /// The largest distance a span's samples read.
+    /// What the spans between the stations are recorded within of either side ([`recorded`]):
+    /// a reading, not a bound.
     pub gap: f64,
+}
+
+/// How far each side stands from a span at its five inner stations ([`samples`]).
+type Reads = [[f64; 5]; 2];
+
+/// The largest of `reads`.
+fn largest(reads: &Reads) -> f64 {
+    reads.iter().flatten().fold(0.0_f64, |m, &d| m.max(d))
+}
+
+/// What the spans of `stations` are recorded within of either side, from their inner readings
+/// `reads`, one a span: each side's distance at the span's ends and inner stations, with the
+/// sag between them ([`record`], rows PF3824 and PF8787). `None` where one is not a number.
+fn recorded<const N: usize>(stations: &[Station<N>], reads: &[Reads]) -> Option<f64> {
+    let mut most = 0.0_f64;
+    for (w, [a, b]) in stations.windows(2).zip(reads) {
+        let [from, to] = w else { continue };
+        let ([a0, b0], [a1, b1]) = (from.stands, to.stands);
+        for (from, inner, to) in [(a0, a, a1), (b0, b, b1)] {
+            let [r1, r2, r3, r4, r5] = *inner;
+            let col = [from, r1, r2, r3, r4, r5, to];
+            // distances: the sum is finite only where each is
+            if !col.iter().sum::<f64>().is_finite() {
+                return None;
+            }
+            most = most.max(record(&col));
+        }
+    }
+    Some(most)
 }
 
 /// The cubic Hermite blend of `a`, `da`, `b`, `db` at `w` in `[0, 1]`: weights of the four.
@@ -192,57 +244,90 @@ fn hermite(w: f64) -> [f64; 4] {
 
 /// The pin's span test (`TestSpanAccuracy`): the tangent's turn within [`TURN`], and at five
 /// inner stations the sides' points at the span's Hermite in their parameters within `tol`
-/// of the span's 3D Hermite. Returns whether the span holds, the largest distance and the
-/// turn.
+/// of the span's 3D Hermite. Returns whether the span holds, its distances (all read where it
+/// holds) and the turn.
 fn span<const N: usize, P: Pair<N>>(
     pair: &P,
     a: &Station<N>,
     b: &Station<N>,
     tol: f64,
-) -> Result<(bool, f64, f64), P::Error> {
+) -> Result<(bool, Reads, f64), P::Error> {
     let h = b.s - a.s;
     let turn = fmath::acos(a.t.dot(b.t).clamp(-1.0, 1.0));
     if turn > TURN && h > 1e-14 {
-        return Ok((false, 0.0, turn));
+        return Ok((false, [[0.0; 5]; 2], turn));
     }
-    let (ok, dev) = samples(pair, a, b, tol)?;
-    Ok((ok, dev, turn))
+    let (ok, reads) = samples(pair, a, b, tol)?;
+    Ok((ok && on_crossing(pair, a, b, tol)?, reads, turn))
+}
+
+/// The inner station at `w` in `(0, 1)` of the span from `a` to `b`: its Hermite in the sides'
+/// parameters and in 3D.
+fn inner<const N: usize>(a: &Station<N>, b: &Station<N>, w: f64) -> ([f64; N], Point3) {
+    let h = b.s - a.s;
+    let [h0, h1, h2, h3] = hermite(w);
+    let mut x = [0.0; N];
+    for (k, slot) in x.iter_mut().enumerate() {
+        let (ax, bx) = (a.x.get(k).copied(), b.x.get(k).copied());
+        let (ar, br) = (a.rate.get(k).copied(), b.rate.get(k).copied());
+        let (Some(ax), Some(bx), Some(ar), Some(br)) = (ax, bx, ar, br) else {
+            continue;
+        };
+        *slot = ax * h0 + ar * h * h1 + bx * h2 + br * h * h3;
+    }
+    let c = a.p + ((b.p - a.p) * h2 + a.t * (h * h1) + b.t * (h * h3));
+    (x, c)
 }
 
 /// The span test's five inner stations ([`span`]): whether each lies within `tol`, and the
-/// largest distance read (all five where `tol` is infinite).
+/// distances read (up to the first that does not).
 fn samples<const N: usize, P: Pair<N>>(
     pair: &P,
     a: &Station<N>,
     b: &Station<N>,
     tol: f64,
-) -> Result<(bool, f64), P::Error> {
-    let h = b.s - a.s;
-    let mut dev: f64 = 0.0;
-    for i in 1..=5 {
-        let [h0, h1, h2, h3] = hermite(f64::from(i) / 6.0);
-        let mut x = [0.0; N];
-        for (k, slot) in x.iter_mut().enumerate() {
-            let (ax, bx) = (a.x.get(k).copied(), b.x.get(k).copied());
-            let (ar, br) = (a.rate.get(k).copied(), b.rate.get(k).copied());
-            let (Some(ax), Some(bx), Some(ar), Some(br)) = (ax, bx, ar, br) else {
-                continue;
-            };
-            *slot = ax * h0 + ar * h * h1 + bx * h2 + br * h * h3;
-        }
-        let c = a.p + ((b.p - a.p) * h2 + a.t * (h * h1) + b.t * (h * h3));
-        let d = pair.gap(x, c)?;
-        dev = dev.max(d);
-        if (d.is_nan() || d > tol) && h > 1e-14 {
-            return Ok((false, dev));
+) -> Result<(bool, Reads), P::Error> {
+    let mut reads = [[0.0; 5]; 2];
+    let [ra, rb] = &mut reads;
+    for ((i, ra), rb) in (1..).zip(ra).zip(rb) {
+        let (x, c) = inner(a, b, f64::from(i) / 6.0);
+        let [da, db] = pair.gap(x, c)?;
+        (*ra, *rb) = (da, db);
+        if !(da <= tol && db <= tol) && b.s - a.s > 1e-14 {
+            return Ok((false, reads));
         }
     }
-    Ok((true, dev))
+    Ok((true, reads))
 }
 
-/// One step's outcome: the point, whether its span holds, the span's distance and turn,
+/// Whether the span's five inner stations lie within `2 tol` of the line the sides cross in
+/// ([`Pair::off`]). An end that is itself off it (a given point, kept as given) moves that
+/// out by as much, since no shorter span mends it.
+fn on_crossing<const N: usize, P: Pair<N>>(
+    pair: &P,
+    a: &Station<N>,
+    b: &Station<N>,
+    tol: f64,
+) -> Result<bool, P::Error> {
+    if b.s - a.s <= 1e-14 {
+        return Ok(true);
+    }
+    // perf: the sides' normals at both ends and at each inner station, which the pin's test
+    // does not read
+    let ends = [pair.off(a.x, a.p)?, pair.off(b.x, b.p)?];
+    let most = 2.0 * tol + ends.into_iter().flatten().fold(0.0, f64::max);
+    for i in 1..=5 {
+        let (x, c) = inner(a, b, f64::from(i) / 6.0);
+        if pair.off(x, c)?.is_some_and(|off| off > most) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// One step's outcome: the point, whether its span holds, the span's distances and turn,
 /// and whether the step was clipped at the far end.
-type Tried<const N: usize> = Option<(Station<N>, bool, f64, f64, bool)>;
+type Tried<const N: usize> = Option<(Station<N>, bool, Reads, f64, bool)>;
 
 /// Whether a step has landed on the trace's far end point.
 enum Landing<const N: usize> {
@@ -260,8 +345,8 @@ enum Landing<const N: usize> {
 /// plus the chord to it, and a last span under a tenth of the one before merged into it where
 /// the merged span holds. A far end point is not clipped to: each step whose span holds is
 /// then asked whether it passed the point ([`Pair::lands`]), and ends on it if so, its span
-/// not tested again (the pin's `TraceCurve`, `surface_intersector/p4.rs`: `TestPoint` after
-/// the step's span test, the snapped point added as it is), unless the sides leave the end's
+/// asked only whether it keeps to the sides' crossing (the pin's `TraceCurve`, `surface_intersector/p4.rs`: `TestPoint` after
+/// the step's span test, adds the snapped point as it is), unless the sides leave the end's
 /// tangent open ([`Pair::arrive`]): that span is tested, and the step shortened as any other
 /// where it does not hold.
 ///
@@ -270,8 +355,8 @@ enum Landing<const N: usize> {
 ///
 /// # Errors
 ///
-/// [`TraceError::Miss`] where no step holds or the trace runs past 5000 points; the sides'
-/// failures, the budget's and the stop's.
+/// [`TraceError::Miss`] where no step holds, the trace runs past 5000 points or a distance of
+/// one of its spans is not a number; the sides' failures, the budget's and the stop's.
 pub fn trace<const N: usize, P: Pair<N>>(
     pair: &P,
     from: [f64; N],
@@ -285,7 +370,8 @@ pub fn trace<const N: usize, P: Pair<N>>(
         .map_err(TraceError::Pair)?
         .ok_or(TraceError::Miss)?;
     let mut pts = vec![start];
-    let mut gap: f64 = 0.0;
+    // each span's distances from the sides, in the stations' order
+    let mut reads: Vec<Reads> = Vec::new();
     let mut h = 100.0 * tol;
     // one step of length `h` from `prev`
     let step_of = |prev: &Station<N>, h: f64| -> Result<Tried<N>, P::Error> {
@@ -325,8 +411,8 @@ pub fn trace<const N: usize, P: Pair<N>>(
             return Ok(None);
         };
         n.s = prev.s + n.p.distance(prev.p);
-        let (ok, dev, turn) = span(pair, prev, &n, tol)?;
-        Ok(Some((n, ok, dev, turn, clipped)))
+        let (ok, read, turn) = span(pair, prev, &n, tol)?;
+        Ok(Some((n, ok, read, turn, clipped)))
     };
     let mut attempt = |prev: &Station<N>, h: f64| -> Result<Tried<N>, TraceError<P::Error>> {
         stop.check().map_err(|_| TraceError::Stopped)?;
@@ -334,8 +420,9 @@ pub fn trace<const N: usize, P: Pair<N>>(
         step_of(prev, h).map_err(TraceError::Pair)
     };
     // the step from `prev` to `next` landed on the far end point it passed. The pin adds the
-    // snapped point as it is, and so is one whose tangent is the sides' own; one whose
-    // tangent the sides leave open ends the trace only where its span holds.
+    // snapped point as it is, and so is one whose tangent is the sides' own, where its span
+    // keeps to their crossing; one whose tangent the sides leave open ends the trace only where
+    // its span holds.
     let land = |prev: &Station<N>, next: &Station<N>| -> Result<Landing<N>, TraceError<P::Error>> {
         let Some(x) = pair.lands(prev, next).map_err(TraceError::Pair)? else {
             return Ok(Landing::Short);
@@ -344,7 +431,12 @@ pub fn trace<const N: usize, P: Pair<N>>(
             return Ok(Landing::Short);
         };
         at.s = prev.s + at.p.distance(prev.p);
-        if !own && !span(pair, prev, &at, tol).map_err(TraceError::Pair)?.0 {
+        let holds = if own {
+            on_crossing(pair, prev, &at, tol)
+        } else {
+            span(pair, prev, &at, tol).map(|(ok, ..)| ok)
+        };
+        if !holds.map_err(TraceError::Pair)? {
             return Ok(Landing::Fails);
         }
         Ok(Landing::On(at))
@@ -365,7 +457,7 @@ pub fn trace<const N: usize, P: Pair<N>>(
             decreased = true;
             got = attempt(&prev, h)?;
         }
-        let Some((mut next, _, mut dev, turn, mut clipped)) = got else {
+        let Some((mut next, _, mut read, turn, mut clipped)) = got else {
             return Err(TraceError::Miss);
         };
         // the pin's `TestPoint` on each step whose span holds: a step past the far end point
@@ -378,7 +470,7 @@ pub fn trace<const N: usize, P: Pair<N>>(
         if matches!(landed, Landing::Short)
             && !clipped
             && !decreased
-            && dev < tol / 8.0
+            && largest(&read) < tol / 8.0
             && turn < TURN / 4.0
         {
             let mut last = next.s;
@@ -388,7 +480,7 @@ pub fn trace<const N: usize, P: Pair<N>>(
                 match attempt(&prev, h)? {
                     Some((n, true, d, _, c)) if n.s > last + 1e-13 => {
                         last = n.s;
-                        (next, dev, clipped) = (n, d, c);
+                        (next, read, clipped) = (n, d, c);
                         if c {
                             break;
                         }
@@ -412,7 +504,7 @@ pub fn trace<const N: usize, P: Pair<N>>(
             if !good {
                 h /= 1.5;
                 match attempt(&prev, h)? {
-                    Some((n, true, d, _, c)) => (next, dev, clipped) = (n, d, c),
+                    Some((n, true, d, _, c)) => (next, read, clipped) = (n, d, c),
                     _ => return Err(TraceError::Miss),
                 }
                 landed = if clipped {
@@ -432,27 +524,32 @@ pub fn trace<const N: usize, P: Pair<N>>(
             continue;
         }
         if let Landing::On(at) = landed {
-            // what the landed span's samples read is the trace's recorded distance
-            let (_, read) = samples(pair, &prev, &at, f64::INFINITY).map_err(TraceError::Pair)?;
-            (next, dev, clipped) = (at, dev.max(read), true);
+            // the landed span is the trace's, not the longer one that passed the end
+            let (_, own) = samples(pair, &prev, &at, f64::INFINITY).map_err(TraceError::Pair)?;
+            (next, read, clipped) = (at, own, true);
         }
-        gap = gap.max(dev);
+        reads.push(read);
         done = clipped;
         pts.push(next);
     }
     // a last span under a tenth of the one before merges into it where the merged span
-    // holds (flush)
+    // holds (flush); its own distances then stand for the two it replaces
     if let [.., p0, p1, p2] = pts.as_slice() {
         let (d, df) = (p1.s - p0.s, p2.s - p1.s);
-        if df / d < 0.1 && span(pair, p0, p2, tol).map_err(TraceError::Pair)?.0 {
-            let k = pts.len() - 2;
-            pts.remove(k);
+        if df / d < 0.1 {
+            let (holds, read, _) = span(pair, p0, p2, tol).map_err(TraceError::Pair)?;
+            if holds {
+                pts.remove(pts.len() - 2);
+                reads.truncate(reads.len().saturating_sub(2));
+                reads.push(read);
+            }
         }
     }
     let total = pts.last().ok_or(TraceError::Miss)?.s;
     if total.is_nan() || total <= 0.0 {
         return Err(TraceError::Miss);
     }
+    let gap = recorded(&pts, &reads).ok_or(TraceError::Miss)?;
     Ok(Trace { stations: pts, gap })
 }
 
@@ -498,6 +595,10 @@ struct Surfaces<'a> {
     end: End,
     /// The trace's tolerance, which the point on the end line is solved to.
     tol: f64,
+    /// Where the sides touch at the trace's end ([`Surfaces::ending`]): the sign of their
+    /// normals' product there, which tells the way they run along each other from the way they
+    /// fold back.
+    touch: Option<f64>,
 }
 
 /// A side's point and first partials at `uv`.
@@ -518,18 +619,55 @@ fn rates(su: Vec3, sv: Vec3, t: Vec3) -> Option<[f64; 2]> {
     Some([(g22 * r1 - g12 * r2) / det, (g11 * r2 - g12 * r1) / det])
 }
 
+impl<'a> Surfaces<'a> {
+    /// The pair whose trace ends at `end`, its touch there read: at a tangent node end, or
+    /// at a known point on the end line where the sides meet nearly tangent (both rounds of a
+    /// mitre touch the face that line lies on).
+    fn ending(s: [&'a Surface; 2], d: [&'a Extent2d; 2], end: End, tol: f64) -> Self {
+        let mut pair = Self {
+            s,
+            d,
+            end,
+            tol,
+            touch: None,
+        };
+        let at = match pair.end {
+            End::Point { x, .. } => pair.node_end(x).then_some(x),
+            End::Row(_, known) => known
+                .map(|(x, _)| x)
+                .filter(|&x| pair.normals_angle(x) < NEAR_TANGENT),
+        };
+        pair.touch = at
+            .and_then(|x| pair.normals(x))
+            .map(|[na, nb]| na.dot(nb).signum());
+        pair
+    }
+
+    /// The two sides' unit normals at `x`; `None` where one has none.
+    fn normals(&self, x: [f64; 4]) -> Option<[Vec3; 2]> {
+        let [a, b] = Self::uv(x);
+        let (_, au, av) = partials(self.s[0], a)?;
+        let (_, bu, bv) = partials(self.s[1], b)?;
+        let (na, nb) = (au.cross(av).normalized()?, bu.cross(bv).normalized()?);
+        Some([na.as_vec(), nb.as_vec()])
+    }
+}
+
 impl Surfaces<'_> {
     /// The station at `x`, where the sides have the points and [`partials`] `j`, with the
     /// unit tangent `t`, its `s` left 0; `None` where a side has no normal.
     fn headed(x: [f64; 4], j: [(Point3, Vec3, Vec3); 2], t: Vec3) -> Option<Station<4>> {
         let [(pa, au, av), (pb, bu, bv)] = j;
         let (ra, rb) = (rates(au, av, t)?, rates(bu, bv, t)?);
+        let p = pa.midpoint(pb);
         Some(Station {
             x,
-            p: pa.midpoint(pb),
+            p,
             t,
             rate: [ra[0], ra[1], rb[0], rb[1]],
             s: 0.0,
+            // far out `p` is rounded onto one of the two, and the other is the whole way off
+            stands: [p.distance(pa), p.distance(pb)],
         })
     }
 
@@ -673,12 +811,33 @@ impl Pair<4> for Surfaces<'_> {
         Ok(self.pin_accepts(best, tol))
     }
 
-    fn gap(&self, x: [f64; 4], c: Point3) -> Result<f64, Self::Error> {
+    fn gap(&self, x: [f64; 4], c: Point3) -> Result<[f64; 2], Self::Error> {
         let [a, b] = Self::uv(x);
-        Ok(self.s[0]
-            .point(a)
-            .distance(c)
-            .max(self.s[1].point(b).distance(c)))
+        Ok([
+            self.s[0].point(a).distance(c),
+            self.s[1].point(b).distance(c),
+        ])
+    }
+
+    /// Short of a touch the trace ends on, the sides run along each other: they part from it with
+    /// the square of the distance, and how far `c` is from both over the sine of their angle is
+    /// the distance to no line. The question is left out there, on the touch's side of a right
+    /// angle between them; at the right angle it asks no more than the distances to the sides do.
+    fn off(&self, x: [f64; 4], c: Point3) -> Result<Option<f64>, Self::Error> {
+        let Some([na, nb]) = self.normals(x) else {
+            return Ok(None);
+        };
+        let sin = na.cross(nb).length();
+        if sin < EFF_ZERO_RAD || self.touch.is_some_and(|s| s * na.dot(nb) > 0.0) {
+            return Ok(None);
+        }
+        // `c` stands `da` and `db` off the two tangent planes: its distance from their line
+        let [a, b] = Self::uv(x);
+        let (da, db) = (
+            (c - self.s[0].point(a)).dot(na),
+            (c - self.s[1].point(b)).dot(nb),
+        );
+        Ok(Some((na * db - nb * da).length() / sin))
     }
 
     fn clip(&self, prev: &Station<4>, h: f64) -> Result<Option<(f64, [f64; 4])>, Self::Error> {
@@ -1101,14 +1260,15 @@ fn least(best: Option<(f64, [f64; 4])>, sum: f64, x: [f64; 4]) -> Option<(f64, [
 }
 
 /// A traced curve between two surfaces ([`between`]): the curve, its pcurves on the two on
-/// the same parameter (chord length from the start), and the largest span distance read.
+/// the same parameter (chord length from the start), and how far it stands off the two.
 #[derive(Debug, Clone)]
 pub struct Between {
     /// The curve, piecewise cubic, from the start to the end.
     pub curve: Arc<NurbsCurve<3>>,
     /// Its pcurves on `a` and on `b`, on its parameter.
     pub pcurves: [Arc<NurbsCurve<2>>; 2],
-    /// The largest distance a span's samples read from either surface.
+    /// What the curve is recorded within of either pcurve's points on its surface
+    /// ([`Trace::gap`]): a reading, not a bound.
     pub gap: f64,
 }
 
@@ -1168,7 +1328,7 @@ fn hermite_curve<const D: usize>(
 /// [`on_span`]), as the pin's trace ends on its table's points by `TestPoint`: where the
 /// surfaces meet nearly tangent there, the curve may come within the widened tolerance of the
 /// point and turn back without reaching the line. Nothing is proved: the spans are taken by
-/// their samples, and the gap is what they read.
+/// their samples, and the gap is what is read of them.
 ///
 /// # Errors
 ///
@@ -1195,12 +1355,7 @@ pub fn between(
             a.point(k[0]).midpoint(b.point(k[1])),
         )
     });
-    let pair = Surfaces {
-        s: [a, b],
-        d: [ae, be],
-        end: End::Row(end, known),
-        tol,
-    };
+    let pair = Surfaces::ending([a, b], [ae, be], End::Row(end, known), tol);
     let along = toward - a.point(from[0]).midpoint(b.point(from[1]));
     trace_between(lic, &pair, from, along, budget, stop)
 }
@@ -1241,12 +1396,7 @@ pub fn between_points(
 ) -> Result<Unproved<Between>, BetweenMiss> {
     let x = [to[0].x, to[0].y, to[1].x, to[1].y];
     let p = a.point(to[0]).midpoint(b.point(to[1]));
-    let pair = Surfaces {
-        s: [a, b],
-        d: [ae, be],
-        end: End::Point { x, p, tangent },
-        tol,
-    };
+    let pair = Surfaces::ending([a, b], [ae, be], End::Point { x, p, tangent }, tol);
     let along = match heading {
         None => p - a.point(from[0]).midpoint(b.point(from[1])),
         Some(t) => {
@@ -1441,10 +1591,10 @@ mod tests {
         let (floor, fe) = quad(|u, v| [u, v, 0.0]);
         let te = Extent2d::from_bounds(0.0, -5.0, 10.0, 5.0).unwrap();
         let tol = 1e-6;
-        let pair = Surfaces {
-            s: [&floor, &trough],
-            d: [&fe, &te],
-            end: End::Row(
+        let pair = Surfaces::ending(
+            [&floor, &trough],
+            [&fe, &te],
+            End::Row(
                 Row {
                     side: 0,
                     axis: 0,
@@ -1453,7 +1603,7 @@ mod tests {
                 None,
             ),
             tol,
-        };
+        );
         let q = Point3::new(4.0, 0.0, 0.0);
         let t = Vec3::new(1.0, 0.0, 0.0);
         let got = pair
@@ -1466,7 +1616,10 @@ mod tests {
         );
         assert!(got[3].abs() <= 1e-3, "{got:?}");
         assert!(
-            pair.gap(got, pair.point(got).unwrap()).unwrap() <= tol,
+            pair.gap(got, pair.point(got).unwrap())
+                .unwrap()
+                .iter()
+                .all(|&d| d <= tol),
             "{got:?}"
         );
         // the step clipped to a parameter row is solved onto it by the same acceptance
@@ -1480,7 +1633,10 @@ mod tests {
         assert!(on[0] == 4.0 && (on[2] - 4.0).abs() <= tol, "{on:?}");
         assert!(on[3].abs() <= 1e-3, "{on:?}");
         assert!(
-            pair.gap(on, pair.point(on).unwrap()).unwrap() <= tol,
+            pair.gap(on, pair.point(on).unwrap())
+                .unwrap()
+                .iter()
+                .all(|&d| d <= tol),
             "{on:?}"
         );
     }
@@ -1561,6 +1717,7 @@ mod tests {
             t: Vec3::new(1.0, 0.0, 0.0),
             rate: [1.0, 0.0, 1.0, 0.0],
             s,
+            stands: [0.0; 2],
         };
         let (a, b) = (station(0.0, 0.0), station(1.0, 1.0));
         let on = |p: Point3, ang: f64| on_span(&a, &b, [p.x, 0.0, p.x, 0.0], p, 1e-6, ang, true);
@@ -1573,6 +1730,76 @@ mod tests {
         assert!(!on(past, 0.0));
         assert!(on(past, 1e-6));
         assert!(!on(Point3::new(1.002, 0.0, 0.0), 1e-6));
+    }
+
+    /// The sheets `y = k (z - x^2 / 2)` and `y = -k (z - x^2 / 2)`, `k = 0.03`: they meet at a
+    /// knife edge of 3.4 degrees or less all along the parabola `z = x^2 / 2` in the plane `y = 0`.
+    /// The trace stays within coincidence (`2 tol`) of it. A curve in that plane is only `k` times
+    /// as far from either sheet as it is from the parabola in height, so held to `tol` of each
+    /// sheet alone it may run off by many times that, one sheet through the other between
+    /// the two (row PF8590: a base round's mitres at a narrow corner).
+    #[test]
+    fn a_trace_along_a_thin_edge_stays_on_the_line_the_sides_cross_in() {
+        const TOL: f64 = 5e-6;
+        let sides = [0.03, -0.03].map(|k| {
+            // `x` in `[0, 2]` (with `x^2`) by `z` in `[-1, 4]`
+            let points = [[0.0, 0.0], [1.0, 0.0], [2.0, 4.0]]
+                .into_iter()
+                .flat_map(|[x, xx]| [-1.0, 4.0].map(|z| [x, k * (z - 0.5 * xx), z]))
+                .collect();
+            let n = NurbsSurface::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 2.0, 2.0, 2.0]).unwrap(),
+                KnotVector::new(1, vec![-1.0, -1.0, 4.0, 4.0]).unwrap(),
+                Net::new(3, 2, points).unwrap(),
+                None,
+            );
+            Surface::Nurbs(Arc::new(n.unwrap()))
+        });
+        let whole = Extent2d::from_bounds(0.0, -1.0, 2.0, 4.0).unwrap();
+        let boxes = [whole, whole];
+        let at = |x: f64| [Point2::new(x, 0.5 * x * x); 2];
+        let (from, to) = (at(0.2), at(1.8));
+        let got = Proofs::Sample
+            .fork_decision(
+                DecisionSite::MitreTwoPointTrace,
+                &mut (),
+                (),
+                |(), ()| Ok(Err(BetweenMiss::Miss)),
+                |(), lic, ()| {
+                    Ok::<_, core::convert::Infallible>(
+                        match between_points(
+                            lic,
+                            &sides[0],
+                            &boxes[0],
+                            &sides[1],
+                            &boxes[1],
+                            from,
+                            to,
+                            false,
+                            None,
+                            TOL,
+                            &mut Budget::unlimited(),
+                            &Stop::new(),
+                        ) {
+                            Ok(u) => u.map(Ok),
+                            Err(e) => lic.unproved(Err(e)),
+                        },
+                    )
+                },
+            )
+            .unwrap_or_else(|never| match never {})
+            .settle_with(|_| ())
+            .unwrap();
+        let dom = got.curve.domain();
+        let mut most = 0.0_f64;
+        for i in 0..=1000 {
+            let t = dom.min() + dom.length() * f64::from(i) / 1000.0;
+            let [x, y, z] = got.curve.point(t, Approach::Above).unwrap();
+            let across = (z - 0.5 * x * x) / (1.0 + x * x).sqrt();
+            most = most.max(fmath::hypot(across, y));
+        }
+        // the samples hold `2 tol`; between them a quintic error reads at most a tenth more
+        assert!(most <= 2.2 * TOL, "{most}");
     }
 
     /// A curve that leaves its start more than a right angle off the chord to its end is
@@ -1761,22 +1988,19 @@ mod tests {
         let wide = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
         let from = [-0.1 * cos, -0.1 * sin];
         [[&floor, s], [s, &floor]].map(|s| {
-            let pair = Surfaces {
-                s,
-                d: [&wide, &wide],
-                end: End::Point {
-                    x: [0.0; 4],
-                    p: Point3::new(0.0, 0.0, 0.0),
-                    tangent: true,
-                },
-                tol: 1e-6,
+            let end = End::Point {
+                x: [0.0; 4],
+                p: Point3::new(0.0, 0.0, 0.0),
+                tangent: true,
             };
+            let pair = Surfaces::ending(s, [&wide, &wide], end, 1e-6);
             let prev = Station {
                 x: [from[0], from[1], from[0], from[1]],
                 p: Point3::new(from[0], from[1], 0.0),
                 t: Vec3::new(cos, sin, 0.0),
                 rate: [cos, sin, cos, sin],
                 s: 0.0,
+                stands: [0.0; 2],
             };
             let (at, own) = pair.arrive(&prev, [0.0; 4]).unwrap().unwrap();
             assert!(at.t.z == 0.0, "{at:?}");
@@ -1834,6 +2058,7 @@ mod tests {
                 t: Vec3::new(1.0 / w, 2.0 * x[0] / w, 0.0),
                 rate: [1.0 / w],
                 s: 0.0,
+                stands: [0.0; 2],
             }))
         }
 
@@ -1862,8 +2087,8 @@ mod tests {
             Ok(Some(guess))
         }
 
-        fn gap(&self, x: [f64; 1], c: Point3) -> Result<f64, Self::Error> {
-            Ok(self.point(x)?.distance(c))
+        fn gap(&self, x: [f64; 1], c: Point3) -> Result<[f64; 2], Self::Error> {
+            Ok([self.point(x)?.distance(c); 2])
         }
 
         fn clip(&self, _: &Station<1>, _: f64) -> Result<Option<(f64, [f64; 1])>, Self::Error> {
@@ -1999,5 +2224,222 @@ mod tests {
             );
         }
         assert!(got.gap <= 1e-6, "{}", got.gap);
+    }
+
+    /// The largest distance of `got`'s curve from its pcurves' points on `sides`, at 200 points
+    /// of each of its spans, both ends of it among them.
+    fn stands_off(got: &Between, sides: [&Surface; 2]) -> f64 {
+        let breaks: Vec<f64> = (got.curve.knot_vector().breakpoints())
+            .map(|(k, _)| k)
+            .collect();
+        let mut most = 0.0_f64;
+        for w in breaks.windows(2) {
+            for i in 0..=200 {
+                let t = (w[0] + (w[1] - w[0]) * f64::from(i) / 200.0).min(w[1]);
+                most = most.max(off_at(got, sides, t));
+            }
+        }
+        most
+    }
+
+    /// The larger distance of `got`'s curve at `t` from its pcurves' points there on `sides`.
+    fn off_at(got: &Between, sides: [&Surface; 2], t: f64) -> f64 {
+        let p = got.curve.point(t, Approach::Below).unwrap();
+        let p = Point3::new(p[0], p[1], p[2]);
+        let mut most = 0.0_f64;
+        for (s, pc) in sides.iter().zip(&got.pcurves) {
+            let q = pc.point(t, Approach::Below).unwrap();
+            most = most.max(s.point(Point2::new(q[0], q[1])).distance(p));
+        }
+        most
+    }
+
+    /// The trace between two crossing cylinders, radii `r` and `big`, the axes square and `off`
+    /// apart, from the angle `from` about the smaller to `to`, and the two.
+    fn cylinders_traced(
+        [r, big, off]: [f64; 3],
+        [from, to]: [f64; 2],
+        tol: f64,
+    ) -> (Result<Between, BetweenMiss>, [Surface; 2]) {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_surface::{Closest, Cylinder};
+        let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z];
+        let small = Frame::new(Point3::ORIGIN, z, x).unwrap();
+        // its top a quarter turn from its seam
+        let large = Frame::new(Point3::new(off, 0.0, 0.0), y * -1.0, x).unwrap();
+        let [small, large] = [(small, r), (large, big)]
+            .map(|(f, r)| Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap());
+        let foot = |c: &Cylinder, p: Point3| match c.closest(p) {
+            Closest::One(i) => i.at,
+            other => panic!("{other:?}"),
+        };
+        // the point of the crossing at the angle `a` about the smaller, above, on the two
+        let feet = |a: f64| {
+            let (sin, cos) = fmath::sin_cos(a);
+            let across = r * cos - off;
+            let p = Point3::new(r * cos, r * sin, (big * big - across * across).sqrt());
+            [foot(&small, p), foot(&large, p)]
+        };
+        let (from, to) = (feet(from), feet(to));
+        let [small, large] = [small, large].map(Surface::Cylinder);
+        // `u` is the arc's length: half a turn of each from its seam
+        let half = |r: f64| Extent2d::from_bounds(0.0, -2.0 * big, 3.0 * r, 2.0 * big).unwrap();
+        let (se, le) = (half(r), half(big));
+        let end = Row {
+            side: 0,
+            axis: 0,
+            at: to[0].x,
+        };
+        let got = Proofs::Sample
+            .fork_decision(
+                DecisionSite::MitreTwoPointTrace,
+                &mut (),
+                (),
+                |(), ()| Ok(Err(BetweenMiss::Miss)),
+                |(), lic, ()| {
+                    Ok::<_, core::convert::Infallible>(
+                        match between(
+                            lic,
+                            &small,
+                            &se,
+                            &large,
+                            &le,
+                            from,
+                            small.point(to[0]),
+                            end,
+                            None,
+                            tol,
+                            &mut Budget::unlimited(),
+                            &Stop::new(),
+                        ) {
+                            Ok(u) => u.map(Ok),
+                            Err(e) => lic.unproved(Err(e)),
+                        },
+                    )
+                },
+            )
+            .unwrap_or_else(|never| match never {})
+            .settle_with(|_| ());
+        (got, [small, large])
+    }
+
+    /// Row PF8787: what a trace states is no less than how far the curve it returns stands off its
+    /// images. Read by the inner stations of the spans as they were stepped, the first four
+    /// stated 0.73 to 0.88 of it: a last span merged into the one before stands off by up to
+    /// `1.1^4` times as much, and a span's peak lies between its stations. The others are where
+    /// the statement is nearest.
+    #[test]
+    fn what_a_trace_states_covers_the_curve_it_returns() {
+        for (off, tol, to) in [
+            (0.0, 1e-3, 1.3285),
+            (0.0, 1e-5, 0.856),
+            (1.5, 1e-3, 1.01875),
+            (1.5, 1e-5, 1.26025),
+            (0.0, 1e-3, 0.989),
+            (1.5, 1e-3, 1.27075),
+            (1.5, 1e-5, 1.276),
+        ] {
+            let (got, [a, b]) = cylinders_traced([5.0, 8.0, off], [0.3, to], tol);
+            let got = got.unwrap();
+            let most = stands_off(&got, [&a, &b]);
+            assert!(
+                0.5 * got.gap <= most && most <= got.gap,
+                "{off} {tol} {to}: {most} off, {} stated",
+                got.gap
+            );
+        }
+    }
+
+    /// Row PF8787: a given end that stands off both sides is kept as given, and the trace states
+    /// no less than how far it stands off them there, where no inner station reads it.
+    #[test]
+    fn what_a_trace_states_covers_its_given_ends() {
+        let (sin, cos) = fmath::sin_cos(0.02);
+        let (floor, fe) = quad(|u, v| [u, v, 0.0]);
+        let (wall, we) = quad(|u, v| [u, v * cos, v * sin]);
+        let ends = [(1.0, 5e-5), (9.0, -5e-5)].map(|(u, w)| [Point2::new(u, w); 2]);
+        let [from, to] = ends;
+        let got = Proofs::Sample
+            .fork_decision(
+                DecisionSite::SideCutTwoPoint,
+                &mut (),
+                (),
+                |(), ()| Ok(Err(BetweenMiss::Miss)),
+                |(), lic, ()| {
+                    let (mut all, stop) = (Budget::unlimited(), Stop::new());
+                    Ok::<_, core::convert::Infallible>(
+                        match between_points(
+                            lic, &floor, &fe, &wall, &we, from, to, false, None, 1e-5, &mut all,
+                            &stop,
+                        ) {
+                            Ok(u) => u.map(Ok),
+                            Err(e) => lic.unproved(Err(e)),
+                        },
+                    )
+                },
+            )
+            .unwrap_or_else(|never| match never {})
+            .settle_with(|_| ())
+            .unwrap();
+        // the curve ends halfway between the end's two feet
+        let half = 0.5 * floor.point(from[0]).distance(wall.point(from[1]));
+        assert!(half > 4e-7 && got.gap >= half, "{} under {half}", got.gap);
+        let most = stands_off(&got, [&floor, &wall]);
+        assert!(most <= got.gap, "{most} off, {} stated", got.gap);
+    }
+
+    /// Row PF8787: far out the middle of an end's two feet is rounded onto one of them, and the
+    /// other stands the whole way off, not half of it. A level plane and an upright one meet at
+    /// the height `H`; the first end's foot on the upright one is given one step of `H` higher.
+    #[test]
+    fn what_a_trace_states_covers_an_end_rounded_onto_one_side() {
+        use scx_num::frame::Frame;
+        use scx_surface::Plane;
+        let ext = Extent2d::from_bounds(-1.0, -1.0, 2.0, 1.0).unwrap();
+        for power in [30, 33, 35] {
+            let height = fmath::powi(2.0, power);
+            let step = height * f64::EPSILON;
+            let at = Point3::new(0.0, 0.0, height);
+            let level = Plane::new(Frame::new(at, Vec3::Z, Vec3::X).unwrap());
+            let upright = Plane::new(Frame::new(at, Vec3::Y * -1.0, Vec3::X).unwrap());
+            let sides = [level, upright].map(Surface::Plane);
+            let from = [Point2::new(0.0, 0.0), Point2::new(0.0, 0.51 * step)];
+            let to = [Point2::new(1.0, 0.0); 2];
+            for [i, j] in [[0, 1], [1, 0]] {
+                let [a, b] = [&sides[i], &sides[j]];
+                let from = [from[i], from[j]];
+                assert_eq!(a.point(from[0]).distance(b.point(from[1])), step);
+                let got = Proofs::Sample
+                    .fork_decision(
+                        DecisionSite::SideCutTwoPoint,
+                        &mut (),
+                        (),
+                        |(), ()| Ok(Err(BetweenMiss::Miss)),
+                        |(), lic, ()| {
+                            let (mut all, stop) = (Budget::unlimited(), Stop::new());
+                            Ok::<_, core::convert::Infallible>(
+                                match between_points(
+                                    lic, a, &ext, b, &ext, from, to, false, None, 1e-5, &mut all,
+                                    &stop,
+                                ) {
+                                    Ok(u) => u.map(Ok),
+                                    Err(e) => lic.unproved(Err(e)),
+                                },
+                            )
+                        },
+                    )
+                    .unwrap_or_else(|never| match never {})
+                    .settle_with(|_| ())
+                    .unwrap();
+                let breaks = got.curve.knot_vector().breakpoints();
+                let most = breaks.fold(0.0_f64, |m, (t, _)| m.max(off_at(&got, [a, b], t)));
+                assert!(
+                    most == step && most <= got.gap && got.gap <= 1.5 * step,
+                    "2^{power} {i}: {most} off, {} stated",
+                    got.gap
+                );
+            }
+        }
     }
 }

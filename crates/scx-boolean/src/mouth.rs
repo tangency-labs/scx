@@ -73,6 +73,7 @@ use crate::error::{BooleanDefect, BooleanError};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, surface_foot};
 use crate::guard::slab;
+use crate::over_seam::OverSeams;
 
 /// Which cells a selection makes solid, for the plain operands' four memberships: the part of
 /// a [`Rule`] stage 4 reads to open a pinched wall. Only a rule that keeps the boundary alone.
@@ -97,6 +98,13 @@ impl Pinch {
         [Membership::A, Membership::B, Membership::BOTH]
             .into_iter()
             .all(|m| self.solid(m))
+    }
+
+    /// Whether the selection may keep a part of one operand cut off by the other's wall: the
+    /// material of one alone solid, and of both together not (a subtract, a symmetric
+    /// difference). A union keeps both, and an intersection neither alone.
+    pub(crate) fn parts(self) -> bool {
+        !self.solid(Membership::BOTH) && (self.solid(Membership::A) || self.solid(Membership::B))
     }
 
     /// Whether the selection keeps the walls of `side`'s operand where they stand inside
@@ -299,6 +307,22 @@ enum Pinched {
     Crevice,
 }
 
+/// Whether the contact of `faces` at `at` pinches a union's crevice under `pinch` ([`pinched_at`]).
+///
+/// # Errors
+///
+/// As [`pinched_at`].
+pub(crate) fn is_crevice(
+    ops: Operands<'_>,
+    pinch: Pinch,
+    faces: [Face<'_>; 2],
+    at: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    Ok(pinched_at(ops, pinch, faces, at, budget, stop)? == Some(Pinched::Crevice))
+}
+
 /// Whether a crevice's mouth is too narrow to be one: its lines stand no farther from each
 /// other than twice the coincidence and the zone, so each lies within the reach and the
 /// zone of the contact. There the lines end where the quadric's rim stands the zone off the
@@ -359,7 +383,11 @@ fn outward(s: &Surface, at: Point3) -> Option<scx_num::vector3d::Vec3> {
 }
 
 /// Whether `at` lies within `zone` of an edge of `face` (of `side`) that is no seam and no
-/// split of the face's surface ([`split_of`]).
+/// split of the face's surface ([`split_of`]), its ends included: a touch a hair past a corner of
+/// the face has no foot inside either edge there ([`crate::geom::edge_foot`]), and stands at both
+/// (PF8386: a ball on a cube's edge, the cube turned 1e-9, touched the bottom's plane 1e-9 outside
+/// its corner; the wall was opened there by a circle that cut the ball's seam beside the bottom's
+/// edge, and the seam ran along an edge not cut at its end).
 ///
 /// Its work is one foot per edge of the face.
 fn at_edge(
@@ -379,8 +407,9 @@ fn at_edge(
         if split_of(body, edge, face)? {
             continue;
         }
-        if crate::geom::edge_foot(edge, side, at, zone, budget, stop)?
-            .is_some_and(|f| f.distance <= zone)
+        if crate::faceface::end_within(edge, at, zone).is_some()
+            || crate::geom::edge_foot(edge, side, at, zone, budget, stop)?
+                .is_some_and(|f| f.distance <= zone)
         {
             return Ok(true);
         }
@@ -425,7 +454,7 @@ pub(crate) fn split_of(
     Ok(true)
 }
 
-/// The faces of `side`'s operand that `face` runs on into across edges that only split its
+/// The faces of `body` that `face` runs on into across edges that only split its
 /// surface ([`split_of`]), `face` first: one stretch of the surface, as an unsplit face would
 /// be (PF3561: a plane split by the user along a crevice's line).
 ///
@@ -434,8 +463,10 @@ pub(crate) fn split_of(
 /// # Errors
 ///
 /// As [`split_of`].
-fn sheet<'a>(ops: Operands<'a>, face: Face<'a>, side: Side) -> Result<Vec<Face<'a>>, BooleanError> {
-    let body = ops.of(side);
+pub(crate) fn sheet<'a>(
+    body: &'a scx_brep::Brep,
+    face: Face<'a>,
+) -> Result<Vec<Face<'a>>, BooleanError> {
     let mut out = vec![face];
     let mut seen: BTreeSet<FaceId> = BTreeSet::from([face.id()]);
     let mut i = 0;
@@ -512,7 +543,7 @@ fn mouth_on_faces(
             let sheet = match sheets.get_mut(k) {
                 Some(slot) => match slot {
                     Some(s) => s,
-                    None => slot.insert(sheet(ops, face, side)?),
+                    None => slot.insert(sheet(ops.of(side), face)?),
                 },
                 None => return Ok(false),
             };
@@ -628,6 +659,7 @@ pub(crate) fn open(
     links: Option<&BTreeSet<[FaceId; 2]>>,
     faces: [Face<'_>; 2],
     uv: [&Extent2d; 2],
+    over: &OverSeams<'_>,
     reach: Accuracy,
     answer: Closed<Intersection>,
     budget: &mut Budget,
@@ -638,7 +670,16 @@ pub(crate) fn open(
         return Ok((answer, Answer::Given));
     }
     let Some(at) = tangent_at(&answer) else {
-        return Ok((answer, Answer::Given));
+        if !matches!(answer, Closed::Solved(Intersection::Empty)) {
+            return Ok((answer, Answer::Given));
+        }
+        // PF8231: the touch may stand past a seam of a face, on a piece beside this one.
+        return Ok(
+            match open_past_seam(ops, pinch, links, faces, uv, over, reach, budget, stop)? {
+                Some((mouth, crevice)) => (mouth, Answer::Opened { crevice }),
+                None => (answer, Answer::Given),
+            },
+        );
     };
     let Some(kind) = pinched_at(ops, pinch, faces, at, budget, stop)? else {
         return Ok((answer, Answer::Given));
@@ -680,6 +721,90 @@ pub(crate) fn open(
         }
         _ => Ok((answer, Answer::Given)),
     }
+}
+
+/// The mouth of `faces`, a pair that holds no touch of its own, where a touch on the faces beside
+/// them over a seam ([`OverSeams`]) is opened and its mouth runs on into this pair (PF8231), and
+/// whether it closes a crevice: the mouth is as wide as `sqrt(2 r reach)` either side of the touch,
+/// a seam that parts a face inside it leaves one of its lines on the piece past the seam, and
+/// opened on the one piece alone it would stop at the seam. The touch is answered as [`open`]
+/// answers its own pair: where that is held or kept, `None` here too.
+///
+/// perf: only for an empty answer of a plane and a cylinder with a face beside either over a seam:
+/// the closed form of each such pairing.
+fn open_past_seam(
+    ops: Operands<'_>,
+    pinch: Pinch,
+    links: Option<&BTreeSet<[FaceId; 2]>>,
+    faces: [Face<'_>; 2],
+    uv: [&Extent2d; 2],
+    over: &OverSeams<'_>,
+    reach: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Closed<Intersection>, bool)>, BooleanError> {
+    let [fa, fb] = faces;
+    let pieces = |side: Side, own: Face<'_>, uv: &Extent2d| -> Vec<(FaceId, Extent2d)> {
+        core::iter::once((own.id(), *uv))
+            .chain(over.mates(side))
+            .collect()
+    };
+    let (on_a, on_b) = (pieces(Side::A, fa, uv[0]), pieces(Side::B, fb, uv[1]));
+    let res = ops.a.resolution();
+    for (i, (a, ua)) in on_a.iter().enumerate() {
+        for (j, (b, ub)) in on_b.iter().enumerate() {
+            if i == 0 && j == 0 {
+                continue;
+            }
+            let (Some(a), Some(b)) = (ops.a.face(*a), ops.b.face(*b)) else {
+                continue;
+            };
+            let own = analytic::intersect(a.surface(), ua, b.surface(), ub, [reach, reach], res);
+            if tangent_at(&own).is_none() {
+                continue;
+            }
+            let touch = [a, b];
+            // The touch's own pair, over the seams it has: an answer that is not empty asks for none.
+            let (_, how) = open(
+                ops,
+                pinch,
+                links,
+                touch,
+                [ua, ub],
+                over,
+                reach,
+                own,
+                budget,
+                stop,
+            )?;
+            let Answer::Opened { crevice } = how else {
+                continue;
+            };
+            // One stretch of each surface, the material on one side of it.
+            let one = |own: Face<'_>, side: Side, to: Face<'_>| -> Result<bool, BooleanError> {
+                Ok(own.id() == to.id()
+                    || sheet(ops.of(side), own)?.iter().any(|f| f.id() == to.id()))
+            };
+            if !one(fa, Side::A, a)? || !one(fb, Side::B, b)? {
+                continue;
+            }
+            let mouth = analytic::opened(
+                fa.surface(),
+                uv[0],
+                fb.surface(),
+                uv[1],
+                [reach, reach],
+                res,
+            );
+            if let Some(mouth) = mouth
+                && matches!(&mouth, Closed::Solved(Intersection::Pieces { curves, .. }) if !curves.is_empty())
+                && mouth_on_faces(ops, faces, &mouth, reach.length().mm(), budget, stop)?
+            {
+                return Ok(Some((mouth, crevice)));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Whether `faces` (`a`'s, then `b`'s), a plane and a cylinder, touch exactly along a line:
@@ -1111,7 +1236,7 @@ pub(crate) fn opened_piece(
                 .flat_map(scx_brep::Loop::uses)
                 .any(|u| edges.contains(&u.record().edge))
         })?;
-    let area = face.uv_box().map_or(f64::INFINITY, |b| {
+    let area = face.uv_cover().map_or(f64::INFINITY, |b| {
         crate::removed::area_over(face.surface(), b)
     });
     Some((pair, area))

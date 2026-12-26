@@ -6,7 +6,9 @@ use core::fmt;
 use scx_brep::op::Outcome;
 use std::borrow::Cow;
 
-use scx_brep::{Brep, Changes, EdgeId, FaceId, FinishCause, PcurveWriteError, TableFull, VertexId};
+use scx_brep::{
+    Brep, Changes, EdgeId, FaceId, FinishCause, FitCause, PcurveWriteError, TableFull, VertexId,
+};
 use scx_check::{CheckError, Findings};
 use scx_curve::CurveError;
 use scx_mass::MassError;
@@ -17,7 +19,7 @@ use scx_ssi::SsiError;
 use scx_stitch::{StitchError, StitchReport};
 use scx_surface::{Bracket, GapError, OffsetError, Short, Surface, SurfaceError};
 
-use crate::{GapKind, Imported, Raise, SolidOrSheet};
+use crate::{CurveSet, GapKind, Imported, Raise, SolidOrSheet};
 
 /// What the analytic build leaves to a later task, by name (research 74 analytic first).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +49,12 @@ pub enum Waits {
     /// A face with a loop that winds round its surface and no seam edge (the writer
     /// needs a seam; adding one is a change to the file's topology).
     Seamless,
+    /// A face whose loops and a neighbour's contradict each other, or some further on, with no
+    /// plane, cylinder or cone to say which are written the wrong way round.
+    Contradicted {
+        /// The face beside it that runs an edge of theirs the same way, where one does.
+        beside: Option<u64>,
+    },
     /// A `VERTEX_LOOP` bound.
     VertexLoop,
     /// An edge with no closed-form pcurve on its face (BR9's fitter).
@@ -69,7 +77,7 @@ impl Waits {
             Self::Extrusion => "step_waits_extrusion",
             Self::OffsetSurface => "step_waits_offset_surface",
             Self::OtherSurface => "step_waits_other_surface",
-            Self::Seamless => "step_waits_seamless",
+            Self::Seamless | Self::Contradicted { .. } => "step_waits_seamless",
             Self::VertexLoop => "step_waits_vertex_loop",
             Self::PcurveFit => "step_waits_pcurve_fit",
             Self::NonManifold => "step_waits_non_manifold",
@@ -92,6 +100,11 @@ pub enum GeomCause {
     /// A `TRIMMED_CURVE` trims a circle or an ellipse at an angle too far from zero to say where
     /// on it that is.
     Trim,
+    /// An end of a curve the file draws by itself is not on the curve it ends.
+    OffCurve,
+    /// A curve the file draws by itself, whole, that has no ends (a line, a parabola, a
+    /// hyperbola), or two ends at one place of a curve that does not close.
+    Unbounded,
 }
 
 /// Why a body is not built. Nothing of it is kept.
@@ -182,6 +195,15 @@ pub enum BuildError {
         /// Why.
         cause: PcurveWriteError,
     },
+    /// An edge whose pcurve on a face the fit's search could not bring within its aim.
+    Unfitted {
+        /// The face.
+        face: u64,
+        /// The edge.
+        edge: u64,
+        /// What ran out.
+        cause: FitCause,
+    },
     /// A shell whose faces cannot all point one way: its edges' uses give an odd cycle.
     NotOrientable {
         /// The shell.
@@ -202,6 +224,15 @@ pub enum BuildError {
         shell: u64,
         /// The face.
         face: u64,
+    },
+    /// Two faces on one sphere lie on the same side of an edge they alone share: the shell is
+    /// folded back on itself there, for one of them has its loops the wrong way round and
+    /// nothing says which (row PF8246).
+    Folded {
+        /// The first face.
+        face: u64,
+        /// The other.
+        beside: u64,
     },
     /// The records do not make a valid body.
     Unfinished(FinishCause),
@@ -239,12 +270,16 @@ impl BuildError {
                 GeomCause::Surface(e) => e.kind(),
                 GeomCause::Offset(e) => e.kind(),
                 GeomCause::Curve(e) => e.kind(),
-                GeomCause::Placement | GeomCause::Trim => ErrorKind::Refused,
+                GeomCause::Placement
+                | GeomCause::Trim
+                | GeomCause::OffCurve
+                | GeomCause::Unbounded => ErrorKind::Refused,
             },
             Self::Degenerate { .. }
             | Self::NotOrientable { .. }
             | Self::Flat { .. }
             | Self::EitherHalf { .. }
+            | Self::Folded { .. }
             | Self::Unfinished(_)
             | Self::PastPatch { .. }
             | Self::GapPastBody { .. } => ErrorKind::Refused,
@@ -256,6 +291,7 @@ impl BuildError {
             .kind(),
             Self::Gap { cause, .. } => cause.kind(),
             Self::Pcurve { cause, .. } => cause.kind(),
+            Self::Unfitted { cause, .. } => cause.kind(),
             Self::Mass { cause, .. } => cause.kind(),
             Self::Check(e) => e.kind(),
             Self::TableFull(e) => e.kind(),
@@ -279,9 +315,11 @@ impl BuildError {
             Self::GapPastBody { .. } => "step_gap_past_body",
             Self::Gap { cause, .. } => cause.name(),
             Self::Pcurve { cause, .. } => cause.name(),
+            Self::Unfitted { cause, .. } => cause.name(),
             Self::NotOrientable { .. } => "step_not_orientable",
             Self::Flat { .. } => "step_flat_shell",
             Self::EitherHalf { .. } => "step_either_half",
+            Self::Folded { .. } => "step_folded_faces",
             Self::Unfinished(c) => c.name(),
             Self::Mass { cause, .. } => cause.name(),
             Self::Check(e) => e.name(),
@@ -296,6 +334,21 @@ impl BuildError {
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Pending {
+                entity,
+                waits: waits @ Waits::Contradicted { beside },
+            } => {
+                write!(f, "the loops of face #{entity} contradict those of ")?;
+                match beside {
+                    Some(beside) => write!(f, "face #{beside} beside it")?,
+                    None => f.write_str("the faces round it")?,
+                }
+                let name = waits.name();
+                write!(
+                    f,
+                    ", and no flat, cylinder or cone tells which are wrong ({name})"
+                )
+            }
             Self::Pending { entity, waits } => {
                 write!(f, "#{entity} needs {}, not built yet", waits.name())
             }
@@ -303,6 +356,8 @@ impl fmt::Display for BuildError {
             Self::Geometry { entity, cause } => match cause {
                 GeomCause::Placement => write!(f, "#{entity} has an unusable placement"),
                 GeomCause::Trim => write!(f, "#{entity} is trimmed at an angle too far from zero"),
+                GeomCause::OffCurve => write!(f, "#{entity} ends off its curve"),
+                GeomCause::Unbounded => write!(f, "#{entity} is no piece of a curve with ends"),
                 GeomCause::Curve(e) => write!(f, "curve #{entity}: {e}"),
                 GeomCause::Surface(e) => write!(f, "surface #{entity}: {e}"),
                 GeomCause::Offset(e) => write!(f, "offset surface #{entity}: {e}"),
@@ -332,11 +387,18 @@ impl fmt::Display for BuildError {
                 "edge #{edge} runs past the spline patch of face #{face} farther than it is continued"
             ),
             Self::Pcurve { face, cause } => write!(f, "face #{face}: {cause}"),
+            Self::Unfitted { face, edge, cause } => {
+                write!(f, "edge #{edge} on face #{face}: no fitted pcurve: {cause}")
+            }
             Self::NotOrientable { shell } => write!(f, "shell #{shell} is not orientable"),
             Self::Flat { shell } => write!(f, "shell #{shell} bounds no volume"),
             Self::EitherHalf { shell, face } => write!(
                 f,
                 "face #{face} lies on either half of its revolved profile, and shell #{shell} does not say which"
+            ),
+            Self::Folded { face, beside } => write!(
+                f,
+                "faces #{face} and #{beside} lie on one side of an edge they share on one sphere"
             ),
             Self::Unfinished(c) => write!(f, "the body is not valid: {c}"),
             Self::Mass { shell, cause } => write!(f, "shell #{shell}: {cause}"),
@@ -493,6 +555,23 @@ pub enum Note {
         /// The `EDGE_CURVE`.
         edge: u64,
     },
+    /// The edge is on a `TRIMMED_CURVE` of a closed curve, and the arc between its vertices that
+    /// `same_sense` and `sense_agreement` name is not on the piece the trims cut: one of them is
+    /// written wrong (row PF9324).
+    TrimsDisagree {
+        /// The `EDGE_CURVE`.
+        edge: u64,
+        /// Whether the edge is the other arc, the one the trims cut; else it is the one the
+        /// senses name.
+        other: bool,
+    },
+    /// The edge is on a `TRIMMED_CURVE` that runs against its closed basis, and where its trims
+    /// cut cannot be read (row PF9324): the edge is the arc between its vertices that
+    /// `same_sense` and `sense_agreement` name, not held against the trims.
+    TrimsUnread {
+        /// The `EDGE_CURVE`.
+        edge: u64,
+    },
     /// A straight edge (a line, or a B-spline whose control points lie on one line within
     /// the allowance) whose vertices both lie far off it: read as the segment between its
     /// vertices (the pin's "edges whose vertices lie off their curve read as the segment
@@ -506,6 +585,15 @@ pub enum Note {
     TurnedShell {
         /// The shell.
         shell: u64,
+    },
+    /// The face, on a sphere or a torus, was turned over ([`Note::TurnedFace`]) and then its shell
+    /// ([`Note::TurnedShell`], or the stitch of a body sewn from its faces, which notes none), and
+    /// a face that was not turned lies against the sense the file gives it. The file contradicts
+    /// itself, and the body may hold the wrong side of the face, the cap cut off a ball for the
+    /// ball: closed and sound, so no check finds it.
+    FaceAndShellTurned {
+        /// The face.
+        face: u64,
     },
     /// Loops of the face that touch at one vertex, written as bounds of their own, are one
     /// loop through the vertex twice (ISO 10303-42's form of such a face, and the kernel's).
@@ -638,6 +726,16 @@ pub enum Note {
         /// The moved pcurve's certified gap, mm.
         bound: Option<f64>,
     },
+    /// A B-spline the body was read from lists control points nothing uses: its end knot is
+    /// written degree + 2 times, one more than ISO 10303-42 allows, so the outermost point (a
+    /// surface's outermost row) acts nowhere. The spline is the same one without them
+    /// ([`Reader::unused_points`](scx_p21::part42::read::Reader::unused_points)).
+    UnusedControlPoints {
+        /// The B-spline curve or surface.
+        entity: u64,
+        /// How many control points were left out.
+        count: usize,
+    },
     /// The edge's two `VERTEX_POINT`s are written at one point (their coordinates equal): the
     /// edge is closed, and both are its one vertex, under the lower entity number (the pin's
     /// `at_one_point`, as when the file writes that vertex once). A full circle or a closed
@@ -662,11 +760,15 @@ pub enum Note {
     },
     /// The edge's certified length is no more than the document's zone: it is no edge at the
     /// document's resolution, its two `VERTEX_POINT`s are one vertex, under the lower entity number, and
-    /// no loop uses it. A document whose resolution is as fine as the file's keeps it.
+    /// no loop uses it. A document whose resolution is as fine as the file's keeps it. Or the
+    /// edge is on a `LINE` and both its ends are at one point (one `VERTEX_POINT`, or two with
+    /// equal coordinates): it has no length in any document. Such an edge that goes with a face
+    /// left out ([`Self::SliverDropped`]) is noted where another face's loop has it at another
+    /// corner, or with an orientation that cannot be read: the file is wrong there.
     EdgeCollapsed {
         /// The `EDGE_CURVE`.
         edge: u64,
-        /// Its two `VERTEX_POINT`s, as the file lists them.
+        /// Its two `VERTEX_POINT`s, as the file lists them (the same twice where it lists one).
         vertices: [u64; 2],
     },
     /// The edge's certified length is no more than the accuracy its certified gap from its
@@ -708,11 +810,11 @@ pub enum Note {
         /// The `EDGE_CURVE` made one with it.
         gone: u64,
     },
-    /// A slit (a loop out along edges and straight back, its edges this face's alone) on a
-    /// sphere face beside other loops, not the sphere's seam, said which side of them the face
-    /// is and was left out with the vertices only it used (the pin's
-    /// `complete_sphere_round_slit` and `drop_inner_slits`, counted in its "slits of no area
-    /// left out of the faces they lie in"; row PF5714).
+    /// A slit (a loop out along edges and back, its edges this face's alone) on a face beside
+    /// other loops was left out with the vertices only it used: it encloses nothing (the pin's
+    /// `drop_inner_slits`, counted in its "slits of no area left out of the faces they lie in",
+    /// a branched one since #37222). On a sphere it is not the sphere's seam, and it first said
+    /// which side of the other loops the face is (`complete_sphere_round_slit`; row PF5714).
     SlitDropped {
         /// The face.
         face: u64,
@@ -769,9 +871,9 @@ pub enum Note {
         /// The faces it is split into.
         bands: usize,
     },
-    /// The face is a band of a cone whose two rims the file gave running the same way round
-    /// its axis, their heights apart: the upper rim (or, for a band below both, the lower)
-    /// is turned (the pin's `cone_band_rims`, counted in its "inner loops turned").
+    /// The face is a band whose two rims the file gave running the same way round its surface,
+    /// apart from each other: the upper rim (or, for a band below both, the lower) is turned
+    /// (the pin's `cone_band_rims` and `band_rims`, counted in its "inner loops turned").
     RimTurned {
         /// The face.
         face: u64,
@@ -887,6 +989,8 @@ impl Recognition {
 pub struct Built {
     /// The body entity.
     pub entity: u64,
+    /// Its number, that of the [`ImportedBody`](crate::ImportedBody) it is built from.
+    pub number: usize,
     /// Its name.
     pub name: String,
     /// A solid or a sheet, as built: a surface model whose shells all close is a solid (rows
@@ -982,6 +1086,37 @@ pub struct Import {
     pub built: Vec<Built>,
     /// The bodies read but not built, in the read's order.
     pub unbuilt: Vec<Unbuilt>,
+    /// The meshes, one for each of [`Imported::meshes`], in its order: a mesh that does not
+    /// read says why ([`ImportedMesh::mesh`](crate::ImportedMesh::mesh)). The product tree
+    /// places them ([`ProductTree::meshes`](crate::ProductTree::meshes)).
+    pub meshes: Vec<crate::ImportedMesh>,
+    /// The bodies of the layers of composite parts ([`Imported::layers`]) that were built, in
+    /// the read's order. They are no bodies of a part.
+    pub layers: Vec<Built>,
+    /// Those that were not.
+    pub layers_unbuilt: Vec<Unbuilt>,
+    /// The bodies of the file's construction geometry ([`Imported::construction`]) that were
+    /// built, in the read's order. They are no bodies of a part.
+    pub construction: Vec<Built>,
+    /// Those that were not.
+    pub construction_unbuilt: Vec<Unbuilt>,
+    /// The sets of curves and points ([`Imported::curves`]), in the read's order. Each is made
+    /// once; the product tree places it ([`ProductTree::curves`](crate::ProductTree::curves)).
+    pub curves: Vec<CurveSet>,
+}
+
+impl Import {
+    /// Every body built, those of the layers and of the construction geometry in their places
+    /// among the others: what [`Import::built`] was when these were bodies too, for a caller that
+    /// kept places in it. PMI on a construction surface is carried onto it by giving
+    /// [`on_bodies`](crate::pmi::on_bodies) these.
+    #[must_use]
+    pub fn all_built(&self) -> Vec<&Built> {
+        let all = self.built.iter().chain(&self.layers);
+        let mut all: Vec<&Built> = all.chain(&self.construction).collect();
+        all.sort_by_key(|b| b.number);
+        all
+    }
 }
 
 impl scx_brep::Located for Apart {
@@ -1013,9 +1148,11 @@ impl scx_brep::Located for BuildError {
             | Self::Gap { .. }
             | Self::GapPastBody { .. }
             | Self::PastPatch { .. }
+            | Self::Unfitted { .. }
             | Self::NotOrientable { .. }
             | Self::Flat { .. }
             | Self::EitherHalf { .. }
+            | Self::Folded { .. }
             | Self::Check(..)
             | Self::TableFull(..)
             | Self::Exhausted(..)

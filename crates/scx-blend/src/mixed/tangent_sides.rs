@@ -42,6 +42,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use super::algebra::{self, MixedStep, Srf};
+use crate::MixedPatch;
 
 /// The pin's refinements (`COONS_REFINEMENTS`): spans each way.
 const REFINEMENTS: [usize; 4] = [8, 16, 32, 64];
@@ -59,7 +60,13 @@ pub(crate) type On = [Option<(Arc<Surface>, Curve2)>; 4];
 
 /// The patch `srf` (`pin_fill`'s, on `[0, 1]` each way) made tangent to its sides' supports
 /// `on` (module docs), as a NURBS surface: the last copy taken, else the bare patch.
-pub(crate) fn tangent_to_sides(srf: &Srf, on: &On) -> Result<NurbsSurface<3>, MixedStep> {
+///
+/// `patch` is the construction the row rule at a point side follows ([`project_rows`]).
+pub(crate) fn tangent_to_sides(
+    srf: &Srf,
+    on: &On,
+    patch: MixedPatch,
+) -> Result<NurbsSurface<3>, MixedStep> {
     let bare = algebra::srf_to_bspline(srf)?;
     let first = angles(&bare, on);
     let mut held = vec![first];
@@ -68,7 +75,7 @@ pub(crate) fn tangent_to_sides(srf: &Srf, on: &On) -> Result<NurbsSurface<3>, Mi
         if held.last().is_some_and(|h| largest(h) <= RESOLUTION) {
             break;
         }
-        let Some(copy) = project_rows(&refined(&bare, spans)?, on) else {
+        let Some(copy) = project_rows(&refined(&bare, spans)?, on, patch) else {
             continue;
         };
         let read = angles(&copy, on);
@@ -183,7 +190,7 @@ fn angles(patch: &NurbsSurface<3>, on: &On) -> [Option<f64>; 4] {
 /// point's Greville station along the side; a point next to two sides onto the mean of
 /// their planes. Every plane is read from the unmoved net. `None` for a net with fewer than
 /// 5 points either way (a point next to two opposite sides).
-fn project_rows(patch: &NurbsSurface<3>, on: &On) -> Option<NurbsSurface<3>> {
+fn project_rows(patch: &NurbsSurface<3>, on: &On, by: MixedPatch) -> Option<NurbsSurface<3>> {
     let net = patch.points();
     let (nu, nv) = (net.nrows(), net.ncols());
     if nu < 5 || nv < 5 {
@@ -235,13 +242,32 @@ fn project_rows(patch: &NurbsSurface<3>, on: &On) -> Option<NurbsSurface<3>> {
                 // Compare the inward components in the support plane,
                 // ignoring shear along the rib. Use the second row's
                 // secant at the first row's Greville distance only when
-                // the two rows disagree. Keep joint constraints intact.
+                // the first row has turned against its own sense at the
+                // open end and the second has not: near the point the
+                // second row can be the one that crosses the side, and
+                // the first is right (`PF7352`). Keep joint constraints
+                // intact.
                 if single && on.get(1)?.is_none() && side >= 2 {
                     let along = at(ai, j + 1)? - at(ai, j - 1)?;
                     let across = along.cross(n);
                     let next = 2 * i - ai;
                     let secant = at(next, j)? - edge;
-                    if (p - edge).dot(across) * secant.dot(across) < 0. {
+                    let open = {
+                        let along = at(ai, 2)? - at(ai, 0)?;
+                        let n = support_normal(on, side, greville(kv, pv, 1)?);
+                        n.map_or(0.0, |n| {
+                            at(i, 1)
+                                .zip(at(ai, 1))
+                                .map_or(0.0, |(p, e)| (p - e).dot(along.cross(n)))
+                        })
+                    };
+                    let (first, second) = ((p - edge).dot(across), secant.dot(across));
+                    let turned = match by {
+                        MixedPatch::Current => first * open < 0. && second * open > 0.,
+                        // whenever the two rows disagreed (row PF8439)
+                        MixedPatch::PlaneRib => first * second < 0.,
+                    };
+                    if turned {
                         let start = greville(ku, pu, ai)?;
                         let first = greville(ku, pu, i)? - start;
                         let second = greville(ku, pu, next)? - start;

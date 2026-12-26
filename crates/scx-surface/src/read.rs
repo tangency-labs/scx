@@ -83,8 +83,9 @@ pub fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
 /// ([`Procedural::net_over`](crate::Procedural::net_over): certified, or a fit's
 /// conservative upper bound), and the read is taken only when it lies within `zone`, so the
 /// face's points stay one with the net's; the caller widens its reach by the gap. Any
-/// other surface, or a net past `zone` or short of `uv`, is read as itself with no gap (a
-/// procedural one is then refused by the intersector's own name). The net is asked of `uv`
+/// other surface, or a net past `zone` or short of `uv` by more than that, is read as itself with
+/// no gap (a procedural one is then refused by the intersector's own name): a box a little past
+/// the net's edge is read through the net cut back to it, the strip in the gap (row `PF8450`). The net is asked of `uv`
 /// as the intersector reads it, each direction cut to one period or the domain
 /// ([`one_period`]): a face that closes around a screw wall's profile has a box a few ulps
 /// past the net's knots, and the net covers the period whole (CO33).
@@ -161,9 +162,60 @@ fn through_net<'s>(
     // A box a whole number of periods from the net's knots (a face on a turned wall
     // whose first side sits on the seam, read one period up): the same points a period
     // on, so the net with its knots moved by those periods is the surface there, exactly.
-    let (shifted, gap) = whole_periods(surface, p, window)?;
-    let bound = pad + gap;
-    (bound <= zone).then(|| (Cow::Owned(Surface::Nurbs(Arc::new(shifted))), bound))
+    if let Some((shifted, gap)) = whole_periods(surface, p, window) {
+        let bound = pad + gap;
+        return (bound <= zone).then(|| (Cow::Owned(Surface::Nurbs(Arc::new(shifted))), bound));
+    }
+    let (cut, strip) = past_the_edge(surface, p, window)?;
+    let (net, _) = p.net_over(&cut)?;
+    let bound = (Ivl::from(pad) + Ivl::from(strip)).hi;
+    (bound <= zone).then(|| (Cow::Owned(Surface::Nurbs(Arc::clone(net))), bound))
+}
+
+/// Row `PF8450`: a box `uv` that pokes past the edges of the net's knots' box, where the
+/// definition runs on: the box cut back to the net, and a bound on how far a point of the strips
+/// cut off lies from the box kept. A rail that ends on a pocket's rim or touches it is a fitted
+/// curve on the wall, and runs past the wall's net by its fit (`6e-9`) or to a corner that stands
+/// off the net's end (`3e-6`). A point past the net is within the strip's width times the
+/// definition's greatest speed across the strip of the point on the net's edge on the same line.
+/// `None` where the box does not poke past, does not reach the net, or the definition's partials
+/// cannot be enclosed.
+fn past_the_edge(s: &Surface, p: &crate::Procedural, uv: Extent2d) -> Option<(Extent2d, f64)> {
+    let have = p.net().domain();
+    let (u, v) = (uv.x_interval(), uv.y_interval());
+    let cut = Extent2d::from_bounds(
+        u.min().max(have.min().x),
+        v.min().max(have.min().y),
+        u.max().min(have.max().x),
+        v.max().min(have.max().y),
+    )?;
+    // the farthest a point past `from` of the interval `e` is carried back to it
+    let strip = |from: f64, to: f64, along_u: bool| -> Option<Ivl> {
+        if to <= from {
+            return Some(Ivl::from(0.0));
+        }
+        let over = |b: [f64; 4]| {
+            let b = Extent2d::from_bounds(b[0], b[1], b[2], b[3])?;
+            p.defining_jet_over(b).or_else(|| s.swept_jet_over(b))
+        };
+        let width = Ivl::from(to) - Ivl::from(from);
+        let speed = if along_u {
+            over([from, v.min(), to, v.max()])?.su
+        } else {
+            over([u.min(), from, u.max(), to])?.sv
+        };
+        Some(width * speed.norm())
+    };
+    let gu = [
+        strip(u.min(), cut.x_min(), true)?,
+        strip(cut.x_max(), u.max(), true)?,
+    ];
+    let gv = [
+        strip(v.min(), cut.y_min(), false)?,
+        strip(cut.y_max(), v.max(), false)?,
+    ];
+    let gap = (Ivl::from(gu[0].hi.max(gu[1].hi)) + Ivl::from(gv[0].hi.max(gv[1].hi))).hi;
+    (gap > 0.0).then_some((cut, gap))
 }
 
 /// [`read_as`]'s read of a box `uv` that lies a whole number of periods from the net's knots'
