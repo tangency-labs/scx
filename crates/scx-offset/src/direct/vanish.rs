@@ -530,7 +530,7 @@ pub(super) fn separate(
 
 /// Whether the planes `faces`, all offset by `d`, keep every edge at them. Asked only where two of
 /// them share a vertex: the simultaneous edit does not see a face that closes between a standing
-/// and a moving one, and can build it turned round (research 88, PF9952). Each corner goes to the meet of its
+/// and a moving one, and can build it turned round (row PF10121). Each corner goes to the meet of its
 /// three planes; an edge is kept while it runs the way it did. `false` too where a corner is not
 /// of three planes.
 pub(super) fn holds(
