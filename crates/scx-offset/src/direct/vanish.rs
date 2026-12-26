@@ -470,6 +470,53 @@ fn isolated(
     }))
 }
 
+/// The selected patches that close and the ones that keep moving.
+type OffsetGroups = (Vec<FaceId>, Vec<FaceId>);
+
+/// A mixed offset of isolated planar patches. The supports meeting
+/// each selected vertex must be stationary apart from its own face.
+/// Leave coupled junctions to the simultaneous edit. The closing
+/// subset is checked together again for any shared spokes.
+pub(super) fn separate(
+    body: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<OffsetGroups>, OffsetError> {
+    if faces.len() < 2 || !matches!(request, Request::Motion(Motion::Offset(_))) {
+        return Ok(None);
+    }
+    let mut vertices = BTreeSet::new();
+    let mut gone = Vec::new();
+    let mut keep = Vec::new();
+    for &id in faces {
+        let Some(face) = body.face(id) else {
+            return Ok(None);
+        };
+        if !matches!(face.surface(), Surface::Plane(_)) {
+            return Ok(None);
+        }
+        for u in face.uses() {
+            cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+            cx.scratch.note_charged(1);
+            budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
+            if !vertices.insert(u.start().id()) {
+                return Ok(None);
+            }
+        }
+        if let Some(closed) = all(body, &[id], request, cx, budget)? {
+            if closed.len() != 1 || closed.iter().any(|event| event.faces.len() != 1) {
+                return Ok(None);
+            }
+            gone.push(id);
+        } else {
+            keep.push(id);
+        }
+    }
+    Ok((!gone.is_empty() && !keep.is_empty()).then_some((gone, keep)))
+}
+
 /// Face IDs and replacement supports are in the same order. Index
 /// neighbours once, even when the selection contains many separate
 /// patches. A resource limit must propagate through a geometric miss.

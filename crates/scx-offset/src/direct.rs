@@ -1062,6 +1062,24 @@ fn bare(
     let mut budget = cx.budget();
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
+    // Only some of the selected faces may have reached their ridges.
+    // Delete those first, then offset the survivors by the full request.
+    // Both steps must succeed, with one history and one shared budget.
+    if closes.is_none()
+        && let Some((gone, keep)) = vanish::separate(body, faces, request, cx, &mut budget)?
+        && let Some(events) = vanish::all(body, &gone, request, cx, &mut budget)?
+    {
+        let prior = budget.used();
+        let mut healed = cx.metered(&mut budget, |cx| {
+            construct(body, &gone, request, Some(&events), cx)
+        })?;
+        healed.report = healed.report.plus_work(prior);
+        validate(&healed.body, &keep, cx)?;
+        let moved = cx.metered(&mut budget, |cx| {
+            construct(&healed.body, &keep, request, None, cx)
+        })?;
+        return Ok(healed.then(moved));
+    }
     if closes.is_none()
         && let Some(mut healed) = rim::heal(body, faces, (request, false), cx, &mut budget)?
     {

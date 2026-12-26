@@ -3246,3 +3246,110 @@ fn a_far_arc_in_the_wall_of_a_recess_is_not_taken_for_its_notch() {
         body = done.body;
     }
 }
+
+/// The chamfer runs out before the opposite end stops. Both patches
+/// share walls, but none of their vertices, and either pick order must
+/// give the same sharp ridge and the full travel of the surviving end.
+#[test]
+fn one_bevel_closes_while_another_selected_plane_keeps_moving() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let base = cube(cx);
+    let edge = base
+        .face(top(&base))
+        .unwrap()
+        .uses()
+        .next()
+        .unwrap()
+        .edge()
+        .id();
+    let cut = scx_blend::blend(
+        &base,
+        &[BlendAsk {
+            edges: vec![edge],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(2.))),
+            section: Section::Chord,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body;
+    let bevel = cut.faces().find(sloped).unwrap().id();
+    let bottom = cut.faces().find(|f| {
+        matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z.abs() > 0.99 && (p.frame().origin().z + 10.).abs() < 1e-8)
+    }).unwrap().id();
+    let limit = 2_f64.sqrt();
+    for d in [-0.5, limit - 0.01, limit, limit + 0.01, 3.] {
+        let leg = (2. - d * limit).max(0.);
+        let expected = 400. * (20. + d) - 10. * leg * leg;
+        for ids in [[bevel, bottom], [bottom, bevel]] {
+            let out = direct::move_faces(&cut, &ids, Motion::Offset(mm(d)), cx).unwrap();
+            let b = &out.body;
+            assert!((valid(b, cx) - expected).abs() < 1e-7);
+            assert_eq!(b.faces().any(|f| sloped(&f)), d < limit);
+            assert_eq!(out.changes.faces.kept(bevel).is_empty(), d >= limit);
+            assert!(!out.changes.faces.kept(bottom).is_empty());
+            let floor = b
+                .vertices()
+                .map(|v| v.point().z)
+                .fold(f64::INFINITY, f64::min);
+            assert!((floor + 10. + d).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
+fn different_bevels_close_in_order_with_the_other_end_selected() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let base = cube(cx);
+    let asks: Vec<_> = base
+        .face(top(&base))
+        .unwrap()
+        .uses()
+        .filter_map(|u| {
+            let edge = u.edge();
+            let y = edge.start().point().y;
+            if (edge.end().point().y - y).abs() > 1e-8 {
+                return None;
+            }
+            let width = if y < 0. { 1. } else { 3. };
+            Some(BlendAsk {
+                edges: vec![edge.id()],
+                size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(width))),
+                section: Section::Chord,
+            })
+        })
+        .collect();
+    assert_eq!(asks.len(), 2);
+    let cut = scx_blend::blend(&base, &asks, cx).unwrap().done.body;
+    let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
+    assert_eq!(ids.len(), 2);
+    let bottom = cut.faces().find(|f| {
+        matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z.abs() > 0.99 && (p.frame().origin().z + 10.).abs() < 1e-8)
+    }).unwrap().id();
+    ids.push(bottom);
+    for _ in 0..3 {
+        ids.rotate_left(1);
+        let plan = direct::prepare(&cut, &ids, cx).unwrap();
+        for d in [0.1, 1., 3.] {
+            let by = Motion::Offset(mm(d));
+            let mut full = PlainCx::new();
+            let out = plan.apply(by, &mut full.cx(&doc)).unwrap();
+            let loss: f64 = [1., 3.]
+                .into_iter()
+                .map(|width| {
+                    let side = (width - d * 2_f64.sqrt()).max(0.);
+                    10. * side * side
+                })
+                .sum();
+            assert!((valid(&out.body, cx) - (400. * (20. + d) - loss)).abs() < 1e-7);
+            assert_eq!(out.report.work, full.charged());
+            let mut short = PlainCx::with_budget(full.charged() - 1);
+            assert!(plan.apply(by, &mut short.cx(&doc)).is_err());
+        }
+    }
+}
