@@ -30,14 +30,15 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made;
 
 const R: f64 = 5.0;
-const TOP: f64 = 2.0;
-const RISE: f64 = 0.3;
+/// The top radius of a cone and its height.
+type Cone = [f64; 2];
+const FLAT: Cone = [2.0, 0.3];
 /// The level both cones start at.
 const LEVEL: f64 = 30.0;
 
-/// A rod at `(x, 0)` from `z` to [`LEVEL`], its cone on top, both seams `turn` radians round from `+x`,
+/// A rod at `(x, 0)` from `z` to [`LEVEL`], the cone on top, both seams `turn` radians round from `+x`,
 /// and its volume.
-fn rod(x: f64, z: f64, turn: f64) -> (Brep, f64) {
+fn rod(x: f64, z: f64, turn: f64, [top, rise]: Cone) -> (Brep, f64) {
     let doc = Document::default();
     let at = |z: f64| {
         Frame::new(
@@ -51,7 +52,7 @@ fn rod(x: f64, z: f64, turn: f64) -> (Brep, f64) {
     let wall = made::cylinder(&at(z), mm(R), mm(LEVEL - z), &doc)
         .unwrap()
         .body;
-    let cone = made::cone(&at(LEVEL), [mm(R), mm(TOP)], mm(RISE), &doc)
+    let cone = made::cone(&at(LEVEL), [mm(R), mm(top)], mm(rise), &doc)
         .unwrap()
         .body;
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -59,7 +60,7 @@ fn rod(x: f64, z: f64, turn: f64) -> (Brep, f64) {
     let body = boolean(&wall, &cone, BooleanOp::Union, &mut cx)
         .unwrap()
         .body;
-    let frustum = PI * RISE * (R * R + R * TOP + TOP * TOP) / 3.0;
+    let frustum = PI * rise * (R * R + R * top + top * top) / 3.0;
     (body, PI * R * R * (LEVEL - z) + frustum)
 }
 
@@ -67,13 +68,16 @@ fn rod(x: f64, z: f64, turn: f64) -> (Brep, f64) {
 ///
 /// The circles' lens is two segments, each of sagitta `depth / 2`, so of a half angle `t` with
 /// `sin(t / 2)^2 = depth / 4R` and of area `R^2 (2t - sin 2t) / 2`, summed as a series. Over it the cones
-/// share a roof: across the lens a triangle of area `slope w^2 / 4` on its width `w` there, so, the
-/// lens being two parabolas to `depth / R`, a height of `slope depth / 5` on average.
-fn shared(depth: f64, common: f64) -> f64 {
+/// share a roof: across the lens a triangle of area `slope w^2 / 4` on its width `w` there, `slope` the
+/// harmonic mean of theirs, so, the lens being two parabolas to `depth / R`, a height of
+/// `slope depth / 5` on average.
+fn shared(depth: f64, common: f64, cones: [Cone; 2]) -> f64 {
+    let [one, two] = cones.map(|[top, rise]| rise / (R - top));
+    let slope = 2.0 * one * two / (one + two);
     let t = 4.0 * fmath::asin((depth / (4.0 * R)).sqrt());
     let segment = R * R / 2.0
         * (fmath::powi(t, 3) / 6.0 - fmath::powi(t, 5) / 120.0 + fmath::powi(t, 7) / 5040.0);
-    2.0 * segment * (common + RISE / (R - TOP) * depth / 5.0)
+    2.0 * segment * (common + slope * depth / 5.0)
 }
 
 /// The volume and the error stated, to the finest accuracy it is measured at.
@@ -126,32 +130,55 @@ fn wrong([a, b]: [&Brep; 2], op: BooleanOp, want: f64, proofs: Proofs) -> Option
     }
 }
 
-/// Six operations, the second rod from the first one's bottom and from a level above it, on both
-/// sides of the depth where the crossing is the resolution from the corner, in both proof modes.
+/// What is wrong with the six operations of two rods `a` and `b`, each given with its volume, that share
+/// the volume `lens`, in both proof modes.
+fn six([(a, va), (b, vb)]: [&(Brep, f64); 2], lens: f64, bad: &mut Vec<String>, tag: &str) {
+    for (op, two, want) in [
+        (BooleanOp::Union, [a, b], va + vb - lens),
+        (BooleanOp::Union, [b, a], va + vb - lens),
+        (BooleanOp::Intersect, [a, b], lens),
+        (BooleanOp::Intersect, [b, a], lens),
+        (BooleanOp::Subtract, [a, b], va - lens),
+        (BooleanOp::Subtract, [b, a], vb - lens),
+    ] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            if let Some(why) = wrong(two, op, want, proofs) {
+                let why: String = why.chars().take(300).collect();
+                bad.push(format!("{tag} {op:?} {proofs:?}: {why}"));
+            }
+        }
+    }
+}
+
+/// The second rod from the first one's bottom and from a level above it, on both sides of the depth
+/// where the crossing is the resolution from the corner.
 #[test]
 fn two_flat_chamfers_share_the_lens_with_a_seam_in_it() {
     let mut bad = Vec::new();
-    let (a, va) = rod(0.0, -30.0, 0.0);
+    let a = rod(0.0, -30.0, 0.0, FLAT);
     for depth in [1.9e-5, 1.98e-5, 1.99e-5, 2e-5, 2.01e-5, 2.02e-5, 2.1e-5] {
         for z in [-30.0, -10.0] {
-            let (b, vb) = rod(2.0 * R - depth, z, PI + 1.0);
-            let lens = shared(depth, LEVEL - z);
-            for (op, two, want) in [
-                (BooleanOp::Union, [&a, &b], va + vb - lens),
-                (BooleanOp::Union, [&b, &a], va + vb - lens),
-                (BooleanOp::Intersect, [&a, &b], lens),
-                (BooleanOp::Intersect, [&b, &a], lens),
-                (BooleanOp::Subtract, [&a, &b], va - lens),
-                (BooleanOp::Subtract, [&b, &a], vb - lens),
-            ] {
-                for proofs in [Proofs::Prove, Proofs::Sample] {
-                    if let Some(why) = wrong(two, op, want, proofs) {
-                        let why: String = why.chars().take(300).collect();
-                        bad.push(format!("{depth:e} from {z} {op:?} {proofs:?}: {why}"));
-                    }
-                }
-            }
+            let b = rod(2.0 * R - depth, z, PI + 1.0, FLAT);
+            let lens = shared(depth, LEVEL - z, [FLAT; 2]);
+            six([&a, &b], lens, &mut bad, &format!("{depth:e} from {z}"));
         }
+    }
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// A cone's seam near the lens's end, where two rules order the half-edges at one corner: the lens
+/// closes on the two cones past the rims (PF7022), and the seam meets the section only once there
+/// (PF9275). Either rod's seam, 0.88 and 0.85 of the way from the lens's middle to its end.
+#[test]
+fn a_seam_near_the_end_of_the_lens_meets_the_closing_section_once() {
+    let mut bad = Vec::new();
+    let (depth, cones) = (5e-5, [[2.0, 3.0], [4.9, 1.0]]);
+    let end = (depth / R).sqrt();
+    for (tag, one, two) in [("first", 0.88 * end, 1.5), ("second", 1.5, PI - 0.85 * end)] {
+        let a = rod(0.0, 10.0, one, cones[0]);
+        let b = rod(2.0 * R - depth, 12.0, two, cones[1]);
+        let lens = shared(depth, LEVEL - 12.0, cones);
+        six([&a, &b], lens, &mut bad, &format!("seam of the {tag}"));
     }
     assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
 }

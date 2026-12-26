@@ -171850,3 +171850,42 @@ Not a port: scx's own, by maxwxyz. The pin's reader knows no point cloud. It rea
   the sides and the points and decides nothing.
 - **Moves that `grows` takes** keep their stages (PF8509). The stages split at 0.31, 0.5 and 0.618, and this in place of the stages, give the same volumes in 6153 rows.
 - **Tests**: `scx-offset/tests/gone_by_its_own_walls.rs`, and three in `reach.rs`.
+
+### PF9120 (12-26): a leg's wedge, cured by PF8764
+
+- A box whose back edge runs 2e-6 to 9.9e-6 inside the foot of a twisted leg, and past both ends of it, crosses the block's slanting edge within 1e-4 of the corner that edge parts from the foot at. The subtraction was refused (`Defect(Piece)`).
+- The merge of PF8764 (aa03359d7e: a crossing beside a corner two bodies share is that corner) cures it: the test is refused on the merge before it (5607a1240e), and builds the right volume on it. No code was added for this row.
+- Tests: scx-make `boolean_a_hair_apart::a_box_a_hair_inside_a_twisted_legs_foot_takes_the_wedge`, both modes, against the integral of the leg's section over its height; scx-boolean `pf983::the_wall_and_ledge_pairs_are_cut_alike_with_their_arcs_as_nets`.
+
+
+## PF9275 and PF9224 as built (2026-12-25): a leaning cone's tip a hair past a face
+
+- **What failed.** A plane cuts a leaning cone 1.0e-5 to 3.8e-5 from its apex in an ellipse that passes the axis 5e-6 to 1.05e-5 off. The section, its
+  edge and its pcurve are all longer and wider than the resolution (nearer cases are refused up front, PF8957); two later readings were wrong.
+- **An end beside the pole (`Build`).** `pole_check` read a use's end within twice the resolution (the use's bound and its edge's reach) of the apex as an end at
+  the pole, where `u` may not turn, and called the ellipse a dog-leg. A use that goes a whole turn round the pole and is proved to stay farther
+  than the resolution from it (`pole_pass`) now is none, as a parallel already was (PF7797). The pin's `within_a_pole` holds every use to the tolerance
+  alone; here a piece of a curve whose vertex is on the pole may stand up to twice the resolution off it, so a piece keeps the old rule.
+- **The turn at the vertex (`Trace`, `pcurve_loop_winds`).** `lens_touch` reads two curves as a touch where their curvatures have them meet again within the
+  resolution, and orders them by curvature. For a seam and an ellipse of about that radius the second meeting is on the cone's far side, where the seam
+  is not. A line meets a conic's plane once, so a line that passes the plane at the vertex and runs on past the resolution has no such lens
+  (`crosses_once`), and the directions order the two. On curved faces only: near a plane face a conic in another plane (a ball's seam along a wall,
+  PF8331) does meet the line again as the face sees them.
+- **How it is proved.** On the curve as stored: its first derivative enclosed over the whole edge says that it is straight and always climbs over the
+  plane, and where it meets it is reckoned from its end at the vertex, rounding allowed for,
+  and must be within the resolution of the vertex itself, not of either curve's own point there, so that the order of asking does not matter. Not as a line made of a net (`Curve::as_line`): its origin, at
+  parameter zero, loses a height of 1e-7 where the knots start at 2^40, and that reading is a promotion an operation may turn off (docs/research/112, F2).
+  Where rounding leaves it open, as for a stored line with its origin that far out, the old order stands.
+- **Beside PF7022.** Where a rim and the curve a lens closes on past it give a side (`closing_side`), that is asked first and decides; `crosses_once` only
+  takes a tie away and never orders by itself. Meeting the conic's plane once rules out a lens that closes again, but does not say which side closes past
+  a rim. Of 528 pairs of rods with two chamfers, 4 have a corner where both hold (`sunk_chamfers.rs`,
+  `a_seam_near_the_end_of_the_lens_meets_the_closing_section_once`). All 528 come out alike as built, with the order reversed and without
+  `crosses_once`. That is no evidence that either rule can go or that the order can be reversed.
+- **Counts.** Over three sweeps and both modes 898 answers were defects; none is now, and 50 of them are built with the Full check undecided (`LoopsCross`,
+  PF9367), right by volume. The 428 settings in docs/12 are something else: the distinct cones that ended in a defect or undecided before, 46 of them undecided now.
+- **Seven findings, apart from this.** Seven needles of the sweeps are found `InsideOut` by the Full check since PF9299, with and without these rules. Their
+  volumes are positive and equal to the closed form, so the finding is taken to be false; it is open.
+- **The far frames of PF9121, apart from this.** Its four unions with a wall's frame at 131072 have the right volume and pass the Import check; the Full check
+  gave no answer on them within 60 s, so they are not shown clean (PF9876). PF9121 settles the rounding of a seam's own line, not that of the walls'
+  frames or a crossing between the quarter samples.
+- **Not touched.** The undecided check (PF9367). Pin: right in none (docs/12, `leaning-cone-tip-a-hair-past-a-face`).

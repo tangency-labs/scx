@@ -3505,7 +3505,7 @@ pub struct Projected {
 
 /// The share of the zone within which two distances of a circle from a pole are one: above the
 /// rounding of a place at a part's size.
-const POLE_ROUNDING: f64 = 1e-5;
+pub(crate) const POLE_ROUNDING: f64 = 1e-5;
 
 /// Whether an end of `curve` over `interval` lies within `reach` of a pole of `surface`
 /// ([`poles`]).

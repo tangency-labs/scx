@@ -224,6 +224,7 @@ pub(super) fn at_poles(
             .map(|point| IntersectionPoint {
                 point,
                 contact: Contact::Tangent,
+                narrow: false,
             })
             .collect(),
     })

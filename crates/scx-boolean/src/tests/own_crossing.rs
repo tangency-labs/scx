@@ -10,6 +10,7 @@ use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::{cone, cylinder};
+use scx_testkit::relations::{seams_from_afar, walls_from_afar};
 
 use super::*;
 use crate::contact::{Contact, interferences};
@@ -161,7 +162,7 @@ fn walls_in_many_faces_are_decided_once_within_the_budget() {
     assert!(wa.len() >= 24 && wb.len() >= 24);
     let pairs = face_pairs(ops, &Stop::new()).unwrap();
     let mut budget = Budget::unlimited();
-    let got = OwnCrossings::of(ops, &pairs, &mut budget, &Stop::new()).unwrap();
+    let got = OwnCrossings::of(ops, &pairs, true, &mut budget, &Stop::new()).unwrap();
     for &f in &wa {
         for &g in &wb {
             assert!(got.lines(Side::A, f, g).is_some());
@@ -174,15 +175,15 @@ fn walls_in_many_faces_are_decided_once_within_the_budget() {
     assert_eq!(used, (1 + 2 * scan + wa.len() * wb.len()) as u64);
     for limit in [0, 1, used / 2, used - 1] {
         assert_eq!(
-            OwnCrossings::of(ops, &pairs, &mut Budget::new(limit), &Stop::new()).unwrap_err(),
+            OwnCrossings::of(ops, &pairs, true, &mut Budget::new(limit), &Stop::new()).unwrap_err(),
             BooleanError::Exhausted { limit }
         );
     }
-    OwnCrossings::of(ops, &pairs, &mut Budget::new(used), &Stop::new()).unwrap();
+    OwnCrossings::of(ops, &pairs, true, &mut Budget::new(used), &Stop::new()).unwrap();
     let stop = Stop::new();
     stop.set();
     assert_eq!(
-        OwnCrossings::of(ops, &pairs, &mut Budget::unlimited(), &stop).unwrap_err(),
+        OwnCrossings::of(ops, &pairs, true, &mut Budget::unlimited(), &stop).unwrap_err(),
         BooleanError::Cancelled
     );
 }
@@ -374,7 +375,7 @@ fn wall_of(body: &Brep) -> FaceId {
 fn decided(a: &Brep, b: &Brep) -> OwnCrossings {
     let ops = Operands { a, b };
     let pairs = face_pairs(ops, &Stop::new()).unwrap();
-    OwnCrossings::of(ops, &pairs, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    OwnCrossings::of(ops, &pairs, true, &mut Budget::unlimited(), &Stop::new()).unwrap()
 }
 
 /// Radii 10 and 9, their axes 1.00003 apart: the crescent between the walls is 3e-5 thick, but its two lines stand at
@@ -427,5 +428,301 @@ fn a_line_is_read_against_each_end_by_that_end_s_own_slant() {
         ([1.0, 20.0 + 2e-4], false),
     ] {
         assert_eq!(got.beside(i, z.map(|z| pt([R, 0.0, z]))), is, "{z:?}");
+    }
+}
+
+/// Two rods of radius 2 square to each other, the upright one's seam 2.5e-6 inside the other's wall
+/// where it is deepest: it crosses the wall at `sqrt(d (4 - d))` either side of there, wherever along
+/// their axes the walls' frames stand. The same seam 2.5e-6 outside at its nearest crosses nowhere, and
+/// is told so. Frames so far off that the rounding hides which it is get no answer.
+#[test]
+fn a_seam_between_two_branches_is_read_wherever_the_frames_stand() {
+    let doc = Document::default();
+    let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+    let made = |o: [f64; 3], z: Vec3, x: Vec3, h: f64| {
+        let f = Frame::new(pt(o), z, x).unwrap();
+        cylinder(&f, Length::from_mm(2.0), Length::from_mm(h), &doc).unwrap()
+    };
+    let d = 2.5e-6_f64;
+    let deep = (d * (4.0 - d)).sqrt();
+    for (off, want) in [(d, vec![-deep, deep]), (-d, vec![])] {
+        let up = made([0.0, 0.0, -5.0], z, Vec3::new(0.0, 1.0, 0.0), 10.0);
+        let level = made([-10.0, off, 0.0], x, z, 20.0);
+        let on = |s: &Surface| matches!(s, Surface::Cylinder(_));
+        for by in [0.0, -131_072.0, -262_144.0, -524_288.0, 1e9] {
+            for afar in [[by, 0.0], [0.0, by], [by, by]] {
+                let a = walls_from_afar(&up.body, afar[0]).unwrap();
+                let b = walls_from_afar(&level.body, afar[1]).unwrap();
+                let seam = ruling(&a, on);
+                for swapped in [false, true] {
+                    let (ops, side) = if swapped {
+                        (Operands { a: &b, b: &a }, Side::B)
+                    } else {
+                        (Operands { a: &a, b: &b }, Side::A)
+                    };
+                    let pairs = face_pairs(ops, &Stop::new()).unwrap();
+                    let mut budget = Budget::unlimited();
+                    let got =
+                        OwnCrossings::of(ops, &pairs, true, &mut budget, &Stop::new()).unwrap();
+                    let at = format!("{off:e} {afar:?} {swapped}");
+                    let ts = got.pierced(side, seam, level.faces.wall);
+                    if by > 1e8 {
+                        assert_eq!(ts, None, "{at}");
+                        continue;
+                    }
+                    let scx_brep::EdgeShape::Curve { curve, .. } = a.edge(seam).unwrap().shape()
+                    else {
+                        panic!("{at}");
+                    };
+                    let ts = ts.unwrap_or_else(|| panic!("{at}: not read"));
+                    let mut z: Vec<f64> = ts.iter().map(|&t| curve.point(t).z).collect();
+                    z.sort_by(f64::total_cmp);
+                    assert_eq!(z.len(), want.len(), "{at}: {z:?}");
+                    // a rounding of the frames of 4e-9 moves a crossing by 1.3e-6 at the most
+                    for (z, want) in z.iter().zip(&want) {
+                        assert!((z - want).abs() < 2e-6, "{at}: {z} for {want}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same two rods with their frames at home and the upright one's seam written from further and
+/// further down its own line. A place on it is told by a parameter as large as that: read where the
+/// parameters are fine enough, and not at all where they are not, whether the seam dips into the other
+/// wall or passes outside it.
+#[test]
+fn a_seam_told_by_coarse_parameters_is_not_read() {
+    let doc = Document::default();
+    let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+    let made = |o: [f64; 3], z: Vec3, x: Vec3, h: f64| {
+        let f = Frame::new(pt(o), z, x).unwrap();
+        cylinder(&f, Length::from_mm(2.0), Length::from_mm(h), &doc).unwrap()
+    };
+    let d = 2.5e-6_f64;
+    let deep = (d * (4.0 - d)).sqrt();
+    let (fine, coarse) = (
+        [5.0, 1_048_576.0],
+        [1.0, 8.0].map(|x| x * 274_877_906_944.0),
+    );
+    for (off, want) in [(d, vec![-deep, deep]), (-d, vec![])] {
+        let up = made([0.0, 0.0, -5.0], z, Vec3::new(0.0, 1.0, 0.0), 10.0);
+        let level = made([-10.0, off, 0.0], x, z, 20.0);
+        for h in fine.into_iter().chain(coarse) {
+            let a = seams_from_afar(&up.body, h - 5.0).unwrap();
+            let seam = ruling(&a, |s| matches!(s, Surface::Cylinder(_)));
+            let scx_brep::EdgeShape::Curve { curve, interval } = a.edge(seam).unwrap().shape()
+            else {
+                panic!("{h}");
+            };
+            assert_eq!([interval.min(), interval.max()], [h - 5.0, h + 5.0]);
+            for swapped in [false, true] {
+                let (ops, side) = if swapped {
+                    (
+                        Operands {
+                            a: &level.body,
+                            b: &a,
+                        },
+                        Side::B,
+                    )
+                } else {
+                    (
+                        Operands {
+                            a: &a,
+                            b: &level.body,
+                        },
+                        Side::A,
+                    )
+                };
+                let pairs = face_pairs(ops, &Stop::new()).unwrap();
+                let mut budget = Budget::unlimited();
+                let got = OwnCrossings::of(ops, &pairs, true, &mut budget, &Stop::new()).unwrap();
+                let at = format!("{off:e} {h} {swapped}");
+                let ts = got.pierced(side, seam, level.faces.wall);
+                if coarse.contains(&h) {
+                    assert_eq!(ts, None, "{at}");
+                    continue;
+                }
+                let ts = ts.unwrap_or_else(|| panic!("{at}: not read"));
+                let mut z: Vec<f64> = ts.iter().map(|&t| curve.point(t).z).collect();
+                z.sort_by(f64::total_cmp);
+                assert_eq!(z.len(), want.len(), "{at}: {z:?}");
+                for (z, want) in z.iter().zip(&want) {
+                    assert!((z - want).abs() < 1e-6, "{at}: {z} for {want}");
+                }
+            }
+        }
+    }
+}
+
+/// Two rods of radius 2 through one point, their axes 0.008 apart in direction, the upright one's seam
+/// 0.008 to the side of their common normal: it dips 1.6e-5 into the other's wall, past the reach, and
+/// crosses it at heights of -3.2e-5 and 2. That is for the ordinary reading, and stays so when the seam
+/// is written from so far that its own rounding is as large as the dip. At 0.0069 the dip is 1.2e-5, and
+/// a rounding of 4e-6, under half the reach, would do.
+#[test]
+fn a_seam_dipping_past_the_reach_is_not_let_in_by_coarse_parameters() {
+    let doc = Document::default();
+    let mut read = Vec::new();
+    let far: [(f64, f64); 5] = [
+        (0.008, 16.0),
+        (0.008, 274_877_906_944.0),
+        (0.008, 2_199_023_255_552.0),
+        (0.0069, 16.0),
+        (0.0069, 2_147_483_648.0),
+    ];
+    for (s, h) in far {
+        let c = (1.0 - s * s).sqrt();
+        let made = |o: [f64; 3], z: Vec3, x: Vec3, h: f64| {
+            let f = Frame::new(pt(o), z, x).unwrap();
+            cylinder(&f, Length::from_mm(2.0), Length::from_mm(h), &doc).unwrap()
+        };
+        let to_seam = Vec3::new(s, (4.0 - s * s).sqrt(), 0.0);
+        let up = made(
+            [0.0, 0.0, -16.0],
+            Vec3::new(0.0, 0.0, 1.0),
+            to_seam / 2.0,
+            32.0,
+        );
+        let leaning = made(
+            [-20.0 * s, 0.0, -20.0 * c],
+            Vec3::new(s, 0.0, c),
+            Vec3::new(1.0, 0.0, 0.0),
+            40.0,
+        );
+        let seam = ruling(&up.body, |s| matches!(s, Surface::Cylinder(_)));
+        let a = seams_from_afar(&up.body, h - 16.0).unwrap();
+        for (ops, side) in [
+            (
+                Operands {
+                    a: &a,
+                    b: &leaning.body,
+                },
+                Side::A,
+            ),
+            (
+                Operands {
+                    a: &leaning.body,
+                    b: &a,
+                },
+                Side::B,
+            ),
+        ] {
+            let pairs = face_pairs(ops, &Stop::new()).unwrap();
+            let mut budget = Budget::unlimited();
+            let got = OwnCrossings::of(ops, &pairs, true, &mut budget, &Stop::new()).unwrap();
+            if let Some(ts) = got.pierced(side, seam, leaning.faces.wall) {
+                read.push((s, h, side, ts.to_vec()));
+            }
+        }
+    }
+    assert!(read.is_empty(), "{read:?}");
+}
+
+/// Where the wall of `tilted` meets the seam of `up`, told from the seam's start, with the seam's line
+/// written from 0, 5 and 16 before it; `up` is the second operand where `second`.
+fn read_from_afar(up: &Brep, tilted: &Rod, second: bool) -> Vec<Option<Vec<f64>>> {
+    [0.0, 5.0, 16.0]
+        .into_iter()
+        .map(|by| {
+            let up = seams_from_afar(up, by).unwrap();
+            let seam = ruling(&up, |s| matches!(s, Surface::Cylinder(_)));
+            let (a, b, side) = if second {
+                (&tilted.body, &up, Side::B)
+            } else {
+                (&up, &tilted.body, Side::A)
+            };
+            let ops = Operands { a, b };
+            let pairs = face_pairs(ops, &Stop::new()).unwrap();
+            let mut budget = Budget::unlimited();
+            let got = OwnCrossings::of(ops, &pairs, true, &mut budget, &Stop::new()).unwrap();
+            let ts = got.pierced(side, seam, tilted.wall)?;
+            Some(ts.iter().map(|t| t - by).collect())
+        })
+        .collect()
+}
+
+/// A rod of radius 2 from `o` along `z`, its seam towards `x`.
+fn thin_rod(o: [f64; 3], z: Vec3, x: Vec3, h: f64) -> Rod {
+    let frame = Frame::new(pt(o), z, x).unwrap();
+    let two = Length::from_mm(2.0);
+    let made = cylinder(&frame, two, Length::from_mm(h), &Document::default()).unwrap();
+    Rod {
+        wall: made.faces.wall,
+        caps: [(0.0, made.faces.bottom), (h, made.faces.top)],
+        body: made.body,
+    }
+}
+
+/// Two rods of radius 2 through one point, their axes 0.008 apart in direction, the upright one's seam
+/// `x` to the side of their common normal: it crosses the other's wall at heights of `x (c - 1) / s` and
+/// `x (c + 1) / s`, and the section stays by it all the way between. The upright one starts half way
+/// between the two, so the nearer crossing is the end, and rounding alone says which that is: no
+/// answer, however the seam is written. 1e-6 lower the upper crossing is a place of its own, and 1e-6
+/// higher it is the end and the other is outside. With the leaning rod first the shared heights are its own,
+/// and start `x s / c` further down the seam.
+#[test]
+fn the_nearer_of_two_crossings_as_far_from_an_end_is_not_told_by_rounding() {
+    let (s, x) = (0.008_f64, 1.02e-5_f64);
+    let c = (1.0 - s * s).sqrt();
+    let leaning = thin_rod(
+        [-20.0 * s, 0.0, -20.0 * c],
+        Vec3::new(s, 0.0, c),
+        Vec3::new(1.0, 0.0, 0.0),
+        40.0,
+    );
+    let to_seam = Vec3::new(x, (4.0 - x * x).sqrt(), 0.0) / 2.0;
+    for (second, shift) in [(false, 0.0), (true, x * s / c)] {
+        for (off, inside) in [
+            (1e-15, false),
+            (-1e-15, false),
+            (-1e-6, true),
+            (1e-6, false),
+        ] {
+            let start = [0.0, 0.0, x * c / s + shift + off];
+            let up = thin_rod(start, Vec3::new(0.0, 0.0, 1.0), to_seam, 16.0);
+            for (i, got) in read_from_afar(&up.body, &leaning, second)
+                .iter()
+                .enumerate()
+            {
+                let at = format!("{second} {off:e} {i}: {got:?}");
+                if !inside {
+                    assert!(got.is_none(), "{at}");
+                    continue;
+                }
+                let Some([t]) = got.as_deref() else {
+                    panic!("{at}");
+                };
+                assert!((t - (x / s - shift - off)).abs() < 1e-9, "{at}");
+            }
+        }
+    }
+}
+
+/// Two rods of radius 2 square to each other, the upright one's seam 2.5e-6 inside the other's wall where
+/// it is deepest, and starting there but for a rounding: whether the deepest place is on the seam is
+/// not told, and the pair gets no answer however the seam is written. Started 1e-6 lower it is read, and
+/// crosses the wall `sqrt(d (4 - d))` above the deepest place.
+#[test]
+fn a_seam_starting_where_it_is_deepest_is_not_read_by_rounding() {
+    let d = 2.5e-6_f64;
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let level = thin_rod([-10.0, d, 0.0], Vec3::new(1.0, 0.0, 0.0), up, 20.0);
+    for second in [false, true] {
+        for off in [-1e-15, 1e-15, -1e-6] {
+            let rod = thin_rod([0.0, 0.0, off], up, Vec3::new(0.0, 1.0, 0.0), 16.0);
+            for (i, got) in read_from_afar(&rod.body, &level, second).iter().enumerate() {
+                let at = format!("{second} {off:e} {i}: {got:?}");
+                if off > -1e-9 {
+                    assert!(got.is_none(), "{at}");
+                    continue;
+                }
+                let Some([t]) = got.as_deref() else {
+                    panic!("{at}");
+                };
+                assert!((t - ((d * (4.0 - d)).sqrt() - off)).abs() < 1e-9, "{at}");
+            }
+        }
     }
 }

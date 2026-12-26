@@ -606,6 +606,8 @@ impl Rests {
 pub(crate) struct Sampling {
     proofs: Proofs,
     pub(crate) promotes: bool,
+    /// Whether the selection is a union's or a common part's ([`OwnCrossings::of`]).
+    pub(crate) common: bool,
     taken: Vec<Taken>,
     refused: Vec<Site>,
 }
@@ -620,6 +622,7 @@ impl Sampling {
         Self {
             proofs,
             promotes: false,
+            common: false,
             taken: Vec::new(),
             refused: Vec::new(),
         }
@@ -1452,7 +1455,7 @@ pub(crate) fn interferences(
     stop: &Stop,
 ) -> Result<Found, BooleanError> {
     let mut touched = Touched::of(ops, pairs);
-    touched.2 = OwnCrossings::of(ops, pairs, budget, stop)?;
+    touched.2 = OwnCrossings::of(ops, pairs, sampling.common, budget, stop)?;
     let rails = given.rails(ops, sampling.proofs, budget, stop)?;
     let mut found = Found::default();
     let mut readings = Readings::promoting(sampling.promotes);

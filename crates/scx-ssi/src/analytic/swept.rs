@@ -761,7 +761,11 @@ fn meet(
         for [t0, t1] in spans {
             let at = o + sw.e * (0.5 * (t0 + t1));
             if t1 - t0 <= tol {
-                points.push(IntersectionPoint { point: at, contact });
+                points.push(IntersectionPoint {
+                    point: at,
+                    contact,
+                    narrow: false,
+                });
                 continue;
             }
             let back = contact == Contact::Transversal && {

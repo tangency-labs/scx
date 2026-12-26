@@ -3829,6 +3829,7 @@ impl Build<'_> {
                             let apart = || self.lens_apart(x, r, flat, zone);
                             closing.or_else(|| tied.then(apart).flatten())
                         },
+                        &|x, r| !plane && self.crosses_once(x, r, zone),
                         &|x, r, n| {
                             if plane {
                                 self.lines_lens(x, r, n)
@@ -4037,6 +4038,77 @@ impl Build<'_> {
                 _ => false,
             })
         })
+    }
+
+    /// Whether the edges of `x` and `r`, leaving or reaching one vertex, are proved to share no point
+    /// but that one: one is a conic and the other runs straight across the conic's plane, meets it within
+    /// `zone` of the vertex and ends more than `zone` off it. It meets the plane once, so between the
+    /// two there is no lens for [`lens_touch`] to read, whatever the conic's curvature: their
+    /// directions order them (PF9275: a cone's seam and the ellipse a plane cuts beside the apex,
+    /// whose radius is about the zone; the point where the curvatures have them meet again is on the
+    /// cone's far side). `false` where rounding leaves it open. Asked on a curved face only: on a plane
+    /// one a conic in another plane is no section of the face but lies near it, as a ball's seam along
+    /// a wall does (PF8331), and meets the line again as the face sees them.
+    ///
+    /// The straight edge is read as it is stored, from its end at the vertex and by its own first
+    /// derivative enclosed over all of it. A net is not read as a line: that is a promotion an
+    /// operation may have turned off (docs/research/112), and the line's origin, at parameter zero, may be
+    /// too far out to carry a height of the zone's size.
+    // perf: one derivative enclosure and two points, where the curvatures alone read a touch.
+    fn crosses_once(&self, x: &Half, r: &Half, zone: f64) -> bool {
+        // the vertex itself: each curve's own point there may stand its own way off it
+        let Some(at) = self.draft.vertex(x.from).map(scx_brep::Vertex::point) else {
+            return false;
+        };
+        let once = |line: &EdgeGeom, conic: &EdgeGeom| {
+            let EdgeShape::Curve { curve, interval } = &line.shape else {
+                return None;
+            };
+            let EdgeShape::Curve { curve: conic, .. } = &conic.shape else {
+                return None;
+            };
+            if !matches!(curve, Curve::Line(_) | Curve::Nurbs(_)) {
+                return None;
+            }
+            let frame = match conic {
+                Curve::Circle(c) => c.frame(),
+                Curve::Ellipse(c) => c.frame(),
+                Curve::Hyperbola(c) => c.frame(),
+                Curve::Parabola(c) => c.frame(),
+                _ => return None,
+            };
+            let over = |p: Point3| p.map(Ivl::from);
+            let (o, n) = (over(frame.origin()), frame.z().as_vec().map(Ivl::from));
+            // the conic's own points stand off its plane by their rounding
+            let slack = crate::guard::coordinate_rounding(at.distance(frame.origin()));
+            let height = |p: Point3<Ivl>| (p - o).dot(n) + Ivl::new(-slack, slack);
+
+            let [lo, hi] = [interval.min(), interval.max()];
+            let off = |t: f64| curve.point(t).distance(at);
+            let (near, far) = if off(lo) <= off(hi) {
+                (lo, hi)
+            } else {
+                (hi, lo)
+            };
+            let [first] = curve.enclose_derivs_over::<1>(Ivl::new(lo, hi)).d;
+            let rate = first.dot(n);
+            // no farther than this off the straight line it starts along
+            let wide = first.map(|c| (Ivl::from(c.hi) - Ivl::from(c.lo)).mag());
+            let long = Ivl::from(hi) - Ivl::from(lo);
+            let bent = (wide.map(Ivl::from).norm() * long).hi;
+            if rate.mig() <= 0.0 || bent > 0.5 * zone {
+                return None;
+            }
+
+            let from = curve.point_over(Ivl::from(near));
+            let hit = from + first * (-height(from) / rate);
+            let past = height(curve.point_over(Ivl::from(far))).mig() > zone;
+            Some(past && (hit - over(at)).norm().hi <= zone)
+        };
+        let Some((gx, gr)) = self.geometry(x.edge).zip(self.geometry(r.edge)) else {
+            return false;
+        };
+        once(gx, gr).or_else(|| once(gr, gx)).unwrap_or(false)
     }
 
     /// Where the half-edges `x` and `r` join the same two vertices along two edges (the two
@@ -5121,6 +5193,9 @@ type Best = (usize, f64, Option<f64>, Option<f64>, f64);
 /// refuse built cases whose two curves cross close to the vertex, where the directions are
 /// right (a box face beside a sphere's poles, a hole's rim a hair inside a top rim, a drill
 /// grazing a cut ball's seam vertex: six tests of the scx-boolean program).
+///
+/// A touch is read from the curvatures only where the two may meet again: not where
+/// `crosses_once` ([`Build::crosses_once`]).
 fn next(
     halves: &[Half],
     h: usize,
@@ -5130,6 +5205,7 @@ fn next(
     chord_at: &dyn Fn(&Half, bool, f64, f64) -> Chord,
     crevice_walls: &dyn Fn(EdgeId, EdgeId) -> bool,
     lens_apart: &dyn Fn(&Half, &Half, bool) -> Middles,
+    crosses_once: &dyn Fn(&Half, &Half) -> bool,
     lines_lens: &dyn Fn(&Half, &Half, Vec3) -> Option<bool>,
 ) -> Option<usize> {
     let at = halves.get(h)?;
@@ -5209,7 +5285,8 @@ fn next(
         // Along the way back, the tangent decides nothing: the sign of `k_back - k_out`
         // (else the chord) says on which side of it the candidate leaves.
         let along = tan < tie || tan > TAU - tie;
-        let tied = along || lens_touch(tan.min(TAU - tan), back_turn, out_turn, zone);
+        let tied = along
+            || lens_touch(tan.min(TAU - tan), back_turn, out_turn, zone) && !crosses_once(x, at);
         // A lens whose curves are proved apart between its ends (PF3331): its side is the
         // one its middles stand on, not the end jets' (whose curvatures read it as a touch
         // that crosses back, putting the trace outside its rim).
@@ -5282,7 +5359,8 @@ fn next(
             None => true,
             Some((bi, bt, bo, bc, bs))
                 if (tan - bt).abs() < TIE + x.out_slack + bs
-                    || lens_touch(tan - bt, out_turn, bo, zone) =>
+                    || lens_touch(tan - bt, out_turn, bo, zone)
+                        && !halves.get(bi).is_some_and(|b| crosses_once(x, b)) =>
             {
                 let b = halves.get(bi)?;
                 let along = (tan - bt).abs() < TIE + x.out_slack + bs;
