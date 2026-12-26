@@ -589,7 +589,9 @@ fn narrowed(
         meter.spend(2)?;
         let (from, to) = (0.5 * (lo + mid), 0.5 * (mid + hi));
         let on = |t: f64| side_of(across_axis(curve.point_over(Ivl::from(t)), axis), m);
-        let (low, high) = (on(from) == Some(up), on(to) == Some(!up));
+        // beside its ends a quarter point rounds to the end itself, and that narrows nothing
+        let low = lo < from && on(from) == Some(up);
+        let high = to < hi && on(to) == Some(!up);
         if low {
             lo = from;
         }
@@ -1446,6 +1448,25 @@ mod tests {
         assert!(
             matches!(one, Err(InsertError::Exhausted(x)) if x.limit == 1),
             "{one:?}"
+        );
+    }
+
+    /// A crossing between two neighbouring parameters, where the quarter points round to the
+    /// ends: the bracket is kept and the walk ends (review 1320S).
+    #[test]
+    fn a_crossing_between_neighbouring_parameters_ends() {
+        let line = Line2::new(Point2::new(-0.6875, 0.0), Vec2::new(1.375, 1.0));
+        let m = 1.5 * fmath::powi(0.5, 53);
+        let found = walked(&Curve2::Line(line.unwrap()), m, Budget::new(128)).unwrap();
+        let [met] = *found.as_slice() else {
+            panic!("{found:?}");
+        };
+        // it is at 0.5 + m / 1.375, between 0.5 and the next number
+        let next = 0.5 + f64::EPSILON;
+        assert!(met.within[0] <= 0.5 && next <= met.within[1], "{met:?}");
+        assert!(
+            met.within[1] - met.within[0] <= 4.0 * f64::EPSILON,
+            "{met:?}"
         );
     }
 
