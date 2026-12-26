@@ -150,9 +150,62 @@ pub(in crate::direct) fn recut(
     else {
         return Ok(None);
     };
-    super::super::end::scan(cx, budget, |pay| carry_windows(body, *id, &mut made, pay))?
-        .ok_or_else(|| topology(ids))?;
+    super::super::end::scan(cx, budget, |pay| {
+        carry_ridges(body, &mut made, pay)?;
+        carry_windows(body, *id, &mut made, pay)
+    })?
+    .ok_or_else(|| topology(ids))?;
     Ok(Some(own(made)))
+}
+
+/// An interrupted ridge may stay interrupted while another one
+/// opens. Its two pieces never met in the actual edit. The outer
+/// endpoint of each finite trim survives on its own side of the gap.
+fn carry_ridges(
+    body: &Brep,
+    made: &mut Done<Moved>,
+    pay: &mut dyn FnMut() -> Option<()>,
+) -> Option<()> {
+    let edges = &mut made.changes.edges;
+    for merge in std::mem::take(&mut edges.merged) {
+        pay()?;
+        let left = merge.survivor;
+        let Some(split) = edges.split_of(left) else {
+            edges.merged.push(merge);
+            continue;
+        };
+        let ([right], [a, b], []) = (
+            merge.absorbed.as_slice(),
+            split.pieces.as_slice(),
+            merge.taken.as_slice(),
+        ) else {
+            return None;
+        };
+        let other = if *a == left {
+            *b
+        } else if *b == left {
+            *a
+        } else {
+            return None;
+        };
+        let (lo, hi) = (body.edge(left)?, body.edge(*right)?);
+        let (start, end) = (made.body.edge(left)?, made.body.edge(other)?);
+        if start.start().id() != lo.start().id() || end.end().id() != hi.end().id() {
+            return None;
+        }
+        let i = edges.created.binary_search_by_key(&other, |x| x.0).ok()?;
+        edges.created.get_mut(i)?.1 = Origins::new(vec![Origin::Edge(*right)]);
+        edges.removed.push(*right);
+        for (old, new) in [(lo.end(), start.end()), (hi.start(), end.start())] {
+            inherit(
+                &mut made.changes.vertices.created,
+                new.id(),
+                &[Origin::Vertex(old.id())],
+            )?;
+        }
+    }
+    edges.removed.sort_unstable();
+    Some(())
 }
 
 /// A convex stock wall has at most one inner loop from the ball.

@@ -2774,3 +2774,52 @@ fn a_persistent_window_keeps_its_rim_across_a_ridge_edit() {
         body = done.body;
     }
 }
+
+#[test]
+fn the_two_sides_of_a_persistent_notch_keep_separate_history() {
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let block = scx_make::block(&frame(-10., -10., -10.), [mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    let ball = scx_make::sphere(&frame(7., 6., 5.5), mm(5.2), cx)
+        .unwrap()
+        .body;
+    let mut body = scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    for dr in [-0.4, 0.4] {
+        let sphere = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .unwrap()
+            .id();
+        let done = direct::move_faces(&body, &[sphere], Motion::Offset(mm(dr)), cx).unwrap();
+        let mut sides = 0;
+        for edge in body.edges() {
+            let along = |p: Point3| (p.x - 10.).abs() < 1e-8 && (p.y - 10.).abs() < 1e-8;
+            if !along(edge.start().point())
+                || !along(edge.end().point())
+                || !matches!(
+                    edge.shape(),
+                    scx_brep::EdgeShape::Curve {
+                        curve: scx_curve::Curve::Line(_),
+                        ..
+                    }
+                )
+            {
+                continue;
+            }
+            let kept = done.changes.edges.kept(edge.id());
+            assert_eq!(kept.len(), 1);
+            let after = done.body.edge(kept[0]).unwrap();
+            for (v, w) in [(edge.start(), after.start()), (edge.end(), after.end())] {
+                assert_eq!(done.changes.vertices.kept(v.id()), [w.id()]);
+            }
+            sides += 1;
+        }
+        assert_eq!(sides, 2);
+        body = done.body;
+    }
+}
