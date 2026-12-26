@@ -18,7 +18,8 @@ use super::{
 };
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_algo::krawczyk::{Invert, krawczyk_region};
-use scx_nurbs_surface::{About, Expansion, NurbsSurface};
+use scx_num::budget::Stop;
+use scx_nurbs_surface::{About, Expansion, Net, NurbsSurface};
 
 /// A span's residual on each surface may be at most this many coincidences.
 pub(super) const RESIDUAL: f64 = 1.0;
@@ -68,6 +69,25 @@ pub(super) struct Form {
     pub(super) torn: Vec<Torn>,
     /// The ends of the extent `n` is carried on over ([`Strip`]).
     pub(super) strips: Vec<Strip>,
+    /// How far `gap` grows past the surface's open ends, one for each open direction; none without a
+    /// gap ([`PastEnd`]).
+    pub(super) past: Vec<PastEnd>,
+}
+
+impl Form {
+    /// `n` as the surface itself.
+    fn of(n: Arc<NurbsSurface<3>>) -> Self {
+        Self {
+            n,
+            gap: 0.0,
+            apart: None,
+            exact: true,
+            above: None,
+            torn: Vec::new(),
+            strips: Vec::new(),
+            past: Vec::new(),
+        }
+    }
 }
 
 /// The end of an extent past a crease by no more than the enclosure of a loop along that crease
@@ -283,51 +303,110 @@ impl Above {
     }
 }
 
-/// What a bound on the difference of two nets with the knots and the weights of `net` along `axis`,
-/// held over its domain, is taken times over `t`: 1 inside the domain.
+/// How a bound on the difference of two nets with the knots and the weights of one, held over its
+/// domain, grows past the domain's ends along `axis`, an open direction: read once for a form
+/// ([`Form::past`]), as its weights are scanned for it.
 ///
 /// Past an end by `x` of the end span, a polynomial of degree `d` that is at most 1 over the span is
 /// at most `T_d(1 + 2 x)`, `T_d` Chebyshev's, itself at most `(y + sqrt(y^2 - 1))^d` at `y`. With
 /// weights the difference times both weights is one of twice the net's degree. Along `axis` a weight
 /// is within `[1, r]` times one number over the domain, `r` the largest ratio within a row of the
-/// net's weights, and so at least `(1 + r) / 2 - T_p (r - 1) / 2` past it. `None` where that is not
-/// above 0.
-pub(super) fn run_on(net: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> Option<f64> {
-    let kv = net.knot_vector(axis);
-    let (a, b) = kv.ends();
-    if a <= t.lo && t.hi <= b {
-        return Some(1.0);
+/// net's weights, and so at least `(1 + r) / 2 - T_p (r - 1) / 2` past it.
+pub(super) struct PastEnd {
+    axis: usize,
+    ends: (f64, f64),
+    /// The first span's length and the last's, 0 where there is none.
+    spans: [Ivl; 2],
+    degree: usize,
+    /// The ratio `r`, rounded up; infinite with a weight that is not above 0, `None` without weights.
+    ratio: Option<f64>,
+}
+
+impl PastEnd {
+    /// One for each open direction of `n`; `budget` pays for the weights read.
+    fn each(n: &NurbsSurface<3>, budget: &mut Budget, stop: &Stop) -> Result<Vec<Self>, SsiError> {
+        let mut out = Vec::new();
+        for (at, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
+            if n.period(axis).is_some() {
+                continue;
+            }
+            let kv = n.knot_vector(axis);
+            let (a, b) = kv.ends();
+            let first = kv.breakpoints_from(a).map(|k| k.0).find(|k| *k > a);
+            let last = kv.breakpoints_down_from(b).map(|k| k.0).find(|k| *k < b);
+            out.push(Self {
+                axis: at,
+                ends: (a, b),
+                spans: [
+                    first.map_or_else(|| iv(0.0), |k| iv(k).sub_ulp(iv(a))),
+                    last.map_or_else(|| iv(0.0), |k| iv(b).sub_ulp(iv(k))),
+                ],
+                degree: kv.degree(),
+                ratio: match n.weights() {
+                    Some(w) => Some(Self::ratio(w, axis, budget, stop)?),
+                    None => None,
+                },
+            });
+        }
+        Ok(out)
     }
-    let first = kv.breakpoints_from(a).map(|k| k.0).find(|k| *k > a)? - a;
-    let last = b - kv.breakpoints_down_from(b).map(|k| k.0).find(|k| *k < b)?;
-    let past = ((a - t.lo) / first).max((t.hi - b) / last).max(0.0);
-    let y = 1.0 + 2.0 * past * (1.0 + 8.0 * f64::EPSILON);
-    let root = y + (y * y - 1.0).max(0.0).sqrt();
-    let p = i32::try_from(kv.degree()).ok()?;
-    let least = 1.0 + 1e-9;
-    let Some(w) = net.weights() else {
-        return Some(scx_num::fmath::powi(root, p) * least).filter(|g| g.is_finite());
-    };
-    let along = |i: usize, j: usize| match axis {
-        ParamAxis::U => w.points().get(j * w.ncols() + i),
-        ParamAxis::V => w.points().get(i * w.ncols() + j),
-    };
-    let (across, long) = match axis {
-        ParamAxis::U => (w.ncols(), w.nrows()),
-        ParamAxis::V => (w.nrows(), w.ncols()),
-    };
-    let mut r = 1.0_f64;
-    for i in 0..across {
-        let row = (0..long).filter_map(|j| along(i, j).copied());
-        let (lo, hi) = row.fold((f64::INFINITY, 0.0_f64), |(lo, hi), x| {
-            (lo.min(x), hi.max(x))
-        });
-        r = r.max(hi / lo);
+
+    /// The largest ratio of two weights in one row of `w` along `axis`, rounded up.
+    fn ratio(
+        w: &Net<f64>,
+        axis: ParamAxis,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, SsiError> {
+        budget.charge((w.points().len() as u64).div_ceil(POINTS_A_UNIT))?;
+        let (across, long) = match axis {
+            ParamAxis::U => (w.ncols(), w.nrows()),
+            ParamAxis::V => (w.nrows(), w.ncols()),
+        };
+        let mut r = 1.0_f64;
+        for i in 0..across {
+            stop.check()?;
+            let row = (0..long).filter_map(|j| match axis {
+                ParamAxis::U => w.points().get(j * w.ncols() + i),
+                ParamAxis::V => w.points().get(i * w.ncols() + j),
+            });
+            let (lo, hi) = row.fold((f64::INFINITY, 0.0_f64), |(lo, hi), x| {
+                (lo.min(*x), hi.max(*x))
+            });
+            r = r.max(iv(hi).div_ulp(iv(lo)).hi);
+        }
+        Ok(r)
     }
-    let weight = 0.5 * (1.0 + r) - 0.5 * (r - 1.0) * scx_num::fmath::powi(root, p) * least;
-    (weight > 0.0)
-        .then(|| scx_num::fmath::powi(root, 2 * p) * scx_num::fmath::powi(r / weight, 2) * least)
-        .filter(|g| g.is_finite())
+
+    /// What the bound is taken times over the box `uv`, rounded up: 1 inside the domain. `None` where
+    /// it has no bound: a weight's lower end, rounded down, is not above 0.
+    pub(super) fn grown(&self, uv: [Ivl; 2]) -> Option<f64> {
+        let t = *uv.get(self.axis)?;
+        let (a, b) = self.ends;
+        if a <= t.lo && t.hi <= b {
+            return Some(1.0);
+        }
+        let [first, last] = self.spans;
+        let before = iv(a).sub_ulp(iv(t.lo)).div_ulp(first).hi;
+        let after = iv(t.hi).sub_ulp(iv(b)).div_ulp(last).hi;
+        let x = iv(before.max(after).max(0.0));
+        let one = iv(1.0);
+        // `y^2 - 1` is `4 x (1 + x)` at `y = 1 + 2 x`: no cancellation beside the end.
+        let half = x.add_ulp(x.mul_ulp(one.add_ulp(x)).sqrt_ulp());
+        let root = one.add_ulp(half.mul_ulp(iv(2.0)));
+        let grow = (0..self.degree).fold(one, |g, _| g.mul_ulp(root));
+        let Some(r) = self.ratio.map(iv) else {
+            return Some(grow.hi).filter(|g| g.is_finite());
+        };
+        let least = (one.add_ulp(r)).sub_ulp(r.sub_ulp(one).mul_ulp(grow));
+        let weight = least.mul_ulp(iv(0.5));
+        if weight.lo <= 0.0 {
+            return None;
+        }
+        let share = r.div_ulp(weight);
+        let grown = grow.mul_ulp(grow).mul_ulp(share.mul_ulp(share));
+        Some(grown.hi).filter(|g| g.is_finite())
+    }
 }
 
 /// The most control points [`over_copies`] lays out, and how many a unit of the budget pays for.
@@ -335,22 +414,19 @@ const LAID_POINTS: u64 = 1 << 20;
 const POINTS_A_UNIT: u64 = 64;
 
 /// One surface's NURBS form over the extent `e`; `budget` pays for a net's copies.
+///
+/// # Errors
+///
+/// Only the budget's or the stop's.
 pub(super) fn nurbs(
     s: &scx_surface::Surface,
     e: &scx_num::extent2d::Extent2d,
     budget: &mut Budget,
-) -> Option<Form> {
+    stop: &Stop,
+) -> Result<Option<Form>, SsiError> {
     match s {
-        scx_surface::Surface::Nurbs(n) => over_copies(n, e, budget),
-        _ => s.to_nurbs(e).ok().map(|n| Form {
-            n: Arc::new(n),
-            gap: 0.0,
-            apart: None,
-            exact: true,
-            above: None,
-            torn: Vec::new(),
-            strips: Vec::new(),
-        }),
+        scx_surface::Surface::Nurbs(n) => over_copies(n, e, budget, stop),
+        _ => Ok(s.to_nurbs(e).ok().map(|n| Form::of(Arc::new(n)))),
     }
 }
 
@@ -364,24 +440,49 @@ pub(super) fn nurbs(
 /// passes by a rounding alone ([`Strip`]).
 ///
 /// `None`, so that nothing is shown over the extent, where the copies cannot be told or have no
-/// bound ([`NurbsSurface::repeated`]), or are more points than [`LAID_POINTS`] or than `budget` pays
-/// for, which its next charge then says: they are counted along both directions before any is laid.
+/// bound ([`NurbsSurface::repeated`]), or are more points than [`LAID_POINTS`]: they are counted along
+/// both directions, and paid for, before any is laid.
 ///
 /// perf: the copies the extent meets, once a march, only for an extent off the net's own knots.
 fn over_copies(
     n: &Arc<NurbsSurface<3>>,
     e: &scx_num::extent2d::Extent2d,
     budget: &mut Budget,
-) -> Option<Form> {
-    let mut out = Form {
-        n: Arc::clone(n),
-        gap: 0.0,
-        apart: None,
-        exact: true,
-        above: None,
-        torn: Vec::new(),
-        strips: Vec::new(),
+    stop: &Stop,
+) -> Result<Option<Form>, SsiError> {
+    let Some((points, met)) = copies_over(n, e) else {
+        return Ok(None);
     };
+    if met.is_empty() {
+        return Ok(Some(Form::of(Arc::clone(n))));
+    }
+    if points > LAID_POINTS {
+        return Ok(None);
+    }
+    budget.charge(points.div_ceil(POINTS_A_UNIT))?;
+    stop.check()?;
+    let Some(mut out) = laid_out(n, e, met) else {
+        return Ok(None);
+    };
+    if out.gap > 0.0 {
+        out.past = PastEnd::each(n, budget, stop)?;
+    }
+    Ok(Some(out))
+}
+
+/// The copies of a net an extent passes its ends into along one axis.
+struct Copies {
+    axis: ParamAxis,
+    /// The extent along it, and the net's own ends.
+    on: [f64; 2],
+    ends: [f64; 2],
+    period: f64,
+    range: core::ops::RangeInclusive<i32>,
+}
+
+/// The copies of `n` over the extent `e`, by axis, and the control points they take laid out along
+/// both; `None` where they cannot be told.
+fn copies_over(n: &NurbsSurface<3>, e: &scx_num::extent2d::Extent2d) -> Option<(u64, Vec<Copies>)> {
     let ways = [
         (ParamAxis::U, e.x_interval()),
         (ParamAxis::V, e.y_interval()),
@@ -400,15 +501,32 @@ fn over_copies(
         let of = n.copies_met(axis, lo, hi)?;
         let copies = i32::try_from(*of.start()).ok()?..=i32::try_from(*of.end()).ok()?;
         points = points.saturating_mul(copies.clone().count() as u64);
-        met.push((axis, [lo, hi], [a, b], period, copies));
+        met.push(Copies {
+            axis,
+            on: [lo, hi],
+            ends: [a, b],
+            period,
+            range: copies,
+        });
     }
-    if met.is_empty() {
-        return Some(out);
-    }
-    if points > LAID_POINTS || budget.charge(points.div_ceil(POINTS_A_UNIT)).is_err() {
-        return None;
-    }
-    for (axis, [lo, hi], [a, b], period, copies) in met {
+    Some((points, met))
+}
+
+/// `n` laid out over the copies `met` of the extent `e` ([`over_copies`]).
+fn laid_out(
+    n: &Arc<NurbsSurface<3>>,
+    e: &scx_num::extent2d::Extent2d,
+    met: Vec<Copies>,
+) -> Option<Form> {
+    let mut out = Form::of(Arc::clone(n));
+    for of in met {
+        let Copies {
+            axis,
+            on: [lo, hi],
+            ends: [a, b],
+            period,
+            range: copies,
+        } = of;
         let long = out.n.repeated(axis, copies.clone())?;
         let [by_u, by_v] = long.slopes;
         let whole = [by_u, by_v, long.twist, long.shift, long.gap] == [0.0; 5];
@@ -3514,15 +3632,18 @@ pub(in crate::general) fn rounding_floor(
     extents: [&scx_num::extent2d::Extent2d; 2],
     pts: &[([Point2; 2], Point3)],
     budget: &mut Budget,
-) -> f64 {
+    stop: &Stop,
+) -> Result<f64, SsiError> {
     let [sa, sb] = surfaces;
     let [ea, eb] = extents;
-    let (Some(na), Some(nb)) = (nurbs(sa, ea, budget), nurbs(sb, eb, budget)) else {
-        return 0.0;
+    let (na, nb) = (nurbs(sa, ea, budget, stop)?, nurbs(sb, eb, budget, stop)?);
+    let (Some(na), Some(nb)) = (na, nb) else {
+        return Ok(0.0);
     };
-    pts.iter()
+    Ok(pts
+        .iter()
         .filter_map(|(uv, _)| point_floor([&na.n, &nb.n], *uv))
-        .fold(0.0, f64::max)
+        .fold(0.0, f64::max))
 }
 
 /// What multiplies each partial `S^(i,m)` of a surface, `2 <= i + m <= 4`, in the fourth
@@ -3756,7 +3877,9 @@ mod tests {
             for turn in [0.0, 4.0, -8.0] {
                 let cut = 4.0 + turn;
                 let e = Extent2d::from_bounds(cut - 0.25, -0.5, cut + 0.25, 0.5).unwrap();
-                let f = over_copies(&n, &e, &mut Budget::unlimited()).unwrap();
+                let f = over_copies(&n, &e, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap()
+                    .unwrap();
                 assert_eq!(f.torn.len(), usize::from(d != 0.0));
                 assert_eq!(f.above.is_some(), d != 0.0);
                 let joins = [
@@ -3775,7 +3898,9 @@ mod tests {
                     }
                 }
                 let s = Surface::Nurbs(Arc::clone(&n));
-                let sd = super::super::Side::new(&s, &e, 1e-6, &mut Budget::unlimited());
+                let sd =
+                    super::super::Side::new(&s, &e, 1e-6, &mut Budget::unlimited(), &Stop::new())
+                        .unwrap();
                 for (lo, hi) in [(-0.1, 0.0), (0.0, 0.1), (-0.1, 0.1)] {
                     let on = [Ivl::new(cut + lo, cut + hi), Ivl::new(-0.1, 0.1)];
                     assert_eq!(sd.jumps_in(on), d != 0.0, "{d} {lo} {hi}");
@@ -3800,7 +3925,9 @@ mod tests {
                 (h + 3.5, h + 4.0 + strip),
             ] {
                 let e = Extent2d::from_bounds(lo, -0.5, hi, 0.5).unwrap();
-                let f = over_copies(&n, &e, &mut Budget::unlimited()).unwrap();
+                let f = over_copies(&n, &e, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap()
+                    .unwrap();
                 assert_eq!(f.gap, 0.0);
                 for u in [lo, 0.5 * (lo + hi), hi] {
                     let off = apart_at(&f.n, &n, u);
@@ -3825,7 +3952,8 @@ mod tests {
         let s = Surface::Nurbs(Arc::new(n.with_period(ParamAxis::U).unwrap()));
         let to = two_to_30() + 6.0;
         let e = Extent2d::from_bounds(to - 1.0, 0.0, to.next_up(), 1.0).unwrap();
-        let sd = super::super::Side::new(&s, &e, 1e-6, &mut Budget::unlimited());
+        let sd =
+            super::super::Side::new(&s, &e, 1e-6, &mut Budget::unlimited(), &Stop::new()).unwrap();
         let form = Surface::Nurbs(Arc::clone(sd.n.as_ref().unwrap()));
         for (v, told) in [(0.0, true), (1.0, true), (1.0 + 1e-9, true), (4.0, false)] {
             let at = Point2::new(to.next_up(), v);
@@ -3846,7 +3974,8 @@ mod tests {
             let (lo, hi) = (from.next_down(), to.next_up());
             let e = Extent2d::from_bounds(lo, -0.5, hi, 0.5).unwrap();
             let s = Surface::Nurbs(Arc::clone(&n));
-            let sd = super::super::Side::new(&s, &e, 1e-6, &mut Budget::unlimited());
+            let sd = super::super::Side::new(&s, &e, 1e-6, &mut Budget::unlimited(), &Stop::new())
+                .unwrap();
             let join = sd.n.as_deref().unwrap();
             assert_eq!(join.knot_vector(ParamAxis::U).ends(), (from, to));
             for u in [lo, from, 0.5 * (from + to), to, hi] {
@@ -4068,7 +4197,7 @@ mod tests {
     /// ridge (`x = 0`); the middle one is on the ridge, its roof `u` moved by `nudge`.
     fn ridge_points(a: &Surface, se: &Extent2d, nudge: f64) -> Vec<([Point2; 2], Point3)> {
         let mut budget = Budget::unlimited();
-        let stop = scx_num::budget::Stop::new();
+        let stop = Stop::new();
         let at = |th: f64| {
             let c = scx_num::fmath::cos(th).abs();
             let q = 1.0 + 0.25 * c * c;
@@ -4136,7 +4265,7 @@ mod tests {
         let (a, se, b, re) = ball_and_roof();
         let tol = 1e-7;
         let mut budget = Budget::unlimited();
-        let stop = scx_num::budget::Stop::new();
+        let stop = Stop::new();
         let pts = ridge_points(&a, &se, 0.0);
         let mut m = March::new(
             [&a, &b],
@@ -4147,7 +4276,8 @@ mod tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let br = ridge_branch(&mut m, &pts);
         let kv = br.curve.knot_vector();
         let turns = turns(&br);
@@ -4184,7 +4314,7 @@ mod tests {
         // `limit` to decide again; a vertex `limit` did not cut is left alone.
         let (a, se, b, re) = ball_and_roof();
         let mut budget = Budget::unlimited();
-        let stop = scx_num::budget::Stop::new();
+        let stop = Stop::new();
         let pts = ridge_points(&a, &se, 0.0);
         let m = March::new(
             [&a, &b],
@@ -4195,7 +4325,8 @@ mod tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let mut vs = verts(&m, &pts[..2]);
         for v in &mut vs {
             v.vel = v.vel.map(|w| w * 50.0);
@@ -4232,7 +4363,7 @@ mod tests {
         // kept to give back, and the node keeps its cut.
         let (a, se, b, re) = ball_and_roof();
         let mut budget = Budget::unlimited();
-        let stop = scx_num::budget::Stop::new();
+        let stop = Stop::new();
         let pts = ridge_points(&a, &se, 0.0);
         let m = March::new(
             [&a, &b],
@@ -4243,7 +4374,8 @@ mod tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let mut vs = verts(&m, &pts[..2]);
         for v in &mut vs {
             v.vel = v.vel.map(|w| w * 50.0);
@@ -4278,7 +4410,7 @@ mod tests {
         let (a, se, b, re) = ball_and_roof();
         let (tol, res) = (1e-7, 1e-9);
         let mut budget = Budget::unlimited();
-        let stop = scx_num::budget::Stop::new();
+        let stop = Stop::new();
         let near = ridge_points(&a, &se, 1e-14);
         let within_res = ridge_points(&a, &se, 1e-11);
         let far = ridge_points(&a, &se, 1e-6);
@@ -4291,7 +4423,8 @@ mod tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         // Within the rounding of the ridge: on it; within the resolution only, or past
         // it: not (moving one surface's parameter that far leaves the intersection).
         let (v_near, v_far) = (verts(&m, &near)[4], verts(&m, &far)[4]);
@@ -4344,7 +4477,7 @@ mod tests {
         let re = plane.domain();
         let b = Surface::Nurbs(Arc::new(plane));
         let mut budget = Budget::unlimited();
-        let stop = scx_num::budget::Stop::new();
+        let stop = Stop::new();
         let res = 1e-9;
         let pts: Vec<([Point2; 2], Point3)> = [15.0_f64, 50.0]
             .iter()
@@ -4370,7 +4503,8 @@ mod tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let vs = verts(&m, &pts);
         let (start, end) = (vs[0], vs[1]);
         // The span crosses the line and turns across it, off it.
@@ -4426,7 +4560,7 @@ mod tests {
             let re = plane.domain();
             let b = Surface::Nurbs(Arc::new(plane));
             let mut budget = Budget::unlimited();
-            let stop = scx_num::budget::Stop::new();
+            let stop = Stop::new();
             let (tol, res, aim) = (1e-6, 1e-7, 1e-8);
             let pts: Vec<([Point2; 2], Point3)> = [15.0_f64, 75.0]
                 .iter()
@@ -4451,7 +4585,8 @@ mod tests {
                 Some(Length::from_mm(aim)),
                 &mut budget,
                 &stop,
-            );
+            )
+            .unwrap();
             let vs = verts(&m, &pts);
             let (out, cert) = m.certify(vs, false).unwrap();
             if d > aim {
@@ -4517,7 +4652,7 @@ mod tests {
             let re = plane.domain();
             let b = Surface::Nurbs(Arc::new(plane));
             let mut budget = Budget::unlimited();
-            let stop = scx_num::budget::Stop::new();
+            let stop = Stop::new();
             let (tol, res, aim) = (1e-6, 1e-7, 1e-8);
             let pts: Vec<([Point2; 2], Point3)> = [15.0_f64, 75.0]
                 .iter()
@@ -4542,7 +4677,8 @@ mod tests {
                 Some(Length::from_mm(aim)),
                 &mut budget,
                 &stop,
-            );
+            )
+            .unwrap();
             let vs = verts(&m, &pts);
             let (out, _) = m.certify(vs, false).unwrap();
             // One vertex on both lines, its two points within the corrector's bar.
@@ -4634,7 +4770,7 @@ mod tests {
             let re = plane.domain();
             let b = Surface::Nurbs(Arc::new(plane));
             let mut budget = Budget::unlimited();
-            let stop = scx_num::budget::Stop::new();
+            let stop = Stop::new();
             let p = Point3::new(xu, (1.0 - xu * xu).sqrt(), z0);
             let ua = a
                 .invert(p, None, Some(&se), &mut budget, &stop)
@@ -4659,7 +4795,8 @@ mod tests {
                 Some(Length::from_mm(aim)),
                 &mut budget,
                 &stop,
-            );
+            )
+            .unwrap();
             let vs = verts(&m, &[([ua, ub], p), ([uan, ubn], nb)]);
             let w = vs[0];
             assert!(m.on_a_line(&w), "d {d:e}: the vertex is on the u line");
@@ -4726,7 +4863,7 @@ mod tests {
         let (ea, eb) = (a.domain(), b.domain());
         let (a, b) = (Surface::Nurbs(Arc::new(a)), Surface::Nurbs(Arc::new(b)));
         let mut budget = Budget::unlimited();
-        let stop = scx_num::budget::Stop::new();
+        let stop = Stop::new();
         let m = March::new(
             [&a, &b],
             [&ea, &eb],
@@ -4736,7 +4873,8 @@ mod tests {
             Some(Length::from_mm(1e-8)),
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let uv = [Point2::new(0.625, 0.5), Point2::new(0.3, 0.2)];
         let st = m.state(uv).unwrap();
         let w = March::vert(&st, &frame(&st).unwrap(), 1.0);
@@ -4838,7 +4976,7 @@ mod tests {
         // longer than `2 e` is conceded nothing, as before.
         let (a, ea, b, eb) = planes_along_y();
         let mut budget = Budget::unlimited();
-        let stop = scx_num::budget::Stop::new();
+        let stop = Stop::new();
         let mut m = March::new(
             [&a, &b],
             [&ea, &eb],
@@ -4848,7 +4986,8 @@ mod tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let on_y = |y: f64| {
             let w = (y + 2.0) / 4.0;
             let st = m.state([Point2::new(0.5, w), Point2::new(w, 0.5)]).unwrap();
@@ -5005,15 +5144,6 @@ mod tests {
         assert!(fresh.snap(0, 1, 0).is_some() && fresh.depth == 3 && fresh.knots);
     }
 
-    /// PF3168: two knot lines of one family closer than the resolution, the branch crossing
-    /// both. The cut at the first puts a vertex on it; the span after crosses the second
-    /// within the resolution of that vertex, so the cut snaps the vertex's parameter onto the
-    /// second line (no vertex of its own, and two lines of one family never meet, so it is not
-    /// re-solved on both); the span before then crosses the first line again and snaps it
-    /// back. Before PF3168 the two spans put the vertex back and forth in every pass and the
-    /// refinement never ended (union #94 of the aircraft design, surface b's u knot lines
-    /// 0.07235008485 and 0.07235004906). Each such cut is now taken once per span end and
-    /// line family, and every pass is charged, so certify ends well within a small budget.
     /// A square tube along z from 0 to 100, one net with a period of 1 round it, whose last row stands
     /// off its first by 1e-7 one way at the bottom and the other way at the top.
     fn tube_that_steps() -> Surface {
@@ -5034,7 +5164,7 @@ mod tests {
     fn chord_on_the_tube(from: Point2, to: Point2) -> (Option<f64>, f64) {
         let tube = tube_that_steps();
         let e = Extent2d::from_bounds(-0.2, 0.2, 0.2, 1.1).unwrap();
-        let (mut budget, stop) = (Budget::unlimited(), scx_num::budget::Stop::new());
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let mut m = March::new(
             [&tube, &tube],
             [&e, &e],
@@ -5044,7 +5174,8 @@ mod tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let form = Surface::Nurbs(Arc::clone(m.side(0).n.as_ref().unwrap()));
         let [p, q] = [from, to].map(|at| form.point(at));
         let t = (q - p).normalized().unwrap().as_vec();
@@ -5079,21 +5210,167 @@ mod tests {
         assert!(r.unwrap() < 1e-12, "{r:?}");
     }
 
-    /// Row `PF9993`: a net's copies are counted, and paid for, before they are laid out (t2 1323V).
+    /// A stretch of [`tube_that_steps`] `turns` long, from half a turn on.
+    fn turns_of_the_tube(turns: f64) -> Extent2d {
+        Extent2d::from_bounds(0.5, 0.0, 0.5 + turns, 1.0).unwrap()
+    }
+
+    /// A square tube of period 1 along z, one ring of its net at each whole z below `long`, its last row
+    /// 1e-7 off its first; every other ring of the weight `other`, the rest 1, where one is given.
+    fn tube_of_rings(long: u32, other: Option<f64>) -> Arc<NurbsSurface<3>> {
+        let mut knots = vec![0.0];
+        knots.extend((0..long).map(f64::from));
+        knots.push(f64::from(long - 1));
+        let along = KnotVector::new(1, knots).unwrap();
+        let round = KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+        let ring = [
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [-1.0, 0.0],
+            [0.0, -1.0],
+            [1.0 - 1e-7, 0.0],
+        ];
+        let rows = long as usize;
+        let points = (ring.iter())
+            .flat_map(|&[x, y]| (0..long).map(move |k| [x, y, f64::from(k)]))
+            .collect();
+        let points = Net::new(5, rows, points).unwrap();
+        let weights = other.map(|w| {
+            let all = (0..5 * rows).map(|k| if (k % rows).is_multiple_of(2) { 1.0 } else { w });
+            Net::new(5, rows, all.collect()).unwrap()
+        });
+        let n = NurbsSurface::new(round, along, points, weights).unwrap();
+        Arc::new(n.with_stated_period(ParamAxis::U).unwrap())
+    }
+
+    fn short_at(limit: u64) -> SsiError {
+        SsiError::Budget(Budget::new(limit).charge(limit + 1).unwrap_err())
+    }
+
+    /// Row `PF9993`: a net's copies are counted, and paid for, before they are laid out (t2 1323V). What
+    /// the budget or the stop cuts is said so, where more copies than are ever laid out are no form (t2
+    /// 1326N).
     #[test]
     fn copies_are_paid_for_before_they_are_laid_out() {
         let tube = tube_that_steps();
-        let over = |turns: f64| Extent2d::from_bounds(0.5, 0.0, 0.5 + turns, 1.0).unwrap();
-        let mut budget = Budget::unlimited();
-        assert!(nurbs(&tube, &over(0.25), &mut budget).is_some());
-        assert_eq!(budget.used(), 0);
-        assert!(nurbs(&tube, &over(99.0), &mut budget).is_some());
-        assert_eq!(budget.used(), 16);
-        let mut few = Budget::new(15);
-        assert!(nurbs(&tube, &over(99.0), &mut few).is_none());
-        assert!(few.charge(0).is_err());
+        let (go, halt) = (Stop::new(), Stop::new());
+        halt.set();
+        let ask = |turns: f64, limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let form = nurbs(&tube, &turns_of_the_tube(turns), &mut budget, stop);
+            (form.map(|f| f.is_some()), budget.used())
+        };
+        assert_eq!(ask(0.25, 0, &go), (Ok(true), 0));
+        assert_eq!(ask(99.0, 16, &go), (Ok(true), 16));
+        assert_eq!(ask(99.0, 15, &go), (Err(short_at(15)), 16));
+        assert_eq!(ask(99.0, 16, &halt), (Err(SsiError::Stopped), 16));
+        let (n, e) = (tube_of_rings(64, None), turns_of_the_tube(4000.0));
+        let (points, _) = copies_over(&n, &e).unwrap();
+        assert!(points > LAID_POINTS);
+        let mut none = Budget::new(0);
+        assert!(over_copies(&n, &e, &mut none, &go).unwrap().is_none());
+        assert_eq!(none.used(), 0);
     }
 
+    /// Row `PF9993`: every call that sets a march up ends with the budget's or the stop's own error where
+    /// that cuts a net's copies, also where nothing after it would charge again (t2 1326N).
+    #[test]
+    fn a_call_whose_copies_are_not_paid_for_says_so() {
+        type Call<'a> = &'a dyn Fn(&mut Budget, &Stop) -> Result<(), SsiError>;
+
+        let tube = tube_that_steps();
+        let flat = Surface::Nurbs(Arc::new(stepped(0.0)));
+        let (long, short) = (
+            turns_of_the_tube(99.0),
+            Extent2d::from_bounds(0.0, -1.0, 4.0, 1.0).unwrap(),
+        );
+        let (s, e) = ([&tube, &flat], [&long, &short]);
+        let uv = [Point2::new(50.1, 0.5), Point2::new(1.5, 0.1)];
+        let p = tube.point(uv[0]);
+        let end = super::super::TouchEnd {
+            point: p,
+            uv,
+            err: 0.0,
+            by: 0.0,
+            held: 1e-4,
+            chart: None,
+            crossed: 0,
+            owes: false,
+            bend: None,
+            along: None,
+        };
+        let calls: [(&str, u64, Call<'_>); 4] = [
+            ("seam_point", 17, &|budget, stop| {
+                super::super::seam_point(s, e, uv, p, 1e-5, 1e-5, budget, stop)
+                    .map(|on| assert!(on.is_none()))
+            }),
+            ("reader", 16, &|budget, stop| {
+                super::super::reader(s, e, 1e-5, budget, stop).map(|_| ())
+            }),
+            ("by_each_arm", 16, &|budget, stop| {
+                super::super::by_each_arm(s, e, &end, &[], 1e-5, budget, stop).map(|_| ())
+            }),
+            ("rounding_floor", 16, &|budget, stop| {
+                rounding_floor(s, e, &[(uv, p)], budget, stop).map(|_| ())
+            }),
+        ];
+        let (go, halt) = (Stop::new(), Stop::new());
+        halt.set();
+        for (name, exact, call) in calls {
+            assert_eq!(call(&mut Budget::new(exact), &go), Ok(()), "{name}");
+            let few = call(&mut Budget::new(exact - 1), &go);
+            assert_eq!(few, Err(short_at(exact - 1)), "{name}");
+            let stopped = call(&mut Budget::new(exact), &halt);
+            assert_eq!(stopped, Err(SsiError::Stopped), "{name}");
+        }
+    }
+
+    /// Row `PF9993`: the weights that say how a gap grows past an open end are read once for a form, paid
+    /// for, and the reading can be stopped (t2 1326N). Here 5 rows of 4096 weights, 1 and 1.25 by turns.
+    #[test]
+    fn the_weights_of_a_form_are_read_once_and_paid_for() {
+        let long = 4096_u32;
+        let n = tube_of_rings(long, Some(1.25));
+        let e = Extent2d::from_bounds(-0.2, 0.0, 0.2, f64::from(long - 1)).unwrap();
+        // Two copies of the net, then its weights.
+        let (copies, read) = (640, 320);
+        let (go, halt) = (Stop::new(), Stop::new());
+        halt.set();
+        let s = Surface::Nurbs(Arc::clone(&n));
+        let mut budget = Budget::unlimited();
+        let sd = super::super::Side::new(&s, &e, 1e-5, &mut budget, &go).unwrap();
+        assert_eq!(budget.used(), copies + read);
+        for (limit, short) in [(copies + read, None), (copies + read - 1, Some(()))] {
+            let form = over_copies(&n, &e, &mut Budget::new(limit), &go);
+            assert_eq!(form.err(), short.map(|()| short_at(limit)));
+        }
+        let mut whole = Budget::unlimited();
+        let stopped = PastEnd::each(&n, &mut whole, &halt);
+        assert_eq!(stopped.err(), Some(SsiError::Stopped));
+        assert_eq!(whole.used(), read);
+
+        // A quarter of the end span out `(y + sqrt(y^2 - 1))` is `1.5 + sqrt(1.25)`; three spans out the
+        // weights have no lower bound above 0.
+        let top = f64::from(long - 1);
+        let past = |by: f64| sd.run_on([iv(0.0), Ivl::new(top - 1.0, top + by)]);
+        assert_eq!(past(0.0), Some(1.0));
+        let root = 1.5 + 1.25_f64.sqrt();
+        let share = 1.25 / (0.5 * (2.25 - 0.25 * root));
+        let by_hand = root * root * share * share;
+        let grown = past(0.25).unwrap();
+        assert!((grown / by_hand - 1.0).abs() < 1e-12, "{grown} {by_hand}");
+        assert_eq!(past(3.0), None);
+    }
+
+    /// PF3168: two knot lines of one family closer than the resolution, the branch crossing
+    /// both. The cut at the first puts a vertex on it; the span after crosses the second
+    /// within the resolution of that vertex, so the cut snaps the vertex's parameter onto the
+    /// second line (no vertex of its own, and two lines of one family never meet, so it is not
+    /// re-solved on both); the span before then crosses the first line again and snaps it
+    /// back. Before PF3168 the two spans put the vertex back and forth in every pass and the
+    /// refinement never ended (union #94 of the aircraft design, surface b's u knot lines
+    /// 0.07235008485 and 0.07235004906). Each such cut is now taken once per span end and
+    /// line family, and every pass is charged, so certify ends well within a small budget.
     #[test]
     fn two_knot_lines_of_one_family_within_the_resolution_do_not_ping_pong() {
         let (a, se, _, _) = ball_and_roof();
@@ -5115,7 +5392,7 @@ mod tests {
             let re = plane.domain();
             let b = Surface::Nurbs(Arc::new(plane));
             let mut setup = Budget::unlimited();
-            let stop = scx_num::budget::Stop::new();
+            let stop = Stop::new();
             let pts: Vec<([Point2; 2], Point3)> = [15.0_f64, 75.0]
                 .iter()
                 .map(|deg| {
@@ -5141,7 +5418,8 @@ mod tests {
                 None,
                 &mut budget,
                 &stop,
-            );
+            )
+            .unwrap();
             let vs = verts(&m, &pts);
             // Before PF3168 every gap here spent the whole budget (`Budget(Exhausted)`).
             let got = m.certify(vs, false);
@@ -5186,7 +5464,7 @@ mod tests {
         );
         let ce = Extent2d::from_bounds(0.0, -1.0, 3.0 * quarter, 1.0).unwrap();
         let mut budget = Budget::unlimited();
-        let stop = scx_num::budget::Stop::new();
+        let stop = Stop::new();
         for sampled in [false, true] {
             let mut m = March::new(
                 [&smooth, &ridge],
@@ -5197,7 +5475,8 @@ mod tests {
                 None,
                 &mut budget,
                 &stop,
-            );
+            )
+            .unwrap();
             m.rule = if sampled {
                 super::super::Rule::SAMPLED
             } else {
@@ -5217,7 +5496,8 @@ mod tests {
                 None,
                 &mut budget,
                 &stop,
-            );
+            )
+            .unwrap();
             m.rule = if sampled {
                 super::super::Rule::SAMPLED
             } else {
@@ -5239,7 +5519,7 @@ mod tests {
         let (a, se, b, re) = ball_and_roof();
         let tol = 1e-7;
         let mut budget = Budget::unlimited();
-        let stop = scx_num::budget::Stop::new();
+        let stop = Stop::new();
         let pts = ridge_points(&a, &se, 0.0);
         let mut m = March::new(
             [&a, &b],
@@ -5250,7 +5530,8 @@ mod tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         m.rule = super::super::Rule::SAMPLED;
         let br = ridge_branch(&mut m, &pts);
         let turns = turns(&br);
@@ -5286,9 +5567,10 @@ mod tests {
         );
         let ea = Extent2d::from_bounds(-2.0, -2.0, 2.0, 2.0).unwrap();
         let eb = Extent2d::from_bounds(-0.1, -0.5, 1.2, 0.5).unwrap();
-        assert!(nurbs(&b, &eb, &mut Budget::unlimited()).is_none());
-        assert!(nurbs(&a, &ea, &mut Budget::unlimited()).is_some());
-        let stop = scx_num::budget::Stop::new();
+        let form = |s, e| nurbs(s, e, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert!(form(&b, &eb).is_none());
+        assert!(form(&a, &ea).is_some());
+        let stop = Stop::new();
         let mut find = Budget::unlimited();
         let pts: Vec<([Point2; 2], Point3)> = (0..5)
             .map(|i| {
@@ -5312,7 +5594,8 @@ mod tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let vs = verts(&m, &pts);
         assert!(
             matches!(
@@ -5324,7 +5607,7 @@ mod tests {
         drop(m);
         assert!(budget.used() <= 1, "{}", budget.used());
         // a stop asked for still stops the branch, not refused as uncertifiable
-        let stopped = scx_num::budget::Stop::new();
+        let stopped = Stop::new();
         stopped.set();
         let mut budget = Budget::new(1_000);
         let mut m = March::new(
@@ -5336,7 +5619,8 @@ mod tests {
             None,
             &mut budget,
             &stopped,
-        );
+        )
+        .unwrap();
         assert!(matches!(m.certify(vs, false), Err(SsiError::Stopped)));
     }
 }

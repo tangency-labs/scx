@@ -968,7 +968,7 @@ mod tests {
         budget: &'a mut Budget,
         stop: &'a Stop,
     ) -> March<'a, 'a> {
-        March::new([a, b], [ae, be], &[], TOL, TOL, None, budget, stop)
+        March::new([a, b], [ae, be], &[], TOL, TOL, None, budget, stop).unwrap()
     }
 
     fn square(w: f64) -> Extent2d {

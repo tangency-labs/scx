@@ -1007,6 +1007,8 @@ struct Side<'a> {
     torn: Vec<certify::Torn>,
     /// The extent's ends the form is carried on over ([`certify::Strip`]).
     strips: Vec<certify::Strip>,
+    /// How the gap grows past the surface's open ends ([`certify::PastEnd`]).
+    past: Vec<certify::PastEnd>,
     e: Extent2d,
     /// Whether the extent's `u` (then `v`) edges are one curve of points: a periodic seam.
     seam: [bool; 2],
@@ -1016,8 +1018,17 @@ struct Side<'a> {
 }
 
 impl<'a> Side<'a> {
-    fn new(s: &'a Surface, e: &Extent2d, tol: f64, budget: &mut Budget) -> Self {
-        let (n, gap, apart, exact, above, torn, strips) = match certify::nurbs(s, e, budget) {
+    /// Errs only when the budget or the stop cuts the form ([`certify::nurbs`]); without a form for any
+    /// other cause nothing is shown over the extent.
+    fn new(
+        s: &'a Surface,
+        e: &Extent2d,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, SsiError> {
+        let form = certify::nurbs(s, e, budget, stop)?;
+        let (n, gap, apart, exact, above, torn, strips, past) = match form {
             Some(f) => (
                 Some(f.n),
                 f.gap,
@@ -1026,10 +1037,20 @@ impl<'a> Side<'a> {
                 f.above,
                 f.torn,
                 f.strips,
+                f.past,
             ),
-            None => (None, 0.0, None, true, None, Vec::new(), Vec::new()),
+            None => (
+                None,
+                0.0,
+                None,
+                true,
+                None,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ),
         };
-        Self {
+        Ok(Self {
             s,
             n,
             gap,
@@ -1038,14 +1059,15 @@ impl<'a> Side<'a> {
             above,
             torn,
             strips,
+            past,
             e: *e,
             seam: [seam(s, e, 0, tol), seam(s, e, 1, tol)],
             around: OnceCell::new(),
-        }
+        })
     }
 
     /// How far the surface may be from the NURBS form over the box `uv`. A joined net's gap is bounded
-    /// over the net's own domain; past an open end the two part further ([`certify::run_on`]).
+    /// over the net's own domain; past an open end the two part further ([`certify::PastEnd`]).
     fn gap_over(&self, uv: [Ivl; 2]) -> f64 {
         let of_rows = match self.apart {
             _ if self.gap == 0.0 => 0.0,
@@ -1059,14 +1081,7 @@ impl<'a> Side<'a> {
     /// What the gap over the net's domain is taken times over the box `uv`: more than 1 past an open
     /// end; `None` where that has no bound.
     fn run_on(&self, uv: [Ivl; 2]) -> Option<f64> {
-        let Surface::Nurbs(own) = self.s else {
-            return Some(1.0);
-        };
-        let ways = [ParamAxis::U, ParamAxis::V].into_iter().zip(uv);
-        ways.filter(|(axis, _)| own.period(*axis).is_none())
-            .try_fold(1.0_f64, |m, (axis, t)| {
-                Some(m.max(certify::run_on(own, axis, t)?))
-            })
+        (self.past.iter()).try_fold(1.0_f64, |m, p| Some(m.max(p.grown(uv)?)))
     }
 
     /// The most [`Self::gap_over`] is over any box that keeps to the net's open ends.
@@ -1779,14 +1794,14 @@ impl<'a, 'b> March<'a, 'b> {
         aim: Option<Length>,
         budget: &'b mut Budget,
         stop: &'b Stop,
-    ) -> Self {
+    ) -> Result<Self, SsiError> {
         let [sa, sb] = surfaces;
         let [ea, eb] = extents;
         let sides = [
-            Side::new(sa, ea, tol, budget),
-            Side::new(sb, eb, tol, budget),
+            Side::new(sa, ea, tol, budget, stop)?,
+            Side::new(sb, eb, tol, budget, stop)?,
         ];
-        March {
+        Ok(March {
             hmax: longest(&sides),
             sides,
             tol,
@@ -1818,7 +1833,7 @@ impl<'a, 'b> March<'a, 'b> {
             tries: 0,
             ends: BTreeMap::new(),
             strips: BTreeMap::new(),
-        }
+        })
     }
 
     /// Proves the march on the join of each closed net's cuts that is the surface beside them where
@@ -1857,7 +1872,7 @@ pub(super) fn seam_point(
 ) -> Result<Option<([Point2; 2], Point3, f64)>, SsiError> {
     budget.charge(1)?;
     stop.check()?;
-    let m = March::new(surfaces, extents, &[], tol, res, None, budget, stop);
+    let m = March::new(surfaces, extents, &[], tol, res, None, budget, stop)?;
     let Some(fix) = m.on_seam(&uv) else {
         return Ok(None);
     };
@@ -1874,7 +1889,7 @@ pub(super) fn reader<'a, 'b>(
     tol: f64,
     budget: &'b mut Budget,
     stop: &'b Stop,
-) -> March<'a, 'b> {
+) -> Result<March<'a, 'b>, SsiError> {
     March::new(surfaces, extents, &[], tol, tol, None, budget, stop)
 }
 
@@ -1910,7 +1925,7 @@ pub(super) fn through(
     // a run of few spans proved deeper (a single span refined to depth eight).
     let thin = THROUGH_WORK * n as u64 + THROUGH_BASE;
     let (verts, spent) = on_share(budget, thin, |own| {
-        let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop);
+        let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop)?;
         m.rule = rule;
         m.joined_by(|| pts.iter().map(|(uv, _)| *uv));
         thinned(&mut m, pts, closed)
@@ -1921,7 +1936,7 @@ pub(super) fn through(
     let spans = verts.len().saturating_sub(1) as u64;
     let prove = certify::refine_work(spans).saturating_add(thin.saturating_sub(spent));
     let (b, _) = on_share(budget, prove, |own| {
-        let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop);
+        let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop)?;
         m.rule = rule;
         m.joined_by(|| pts.iter().map(|(uv, _)| *uv));
         proved_through(&mut m, verts, pts, closed)
@@ -2169,7 +2184,7 @@ pub(crate) fn search(
 ) -> Result<(Marched, Option<Walked>), SsiError> {
     let [sa, sb] = surfaces;
     let [ea, eb] = extents;
-    let mut m = March::new([sa, sb], [ea, eb], along, tol, res, aim, budget, stop);
+    let mut m = March::new([sa, sb], [ea, eb], along, tol, res, aim, budget, stop)?;
     m.gaps = gaps;
     m.rule = rule;
     m.touch = touch;
@@ -2501,11 +2516,11 @@ pub(super) fn by_each_arm(
     res: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> bool {
-    let m = March::new(surfaces, extents, &[], res, res, None, budget, stop);
-    t.held > 0.0
+) -> Result<bool, SsiError> {
+    let m = March::new(surfaces, extents, &[], res, res, None, budget, stop)?;
+    Ok(t.held > 0.0
         && m.arms_inside(t)
-            .is_some_and(|inside| !inside.is_empty() && m.one_by_each(t, &inside, rim))
+            .is_some_and(|inside| !inside.is_empty() && m.one_by_each(t, &inside, rim)))
 }
 
 /// Whether a leftover seed at `point`, with the two surfaces' normals there, has reached one
@@ -2693,6 +2708,7 @@ pub(crate) fn arms_of(
         above: None,
         torn: Vec::new(),
         strips: Vec::new(),
+        past: Vec::new(),
         e: *e,
         seam: [seam(s, e, 0, tol), seam(s, e, 1, tol)],
         around: OnceCell::new(),
@@ -7157,7 +7173,8 @@ mod node_way_tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let st = m.state([Point2::new(0.0, 0.0); 2]).unwrap();
         let (dirs, _) = null_directions(&st).unwrap();
         let up = unit(ey + ex * q1);
@@ -7242,7 +7259,8 @@ mod node_way_tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let on_seam = Point2::new(core::f64::consts::TAU, 0.0);
         let st = m.state([on_seam, Point2::new(sn, c - cs)]).unwrap();
         let fr = frame(&st).unwrap();
@@ -7303,7 +7321,8 @@ mod node_way_tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let st = m.state([Point2::new(0.0, 0.0); 2]).unwrap();
         let d = Vec3::new(1.0, 0.0, 0.0);
         m.way_past([&up, &down], &st, d, (0, 0), start)
@@ -7364,7 +7383,8 @@ mod node_way_tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let st = m
             .state([Point2::new(0.0, 0.0), Point2::new(off, 0.0)])
             .unwrap();
@@ -7492,7 +7512,8 @@ mod strip_tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let width = tol / s;
         let ask = |v: f64| [Point2::new(5.0, v), Point2::new(5.0, v * c)];
         let fresh = |v: f64| {
@@ -7572,7 +7593,8 @@ mod strip_tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         m.rule = rule;
         let vert = |p: Point3, uv: Point2, t: Vec3| Vert {
             p,
@@ -7698,7 +7720,8 @@ mod strip_tests {
                 None,
                 &mut budget,
                 &stop,
-            );
+            )
+            .unwrap();
             let way = Vec3::new(-from, -1.0, 0.0);
             let last = Vert {
                 p: Point3::new(from, 1.0, 0.0),
@@ -8568,7 +8591,8 @@ mod node_tests {
         at: [Point2; 2],
     ) -> Vec<(Vec3, Result<Option<State>, SsiError>)> {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let mut m = March::new([a, b], [ea, eb], &[], 1e-5, 1e-5, None, &mut budget, &stop);
+        let mut m =
+            March::new([a, b], [ea, eb], &[], 1e-5, 1e-5, None, &mut budget, &stop).unwrap();
         let st = m.state(at).unwrap();
         let (dirs, _) = null_directions(&st).unwrap();
         m.nodes.push(NodeRec {
@@ -8622,7 +8646,7 @@ mod node_tests {
         for (eb, arms) in [(eb, 4), (half, 2)] {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let (s, e) = ([&ring, &ball], [&ea, &eb]);
-            let mut m = March::new(s, e, &[], 1e-5, 1e-5, None, &mut budget, &stop);
+            let mut m = March::new(s, e, &[], 1e-5, 1e-5, None, &mut budget, &stop).unwrap();
             assert!(!m.rule.samples());
             let st = m.state(at).unwrap();
             let (dirs, _) = null_directions(&st).unwrap();
@@ -8712,7 +8736,7 @@ mod node_tests {
             ] {
                 for far in [1.48, 1.6, 1.95] {
                     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-                    let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop);
+                    let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop).unwrap();
                     m.hmax = 1024.0 * far * r;
                     m.nodes.push(NodeRec {
                         point: Point3::new(0.0, 0.0, 10.0),
@@ -8839,7 +8863,7 @@ mod node_tests {
                 } else {
                     ([&floor, &saddle], [&cut, &whole])
                 };
-                let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop);
+                let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop).unwrap();
                 m.seeds = seeds.collect();
                 m.by_x = (0..m.seeds.len()).collect();
                 m.nodes.push(NodeRec {
@@ -8897,7 +8921,7 @@ mod node_tests {
                 ([&saddle, &floor], [&whole, &cut]),
             ] {
                 let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-                let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop);
+                let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop).unwrap();
                 m.nodes.push(NodeRec {
                     point: Point3::new(0.0, 0.0, 0.0),
                     uv: AT,
@@ -8932,7 +8956,7 @@ mod node_tests {
             ([&near, &bowl], [&whole, &cut]),
         ] {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop);
+            let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop).unwrap();
             m.nodes.push(NodeRec {
                 point: Point3::new(0.0, 0.0, 0.0),
                 uv: AT,
@@ -9085,7 +9109,7 @@ mod node_tests {
             ([flat, round], [&cut, &whole], [AT[0], here])
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop);
+        let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop).unwrap();
         assert_eq!(m.side(usize::from(!swap)).seam, [true, false]);
         m.nodes.push(NodeRec {
             point: Point3::new(0.0, 0.0, 0.0),
@@ -9218,7 +9242,7 @@ mod node_tests {
                 let back = Point2::new((1.0 - leaves) * long, -floor * long);
                 for seeded in [false, true] {
                     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-                    let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop);
+                    let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop).unwrap();
                     m.hmax = long;
                     if seeded {
                         m.seeds.push(SeedRec {
@@ -9543,7 +9567,8 @@ mod sliver_tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let found = |m: &mut March<'_, '_>, angle: f64, gap: f64| {
             let (s, c) = sin_cos(angle);
             let fix = Fix::Plane {

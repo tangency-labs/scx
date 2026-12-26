@@ -5062,7 +5062,7 @@ fn proved(
     // perf: the floor is read only for a proof past the tolerance's bar, whose answer it
     // decides; a run within that bar is kept whatever the floor.
     if d.mm() > out.bar {
-        let floor = super::march::rounding_floor(surfaces, extents, &pts, budget);
+        let floor = super::march::rounding_floor(surfaces, extents, &pts, budget, stop)?;
         if d.mm() > floor {
             return Ok(Proof::Refused);
         }

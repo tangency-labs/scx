@@ -170280,9 +170280,10 @@ A lip thinner than the wall under an open side: scx kept the lip and left the si
 - The march over the cut of a net that repeats is PF9189's (`certify::over_copies`): this set's own form of it was dropped for it when main was merged. Before either, no span past the cut could be proved, a section there was
   `Uncertified`, and the check left the round and the log of a block and log joined as nets undecided (row PF9712).
 - PF9993, in the same march: a joined net's gap was bounded over the net's own domain and used past an open end of the other direction too, where the two rows part further. On a tube that steps by 1e-7 a chord's stated
-  distance was 1.0000044e-7 at v 1.10 and 1.0000067e-7 at v 1.6, against 1.1952e-7 and 2.1912e-7. `Side::gap_over` now grows the gap by `certify::run_on` (the end span's Chebyshev growth, the weights' ratio in it), and
+  distance was 1.0000044e-7 at v 1.10 and 1.0000067e-7 at v 1.6, against 1.1952e-7 and 2.1912e-7. `Side::gap_over` now grows the gap by `certify::PastEnd` (the end span's Chebyshev growth, rounded up; the weights' ratio in it is read once for a form, charged and stoppable), and
   `krawczyk_by` and `crossing_on` prove nothing where the box they end with asks more than they counted. A strip's bound (`certify::Strip`) holds a 64th of the domain past an open end and is without bound further out.
-  The copies of a net are counted along both directions, held to 2^20 points and charged to the budget before any is laid out.
+  The copies of a net are counted along both directions, held to 2^20 points and charged to the budget before any is laid out. More points than that are no form, and the pair is undecided there; a budget or a stop that cuts the copies ends the call with its own error
+  (`March::new`, and so `seam_point`, `reader`, `by_each_arm`, `rounding_floor`).
 - Open: a pipe rounded 3 into a wider one (cov-fillet-tee-pipe-r8-into-pipe-r20-r3), on nets, is right and leaves two of its faces undecided in the check (row PF10065). Its twin had kept one face as it was, more than a turn round, until this set.
   Seven more form twins that had kept a face are right and leave pairs undecided (row PF10080), and one is refused (row PF10081); on the same nets main refuses five of the seven and that one.
 - Open: a round across the cut of a log whose two end rows are 1e-7 apart states its distance (8.8e-6) on the copy at home and one turn on, and is refused `Uncertified` two turns back (`tests/over_cut.rs`).
