@@ -5064,6 +5064,104 @@ impl Work<'_, '_> {
         Ok(du.min(period - du) <= 1.0e-6 * period)
     }
 
+    /// Direction into the old end arc, projected square to the ruling.
+    fn arc_direction(arc: scx_brep::Edge<'_>, v: VertexId, axis: Vec3) -> Option<Vec3> {
+        let EdgeShape::Curve {
+            curve: c @ (Curve::Circle(_) | Curve::Ellipse(_)),
+            interval,
+        } = arc.shape()
+        else {
+            return None;
+        };
+        let (t, sign) = if arc.start().id() == v {
+            (interval.min(), 1.0)
+        } else {
+            (interval.max(), -1.0)
+        };
+        // A slanted cap cuts an ellipse. Its axial travel does not
+        // change which way the arc runs around the cylinder.
+        let d = c.jet::<1>(t, Approach::Above).d[0];
+        let tangent = *(d - axis * d.dot(axis)).normalized()? * sign;
+        Some(tangent)
+    }
+
+    /// A cylinder replaced on a parallel axis beside a fixed tangent
+    /// plane. Its axis can move along the wall as well as toward it.
+    /// The ruling nearest the old one can then extend the arc outside
+    /// the wall. Read the side on the old arc, relative to the new axis.
+    fn fixed_wall_side(
+        &self,
+        v: VertexId,
+        faces: &BTreeSet<FaceId>,
+    ) -> Option<(EdgeId, Point3, Vec3)> {
+        if faces.len() != 3 {
+            return None;
+        }
+        let vx = self.body.vertex(v)?;
+        faces.iter().find_map(|&round| {
+            let Surface::Cylinder(new) = self.new.get(&round)? else {
+                return None;
+            };
+            let Surface::Cylinder(old) = self.body.face(round)?.surface() else {
+                return None;
+            };
+            let axis = new.frame().z().as_vec();
+            if axis.cross(old.frame().z().as_vec()).length() > SAME_DIRECTION {
+                return None;
+            }
+            let at = new.frame().origin();
+            // Use the plane normal and the end curve's differential.
+            // Subtracting distant points to form a radial unit vector
+            // would lose the very angle used to recognize tangency.
+            let (wall, normal) = faces.iter().find_map(|&f| {
+                if self.new.contains_key(&f) {
+                    return None;
+                }
+                let (origin, n) = flip::plane(self.body.face(f)?.surface())?;
+                let height = (old.frame().origin() - origin).dot(n).abs();
+                (axis.dot(n).abs() <= SAME_DIRECTION
+                    && (height - old.radius().mm()).abs() <= self.tol
+                    && (at - origin).dot(n).abs() < new.radius().mm() - self.tol)
+                    .then_some((f, n))
+            })?;
+            // The round travels with a plane along its other rail.
+            // With both walls fixed, the two cuts can consume the arc
+            // between them. That needs a joint decision, not two
+            // independent choices of a ruling.
+            let carried = self.body.face(round)?.uses().any(|u| {
+                let e = u.edge();
+                matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                ) && e
+                    .fins()
+                    .any(|other| matches!(self.new.get(&other.face), Some(Surface::Plane(_))))
+            });
+            if !carried {
+                return None;
+            }
+            let mut runs = vx.edges().filter(|e| e.fins().any(|f| f.face == round));
+            let (Some(a), Some(b), None) = (runs.next(), runs.next(), runs.next()) else {
+                return None;
+            };
+            let (rail, arc) = if a.fins().any(|f| f.face == wall) {
+                (a, b)
+            } else if b.fins().any(|f| f.face == wall) {
+                (b, a)
+            } else {
+                return None;
+            };
+            let side = Self::arc_direction(arc, v, axis)?;
+            if normal.dot(side).abs() > SAME_DIRECTION {
+                return None;
+            }
+            Some((rail.id(), at, side))
+        })
+    }
+
     /// A replacement cylinder cut by a leaning wall at a fixed end. The wall used
     /// to touch it along a ruling. Its two crossings now lie on opposite sides
     /// of that ruling's radial plane. Read the side from the old end arc, but
@@ -5093,22 +5191,7 @@ impl Work<'_, '_> {
                 e.fins().any(|f| f.face == round)
                     && e.fins().any(|f| !self.new.contains_key(&f.face))
             })?;
-            let EdgeShape::Curve {
-                curve: c @ (Curve::Circle(_) | Curve::Ellipse(_)),
-                interval,
-            } = arc.shape()
-            else {
-                return None;
-            };
-            let (t, sign) = if arc.start().id() == v {
-                (interval.min(), 1.0)
-            } else {
-                (interval.max(), -1.0)
-            };
-            // A slanted cap cuts an ellipse. Its axial travel does not
-            // change which way the arc runs around the cylinder.
-            let d = c.jet::<1>(t, Approach::Above).d[0];
-            let tangent = *(d - axis * d.dot(axis)).normalized()? * sign;
+            let tangent = Self::arc_direction(arc, v, axis)?;
             if tangent.cross(way).length() > SAME_DIRECTION {
                 return None;
             }
@@ -5136,6 +5219,7 @@ impl Work<'_, '_> {
         for e in &round {
             faces.extend(self.around(e.id())?);
         }
+        let fixed_side = self.fixed_wall_side(v, &faces);
         // Two hits as far from the old point as each other (a line cutting a circle either
         // side of its old tangent point) go to the round's side: the one nearer the vertices
         // of the curved faces around the vertex. Those may lie evenly about the point (a half
@@ -5200,6 +5284,22 @@ impl Work<'_, '_> {
                     let way = into.iter().find(|i| i.edge == id).map(|i| i.way);
                     let picked = c.picks().map(|ps| {
                         ps.pick(id, |ps| {
+                            // A corner may be placed from the ruling or by
+                            // cutting the end arc. Both must pick the same side.
+                            if let Some((rail, at, side)) = fixed_side
+                                && rail == id
+                                && let [a, b] = ps
+                                && let (Curve::Line(x), Curve::Line(y)) = (&a.curve, &b.curve)
+                            {
+                                let left = (x.origin() - at).dot(side);
+                                let right = (y.origin() - at).dot(side);
+                                if left > self.tol && right < -self.tol {
+                                    return Some(a.curve.clone());
+                                }
+                                if right > self.tol && left < -self.tol {
+                                    return Some(b.curve.clone());
+                                }
+                            }
                             let near = nearest_piece_toward(
                                 ps,
                                 old,
@@ -5259,7 +5359,9 @@ impl Work<'_, '_> {
         // Two moved faces tangent at the vertex (a touch end of their meet): hits there are
         // told apart first by how far each lies past the faces' own domains (row PF2571).
         let touching = self.touching_at(&faces, old)?;
-        let end_side = self.end_arc_side(v, &touching);
+        let end_side = self
+            .end_arc_side(v, &touching)
+            .or_else(|| fixed_side.map(|(_, at, side)| (at, side)));
         let ways: Vec<_> = into.iter().map(|i| (old, i.way)).chain(end_side).collect();
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));

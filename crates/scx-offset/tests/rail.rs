@@ -337,6 +337,20 @@ fn an_open_round_goes_where_it_is_put_and_leaves_a_sharp_edge() {
     // The round's move, the top's, the volume and the faces. Over the round left behind, the
     // raised top is a slab 16 mm by 20 mm on the old top, ending in a wall above the old rail.
     let cases = [
+        // Carry the top with the round while the side stays fixed.
+        // Its nearer ruling would extend the arc below the new cut.
+        (
+            V::Y * -0.1 + V::Z * 0.1,
+            0.1,
+            20. * (cut_section(0.1) + 2.),
+            7,
+        ),
+        (
+            V::Y * -0.1 - V::Z * 0.1,
+            -0.1,
+            20. * (cut_section(0.1) - 2.),
+            7,
+        ),
         (V::Y * -0.03, 0., 20. * cut_section(0.03), 7),
         (V::Y * -1., 0., 20. * cut_section(1.), 7),
         (V::Z * 0.03, 0., 20. * cut_section(0.03), 7),
@@ -375,7 +389,7 @@ fn an_open_round_goes_where_it_is_put_and_leaves_a_sharp_edge() {
                     })
                 })
             });
-            assert_eq!(step, lift > 0.);
+            assert_eq!(step, lift > 0. && by.z == 0.);
         }
     }
 }
