@@ -235,15 +235,15 @@ pub fn extended_within(surface: &Surface, to: Extent2d) -> Option<f64> {
     within_of(surface, to, |n, to| n.extended_within(to).ok()?.1)
 }
 
-/// [`extended_within`] over the box `used` alone ([`NurbsSurface::extended_within_over`], row
-/// PF9615): what a curve in that box is off by.
+/// [`extend_ruling`]'s bound over the box `used` alone
+/// ([`NurbsSurface::extended_ruled_within_over`], row PF9615): what a curve in that box is off by.
 ///
-/// [`NurbsSurface::extended_within_over`]: scx_nurbs_surface::NurbsSurface::extended_within_over
+/// [`NurbsSurface::extended_ruled_within_over`]: scx_nurbs_surface::NurbsSurface::extended_ruled_within_over
 // perf: up to three continuations built for the bound, once per ask past a net's domain
 #[must_use]
-pub fn extended_within_over(surface: &Surface, to: Extent2d, used: Extent2d) -> Option<f64> {
+pub fn extend_ruling_within_over(surface: &Surface, to: Extent2d, used: Extent2d) -> Option<f64> {
     within_of(surface, to, |n, to| {
-        n.extended_within_over(to, used).ok()?
+        n.extended_ruled_within_over(to, used).ok()?
     })
 }
 

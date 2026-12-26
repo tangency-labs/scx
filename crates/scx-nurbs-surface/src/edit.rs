@@ -364,7 +364,12 @@ impl<const D: usize> NurbsSurface<D> {
     /// Those of [`Self::extended`].
     pub fn extended_within_over(&self, to: Extent2d, used: Extent2d) -> Result<Option<f64>> {
         let (s, both) = self.extended_bounded(to)?;
-        let whole = |s: &Self| Ok(s.moved_by(both));
+        Ok(s.moved_by(self.off_over(to, used, both)?))
+    }
+
+    /// The homogeneous bound of [`Self::extended_within_over`], `both` the one of the whole box
+    /// ([`Self::extended_bounded`]'s over `to`).
+    fn off_over(&self, to: Extent2d, used: Extent2d, both: f64) -> Result<f64> {
         let d = self.domain();
         let sides = [
             (
@@ -385,7 +390,7 @@ impl<const D: usize> NurbsSurface<D> {
             if (want.min() < have.min() || want.max() > have.max())
                 && !self.knot_vector(axis).is_clamped()
             {
-                return whole(&s);
+                return Ok(both);
             }
             for (goes_past, past, held, run) in [
                 (
@@ -405,7 +410,7 @@ impl<const D: usize> NurbsSurface<D> {
                     continue;
                 }
                 if !held {
-                    return whole(&s);
+                    return Ok(both);
                 }
                 #[allow(clippy::cast_precision_loss)] // a small degree
                 let p = self.degree(axis) as f64;
@@ -449,7 +454,7 @@ impl<const D: usize> NurbsSurface<D> {
             plus(alone(fu, along_u)?, alone(fv, along_v)?),
             times(times(fu, fv), both),
         );
-        Ok(s.moved_by(off.min(both)))
+        Ok(off.min(both))
     }
 
     /// How far this surface is, at most, from one on its knots each of whose control coordinates
@@ -507,7 +512,7 @@ impl<const D: usize> NurbsSurface<D> {
     /// Those of [`Self::extended_bounded`]; [`NurbsSurfaceError::Edit`] with
     /// [`NurbsError::Weight`] where a continued weight is not positive.
     pub fn extended_ruled_bounded(&self, to: Extent2d) -> Result<(Self, f64)> {
-        let (s, bound, _) = self.ruled_run_on(to)?;
+        let (s, bound, _) = self.ruled_run_on(to, None)?;
         Ok((s, bound))
     }
 
@@ -526,7 +531,32 @@ impl<const D: usize> NurbsSurface<D> {
     ///
     /// Those of [`Self::extended_ruled_bounded`].
     pub fn extended_ruled_within(&self, to: Extent2d) -> Result<(Self, Option<f64>)> {
-        let (s, bound, points) = self.ruled_run_on(to)?;
+        self.ruled_within(to, None)
+    }
+
+    /// [`Self::extended_ruled_within`] at the parameters of the box `used` alone, as
+    /// [`Self::extended_within_over`] is [`Self::extended_within`]'s (row PF9615).
+    ///
+    /// **The bound.** Across the rulings the net is continued first, over the rulings' own span, and
+    /// is off there by no more than [`Self::extended_within_over`]'s homogeneous bound. Then each
+    /// ruling is run on as itself: at any parameter along it a combination of its two old ends, with
+    /// factors whose sizes sum to no more than [`Self::extended_ruled_bounded`]'s. So that much of
+    /// the narrower bound is carried out, and the rulings' own rounding is added whole, on the old
+    /// domain too.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::extended_ruled_bounded`].
+    pub fn extended_ruled_within_over(&self, to: Extent2d, used: Extent2d) -> Result<Option<f64>> {
+        if self.ruling_pairs().is_none() {
+            return self.extended_within_over(to, used);
+        }
+        Ok(self.ruled_within(to, Some(used))?.1)
+    }
+
+    /// [`Self::extended_ruled_within`], over the box `used` alone where one is given.
+    fn ruled_within(&self, to: Extent2d, used: Option<Extent2d>) -> Result<(Self, Option<f64>)> {
+        let (s, bound, points) = self.ruled_run_on(to, used)?;
         let within = match points {
             #[allow(clippy::cast_precision_loss, clippy::arithmetic_side_effects)]
             // D is a small dimension
@@ -538,7 +568,12 @@ impl<const D: usize> NurbsSurface<D> {
 
     /// [`Self::extended_ruled_bounded`], and how far each coordinate of its control points is from the
     /// exact continuation's where the weights are exactly that one's; `None` where they may not be.
-    fn ruled_run_on(&self, to: Extent2d) -> Result<(Self, f64, Option<f64>)> {
+    /// With `used` both are of the surface over that box alone.
+    fn ruled_run_on(
+        &self,
+        to: Extent2d,
+        used: Option<Extent2d>,
+    ) -> Result<(Self, f64, Option<f64>)> {
         if self.ruling_pairs().is_none() {
             let (s, bound) = self.extended_bounded(to)?;
             return Ok((s, bound, None));
@@ -560,7 +595,15 @@ impl<const D: usize> NurbsSurface<D> {
             ParamAxis::V => Extent2d::from_bounds(to.x_min(), have.min(), to.x_max(), have.max()),
         }
         .ok_or_else(|| edit(NurbsError::EmptyDomain { at: want.min() }))?;
-        let (s, bound) = self.extended_bounded(other)?;
+        let (s, mut bound) = self.extended_bounded(other)?;
+        if let Some(used) = used {
+            // along the rulings nothing is continued yet
+            let used = match ruled {
+                ParamAxis::U => Extent2d::from_intervals(have, used.y_interval()),
+                ParamAxis::V => Extent2d::from_intervals(used.x_interval(), have),
+            };
+            bound = self.off_over(other, used, bound)?;
+        }
         let (lo, hi) = (want.min().min(have.min()), want.max().max(have.max()));
         if lo == have.min() && hi == have.max() {
             return Ok((s, bound, None));
@@ -581,7 +624,8 @@ impl<const D: usize> NurbsSurface<D> {
         let mut points = stored.clone();
         let mut weights = s.weights().cloned();
         let (mut largest, mut farthest, mut least) = (0.0f64, 0.0f64, 1.0f64);
-        // nothing moved across the rulings: every weight one, or kept along its ruling
+        // nothing moved across the rulings, where it is asked: every weight one, or kept along its
+        // ruling
         let mut kept = bound == 0.0;
         for [p, q] in pairs {
             let (p0, p1) = (

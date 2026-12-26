@@ -171148,7 +171148,7 @@ Left as it was: a rational curve (its stored numerators `w P` do not move exactl
   1. **`blend_unbounded`: a bound too wide.** The shelf's wall is a net that is not closed; the round's cut runs past its end, so it is continued by far more than its own
      length. Two cuts made on two such continuations were charged the rounding of both over the whole boxes (2.4e-6 at r 2, 3.3e-6 at r 4), past the approximation
      tolerance. `NurbsSurface::extended_within_over` bounds it over the box the cut runs in: at a clamped end the only points that are off have basis functions that add up to at
-     most `p s` at the share `s` of the continuation. Every step rounds outward: a share under the normal range is not lost, zero is only the domain itself. A net run on along its rulings as themselves (PF7972) is another surface and keeps the whole box's bound. `Grown::owed` asks that, and only where the whole box's bound would take a
+     most `p s` at the share `s` of the continuation. Every step rounds outward: a share under the normal range is not lost, zero is only the domain itself. A net run on along its rulings as themselves (PF7972) is another surface: across the rulings the same bound, carried out along them, and the rulings' rounding everywhere (`extended_ruled_within_over`). `Grown::owed` asks that, and only where the whole box's bound would take a
      traced cut past the tolerance: asked for every cut, it left one pair of a coil's chamfered groove undecided in Prove (`coil_groove_tip_chamfer` at 0.3, a cell of 6.7e-6), which the
      wider record covers.
   2. **`blend_strip`: two loops of the wall that touch.** At 5 the rail lies on the column's rim, and the rail is in a hole of the wall, the rim in its outer loop. `Insert::part`

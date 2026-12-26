@@ -709,13 +709,11 @@ impl Grown {
         if matches!(own, Surface::Procedural(_)) {
             return 0.0;
         }
-        // over the part alone only where the face is not run on along a ruling as itself: that net
-        // is off its own by rounding on the old domain too, and has the whole box's bound alone
-        let from = |b: Extent2d| match (used, own) {
-            (Some(used), Surface::Nurbs(n)) if n.ruling_pairs().is_none() => {
-                scx_surface::extended_within_over(own, b, used).unwrap_or(f64::INFINITY)
+        let from = |b: Extent2d| match used {
+            Some(used) => {
+                scx_surface::extend_ruling_within_over(own, b, used).unwrap_or(f64::INFINITY)
             }
-            _ => Self::from_own(own, b),
+            None => Self::from_own(own, b),
         };
         if self.on_own {
             from(to)
@@ -17674,10 +17672,11 @@ mod tests {
     }
 
     /// A net with straight rulings is run on along them as itself (row PF7972), so it is off its
-    /// own by rounding on the old domain too, where [`scx_surface::extended_within_over`], of the other
-    /// continuation, bounds nothing: what a cut there owes stays the whole box's bound.
+    /// own by rounding on the old domain too, where [`scx_surface::extend`] keeps its points. What a cut
+    /// owes over its own part holds that rounding, and lets go only of what the net is off by
+    /// farther out across the rulings.
     #[test]
-    fn a_net_run_on_along_its_rulings_owes_the_whole_boxs_bound_everywhere() {
+    fn a_net_run_on_along_its_rulings_owes_their_rounding_everywhere() {
         let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         let bow = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
         let points = vec![
@@ -17692,17 +17691,34 @@ mod tests {
         let own = scx_nurbs_surface::NurbsSurface::new(line, bow, net, None).unwrap();
         assert!(own.ruling_pairs().is_some());
         let own = Surface::Nurbs(std::sync::Arc::new(own));
-        let old = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
-        let to = Extent2d::from_bounds(-0.3, 0.0, 1.7, 1.0).unwrap();
-        let grown = Grown {
-            over: old,
-            on_own: true,
+        let at = |x0, y0, x1, y1| Extent2d::from_bounds(x0, y0, x1, y1).unwrap();
+        let old = at(0.0, 0.0, 1.0, 1.0);
+        let grown = |over| Grown {
+            over,
+            on_own: false,
             run_on: false,
         };
-        assert_eq!(scx_surface::extended_within_over(&own, to, old), Some(0.0));
-        let owed = grown.owed(&own, to, None);
+        // along the rulings alone: the same everywhere
+        let (over, to) = (at(-0.3, 0.0, 1.0, 1.0), at(-0.3, 0.0, 1.7, 1.0));
+        let owed = grown(over).owed(&own, to, None);
         assert!(owed > 0.0 && owed < 1e-12, "{owed:e}");
-        assert_eq!(grown.owed(&own, to, Some(old)), owed);
+        assert_eq!(grown(over).owed(&own, to, Some(old)), owed);
+        // across them too, far: less over the part, still something on the old domain, and the gap
+        // of the two continuations held
+        let (over, to) = (at(-0.3, 0.0, 1.0, 9.0), at(-0.3, 0.0, 1.7, 14.0));
+        let owed = grown(over).owed(&own, to, None);
+        assert!(grown(over).owed(&own, to, Some(old)) > 0.0);
+        let [made, installed] = [over, to].map(|b| scx_surface::extend_ruling(&own, b).unwrap().0);
+        for p in [[0.5, 0.5], [-0.2, 0.3], [0.7, 1.01], [-0.3, 1.2]] {
+            let there = at(p[0], p[1], p[0], p[1]);
+            let less = grown(over).owed(&own, to, Some(there));
+            let p = Point2::new(p[0], p[1]);
+            let gap = made.point(p).distance(installed.point(p));
+            assert!(
+                gap <= less && less < owed,
+                "{p:?}: {gap:e} {less:e} {owed:e}"
+            );
+        }
     }
 }
 
