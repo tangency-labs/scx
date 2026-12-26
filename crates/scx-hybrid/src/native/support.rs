@@ -1,7 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! Lower bound against a whole analytic support, independent of trims.
 use scx_bodyq::{CylinderFace, Nearest, OutwardPlane};
-use scx_num::{interval::Ivl, vector3d::Point3};
+use scx_num::{
+    expansion::Expansion,
+    interval::Ivl,
+    vector3d::{Point3, Vec3},
+};
 
 fn offset(p: Point3, origin: Point3) -> [Ivl; 3] {
     let delta = |x, y| Ivl::from(x).sub_ulp(Ivl::from(y));
@@ -70,19 +74,18 @@ pub(super) fn torus(
         .sub_ulp(Ivl::from(t.minor().mm())))
 }
 
-// Upper bound on the distance in the coordinates perpendicular to
-// a coordinate axis (all coordinates if the axis is zero). Keep an
-// exact difference instead of squaring a one-component displacement.
-fn one_component(p: Point3, q: Point3, axis: scx_num::vector3d::Vec3) -> Option<f64> {
-    let mut components = p
-        .to_array()
+// Exact squared distance transverse to a coordinate axis. With the
+// zero axis include every component, even a subnormal axial offset.
+fn squared_offset(p: Point3, q: Point3, axis: Vec3) -> Expansion {
+    p.to_array()
         .into_iter()
         .zip(q.to_array())
         .zip(axis.to_array())
-        .filter(|&((a, b), z)| z == 0. && a != b);
-    let ((a, b), _) = components.next().unwrap_or_default();
-    let upper = Ivl::difference(a, b).mag();
-    (components.next().is_none() && upper.is_finite()).then_some(upper)
+        .filter(|&(_, z)| z == 0.)
+        .fold(Expansion::default(), |sum, ((a, b), _)| {
+            let t = Expansion::difference(a, b);
+            sum.add(&t.mul(&t))
+        })
 }
 
 // A full cylinder can tie a witness on another face along a generator.
@@ -91,7 +94,10 @@ fn one_component(p: Point3, q: Point3, axis: scx_num::vector3d::Vec3) -> Option<
 // Prove |x| >= 1 even if its rounded squared length is exactly one.
 // Then any interior point is at least radius - radial_distance from p.
 pub(super) fn cylinder_tie(c: &scx_surface::Cylinder, p: Point3, w: Point3, d: f64) -> bool {
-    use scx_num::{predicates::dot_sign, vector3d::Vec3};
+    use scx_num::predicates::dot_sign;
+    if !p.is_finite() || !w.is_finite() || !d.is_finite() || d < 0. {
+        return false;
+    }
     let frame = c.frame();
     let (x, z) = (frame.x().as_vec(), frame.z().as_vec());
     let mut nonzero = z.to_array().into_iter().filter(|&a| a != 0.);
@@ -103,14 +109,21 @@ pub(super) fn cylinder_tie(c: &scx_surface::Cylinder, p: Point3, w: Point3, d: f
     if dot_sign(z.to_point(), x.to_point(), x + z).is_lt() {
         return false;
     }
-    let Some(radial) = one_component(p, frame.origin(), z) else {
-        return false;
+    // Require rho + D <= R, with D the larger of the reported distance
+    // and the distance to the stored witness. Squaring gives
+    // s = R² - rho² - D² >= 2 rho D. Check its sign before squaring again.
+    let rho2 = squared_offset(p, frame.origin(), z);
+    let witness2 = squared_offset(p, w, Vec3::ZERO);
+    let reported = Expansion::of(d);
+    let reported2 = reported.mul(&reported);
+    let d2 = if reported2.sub(&witness2).sign() > 0 {
+        reported2
+    } else {
+        witness2
     };
-    let Some(witness) = one_component(p, w, Vec3::ZERO) else {
-        return false;
-    };
-    let gap = Ivl::difference(c.radius().mm(), radial);
-    gap.is_finite() && gap.lo >= d.max(witness)
+    let r = Expansion::of(c.radius().mm());
+    let s = r.mul(&r).sub(&rho2).sub(&d2);
+    s.sign() >= 0 && s.mul(&s).sub(&rho2.mul(&d2).mul(&Expansion::of(4.))).sign() >= 0
 }
 
 // The entire supporting sphere is a superset of any trim. Preserve

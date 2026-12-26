@@ -661,6 +661,45 @@ fn removed_azimuth_on_a_quarter_ball_and_a_quarter_ring() -> Result<(), Error> {
 }
 
 #[test]
+fn a_diagonal_tie_on_a_tangent_wall_resolves_the_metered_distance() -> Result<(), Error> {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment, Sense};
+    let doc = Document::default();
+    let p = Point2::new;
+    // A radius-five half circle and two tangent lines. The radius to
+    // the join at b is (-3,-4), oblique to both coordinate axes.
+    let (a, b, c, d) = (p(3., 4.), p(-3., -4.), p(11., -2.), p(5., -10.));
+    let section = Region::new(
+        vec![
+            Segment::line(c, a),
+            Segment::arc(Point2::ORIGIN, a, b, Sense::Forward),
+            Segment::line(b, d),
+            Segment::line(d, c),
+        ],
+        Vec::new(),
+        doc.resolution(),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let span = scx_make::Span::new(Length::ZERO, Length::from_mm(16.));
+    let made = scx_make::extrude(&section, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+        .map_err(|_| Error::Defect)?;
+    let solid = BrepSolid::metered_only(made.body)?;
+    let stop = Stop::new();
+    let p = Point3::new(-2.625, -3.5, 8.);
+    let hit = solid.nearest(p, &mut Budget::unlimited(), &stop)?;
+    assert!(!hit.exact);
+    assert_eq!(hit.point, Point3::new(-3., -4., 8.));
+    let mut work = Budget::unlimited();
+    assert_eq!(solid.query(p.to_array(), &mut work, &stop)?, -0.625);
+    let run = |n| solid.query(p.to_array(), &mut Budget::new(n), &stop);
+    assert_eq!(run(work.used()), Ok(-0.625));
+    assert_eq!(run(work.used() - 1), Err(Error::Limit));
+    stop.set();
+    assert_eq!(run(work.used()), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
 fn a_cylinder_tie_needs_an_exact_axis_and_a_nonshrinking_basis() -> Result<(), Error> {
     use core::f64::consts::FRAC_1_SQRT_2;
     use scx_num::frame::Sense;
@@ -686,6 +725,38 @@ fn a_cylinder_tie_needs_an_exact_axis_and_a_nonshrinking_basis() -> Result<(), E
     }
     let tilt = Axis::new(f64::EPSILON, -f64::EPSILON, 1.);
     assert!(!support::cylinder_tie(&make(a, tilt)?, p, w, d));
+    Ok(())
+}
+
+#[test]
+fn a_diagonal_cylinder_tie_checks_both_distances_exactly() -> Result<(), Error> {
+    use scx_num::frame::Sense;
+    let make = |frame, radius| {
+        scx_surface::Cylinder::new(frame, Length::from_mm(radius), Sense::Forward)
+            .map_err(|_| Error::Invalid)
+    };
+    // Two 3-4-5 triangles on the same radial line. The stored witness
+    // lies exactly on the cylinder. Squaring may underflow or overflow
+    // in ordinary arithmetic even though every input is finite.
+    for scale in [f64::MIN_POSITIVE, 1., scx_num::fmath::powi(2., 600)] {
+        let c = make(Frame::WORLD, 10. * scale)?;
+        let p = Point3::new(3. * scale, 4. * scale, 0.);
+        let w = Point3::new(6. * scale, 8. * scale, 0.);
+        let d = 5. * scale;
+        assert!(support::cylinder_tie(&c, p, w, d));
+        assert!(!support::cylinder_tie(&c, p, w, d.next_up()));
+        let off = Point3::new(w.x, w.y, f64::from_bits(1));
+        assert!(!support::cylinder_tie(&c, p, off, d));
+    }
+    let frame = Frame::from_axes(Point3::ORIGIN, Axis::Y, -Axis::X).map_err(|_| Error::Invalid)?;
+    let c = make(frame, 10.)?;
+    let p = Point3::new(1., 3., 4.);
+    let w = Point3::new(1., 6., 8.);
+    assert!(support::cylinder_tie(&c, p, w, 5.));
+    // The final squared comparison alone would accept this exterior point.
+    let outside = Point3::new(1., 12., 16.);
+    let far = Point3::new(1., 15., 20.);
+    assert!(!support::cylinder_tie(&c, outside, far, 5.));
     Ok(())
 }
 
