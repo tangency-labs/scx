@@ -3353,3 +3353,135 @@ fn different_bevels_close_in_order_with_the_other_end_selected() {
         }
     }
 }
+
+/// The face of `b` on the plane through (`x`, `z`), square to y, that looks along (`u`, `w`).
+fn looking(b: &Brep, [x, z]: [f64; 2], [u, w]: [f64; 2]) -> FaceId {
+    let n = Vec3::new(u, 0., w);
+    let n = n / n.length();
+    let on = |f: &scx_brep::Face<'_>| {
+        let Surface::Plane(p) = f.surface() else {
+            return false;
+        };
+        let f = p.frame();
+        f.z().as_vec().cross(n).length() < 1e-9
+            && (f.origin() - Point3::new(x, 0., z)).dot(n).abs() < 1e-7
+    };
+    let found: Vec<_> = b.faces().filter(on).map(scx_brep::Face::id).collect();
+    let [one] = found[..] else {
+        panic!("{found:?}");
+    };
+    one
+}
+
+fn bevelled(b: &Brep, [x, z]: [f64; 2], leg: f64, cx: &mut Cx<'_>) -> Brep {
+    let on = |p: Point3| (p.x - x).abs() < 1e-8 && (p.z - z).abs() < 1e-8;
+    let edge = b
+        .edges()
+        .find(|e| on(e.start().point()) && on(e.end().point()));
+    let ask = BlendAsk {
+        edges: vec![edge.unwrap().id()],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(leg))),
+        section: Section::Chord,
+    };
+    scx_blend::blend(b, &[ask], cx).unwrap().done.body
+}
+
+/// The two faces that go on meet in an edge of their own, which the bevel does not touch. Turned
+/// and far out too, one face is lost and said, the others keep their names, and any smaller
+/// allowance is refused, whichever step it runs out in.
+#[test]
+fn a_bevel_closes_while_two_faces_that_meet_go_on() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let base = cube(cx);
+    let cut = bevelled(&base, [10., 10.], 2., cx);
+    let bevel = looking(&cut, [9., 9.], [1., 1.]);
+    let floor = looking(&cut, [0., -10.], [0., -1.]);
+    let back = looking(&cut, [-10., 0.], [-1., 0.]);
+    let turn = Affine::rotation(Point3::new(1., 2., 3.), Vec3::new(1., 2., 3.), 0.7).unwrap();
+    let far = Affine::translation(Vec3::new(1e3, -7e2, 4e2)) * turn;
+    for (place, near) in [(Affine::translation(Vec3::ZERO), 1e-8), (far, 1e-5)] {
+        let mut draft = cut.edit();
+        draft.transform(&place, &doc).unwrap();
+        let body = draft.finish(&doc).unwrap().0;
+        let limit = 2_f64.sqrt();
+        for d in [-1., 1., limit, 1.5, 3.] {
+            for ids in [
+                [bevel, floor, back],
+                [floor, bevel, back],
+                [back, floor, bevel],
+            ] {
+                let mut full = PlainCx::new();
+                let by = Motion::Offset(mm(d));
+                let out = direct::move_faces(&body, &ids, by, &mut full.cx(&doc)).unwrap();
+                let leg = (2. - d * limit).max(0.);
+                let want = 20. * (20. + d) * (20. + d) - 10. * leg * leg;
+                assert!((valid(&out.body, cx) - want).abs() < near, "{d}");
+                let kept = |id| out.changes.faces.kept(id).len();
+                assert_eq!([kept(floor), kept(back)], [1, 1]);
+                assert_eq!(kept(bevel), usize::from(d < limit));
+                assert_eq!(out.report.warnings.len(), usize::from(d >= limit), "{d}");
+                assert_eq!(out.report.closed, []);
+                if d == 3. {
+                    let work = full.charged();
+                    assert_eq!(out.report.work, work);
+                    for part in [work / 4, work / 2, work * 3 / 4, work - 1] {
+                        let mut short = PlainCx::with_budget(part);
+                        direct::move_faces(&body, &ids, by, &mut short.cx(&doc)).unwrap_err();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// An L with a bevel in its inner corner and a countersunk hole in the end of its lower arm. Both
+/// faces moved in, the bevel closes, and the arm's end then passes the countersink: each of the
+/// two is read on the way, whichever the distance reaches.
+#[test]
+fn a_bevel_closes_while_an_end_passes_a_countersink() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let minus = |a: &Brep, b: &Brep, cx: &mut Cx<'_>| {
+        scx_boolean::boolean(a, b, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    let base = cube(cx);
+    let notch = scx_make::block(&frame(0., -15., 0.), [mm(30.); 3], cx)
+        .unwrap()
+        .body;
+    let ell = minus(&base, &notch, cx);
+    let along = Frame::new(Point3::new(20., 0., -5.), -Vec3::X, Vec3::Y).unwrap();
+    let hole = scx_make::cylinder(&along, mm(1.), mm(40.), cx)
+        .unwrap()
+        .body;
+    let ell = minus(&bevelled(&ell, [0., 0.], 1., cx), &hole, cx);
+    let rim = ell
+        .edges()
+        .find(|e| e.start().id() == e.end().id() && (e.start().point().x - 10.).abs() < 1e-8);
+    let sink = BlendAsk {
+        edges: vec![rim.unwrap().id()],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.4))),
+        section: Section::Chord,
+    };
+    let part = scx_blend::blend(&ell, &[sink], cx).unwrap().done.body;
+    let bevel = looking(&part, [0.5, 0.5], [1., 1.]);
+    let end = looking(&part, [10., -5.], [1., 0.]);
+    for d in [0.2_f64, 0.5, 0.5_f64.sqrt(), 0.9, 2.] {
+        for ids in [[bevel, end], [end, bevel]] {
+            let out = direct::move_faces(&part, &ids, Motion::Offset(mm(-d)), cx).unwrap();
+            let leg = (1. - d * 2_f64.sqrt()).max(0.);
+            let sink = (0.4 - d).max(0.);
+            // The countersink beside the bore: a frustum from 1 + sink to 1.
+            let cone = std::f64::consts::PI * sink * sink * (1. + sink / 3.);
+            let want =
+                20. * (300. - 10. * d + leg * leg / 2.) - std::f64::consts::PI * (20. - d) - cone;
+            assert!((valid(&out.body, cx) - want).abs() < 1e-7, "{d}");
+            let faces = 11 - usize::from(leg < 1e-9) - usize::from(sink == 0.);
+            assert_eq!(out.body.faces().len(), faces, "{d}");
+        }
+    }
+}
