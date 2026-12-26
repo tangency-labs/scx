@@ -89,12 +89,12 @@ fn two_shapes_are_clear_by_their_distance_or_overlap() {
         let r = ball(z, how);
         assert!(r.unmet.is_empty(), "{z} {how}: {:?}", r.unmet);
     }
-    for (z, how) in [
-        (2.5, "apart: [ball, 0.6, 1e-6]"),
-        (2.5, "overlaps: ball"),
-        (1.999, "apart: [ball, 0.001, 0.01]"),
+    for (z, how, name) in [
+        (2.5, "apart: [ball, 0.6, 1e-6]", "differs"),
+        (2.5, "overlaps: ball", "stands_otherwise"),
+        (1.999, "apart: [ball, 0.001, 0.01]", "stands_otherwise"),
     ] {
         let r = ball(z, how);
-        assert_eq!(r.outcome.name, "differs", "{z} {how}");
+        assert_eq!(r.outcome.name, name, "{z} {how}");
     }
 }

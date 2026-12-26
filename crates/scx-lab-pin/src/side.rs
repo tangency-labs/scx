@@ -1548,12 +1548,16 @@ fn run_certifying(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
         }
     }
     let made = |n: usize| built.get(n).and_then(|b| b.as_ref()?.as_ref().ok());
+    let mut contrary = false;
     for e in &case.expects {
         if let Some(a) = &e.apart
             && let (Some(x), Some(y)) = (made(e.node), made(a.to))
-            && let Some(why) = scx_lab::apart::unmet(&a.stand, &crate::apart::seen(x, y, &a.stand))
         {
-            out.unmet.push(format!("{} and {}: {why}", e.node, a.to));
+            let seen = crate::apart::seen(x, y, &a.stand);
+            contrary |= scx_lab::apart::contrary(&a.stand, &seen);
+            if let Some(why) = scx_lab::apart::unmet(&a.stand, &seen) {
+                out.unmet.push(format!("{} and {}: {why}", e.node, a.to));
+            }
         }
     }
     if out.validity.as_ref().is_none_or(|v| v.failures > 0) {
@@ -1564,7 +1568,12 @@ fn run_certifying(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
     } else if !out.unmet.is_empty() {
         out.outcome = Outcome {
             rank: 2,
-            name: "differs".to_string(),
+            name: if contrary {
+                scx_lab::apart::CONTRARY
+            } else {
+                "differs"
+            }
+            .to_string(),
         };
     }
     out

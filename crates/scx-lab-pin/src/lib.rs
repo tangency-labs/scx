@@ -31,7 +31,7 @@
 //! mode        the scx proof mode ("prove" | "sample"); the pin has one behaviour
 //! scx         scx-lab's mode object (outcome, rank, findings, volume, faces/edges/vertices,
 //!             surfaces, owed, warnings, not_made {node, kind, name}, ...)
-//! pin         { outcome: "valid" | "differs" | "invalid" | <error name>, rank: 4 | 2 | 1 | 0,
+//! pin         { outcome: "valid" | "differs" | "stands_otherwise" | "invalid" | <error name>, rank: 4 | 2 | 1 | 0,
 //!               not_made: {node, kind: "pin" | "refused", name} | null,
 //!               valid: bool | null, failures, failed_tests: [n...], check_error,
 //!               unmet: [text...]   two shapes that do not stand as the script says,

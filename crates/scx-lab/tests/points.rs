@@ -11,7 +11,7 @@ use scx_lab::case::Value;
 use scx_lab::points::Dim;
 use scx_lab::points::{
     Agreement, Answer, Checked, Equivalence, Expect, Free, Judged, Kernel, Missed, Passing,
-    PinWrong, PointFile, Refused, Right, Runs, Status, TestPoint, Truth, TwinKnown, adopt, check,
+    PinWrong, PointFile, Refused, Right, Runs, Status, TestPoint, Truth, TwinKnown, adopt, check, judge,
     missed, passing, passing_text, report_line, set_pin, twin_base,
 };
 use scx_lab::run::Mode;
@@ -808,6 +808,30 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
             assert_eq!(p.map(passing), Some(want), "{case} {name}");
         }
     }
+}
+
+/// Acid test 11 pushed 0.0032 past the touch: scx leaves it undecided whether the two overlap (row
+/// PF9890). That alone is what is recorded: said to be clear, the point fails, and with the overlap
+/// proved it is there to adopt (review 1323T).
+#[test]
+fn an_undecided_overlap_does_not_hold_by_a_claim_of_clearance() {
+    let f = recorded("acid_11_orrery");
+    let p = f.points.iter().find(|p| p.name == "just_over_shallow");
+    let p = p.unwrap();
+    let Expect::Known(was) = &p.expect else {
+        panic!("{:?}", p.expect);
+    };
+    assert_eq!((was.rank, was.outcome.as_str()), (2, "differs"));
+    assert_eq!(judge(p, was), Status::Holds);
+    let said = |rank: u8, outcome: &str| Answer {
+        rank,
+        outcome: outcome.to_string(),
+        ..was.clone()
+    };
+    let clear = judge(p, &said(2, scx_lab::apart::CONTRARY));
+    assert!(matches!(clear, Status::Regressed(_)), "{clear:?}");
+    let overlap = judge(p, &said(4, "clean"));
+    assert!(!overlap.passes(), "{overlap:?}");
 }
 
 /// A kernel's answer at a 2 mm cube: valid with volume `v`, invalid, or refused.

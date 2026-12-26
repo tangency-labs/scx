@@ -96,9 +96,11 @@ if nearer != 0.0 {
     cam = moved(cam, [-nearer, 0.0, 0.0]);
 }
 if turn == near_turn {
-    if nearer < near_gap {
-        expect(ring, #{ apart: [cam, near_gap - nearer, if nearer == 0.0 { 0.01 } else { 0.004 }] });
-    } else {
+    // (at the touch itself nothing is said: `near_gap` is rounded, and still leaves 2.6e-10 clear)
+    let left = near_gap - nearer;
+    if left > 1e-9 {
+        expect(ring, #{ apart: [cam, left, if nearer == 0.0 { 0.01 } else { 0.004 }] });
+    } else if left < -1e-9 {
         // PF9890: pushed in by 0.0032 scx leaves it undecided whether the two overlap; from 0.0062 it says so
         expect(ring, #{ overlaps: cam });
     }

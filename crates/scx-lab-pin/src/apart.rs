@@ -12,6 +12,12 @@ use solidcore_ops::Body;
 const DEPTH: f64 = 1e-3;
 
 /// What the pin says of `a` and `b`, asked as finely as `want` needs.
+///
+/// `boundary_distance` may miss the width asked and say `ContactUndecided`. The bracket it
+/// returns with that is as certified as any, so the whole of it is judged: a distance is met where
+/// it lies within the script's allowance, wider than the width asked or not. The distance says
+/// nothing of the insides there; `interiors_disjoint`, a query of its own, has to settle them.
+/// For an overlap the least depth `penetration` proves is enough by itself, where it is above 0.
 #[must_use]
 pub fn seen(a: &Body, b: &Body, want: &Stand) -> Seen {
     let mut errors = Vec::new();

@@ -1461,7 +1461,8 @@ mod tests {
         let [met] = *found.as_slice() else {
             panic!("{found:?}");
         };
-        // it is at 0.5 + m / 1.375, between 0.5 and the next number
+        // it is at 0.5 + m / 1.375, 12/11 of a step above 0.5: between the first number after 0.5
+        // and `next`, the second
         let next = 0.5 + f64::EPSILON;
         assert!(met.within[0] <= 0.5 && next <= met.within[1], "{met:?}");
         assert!(

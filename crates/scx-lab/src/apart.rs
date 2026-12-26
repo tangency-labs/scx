@@ -105,6 +105,17 @@ pub fn unmet(want: &Stand, seen: &Seen) -> Option<String> {
     Some(format!("{share}{far}{why}, expected {asked}"))
 }
 
+/// The outcome of a valid body with two shapes a kernel states stand the other way ([`contrary`]).
+pub const CONTRARY: &str = "stands_otherwise";
+
+/// Whether a kernel states the contrary of what the script says: clear where the two overlap, or
+/// overlapping where they are clear. That is a wrong answer, and an undecided one is not: the two
+/// have outcomes of their own, so a point known to be undecided does not take the wrong one for it.
+#[must_use]
+pub fn contrary(want: &Stand, seen: &Seen) -> bool {
+    seen.overlap == Some(matches!(want, Stand::Clear { .. }))
+}
+
 /// What scx says of `a` and `b`, asked as finely as `want` needs.
 #[must_use]
 pub fn seen(a: &Brep, b: &Brep, want: &Stand, stop: &Stop) -> Seen {
@@ -175,5 +186,23 @@ mod tests {
         assert_eq!(unmet(&Stand::Overlap, &says(0.0, 0.0, Some(true))), None);
         assert!(unmet(&Stand::Overlap, &says(0.0, 0.0, None)).is_some());
         assert!(unmet(&Stand::Overlap, &says(0.0, 1e-9, Some(false))).is_some());
+    }
+
+    #[test]
+    fn only_a_stated_answer_is_contrary() {
+        let clear = Stand::Clear {
+            distance: 0.5,
+            tol: 0.01,
+        };
+        for (want, overlap, is) in [
+            (Stand::Overlap, Some(false), true),
+            (Stand::Overlap, None, false),
+            (Stand::Overlap, Some(true), false),
+            (clear, Some(true), true),
+            (clear, None, false),
+            (clear, Some(false), false),
+        ] {
+            assert_eq!(contrary(&want, &says(0.0, 0.1, overlap)), is, "{want:?}");
+        }
     }
 }

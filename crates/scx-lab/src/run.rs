@@ -134,7 +134,8 @@ pub struct NotMade {
 pub struct Outcome {
     /// 0 (not made) to 4 (clean).
     pub rank: u8,
-    /// "clean", "warned", "differs", "invalid" or the error's name.
+    /// "clean", "warned", "differs", "stands_otherwise" ([`crate::apart::CONTRARY`]), "invalid" or
+    /// the error's name.
     pub name: String,
 }
 
@@ -2190,6 +2191,7 @@ fn report_on(
         }
     }
     let mut invalid = !report.findings.is_empty() || report.undecided > 0;
+    let mut contrary = false;
     for e in &case.expects {
         let n = e.node;
         let Some(m) = made(n) else { continue };
@@ -2228,12 +2230,12 @@ fn report_on(
         }
         if let Some(a) = &e.apart
             && let Some(other) = made(a.to)
-            && let Some(why) = crate::apart::unmet(
-                &a.stand,
-                &crate::apart::seen(&m.body, &other.body, &a.stand, stop),
-            )
         {
-            report.unmet.push(format!("{n} and {}: {why}", a.to));
+            let seen = crate::apart::seen(&m.body, &other.body, &a.stand, stop);
+            contrary |= crate::apart::contrary(&a.stand, &seen);
+            if let Some(why) = crate::apart::unmet(&a.stand, &seen) {
+                report.unmet.push(format!("{n} and {}: {why}", a.to));
+            }
         }
         if let Some(why) = e.seams.and_then(|w| seams::unmet(&m.body, w, stop)) {
             report.unmet.push(format!("{n}: {why}"));
@@ -2273,7 +2275,12 @@ fn report_on(
     } else if !report.unmet.is_empty() {
         Outcome {
             rank: 2,
-            name: "differs".to_string(),
+            name: if contrary {
+                crate::apart::CONTRARY
+            } else {
+                "differs"
+            }
+            .to_string(),
         }
     } else if !report.owed.is_empty() || !report.warnings.is_empty() {
         Outcome {
