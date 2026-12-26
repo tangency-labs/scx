@@ -1,0 +1,37 @@
+points 1
+pin 0b976da3bc
+
+point over_inner
+  note The round crosses the inner square's lines only; the solid is that of the unsplit cube, in closed form.
+  mode sample
+  param lines both
+  param nurbs off
+  param outer 16.0
+  param r 1.5
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point over_inner_nurbs
+  note NURBS twin of over_inner: The round crosses the inner square's lines only; the solid is that of the unsplit cube, in closed form.
+  row PF9587
+  mode sample
+  param lines both
+  param nurbs on
+  param outer 16.0
+  param r 1.5
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":7,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect match
+  twin scx PF9587 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input
+
+point over_outer
+  note The design's size: the round crosses the outer square's lines too (from 2.183). A failure: refused, though the same round over the inner square alone builds.
+  row PF9587
+  mode sample
+  param lines both
+  param nurbs off
+  param outer 16.0
+  param r 3.0
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":7,"outcome":"NoRoom","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_no_crossing","node":7,"outcome":"trace_no_crossing","rank":0,"volume":null}

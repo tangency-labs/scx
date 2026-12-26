@@ -1,0 +1,32 @@
+points 1
+pin 0b976da3bc
+
+point apart
+  note Below half the chamfer: a piece of the sharp edge stays between the two rounds. The closed form.
+  mode sample
+  param n 4.0
+  param nurbs off
+  param r 1.5
+  pin {"area":2314.5224661566176,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":7824.22510536755}
+  expect match
+
+point over_each_other
+  note The design's size, past half the chamfer: the rounds trim each other over it. The closed form.
+  mode sample
+  param n 4.0
+  param nurbs off
+  param r 3.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":2,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point over_each_other_nurbs
+  note NURBS twin of over_each_other: The design's size, past half the chamfer: the rounds trim each other over it. The closed form.
+  row PF9679
+  mode sample
+  param n 4.0
+  param nurbs on
+  param r 3.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":2,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+  twin scx PF9679 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input

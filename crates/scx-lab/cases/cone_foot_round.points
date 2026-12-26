@@ -1,0 +1,44 @@
+points 1
+pin 0b976da3bc
+
+point clear
+  note The round ends short of the boss: the closed form.
+  mode sample
+  param nurbs off
+  param r 4.0
+  param tip 4.0
+  pin {"area":4588.2902737940085,"edges":18,"faces":9,"outcome":"valid","rank":4,"vertices":12,"volume":20347.43338823063}
+  expect match
+
+point under_boss
+  note The round reaches under the boss, whose wall is carried down to it: 20042.8633 by integral.
+  mode sample
+  param nurbs off
+  param r 8.0
+  param tip 4.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point under_boss_nurbs
+  note NURBS twin of under_boss: The round reaches under the boss, whose wall is carried down to it: 20042.8633 by integral.
+  row PF9679
+  mode sample
+  param nurbs on
+  param r 8.0
+  param tip 4.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+  twin scx PF9679 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input
+
+point cone_twice
+  note The carried wall comes out through the round a second time. A failure: scx keeps the loose piece, 19143.906550. Truth 19141.5270 (integral).
+  row PF9565
+  mode sample
+  param nurbs off
+  param r 15.4
+  param tip 4.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":4390.019385193657,"edges":24,"faces":10,"outcome":"warned","rank":3,"vertices":16,"volume":19143.90655042604}
+  wrong scx

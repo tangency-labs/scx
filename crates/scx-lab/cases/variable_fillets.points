@@ -1,5 +1,5 @@
 points 1
-pin d917cbe37f
+pin 0b976da3bc
 
 point edge_two_stations
   note The box edge 40 x 20 x 10, a 2 -> 3 law (two stations: straight either way).
@@ -445,7 +445,7 @@ point arc_split_two_nurbs
   param stations two
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"pin","name":"Unported","node":3,"outcome":"Unported","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
   expect ahead
   equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
 
@@ -494,7 +494,7 @@ point arc_split_linear_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"pin","name":"Unported","node":3,"outcome":"Unported","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
   expect ahead
   equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
 
@@ -543,7 +543,7 @@ point arc_split_smooth_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"pin","name":"Unported","node":3,"outcome":"Unported","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
   expect ahead
   equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
 
@@ -617,7 +617,7 @@ point arc_whole_linear
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":791.5483954024772,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":1530.6411116156191}
+  pin {"area":791.548395402477,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":1530.6411116156194}
   expect truth 1530.621268 tol 0.0001 bug linear-law-on-an-arc-off
 
 point arc_whole_linear_nurbs
@@ -666,7 +666,7 @@ point arc_whole_smooth
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":790.3314908160767,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":1527.910275001669}
+  pin {"area":790.3314908160764,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":1527.9102750016696}
   expect match
 
 point arc_whole_smooth_nurbs
@@ -690,7 +690,7 @@ point arc_whole_smooth_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":790.3313356538379,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":1527.9102750016511}
+  pin {"area":790.3313356538379,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":1527.910275001652}
   expect match
   equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
 
@@ -739,7 +739,7 @@ point chain_a_two_nurbs
   param stations two
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"pin","name":"Unported","node":4,"outcome":"Unported","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
   expect ahead
 
 point chain_b_two
@@ -787,7 +787,7 @@ point chain_b_two_nurbs
   param stations two
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"pin","name":"Unported","node":4,"outcome":"Unported","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
   expect ahead
 
 point chain_a_linear
@@ -835,7 +835,7 @@ point chain_a_linear_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"pin","name":"Unported","node":4,"outcome":"Unported","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":4,"outcome":"NotSolidBecause","rank":0,"volume":null}
   expect ahead
 
 point chain_a_smooth
@@ -883,7 +883,7 @@ point chain_a_smooth_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"pin","name":"Unported","node":4,"outcome":"Unported","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":4,"outcome":"NotSolidBecause","rank":0,"volume":null}
   expect ahead
 
 point loop_out_linear
@@ -1419,7 +1419,7 @@ point chain_runs_on_two_nurbs
   param stations two
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"pin","name":"Unported","node":2,"outcome":"Unported","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":2,"outcome":"BlendFailed","rank":0,"volume":null}
   expect ahead
 
 point chain_runs_on_linear
@@ -1443,7 +1443,7 @@ point chain_runs_on_linear
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":4687.515278949179,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":15832.705238168524}
+  pin {"area":4687.51527894918,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":15832.705238168526}
   expect truth 15832.174705 tol 0.0001 bug variable-round-law-by-parameter-speed
 
 point chain_runs_on_linear_nurbs
@@ -1467,9 +1467,8 @@ point chain_runs_on_linear_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"pin","name":"Unported","node":2,"outcome":"Unported","rank":0,"volume":null}
-  expect ahead
-  twin pin law-round-on-nurbs-faces-refused verdict right=analytic
+  pin {"area":4687.514485772368,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":15832.705250977573}
+  expect truth 15832.174705 tol 0.0001 bug variable-round-law-by-parameter-speed
   equivalence required the images are the same faces, so the round of one law is one solid
 
 point chain_runs_on_smooth
@@ -1517,7 +1516,7 @@ point chain_runs_on_smooth_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"pin","name":"Unported","node":2,"outcome":"Unported","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":2,"outcome":"NotSolidBecause","rank":0,"volume":null}
   expect ahead
 
 point corner3_equal_convex
@@ -2167,9 +2166,8 @@ point ratio_arc_1_nurbs
   param stations two
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"pin","name":"Unported","node":3,"outcome":"Unported","rank":0,"volume":null}
-  expect ahead
-  twin pin law-round-on-nurbs-faces-refused verdict right=analytic
+  pin {"area":814.1829372154723,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":1564.2050040395154}
+  expect match
   equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
 
 point ratio_arc_5
@@ -2193,8 +2191,8 @@ point ratio_arc_5
   param stations two
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect ahead
+  pin {"area":780.3887116836023,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":1507.5995107072736}
+  expect match
 
 point ratio_arc_5_nurbs
   note NURBS twin of ratio_arc_5: The half-cylinder's arc, 1 -> 5.
@@ -2217,8 +2215,8 @@ point ratio_arc_5_nurbs
   param stations two
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"pin","name":"Unported","node":3,"outcome":"Unported","rank":0,"volume":null}
-  expect ahead
+  pin {"area":780.3884996457518,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":1507.599510708471}
+  expect match
   equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
 
 point ratio_arc_20
@@ -2266,7 +2264,7 @@ point ratio_arc_20_nurbs
   param stations two
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"pin","name":"Unported","node":3,"outcome":"Unported","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
   expect match
 
 point ratio_arc_closed
@@ -2290,8 +2288,8 @@ point ratio_arc_closed
   param stations two
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect ahead
+  pin {"area":813.7019574868259,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":1562.1223120864174}
+  expect match
 
 point ratio_arc_closed_nurbs
   note NURBS twin of ratio_arc_closed: The half-cylinder's arc, 2 -> 0, closing to a point.
@@ -2314,8 +2312,8 @@ point ratio_arc_closed_nurbs
   param stations two
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"pin","name":"Unported","node":3,"outcome":"Unported","rank":0,"volume":null}
-  expect ahead
+  pin {"area":813.7018320861644,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":1562.1223120863917}
+  expect match
   equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
 
 point angle_convex_60
@@ -2339,7 +2337,7 @@ point angle_convex_60
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":2431.037245319571,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":6672.146339450314}
+  pin {"area":2431.0372453187683,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":6672.146339450314}
   expect match
 
 point angle_convex_60_nurbs
@@ -2363,7 +2361,7 @@ point angle_convex_60_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":2431.037185090804,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":6672.146339450284}
+  pin {"area":2431.037185090804,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":6672.146339450283}
   expect match
 
 point angle_convex_120
@@ -2387,7 +2385,7 @@ point angle_convex_120
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":3139.378488003236,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":9141.087696257586}
+  pin {"area":3139.3784880068592,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":9141.087696257586}
   expect match
 
 point angle_convex_120_nurbs
@@ -2411,7 +2409,7 @@ point angle_convex_120_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":3139.3784579617595,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":9141.087696257586}
+  pin {"area":3139.378457958136,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":9141.087696257586}
   expect match
 
 point angle_concave_60
@@ -2485,7 +2483,7 @@ point angle_concave_120
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":5762.887981936393,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":22858.912303742414}
+  pin {"area":5762.887981940017,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":22858.912303742414}
   expect match
 
 point angle_concave_120_nurbs
@@ -3121,7 +3119,7 @@ point boss_drawn_longer
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":6679.457220389594,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":22707.64888462479}
+  pin {"area":6679.457220389595,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":22707.64888462478}
   expect match
 
 point boss_drawn_longer_nurbs
@@ -3146,9 +3144,57 @@ point boss_drawn_longer_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":6679.457217023197,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":22707.648875601863}
+  pin {"area":6679.457217023195,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":22707.648875601866}
   expect known
   scx {"area":6679.45722260933,"edges":28,"faces":12,"outcome":"differs","rank":2,"vertices":18,"volume":22707.648782003645}
   twin scx PF4787 verdict,faces:10/12 right=analytic
   twin pin pin-net-wall-drawn-longer-keeps-its-old-rim faces:9/10 right=analytic
   equivalence required the NURBS twin is the same solid as the analytic input, so the same boss drawn longer must give the same body on both
+
+point zero_at_both_ends
+  note The radius is 0 at both ends of the edge and 5 in its middle, by the smooth law. An integral of the canal gives 7906.37064.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law smooth
+  param loop_law whole
+  param nurbs off
+  param r0 0.0
+  param r1 0.0
+  param r_mid 5.0
+  param r_mid2 2.5
+  param shape edge
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":2750.843287385172,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":7906.3706624498045}
+  expect match
+
+point zero_at_both_ends_nurbs
+  note NURBS twin of zero_at_both_ends: The radius is 0 at both ends of the edge and 5 in its middle, by the smooth law. An integral of the canal gives 7906.37064.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law smooth
+  param loop_law whole
+  param nurbs on
+  param r0 0.0
+  param r1 0.0
+  param r_mid 5.0
+  param r_mid2 2.5
+  param shape edge
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":2750.8432873849288,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":7906.370662448837}
+  expect match
