@@ -1,36 +1,86 @@
 // Written for solidcorex.
 //! Euclidean distance to the zero set of a field clipped to a closed box.
-use super::{Aabb, Budget, Error, Evaluator, Field, Interval, Ivl, Stop, Vec3, completed, finite};
+use super::{
+    Aabb, Budget, Error, Evaluator, Field, Instruction, Interval, Ivl, Op, Scalar, Stop, Vec3,
+    completed, finite,
+};
 use scx_num::{units::Length, vector3d::Point3};
 use std::{cmp::Ordering, collections::BinaryHeap};
 
 #[cfg(test)]
 mod tests;
 
-/// What the search proved about the zero set inside the supplied domain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DistanceStatus {
-    /// Every cell excludes zero.
-    Empty,
-    /// A zero exists and the distance interval is within the requested width.
-    WithinTolerance,
-    /// Insufficient evidence. Any bounds and witness still hold.
-    Unresolved,
+/// Evidence of a zero within the distance upper bound and the query box.
+/// Neither point needs to be a nearest zero.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum DistanceWitness {
+    /// The field vanishes at this point.
+    At(Point3),
+    /// The closed segment between these points contains a zero.
+    Between(Point3, Point3),
 }
 
-/// Bounds on the unsigned Euclidean distance to a field's clipped zero set.
+/// Unsigned Euclidean distance to a field's zeros in a closed query box.
+/// Cell counts exclude the additional probes used to construct a witness.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DistanceReport {
-    /// Inclusive distances in mm. The upper endpoint is infinite without a
-    /// finite witness. Both endpoints are infinite for an empty zero set.
-    pub distance: Interval,
-    /// A closed segment containing a zero, wholly within the upper distance.
-    /// Equal endpoints identify an exact zero. Neither endpoint need be nearest.
-    pub witness: Option<[Point3; 2]>,
-    /// Number of spatial cells visited, excluding extra witness probes.
-    pub cells: usize,
-    /// Distinguishes a proof of emptiness from an inconclusive search.
-    pub status: DistanceStatus,
+#[non_exhaustive]
+pub enum DistanceReport {
+    /// Every cell excludes zero.
+    Empty {
+        /// Number of cells examined.
+        cells: usize,
+    },
+    /// A zero exists and the interval meets the requested width.
+    Within {
+        /// Inclusive distance bounds in mm.
+        distance: Interval,
+        /// Evidence for the upper bound.
+        witness: DistanceWitness,
+        /// Number of cells examined.
+        cells: usize,
+    },
+    /// The search stopped short of the requested proof. The bounds still hold.
+    Unresolved {
+        /// Inclusive distance bounds in mm. Without a witness the upper
+        /// endpoint is infinite and the zero set could be empty.
+        distance: Interval,
+        /// Evidence for a finite upper bound, if found.
+        witness: Option<DistanceWitness>,
+        /// Number of cells examined.
+        cells: usize,
+    },
+}
+
+impl Instruction {
+    // Check once at compilation, independently of the execution strategy.
+    // Only operations continuous throughout a successful enclosure can
+    // turn opposite signs into a zero by the intermediate value theorem.
+    pub(super) fn continuous_when_defined(&self) -> bool {
+        match self {
+            Self::External(..) => false,
+            Self::Sphere(_)
+            | Self::Block(_)
+            | Self::Rotate(..)
+            | Self::Boolean(Op::Union | Op::Intersection | Op::Difference, ..)
+            | Self::Scalar(
+                Scalar::X
+                | Scalar::Y
+                | Scalar::Z
+                | Scalar::Constant(_)
+                | Scalar::Add
+                | Scalar::Sub
+                | Scalar::Mul
+                | Scalar::Div
+                | Scalar::Neg
+                | Scalar::Abs
+                | Scalar::Sqrt
+                | Scalar::Sin
+                | Scalar::Cos,
+                ..,
+            ) => true,
+        }
+    }
 }
 
 // Scale before squaring, even for distances outside the range of representable
@@ -145,15 +195,17 @@ struct Search<'a, 'b> {
     domain_defined: bool,
     negative: Option<(f64, Vec3)>,
     positive: Option<(f64, Vec3)>,
-    upper: f64,
-    witness: Option<[Point3; 2]>,
+    best: Option<(f64, DistanceWitness)>,
 }
 
 impl Search<'_, '_> {
+    fn upper(&self) -> f64 {
+        self.best.map_or(f64::INFINITY, |(radius, _)| radius)
+    }
+
     // A finite enclosure on a self-contained tape proves every intermediate
     // was defined throughout that box (including divisors and radicands).
-    // All such instructions are continuous. If the full domain failed,
-    // check a smaller box enclosing the proposed segment.
+    // If the full domain failed, check just the box enclosing the segment.
     fn defined_between(&mut self, x: Vec3, y: Vec3) -> Result<bool, Error> {
         if self.domain_defined {
             return Ok(true);
@@ -171,17 +223,15 @@ impl Search<'_, '_> {
     }
 
     fn observe(&mut self, p: Vec3, radius: f64, range: Interval) -> Result<(), Error> {
-        if radius >= self.upper {
+        if radius >= self.upper() {
             return Ok(());
         }
         if range.lo == 0. && range.hi == 0. {
-            self.upper = radius;
-            self.witness = Some([Point3::from(p); 2]);
+            self.best = Some((radius, DistanceWitness::At(p.into())));
             return Ok(());
         }
-        // Only self-contained tapes are packed. External leaves have no
-        // continuity contract, even when their enclosures are tight.
-        if !self.plan.packed {
+        // External leaves have no continuity contract, even with tight bounds.
+        if !self.plan.continuous_when_defined {
             return Ok(());
         }
         if range.hi <= 0. && self.negative.is_none_or(|(r, _)| radius < r) {
@@ -192,20 +242,19 @@ impl Search<'_, '_> {
             return Ok(());
         }
         if let (Some((a, x)), Some((b, y))) = (self.negative, self.positive)
-            && a.max(b) < self.upper
+            && a.max(b) < self.upper()
             && self.defined_between(x, y)?
         {
             // The box and the ball about the query are both convex, so
             // the entire bracket stays in both of them.
-            self.upper = a.max(b);
-            self.witness = Some([x, y].map(Point3::from));
+            self.best = Some((a.max(b), DistanceWitness::Between(x.into(), y.into())));
         }
         Ok(())
     }
 
     fn probe(&mut self, q: Vec3) -> Result<(), Error> {
         let r = distance(self.point, q).hi;
-        if r < self.upper {
+        if r < self.upper() {
             match self
                 .plan
                 .bounds_with(Aabb { min: q, max: q }, self.budget, self.stop)
@@ -241,7 +290,7 @@ impl Evaluator<'_> {
     ///
     /// ```
     /// # use scx_field::{Aabb, Error, Graph, Node};
-    /// # use scx_field_eval::{DistanceStatus, Evaluator};
+    /// # use scx_field_eval::{DistanceReport, Evaluator};
     /// # use scx_num::{budget::{Budget, Stop}, units::Length, vector3d::Point3};
     /// # fn main() -> Result<(), Error> {
     /// let graph = Graph {
@@ -257,8 +306,10 @@ impl Evaluator<'_> {
     ///     &mut Budget::new(10_000),
     ///     &Stop::new(),
     /// )?;
-    /// assert_eq!(report.status, DistanceStatus::WithinTolerance);
-    /// assert!(report.distance.lo <= 5. && 5. <= report.distance.hi);
+    /// let DistanceReport::Within { distance, .. } = report else {
+    ///     return Err(Error::Defect);
+    /// };
+    /// assert!(distance.lo <= 5. && 5. <= distance.hi);
     /// # Ok(())
     /// # }
     /// ```
@@ -287,8 +338,7 @@ impl Evaluator<'_> {
             domain_defined: false,
             negative: None,
             positive: None,
-            upper: f64::INFINITY,
-            witness: None,
+            best: None,
         };
 
         let mut retained = f64::INFINITY;
@@ -296,24 +346,30 @@ impl Evaluator<'_> {
         loop {
             // Every possible closer root is either pending or retained.
             let pending = queue.peek().map_or(f64::INFINITY, |c| c.radius.lo);
-            let lo = pending.min(retained).min(search.upper);
-            let hi = search.upper;
-            let status = if lo == f64::INFINITY {
-                Some(DistanceStatus::Empty)
-            } else if hi.is_finite() && Ivl::from(hi).sub_ulp(Ivl::from(lo)).hi <= tol {
-                Some(DistanceStatus::WithinTolerance)
-            } else if cells == max_cells || pending >= hi {
-                Some(DistanceStatus::Unresolved)
-            } else {
-                None
-            };
-            if let Some(status) = status {
+            let hi = search.upper();
+            let lo = pending.min(retained).min(hi);
+            let distance = Interval { lo, hi };
+            if lo == f64::INFINITY {
+                return completed(Ok(DistanceReport::Empty { cells }), stop);
+            }
+            if let Some((_, witness)) = search.best
+                && Ivl::from(hi).sub_ulp(Ivl::from(lo)).hi <= tol
+            {
                 return completed(
-                    Ok(DistanceReport {
-                        distance: Interval { lo, hi },
-                        witness: search.witness,
+                    Ok(DistanceReport::Within {
+                        distance,
+                        witness,
                         cells,
-                        status,
+                    }),
+                    stop,
+                );
+            }
+            if cells == max_cells || pending >= hi {
+                return completed(
+                    Ok(DistanceReport::Unresolved {
+                        distance,
+                        witness: search.best.map(|(_, witness)| witness),
+                        cells,
                     }),
                     stop,
                 );
@@ -370,7 +426,7 @@ impl Evaluator<'_> {
                     // Rounding can reduce a child's computed bound. The
                     // parent's bound holds throughout both children too.
                     child.radius.lo = child.radius.lo.max(radius.lo);
-                    if child.radius.lo < search.upper {
+                    if child.radius.lo < search.upper() {
                         queue.push(child);
                     }
                 }

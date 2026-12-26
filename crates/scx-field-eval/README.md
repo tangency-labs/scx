@@ -153,11 +153,12 @@ The search visits cells in increasing order of their lower distance bounds.
 It projects the query onto each box, encloses the distance with outward
 rounding and excludes cells whose field range misses zero. Unvisited or
 undecidable cells still constrain the lower endpoint. A finite upper endpoint
-comes with a segment containing a zero. An exact zero gives a point segment.
-Otherwise the endpoints have certified opposite weak signs, and all operations
-are continuous on the box enclosing the segment. A sign flip across a pole
-cannot qualify. External providers carry no continuity promise, so only an
-exact zero enclosure supplies a witness for graphs with external leaves.
+comes with a `DistanceWitness`. `At(p)` certifies an exact zero at p.
+`Between(a, b)` certifies a zero on the closed segment from a to b. Its
+endpoints have opposite weak signs and all operations are continuous on the
+box enclosing the segment. A sign flip across a pole cannot qualify.
+External providers carry no continuity promise, so only an exact zero
+enclosure supplies a witness for graphs with external leaves.
 
 Consider two boxes centered at the origin with half lengths (1, 6, 6)
 and (6, 2, 6) mm. Their union has scalar −2 at the origin. The nearest
@@ -172,14 +173,22 @@ requested width of 0.01 mm. Bounds below are rounded outward.
 | 4,096 | 2.222597 | 2.236545 | 16,432 |
 | 5,111 | 2.226507 | 2.236503 | 20,495 |
 
-`WithinTolerance` certifies the requested width. `Empty` proves there are
-no zeros in the box and reports two infinite endpoints. `Unresolved` retains
-the available evidence, with an infinite upper endpoint if no finite witness
-was found. Tangencies can remain unresolved. Many equally near zeros can
-require substantial subdivision. The cell cap limits queue growth and can
-return an unresolved report. Shared budget exhaustion, cancellation and hard
-provider errors abort the query. Each cell costs one unit plus all graph
-enclosures and provider work, including probes.
+Each `DistanceReport` includes the number of cells visited. `Within`
+certifies the requested interval width and includes a witness. `Empty`
+proves there are no zeros in the box. `Unresolved` retains the available
+bounds, with an infinite upper endpoint if no finite witness was found.
+
+Tangencies and many equally near zeros can leave a search unresolved.
+At the centre of a sphere of radius 2 mm, every surface point is equally
+near. With the same box and requested width as above, the search reaches
+the cap of 10,000 cells (20,020 work units) with a bracket and distance
+bounds of [1.856155, 2.001416] mm, rounded outward.
+
+The cell cap limits queue growth. Shared budget exhaustion, cancellation
+and hard provider errors abort the query. Each cell costs one unit plus
+all graph enclosures and provider work, including probes. The compiler
+checks continuity where defined as it emits each instruction. This check
+is independent of packed evaluation and adds no per-query tape scan.
 
 Run `cargo test -p scx-field-eval distance::` for the analytic cases, work
 checks and failure paths.

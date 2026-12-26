@@ -50,12 +50,35 @@ fn search(
     )
 }
 
-fn check(report: DistanceReport, truth: f64, tol: f64) {
-    let d = report.distance;
+fn check(
+    report: DistanceReport,
+    truth: f64,
+    tol: f64,
+) -> Result<(Interval, DistanceWitness, usize), Error> {
+    let DistanceReport::Within {
+        distance: d,
+        witness,
+        cells,
+    } = report
+    else {
+        return Err(Error::Defect);
+    };
     assert!(d.lo <= truth && truth <= d.hi);
-    assert_eq!(report.status, DistanceStatus::WithinTolerance);
     assert!(d.hi - d.lo <= tol);
-    assert!(report.witness.is_some());
+    Ok((d, witness, cells))
+}
+
+fn unresolved(report: DistanceReport) -> Result<(Interval, Option<DistanceWitness>, usize), Error> {
+    let DistanceReport::Unresolved {
+        distance,
+        witness,
+        cells,
+    } = report
+    else {
+        return Err(Error::Defect);
+    };
+    assert_eq!(distance.hi.is_finite(), witness.is_some());
+    Ok((distance, witness, cells))
 }
 
 #[test]
@@ -72,9 +95,8 @@ fn crossing_bars() -> Result<(), Error> {
     };
     for cap in [1, 64, 512, 4096] {
         let report = search(&e, p, cube(8.), 0.01, cap)?;
-        let d = report.distance;
-        assert_eq!(report.cells, cap);
-        assert_eq!(report.status, DistanceStatus::Unresolved);
+        let (d, _, cells) = unresolved(report)?;
+        assert_eq!(cells, cap);
         assert!(prior.lo <= d.lo && d.lo <= truth && truth <= d.hi && d.hi <= prior.hi);
         prior = d;
     }
@@ -87,13 +109,39 @@ fn crossing_bars() -> Result<(), Error> {
         &mut work,
         &Stop::new(),
     )?;
-    check(report, truth, 0.01);
-    assert_eq!((report.cells, work.used()), (5111, 20495));
+    let (distance, witness, cells) = check(report, truth, 0.01)?;
+    assert_eq!((cells, work.used()), (5111, 20495));
     assert_eq!(report, search(&e, p, cube(8.), 0.01, 10_000)?);
-    let [a, b] = report.witness.ok_or(Error::Defect)?;
+    let DistanceWitness::Between(a, b) = witness else {
+        return Err(Error::Defect);
+    };
     assert_eq!(a, Point3::from(p));
     assert!(b.x.abs() > 1. && b.y.abs() > 2.);
-    assert!(a.distance(b) <= report.distance.hi);
+    assert!(a.distance(b) <= distance.hi);
+    Ok(())
+}
+
+#[test]
+fn sphere_centre_keeps_bounds_at_the_cap() -> Result<(), Error> {
+    // Every point on the surface is equally near.
+    let e = plan(vec![Node::Sphere {
+        center: [0.; 3],
+        radius: 2.,
+    }])?;
+    let mut work = Budget::unlimited();
+    let report = e.distance_to_zero(
+        [0.; 3].into(),
+        cube(8.),
+        Length::from_mm(0.01),
+        10_000,
+        &mut work,
+        &Stop::new(),
+    )?;
+    let (d, witness, cells) = unresolved(report)?;
+    assert_eq!((cells, work.used()), (10_000, 20_020));
+    assert!(1.856155 <= d.lo && d.lo <= 2. && 2. <= d.hi && d.hi <= 2.001416);
+    assert!(d.hi - d.lo > 0.01);
+    assert!(matches!(witness, Some(DistanceWitness::Between(..))));
     Ok(())
 }
 
@@ -123,7 +171,7 @@ fn closed_forms_inside_outside_on_surface_and_at_boolean_edges() -> Result<(), E
         (plan(vec![sphere])?, [0.5, 0., 0.], 1.5),
         (plan(vec![sphere])?, [2., 0., 0.], 0.),
     ] {
-        check(search(&e, p, cube(8.), 0.025, 100_000)?, d, 0.025);
+        check(search(&e, p, cube(8.), 0.025, 100_000)?, d, 0.025)?;
     }
     Ok(())
 }
@@ -139,25 +187,17 @@ fn line(lo: f64, hi: f64) -> Aabb {
 fn clipped_empty_exact_and_extreme_distances() -> Result<(), Error> {
     let e = plan(vec![Node::X])?;
     let clear = search(&e, [0.; 3], line(1., 2.), 0.01, 1)?;
-    assert_eq!(clear.status, DistanceStatus::Empty);
-    assert_eq!(
-        clear.distance,
-        Interval {
-            lo: f64::INFINITY,
-            hi: f64::INFINITY
-        }
-    );
-    assert_eq!(clear.witness, None);
+    assert_eq!(clear, DistanceReport::Empty { cells: 1 });
     for s in [1e-250, 1., 1e250] {
         let d = search(&e, [3. * s, 4. * s, 0.], line(0., 0.), 1e-10 * s, 1)?;
-        check(d, 5. * s, 1e-10 * s);
-        assert_eq!(d.witness, Some([Point3::new(0., 0., 0.); 2]));
+        let (_, witness, _) = check(d, 5. * s, 1e-10 * s)?;
+        assert_eq!(witness, DistanceWitness::At(Point3::new(0., 0., 0.)));
     }
     let zero = plan(vec![Node::Constant(0.)])?;
     let far = search(&zero, [f64::MAX, 0., 0.], line(-f64::MAX, -f64::MAX), 1., 1)?;
-    assert_eq!(far.status, DistanceStatus::Unresolved);
-    assert_eq!(far.distance.hi, f64::INFINITY);
-    assert!(far.distance.lo.is_finite());
+    let (d, witness, _) = unresolved(far)?;
+    assert!(witness.is_none());
+    assert!(d.lo.is_finite());
     Ok(())
 }
 
@@ -178,17 +218,19 @@ fn clipping_can_change_the_nearest_zero_and_replay_preserves_it() -> Result<(), 
     let p = [0.25, 0., 0.];
     for (domain, truth) in [(line(-1., 5.), 0.25), (line(1., 5.), 2.75)] {
         let result = search(&original, p, domain, 1e-6, 256)?;
-        check(result, truth, 1e-6);
+        let (_, witness, _) = check(result, truth, 1e-6)?;
         assert_eq!(result, search(&replay, p, domain, 1e-6, 256)?);
-        for q in result.witness.ok_or(Error::Defect)? {
-            assert!(q.x >= domain.min[0] && q.x <= domain.max[0]);
+        let inside = |p: Point3| domain.min[0] <= p.x && p.x <= domain.max[0];
+        match witness {
+            DistanceWitness::At(p) => assert!(inside(p)),
+            DistanceWitness::Between(a, b) => assert!(inside(a) && inside(b)),
         }
     }
 
     // Subtracting a half-space from itself leaves no negative region,
     // but the scalar |x| still has a zero at 0.
     let cancelled = plan(vec![Node::X, Node::Difference(0, 0)])?;
-    check(search(&cancelled, p, line(-1., 1.), 1e-6, 256)?, 0.25, 1e-6);
+    check(search(&cancelled, p, line(-1., 1.), 1e-6, 256)?, 0.25, 1e-6)?;
     Ok(())
 }
 
@@ -196,10 +238,10 @@ fn clipping_can_change_the_nearest_zero_and_replay_preserves_it() -> Result<(), 
 fn poles_block_crossings_but_local_continuity_suffices() -> Result<(), Error> {
     let e = plan(vec![Node::Constant(1.), Node::X, Node::Div(0, 1)])?;
     let pole = search(&e, [0.; 3], line(-2., 2.), 0.01, 256)?;
-    assert_eq!(pole.status, DistanceStatus::Unresolved);
-    assert_eq!(pole.witness, None);
+    let (d, witness, _) = unresolved(pole)?;
+    assert_eq!(witness, None);
     assert_eq!(
-        pole.distance,
+        d,
         Interval {
             lo: 0.,
             hi: f64::INFINITY
@@ -214,8 +256,10 @@ fn poles_block_crossings_but_local_continuity_suffices() -> Result<(), Error> {
         Node::Div(2, 0),
     ])?;
     let local = search(&e, [1.75, 0., 0.], line(-2., 2.), 0.01, 256)?;
-    check(local, 1.75 - 1.2, 0.01);
-    let [a, b] = local.witness.ok_or(Error::Defect)?;
+    let (_, witness, _) = check(local, 1.75 - 1.2, 0.01)?;
+    let DistanceWitness::Between(a, b) = witness else {
+        return Err(Error::Defect);
+    };
     assert!(0. < a.x && a.x <= 1.2 && b.x >= 1.2);
     Ok(())
 }
@@ -238,10 +282,9 @@ fn rounded_zero_and_unproved_tangency_do_not_certify_existence() -> Result<(), E
     ])?;
     for e in [tiny, touch] {
         let report = search(&e, [1., 0., 0.], line(1., 2.), 0.01, 256)?;
-        assert_eq!(report.status, DistanceStatus::Unresolved);
-        assert_eq!(report.witness, None);
-        assert_eq!(report.distance.hi, f64::INFINITY);
-        assert!(report.distance.lo <= 2_f64.sqrt() - 1.);
+        let (d, witness, _) = unresolved(report)?;
+        assert_eq!(witness, None);
+        assert!(d.lo <= 2_f64.sqrt() - 1.);
     }
     Ok(())
 }
@@ -291,19 +334,39 @@ fn provider_jumps_and_unknowns_cannot_invent_roots() -> Result<(), Error> {
     };
     for failure in [None, Some(Error::Unknown), Some(Error::Unsupported)] {
         let report = run(&Step(failure))?;
-        assert_eq!(report.status, DistanceStatus::Unresolved);
+        let (d, witness, _) = unresolved(report)?;
         assert_eq!(
-            report.distance,
+            d,
             Interval {
                 lo: 0.,
                 hi: f64::INFINITY
             }
         );
-        assert_eq!(report.witness, None);
+        assert_eq!(witness, None);
     }
     for error in [Error::Missing, Error::Defect, Error::Cancelled] {
         assert_eq!(run(&Step(Some(error))), Err(error));
     }
+    Ok(())
+}
+
+#[test]
+fn packing_is_independent_of_continuity() -> Result<(), Error> {
+    let graph = Graph {
+        nodes: vec![Node::External { id: 1, revision: 3 }],
+        root: 0,
+    };
+    // Even if packed evaluation gains support for external leaves, a jump
+    // from -1 to +1 cannot supply a witness.
+    let mut jump = Evaluator::new(&graph, Some(&Step(None)))?;
+    jump.packed = true;
+    let (_, witness, _) = unresolved(search(&jump, [0.; 3], line(-1., 1.), 0.01, 64)?)?;
+    assert_eq!(witness, None);
+
+    let mut bars = cross()?;
+    bars.packed = false;
+    let (_, witness, _) = unresolved(search(&bars, [0.; 3], cube(8.), 0.01, 1)?)?;
+    assert!(matches!(witness, Some(DistanceWitness::Between(..))));
     Ok(())
 }
 
@@ -324,7 +387,7 @@ fn cell_cap_returns_bounds_shared_limit_and_stop_abort() -> Result<(), Error> {
     // One visit plus the three instructions for each of the domain,
     // center and corner enclosures.
     let mut exact = Budget::new(10);
-    assert_eq!(run(&mut exact)?.status, DistanceStatus::Unresolved);
+    unresolved(run(&mut exact)?)?;
     assert_eq!(exact.used(), 10);
     let mut short = Budget::new(9);
     assert_eq!(run(&mut short), Err(Error::Limit));
