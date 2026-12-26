@@ -211,11 +211,13 @@ fn two_unlike_tapers_past_the_side_are_refused() {
 
 /// Row `PF9703`: one upright alone, or the two upper ones, on either side of the size whose rail
 /// reaches the cube's side (1.7745). The edge below runs on from it within 10 degrees, so the
-/// round ends on the plane through the waist's vertex square to it, at every size alike.
+/// round ends on the plane square to it through its end at the waist, as its curve gives that
+/// end, at every size alike.
 ///
 /// The volumes are half a mitred pair's quadrature and that of what lies between `z = 0` and the
 /// square plane (0.0204499 at 2); the pin's are the same. Tapers of 5 and 3 degrees take the
-/// same away: the lower half has no part in it.
+/// same away: the lower half has no part in it. At 3 the rail runs past the cube's side at
+/// `x = 10` below the waist, so the quadrature is clipped there (review 1320E); the pin refuses it.
 #[test]
 fn a_lone_upright_past_the_side_ends_square_at_the_waist() {
     let doc = Document::default();
@@ -224,6 +226,7 @@ fn a_lone_upright_past_the_side_ends_square_at_the_waist() {
         (5.0, 1.78, 6_013.634_239_0),
         (5.0, 2.0, 6_012.505_726_5),
         (5.0, 2.4, 6_010.276_843_0),
+        (5.0, 3.0, 6_006.659_678_4),
         (3.0, 2.0, 6_056.404_080_6),
     ] {
         let body = bored(doc, 7.5, [5.0, down], &Frame::WORLD);
