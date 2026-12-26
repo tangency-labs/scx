@@ -23,6 +23,29 @@ The run writes three files, replacing files with those names in the directory.
   Even the bore boundaries follow the grid. This graph makes no minimum
   feature, connectivity, or manufacturing guarantees.
 
+## Compare the same plate with a grid provider
+
+After the run above, in this directory:
+
+```sh
+cargo run --locked --release --example grid -- out
+```
+
+The example uses the last frame in `out/density.f64le`. It writes or
+replaces two files and reopens them through the existing CPU evaluator.
+
+- `density-external.scfg` keeps the contour and both caps in the graph.
+  Only the density sum becomes an external reference.
+- `density-grid.f64le` supplies its 114 × 84 row-major doubles. The example
+  host binds this file to asset 1, revision 100. Keep the two files together.
+  The graph carries no path, dimensions or samples. A different asset
+  needs its own host binding and a changed asset needs a new revision.
+
+The example checks point agreement and prints metered timings, mean bound
+widths and zero-containing interval counts. Each pair is in expanded graph,
+grid provider order. It tests squares at z = 3 mm and cubes with the same
+centers. The comparison excludes asset loading and graph compilation.
+
 The load, geometry and material are fixed in the source. The [research
 note](../../docs/research/116-idler-density.md) gives the model assumptions,
 comparison and limitations.

@@ -118,8 +118,18 @@ fn reference() {
     assert!((s.compliance - 0.20721103000).abs() < 1e-8);
     let g = Graph::from_bytes(&s.graph().unwrap().to_bytes().unwrap()).unwrap();
     let e = Evaluator::new(&g, None).unwrap();
+    let bytes: Vec<_> = s.density.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let grid = grid::Grid::decode((1, 100), WIDTH, HEIGHT, &bytes).unwrap();
+    let reference = external_plate(1, 100).unwrap();
+    let compact = Evaluator::new(&reference, Some(&grid)).unwrap();
     for i in (0..WIDTH * HEIGHT).step_by(37) {
         let p = [(i % WIDTH) as f64 + 0.5, (i / WIDTH) as f64 + 0.5, 3.];
         assert!((e.sample(p).unwrap() - (0.5 - s.density[i])).abs() < 1e-12);
+        for q in [p, [p[0] + 0.13, p[1] - 0.23, 3.]] {
+            assert_eq!(
+                e.sample(q).unwrap().to_bits(),
+                compact.sample(q).unwrap().to_bits()
+            );
+        }
     }
 }

@@ -1,6 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Fixed-size research fixture. Linear, plane stress. Units mm and N.
 mod field;
+pub mod grid;
+pub use field::external_plate;
 mod fixture;
 pub use fixture::{HEIGHT, WIDTH, idler};
 

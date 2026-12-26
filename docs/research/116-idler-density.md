@@ -63,3 +63,91 @@ solve boundaries. The factorization itself runs to completion. The model
 omits out-of-plane loading, contacts, stress constraints and manufacturing
 rules. Thresholding and redrawing a web both change its stiffness. Check
 the resulting part separately.
+
+## External grid experiment
+
+[The grid example](../../prototypes/field-opt/examples/grid.rs) uses
+`Node::External` for the density alone. The threshold and slab use the same
+operations in both graphs. The 19,452-node graph occupies 174,261 bytes.
+The nine-node graph occupies 90 bytes plus a separate 76,608-byte frame.
+The original self-contained SCFG stays byte-identical in this run.
+The grid loader builds 13,338 min/max entries including the zero halo,
+213,408 bytes of interval data in memory. No wire change is needed.
+
+### Query contract
+
+- The host binds an ID and revision to a rectangular grid and supplies the
+  dimensions. Missing or stale references fail with `Missing`. The example
+  assumes a trusted association between the key and the bytes. Arbitrary
+  replacement of a file with another of the same length is not detected by
+  the key. The provider accepts 1 to 512 samples per axis, finite f64
+  magnitudes up to 10⁶, 1 mm spacing and the same half-cell offset as the
+  density study. These limits belong to this experiment.
+- Evaluate four hats in row order. A ring of zero samples extends the grid
+  one sample spacing beyond its outer centers, followed by constant zero.
+  The metric stays `General`. The gradient returns `Unknown` on center
+  lines within the support, including the outer ring. A line can be smooth
+  by coincidence. The provider conservatively declines it.
+- Each bilinear value lies in the convex hull of its four samples before
+  rounding. Bound a box by the min and max of all supporting samples,
+  using a pyramid of 2 × 2 reductions. Descend where a tile overhangs the
+  sample rectangle. Include zero where the query leaves the center grid.
+  Distances and hat weights lie in [0, 1]. Each weight has at most two
+  rounded subtractions, so its absolute error is at most 2ε for
+  ε = 2⁻⁵². In units of max(1, maximum sample magnitude), a two-term
+  weighted sum adds at most 4ε from the weights and less than 4ε from the
+  two products and addition. A second interpolation propagates the first
+  error with weights summing to at most 1 + 4ε and adds the same local
+  errors up to higher order terms. Pad each extreme by 64ε in those units
+  and round outwards, also covering subnormal absolute errors.
+- In addition to tape work the provider charges one unit at entry and
+  four for an in-support point stencil. Bounds charge one per intersecting
+  pyramid tile visited, including partially covered ancestors. Cancellation
+  is polled on each charge. Asset loading and pyramid construction happen
+  once outside the queries.
+
+### CPU measurements
+
+On a Ryzen 7 7800X3D, Windows x64, Rust 1.100.0 release, 512 seeded
+midplane samples agreed bit for bit. Median `sample_with` time went from
+402.81 to 0.265 µs per point. Mean work went from 19,452 to 13.92 units.
+The examples call the scalar evaluator with shared work accounting.
+No batch, regional specialisation or GPU path was timed.
+
+Each pair below gives expanded hats / external grid. Width is mean upper
+minus lower scalar bound. Mixed counts intervals containing zero, out of
+128 seeded centers. Squares are at z = 3 mm. Cubes use the same centers,
+with equal extent along z. Times are median microseconds per
+`bounds_with` query across seven alternating-order runs after warmup.
+The shorter grid passes repeat 64 times per run. Timings omit compilation,
+asset preparation and validation probes.
+
+| Region | Mean width | Mixed | µs/query | Mean work |
+| --- | --- | --- | --- | --- |
+| 1 mm square | 1.009 / 0.171 | 51 / 25 | 356.24 / 0.396 | 19,452 / 27.14 |
+| 8 mm square | 2.257 / 0.582 | 85 / 79 | 354.08 / 0.669 | 19,452 / 66.96 |
+| 32 mm square | 3.407 / 0.961 | 127 / 124 | 367.74 / 1.648 | 19,452 / 215.74 |
+| 1 mm cube | 1.050 / 0.171 | 51 / 25 | 356.05 / 0.405 | 19,452 / 27.14 |
+| 8 mm cube | 5.076 / 1.089 | 85 / 79 | 361.99 / 0.662 | 19,452 / 66.96 |
+| 32 mm cube | 31.228 / 13.461 | 127 / 124 | 368.67 / 1.718 | 19,452 / 215.74 |
+
+Independent interval arithmetic loses the dependence between neighboring
+hats. At 1 mm the tighter range rules out 26 additional boxes. At 32 mm
+nearly all boxes still straddle zero. The caps limit how much the grid
+can improve the width of a tall box. This comparison measures this
+particular expanded graph, and makes no general speed claim.
+
+### Another use
+
+[A separate test](../../prototypes/field-opt/tests/grid.rs) supplies a
+synthetic 5 × 3 signed height map. The field z − height checks a flat
+tool against an interpolated probe surface. The bounds show over 0.374 mm
+of clearance on one footprint, while one point elsewhere penetrates by
+0.125 mm. These values describe the interpolant only. A measurement
+application would also have to account for probe uncertainty and avoid
+extrapolating over unsampled regions.
+
+For these two examples the existing external contract suffices. A host
+still has to keep the payload, dimensions and revision together when
+moving a design. Neither the provider nor its asset convention is a
+kernel API.
