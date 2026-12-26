@@ -773,6 +773,8 @@ point axes_rounded_nurbs
   param valleys all
   pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":5,"outcome":"NotSolidBecause","rank":0,"volume":null}
   expect ahead
+  twin scx PF9758 patches right=nurbs
+  equivalence required the NURBS images are the same spindles, so the valleys' blends are the same solid with the same faces on both
 
 point axes_chamfered
   note The twelve valleys chamfered 1: by D59 at every station 3808.8956 (two integrals with no kernel); the pin is 9.72 short.
@@ -811,3 +813,5 @@ point axes_chamfered_nurbs
   param valleys all
   pin {"area":1784.7238818342225,"edges":69,"faces":23,"outcome":"valid","rank":4,"vertices":48,"volume":3799.1800434171487}
   expect truth 3808.8956 tol 0.0001 bug chamfer-open-chain-one-offset
+  twin scx PF9758 patches right=nurbs
+  equivalence required the NURBS images are the same spindles, so the valleys' blends are the same solid with the same faces on both
