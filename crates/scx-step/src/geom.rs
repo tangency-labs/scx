@@ -70,11 +70,11 @@ impl NotMade {
     }
 }
 
-fn vec(v: [f64; 3]) -> Vec3 {
+pub(crate) fn vec(v: [f64; 3]) -> Vec3 {
     Vec3::new(v[0], v[1], v[2])
 }
 
-fn point(p: [f64; 3]) -> Point3 {
+pub(crate) fn point(p: [f64; 3]) -> Point3 {
     Point3::new(p[0], p[1], p[2])
 }
 

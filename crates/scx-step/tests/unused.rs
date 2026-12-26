@@ -194,11 +194,10 @@ fn free_curves_beside_a_solid_are_read_where_a_part_has_them() {
 fn a_file_without_a_body_says_what_it_holds() {
     let set = "#30=POLYLINE('',(#15,#16));\n#31=GEOMETRIC_CURVE_SET('',(#30));
 #32=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',(#31),#14);";
-    let csg = "#30=SPHERE('',5.,#15);\n#31=SPHERE('',4.,#15);
-#32=BOOLEAN_RESULT('',.DIFFERENCE.,#30,#31);\n#33=CSG_SOLID('',#32);";
+    let disc = "#30=POLYLINE('',(#15,#16));\n#33=SWEPT_DISK_SOLID('',#30,1.,$,0.,1.);";
     for (items, records, group) in [
         ("#18", set, ("curves", 1, 31)),
-        ("#33", csg, ("constructed solids", 1, 33)),
+        ("#33", disc, ("constructed solids", 1, 33)),
     ] {
         let got = report(&part(items, records));
         assert!(got.warnings.contains(&ImportWarning::NoBodies));
