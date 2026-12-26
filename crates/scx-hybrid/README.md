@@ -153,9 +153,9 @@ checks 27 locations per cube against the dimensions of a plate with
 
 The snapshot checks all spherical trims once for point queries.
 For a meridian in the sphere's half-turn parameter, latitude varies
-linearly with the curve parameter. Test both endpoint angles against
-the poles, keeping the exact addition residual when the rounded sum
-lands on a pole. This admits trims that end exactly at the pole.
+linearly with the curve parameter. The kernel's `UseGeom::stays`
+compares both endpoint angles at the poles. It distinguishes a trim
+ending at a pole from a small overrun that rounds to the same angle.
 
 When the check is inconclusive, registration keeps the snapshot
 with spatial and cell bounds grown to cover the complete sphere,
