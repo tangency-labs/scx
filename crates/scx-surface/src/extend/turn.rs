@@ -26,6 +26,7 @@ use scx_num::math::UnitVec3;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
+use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::bezier::{Hb, patches_within};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
@@ -200,6 +201,60 @@ fn short_of_its_tube(
     }
     let [u0, u1, v0, v1] = out;
     Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(to)
+}
+
+/// `grown`, a net continued Ruled from `own` to `to`, cut back where the lines it goes on along come
+/// together (row PF9549): past that the net runs through itself (a cone's through its apex) and lies
+/// the other way up. No net is read as another surface for it.
+///
+/// Past a side each control point goes on straight, so the leg between two neighbours of the end
+/// row is linear in how far it has gone. Each side stops [`SHORT_OF_APEX`] of the way before the
+/// first leg has turned square to what it was. Where the points' weights change along the way the
+/// place is only near: it chooses how far the net goes on, and nothing is proved by it.
+#[must_use]
+pub fn ruled_short_of_crossing(grown: Surface, own: Extent2d, to: Extent2d) -> (Surface, Extent2d) {
+    let Surface::Nurbs(net) = &grown else {
+        return (grown, to);
+    };
+    let share = |axis: ParamAxis, side: f64, end: f64| {
+        let (Ok(a), Ok(b)) = (net.iso(axis, side), net.iso(axis, end)) else {
+            return 1.0;
+        };
+        let legs = |c: &NurbsCurve<3>| -> Vec<Vec3> {
+            (c.points().windows(2))
+                .filter_map(|w| match w {
+                    [p, q] => Some(Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2])),
+                    _ => None,
+                })
+                .collect()
+        };
+        (legs(&a).into_iter().zip(legs(&b)))
+            .filter(|(a, b)| a.dot(*b) <= 0.0 && a.dot(*a) > 0.0)
+            .map(|(a, b)| (1.0 - SHORT_OF_APEX) * a.dot(a) / (a.dot(a) - a.dot(b)))
+            .fold(1.0, f64::min)
+    };
+    let stop = |axis, side: f64, end: f64| {
+        if end == side {
+            return end;
+        }
+        match share(axis, side, end) {
+            s if s < 1.0 => side + s * (end - side),
+            _ => end,
+        }
+    };
+    let short = Extent2d::from_bounds(
+        stop(ParamAxis::U, own.x_min(), to.x_min()),
+        stop(ParamAxis::V, own.y_min(), to.y_min()),
+        stop(ParamAxis::U, own.x_max(), to.x_max()),
+        stop(ParamAxis::V, own.y_max(), to.y_max()),
+    );
+    match short {
+        Some(short) if short != to => match net.restrict(&short) {
+            Ok(cut) => (Surface::Nurbs(Arc::new(cut)), short),
+            Err(_) => (grown, to),
+        },
+        _ => (grown, to),
+    }
 }
 
 /// A net about an axis it goes round.

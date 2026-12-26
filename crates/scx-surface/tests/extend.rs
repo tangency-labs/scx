@@ -35,7 +35,7 @@ use scx_surface::{
     Revolution, SideGrown, SideMargins, Sphere, Surface, SurfaceError, Torus, continuation_for,
     distance_is_uniform, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
     extend_by_side_margins, extend_offset_by_distance, extend_short_of_itself, extend_sides,
-    extend_sides_over, extend_sides_over_by, grown_to_hold,
+    extend_sides_over, extend_sides_over_by, grown_to_hold, ruled_short_of_crossing,
 };
 
 fn frame() -> Frame {
@@ -3121,6 +3121,36 @@ fn a_torus_s_net_is_not_continued_round_its_tube_over_itself() {
     let round: f64 = (0..steps).map(|i| at(i).distance(at(i + 1))).sum::<f64>() / 2.0;
     // both sides are stopped, each at half of what was open, a thousandth of a radian short
     assert!(round < TAU + 1e-6 && round > TAU - 5e-3, "{round}");
+}
+
+/// Row PF9549: a cone's net going on Ruled past its apex, 15 below it, is cut back a little above it.
+#[test]
+fn a_cone_s_net_going_on_ruled_stops_short_of_its_apex() {
+    let points = |z: f64| {
+        let r = 3.0 + 0.2 * z;
+        [[r, 0.0, z], [r, r, z], [0.0, r, z]]
+    };
+    let net = |z: [f64; 2]| {
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let grid: Vec<[f64; 3]> = (0..3).flat_map(|i| z.map(|z| points(z)[i])).collect();
+        NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![z[0], z[0], z[1], z[1]]).unwrap(),
+            Net::new(3, 2, grid).unwrap(),
+            Some(Net::new(3, 2, vec![1.0, 1.0, h, h, 1.0, 1.0]).unwrap()),
+        )
+        .unwrap()
+    };
+    let s = Surface::Nurbs(Arc::new(net([-20.0, 7.0])));
+    let own = boxed(0.0, 0.0, 1.0, 7.0);
+    let to = boxed(0.0, -20.0, 1.0, 7.0);
+    let (cut, short) = ruled_short_of_crossing(s, own, to);
+    assert!((short.y_min() + 15.0 * 0.999).abs() < 1e-9, "{short:?}");
+    assert!(matches!(&cut, Surface::Nurbs(n) if n.domain() == short));
+    // nothing comes together above: left as it is
+    let s = Surface::Nurbs(Arc::new(net([-10.0, 7.0])));
+    let to = boxed(0.0, -10.0, 1.0, 7.0);
+    assert_eq!(ruled_short_of_crossing(s.clone(), own, to), (s, to));
 }
 
 /// A cylinder's net from end to end that records no period is grown along the axis and not

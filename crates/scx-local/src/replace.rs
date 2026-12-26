@@ -3963,6 +3963,13 @@ impl Work<'_, '_> {
         } else {
             let (x, to, owed) =
                 scx_surface::extend_ruled_by_margin(s, fb, margin, self.budget, self.stop);
+            // perf: the end rows of a carried net's continuation, compared once a side
+            let (x, to) = match (carried, s) {
+                (Some(_), Surface::Nurbs(own)) if to != fb => {
+                    scx_surface::ruled_short_of_crossing(x, own.domain(), to)
+                }
+                _ => (x, to),
+            };
             if to != fb {
                 self.owed.extend(owed);
             }

@@ -56,7 +56,7 @@ mod uniform;
 pub use hold::{Held, HoldError, Ray, extend_as_itself, extend_to_hold};
 pub use offset_across::{AcrossOffset, extend_offset_across};
 pub use sides::{ExtendedSides, SideGrown, extend_sides, extend_sides_over, extend_sides_over_by};
-pub use turn::extend_short_of_itself;
+pub use turn::{extend_short_of_itself, ruled_short_of_crossing};
 pub use uniform::distance_is_uniform;
 
 /// A surface over a wider domain ([`extend`]): the surface and where continued pieces meet
