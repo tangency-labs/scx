@@ -3,7 +3,9 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use super::{Leg, LegSize, Quadric, centre};
+use scx_bodyq::BodyqError;
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Point3;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{KnotVector, NurbsCurve};
@@ -277,8 +279,20 @@ fn a_curved_further_face_is_held_by_its_enclosed_distance() {
 /// of `flat` planes and the others nets, and its apex edges rounded `r`: whether one ball is found
 /// there, and the ball's centre.
 fn apex_ball(base: [[f64; 3]; 4], order: [usize; 4], flat: &[usize], r: f64) -> Option<Vec3> {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    apex_within(base, order, flat, r, &mut budget, &stop).map(Result::unwrap)
+}
+
+/// [`apex_ball`] with the corner read on `budget` and `stop`.
+fn apex_within(
+    base: [[f64; 3]; 4],
+    order: [usize; 4],
+    flat: &[usize],
+    r: f64,
+    budget: &mut Budget,
+    halt: &Stop,
+) -> Option<Result<Vec3, BodyqError>> {
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-    use scx_num::budget::{Budget, Stop};
     use scx_num::vector3d::Point3;
     let doc = scx_brep::Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -325,8 +339,8 @@ fn apex_ball(base: [[f64; 3]; 4], order: [usize; 4], flat: &[usize], r: f64) -> 
     else {
         panic!("no apex");
     };
-    let found = super::Faces::of(&body, &plan, &asks, corner)?;
-    Some(found.ball().unwrap().0)
+    let found = super::Faces::of(&body, &plan, &asks, corner, budget, halt)?;
+    Some(found.map(|f| f.ball().unwrap().0))
 }
 
 /// Row `PF7984`, t2 1247Y: a square pyramid's sides, one leaning a little more, so that the ball
@@ -374,6 +388,47 @@ fn a_ball_whose_foot_is_off_its_face_is_not_taken() {
         assert!(apex_ball(base, order, &[], 1.0).is_some(), "{order:?}");
         assert!(apex_ball(base, order, &[], 1.5).is_none(), "{order:?}");
     }
+}
+
+/// Row `PF9898`: the corner is read on the caller's budget and stop. Where every foot is on its
+/// face, a budget that runs out anywhere on the way is the answer, never another corner; a foot
+/// read off its face says so though nothing is left to read the feet after it.
+#[test]
+fn a_corner_not_read_out_is_not_another_corner() {
+    let base = [
+        [1.0, -1.0, -1.0],
+        [1.0, 1.0, -1.0],
+        [-20.0, 20.0, -20.0],
+        [-20.0, -20.0, -20.0],
+    ];
+    let spent = |limit| Some(Err(BodyqError::Exhausted { limit }));
+    let mut cut_short = 0;
+    for order in orders() {
+        let read = |r: f64, limit: u64| {
+            let mut budget = Budget::new(limit);
+            let got = apex_within(base, order, &[], r, &mut budget, &Stop::new());
+            (got, budget.used())
+        };
+        let (held, work) = read(1.0, u64::MAX);
+        assert!(matches!(held, Some(Ok(_))), "{order:?}");
+        // well inside the 100000 units each foot had of its own before
+        assert!(work < 10_000, "{work}");
+        for limit in [0, work / 4, work / 2, 3 * (work / 4), work - 1] {
+            assert_eq!(read(1.0, limit).0, spent(limit), "{order:?}");
+        }
+        assert_eq!(read(1.0, work).0, held);
+        let (off, enough) = read(1.5, u64::MAX);
+        assert_eq!(off, None, "{order:?}");
+        assert_eq!(read(1.5, enough).0, None, "{order:?}");
+        assert_eq!(read(1.5, enough - 1).0, spent(enough - 1), "{order:?}");
+        cut_short += u32::from(enough < work);
+        let stop = Stop::new();
+        stop.set();
+        let halted = apex_within(base, order, &[], 1.0, &mut Budget::unlimited(), &stop);
+        assert_eq!(halted, Some(Err(BodyqError::Cancelled)));
+    }
+    // in some orders feet are left unread past the one that is off its face
+    assert!(cut_short > 0);
 }
 
 /// A round on the parabola `(t, t^2, 0)` over `over`, its vertex at the end `from`.

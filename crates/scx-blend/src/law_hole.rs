@@ -34,13 +34,14 @@
 // `!(gap <= tol)` refuses a NaN gap too
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use scx_bodyq::BodyqError;
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 use std::sync::Arc;
 
 use scx_curve::{Curve, Line};
-use scx_make::{Neighbour, PatchSide, n_sided_tangent};
-use scx_num::budget::{Budget, Stop};
+use scx_make::{Neighbour, PatchError, PatchSide, n_sided_tangent};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -60,7 +61,8 @@ use crate::setback::{
 
 /// The hole of the law corner `corner` (module docs): `None` where the corner is not three
 /// linear law rounds (or radii beside a law) between planes with every crossing inside its
-/// edges, or is [`crate::law_ball`]'s or [`crate::law_coons`]'s.
+/// edges, or is [`crate::law_ball`]'s or [`crate::law_coons`]'s. The caller asks first whether it
+/// is [`crate::corner::quadric_ball`]'s.
 ///
 /// # Errors
 ///
@@ -74,7 +76,6 @@ pub(crate) fn law_hole(
     corner: &Corner,
 ) -> Result<Option<SetbackHole>, HoleError> {
     if crate::law_ball::takes(body, plan, asks, corner)
-        || crate::corner::quadric_ball::takes_laws(body, plan, asks, corner)
         || crate::law_coons::takes(body, plan, asks, corner)
     {
         return Ok(None);
@@ -342,6 +343,15 @@ pub(crate) fn law_fill(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<CornerFill>, FillError> {
+    match crate::corner::quadric_ball::takes_laws(body, plan, asks, corner, budget, stop) {
+        Ok(false) => {}
+        Ok(true) => return Ok(None),
+        Err(BodyqError::Exhausted { limit }) => {
+            return Err(FillError::Patch(PatchError::Exhausted(Exhausted { limit })));
+        }
+        Err(BodyqError::Cancelled) => return Err(FillError::Patch(PatchError::Stopped)),
+        Err(cause) => return Err(FillError::BallUnread(cause)),
+    }
     let Some(hole) = law_hole(body, plan, asks, corner)? else {
         return Ok(None);
     };
@@ -434,12 +444,12 @@ pub(crate) fn hole_fill(
                 t.outer
                     .get(k)
                     .map(|j| j.edges.to_vec())
-                    .ok_or(FillError::Patch(scx_make::PatchError::Defect {
+                    .ok_or(FillError::Patch(PatchError::Defect {
                         why: "a side's join",
                     }))?,
             );
             bounds.push(t.fill.sides.get(k).copied().ok_or(FillError::Patch(
-                scx_make::PatchError::Defect {
+                PatchError::Defect {
                     why: "a side's bound",
                 },
             ))?);
