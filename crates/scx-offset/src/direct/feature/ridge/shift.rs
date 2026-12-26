@@ -9,7 +9,7 @@ use super::{
 };
 use crate::direct::{end::scan, parallel_target};
 use crate::thin::outward_plane;
-use scx_num::math::Affine;
+use scx_num::math::{Affine, Vec3};
 use std::collections::BTreeMap;
 
 type Walls = BTreeMap<FaceId, Surface>;
@@ -262,6 +262,86 @@ fn measured_lines(
         .map(|(b, c)| Done::new(b, c, Report::empty(0))))
 }
 
+/// The walls to move on the healed stock. The ball may have parted a wall
+/// into pieces that are one face there: all of them are picked and go to one
+/// plane, or the edit is not this one. A pick of one piece leaves a step.
+fn whole(
+    base: &Done<Moved>,
+    mut walls: Walls,
+    pay: &mut dyn FnMut() -> Option<()>,
+) -> Option<Walls> {
+    for merge in &base.changes.faces.merged {
+        pay()?;
+        let to = walls.get(&merge.survivor).cloned();
+        for piece in &merge.absorbed {
+            pay()?;
+            match (&to, walls.remove(piece)) {
+                (None, None) => {}
+                (Some(to), Some(own)) if parallel_target(&base.body, &own, to, Vec3::ZERO) => {}
+                _ => return None,
+            }
+        }
+        if to.is_some() && !merge.taken.is_empty() {
+            return None;
+        }
+    }
+    for &i in walls.keys() {
+        pay()?;
+        base.body.face(i)?;
+    }
+    Some(walls)
+}
+
+/// Whether the convex `stock` keeps its corners and their walls where the
+/// walls of `with` go to their planes. Each corner a moved wall takes along
+/// is of three planes, and in its new place inside every other one. Then
+/// the moved stock has the same ridges: from each corner they lead to the
+/// same neighbours. Where a wall or a ridge would go, the healed stock
+/// cannot be moved, and the edit of the body as it is may still be.
+fn stands(stock: &Brep, with: &Walls, pay: &mut dyn FnMut() -> Option<()>) -> Option<()> {
+    let zone = stock.resolution().zone().mm();
+    let mut planes = BTreeMap::new();
+    for f in stock.faces() {
+        pay()?;
+        let (p, n) = outward_plane(f)?;
+        let p = match with.get(&f.id()) {
+            Some(Surface::Plane(to)) => to.frame().origin(),
+            _ => p,
+        };
+        planes.insert(f.id(), (p, n));
+    }
+    for v in stock.vertices() {
+        let mut at = std::collections::BTreeSet::new();
+        for e in v.edges() {
+            pay()?;
+            at.extend(e.fins().map(|f| f.face));
+        }
+        let corner = if at.iter().any(|f| with.contains_key(f)) {
+            let own: Vec<_> = at.iter().filter_map(|f| planes.get(f)).collect();
+            let &[&(p, a), &(q, b), &(r, c)] = own.as_slice() else {
+                return None;
+            };
+            // From the old corner, so that its distance from the origin
+            // does not round the new one.
+            let o = v.point();
+            let sum = b.cross(c) * (p - o).dot(a)
+                + c.cross(a) * (q - o).dot(b)
+                + a.cross(b) * (r - o).dot(c);
+            o + sum * (1. / a.dot(b.cross(c)))
+        } else {
+            v.point()
+        };
+        for (f, &(p, n)) in &planes {
+            pay()?;
+            let inside = (corner - p).dot(n) < -zone;
+            if !at.contains(f) && !inside {
+                return None;
+            }
+        }
+    }
+    Some(())
+}
+
 pub(super) fn recut(
     body: &Brep,
     ids: &[FaceId],
@@ -283,21 +363,12 @@ pub(super) fn recut(
     };
     let Some((base, with)) = scan(cx, budget, |pay| {
         let base = super::stock(&checked.body, id, doc, pay)?;
-        // A pick of one island cannot speak for a whole healed plane.
-        for merge in &base.changes.faces.merged {
-            pay()?;
-            if walls.contains_key(&merge.survivor) {
-                return None;
-            }
-        }
-        for i in walls.keys() {
-            pay()?;
-            base.body.face(*i)?;
-        }
+        let with = whole(&base, walls, pay)?;
         if !crate::polygons::convex(&base.body) {
             return None;
         }
-        Some((base, walls.into_iter().collect::<Vec<_>>()))
+        stands(&base.body, &with, pay)?;
+        Some((base, with.into_iter().collect::<Vec<_>>()))
     })?
     else {
         return Ok(None);
