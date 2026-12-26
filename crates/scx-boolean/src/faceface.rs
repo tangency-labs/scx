@@ -9376,6 +9376,7 @@ fn pairs<'o>(
             [&found.points, added],
             &near,
             &of,
+            &out.sections,
             &found.spans,
             worst,
             budget,
@@ -12236,9 +12237,9 @@ fn window_leaves(
 }
 
 /// The stretches beside a small-angle crossing (`PF1074`): where a merged point `near` lists
-/// is an edge of one face of `of` crossing the other face at under about 7 degrees (the
-/// sine of the angle at most `2 / OBLIQUE`, the angle an oblique cut reads), and the edge
-/// stays within the
+/// is an edge of one face of `of` crossing the other face, inside it or on an edge of its
+/// boundary, at under about 7 degrees (the sine of the angle at most `2 / OBLIQUE`, the angle
+/// an oblique cut reads), and the edge stays within the
 /// coincidence of that face's surface from the crossing to the next point on the edge, either
 /// way, the window between the two lies on the face as a span does.
 ///
@@ -12259,6 +12260,7 @@ fn crossing_runs(
     points: [&[Point]; 2],
     near: &[usize],
     of: &[Of<'_>; 2],
+    sections: &[Section],
     spans: &[Span],
     acc: Option<Accuracy>,
     budget: &mut Budget,
@@ -12270,19 +12272,30 @@ fn crossing_runs(
             continue;
         };
         let [oa, ob] = *of;
+        let pair = [oa.face.id(), ob.face.id()];
         for (mine, other) in [(oa, ob), (ob, oa)] {
             let side = mine.side;
-            let crossing =
-                q.on.get(usize::from(other.side == Side::B))
-                    .into_iter()
-                    .flatten()
-                    .find_map(|o| match *o {
-                        On::Face { face, uv } if face == other.face.id() => Some(uv),
-                        _ => None,
-                    });
-            let Some(uv) = crossing else {
-                continue;
+            // Inside the other face, or on an edge of its boundary (PF9899: a crease crosses a
+            // round within the coincidence of the round's own tangent edge, and ends 2.6e-5 on,
+            // 5e-10 off the round). There only a window that a kept section of the two faces
+            // runs along from end to end is asked: the edge and the section are one place
+            // between the same two points, and the edge stands for it. Any other window on the
+            // boundary is what the boundary's own edge is read to.
+            let theirs = q.on.get(usize::from(other.side == Side::B));
+            let uv = theirs.into_iter().flatten().find_map(|o| match *o {
+                On::Face { face, uv } if face == other.face.id() => Some(uv),
+                _ => None,
+            });
+            let on_rim = || {
+                let mut rim = other.face.loops().flat_map(scx_brep::Loop::uses);
+                rim.any(|u| {
+                    let of = |o: &On| matches!(*o, On::Edge { edge, .. } if edge == u.edge().id());
+                    theirs.into_iter().flatten().any(of)
+                })
             };
+            if uv.is_none() && !on_rim() {
+                continue;
+            }
             let edges = q.on.get(usize::from(side == Side::B)).into_iter().flatten();
             for &on in edges {
                 let On::Edge { edge: e, t: tq } = on else {
@@ -12310,9 +12323,27 @@ fn crossing_runs(
                 let Some(at) = cuts.iter().position(|&(_, j)| j == i) else {
                     continue;
                 };
+                let before = at.checked_sub(1).and_then(|b| cuts.get(b));
+                let next = || before.into_iter().chain(cuts.get(at + 1));
+                let on_other = |j: usize| {
+                    let doubled = uv.is_some()
+                        || sections.iter().any(|s| {
+                            s.faces == pair && s.ends.is_some_and(|x| x == [i, j] || x == [j, i])
+                        });
+                    let n = merged(points, j).filter(|_| doubled);
+                    n.filter(|n| touches(other, &n.on))
+                };
+                // perf: a crossing on the face's rim takes a foot only beside such a section
+                if !next().any(|&(_, j)| on_other(j).is_some()) {
+                    continue;
+                }
                 // A small angle only, as an oblique cut reads one ([`OBLIQUE`]: about 7
                 // degrees); at a steeper crossing a window within reach is a speck by the
                 // crossing, which the touch rules read.
+                let uv = match uv {
+                    Some(uv) => uv,
+                    None => face_foot(other.face, other.side, q.at, budget, stop)?.uv,
+                };
                 let (Some(dir), Some(normal)) = (
                     curve.tangent_dir(tq, Approach::Above),
                     other.face.surface().normal(uv, [Approach::Above; 2]),
@@ -12322,14 +12353,10 @@ fn crossing_runs(
                 if dir.as_vec().dot(normal.as_vec()).abs() * OBLIQUE > 2.0 {
                     continue;
                 }
-                let before = at.checked_sub(1).and_then(|b| cuts.get(b));
-                for &(tn, j) in before.into_iter().chain(cuts.get(at + 1)) {
-                    let Some(n) = merged(points, j) else {
+                for &(tn, j) in next() {
+                    let Some(n) = on_other(j) else {
                         continue;
                     };
-                    if !touches(other, &n.on) {
-                        continue;
-                    }
                     // The ends' slack is the gap each end's vertex will record ([`held_gap`]):
                     // a point at an operand vertex keeps that vertex's own record, not its
                     // gap (PF2749: a bore's seam vertex 6e-6 off its hole stretched a window
