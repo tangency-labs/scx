@@ -5127,7 +5127,9 @@ pub(crate) fn blend_kept(
         // round leaves of the tool, not by the faces that show once it is united: two that only
         // touch along a line or in a point may show as one face.
         // perf: SD442: the cells of the round and the tool for each boss, about one Boolean; where
-        // there are several, one Boolean more to part the tool
+        // there are several, one Boolean more to part the tool. The whole blend, before and after, in
+        // instructions under Sample (Prove): the user's cone r 8 153M to 220M (222M to 362M), and where
+        // there are two, r 15.4, 381M to 1778M (965M to 4257M); an upright post r 8 131M to 190M
         let round = rounded.as_ref().unwrap_or(&at);
         let (places, spent) = places_of(round, &tool.body, cx)
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
@@ -5304,7 +5306,9 @@ pub(crate) fn blend_kept(
         // its mouth, and that stays (row PF9565)
         // perf: SD442: one Boolean more for each cut, to part what the prism takes. Not by the cells, as
         // a boss's: the prism's sides may graze the cut's own walls, and cells that keep both walls there
-        // have no order about their edge
+        // have no order about their edge. The whole blend, before and after, under Sample (Prove): a hole
+        // under a leaning wall r 6 206M to 334M (357M to 551M), r 9 352M to 1246M (797M to 2400M); a bore
+        // at 30 degrees out through the wall r 3.5 367M to 748M (548M to 1159M)
         let taken = boolean(&tool.body, &at, BooleanOp::Intersect, cx)
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
         work += tool.report.work + taken.report.work;
