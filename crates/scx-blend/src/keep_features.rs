@@ -5790,11 +5790,7 @@ fn travel(
         };
         charge(u64::try_from(bound.pieces).unwrap_or(u64::MAX))?;
         sum = round_up(sum + bound.upper);
-        // as it may not be told: a sum that is no number is no bound
-        if !matches!(
-            sum.partial_cmp(&limit),
-            Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
-        ) {
+        if sum.is_nan() || sum > limit {
             return Ok(None);
         }
         lo = to;
