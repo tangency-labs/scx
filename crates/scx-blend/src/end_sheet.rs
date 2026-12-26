@@ -58,7 +58,9 @@
 //! exact rail owes what the run owes ([`crate::Run::sampled`]). The surface is read as no other
 //! kind.
 
+use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -546,10 +548,15 @@ pub(crate) fn first_exit(
     }))
 }
 
-/// Row `PF9698`: where support `s`'s rail crosses the cylinder `c`, proved to cross it once and no
-/// more between its parameters `inside` and `out`, from the side `edge` (the edge's middle) is on
-/// to the other, `clear` or more off it at both ends; the rail is known to `clear` between them.
-/// `None` where that is not proved.
+/// Row `PF9698`: rail parameters that hold the place where support `s`'s stored rail crosses the
+/// cylinder `c`, the one next to `inside` first, where it is proved to cross it once and no more
+/// between its parameters `inside` and `out`, from the side `edge` (the edge's middle) is on to the
+/// other. `None` where that is not proved.
+///
+/// The rail is known to `clear`: at the two parameters given back all of that is proved on the kept
+/// side and on the other, so a rail that near the stored one crosses between them too (how often is
+/// said of the stored one alone). They are narrowed on those proofs only, so where the rail is
+/// shallow, or rounding is coarse, they stay as far apart as the place is unknown.
 ///
 /// The height is the distance from the axis less the radius, read on the whole cylinder: no
 /// graph is wanted, and no part of the wall is left out. The rail is walked in pieces that share
@@ -568,7 +575,7 @@ pub(crate) fn crosses_once(
     c: &scx_surface::Cylinder,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<f64>, Missed> {
+) -> Result<Option<[f64; 2]>, Missed> {
     let (o, z) = (c.frame().origin(), ivl(c.frame().z().into()));
     let radius = Ivl::from(c.radius().mm());
     // from the axis square to it, and the height there
@@ -619,23 +626,92 @@ pub(crate) fn crosses_once(
         ahead.push(([m, b], halved + 1));
         ahead.push(([a, m], halved + 1));
     }
-    // the stored rail's place, by the side of the middle as read
-    let (mut a, mut b) = (inside, out);
-    loop {
-        let m = 0.5 * (a + b);
-        if m == a || m == b {
-            return Ok(Some(m));
-        }
-        budget.charge(1).map_err(Missed::Exhausted)?;
-        let p = s.surface().point(s.rail().point(m)) - o;
-        let axis: Vec3 = c.frame().z().into();
-        let far = (p - axis * p.dot(axis)).length();
-        if (far > c.radius().mm()) == kept {
-            a = m;
-        } else {
-            b = m;
+    // the place, from either side, on proved sides alone
+    let (mut before, mut after) = (inside, out);
+    for near in [true, false] {
+        let mut open = if near { after } else { before };
+        for _ in 0..STEPS {
+            stop.check().map_err(|_| Missed::Stopped)?;
+            budget.charge(1).map_err(Missed::Exhausted)?;
+            let from = if near { &mut before } else { &mut after };
+            let m = 0.5 * (*from + open);
+            if m == *from || m == open {
+                break;
+            }
+            if at(m) == Some(near == kept) {
+                *from = m;
+            } else {
+                open = m;
+            }
         }
     }
+    Ok(Some([before, after]))
+}
+
+/// The edge an end face has on a rail's support: its curve, the stretch of it, and whether its far
+/// end, the one that is not the blend's, is at the stretch's upper parameter.
+pub(crate) type OwnEdge<'a> = (&'a Curve, Extent1d, bool);
+
+/// Row `PF9698`: whether support `s`'s rail is ended by the cylinder `c`: it is proved to cross `c`
+/// once ([`crosses_once`], whose arguments these are), and not past the far end of the end face's
+/// own edge on the support, where another face goes on from the cylinder and ends the rail.
+///
+/// The crossing lies on the curve that edge is a stretch of: on a plane the section of the cylinder,
+/// however the edge is written, and on any other support the edge's own line, circle or ellipse. All
+/// of the rail, with what it is known to, over the
+/// parameters that hold the crossing is proved behind the section of the edge at its far end, square
+/// to it there. Behind it a line has the ray, and a circle or an ellipse the arc, that runs back from
+/// the far end along the edge and on past the blend's end, and nothing that goes on from the far end:
+/// so the crossing is on the edge, or on the cylinder carried on at the blend's own end. `false` where
+/// that is not proved: the parameters reach over the far end, the crossing is more than that arc back,
+/// it is not shown to be on this curve, or the edge is a spline on a support that is not a plane.
+///
+/// # Errors
+///
+/// Those of [`crosses_once`].
+pub(crate) fn ends_on_cylinder(
+    s: &Support,
+    ts: [f64; 2],
+    (middle_of_edge, clear): (Point3, f64),
+    c: &scx_surface::Cylinder,
+    (curve, over, far_up): OwnEdge<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Missed> {
+    let conic = matches!(curve, Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_));
+    if !conic && !matches!(s.surface(), Surface::Plane(_)) {
+        return Ok(false);
+    }
+    let Some([a, b]) = crosses_once(s, ts, (middle_of_edge, clear), c, budget, stop)? else {
+        return Ok(false);
+    };
+    let (t, side) = if far_up {
+        (over.max(), Approach::Below)
+    } else {
+        (over.min(), Approach::Above)
+    };
+    let (Some((p, _)), Some(way)) = (rail_over(s, a, b), curve.tangent_dir(t, side)) else {
+        return Ok(false);
+    };
+    let past = along(way.into(), p - ivl(curve.point(t) - Point3::ORIGIN));
+    let past = wider(if far_up { past } else { -past }, clear);
+    // the curve itself, not another the cylinder has on the support: on a plane along the axis the
+    // second ruling
+    let reach = extent(p) + 2.0 * clear;
+    let near = if let Surface::Plane(on) = s.surface() {
+        let axis: Vec3 = c.frame().z().into();
+        let off = middle(p) - curve.point(t);
+        axis.dot(on.frame().z().into()).abs() > 1e-9
+            || (off - axis * off.dot(axis)).length() <= reach
+    } else {
+        match curve.invert_within(middle(p), None, budget, stop) {
+            Ok(Inversion::Inside(x)) => x.distance <= reach,
+            Err(CurveError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(Missed::Stopped),
+            Ok(Inversion::Outside(_)) | Err(_) => false,
+        }
+    };
+    Ok(near && (-past).is_positive())
 }
 
 /// The side of the sheet a height is proved on: whether it is above.
@@ -836,6 +912,8 @@ mod tests {
     use scx_surface::{Plane, Surface};
 
     use super::{Sheet, SheetExit, crosses_once, first_exit};
+    use scx_curve::{Circle, Curve, Line};
+    use scx_num::extent1d::Extent1d;
 
     /// Where everything is moved by `by`.
     fn moved(p: Point3, by: Vec3) -> Point3 {
@@ -936,14 +1014,71 @@ mod tests {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             crosses_once(&s, [0.0, 1.0], from, &wall, &mut budget, &stop).unwrap()
         };
-        // at 4 of the 9 along it, and of the 9 back
-        let at = |t: Option<f64>, x: f64| (t.unwrap() - x / 9.0).abs() < 1e-12;
+        // held about 4 of the 9 along it, and 5 of the 9 back, as near as the rail is known
+        let at = |held: Option<[f64; 2]>, x: f64| {
+            let [a, b] = held.unwrap();
+            a < x / 9.0 && x / 9.0 < b && b - a < 1e-5
+        };
         assert!(at(once([0.0, 3.0], [9.0, 3.0], 1e-5), 4.0));
         assert!(at(once([9.0, 3.0], [0.0, 3.0], 1e-5), 5.0));
         assert_eq!(once([-9.0, 3.0], [9.0, 3.0], 1e-5), None);
         assert_eq!(once([0.0, 5.5], [9.0, 5.5], 1e-5), None);
         assert_eq!(once([0.0, 3.0], [3.9, 3.0], 1e-5), None);
         assert_eq!(once([0.0, 0.0], [5.0 + 1e-6, 0.0], 1e-5), None);
+    }
+
+    /// The rail from `a` to `b` in the plane with the frame `on`, ended or not by the cylinder of
+    /// radius 5 about the axis `axis`, whose edge on that plane is `own`.
+    fn ended(on: Frame, [a, b]: [[f64; 2]; 2], axis: Frame, own: super::OwnEdge<'_>) -> bool {
+        let line = Line2::new(Point2::new(a[0], a[1]), Vec2::new(b[0] - a[0], b[1] - a[1]));
+        let plane = Arc::new(Surface::Plane(Plane::new(on)));
+        let s = Support::new(plane, Side::Front, Curve2::Line(line.unwrap()));
+        let wall = scx_surface::Cylinder::new(axis, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let from = (at(&s, 0.0), 1e-5);
+        super::ends_on_cylinder(&s, [0.0, 1.0], from, &wall, own, &mut budget, &stop).unwrap()
+    }
+
+    /// Row `PF9698` (review 1319M): the end face's edge is 0.4995 long from the blend's end. A rail
+    /// that crosses the cylinder on it, or before it, is ended there; one that crosses past its far
+    /// end is not, nor one so shallow that where it crosses is not known to be short of it. The same
+    /// near the origin and 2^30 out, where a point read off the rail is on the cylinder 0.001 too soon.
+    #[test]
+    fn a_rail_past_the_far_end_of_a_cylinders_edge_is_not_ended_there() {
+        for h in [0.0, f64::from(1_u32 << 30)] {
+            let on = Frame::new(Point3::new(h, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap();
+            let axis = Frame::new(Point3::new(h - 5.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            for up in [true, false] {
+                let way = if up { Vec3::Z } else { -Vec3::Z };
+                let edge = Curve::Line(Line::new(Point3::new(h, 0.0, 0.0), way).unwrap());
+                let over = if up { [0.0, 0.4995] } else { [-0.4995, 0.0] };
+                let over = Extent1d::new(over[0], over[1]).unwrap();
+                let ends = |rail| ended(on, rail, axis, (&edge, over, up));
+                let across = |z: f64| ends([[2.0, z - 0.1], [-2.0, z + 0.1]]);
+                assert!(across(0.3) && across(0.499) && across(-0.2), "{h} {up}");
+                assert!(!across(0.5) && !across(0.6) && !across(3.0), "{h} {up}");
+                // crosses at 0.5
+                assert!(!ends([[0.000_05, 0.0], [-0.000_05, 1.0]]), "{h} {up}");
+            }
+        }
+    }
+
+    /// Row `PF9698` (review 1319M): on an arc of 100 degrees the crossing may be anywhere up to half
+    /// a turn back from the far end: on the arc, or on the circle carried on at the blend's end. At
+    /// -100 degrees it is nearer that end, but no more than 160 past the far one.
+    #[test]
+    fn a_rail_round_a_cylinder_from_its_arc_is_not_ended_there() {
+        let flat = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let circle =
+            Curve::Circle(Circle::new(flat, Length::from_mm(5.0), Sense::Forward).unwrap());
+        let arc = Extent1d::new(0.0, 100.0_f64.to_radians()).unwrap();
+        let ends = |degrees: f64| {
+            let (y, x) = degrees.to_radians().sin_cos();
+            let rail = [[3.0 * x, 3.0 * y], [7.0 * x, 7.0 * y]];
+            ended(flat, rail, flat, (&circle, arc, true))
+        };
+        assert!([-79.0, -10.0, 50.0, 99.0].into_iter().all(ends));
+        assert!(![101.0, 180.0, 230.0, 260.0].into_iter().any(ends));
     }
 
     /// Row `PF7438`: a rail along `z = 0.1 - 0.2 x` meets the bowed end `z = 0.1 x^2` at

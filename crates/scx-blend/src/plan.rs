@@ -7548,10 +7548,9 @@ fn cut_at_seam(
 /// rail's first crossing of it between the two proved on the net ([`crate::runout::exit_net`]).
 /// Else, row `PF1160`, where it lies past
 /// the continuation of a tangent seam between its support and `F` ([`past_tangent_seam`]).
-/// Else, row `PF9698`, where `F` is a cylinder the rail is proved to cross once between the two
-/// ([`crate::end_sheet::crosses_once`]), on the edge `F` has on the
-/// rail's support or on `F` carried on past `v`, not past that edge's far end, and the other rail
-/// (of `leaves`) leaves onto `F` too.
+/// Else, row `PF9698`, where `F` is a cylinder the rail is proved to cross once between the two, not
+/// past the far end of the edge `F` has on the rail's support ([`crate::end_sheet::ends_on_cylinder`]),
+/// and the other rail (of `leaves`) leaves onto `F` too.
 /// `None` where neither.
 ///
 /// # Errors
@@ -7664,53 +7663,35 @@ fn past_end_face(
         && l.contact().is_none()
         && let Some(s) = run.blend().supports().get(l.rail())
     {
+        // the end face's own edge on this support
         let own = supports
             .get(l.rail())
             .and_then(|k| sides.iter().find(|(x, _)| x == k))
             .and_then(|(_, x)| body.edge(*x));
-        let on = if l.end() == 0 { hi } else { lo };
-        let clear = run.bound().max(l.bound()) + tol;
-        let ts = [interval.mid(), on];
-        let mid = (curve.point(interval.mid()), clear);
-        match crate::end_sheet::crosses_once(s, ts, mid, c, budget, stop) {
-            Ok(Some(t)) => {
-                // on the end face's own edge on this support, or on the cylinder carried on
-                // past the vertex. Past that edge's far end another face goes on from the
-                // cylinder, and the rail ends on that one
-                let at = s.surface().point(s.rail().point(t));
-                let own = own.and_then(|x| {
-                    let far = x.ends().into_iter().find(|&w| w != v)?;
-                    let EdgeShape::Curve { curve, interval } = x.shape() else {
-                        return None;
-                    };
-                    Some((curve, interval, body.vertex(far)?.point()))
-                });
-                let ends_there = match own {
-                    Some((curve, over, far)) => {
-                        match curve.invert_within(at, Some(over), budget, stop) {
-                            Ok(scx_curve::Inversion::Inside(x)) => x.distance <= clear,
-                            Ok(scx_curve::Inversion::Outside(_)) => {
-                                (at - vertex.point()).length() < (at - far).length()
-                            }
-                            Err(scx_curve::CurveError::Exhausted(x)) => {
-                                return Err(PlanError::Exhausted(x));
-                            }
-                            Err(scx_curve::CurveError::Stopped) => return Err(PlanError::Stopped),
-                            Err(_) => false,
-                        }
-                    }
-                    None => false,
-                };
-                if ends_there {
+        if let Some(own) = own
+            && let EdgeShape::Curve {
+                curve: side,
+                interval: over,
+            } = own.shape()
+            && let [start, end] = own.ends()
+            && (start == v) != (end == v)
+        {
+            let on = if l.end() == 0 { hi } else { lo };
+            let clear = run.bound().max(l.bound()) + tol;
+            let ts = [interval.mid(), on];
+            let mid = (curve.point(interval.mid()), clear);
+            let own = (side, *over, start == v);
+            match crate::end_sheet::ends_on_cylinder(s, ts, mid, c, own, budget, stop) {
+                Ok(true) => {
                     return Ok(Retried {
                         value: Some(Past::Cylinder),
                         retried: seam.retried,
                     });
                 }
+                Ok(false) => {}
+                Err(crate::runout::Missed::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+                Err(_) => return Err(PlanError::Stopped),
             }
-            Ok(None) => {}
-            Err(crate::runout::Missed::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
-            Err(_) => return Err(PlanError::Stopped),
         }
     }
     Ok(Retried {
@@ -7753,7 +7734,7 @@ enum Past {
     /// Past the end face's surface (row `BL23`): a plane as written, or a net, with the rail's
     /// proved first crossing of it (row `PF7438`, [`crate::runout::exit_net`]).
     EndFace(Option<Arc<crate::end_sheet::SheetExit>>),
-    /// Past a cylinder the rail crosses once ([`crate::end_sheet::crosses_once`], row `PF9698`).
+    /// Past a cylinder that ends the rail ([`crate::end_sheet::ends_on_cylinder`], row `PF9698`).
     Cylinder,
     /// Past a tangent seam's continuation on its support ([`past_tangent_seam`], row `PF1160`).
     Seam,
