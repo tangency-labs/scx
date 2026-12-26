@@ -146,3 +146,24 @@ fn an_enclosed_void_is_not_an_exterior_anchor() -> Result<(), Error> {
     );
     Ok(())
 }
+
+#[test]
+fn a_proved_meridian_keeps_cell_refinement_after_step_import() -> Result<(), Error> {
+    use scx_field::Aabb;
+
+    // The distant pocket's meridian ends on a pole. Its exact endpoint
+    // proof permits refinement near three equally close planar faces.
+    let solid = round_trip(7., 2.5, 8.)?;
+    let cell = Aabb {
+        min: [0.875; 3],
+        max: [1.125; 3],
+    };
+    let range = solid
+        .cell_report(cell, &mut Budget::unlimited(), &Stop::new())?
+        .range;
+    assert!(
+        range.lo <= -1.125 && range.hi >= -0.875 && range.hi < -0.87,
+        "{range:?}"
+    );
+    Ok(())
+}

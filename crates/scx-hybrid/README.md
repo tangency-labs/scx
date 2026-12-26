@@ -84,6 +84,71 @@ The STEP reader belongs higher in the workspace layers. Resolve assembly placeme
 
 Positive clearance expands the keep-out. `Registry::inside_keepout` uses only conservative intervals. Contact or overlapping error bands produce `Unknown`. Positive values at a few sample points cannot establish global clearance.
 
+## Bounds over a cell
+
+Use `BrepSolid::cell_report(cell, &mut budget, &stop)` to spend additional
+work on a local `Aabb`. The closed signed `range` is in mm, negative inside.
+A zero crossing alone does not establish contact. The field graph and
+`distance_range_with` keep their usual one-unit native enclosure.
+
+Registration rejects unproved procedural trims. A spherical trim without
+the [point query's domain proof](#undecided-distances) disables local
+refinement. The cell report then uses only the broad body box, expanded
+to include the entire sphere. This costs one unit and gives no separable
+padding.
+
+`padding` is the largest one-sided margin used by an analytic bound that
+tightened the range. This is the resolution for recognized primitives or
+the resolution plus recorded rim accuracy for a retained patch or edge.
+`None` means only already-expanded boxes supplied the bounds. Intersection
+can clip either end, so never subtract the margin from the result.
+
+Choose a stopping rule that accounts for this margin and a minimum cell
+size. For a plane normal to a cube's diagonal the signed support distance
+already spans the diagonal. Padding both ends can keep the range wider
+than the diagonal at **every** subdivision depth.
+
+On a general body, the report intersects the default enclosure with
+independent bounds on the stored geometry. It excludes source-file,
+recognition and placement differences.
+
+- Each face box also encloses its edges and their end vertices, including
+  their own accuracy records. The farthest separation from each face or
+  vertex box bounds the distance magnitude above. The least gap over all
+  face boxes bounds it below. If every point can reach infinity along a
+  common coordinate direction without meeting a face box, the entire cell
+  is outside.
+- For up to four faces with the smallest box gaps below the current upper
+  bound on magnitude, the query tries to prove that every orthogonal foot
+  survives trimming. It uses the actual span vectors of oblique planes.
+  A circular cylinder requires a signed coordinate frame. A full turn
+  requires proof that no trim cuts the open strip of heights in question.
+  A partial turn uses the cylinder's rational arc parameters.
+- A retained patch bounds the magnitude above. If every rival is farther
+  from the cell than the centre is from the patch, the centre's normal
+  segment is clear. Paths to that segment within the cell can cross only
+  the retained surface. Its outward orientation gives the sign on each
+  side. A rival can reduce the magnitude elsewhere but cannot take it
+  below the least distance to that support on the cell.
+- For a missing projection, admitted feet on straight and circular edges
+  can still improve the upper bound.
+- If the sign remains open and every face box has a positive gap, the
+  entire cell lies in one region. A definite region classification at the
+  centre gives its sign. An inconclusive classification leaves the range
+  open. No numerical distance at the centre serves as an endpoint.
+
+Recognized primitives and snapshots without complete face boxes keep
+the original enclosure. Otherwise the caller pays one unit per face
+box and vertex, then one per attempted face and per rim use on that face.
+An unproved projection adds one more unit per use for the edge search.
+Classifying the centre costs one unit plus the classifier's metered work.
+Cancellation, exhaustion and numerical failure discard the report.
+
+Run `cargo test --locked -p scx-hybrid --lib native::tests::cells -- --nocapture`
+to reproduce the [drilled plate check](src/native/tests/cells.rs). It
+checks 27 locations per cube against the dimensions of a plate with
+64 through bores and counts widths no greater than the cube diagonal.
+
 ## Undecided distances
 
 The snapshot checks all spherical trims once for point queries.

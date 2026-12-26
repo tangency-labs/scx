@@ -6,7 +6,7 @@ use scx_planar::{Region, Segment};
 // Extrude a semicircle and its diameter in the XY plane along +Z.
 // The planar seat is at y=0. Points below it project outside the curved
 // trim, so its boundary search alone gives only an upper estimate.
-fn half_disk() -> Result<BrepSolid, Error> {
+pub(super) fn half_disk() -> Result<BrepSolid, Error> {
     let doc = Document::default();
     let (a, b) = (Point2::new(5., 0.), Point2::new(-5., 0.));
     let region = Region::new(
