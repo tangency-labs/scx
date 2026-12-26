@@ -171125,6 +171125,9 @@ kept, silently, with the corner outside the bar.
 - The distance is the one from the stored axis, `|(p - o) x z|^2 / z.z` in intervals (`NurbsCurve::axis_sq_range` for a
   net). Read along the frame's X and Y, an X that leans within the frame's tolerance (8 epsilon) hid 3e-5 at 2^34 up
   the axis (review 1322J).
+- An edge on a net that is run on may start one number before a knot of its curve. The piece between was looked up by its
+  middle, which rounds onto the knot, was not enclosed, and flats that still meet in the bar were refused. A piece is
+  looked up by its lower end now (`piece_span`).
 - That reads every edge between two planes or nets of a bar next to a picked face, also where the end is the net, or a
   round wall is picked too and the flats were not asked about at all. Then the edit says where each face of the wall
   goes, each from its own cylinder, since those of one wall may differ by the resolution; the edge has to stand in the

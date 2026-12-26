@@ -1557,3 +1557,33 @@ fn a_wall_in_two_faces_not_quite_alike_is_held_by_the_narrower() {
         }
     });
 }
+
+/// Two flats 10 degrees apart, the first a net, are sent out by unlike distances and still meet in
+/// the bar, 10.681 from its axis. The net is run on to its new ends, and the edge starts one
+/// number before a knot of its curve: it is read all the same, and the body is the plane one.
+#[test]
+fn flats_that_still_meet_are_kept_where_their_edge_starts_beside_a_knot() {
+    in_both(|cx| {
+        let bar = stock(&[(0., 9.5), (10., 10.2)], 8.5, cx);
+        let [x, y] = [0., 10.].map(|a| facing(&bar, at(a)));
+        let anew = stock(&[(0., 10.45), (10., 10.675)], 8.5, cx);
+        let want = valid(&anew, cx);
+        let keep: Vec<FaceId> = bar
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|&f| f != x)
+            .collect();
+        let net = scx_bodyq::nurbs_twin(&bar, &keep).unwrap().body;
+        let with = [(x, 0., 0.95), (y, 10., 0.475)].map(|(id, a, d)| {
+            let go = Affine::translation(at(a) * d);
+            (
+                id,
+                net.face(id).unwrap().surface().transformed(&go).unwrap().0,
+            )
+        });
+        let made = direct::replace_faces(&net, &with, cx).unwrap();
+        assert_eq!(made.body.faces().count(), 5);
+        let v = valid(&made.body, cx);
+        assert!((v - want).abs() < 1e-6, "{v} {want}");
+    });
+}

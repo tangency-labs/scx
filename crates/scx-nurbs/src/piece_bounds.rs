@@ -307,7 +307,9 @@ fn piece_span(knots: &KnotVector, lo: f64, hi: f64) -> Option<usize> {
     if !(lo < hi && lo.is_finite() && hi.is_finite()) {
         return None;
     }
-    let span = knots.span_of(0.5 * lo + 0.5 * hi, Approach::Above);
+    // Not at the middle: between two neighbouring numbers that rounds to one of them, and at
+    // `hi` it is the next span.
+    let span = knots.span_of(lo, Approach::Above);
     let u = knots.knots();
     let (&a, &b) = (u.get(span)?, u.get(span + 1)?);
     let (low, high) = knots.ends();

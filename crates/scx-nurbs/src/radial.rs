@@ -370,6 +370,35 @@ mod tests {
         assert!(up.axis_sq_range(0.0, 1.0, o, Vec3::ZERO).is_none());
     }
 
+    /// An edge's interval may start or end one number off a knot. The piece between the two is
+    /// enclosed as any other.
+    #[test]
+    fn a_piece_as_short_as_a_rounding_is_enclosed() {
+        let knots = crate::KnotVector::new(1, vec![0.0, 0.0, 1.1, 2.3, 3.0, 3.0])
+            .unwrap_or_else(|e| panic!("{e}"));
+        let points = [0.0, 1.1, 2.3, 3.0].map(|z| [11.0, 0.0, z]);
+        let up =
+            NurbsCurve::<3>::new(knots, points.to_vec(), None).unwrap_or_else(|e| panic!("{e}"));
+        for knot in [1.1_f64, 2.3] {
+            let (below, above) = (knot.next_down(), knot.next_up());
+            for (a, b) in [
+                (below, knot),
+                (knot, above),
+                (below, above),
+                (below, 2.9),
+                (0.1, above),
+            ] {
+                let r = up
+                    .axis_sq_range(a, b, Point3::ORIGIN, Vec3::Z)
+                    .unwrap_or_else(|| panic!("range over {a} to {b}"));
+                assert!(
+                    r.lo <= 121.0 && 121.0 <= r.hi && r.hi - r.lo < 1e-9,
+                    "{r:?}"
+                );
+            }
+        }
+    }
+
     /// The line `x = 3` over `y` in `[-4, 4]` stands `y^2` past the square of the radius 3, whose
     /// Bernstein coefficients are `16, -16, 16`; with the weight 2 at both ends, four times that.
     #[test]
