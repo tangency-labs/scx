@@ -23,7 +23,7 @@ use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::vector3d::Vec3;
-use scx_step::{Import, ReadOptions, SolidOrSheet, import};
+use scx_step::{BuildError, Import, Note, ReadOptions, SolidOrSheet, Waits, import};
 
 const FIXTURE: &str = include_str!("data/b19_torus_patch_and_rest.step");
 
@@ -141,11 +141,11 @@ impl File {
         ))
     }
 
-    /// The circle of `radius` round the axis at height 0, from the x axis round to it again.
-    fn rim(&mut self, radius: f64) -> usize {
+    /// The circle of `radius` round the axis at height `h`, from the x axis round to it again.
+    fn rim(&mut self, radius: f64, h: f64) -> usize {
         let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
-        let at = self.axes(Vec3::new(0.0, 0.0, 0.0), z, x);
-        let p = self.point(x * radius);
+        let at = self.axes(z * h, z, x);
+        let p = self.point(x * radius + z * h);
         let v = self.add(&format!("VERTEX_POINT('',#{p})"));
         let radius = self.length(radius);
         let circle = self.add(&format!("CIRCLE('',#{at},{radius})"));
@@ -156,7 +156,10 @@ impl File {
     /// `kind` their entity after its name and axes. Each of `rims` is a circle both go through, and
     /// the way the upper face runs it.
     fn layer(mut self, h: f64, kind: [&str; 2], rims: &[(f64, bool)]) -> String {
-        let rims: Vec<Use> = rims.iter().map(|&(r, way)| (self.rim(r), way)).collect();
+        let rims: Vec<Use> = rims
+            .iter()
+            .map(|&(r, way)| (self.rim(r, 0.0), way))
+            .collect();
         let faces = [(h, true), (-h, false)].map(|(z, up)| {
             let z = Vec3::new(0.0, 0.0, z);
             let at = self.axes(z, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
@@ -203,9 +206,22 @@ impl File {
     }
 
     /// The file, its one solid bounded by `faces`.
-    fn solid(mut self, faces: &[usize]) -> String {
+    fn solid(self, faces: &[usize]) -> String {
+        self.hollow(faces, None)
+    }
+
+    /// The solid of `faces` with the hollow of other faces in it, their shell used as written or the
+    /// other way round.
+    fn hollow(mut self, faces: &[usize], hollow: Option<(&[usize], bool)>) -> String {
         let shell = self.add(&format!("CLOSED_SHELL('',{})", list(faces)));
-        let solid = self.add(&format!("MANIFOLD_SOLID_BREP('T',#{shell})"));
+        let solid = if let Some((faces, way)) = hollow {
+            let inner = self.add(&format!("CLOSED_SHELL('',{})", list(faces)));
+            let way = flag(way);
+            let inner = self.add(&format!("ORIENTED_CLOSED_SHELL('',*,#{inner},{way})"));
+            self.add(&format!("BREP_WITH_VOIDS('T',#{shell},(#{inner}))"))
+        } else {
+            self.add(&format!("MANIFOLD_SOLID_BREP('T',#{shell})"))
+        };
         let unit = if self.unit == 1.0 {
             "#5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));".to_owned()
         } else {
@@ -804,4 +820,744 @@ fn a_thin_layer_far_from_the_origin_is_still_two_surfaces() {
             }
         }
     }
+}
+
+/// What a corner of a round body is cut from, by its tube's radius `minor` and the distance `major`
+/// of the tube's centre from the axis: a ball with none, a ring, the apple of a spindle torus, or its
+/// lemon.
+#[derive(Clone, Copy, Debug)]
+struct Round {
+    major: f64,
+    minor: f64,
+    lemon: bool,
+}
+
+/// Which body of [`Round::corner`]'s five faces a file has, and which of their flags are wrong.
+#[derive(Clone, Copy, Debug)]
+struct Body {
+    /// Whether it is all the round body but the corner.
+    less: bool,
+    /// Whether the round face's flag is turned.
+    face: bool,
+    /// Whether every face is written inside out, its loop and its flag, before that.
+    shell: bool,
+    /// The radius of a wider piece under the corner and how deep it is, where there is one.
+    foot: Option<(f64, f64)>,
+    /// The round cup on whose floor the corner stands, where there is one.
+    cup: Option<Cup>,
+    /// Where it is not a body but the hollow of a round block: whether its shell is used as written,
+    /// its faces looking into the hollow, or the other way round.
+    hollow: Option<bool>,
+}
+
+/// A cup: its radius inside, how thick its floor and wall are, how high it stands, and whether its
+/// wall is part of a ball inside.
+#[derive(Clone, Copy, Debug)]
+struct Cup {
+    radius: f64,
+    thick: f64,
+    high: f64,
+    ball: bool,
+}
+
+impl Cup {
+    fn volume(self) -> f64 {
+        let (r, up) = (self.radius, self.high - HEIGHTS[0]);
+        let outer = r + self.thick;
+        let bulge = if self.ball {
+            PI * up * up * up / 6.0
+        } else {
+            0.0
+        };
+        PI * outer * outer * (up + self.thick) - PI * r * r * up - bulge
+    }
+}
+
+const CORNER: Body = Body {
+    less: false,
+    face: false,
+    shell: false,
+    foot: None,
+    cup: None,
+    hollow: None,
+};
+
+/// The heights a corner lies between.
+const HEIGHTS: [f64; 2] = [-1.0, 1.5];
+
+impl Round {
+    /// The distance of the round face from the axis at height `z`.
+    fn reach(self, z: f64) -> f64 {
+        let side = if self.lemon { -self.major } else { self.major };
+        side + (self.minor * self.minor - z * z).sqrt()
+    }
+
+    /// The integral of [`Self::reach`]'s square from 0 to `z`.
+    fn squared(self, z: f64) -> f64 {
+        let (rr, tt) = (self.major * self.major, self.minor * self.minor);
+        let side = if self.lemon { -self.major } else { self.major };
+        let under = 0.5 * (z * (tt - z * z).sqrt() + tt * fmath::asin(z / self.minor));
+        (rr + tt) * z - z * z * z / 3.0 + 2.0 * side * under
+    }
+
+    fn spindle(self) -> bool {
+        0.0 < self.major && self.major < self.minor
+    }
+
+    fn all(self) -> f64 {
+        if self.major == 0.0 {
+            4.0 / 3.0 * PI * fmath::powi(self.minor, 3)
+        } else if self.major > self.minor {
+            2.0 * PI * PI * self.major * self.minor * self.minor
+        } else {
+            spindle_volume(self.major, self.minor, self.lemon)
+        }
+    }
+
+    /// The quarter turn about the axis from the x axis, between [`HEIGHTS`].
+    fn volume(self, body: Body) -> f64 {
+        let [low, high] = HEIGHTS;
+        let foot = body
+            .foot
+            .map_or(0.0, |(wide, deep)| 0.25 * PI * wide * wide * deep);
+        let corner = 0.25 * PI * (self.squared(high) - self.squared(low));
+        let own = if body.less {
+            self.all() - corner
+        } else {
+            corner + foot + body.cup.map_or(0.0, Cup::volume)
+        };
+        if body.hollow.is_some() {
+            2.0 * PI * fmath::powi(self.block(), 3) - own
+        } else {
+            own
+        }
+    }
+
+    /// The radius and half the height of the block with a hollow.
+    fn block(self) -> f64 {
+        self.major + self.minor + 4.0
+    }
+
+    fn text(self, body: Body, mut file: File) -> String {
+        let [low, high] = HEIGHTS;
+        let (x, y, up) = (
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        );
+        let deep = body.foot.map_or(0.0, |(_, deep)| deep);
+        let between = (x + y) * FRAC_1_SQRT_2;
+        let mut vertex = |p: Vec3| {
+            let at = file.point(p);
+            (p, file.add(&format!("VERTEX_POINT('',#{at})")))
+        };
+        let (bottom, top) = (vertex(up * (low - deep)), vertex(up * high));
+        let ring = |r: f64, z: f64| [x, y].map(|e| e * r + up * z);
+        let lower = ring(self.reach(low), low).map(&mut vertex);
+        let upper = ring(self.reach(high), high).map(&mut vertex);
+        let foot = body.foot.map(|(wide, deep)| {
+            let [a, b] = [low - deep, low].map(|z| ring(wide, z).map(&mut vertex));
+            (wide, a, b)
+        });
+        let line = |file: &mut File, a: (Vec3, usize), b: (Vec3, usize)| {
+            let d = b.0 - a.0;
+            let d = file.leant(d * (1.0 / d.length()));
+            let at = file.point(a.0);
+            let d = file.add(&format!("DIRECTION('',({:?},{:?},{:?}))", d.x, d.y, d.z));
+            let v = file.add(&format!("VECTOR('',#{d},1.)"));
+            let l = file.add(&format!("LINE('',#{at},#{v})"));
+            file.add(&format!("EDGE_CURVE('',#{},#{},#{l},.T.)", a.1, b.1))
+        };
+        let round = |file: &mut File, [a, b]: [(Vec3, usize); 2], r: f64| {
+            let m = between * r + up * a.0.z;
+            file.edge([a.1, b.1], [a.0, m, b.0])
+        };
+        let mid = 0.5 * (low + high);
+        let axis = line(&mut file, bottom, top);
+        let lo = round(&mut file, lower, self.reach(low));
+        let hi = round(&mut file, upper, self.reach(high));
+        let sides = [x, y].map(|e| e * self.reach(mid) + up * mid);
+        let sides = [0, 1].map(|k| {
+            let ends = [lower[k].1, upper[k].1];
+            file.edge(ends, [lower[k].0, sides[k], upper[k].0])
+        });
+        let over = upper.map(|v| line(&mut file, top, v));
+        // Each face by its loops about the way it looks out (`Sided`).
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        let at = file.axes(origin, up, x);
+        let [major, minor] = [self.major, self.minor].map(|r| file.length(r));
+        let surface = file.add(&if self.major == 0.0 {
+            format!("SPHERICAL_SURFACE('',#{at},{minor})")
+        } else {
+            format!("TOROIDAL_SURFACE('',#{at},{major},{minor})")
+        });
+        let mut faces: Vec<Sided> = vec![(
+            vec![vec![
+                (lo, true),
+                (sides[1], true),
+                (hi, false),
+                (sides[0], false),
+            ]],
+            surface,
+            // A lemon's own normal looks into it.
+            !self.lemon,
+            true,
+        )];
+        let mut flat = |file: &mut File, uses: Vec<Use>, on: Vec3, out: Vec3, along: Vec3| {
+            let at = file.axes(on, out, along);
+            faces.push((
+                vec![uses],
+                file.add(&format!("PLANE('',#{at})")),
+                true,
+                false,
+            ));
+        };
+        let cap = vec![(over[0], true), (hi, true), (over[1], false)];
+        flat(&mut file, cap, top.0, up, x);
+        let mut walls = [
+            vec![(sides[0], true), (over[0], false), (axis, false)],
+            vec![(axis, true), (over[1], true), (sides[1], false)],
+        ];
+        let (floor, rim) = if let Some((wide, a, b)) = foot {
+            let under = round(&mut file, a, wide);
+            let above = round(&mut file, b, wide);
+            let posts = [0, 1].map(|k| line(&mut file, a[k], b[k]));
+            let steps = [0, 1].map(|k| line(&mut file, lower[k], b[k]));
+            let step = vec![
+                (steps[0], true),
+                (above, true),
+                (steps[1], false),
+                (lo, false),
+            ];
+            flat(&mut file, step, lower[0].0, up, x);
+            walls[0].splice(0..0, [(posts[0], true), (steps[0], false)]);
+            walls[1].extend([(steps[1], true), (posts[1], false)]);
+            let at = file.axes(origin, up, x);
+            let wide = file.length(wide);
+            let bend = file.add(&format!("CYLINDRICAL_SURFACE('',#{at},{wide})"));
+            let bend = (
+                vec![
+                    (under, true),
+                    (posts[1], true),
+                    (above, false),
+                    (posts[0], false),
+                ],
+                bend,
+            );
+            (
+                [0, 1].map(|k| line(&mut file, bottom, a[k])),
+                (under, Some(bend)),
+            )
+        } else {
+            (lower.map(|v| line(&mut file, bottom, v)), (lo, None))
+        };
+        let (rim, bend) = rim;
+        walls[0].insert(0, (floor[0], true));
+        walls[1].push((floor[1], false));
+        let [first, second] = walls;
+        let under = vec![(floor[1], true), (rim, false), (floor[0], false)];
+        let mut flat = |file: &mut File, uses: Vec<Use>, on: Vec3, out: Vec3, along: Vec3| {
+            let at = file.axes(on, out, along);
+            faces.push((
+                vec![uses],
+                file.add(&format!("PLANE('',#{at})")),
+                true,
+                false,
+            ));
+        };
+        flat(&mut file, first, bottom.0, y * -1.0, x);
+        flat(&mut file, second, bottom.0, x * -1.0, y);
+        if let Some(cup) = body.cup {
+            let (outer, floor) = (cup.radius + cup.thick, low - cup.thick);
+            let inner = [low, cup.high].map(|z| file.rim(cup.radius, z));
+            let rims = [floor, cup.high].map(|z| file.rim(outer, z));
+            let mid = 0.5 * (low + cup.high);
+            let at = file.axes(up * mid, up, x);
+            let r = if cup.ball {
+                (cup.radius * cup.radius + (mid - low) * (mid - low)).sqrt()
+            } else {
+                cup.radius
+            };
+            let (kind, r) = (
+                ["CYLINDRICAL", "SPHERICAL"][usize::from(cup.ball)],
+                file.length(r),
+            );
+            let wall = file.add(&format!("{kind}_SURFACE('',#{at},{r})"));
+            let side = vec![vec![(inner[0], false)], vec![(inner[1], true)]];
+            faces.push((side, wall, false, false));
+            let at = file.axes(up * low, up, x);
+            let at = file.add(&format!("PLANE('',#{at})"));
+            faces.push((vec![vec![(inner[0], true)], under], at, true, false));
+            let at = file.axes(up * cup.high, up, x);
+            let at = file.add(&format!("PLANE('',#{at})"));
+            let brim = vec![vec![(rims[1], true)], vec![(inner[1], false)]];
+            faces.push((brim, at, true, false));
+            faces.extend(barrel(&mut file, rims, [floor, outer]));
+        } else {
+            let at = file.axes(bottom.0, up * -1.0, x);
+            let at = file.add(&format!("PLANE('',#{at})"));
+            faces.push((vec![under], at, true, false));
+        }
+        faces.extend(bend.map(|(uses, on)| (vec![uses], on, true, false)));
+        // Written inside out, loops and flags: the rest's faces, a hollow's.
+        let into = body.less ^ body.shell ^ (body.hollow == Some(true));
+        let own = written(&mut file, faces, into, body.face ^ body.less);
+        let Some(way) = body.hollow else {
+            return file.solid(&own);
+        };
+        let b = self.block();
+        let rims = [-b, b].map(|z| file.rim(b, z));
+        let mut block = barrel(&mut file, rims, [-b, b]);
+        let at = file.axes(up * b, up, x);
+        let at = file.add(&format!("PLANE('',#{at})"));
+        block.push((vec![vec![(rims[1], true)]], at, true, false));
+        let block = written(&mut file, block, false, false);
+        file.hollow(&block, Some((&own, way)))
+    }
+}
+
+/// A face by its loops, its surface, whether that looks out, and whether it is the round one.
+type Sided = (Vec<Vec<Use>>, usize, bool, bool);
+
+/// `faces` written, all inside out or not, the round one's flag turned or not.
+fn written(file: &mut File, faces: Vec<Sided>, into: bool, round: bool) -> Vec<usize> {
+    let mut ids = Vec::new();
+    for (loops, on, out, is_round) in faces {
+        let bounds: Vec<usize> = loops
+            .iter()
+            .map(|l| {
+                let l = if into { turned(l) } else { l.clone() };
+                file.bound(&l, false)
+            })
+            .collect();
+        ids.push(file.face(&bounds, on, out ^ into ^ (is_round && round)));
+    }
+    ids
+}
+
+/// The outer wall between two rims, the lower first, and the flat under it, at a height, of a radius.
+fn barrel(file: &mut File, rims: [usize; 2], [floor, radius]: [f64; 2]) -> Vec<Sided> {
+    let (x, up) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let at = file.axes(up * floor, up, x);
+    let radius = file.length(radius);
+    let wall = file.add(&format!("CYLINDRICAL_SURFACE('',#{at},{radius})"));
+    let at = file.axes(up * floor, up * -1.0, x);
+    let under = file.add(&format!("PLANE('',#{at})"));
+    let side = vec![vec![(rims[0], true)], vec![(rims[1], false)]];
+    vec![
+        (side, wall, true, false),
+        (vec![vec![(rims[0], false)]], under, true, false),
+    ]
+}
+
+/// Two lemons, two apples, a ring and a ball.
+const ROUNDS: [Round; 6] = [
+    round(3.0, 8.0, true),
+    round(1.1, 7.9, true),
+    round(3.0, 8.0, false),
+    round(6.0, 7.0, false),
+    round(12.0, 2.0, false),
+    round(0.0, 5.0, false),
+];
+
+const fn round(major: f64, minor: f64, lemon: bool) -> Round {
+    Round {
+        major,
+        minor,
+        lemon,
+    }
+}
+
+/// `body` of `round` reads to its volume, and the file is said to have as many faces and shells
+/// turned as `turned`.
+fn corner(round: Round, body: Body, file: File, turned: [usize; 2]) {
+    let what = format!("{round:?} {body:?}");
+    let faces = 5
+        + if body.foot.is_some() { 2 } else { 0 }
+        + if body.cup.is_some() { 4 } else { 0 }
+        + if body.hollow.is_some() { 3 } else { 0 };
+    let text = round.text(body, file);
+    whole(&what, &text, faces, round.volume(body));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let notes = &read(&text, proofs).built[0].notes;
+        let said = [
+            notes
+                .iter()
+                .filter(|n| matches!(n, Note::TurnedFace { .. }))
+                .count(),
+            notes
+                .iter()
+                .filter(|n| matches!(n, Note::TurnedShell { .. }))
+                .count(),
+        ];
+        assert_eq!(said, turned, "{what} {proofs:?}: {notes:?}");
+    }
+}
+
+/// A quarter of a round body between two heights is that, its flags right, and so is a quarter of a
+/// lemon or an apple with its round face's flag turned. Turned, the file says entity for entity that
+/// the face is all the rest of its surface and looks into it: a lemon of radii 3 and 8 came in as all
+/// of it but the quarter. The one face is turned, and that is said.
+#[test]
+fn a_corner_of_a_spindle_torus_with_its_round_face_turned_is_still_the_corner() {
+    for round in ROUNDS {
+        corner(round, CORNER, File::new(1.0), [0, 0]);
+        if !round.spindle() {
+            continue;
+        }
+        let face = Body {
+            face: true,
+            ..CORNER
+        };
+        corner(round, face, File::new(1.0), [1, 0]);
+        let far = File {
+            lean: 0.7,
+            shift: Vec3::new(1e4, -3e3, 2e3),
+            ..File::new(25.4)
+        };
+        corner(round, face, far, [1, 0]);
+    }
+}
+
+/// The same corners on a wider foot, which reaches past the round face's surface on some sides and
+/// not on others. With every face inside out but the round one, whose flag alone then says the
+/// shell is right, the face is turned and then the shell.
+#[test]
+fn a_turned_round_face_is_told_beside_faces_further_out() {
+    for round in ROUNDS {
+        let wide = round.reach(0.0) + 2.0;
+        for foot in [(wide, 20.0), (wide + 30.0, 40.0)] {
+            let body = Body {
+                foot: Some(foot),
+                ..CORNER
+            };
+            corner(round, body, File::new(1.0), [0, 0]);
+            let shell = Body {
+                shell: true,
+                ..body
+            };
+            corner(round, shell, File::new(1.0), [0, 1]);
+            if !round.spindle() {
+                continue;
+            }
+            let face = Body { face: true, ..body };
+            corner(round, face, File::new(1.0), [1, 0]);
+            let both = Body {
+                shell: true,
+                ..face
+            };
+            corner(round, both, File::new(1.0), [1, 1]);
+        }
+    }
+}
+
+/// All of a lemon, an apple or a ball but the corner is that, its flags right: the face that is the
+/// rest of its surface looks out of it. Not of a ring: the corner reaches the axis, through its hole.
+#[test]
+fn a_round_body_less_a_corner_is_still_the_rest() {
+    for round in ROUNDS.into_iter().filter(|r| r.major < r.minor) {
+        let less = Body {
+            less: true,
+            ..CORNER
+        };
+        corner(round, less, File::new(1.0), [0, 0]);
+        // The corner wholly inside out with its round face's flag turned is this same file.
+        let same = Body {
+            face: true,
+            shell: true,
+            ..CORNER
+        };
+        let text = round.text(same, File::new(1.0));
+        assert_eq!(text, round.text(less, File::new(1.0)));
+    }
+}
+
+/// All of `round` and a quarter of a collar round it between [`HEIGHTS`], out to the radii `wide` at
+/// them, a cylinder's or a cone's wall, written inside out or not: the round face is all of its surface
+/// but the patch the collar covers. The wall's flag alone is turned, or all of the wall is backwards, as
+/// `wall` says.
+fn collar(round: Round, wide: [f64; 2], into: bool, wall: Wall) -> String {
+    let mut file = File::new(1.0);
+    let (x, y, up) = (Vec3::X, Vec3::Y, Vec3::Z);
+    let between = (x + y) * FRAC_1_SQRT_2;
+    // The corners and the arcs of a ring of radius `r` at each height.
+    let mut ring = |r: [f64; 2]| {
+        let mut one = |r: f64, z: f64| {
+            let ends = [x, y].map(|e| e * r + up * z);
+            let ids = ends.map(|p| {
+                let at = file.point(p);
+                file.add(&format!("VERTEX_POINT('',#{at})"))
+            });
+            let arc = file.edge(ids, [ends[0], between * r + up * z, ends[1]]);
+            (ends, ids, arc)
+        };
+        [one(r[0], HEIGHTS[0]), one(r[1], HEIGHTS[1])]
+    };
+    let own = ring(HEIGHTS.map(|z| round.reach(z)));
+    let out = ring(wide);
+    let mid = 0.5 * (HEIGHTS[0] + HEIGHTS[1]);
+    let line = |file: &mut File, a: (Vec3, usize), b: (Vec3, usize)| {
+        let d = (b.0 - a.0) * (1.0 / (b.0 - a.0).length());
+        let at = file.point(a.0);
+        let d = file.add(&format!("DIRECTION('',({:?},{:?},{:?}))", d.x, d.y, d.z));
+        let v = file.add(&format!("VECTOR('',#{d},1.)"));
+        let l = file.add(&format!("LINE('',#{at},#{v})"));
+        file.add(&format!("EDGE_CURVE('',#{},#{},#{l},.T.)", a.1, b.1))
+    };
+    let sides = [(0, x), (1, y)].map(|(k, e)| {
+        let ends = own.map(|(p, ids, _)| (p[k], ids[k]));
+        let m = e * round.reach(mid) + up * mid;
+        file.edge(ends.map(|v| v.1), [ends[0].0, m, ends[1].0])
+    });
+    let posts = [0, 1].map(|k| {
+        let ends = out.map(|(p, ids, _)| (p[k], ids[k]));
+        line(&mut file, ends[0], ends[1])
+    });
+    let steps = [0, 1].map(|h: usize| {
+        [0, 1].map(|k| {
+            let (a, b) = (own[h], out[h]);
+            line(&mut file, (a.0[k], a.1[k]), (b.0[k], b.1[k]))
+        })
+    });
+    let at = file.axes(up * 0.0, up, x);
+    let [major, minor] = [round.major, round.minor].map(|r| file.length(r));
+    let torus = file.add(&format!("TOROIDAL_SURFACE('',#{at},{major},{minor})"));
+    let bent = if wide[0] == wide[1] {
+        let r = file.length(wide[0]);
+        file.add(&format!("CYLINDRICAL_SURFACE('',#{at},{r})"))
+    } else {
+        let lean = (wide[1] - wide[0]) / (HEIGHTS[1] - HEIGHTS[0]);
+        let r = file.length(wide[0] - lean * HEIGHTS[0]);
+        let lean = fmath::atan(lean);
+        file.add(&format!("CONICAL_SURFACE('',#{at},{r},{lean:?})"))
+    };
+    let (lo, hi) = (own[0].2, own[1].2);
+    let patch = vec![(lo, true), (sides[1], true), (hi, false), (sides[0], false)];
+    let bend = vec![
+        (out[0].2, true),
+        (posts[1], true),
+        (out[1].2, false),
+        (posts[0], false),
+    ];
+    let mut faces: Vec<Sided> = vec![
+        (vec![turned(&patch)], torus, !round.lemon, true),
+        (vec![bend], bent, true, false),
+    ];
+    let mut flat = |uses: Vec<Use>, on: Vec3, normal: Vec3, along: Vec3| {
+        let at = file.axes(on, normal, along);
+        let at = file.add(&format!("PLANE('',#{at})"));
+        faces.push((vec![uses], at, true, false));
+    };
+    let top = vec![
+        (steps[1][0], true),
+        (out[1].2, true),
+        (steps[1][1], false),
+        (hi, false),
+    ];
+    flat(top, up * HEIGHTS[1], up, x);
+    let under = vec![
+        (steps[0][1], true),
+        (out[0].2, false),
+        (steps[0][0], false),
+        (lo, true),
+    ];
+    flat(under, up * HEIGHTS[0], up * -1.0, x);
+    let first = vec![
+        (steps[0][0], true),
+        (posts[0], true),
+        (steps[1][0], false),
+        (sides[0], false),
+    ];
+    flat(first, up * 0.0, y * -1.0, x);
+    let second = vec![
+        (sides[1], true),
+        (steps[1][1], true),
+        (posts[1], false),
+        (steps[0][1], false),
+    ];
+    flat(second, up * 0.0, x * -1.0, y);
+    let mut ids = Vec::new();
+    for (k, face) in faces.into_iter().enumerate() {
+        let (mut face, mut into) = (face, into);
+        if k == 1 {
+            face.2 ^= wall == Wall::Flag;
+            into ^= wall == Wall::All;
+        }
+        ids.extend(written(&mut file, vec![face], into, false));
+    }
+    file.solid(&ids)
+}
+
+/// What is wrong with the wall of a [`collar`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Wall {
+    Right,
+    Flag,
+    All,
+}
+
+/// The volume of [`collar`].
+fn collared(round: Round, [a, b]: [f64; 2]) -> f64 {
+    let sector = 0.25 * PI * (a * a + a * b + b * b) / 3.0 * (HEIGHTS[1] - HEIGHTS[0]);
+    round.all() + sector - round.volume(CORNER)
+}
+
+/// A lemon and an apple with a quarter of a collar round them, wide and a thousandth, its wall a
+/// cylinder's or a cone's: the round face is the rest of its surface, its flag right, though its flag
+/// turned would make the collar alone. Written wholly inside out the collar's wall says so, and it is
+/// still the round body and its collar; and so it is with the wall's own flag turned, which is not what
+/// says how the wall looks.
+#[test]
+fn a_round_body_with_a_collar_is_not_the_collar_alone() {
+    for round in ROUNDS.into_iter().filter(|r| r.spindle()) {
+        let most = round.reach(0.0);
+        for more in [[4.0; 2], [0.001; 2], [0.001, 0.002], [3.0, 1.0]] {
+            let wide = more.map(|m| most + m);
+            for into in [false, true] {
+                for wall in [Wall::Right, Wall::Flag] {
+                    let text = collar(round, wide, into, wall);
+                    let what = format!("{round:?} {more:?} {into} {wall:?}");
+                    whole(&what, &text, 6, collared(round, wide));
+                    assert_eq!(unsettled(&text), [0, 0], "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// The same with the collar's wall wholly backwards: it says the shell is inside out and the others that
+/// it is not. The file contradicts itself, and is refused by the round face's name.
+#[test]
+fn a_collar_with_a_backward_wall_is_refused_by_name() {
+    for round in ROUNDS.into_iter().filter(|r| r.spindle()) {
+        for more in [4.0, 0.001] {
+            for into in [false, true] {
+                let wide = [round.reach(0.0) + more; 2];
+                let text = collar(round, wide, into, Wall::All);
+                refused(&format!("{round:?} {more} {into}"), &text);
+            }
+        }
+    }
+}
+
+/// How often a round face is said to be read as written for want of anything to tell, in each mode.
+fn unsettled(text: &str) -> [usize; 2] {
+    [Proofs::Prove, Proofs::Sample].map(|proofs| {
+        let notes = &read(text, proofs).built[0].notes;
+        let mut told = 0;
+        for n in notes {
+            if let Note::RestUnsettled { face } = n {
+                on_torus(text, *face);
+                told += 1;
+            }
+        }
+        told
+    })
+}
+
+/// The corners on the floor of a cup, high and low, so that lines out of the round face's surface cross
+/// the cup's wall twice, once each way, or miss it; its walls thick, so that the shell's volume has the
+/// right sign whichever way the round face is read, and thin. Turned, a wide thick cup came in without
+/// its corner and with a hollow of the rest.
+#[test]
+fn a_turned_round_face_is_told_in_a_cup() {
+    for round in ROUNDS.into_iter().filter(|r| r.spindle()) {
+        for (thick, high) in [
+            (9.0, 10.0),
+            (0.1, 10.0),
+            (9.0, 90.0),
+            (0.1, 60.0),
+            (9.0, 0.5),
+        ] {
+            let body = Body {
+                cup: Some(Cup {
+                    radius: round.major + round.minor + 6.0,
+                    thick,
+                    high,
+                    ball: false,
+                }),
+                ..CORNER
+            };
+            corner(round, body, File::new(1.0), [0, 0]);
+            let face = Body { face: true, ..body };
+            corner(round, face, File::new(1.0), [1, 0]);
+        }
+    }
+}
+
+/// Hollows of a round block: the corner, its round face's flag right and turned, and all of the round
+/// body but the corner, its faces looking into the hollow, or out of it and their shell turned.
+#[test]
+fn a_corner_and_the_rest_are_told_as_hollows() {
+    for round in ROUNDS.into_iter().filter(|r| r.spindle()) {
+        for way in [true, false] {
+            let hollow = Body {
+                hollow: Some(way),
+                ..CORNER
+            };
+            corner(round, hollow, File::new(1.0), [0, 0]);
+            let less = Body {
+                less: true,
+                ..hollow
+            };
+            corner(round, less, File::new(1.0), [0, 0]);
+            let face = Body {
+                face: true,
+                ..hollow
+            };
+            corner(round, face, File::new(1.0), [1, 0]);
+        }
+    }
+}
+
+/// In a cup whose wall is part of a ball no line is settled. With its flag right the corner is the
+/// corner. With it turned the round face is read as the file has it, the rest of its surface, and that is
+/// said.
+#[test]
+fn a_round_face_no_line_settles_is_read_as_written_and_told() {
+    for round in ROUNDS.into_iter().filter(|r| r.spindle()) {
+        let body = Body {
+            cup: Some(Cup {
+                radius: round.major + round.minor + 6.0,
+                thick: 18.0,
+                high: 14.0,
+                ball: true,
+            }),
+            ..CORNER
+        };
+        corner(round, body, File::new(1.0), [0, 0]);
+        let text = |body| round.text(body, File::new(1.0));
+        assert_eq!(unsettled(&text(body)), [0, 0], "{round:?}");
+        let turned = Body { face: true, ..body };
+        assert_eq!(unsettled(&text(turned)), [1, 1], "{round:?}");
+    }
+}
+
+/// `text` is refused in either mode by the name of its round face.
+fn refused(what: &str, text: &str) {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let imp = read(text, proofs);
+        assert!(imp.built.is_empty(), "{what} {proofs:?}");
+        let why = &imp.unbuilt[0].why;
+        let BuildError::Pending {
+            entity,
+            waits: Waits::Contradicted { beside: None },
+        } = why
+        else {
+            panic!("{what} {proofs:?}: {why}");
+        };
+        on_torus(text, *entity);
+    }
+}
+
+/// `face` of `text` is an `ADVANCED_FACE` on a torus.
+fn on_torus(text: &str, face: u64) {
+    let line = |id: &str| {
+        let start = format!("#{id}=");
+        text.lines().find(|l| l.starts_with(&start)).unwrap()
+    };
+    let face = line(&face.to_string());
+    assert!(face.contains("ADVANCED_FACE"), "{face}");
+    let on = face.rsplit('#').next().unwrap().split(',').next().unwrap();
+    assert!(line(on).contains("TOROIDAL_SURFACE"), "{face}");
 }

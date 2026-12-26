@@ -18,7 +18,7 @@ use scx_surface::{Surface, TorusPart};
 use super::beside::one_ring;
 use super::{Lifted, Work, poles, seam_curve, widest_free};
 use crate::assemble::{Assembler, Result};
-use crate::import::{BuildError, Waits};
+use crate::import::{BuildError, Note, Waits};
 
 /// The part of a spindle torus a face is on, as the numbers its file gives the torus by.
 #[derive(Debug, Clone, Copy)]
@@ -52,7 +52,8 @@ impl Assembler<'_> {
     /// natural normal, none winding round; `lifted` each one's pcurves): every loop is clockwise by
     /// its certified area ([`Self::region`]), and the faces beside it settle its way round
     /// ([`Self::patch_beside`]) and are not the rest of the same surface themselves. `None` leaves the
-    /// face as read.
+    /// face as read, or turned over to be what its loop encloses where the rest would look the
+    /// wrong way ([`Self::rest_looks_wrong`]).
     ///
     /// The meridian goes through the middle of the widest stretch of `u` the loops' samples leave,
     /// and is proved to pass every edge by more than four times the allowance (the pin's margin).
@@ -60,9 +61,10 @@ impl Assembler<'_> {
     /// # Errors
     ///
     /// [`Waits::Seamless`] for such a face with no meridian proved clear of its loops: read as what
-    /// they enclose, it would lie on the patches beside it.
+    /// they enclose, it would lie on the patches beside it. [`Waits::Contradicted`] where the
+    /// faces beside it contradict each other about that.
     pub(super) fn spline_outside(
-        &self,
+        &mut self,
         fi: usize,
         surface: &Surface,
         nat: &[Vec<(EdgeId, Sense)>],
@@ -73,8 +75,11 @@ impl Assembler<'_> {
         let (Some(period), Some(f)) = (surface.domain().u.period(), self.faces.get(fi)) else {
             return Ok(None);
         };
-        let part = self.spindles.get(&f.entity);
-        if !part.is_some_and(|s| s.closed(reach)) {
+        let entity = f.entity;
+        let Some(part) = self.spindles.get(&entity).copied() else {
+            return Ok(None);
+        };
+        if !part.closed(reach) {
             return Ok(None);
         }
         if nat.is_empty() || !self.all_clockwise(surface, nat, work)? {
@@ -89,8 +94,16 @@ impl Assembler<'_> {
                 return Ok(None);
             }
         }
+        match self.rest_looks_wrong(fi, surface, &part, work)? {
+            Some(true) => {
+                self.turn_over(fi)?;
+                return Ok(None);
+            }
+            Some(false) => {}
+            None => self.notes.push(Note::RestUnsettled { face: entity }),
+        }
         let wait = BuildError::Pending {
-            entity: f.entity,
+            entity,
             waits: Waits::Seamless,
         };
         let spans: Vec<(f64, f64)> = lifted
