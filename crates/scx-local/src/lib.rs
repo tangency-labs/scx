@@ -125,7 +125,7 @@ pub use fans::{FanRefusal, FanUnsupported, FansSplit, join_vertex_fans, split_ve
 pub use grown::{LumpBound, emptied_rounds, fallen_lump, open_direction, stands, stranded_faces};
 pub use junction::{remove_crossing_pair, remove_round_junction};
 pub use left_standing::{Goes, say_left_standing};
-pub use loops::nurbs_spans;
+pub use loops::{flat_face, nurbs_spans};
 pub use motion::{
     Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, clip_end, move_faces,
     move_faces_alone, move_faces_through, move_faces_unread,

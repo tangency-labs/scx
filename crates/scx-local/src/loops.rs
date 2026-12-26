@@ -9,7 +9,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use core::ops::RangeInclusive;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Drafting, EdgeId, EdgeShape, Face, Stage, Use, UseGeom, VertexId};
+use scx_brep::{Drafting, EdgeId, EdgeShape, Face, FaceSide, Stage, Use, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Stop, Stopped};
 use scx_num::extent1d::Extent1d;
@@ -130,6 +130,31 @@ pub(crate) fn flat_net(s: &Surface, tol: f64) -> Option<Frame> {
     };
     let (origin, z, within) = Implicit::planar(s, &net.domain())?.plane()?;
     (within <= tol).then(|| Frame::toward_first(origin, z, &[Vec3::X, Vec3::Y]))?
+}
+
+/// A point of the plane that `f` lies on, or that its net lies within `tol` of, and the plane's
+/// unit normal away from the material; `None` for any other face, and for one with material on
+/// both sides or none. For reading how a move goes, never to put a plane in the net's place.
+#[must_use]
+pub fn flat_face(f: Face<'_>, tol: f64) -> Option<(Point3, Vec3)> {
+    let s = f.surface();
+    let (o, n) = if let Surface::Plane(p) = s {
+        (p.frame().origin(), p.frame().z().as_vec())
+    } else {
+        let at = flat_net(s, tol)?;
+        // The plane read off the control points looks either way: turned as the net does.
+        let b = f.uv_box()?;
+        let mid = Point2::new(b.x_interval().mid(), b.y_interval().mid());
+        let net = s.normal(mid, [Approach::Above; 2])?.as_vec();
+        let z = at.z().as_vec();
+        (at.origin(), if z.dot(net) < 0.0 { -z } else { z })
+    };
+    let solid = |side| f.shell(side).region().is_solid();
+    match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+        (false, true) => Some((o, n)),
+        (true, false) => Some((o, -n)),
+        _ => None,
+    }
 }
 
 /// [`plane_loops`] for a region check ([`crate::replace::judge_loops`]): each use's ends read

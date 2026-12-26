@@ -1162,8 +1162,10 @@ fn construct(
     // An end of a body of planes that passes the floor of a hole in it, or
     // the top of a boss on it, takes that along, as the face offset does.
     // perf: the offset finds those faces again.
+    // And so does a move that closes a flat face between others moved with it (row `PF10121`).
     if let Some(asks) = levels(body, faces, request)
-        && crate::planar::past_ends(body, &asks, &mut remaining, cx.stop)?.is_some()
+        && (!crate::between::first(body, &asks, cx.stop)?.shut.is_empty()
+            || crate::planar::past_ends(body, &asks, &mut remaining, cx.stop)?.is_some())
     {
         let prior = remaining.used();
         let made: Done<Moved> = stage(

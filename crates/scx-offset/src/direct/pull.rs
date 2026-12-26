@@ -409,7 +409,7 @@ fn order(
 /// `body` with its NURBS faces read as the analytic surfaces they are,
 /// where one of them is an end or two faces from it; `None` where none is
 /// or none may be.
-pub(super) fn read(
+pub(crate) fn read(
     body: &Brep,
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,

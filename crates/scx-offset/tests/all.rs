@@ -23,6 +23,7 @@ mod chamfered_tray_floor;
 mod chamfers_consumed;
 mod closed_chain;
 mod closed_shell_no_cavity;
+mod closes_between_moved;
 mod closes_on_the_way;
 mod coil_end;
 mod cone_offset_wall;

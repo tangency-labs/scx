@@ -599,6 +599,15 @@ fn joined(
         let moved = joined(&hole.cut.body, &hole.asks, offsetting, join, cx)?;
         return hole.drilled(moved.done, cx).map(Gated::unpassed);
     }
+    // A flat face that closes between others moved with it is taken out where it does, and the
+    // move made in steps (row `PF10121`, `crate::between`). Read before the lens, whose deletion on
+    // the body as given is no place such a move goes through.
+    if join == Join::Extend
+        && matches!(offsetting, Offsetting::Faces)
+        && let Some(done) = crate::between::staged(body, asks, cx)?
+    {
+        return Ok(Gated::unpassed(done));
+    }
     // A lens whose offset is empty is deleted, its neighbours meeting across it, and the
     // rest offset; the offset must keep inside the lens's moved plane (the pin's
     // `empty_lens`, `crate::lens`).
