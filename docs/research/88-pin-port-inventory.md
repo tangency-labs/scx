@@ -168314,17 +168314,21 @@ loop that closes across from the rim's vertex, and the edge was refused `ClosedT
 - **Which way it went is measured** (`a_ball_goes_on_as_a_ball_only_where_it_may_be_read_as_one`): the sharp pocket sunk 1, its net 1 short of the side. Read as a ball the mouth is 4 and the ball goes on; with promotion off the mouth is 21^0.5 - 2 / 21^0.5 and the pocket 1.25 mm3 larger, a cone.
 - **A kept net beside the change is still read either way** (before this row, not changed here): the same pocket with its side raised by 0.05, 0.4 and 1 goes on as the ball with promotion on and off alike. Its reach is every kept net beside a replaced face that `recognize` proves a plane, cylinder, cone, sphere or
   torus.
-- **Table** (the cure off and on; Sample; against an own integral in layers that follows the net's own continuation, or the part made anew): ball with its poles along Z, along Y and slanted, cylinder, cone, ring torus; pocket and boss; mouth sharp, chamfered 0.1, rounded 0.3; moved 0.002 to 1 six ways
-  along the axes and two slanted; as made, turned (0.01 and 0.4 only), and 9100 mm from the origin; promotion off, and on for the first. 4992 moves:
+- **Table** (main before this row against the finished code, both whole; Sample; against an own integral in layers that follows the net's own continuation, or the part made anew): ball with its poles along Z, along Y and slanted, cylinder, cone, ring torus;
+  pocket and boss; mouth sharp, chamfered 0.1, rounded 0.3; moved 0.002 to 1 six ways along the axes and two slanted; as made, turned (0.01 and 0.4 only), and 9100 mm from the origin; promotion off, and on for the first. 5760 moves, each run on both.
+  The last two lines are 2560 more: the cylinder and the cone on nets a fifth longer than the face, past one end or the other:
 
-| mouth | wrong, now right | wrong, now refused | refused, now right | right in both | refused in both | wrong in both | right, now lost | no before: right / refused |
-|---|---|---|---|---|---|---|---|---|
-| sharp | 0 | 0 | 318 | 1364 | 14 | 0 | 0 | 30 / 2 |
-| chamfered | 15 | 2 | 382 | 395 | 902 | 0 | 0 | 14 / 18 |
-| rounded | 0 | 0 | 6 | 257 | 1242 | 22 | 0 | 9 / 0 |
+| mouth | wrong, now right | wrong, now refused | refused, now right | right in both | refused in both | wrong in both | right, now lost |
+|---|---|---|---|---|---|---|---|
+| sharp | 0 | 0 | 396 | 1508 | 16 | 0 | 0 |
+| chamfered | 15 | 3 | 464 | 398 | 1040 | 0 | 0 |
+| rounded | 0 | 0 | 72 | 328 | 1498 | 22 | 0 |
+| sharp, longer net | 0 | 0 | 252 | 1028 | 0 | 0 | 0 |
+| chamfered, longer net | 0 | 0 | 263 | 238 | 779 | 0 | 0 |
 
-  Every right body is Full clean; sharp ones are within 1.2e-5 mm3 of the reference and chamfered ones within 1e-6. A rounded one counts as right within 2e-4 of the part made anew, or within 1e-3 of the wall moved past the round left standing. 384 of the rounded balls' moves ran before the last three changes to the net's continuation (straight seams, the tube, the stop short of a crossing). One sharp body (the Z ball's boss, slanted 0.05, 9100 mm out) is Full clean and 6e-5 mm3 off, but its volume is refused (`StepControl`) at relative 1e-10 and 1e-8,
-  and had at 1e-9 and 1e-6: a fault of the volume's integration, not of the move.
+  All 3500 bodies that are right on main are right here. Every right body is Full clean; sharp ones are within 1.2e-5 mm3 of the reference but for one, 6e-5 off, and chamfered ones within 3e-7. A rounded one counts as right within 2e-4 of the part made anew, or within 1e-3 of
+  the wall moved past the round left standing. The one sharp exception (the Z ball's boss, slanted 0.05, 9100 mm out; refused on main) is Full clean, but its volume is refused (`StepControl`) at relative 1e-10 and 1e-8, and had at 1e-9 and 1e-6: a fault of the volume's integration, not of the move.
+  No move that main refuses or builds ends in a defect that was not one on main (163 before, 150 now).
 - **Wrong in both** (22, all rounded, Full clean, 0.003 to 0.33 mm3): a wall moved along its axis off the round it ran into, so that the two now cross beside the line they touched on: the Z ball's pocket raised and its boss raised far out, the cone's boss raised and pocket sunk, the ring's boss sunk. The same with the cure off, and not cured here. The pin (0b976da3bc,
   every fix on, on nets) refuses all six cone moves asked of it (boss +0.01, +0.05, +0.09; pocket -0.002, -0.05, -0.09).
 - **The six gap refusals that had become defects** (`OffSurface` before; sharp ring boss, chamfered ball pocket). None is left:
@@ -168340,9 +168344,9 @@ loop that closes across from the rim's vertex, and the edge was refused `ClosedT
 - Still refused with a chamfer: mostly `ClosedTraced` where the seams of both faces cut the section in two (PF9550), and moves past the bevel's own width.
 - pin (0b976da3bc, every fix on, run on the pocket's nets, `turn_to_nurbs`): with the ball's poles along Y it builds +X, +Y, -Y, +Z and the slant in XZ, each within 7.7e-10, and refuses -X, -Z and the other slant; no wrong body.
 - Under Prove the pocket moved 0.01 along -X, refused before, is built with the right volume, and the Full check leaves one pair undecided (the ball and the bevel, unresolved beside the seam); no finding (measured before `runs_off_its_net` was added).
-- Tests: scx-offset `direct::net_ball`, six; scx-surface `extend`, two (a torus's net round its tube, a cone's net short of its apex).
-- sampled: none new (the stations, the legs of the end rows and the ring's meridian decide only whether and how far a net is continued). retries: none new. slow-downs (`perf:`), release, Sample, the move with its volume and Full check, cure off and on: ball pocket +Y 0.05, right in both, 7.595 to 7.611 G instructions (+0.21 %); cylinder pocket +X 0.4 and slanted ball pocket
-  +X 0.4, no change; a refused cone boss +X 0.4, 0.689 to 0.691 G (+0.23 %, under the 0.5 % allowed).
+- Tests: scx-offset `direct::net_ball`, six; scx-surface `extend`, four (a torus's net round its tube, its face a period off too; a net beside the part its face leaves; a cone's net short of its apex, its face short of that side too; a repeating net's box); scx-local `replace/held_line.rs`, four.
+- sampled: none new (the stations, the legs of the end rows and the ring's meridian decide only whether and how far a net is continued). retries: none new. slow-downs (`perf:`), release, Sample, the move with its volume and Full check, main against this in G instructions: right in both, ball
+  pocket +Y 0.05 7.686 to 7.672, cylinder pocket +X 0.4 0.480 on both, slanted ball pocket +X 0.4 48.684 to 48.697 (+0.03 %); refused in both, cone boss +X 0.4 0.679 to 0.692 (+2.0 %, over the 0.5 % allowed a refusal: the stations asked and the net gone on before it is refused).
 
 ### PF9545 as built, the ends with no speed (12-26)
 
