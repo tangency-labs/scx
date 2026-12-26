@@ -99,11 +99,17 @@ struct Reading<'a> {
 /// cannot be oriented, or records that do not finish; [`BuildError::Cancelled`] where
 /// `cx.stop` was set before the build ended.
 pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
-    on_one_budget(cx, |cx, work| built(ex, body, cx, work))
+    on_one_budget(cx, |cx, work| built(ex, body, cx, false, work))
 }
 
 /// [`build`] on `work`.
-fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget) -> Result<Built> {
+fn built(
+    ex: &Exchange,
+    body: &ImportedBody,
+    cx: &mut Cx<'_>,
+    fit_inside_patch: bool,
+    work: &mut Budget,
+) -> Result<Built> {
     if let Some(keep) = exterior_facets(ex, body, *cx.doc) {
         return exterior(ex, body, keep, cx, work);
     }
@@ -112,7 +118,7 @@ fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
         .as_ref()
         .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));
     let made = |proofs, cx: &mut Cx<'_>, work: &mut Budget| {
-        let (made, spline) = run_under(ex, body, cx, (None, None), proofs, work);
+        let (made, spline) = run_under(ex, body, cx, (None, None), proofs, fit_inside_patch, work);
         let built = made.and_then(|(body_out, mut parts)| {
             parts.notes.splice(0..0, flat.iter().copied());
             finished(body, body_out, parts, None, cx, work)
@@ -249,7 +255,7 @@ fn without_flat_voids(
 /// build that ends with `cx.stop` set is not closed: its result stands.
 pub fn build_closing_gaps(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
     on_one_budget(cx, |cx, work| {
-        let first = built(ex, body, cx, work);
+        let first = built(ex, body, cx, false, work);
         // A stopped build is not built again (the pin's `read_with`, #25377).
         if cx.stop.is_set() {
             return first;
@@ -824,7 +830,7 @@ fn run(
     outer: Option<Extent3d>,
     work: &mut Budget,
 ) -> Result<(Brep, Assembled)> {
-    run_under(ex, body, cx, (join, outer), Proofs::Prove, work).0
+    run_under(ex, body, cx, (join, outer), Proofs::Prove, false, work).0
 }
 
 /// [`run`] with the assembly's forked sites under `proofs` ([`Assembler::under`]), and
@@ -836,6 +842,7 @@ fn run_under(
     cx: &mut Cx<'_>,
     (join, outer): (Option<f64>, Option<Extent3d>),
     proofs: Proofs,
+    fit_inside_patch: bool,
     work: &mut Budget,
 ) -> (Result<(Brep, Assembled)>, bool) {
     let mut spline = false;
@@ -864,7 +871,8 @@ fn run_under(
                     shells,
                     join,
                 )
-                .under(proofs);
+                .under(proofs)
+                .fit_inside_patch(fit_inside_patch);
                 match outer {
                     Some(o) => asm.within_body(o),
                     None => asm,
@@ -979,6 +987,12 @@ pub fn build_body(
 ) -> Result<Built> {
     let made = if opts.close_gaps {
         build_closing_gaps(ex, body, cx)
+    } else if opts.trim_fit == crate::TrimFit::InsidePatch
+        // Some parameter-space representations go unread. Only generate
+        // alternative fits when the source supplies no pcurves at all.
+        && !ex.instances().any(|(_, e)| e.has("PCURVE") || e.has("DEGENERATE_PCURVE"))
+    {
+        on_one_budget(cx, |cx, work| built(ex, body, cx, true, work))
     } else {
         build(ex, body, cx)
     };

@@ -46,6 +46,23 @@ pub struct ReadOptions {
     pub proved_to: ProvedTo,
     /// What a surface model of closed shells is read as ([`ClosedModels`], PF7473).
     pub closed_models: ClosedModels,
+    /// How to fit missing trims on an open spline patch. Applies to
+    /// [`crate::build_body`] and [`crate::import`] without gap closing.
+    pub trim_fit: TrimFit,
+}
+
+/// The fitting policy for trims generated while importing a solid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TrimFit {
+    /// The ordinary pcurve writer.
+    #[default]
+    Standard,
+    /// For files without supplied pcurves, try fitting a single loop inside
+    /// its open spline patch. Keep the writer's result unless all replacements
+    /// preserve the endpoints and loop orientation and are certified against
+    /// their 3-D edges over the whole interval.
+    InsidePatch,
 }
 
 /// What a `SHELL_BASED_SURFACE_MODEL` whose shells are all `CLOSED_SHELL`s is read as, where

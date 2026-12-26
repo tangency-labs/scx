@@ -383,6 +383,75 @@ fn cube(style: BoxStyle) -> Exchange {
     w.file(&[solid])
 }
 
+/// The top of a box is a biquadratic patch, raised at its centre. Its
+/// straight sides run from -0.1 to 1 in UV. The stored line coefficients
+/// put an end past the patch despite evaluating to 1 in double precision.
+#[test]
+fn fitting_missing_trims_inside_the_patch_is_opt_in() {
+    let mut w = W::default();
+    let faces = box_faces(
+        &mut w,
+        [0.; 3],
+        [10., 20., 30.],
+        BoxStyle::default(),
+        &mut |_, _| Vec::new(),
+    );
+    let rows: Vec<_> = (0..3)
+        .map(|i| {
+            let row: Vec<_> = (0..3)
+                .map(|j| {
+                    let z = if i == 1 && j == 1 { 31. } else { 30. };
+                    w.pt([5. * f64::from(i), 10. * f64::from(j), z])
+                })
+                .collect();
+            format!("({})", list(&row))
+        })
+        .collect();
+    let patch = w.add(format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',2,2,({}),.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(3,3),(-0.1,1.),(-0.1,1.),.UNSPECIFIED.)",
+        rows.join(",")
+    ));
+    let top =
+        w.s.lines()
+            .find(|l| l.starts_with(&format!("#{}=", faces[5])))
+            .unwrap()
+            .to_string();
+    let (head, _) = top.trim_end_matches(",.T.);").rsplit_once(',').unwrap();
+    w.s = w.s.replace(&top, &format!("{head},#{patch},.T.);"));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('box',#{shell})"));
+    let ex = w.file(&[solid]);
+    let original = built(&ex);
+    let mut opts = ReadOptions::default();
+    assert_eq!(opts.trim_fit, scx_step::TrimFit::Standard);
+    opts.trim_fit = scx_step::TrimFit::InsidePatch;
+    let doc = Document::default();
+    let mut plain = scx_brep::op::PlainCx::with_budget(1 << 25);
+    let mut cx = plain.cx(&doc);
+    let imported = import(&ex, &opts, &mut cx).unwrap();
+    let [fitted] = imported.built.as_slice() else {
+        panic!("{:?}", imported.unbuilt)
+    };
+    assert!(fitted.findings.is_clean() && fitted.raised.is_empty());
+    assert_eq!(fitted.faces, original.faces);
+    assert_eq!(fitted.edges, original.edges);
+    assert_eq!(fitted.vertices, original.vertices);
+    let inside = |b: &Built| {
+        let f = b
+            .body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            .unwrap();
+        f.net_reach()
+            .unwrap()
+            .is_contained_by(&f.uv_box().unwrap(), 0.)
+    };
+    assert!(!inside(&original));
+    assert!(inside(fitted));
+    scx_check::contract(&fitted.body, &mut cx, scx_check::Contacts::Manifold).unwrap();
+    saves(fitted);
+}
+
 /// The file's one body, built in a document at the default resolution.
 fn try_built(ex: &Exchange) -> Result<Built, BuildError> {
     let r = read(ex, &ReadOptions::default()).unwrap();

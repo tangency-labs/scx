@@ -83,6 +83,7 @@ mod extend;
 mod ids;
 mod onto_seam;
 mod passes;
+mod patch;
 mod pieces;
 mod reach;
 mod sampled {
@@ -384,6 +385,7 @@ pub struct Assembler<'a> {
     uncertainty: Uncertainty,
     /// How tight the gaps are proved ([`Reach`]).
     proved_to: ProvedTo,
+    fit_inside_patch: bool,
     /// The mode of the sites the assembly forks ([`Assembler::under`]): Prove unless asked.
     mode: Proofs,
     /// Whether an edge's gap from a spline or procedural face was left to its fitted pcurve
@@ -455,6 +457,8 @@ struct Meridian {
 struct Fit<'a> {
     budget: &'a mut Budget,
     stop: &'a Stop,
+    /// Try an alternative fit of missing trims inside open spline patches.
+    inside_patch: bool,
     /// The gap refusal ([`BuildError::GapPastBody`]) the gaps already certified for an edge
     /// ([`Assembler::held`]): the body is refused with it whatever the records do, so a face
     /// that uses that edge is not fitted (PF1696).
@@ -502,6 +506,7 @@ impl<'a> Assembler<'a> {
             kind,
             uncertainty,
             proved_to,
+            fit_inside_patch: false,
             mode: Proofs::Prove,
             left_to_fit: false,
             reoriented: std::collections::BTreeSet::new(),
@@ -539,6 +544,11 @@ impl<'a> Assembler<'a> {
     #[must_use]
     pub(crate) const fn under(mut self, proofs: Proofs) -> Self {
         self.mode = proofs;
+        self
+    }
+
+    pub(crate) const fn fit_inside_patch(mut self, enabled: bool) -> Self {
+        self.fit_inside_patch = enabled;
         self
     }
 
@@ -1197,6 +1207,7 @@ impl<'a> Assembler<'a> {
             Fit {
                 budget: &mut *budget,
                 stop: cx.stop,
+                inside_patch: self.fit_inside_patch && self.kind == SolidOrSheet::Solid,
                 held: self.held.clone(),
                 entities: self.edges.iter().map(|e| (e.id, e.entity)).collect(),
                 meridians,
@@ -2010,7 +2021,19 @@ impl<'a> Assembler<'a> {
                 draft.exact_loops_proved(&face.surface, &about, near, &doc)
             };
             match written {
-                Ok(r) => return Ok(r),
+                Ok(mut r) => {
+                    if fit.inside_patch {
+                        patch::constrain(
+                            draft,
+                            face,
+                            &mut r,
+                            doc.resolution(),
+                            fit.budget,
+                            fit.stop,
+                        );
+                    }
+                    return Ok(r);
+                }
                 // The fit is the costly step (seconds where it cannot succeed, as for an edge
                 // far off its face), and a body whose gaps already refuse it is refused
                 // whatever the fit does: it names that refusal now rather than the fit's.
