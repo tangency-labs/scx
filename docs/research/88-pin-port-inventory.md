@@ -170807,6 +170807,8 @@ arc's rail, run on past the mitre, crosses the strip's far rim. That was read as
   styles, holes and notches beside the mitre, steps in the width and rounds on the far rim. Volumes from an integral of the
   offset arcs, or from the wide strip's round cut to the body. No right body lost; no body made wrong.
 - A hole or notch that the band does reach is still refused, now for itself (the loop taken), not for the mitre.
-- **The pin** builds the PR's wall at every radius from 0.5 to 1.3. Wider than the strip stays refused here (`blend_corner_solve`).
-- sampled: none new. retries: none. slow-downs: a mitre with such a leave reads which edges the request covers.
+- **The pin** builds the PR's wall at every radius from 0.5 to 1.3. Of 528 strips of two parts it builds 527. Left here, each
+  refused by name (`blend_via_setback`, `blend_unrolled`): rounds wider than the strip where a part is an arc (80), and as
+  wide as it where an arc meets a line (16).
+- sampled: none new. retries: none. slow-downs: a mitre with such a leave reads which edges the request covers (not measured).
 - Tests: `strip_round_past_mitre.rs`.
