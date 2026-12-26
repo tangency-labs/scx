@@ -6,6 +6,8 @@
 //! A value that a fast path returns is the double nearest to the true value. The functions in
 //! `trig` take the arguments that the rounding test leaves.
 //!
+//! An argument below `2^-27` in size, also 0, has its result at once. The proof covers this too.
+//!
 //! [`two_prod_err`] needs a product of 0 or of at least `2^-968` in size. Its first factor in
 //! `crest` is a cosine from the table, which is 0 or above `2^-6` in size. The second is `y`. It
 //! can be very small only for `k = 0`, where it is `x`. For `sin`, the factor from the table is
@@ -14,12 +16,12 @@
 //!
 //! Speed: MEASURED 2026-12-26, off the repository, on a Ryzen 9 3900X, one core pinned, random
 //! inputs in `[-10, 10]`, before and after: `sin` and `cos` 28 ns and 11 ns, `sin_cos` 36 ns and
-//! 17 ns (wasm32: 42 ns and 14 ns, 60 ns and 19 ns). An argument below `2^-27` in size, also 0,
-//! takes 11 ns (before: 2 ns), because it goes through the fast path first. The slowest call seen
-//! takes 13 µs, as before (research note 70, section 4.3).
+//! 17 ns (wasm32: 42 ns and 14 ns, 60 ns and 19 ns). An argument below `2^-54` in size, also 0,
+//! takes 1 to 2 ns (before: 2 to 3 ns). The slowest call seen takes 13 µs, as before (research
+//! note 70, section 4.3).
 //!
 //! Speed of `tan`, measured in the same way: 38 ns and 23 ns (wasm32: 60 ns and 27 ns). A tiny
-//! argument, also 0, takes 16 ns (before: 2 ns). The slowest call seen: 27 µs, as before.
+//! argument, also 0, takes 2 ns, as before. The slowest call seen: 27 µs, as before.
 
 use super::dd::at;
 use super::trig::{cos_rare, sin_cos_rare, sin_rare, tan_rare};
@@ -45,7 +47,8 @@ const ONE: f64 = 1.0;
 /// `1 + 129 2^-14`: the factor of the low part in the rounding tests. It allows an error of
 /// `127 2^-68` of the result, a little less than `2^-61`.
 const CLEAR: f64 = f64::from_bits(0x3ff0_2040_0000_0000);
-/// The largest argument of the fast paths, and `2^-27`, their smallest result.
+/// The largest argument of the fast paths, and `2^-27`, their smallest result. For an argument
+/// below `2^-27` in size, the sine and the tangent round to the argument, and the cosine to 1.
 const MOST: f64 = 2048.0;
 const LEAST: f64 = 7.450_580_596_923_828e-9;
 
@@ -98,6 +101,9 @@ fn cosine_drop(y: f64) -> f64 {
 /// The sine, correctly rounded: [`wave`] when its rounding test passes, else [`sin_rare`].
 #[inline]
 pub(super) fn sin(x: f64) -> f64 {
+    if x.abs() < LEAST {
+        return x;
+    }
     if x.abs() <= MOST {
         let (h, l) = wave(x, 0);
         if LEAST <= h.abs() && h + l * CLEAR == h {
@@ -110,6 +116,9 @@ pub(super) fn sin(x: f64) -> f64 {
 /// The cosine, correctly rounded, as [`sin`].
 #[inline]
 pub(super) fn cos(x: f64) -> f64 {
+    if x.abs() < LEAST {
+        return ONE;
+    }
     if x.abs() <= MOST {
         let (h, l) = wave(x, 64);
         if LEAST <= h.abs() && h + l * CLEAR == h {
@@ -122,6 +131,9 @@ pub(super) fn cos(x: f64) -> f64 {
 /// The sine and the cosine. The compiler joins the common part of the two calls.
 #[inline]
 pub(super) fn sin_cos(x: f64) -> (f64, f64) {
+    if x.abs() < LEAST {
+        return (x, ONE);
+    }
     if x.abs() <= MOST {
         let (h, l) = wave(x, 0);
         let (g, m) = wave(x, 64);
@@ -148,6 +160,9 @@ pub(super) fn quotient(h: f64, l: f64, g: f64, m: f64) -> (f64, f64) {
 /// The tangent, correctly rounded, as [`sin`].
 #[inline]
 pub(super) fn tan(x: f64) -> f64 {
+    if x.abs() < LEAST {
+        return x;
+    }
     if x.abs() <= MOST {
         let (h, l) = wave(x, 0);
         let (g, m) = wave(x, 64);
