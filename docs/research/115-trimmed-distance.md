@@ -130,7 +130,13 @@ For w = (1, 0, 0), c = (2, 1, 0), p = (t, 1, 0) the exact dot product
 is t. Taking t as the least positive subnormal and subtracting first
 in floating point gives a false tie. The regression checks both signs.
 
-The test requires a UV cover inside the domain and charges work for each
+Both the control hull and the stationary check on splines require the
+entire trim to stay in the natural domain. Use `Face::net_reach` since
+`uv_cover` can clip a loop at an open knot end. A flat net ending at
+u = 1 − 1e-6 with its original trim at 1 can have an interior minimum
+at 1 − 5e-7. Searching only the natural spans misses that point.
+
+The hull test charges work for each
 control visited. A failed support test leaves the other checks in place.
 
 ### Positive weights and a shared rim
