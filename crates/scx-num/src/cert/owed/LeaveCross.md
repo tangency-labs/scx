@@ -11,7 +11,9 @@ crossing is a smooth seam's double root, read across the edge's fence). Where th
 proves nothing and no fence, iso line or graph reads the edge (row PF9706,
 `Leaver::beyond_edge`), the rail crosses where its feet lie on one side of the edge before and
 on the other after, each farther from it than the edge's accuracy, and is passed over where
-they never do. Under
+they never do. The feet are read at even stations: a rail that goes over and comes back
+between two of them escapes, and the first boundary chosen can then differ from the true one.
+Under
 `Proofs::Prove` and `Proofs::Defer` every crossing is certified as before (a proved slope
 and interval Newton on certified stations and knots). On pt-859a93d35e74df8c the certified
 leaves were a tenth of the op under Sample. A decision site (class `decision`): the leave
@@ -20,5 +22,5 @@ Twin: scx-blend::leave::sampled_leaves_meet_the_certified_ones
 Owed: each crossing of an analytic face, a fence or an iso line narrowed by a proved slope
 and interval Newton on certified stations, and each NURBS crossing's Newton on certified
 stations, which scx has under Prove; a re-run under `Proofs::Prove` replaces the leave. For
-a crossing read by its side of the edge: its sides proved, which Prove does not have yet (it
-refuses there).
+a crossing read by its side of the edge: its sides proved, and that no excursion between two
+stations goes over it, which Prove does not have yet (it refuses there).
