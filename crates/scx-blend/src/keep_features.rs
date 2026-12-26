@@ -159,7 +159,7 @@
 //! a boss standing through the fill. Here each is its closed form (the tests in
 //! `tests/keep_features.rs`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqDefect, BodyqError, PointClass};
 use scx_boolean::{BooleanError, BooleanOp, Membership, boolean, merge};
@@ -175,7 +175,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -5643,16 +5643,17 @@ enum Station {
 
 /// A part of a rim between two neighbouring cuts ([`at_rim`]), however short.
 #[derive(Debug)]
-struct Stretch {
+struct Stretch<'a> {
     ends: [Station; 2],
-    length: f64,
+    curve: &'a Curve,
+    over: Extent1d,
     /// The solids proved to hold all of it, none where it is on none; `None` where that is not told.
     held: Option<BTreeSet<scx_brep::RegionId>>,
 }
 
 /// Which solids of a piece reach a rim ([`at_rim`]).
 #[derive(Debug, Default)]
-struct Reached {
+struct Reached<'a> {
     /// The solids that hold a stretch of the rim.
     joined: BTreeSet<scx_brep::RegionId>,
     /// The solids that meet the rim where no stretch of it is told to be theirs: one may only touch it
@@ -5661,12 +5662,12 @@ struct Reached {
     /// Whether part of the rim was not told, which may be any solid's.
     unread: bool,
     /// All of the rim, in stretches.
-    stretches: Vec<Stretch>,
+    stretches: Vec<Stretch<'a>>,
     /// How far from what is held a place of the rim still is one with it.
     reach: f64,
 }
 
-impl Reached {
+impl Reached<'_> {
     /// The solid regions of `piece` that are not joined, `None` where one of them may be, or where none is
     /// known to be joined.
     fn apart(&self, piece: &Brep) -> Option<Vec<scx_brep::RegionId>> {
@@ -5680,30 +5681,125 @@ impl Reached {
     /// Whether `solid` holds all of the rim: another question than whether it is joined, which one stretch
     /// tells. No stretch is on none or on others alone. Those not told, a rounding between two cuts of one
     /// place or what lies within the resolution of a corner, are taken together where they meet, over the
-    /// rim's vertices too: every place of them is within the reach of what is held on either side, or the
-    /// rim is not held.
-    fn covers(&self, solid: scx_brep::RegionId) -> bool {
-        let mut open: Vec<(BTreeSet<Station>, f64)> = Vec::new();
-        for s in &self.stretches {
-            match &s.held {
-                Some(held) if held.contains(&solid) => {}
-                Some(_) => return false,
-                None => {
-                    let mut run = (BTreeSet::from(s.ends), s.length);
-                    open.retain(|(at, length)| {
-                        let apart = at.is_disjoint(&run.0);
-                        if !apart {
-                            run.0.extend(at);
-                            run.1 += length;
-                        }
-                        apart
-                    });
-                    open.push(run);
-                }
+    /// rim's vertices too. Such a run has what is held at each end, and no more than twice the reach of
+    /// travel between, by a bound from above ([`travel`]): every place of it is then within the reach of
+    /// what is held. Otherwise, or where its travel has no bound, the rim is not held.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn covers(
+        &self,
+        solid: scx_brep::RegionId,
+        budget: &mut scx_num::budget::Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let holds = |s: &Stretch<'_>| s.held.as_ref().map(|h| h.contains(&solid));
+        if self.stretches.iter().any(|s| holds(s) == Some(false)) {
+            return Ok(false);
+        }
+        let mut at: BTreeMap<Station, Vec<usize>> = BTreeMap::new();
+        for (k, s) in self.stretches.iter().enumerate() {
+            for end in s.ends {
+                at.entry(end).or_default().push(k);
             }
         }
-        open.iter().all(|(_, length)| *length <= 2.0 * self.reach)
+        let limit = 2.0 * self.reach;
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        for (first, s) in self.stretches.iter().enumerate() {
+            if s.held.is_some() || !seen.insert(first) {
+                continue;
+            }
+            // the run of `first`, each stretch and each end of it looked at once
+            let (mut run, mut length, mut bounded) = (vec![first], 0.0, false);
+            while let Some(s) = run.pop().and_then(|k| self.stretches.get(k)) {
+                let Some(l) = travel(s.curve, s.over, limit, budget, cx)? else {
+                    return Ok(false);
+                };
+                length = round_up(length + l);
+                if length > limit {
+                    return Ok(false);
+                }
+                for end in s.ends {
+                    let beside = at.remove(&end).unwrap_or_default();
+                    if beside.len() == 1 {
+                        // the rim ends there, with nothing held
+                        return Ok(false);
+                    }
+                    for k in beside {
+                        if self.stretches.get(k).is_some_and(|s| s.held.is_some()) {
+                            bounded = true;
+                        } else if seen.insert(k) {
+                            run.push(k);
+                        }
+                    }
+                }
+            }
+            if !bounded {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
+}
+
+/// How far `curve` travels over `over`, rounded up, `None` where that is not proved to be at most
+/// `limit`: each of its knot spans by itself, a line and a circle in closed form.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn travel(
+    curve: &Curve,
+    over: Extent1d,
+    limit: f64,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<f64>, InsertError> {
+    /// The most pieces a span is cut in to tell that it is no longer than the limit.
+    const PIECES: usize = 64;
+    let mut charge = |work: u64| {
+        cx.stop
+            .check()
+            .map_err(|s| crate::carry_on::stopped(s.kind(), cx))?;
+        budget
+            .charge(work)
+            .map_err(|x| crate::carry_on::stopped(x.kind(), cx))
+    };
+    let (mut lo, hi) = (over.min(), over.max());
+    let knots = match curve {
+        Curve::Nurbs(n) => n.knots(),
+        _ => &[],
+    };
+    let from = knots.partition_point(|k| *k <= lo);
+    let inside = knots.iter().skip(from).copied().take_while(|k| *k < hi);
+    let mut sum = 0.0;
+    for to in inside.chain([hi]) {
+        if to <= lo {
+            continue;
+        }
+        charge(1)?;
+        let Some(span) = Extent1d::new(lo, to) else {
+            return Ok(None);
+        };
+        let Ok(Some(true)) = curve.length_at_most(span, limit, PIECES) else {
+            return Ok(None);
+        };
+        let Ok(bound) = curve.length_bracket(span, limit / 1024.0) else {
+            return Ok(None);
+        };
+        charge(u64::try_from(bound.pieces).unwrap_or(u64::MAX))?;
+        sum = round_up(sum + bound.upper);
+        // as it may not be told: a sum that is no number is no bound
+        if !matches!(
+            sum.partial_cmp(&limit),
+            Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
+        ) {
+            return Ok(None);
+        }
+        lo = to;
+    }
+    Ok(Some(sum))
 }
 
 /// Which solids of `piece` reach the edges `rim` of `body`: a solid is joined by a stretch of the rim,
@@ -5719,14 +5815,14 @@ impl Reached {
 /// # Errors
 ///
 /// A spent budget or a stop, and where a point is not placed for a defect.
-fn at_rim(
-    body: &Brep,
+fn at_rim<'a>(
+    body: &'a Brep,
     rim: &BTreeSet<scx_brep::EdgeId>,
     piece: &Brep,
     support: FaceId,
     budget: &mut scx_num::budget::Budget,
     cx: &Cx<'_>,
-) -> Result<Reached, InsertError> {
+) -> Result<Reached<'a>, InsertError> {
     let acc = |e: scx_brep::Edge<'_>| e.accuracy().map_or(Accuracy::ZERO, |r| r.acc);
     // the reach within which the two bodies' entities of these accuracies are one
     let near = |a: Accuracy, b: Accuracy| {
@@ -5850,8 +5946,10 @@ fn at_rim(
             k => Station::Cut(g.id(), k),
         };
         for (k, (&lo, &hi)) in cuts.iter().zip(cuts.iter().skip(1)).enumerate() {
-            let at = |i: u32| curve.point(lo + (hi - lo) * f64::from(i) / 8.0);
-            let length = (0..8).map(|i| at(i).distance(at(i + 1))).sum();
+            let Some(over) = Extent1d::new(lo, hi) else {
+                got.unread = true;
+                continue;
+            };
             let along: BTreeSet<_> = shared
                 .iter()
                 .filter(|(s, _)| s.min() <= lo && hi <= s.max())
@@ -5889,7 +5987,8 @@ fn at_rim(
             };
             got.stretches.push(Stretch {
                 ends: [station(k), station(k + 1)],
-                length,
+                curve,
+                over,
                 held,
             });
         }
@@ -5912,7 +6011,7 @@ fn on_stretch(
     doubted: &BTreeSet<scx_brep::EdgeId>,
     near: impl Fn(Accuracy, Accuracy) -> f64,
     acc: Accuracy,
-    got: &mut Reached,
+    got: &mut Reached<'_>,
     budget: &mut scx_num::budget::Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<BTreeSet<scx_brep::RegionId>>, InsertError> {
@@ -6125,7 +6224,9 @@ fn piece_at_foot(
     let foot = at_rim(body, &rim, tool, support, &mut budget, cx)?;
     let mut held = foot.joined.iter();
     let one = match (held.next(), held.next()) {
-        (Some(&one), None) if foot.covers(one) && foot.apart(tool).is_some() => {
+        (Some(&one), None)
+            if foot.apart(tool).is_some() && foot.covers(one, &mut budget, cx)? =>
+        {
             crate::carry_on::piece(tool, one, cx)?
         }
         _ => None,
@@ -6782,7 +6883,8 @@ mod tests {
             let mut budget = cx.budget();
             let got = at_rim(&below, &rim, &piece, top, &mut budget, &cx).unwrap();
             let one = solid_at(&piece, 2.0);
-            assert!(budget.used() > 0 && !got.unread && !got.covers(one));
+            assert!(budget.used() > 0 && !got.unread);
+            assert!(!got.covers(one, &mut budget, &cx).unwrap());
             assert!(got.joined.contains(&one));
             (got, piece)
         };
@@ -6891,8 +6993,9 @@ mod tests {
             );
             let rim: Vec<_> = rim.into_iter().collect();
             let foot = piece_at_foot(&below, &piece, &rim, top, cx).unwrap().0;
-            assert_eq!(foot.is_some(), got.covers(one), "{at:?}");
-            got.covers(one)
+            let held = got.covers(one, &mut cx.budget(), cx).unwrap();
+            assert_eq!(foot.is_some(), held, "{at:?}");
+            held
         };
         let slit = |w: f64| {
             let (a, b) = (7.0, 7.0 + w);
@@ -6963,52 +7066,166 @@ mod tests {
         }
     }
 
-    /// Stretches that are not told add up over the rim's vertices, and one that others hold is not `solid`'s.
-    #[test]
-    fn short_stretches_not_told_add_up() {
+    /// Whether the first region holds a rim of `parts`: the two vertices of each by number, its curve and
+    /// range, and whether that region holds it, another one does (`Some(false)`), or it is not told.
+    fn held_all(
+        parts: &[([usize; 2], &Curve, [f64; 2], Option<bool>)],
+        budget: &mut scx_num::budget::Budget,
+        stop: &scx_num::budget::Stop,
+    ) -> Result<bool, InsertError> {
         let below = split_box([0.0, 10.0], [0.0, 4.0], [-1.0, 0.0], &[]);
         let v: Vec<_> = below.vertices().map(|v| Station::Vertex(v.id())).collect();
         let r: Vec<_> = below.regions().map(scx_brep::Region::id).collect();
-        let (one, other) = (r[0], r[1]);
-        let covers = |parts: &[(usize, usize, f64, Option<&[scx_brep::RegionId]>)]| {
-            let stretches = parts.iter().map(|&(a, b, length, held)| Stretch {
-                ends: [v[a], v[b]],
-                length,
-                held: held.map(|h| h.iter().copied().collect()),
-            });
+        let stretches = parts.iter().map(|&(ends, curve, [lo, hi], held)| Stretch {
+            ends: ends.map(|k| v[k]),
+            curve,
+            over: Extent1d::new(lo, hi).unwrap(),
+            held: held.map(|own| BTreeSet::from([r[usize::from(!own)]])),
+        });
+        let got = Reached {
+            stretches: stretches.collect(),
+            reach: 1e-5,
+            ..Reached::default()
+        };
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        got.covers(r[0], budget, &plain.cx_stopping(&doc, stop))
+    }
+
+    /// [`held_all`] with no limit.
+    fn held_free(parts: &[([usize; 2], &Curve, [f64; 2], Option<bool>)]) -> bool {
+        let (mut budget, stop) = (
+            scx_num::budget::Budget::unlimited(),
+            scx_num::budget::Stop::new(),
+        );
+        held_all(parts, &mut budget, &stop).unwrap()
+    }
+
+    /// Stretches that are not told add up over the rim's vertices, one that others hold is not `solid`'s,
+    /// and a run with nothing held at an end is no short way from anything.
+    #[test]
+    fn short_stretches_not_told_add_up() {
+        let line = &Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let own = |a, b| ([a, b], line, [0.0, 5.0], Some(true));
+        let open = |a, b, l: f64| ([a, b], line, [0.0, l], None);
+        assert!(held_free(&[own(0, 1), open(1, 2, 1.9e-5), own(2, 0)]));
+        assert!(!held_free(&[
+            own(0, 1),
+            open(1, 2, 1.5e-5),
+            own(3, 0),
+            open(2, 3, 1.5e-5)
+        ]));
+        // the third joins the two
+        assert!(!held_free(&[
+            open(0, 1, 9e-6),
+            open(2, 3, 9e-6),
+            open(1, 2, 9e-6),
+            own(3, 0)
+        ]));
+        assert!(held_free(&[
+            open(0, 1, 1.5e-5),
+            own(1, 2),
+            open(2, 3, 1.5e-5),
+            own(3, 0)
+        ]));
+        assert!(!held_free(&[
+            own(0, 1),
+            ([1, 0], line, [0.0, 1e-9], Some(false))
+        ]));
+        // a short loop by itself, and one end of a run in the open
+        assert!(!held_free(&[own(0, 0), open(1, 2, 1e-6), open(2, 1, 1e-6)]));
+        assert!(!held_free(&[own(0, 1), open(1, 2, 1e-6)]));
+    }
+
+    /// What is not told is measured from above, so the answer does not hang on a split (row `PF9565`, review
+    /// 1326X): an arc of 2.00003 zones whose chords are shorter than two, whole and in halves, and a line of
+    /// three legs whose tip is five zones away though its ends are 1.8 apart. A little shorter, both are held.
+    #[test]
+    fn a_stretch_not_told_is_measured_from_above() {
+        let zone = 1e-5;
+        let to = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let circle = scx_curve::Circle::new(to, Length::from_mm(10.0 * zone), Sense::Forward);
+        let circle = &Curve::Circle(circle.unwrap());
+        let line = &Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let rest = ([2, 0], line, [0.0, 5.0], Some(true));
+        for (angle, held) in [(0.200_003, false), (0.199_99, true)] {
+            assert_eq!(
+                held_free(&[([0, 2], circle, [0.0, angle], None), rest]),
+                held,
+                "{angle}"
+            );
+            let half = 0.5 * angle;
+            let halves = [
+                ([0, 1], circle, [0.0, half], None),
+                ([1, 2], circle, [half, angle], None),
+                rest,
+            ];
+            assert_eq!(held_free(&halves), held, "{angle} in halves");
+        }
+        for (tip, held) in [(5.0, false), (0.15, true)] {
+            let points = [[0.0, 0.0], [0.15, tip], [0.3, 0.0], [1.8, 0.0]];
+            let points = points.map(|[x, y]| [x * zone, y * zone, 0.0]).to_vec();
+            let knots = vec![0.0, 0.0, 0.0625, 0.125, 1.0, 1.0];
+            let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+            let n = scx_nurbs::NurbsCurve::<3>::new(knots, points, None).unwrap();
+            let spline = &Curve::Nurbs(std::sync::Arc::new(n));
+            assert_eq!(
+                held_free(&[([0, 2], spline, [0.0, 1.0], None), rest]),
+                held,
+                "{tip}"
+            );
+            let parts = [
+                ([0, 1], spline, [0.0, 0.0625], None),
+                ([1, 2], spline, [0.0625, 1.0], None),
+                rest,
+            ];
+            assert_eq!(held_free(&parts), held, "{tip} at its tip");
+        }
+    }
+
+    /// A long chain not told is walked once: the work grows as the chain does, and it runs out or is stopped.
+    #[test]
+    fn a_chain_not_told_is_walked_once() {
+        let line = Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let below = split_box([0.0, 10.0], [0.0, 4.0], [-1.0, 0.0], &[]);
+        let edge = below.edges().next().unwrap();
+        let one = below.regions().next().unwrap().id();
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut ask = |n: usize, limit: u64, stop: &scx_num::budget::Stop| {
+            let at = |k: usize| Station::Cut(edge.id(), k);
+            let part = |a, b, held| Stretch {
+                ends: [at(a), at(b)],
+                curve: &line,
+                over: Extent1d::new(0.0, 1e-9).unwrap(),
+                held,
+            };
+            let mut stretches: Vec<_> = (0..n).map(|k| part(k, k + 1, None)).collect();
+            stretches.push(part(n, 0, Some(BTreeSet::from([one]))));
             let got = Reached {
-                stretches: stretches.collect(),
+                stretches,
                 reach: 1e-5,
                 ..Reached::default()
             };
-            got.covers(one)
+            let mut budget = scx_num::budget::Budget::new(limit);
+            let held = got.covers(one, &mut budget, &plain.cx_stopping(&doc, stop));
+            (held, budget.used())
         };
-        let held = Some(&[one][..]);
-        assert!(covers(&[
-            (0, 1, 5.0, held),
-            (1, 2, 1.9e-5, None),
-            (2, 0, 5.0, held)
-        ]));
-        assert!(!covers(&[
-            (0, 1, 5.0, held),
-            (1, 2, 1.5e-5, None),
-            (3, 0, 5.0, held),
-            (2, 3, 1.5e-5, None)
-        ]));
-        // the third joins the two
-        assert!(!covers(&[
-            (0, 1, 9e-6, None),
-            (2, 3, 9e-6, None),
-            (1, 2, 9e-6, None)
-        ]));
-        assert!(covers(&[
-            (0, 1, 1.5e-5, None),
-            (1, 2, 5.0, held),
-            (2, 3, 1.5e-5, None)
-        ]));
-        for none in [Some(&[][..]), Some(&[other][..])] {
-            assert!(!covers(&[(0, 1, 5.0, held), (1, 0, 1e-9, none)]));
+        let go = scx_num::budget::Stop::new();
+        let (held, used) = ask(1000, u64::MAX, &go);
+        assert!(held.unwrap());
+        assert_eq!(ask(2000, u64::MAX, &go).1, 2 * used);
+        assert!(ask(1000, used, &go).0.unwrap());
+        for limit in [0, used / 2, used - 1] {
+            let got = ask(1000, limit, &go).0;
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))),
+                "{limit}: {got:?}"
+            );
         }
+        go.set();
+        let got = ask(1000, u64::MAX, &go).0;
+        assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
     }
 
     /// One allowance for all of a rim: spent is told from stopped.
