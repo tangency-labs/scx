@@ -12,12 +12,11 @@ use crate::geom::{coincidence, edge_foot, face_foot, may_reach, recorded};
 /// The vertex, else the edge, else the face `p` lies on within coincidence, each the lowest
 /// id of its dimension; `None` when it lies on none.
 ///
-/// The candidates are the faces whose box holds `p` (every box is grown by the entity's
-/// accuracy and the resolution; a face's accuracy covers its uses' pcurve bounds, so its box
-/// holds its edge curves, but not its edges' or vertices' own records: research 98), and
-/// their edges and vertices. A face counts when its foot's uv is `Inside` it. A foot only
-/// `Near` the face's boundary gives `On` through that boundary's edge, when the edge is
-/// within coincidence (72 §12.4 row 2). A wire edge or a lone vertex bounds no face and is not found.
+/// The candidates are the faces whose box holds `p`, and their edges and vertices.
+/// A face box includes the rim's records (research 98). A face counts when its foot's uv
+/// is `Inside` it. A foot only `Near` the face's boundary gives `On` through that boundary's
+/// edge, when the edge is within coincidence (72 §12.4 row 2). A wire edge or a lone
+/// vertex bounds no face and is not found.
 pub(crate) fn on_entity(
     body: &Brep,
     p: Point3,
@@ -83,17 +82,25 @@ pub(crate) fn on_kinds(
     edges.sort_unstable();
     edges.dedup();
     let mut on_edge = None;
-    let mut vertices: Vec<VertexId> = Vec::new();
+    let mut on_vertex: Option<VertexId> = None;
     for id in edges {
         let Some(edge) = body.edge(id) else { continue };
-        if edge
-            .bounding_box()
-            .is_some_and(|b| !b.contains_point(p, 0.0))
-        {
-            continue;
+        // A curve box covers its own record. Either end can reach farther.
+        // Keep the lowest matching id without sorting a second list of the whole rim.
+        for end in edge.ends() {
+            if on_vertex.is_some_and(|best| best <= end) {
+                continue;
+            }
+            let Some(v) = body.vertex(end) else { continue };
+            if within_box_band(v.point(), p, coincidence(body, recorded(v.accuracy()))) {
+                on_vertex = Some(end);
+            }
         }
-        vertices.extend(edge.ends());
-        if on_edge.is_some() {
+        if on_edge.is_some()
+            || edge
+                .bounding_box()
+                .is_some_and(|b| !b.contains_point(p, 0.0))
+        {
             continue;
         }
         let c = coincidence(body, recorded(edge.accuracy()));
@@ -110,16 +117,9 @@ pub(crate) fn on_kinds(
             on_edge = Some(id);
         }
     }
-    vertices.sort_unstable();
-    vertices.dedup();
-    for id in vertices {
-        let Some(v) = body.vertex(id) else { continue };
-        if within_box_band(v.point(), p, coincidence(body, recorded(v.accuracy()))) {
-            return Ok(Some(Entity::Vertex(id)));
-        }
-    }
-    Ok(on_edge
-        .map(Entity::Edge)
+    Ok(on_vertex
+        .map(Entity::Vertex)
+        .or_else(|| on_edge.map(Entity::Edge))
         .or_else(|| on_face.map(Entity::Face)))
 }
 

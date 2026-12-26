@@ -281,6 +281,54 @@ fn a_face_is_met_within_its_own_accuracy_not_its_edges_record() {
     );
 }
 
+/// A corner's record can reach a point that none of its incident curves' boxes reach.
+#[test]
+fn a_vertex_can_reach_past_the_boxes_of_its_edges() {
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::{Accuracy, Length};
+    use std::sync::Arc;
+
+    let cube = common::unit_cube();
+    let corner = cube
+        .vertices()
+        .find(|v| v.point() == pt([0.; 3]))
+        .unwrap()
+        .id();
+    let mut draft = cube.edit();
+    draft.vertex_mut(corner).unwrap().accuracy = Some(Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(4. * C)).unwrap(),
+        basis: Basis::Measured,
+    }));
+    let (body, _) = draft.finish(&Document::default()).unwrap();
+    let p = [-2. * C; 3];
+    assert!(
+        body.edges()
+            .all(|e| !e.bounding_box().unwrap().contains_point(pt(p), 0.))
+    );
+    let vertex = Entity::Vertex(corner);
+    assert_eq!(class(&body, p), PointClass::On(vertex));
+    assert_eq!(
+        scx_bodyq::edge_or_vertex_at(&body, pt(p), &mut Budget::new(0), &Stop::new()),
+        Ok(Some(vertex))
+    );
+    for shell in body.shells() {
+        assert_eq!(
+            scx_bodyq::shell_side(
+                &body,
+                shell.id(),
+                pt(p),
+                &mut Budget::unlimited(),
+                &Stop::new()
+            ),
+            Ok(None)
+        );
+    }
+    assert_eq!(
+        class(&body, [-4.5 * C, p[1], p[2]]),
+        PointClass::In(RegionId::OUTSIDE)
+    );
+}
+
 /// A point off a corner by up to a coincidence along each axis at once is on its vertex, as
 /// the pin's boundary solve takes it (its vertex box grown by the zone, `vertex-box-band` in
 /// docs/12): `0.7` coincidence along every axis is `1.21` away. Past the band on one axis it
