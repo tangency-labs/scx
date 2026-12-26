@@ -171107,3 +171107,15 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+### PF10046 as built (12-26)
+
+**`Ivl::checked` widens both ends together where neither is tiny** (PR #719): one test of the two sizes, then the plain expression for each end. A pair with an end at 0, under `9e-293` or not a number goes to the old code, now out of line. No result changes.
+
+- Why the same: from `9e-293` up `widening` is its plain expression, and the comparisons fail for a NaN, so the pair keeps the whole line.
+- Measured: 313 million pairs of intervals through ten operations on x86-64 and x86-64-v3, 23 million on wasm32 and aarch64, with signed zeros, subnormals, both neighbours of the cutoff, infinities, NaNs and reversed ends: no bit differs.
+- Cost, instructions, release build, against the main that has PF9325's direct product: the round of a box as nets -3.1% and its full check -8.6%, under Prove -8.6% and -7.6%; a bore cut in it -2.6%, its check -5.5%; two STEP files read 2% to 3% cheaper and checked 5% to 6%; five lab cases -1.9% to -8.3%. A plain box's round -1.3%, its check +1.4% (0.25 million instructions). The code of the case lab is 1.6% smaller.
+- One operation alone: a sum of ordinary intervals 44 to 22 instructions, a difference 45 to 23. An ordinary product does not come here: 58 to 60.
+- slow-downs: with an end at 0 or tiny, a sum takes 39 to 49, a product 106 to 116 (`// perf:` in the code).
+- Tests: `checked_matches_separate_rounding_at_the_widening_cutoff`.
+- pin: not compared; no operation or route changes. sampled: none. retries: none.

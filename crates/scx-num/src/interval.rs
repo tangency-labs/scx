@@ -227,6 +227,8 @@ impl Ivl {
     pub fn checked(a: f64, b: f64) -> Self {
         // The comparisons also reject NaNs. Keep the common case together so that
         // sums and products need no calls to the scaled rounding code on this path.
+        // perf: a pair with an end at 0, or under WIDEN_TINY, pays about 10 instructions for the
+        // test and the call; an ordinary pair saves about 22.
         if a.abs() >= WIDEN_TINY && b.abs() >= WIDEN_TINY {
             return Self::new(a - direct_widening(a.abs()), b + direct_widening(b.abs()));
         }
