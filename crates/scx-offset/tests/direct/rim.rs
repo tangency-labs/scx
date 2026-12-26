@@ -543,3 +543,39 @@ fn a_steep_land_is_passed_or_not_wherever_the_shaft_stands() {
         }
     }
 }
+
+// A cap slide changes the ruling intervals but not the traced lower
+// boundary. That boundary has no exact pcurve to write from scratch.
+#[test]
+fn the_other_end_can_slide_above_a_traced_conical_cut() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let at = |y, z| Frame::new(Point3::new(0., y, z), Vec3::Z, Vec3::Y).unwrap();
+    let bar = scx_make::cylinder(&at(0.20001, -8.5), mm(10.), mm(25.5), cx).unwrap();
+    let cone = scx_make::cone(&at(0., 0.), [mm(9.8), mm(43.8)], mm(34.), cx).unwrap();
+    let b = scx_boolean::boolean(&bar.body, &cone.body, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let lid = b
+        .faces()
+        .find(|f| matches!(f.surface(),Surface::Plane(p) if p.frame().origin().z>16.))
+        .unwrap()
+        .id();
+    let before = valid(&b, cx);
+    for dz in [-0.02, 0.25] {
+        let moved = direct::move_faces(&b, &[lid], Motion::Offset(mm(dz)), cx).unwrap();
+        assert_eq!(moved.changes.faces.kept(lid), [lid]);
+        for edge in b
+            .edges()
+            .filter(|e| e.start().point().z < 1. && e.end().point().z < 1.)
+        {
+            assert_eq!(
+                edge.geometry(),
+                moved.body.edge(edge.id()).unwrap().geometry()
+            );
+        }
+        let expected = before + 100. * core::f64::consts::PI * dz;
+        assert!((valid(&moved.body, cx) - expected).abs() < 1e-7);
+    }
+}

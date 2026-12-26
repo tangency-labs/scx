@@ -290,9 +290,34 @@ impl Band {
                 changed.push(index);
                 paths.push(lp.uses.iter().map(|u| (u.edge, u.sense)).collect());
             }
-            let loops = d
-                .exact_loops(f.surface(), &paths, cx.doc)
-                .map_err(|e| OffsetError::Defect(OffsetDefect::Pcurve(e)))?;
+            // A stationary intersection may already have a fitted
+            // pcurve. Its chart has not changed. Retain the original
+            // uses except on edges whose ends or intervals moved.
+            let fixed_trace = f.uses().any(|u| {
+                let e = u.edge();
+                (u.bound().is_some()
+                    || matches!(
+                        e.shape(),
+                        EdgeShape::Curve {
+                            curve: Curve::Nurbs(_),
+                            ..
+                        }
+                    ))
+                    && !e.ends().iter().any(|v| self.vertices.contains(v))
+            });
+            let loops = if fixed_trace {
+                let mut kept = b.edit().kept_uses(id, cx.doc).ok_or_else(absent)?;
+                for u in f.uses() {
+                    let e = u.edge();
+                    if e.ends().iter().any(|v| self.vertices.contains(v)) {
+                        kept.forget(e.id());
+                    }
+                }
+                d.exact_loops_kept(f.surface(), &paths, cx.doc, &mut kept)
+            } else {
+                d.exact_loops(f.surface(), &paths, cx.doc)
+            }
+            .map_err(|e| OffsetError::Defect(OffsetDefect::Pcurve(e)))?;
             d.edit_face(id, |r| {
                 for (i, lp) in changed.into_iter().zip(loops) {
                     *r.loops.get_mut(i)? = lp;
