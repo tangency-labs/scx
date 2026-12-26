@@ -1128,6 +1128,16 @@ fn a_segment_of_either_degree_along_a_walls_straight_side_overlaps_it() {
         ("degree 2, a part", raised(2.0, 6.0)),
         ("degree 2, back", raised(8.0, 0.0)),
         ("degree 1", nurbs_segment([0.0; 3], [8.0, 0.0, 0.0], 1)),
+        ("degree 2 on unequal knots", {
+            let points = [0.0, 0.15, 0.55, 0.9, 1.0].map(|x| [8.0 * x, 0.0, 0.0]);
+            let knots = vec![0.0, 0.0, 0.0, 0.3, 0.8, 1.0, 1.0, 1.0];
+            nurbs(2, knots, points.to_vec(), None)
+        }),
+        ("degree 2 of one weight", {
+            let points = [0.0, 4.0, 8.0].map(|x| [x, 0.0, 0.0]).to_vec();
+            let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+            nurbs(2, knots, points, Some(vec![2.0; 3]))
+        }),
     ] {
         for p in [1, 2] {
             // the search leaves a curve undecided past this many pieces

@@ -155,6 +155,13 @@ fn clear_past(
 /// - the side runs on, in the clip and in the net's first span across, to the last `v`;
 /// - `c` bounds the cosine from below, so it needs `sigma + sigma' < tol`;
 /// - `sigma`, `sigma'` and that last `v` are rounded up, `rho` down where it divides.
+///
+/// The line may stand for a curve ([`read_as_line`]) that is within `(past - within) / 2` of it at
+/// any one parameter, `tol` being `past`. The curve's contacts all lie in the line's stretch, and
+/// hold it up to `f = within`. From there to `past` the curve may leave and come back, over at most
+/// `(past - within) / rate` with `rate = cos(acos(c) + acos(rho))`, `c` taken at `within`. That, and
+/// what the curve is off the line at both ends, is asked to be at most `within`: the search's reading
+/// of two points at one place. For a line `past` is `within`, and nothing is asked.
 fn joined(
     n: &NurbsSurface<3>,
     clip: &Extent2d,
@@ -162,7 +169,7 @@ fn joined(
     corner: [f64; 2],
     (from, out): (V3, V3),
     all: impl Iterator<Item = Option<V3>>,
-    tol: f64,
+    (within, tol): (f64, f64),
     work: &mut Work<'_>,
 ) -> Result<bool, SurfaceError> {
     let [cu, cv] = corner;
@@ -262,8 +269,20 @@ fn joined(
     // last, goes to the bend
     let last = (Ivl::from(tol) + Ivl::from(sigma)) / rho;
     let above = (apart + bend + (rise - rho) * Ivl::new(0.0, last.hi)).hi;
-    let c = (Ivl::from(1.0) - (Ivl::from(sigma) + Ivl::from(above)) / Ivl::from(tol)).lo;
-    Ok(c > 0.0 && (Ivl::from(c) * Ivl::from(c) + rho * rho).lo > 1.0)
+    let unit = Ivl::from(1.0);
+    let cosine = |at: f64| (unit - (Ivl::from(sigma) + Ivl::from(above)) / Ivl::from(at)).lo;
+    let turns_once = |c: f64| c > 0.0 && (Ivl::from(c) * Ivl::from(c) + rho * rho).lo > 1.0;
+    let c = cosine(within);
+    if !(turns_once(cosine(tol)) && turns_once(c)) {
+        return Ok(false);
+    }
+    if tol <= within {
+        return Ok(true);
+    }
+    let spread = Ivl::from(tol) - Ivl::from(within);
+    let sine = |x: f64| Ivl::from((unit - Ivl::from(x) * Ivl::from(x)).hi.max(0.0)).sqrt();
+    let rate = Ivl::from(c) * Ivl::from(rho.lo) - sine(c) * sine(rho.lo);
+    Ok(rate.lo > 0.0 && (spread / Ivl::from(rate.lo) + spread).hi <= within)
 }
 
 /// The line `c` is read as, by the same parameter.
@@ -279,10 +298,10 @@ struct Read {
 
 /// `c` over `ce` as the line the search reads it as: a [`Curve::Line`] itself, which lies along any
 /// side within `tol` of it, or a NURBS curve that [`is_line`]. That one lies along a side only
-/// where the two are one to the [`EFF_ZERO`] it is a line by: nothing says there whether it passes
+/// where side and line are one to the [`EFF_ZERO`] its samples are a line by: nothing says there whether it passes
 /// through the patch, so the search would end undecided, while from a side farther off it finds
 /// where the curve crosses. `None` for any other curve, for one asked past its knots or of unequal
-/// weights, and for one not within `tol` of its line.
+/// weights, and for one not shown within `tol` of its line: ten samples do not show it.
 ///
 /// A NURBS curve of one weight is `sum N_i P_i`, and the line is `sum N_i L(g_i)` with `g_i` the
 /// mean of the `p` knots of `P_i` (its Greville abscissa; linear precision). So the curve is no
@@ -502,7 +521,16 @@ pub(super) fn along_straight_side(
                 ParamAxis::V => [w, side],
             };
             let from = ([at.x, at.y, at.z], out);
-            let one = joined(n, clip, (across, at_max), corner, from, all(), past, work)?;
+            let one = joined(
+                n,
+                clip,
+                (across, at_max),
+                corner,
+                from,
+                all(),
+                (tol, past),
+                work,
+            )?;
             Ok(Some(if one { t } else { bound }))
         };
         let stretch =
@@ -609,7 +637,7 @@ pub(super) fn along_straight_side(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
     use scx_nurbs::KnotVector;
@@ -620,6 +648,11 @@ mod tests {
     /// [`joined`] at the corner `(0, 0, 0)` of the sheet between the polyline `ends` and the same
     /// moved by `back` (its points in tolerances), for the line leaving it along x.
     fn one(ends: &[[f64; 3]], back: &[[f64; 3]]) -> bool {
+        one_off(ends, back, 0.0)
+    }
+
+    /// [`one`] for a curve within `off` of that line.
+    fn one_off(ends: &[[f64; 3]], back: &[[f64; 3]], off: f64) -> bool {
         let k = ends.len();
         let points: Vec<[f64; 3]> = back
             .iter()
@@ -649,7 +682,7 @@ mod tests {
             corner,
             (from, out),
             all,
-            TOL,
+            (TOL - 2.0 * off, TOL),
             &mut Work {
                 budget: &mut budget,
                 stop: &stop,
@@ -687,6 +720,61 @@ mod tests {
         let [a, b] = short(1.99);
         let turned = [a, b, [40.0, -21.0, 0.0]];
         assert!(!one(&turned, &[rim, ahead(0.0), ahead(0.0)]));
+    }
+
+    /// A segment 9 long on unequal knots, one pole moved by `by`: that pole's stretch, from 0.12 to
+    /// 0.21, lies between two of the ten samples [`is_line`] reads, at 1/9 and 2/9.
+    fn bumped(by: [f64; 3]) -> Curve {
+        let knots = vec![0.0, 0.0, 0.0, 0.12, 0.15, 0.18, 0.21, 1.0, 1.0, 1.0];
+        let points = (0..7)
+            .map(|i| {
+                let on = [4.5 * (knots[i + 1] + knots[i + 2]), 0.0, 0.0];
+                if i == 3 {
+                    [0, 1, 2].map(|k| on[k] + by[k])
+                } else {
+                    on
+                }
+            })
+            .collect();
+        let knots = KnotVector::new(2, knots).unwrap();
+        Curve::Nurbs(std::sync::Arc::new(
+            scx_nurbs::NurbsCurve::new(knots, points, None).unwrap(),
+        ))
+    }
+
+    /// Ten samples call each of these a line. The one that leaves it by 1e-3 between two samples and
+    /// the one that runs back along it there are not read as one; the one half a tolerance off is, and
+    /// what it is off is left out of the tolerance its line has.
+    #[test]
+    fn a_curve_off_its_line_between_the_samples_is_seen() {
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        for by in [[0.0, 1e-3, 0.0], [-0.6, 0.0, 0.0]] {
+            let c = bumped(by);
+            assert!(is_line(&c), "{by:?}");
+            assert!(read_as_line(&c, &whole, TOL).is_none(), "{by:?}");
+        }
+        let c = bumped([0.0, 0.5 * TOL, 0.0]);
+        assert!(is_line(&c));
+        let read = read_as_line(&c, &whole, TOL).unwrap();
+        assert!(read.within <= 0.5 * TOL && read.within > 0.499 * TOL);
+        assert!(read.past >= 1.5 * TOL && read.past < 1.501 * TOL);
+        for i in 0..=1000 {
+            let t = f64::from(i) / 1000.0;
+            let off = c.point(t).distance(read.line.point(t));
+            assert!(off <= TOL - read.within + 1e-14, "{t}: {off}");
+        }
+    }
+
+    /// A curve a little off the line may leave the tolerance and come back while the line passes from
+    /// `off` below it to `off` above: one place where the line climbs away, not proved one where it is
+    /// a tolerance or more long.
+    #[test]
+    fn a_curve_off_its_line_has_one_contact_only_while_the_line_climbs_out_fast() {
+        let side = [[0.0; 3], [40.0, -20.0, 0.0]];
+        let back = [[-100.0, 0.0, 0.0], [60.0, -30.0, 0.0]];
+        for (off, is_one) in [(1e-12, true), (1.1e-7, true), (1.3e-7, false)] {
+            assert_eq!(one_off(&side, &back, off), is_one, "{off}");
+        }
     }
 
     /// The side drops from the line's tolerance and comes back within 0.997 of it at x = 20, while
