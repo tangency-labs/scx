@@ -7367,7 +7367,8 @@ mod tests {
                     assert_eq!(clear_one(f, &t, true, region.bx), clear, "{what}");
                     assert_eq!(region.clear_of(f), clear, "{what}, region");
                     assert_eq!(frame.face(f, 0.0) == Sweep::Clear, clear, "{what}, sweep");
-                    // a round's end on the plane of the flat top: the bow is past it
+                    // a round ends on the plane of the flat top where the bow leaves it, else the top is that
+                    // plane's own image
                     let mut sides = f.cell_sides();
                     let read = past_plane(
                         f.surface(),
@@ -7384,7 +7385,8 @@ mod tests {
                         &Stop::new(),
                     )
                     .unwrap();
-                    assert_eq!(read == Reading::Holds, clear, "{what}: {read:?}");
+                    let own = [Reading::Holds, Reading::Fails][usize::from(clear)];
+                    assert_eq!(read, own, "{what}");
                 }
             }
         }
