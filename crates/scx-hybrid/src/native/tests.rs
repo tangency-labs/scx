@@ -469,8 +469,10 @@ fn concentric_cavity_is_not_a_solid_ball() -> Result<(), Error> {
     Ok(())
 }
 
-#[test]
-fn clipped_spherical_wall_cannot_supply_its_missing_pole() -> Result<(), Error> {
+pub(crate) fn clipped_sphere(shifted: bool) -> Result<BrepSolid, Error> {
+    use scx_brep::UseGeom;
+    use scx_curve::{AngleAxis, AngleLine2, Curve2};
+
     let doc = Document::default();
     let mut plain = PlainCx::with_budget(50_000_000);
     let mut cx = plain.cx(&doc);
@@ -486,12 +488,128 @@ fn clipped_spherical_wall_cannot_supply_its_missing_pole() -> Result<(), Error> 
         &mut cx,
     )
     .map_err(|_| Error::Defect)?;
-    let solid = BrepSolid::metered_only(cut.body)?;
+    let mut body = cut.body;
+    if shifted {
+        // Both seam uses still meet the pole to the body's resolution,
+        // but their exact latitudes now start one ulp past it.
+        let id = body
+            .faces()
+            .find(|f| matches!(f.surface(), scx_surface::Surface::Sphere(_)))
+            .ok_or(Error::Defect)?
+            .id();
+        let mut draft = body.into_draft();
+        draft
+            .edit_face(id, |face| {
+                for u in face.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    if let UseGeom::Pcurve {
+                        curve: Curve2::AngleLine(line),
+                        ..
+                    } = &mut u.geom
+                        && line.axis() == AngleAxis::V
+                    {
+                        *line = AngleLine2::new(
+                            line.arcs(),
+                            line.axis(),
+                            line.start().next_down(),
+                            line.sense(),
+                            line.other(),
+                            line.rate(),
+                        )
+                        .map_err(|_| Error::Invalid)?;
+                    }
+                }
+                Ok::<_, Error>(())
+            })
+            .ok_or(Error::Defect)??;
+        body = draft.finish(&doc).map_err(|_| Error::Defect)?.0;
+    }
+    scx_check::contract(&body, &mut cx, scx_check::Contacts::Manifold)
+        .map_err(|_| Error::Defect)?;
+    BrepSolid::metered_only(body)
+}
+
+#[test]
+fn unproved_meridian_refuses_both_the_witness_and_the_sign() -> Result<(), Error> {
+    let solid = clipped_sphere(true)?;
+    assert!(!solid.point_domains_proved());
+    let p = Point3::new(4., 4., 6.);
+    let stop = Stop::new();
+    let read = |n| solid.distance_at(p, &mut Budget::new(n), &stop);
+    assert_eq!(read(0), Err(Error::Limit));
+    assert_eq!(read(1)?, Answer::Undecided { node: None });
+    assert_eq!(
+        solid.closest_with(p, &mut Budget::new(1), &stop),
+        Err(Error::Unknown)
+    );
+    assert_eq!(
+        solid.query(p.to_array(), &mut Budget::new(1), &stop),
+        Err(Error::Unknown)
+    );
+    assert_eq!(
+        solid.distance_report_at(p, &mut Budget::new(1), &stop),
+        Err(Error::Unsupported)
+    );
+    assert_eq!(
+        solid.distance_bounds_at(p, &mut Budget::new(1), &stop),
+        Err(Error::Unsupported)
+    );
+    let [_, _, z] = solid.spatial_bounds().max;
+    assert!(z >= 9.);
+    let cell = Aabb {
+        min: p.to_array(),
+        max: p.to_array(),
+    };
+    let range = solid.distance_range_with(cell, &mut Budget::new(1), &stop)?;
+    assert!(range.lo <= 1. && 1. <= range.hi);
+    stop.set();
+    assert_eq!(read(0), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn a_bounds_only_probe_cannot_retry_membership_on_the_original_body() -> Result<(), Error> {
+    use scx_field::Field;
+
+    let mut registry = Registry::new();
+    let solid = registry.insert_brep(1, 1, clipped_sphere(true)?)?;
+    let field = solid.bind(&registry)?;
+    let p = Point3::new(4., 4., 6.);
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    assert_eq!(
+        field.sample_with(p.to_array(), &mut work, &stop),
+        Err(Error::Unknown)
+    );
+    let snapshot = registry.brep(1, 1)?;
+    // The raw classifier has no knowledge of the registration refusal.
+    let raw = classify_point(snapshot.body(), p, &mut work, &stop).map_err(query_error)?;
+    assert!(matches!(raw, PointClass::In(_)));
+    let classify = |n| snapshot.classify_at(p, &mut Budget::new(n), &stop);
+    assert_eq!(classify(0), Err(Error::Limit));
+    assert_eq!(classify(1), Err(Error::Unsupported));
+    assert_eq!(
+        snapshot.classify_at(p, &mut work, &stop),
+        Err(Error::Unsupported)
+    );
+    stop.set();
+    assert_eq!(classify(0), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn clipped_spherical_wall_cannot_supply_its_missing_pole() -> Result<(), Error> {
+    let solid = clipped_sphere(false)?;
+    assert!(solid.point_domains_proved());
     assert!(solid.primitive.is_none());
     let mut work = Budget::unlimited();
     let stop = Stop::new();
     for (z, d) in [(4., -1.), (6., 1.), (7., 2.)] {
-        let got = solid.query([4., 4., z], &mut work, &stop)?;
+        let p = Point3::new(4., 4., z);
+        let got = solid.query(p.to_array(), &mut work, &stop)?;
+        assert_eq!(
+            solid.distance_at(p, &mut work, &stop)?,
+            Answer::Value(Length::from_mm(got))
+        );
         assert!((got - d).abs() <= 4. * f64::EPSILON * d.abs());
     }
     // The projection on the retained meridian is a genuine minimum.
@@ -548,11 +666,15 @@ fn a_far_conical_wall_cannot_hide_a_sphere_seam() -> Result<(), Error> {
         assert_eq!(run(budget.used()), Ok(d));
         assert_eq!(run(budget.used() - 1), Err(Error::Limit));
         let hit = solid.nearest(Point3::from(p), &mut budget, &stop)?;
-        assert!(solid.boundary_minima_checked(Point3::from(p), &hit, &mut budget, &stop)?);
+        assert!(
+            solid
+                .unresolved_face(Point3::from(p), &hit, &mut budget, &stop)?
+                .is_none()
+        );
         let cancelled = Stop::new();
         cancelled.set();
         assert_eq!(
-            solid.boundary_minima_checked(Point3::from(p), &hit, &mut budget, &cancelled),
+            solid.unresolved_face(Point3::from(p), &hit, &mut budget, &cancelled),
             Err(Error::Cancelled)
         );
     }
