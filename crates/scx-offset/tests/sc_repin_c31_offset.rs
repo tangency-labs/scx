@@ -952,6 +952,16 @@ fn two_short_walls_that_close_together_between_walls_that_cross_are_hollowed() {
     let want = vol(&body) - vol(&hollow);
     let got = shelled(&body, &[[15.0, 12.0, 20.0]], 2.0);
     assert_eq!(wrong(&got.unwrap(), want, 1e-9), None);
+    // The hollow alone: every face but the top moved in by one Offset Face (row PF9262).
+    let top = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z > 19.0);
+    let asks: Vec<_> = body
+        .faces()
+        .filter(|f| !top(f))
+        .map(|f| (f.id(), scx_num::units::Length::from_mm(-2.0)))
+        .collect();
+    let got =
+        with_cx(|cx| scx_offset::offset_faces(&body, &asks, scx_offset::Join::Extend, cx)).unwrap();
+    assert_eq!(wrong(&got.body, vol(&hollow), 1e-9), None);
 }
 
 /// A round of a convex edge made by a cut: its surface keeps the tool's sense, with the part on the

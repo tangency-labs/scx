@@ -192,8 +192,10 @@ pub(crate) fn common(
             .map(|(i, r)| (i, room(r)))
             .min_by(|a, b| a.1.total_cmp(&b.1));
         match next {
-            // Clear of every side by the zone, far over what rounding does to it.
-            Some((_, least)) if least > zone => return Ok(Some(Common::Part)),
+            // A ball wider than the zone, clear of the sides taken and of those left, far over what
+            // rounding does to it. Clear of those left alone it says nothing: the taken ones may bound
+            // the part to less.
+            Some((_, least)) if least.min(radius) > zone => return Ok(Some(Common::Part)),
             Some((i, least)) if least < radius - slack => prog.rows.push(left.swap_remove(i)),
             _ => {
                 return Ok(largest(&prog, budget)?.and_then(|o| {
@@ -1288,6 +1290,52 @@ mod tests {
                         assert!((inner - r).abs() < 1e-9, "{o:?} {short}: {inner}");
                     }
                     other => panic!("{o:?} {short}: {other:?}"),
+                }
+            }
+        }
+    }
+
+    /// A square prism 6 x 6 x 30 with two walls in by 2.999998 is 4e-6 wide there, and nothing. A plane
+    /// that stands and cuts a corner off, `0.6 x + 0.8 y <= 3.4`, is 1 clear of the middle and brings
+    /// nothing back, whichever side comes first (review 1321G).
+    #[test]
+    fn a_side_clear_of_the_part_undoes_no_closure() {
+        let walls = |x: f64| {
+            vec![
+                (Vec3::X, Vec3::X * 3.0, -x),
+                (-Vec3::X, Vec3::X * -3.0, -x),
+                (Vec3::Y, Vec3::Y * 3.0, 0.0),
+                (-Vec3::Y, Vec3::Y * -3.0, 0.0),
+            ]
+        };
+        let square = [(3.0, 3.0), (-3.0, 3.0), (-3.0, -3.0), (3.0, -3.0)];
+        let cut = [
+            (3.0, 2.0),
+            (5.0 / 3.0, 3.0),
+            (-3.0, 3.0),
+            (-3.0, -3.0),
+            (3.0, -3.0),
+        ];
+        for (x, thin) in [(2.999998, true), (2.9, false)] {
+            for (corners, clip) in [(&square[..], false), (&cut[..], true)] {
+                let pts: Vec<Vec3> = corners
+                    .iter()
+                    .flat_map(|&(x, y)| [15.0, -15.0].map(|z| Vec3::new(x, y, z)))
+                    .collect();
+                let mut sides = walls(x);
+                if clip {
+                    sides.push((Vec3::new(0.6, 0.8, 0.0), Vec3::new(3.0, 2.0, 0.0), 0.0));
+                }
+                for _ in 0..sides.len() {
+                    sides.rotate_left(1);
+                    let got = common(&pts, &sides, 400.0, 1e-5, &mut Budget::unlimited()).unwrap();
+                    match got {
+                        Some(Common::Part) => assert!(!thin, "clip {clip}, in by {x}"),
+                        Some(Common::Nothing { inner }) => {
+                            assert!(thin && (inner - 2e-6).abs() < 1e-11, "clip {clip}: {inner}");
+                        }
+                        None => panic!("clip {clip}, in by {x}: not decided"),
+                    }
                 }
             }
         }

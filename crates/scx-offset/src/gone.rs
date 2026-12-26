@@ -439,12 +439,12 @@ fn nothing_left(
     let side = [-1.0, 1.0].into_iter().find(|&s| {
         planes
             .iter()
-            .all(|&(n, q, _)| corners.iter().all(|&p| s * n.dot(p - q) <= tol))
+            .all(|w| corners.iter().all(|&p| s * w.n.dot(p - w.corner) <= tol))
     });
     let Some(side) = side else { return Ok(None) };
     let moved: Vec<(Vec3, Vec3, f64)> = planes
         .iter()
-        .map(|&(n, q, d)| (n * side, q, d * side))
+        .map(|w| (w.n * side, w.origin, w.d * side))
         .collect();
     if moved.iter().all(|m| m.2 >= 0.0) {
         return Ok(None);
@@ -457,17 +457,24 @@ fn nothing_left(
     })
 }
 
-/// The corners of `f`, and each of its faces' outward normal, a corner on it and how far it goes;
-/// `None` where two lie on one plane, or something of the body outside `f` comes to a corner beside
-/// the mouth there.
-#[allow(clippy::type_complexity)]
-fn read(
-    body: &Brep,
-    f: &Feature,
-    asks: &[(FaceId, Length)],
-) -> Option<(Vec<Vec3>, Vec<(Vec3, Vec3, f64)>)> {
+/// A face of a feature.
+struct Wall {
+    /// Its outward normal.
+    n: Vec3,
+    /// The point its own plane is recorded by: the plane that moves, as [`crate::planar`] reads it.
+    /// A corner lies on it only to the resolution, and is no measure of what is left between two.
+    origin: Vec3,
+    /// A corner on it, for how far the feature reaches and whether it is convex.
+    corner: Vec3,
+    /// How far it goes.
+    d: f64,
+}
+
+/// The corners of `f` and its faces; `None` where two lie on one plane, or something of the body
+/// outside `f` comes to a corner beside the mouth there.
+fn read(body: &Brep, f: &Feature, asks: &[(FaceId, Length)]) -> Option<(Vec<Vec3>, Vec<Wall>)> {
     let zone = body.resolution().zone().mm();
-    let mut planes: Vec<(Vec3, Vec3, f64)> = Vec::with_capacity(f.faces.len());
+    let mut planes: Vec<Wall> = Vec::with_capacity(f.faces.len());
     let mut corners: BTreeMap<VertexId, Vec3> = BTreeMap::new();
     for &id in &f.faces {
         let face = body.face(id)?;
@@ -496,15 +503,20 @@ fn read(
                 return None;
             }
         }
-        let q = q?;
-        let one = |o: &(Vec3, Vec3, f64)| {
-            (o.0 - n).max_dimension() <= SAME_DIR && n.dot(o.1 - q).abs() <= zone
+        let origin = pl.frame().origin().to_vec();
+        let one = |o: &Wall| {
+            (o.n - n).max_dimension() <= SAME_DIR && n.dot(o.origin - origin).abs() <= zone
         };
         if planes.iter().any(one) {
             return None;
         }
         let d = asks.iter().find(|a| a.0 == id).map_or(0.0, |a| a.1.mm());
-        planes.push((n, q, d));
+        planes.push(Wall {
+            n,
+            origin,
+            corner: q?,
+            d,
+        });
     }
     Some((corners.into_values().collect(), planes))
 }
@@ -528,12 +540,12 @@ fn sliver(
     zone: f64,
 ) -> Option<Removed> {
     let (corners, planes) = read(body, f, asks)?;
-    let moved: Vec<f64> = planes.iter().map(|p| p.2).filter(|&d| d != 0.0).collect();
+    let moved: Vec<f64> = planes.iter().map(|w| w.d).filter(|&d| d != 0.0).collect();
     let inward = {
         // Of a gap the walls close in where they go out of the stock, of a piece where they go into it.
         let gap = planes
             .iter()
-            .all(|&(n, q, _)| corners.iter().all(|&p| n.dot(p - q) >= -zone));
+            .all(|w| corners.iter().all(|&p| w.n.dot(p - w.corner) >= -zone));
         moved.iter().all(|&d| (d > 0.0) == gap)
     };
     let far = |o: Vec3| {

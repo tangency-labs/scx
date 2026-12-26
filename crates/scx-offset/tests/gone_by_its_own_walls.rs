@@ -430,3 +430,99 @@ fn a_face_takes_nothing_from_a_solid_beside_its_own() {
     ];
     builds(&b, &goes, 3420. + 480., 2, 12);
 }
+
+/// A through hole 6 x 6 with a corner cut off along `0.6 x + 0.8 y = 3.4` from its middle, two walls in by
+/// 2.999998: 4e-6 wide, and gone, whatever the cut that stands does.
+#[test]
+fn a_cut_corner_keeps_no_closed_hole_open() {
+    let (n, along) = (Vec3::new(0.6, 0.8, 0.), Vec3::new(0.8, -0.6, 0.));
+    // What lies beyond the cut, 20 wide along it and through the whole height.
+    let corner = Vec3::new(30., 20., -5.) + n * 3.4 - along * 10.;
+    let frame = Frame::new(corner.to_point(), n, Vec3::Z).unwrap();
+    let past = run(Proofs::Prove, |cx| {
+        scx_make::block(&frame, [mm(40.), mm(20.), mm(20.)], cx)
+    })
+    .unwrap()
+    .body;
+    let tool = run(Proofs::Prove, |cx| {
+        boolean(&block(HOLE), &past, BooleanOp::Subtract, cx)
+    })
+    .unwrap()
+    .body;
+    let b = run(Proofs::Prove, |cx| {
+        boolean(&block(PLATE), &tool, BooleanOp::Subtract, cx)
+    })
+    .unwrap()
+    .body;
+    assert_eq!(b.faces().count(), 11);
+    let on = |f: &scx_brep::Face<'_>, x: f64| {
+        let near = |p: Point3| (p.x - x).abs() < 1e-9;
+        f.uses().all(|u| near(u.start().point()))
+    };
+    let walls: Vec<_> = b
+        .faces()
+        .filter(|f| on(f, 27.) || on(f, 33.))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(walls.len(), 2);
+    let asks: Vec<_> = walls.iter().map(|&f| (f, mm(2.999998))).collect();
+    for b in [b.clone(), turned(&b, Vec3::ZERO)] {
+        let made = run(Proofs::Prove, |cx| {
+            offset_faces(&b, &asks, Join::Extend, cx)
+        })
+        .unwrap();
+        assert_eq!(made.body.faces().count(), 6);
+        assert!((volume(&made.body) - 72000.).abs() < 1e-5);
+        let warned =
+            |w: &scx_brep::op::Warning| matches!(w.kind, WarningKind::FeatureRemoved { .. });
+        assert!(made.report.warnings.iter().any(warned));
+    }
+}
+
+/// A hole whose planes leave 1.01e-5 between them is open, though its corners are recorded 1e-7 inside
+/// them, which leaves 9.9e-6 between the corners' places. With 9e-6 between the planes it is gone.
+#[test]
+fn an_opening_is_as_wide_as_its_planes_leave_it() {
+    let b = less(&block(PLATE), HOLE);
+    let mut draft = b.edit();
+    let ids: Vec<_> = b
+        .vertices()
+        .filter(|v| (v.point().x - 30.).abs() < 4. && (v.point().y - 20.).abs() < 4.)
+        .map(scx_brep::Vertex::id)
+        .collect();
+    assert_eq!(ids.len(), 8);
+    for id in ids {
+        let v = draft.vertex_mut(id).unwrap();
+        v.point.x += (30. - v.point.x).signum() * 1e-7;
+        v.point.y += (20. - v.point.y).signum() * 1e-7;
+    }
+    let loose = draft.finish(&Document::default()).unwrap().0;
+    for (left, faces) in [(1.01e-5, 10), (9e-6, 6)] {
+        let d = 3. - 0.5 * left;
+        let asks = asks(&b, &[(PLATE, PLATE), (HOLE, narrow(HOLE, d, d))]);
+        for b in [&b, &loose] {
+            for b in [b.clone(), turned(b, Vec3::ZERO)] {
+                let made = run(Proofs::Prove, |cx| {
+                    offset_faces(&b, &asks, Join::Extend, cx)
+                })
+                .unwrap();
+                assert_eq!(made.body.faces().count(), faces, "{left}");
+            }
+        }
+    }
+}
+
+/// A shelf raised past the next one: the wall between them turns round between two faces that look the
+/// same way, and stands facing the other way. Nothing closed: 20 x 20 x 15 + 20 x 20 x 10. As it stands
+/// and turned.
+#[test]
+fn a_shelf_raised_past_the_next_one_stands() {
+    let low: Bx = [[0., 20.], [0., 20.], [0., 5.]];
+    let high: Bx = [[20., 40.], [0., 20.], [0., 10.]];
+    let b = with(&block(low), high, BooleanOp::Union);
+    let to: Bx = [low[0], low[1], [0., 15.]];
+    // The sides the two share stay.
+    let both: Bx = [[0., 40.], [0., 20.], [0., 10.]];
+    let goes = [(both, both), (high, high), (low, to)];
+    builds(&b, &goes, 6000. + 4000., 1, 8);
+}

@@ -170804,7 +170804,11 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
 - **Left in**, and refused by name where the result holds one of its walls turned round: a feature that closes while another one that opens from it
   stays (a recess over its stem, a pit round a boss or across a bore), and a neck by which the rest hangs together. Those close rightly one way
   across and are refused both ways, where the count is wrong.
-- **Not convex, two faces on one plane, a mouth on another outline:** as before. A result face covered only by faces turned between two that
-  look at each other is refused.
+- **Not convex, two faces on one plane, a mouth on another outline:** as before, and closed both ways across still wrong without a word: a
+  6 x 6 hole with one wall split in two on its plane, walls in by 4, is left 2 x 2 (71880 for 72000).
+  Not cured by the count: a result face covered only by faces that looked the other way, each with an edge turned round between two
+  that look at each other, was refused in a trial. That caught this hole and also refused right bodies, so it is not here.
+- **What is left is measured between the planes** as they are recorded, not between corners, which lie on them only to the resolution, and
+  a ball counts as room only when it is clear of every side.
 - **Moves that `grows` takes** keep their stages (PF8509). The stages split at 0.31, 0.5 and 0.618, and this in place of the stages, give the same volumes in 6153 rows.
-- **Tests**: `scx-offset/tests/gone_by_its_own_walls.rs`, and one in `reach.rs`.
+- **Tests**: `scx-offset/tests/gone_by_its_own_walls.rs`, and two in `reach.rs`.
