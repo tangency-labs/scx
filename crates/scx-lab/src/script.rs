@@ -226,11 +226,11 @@ fn bezier_loop(control: &Array, cuts: &Array) -> Fallible<BezierLoop> {
         .collect::<Fallible<Vec<_>>>()?;
     match BezierLoop::new(control, cuts) {
         Some(b) => Ok(b),
-        None => fail(
-            "bezier_loop: four points or more, the last the first again, and cuts that rise \
-             between 0 and 1"
-                .to_string(),
-        ),
+        None => fail(format!(
+            "bezier_loop: 4 to {} points, the last the first again, and cuts that rise between \
+                 0 and 1",
+            scx_profile::MAX_BEZIER_CTRL
+        )),
     }
 }
 

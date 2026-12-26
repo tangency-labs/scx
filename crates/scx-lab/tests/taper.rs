@@ -815,6 +815,28 @@ fn a_bezier_loop_is_one_wall_that_meets_itself_at_a_corner() {
     ] {
         assert!(load(&script(bad), &at(&[])).is_err(), "{bad}");
     }
+    // the cubic written in higher degrees, cut: the same solid at nine, the most a profile's curve
+    // has, and refused by the script at ten
+    let mut row = vec![[0.0, 0.0], [10.0, -3.0], [10.0, 3.0], [0.0, 0.0]];
+    while row.len() < 11 {
+        let n = row.len() as f64;
+        let mut up = vec![[0.0, 0.0]];
+        for (i, w) in row.windows(2).enumerate() {
+            let ([a, b], t) = ([w[0], w[1]], (i + 1) as f64 / n);
+            up.push([0, 1].map(|k| a[k] * t + b[k] * (1.0 - t)));
+        }
+        up.push([0.0, 0.0]);
+        row = up;
+        let cut = cut.replace("[[0, 0], [10, -3], [10, 3], [0, 0]]", &format!("{row:?}"));
+        match row.len() {
+            10 => volume_near(&sample(&cut, &at(&[])), 18.0),
+            11 => {
+                let e = load(&cut, &at(&[])).err().map(|e| e.to_string());
+                assert!(e.is_some_and(|e| e.contains("4 to 10 points")));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// PF7162: Fillet1 on the NURBS twin of the body with raised halves (every surface its net). The

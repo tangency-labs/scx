@@ -56,11 +56,11 @@ pub struct BezierLoop {
 }
 
 impl BezierLoop {
-    /// The loop of `control` cut at `cuts`; `None` for a degree below 3, a last point that is not
-    /// the first, numbers that are not finite, or cuts that do not rise between 0 and 1.
+    /// The loop of `control` cut at `cuts`; `None` for a degree below 3 or above the most a
+    /// profile's curve has ([`scx_profile::MAX_BEZIER_DEGREE`]), a last point that is not the first, numbers that are not finite, or cuts that do not rise between 0 and 1.
     #[must_use]
     pub fn new(control: Vec<[f64; 2]>, cuts: Vec<f64>) -> Option<Self> {
-        let sound = control.len() >= 4
+        let sound = (4..=scx_profile::MAX_BEZIER_CTRL).contains(&control.len())
             && control.first() == control.last()
             && control.iter().flatten().all(|x| x.is_finite())
             && cuts.iter().all(|t| *t > 0.0 && *t < 1.0)
