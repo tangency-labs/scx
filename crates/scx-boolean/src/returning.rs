@@ -21,6 +21,7 @@ use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::units::Resolution;
 use scx_num::vector3d::Point3;
 use scx_surface::{Aim, Contact, CurveSurfaceHit, GapError, Short, Surface, point_curve_gap};
@@ -220,7 +221,7 @@ fn lies_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    let ball = top_speed(curve, run) * run.length() + reach;
+    let ball = round_up(round_up(top_speed(curve, run) * round_up(run.length())) + reach);
     if !ball.is_finite() {
         return Ok(false);
     }
@@ -253,14 +254,28 @@ fn clear_of(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    let slack = |r: Option<&Recorded>| recorded(r).map_or(0.0, |a| a.length().mm());
+    let past = |r: Option<&Recorded>| round_up(ball + recorded(r).map_or(0.0, |a| a.length().mm()));
+    let within = past(rim.accuracy());
+    let on_curve = match rim.shape() {
+        EdgeShape::Curve { curve, interval } => Some((curve, interval)),
+        EdgeShape::Collapsed => None,
+    };
     for v in rim.ends() {
-        let far = |v: scx_brep::Vertex<'_>| v.point().distance(p) > ball + slack(v.accuracy());
-        if !ops.of(side).vertex(v).is_some_and(far) {
+        let Some(v) = ops.of(side).vertex(v) else {
+            return Ok(false);
+        };
+        // a collapsed edge is its vertex, held to the wider of the two records
+        let own = past(v.accuracy());
+        let need = if on_curve.is_some() {
+            own
+        } else {
+            own.max(within)
+        };
+        if !beyond(v.point(), p, need) {
             return Ok(false);
         }
     }
-    let EdgeShape::Curve { curve, interval } = rim.shape() else {
+    let Some((curve, interval)) = on_curve else {
         return Ok(true);
     };
     if rim
@@ -269,11 +284,16 @@ fn clear_of(
     {
         return Ok(true);
     }
-    let within = ball + slack(rim.accuracy());
     match point_curve_gap(p, curve, interval, Aim::near(within), budget, stop) {
         Ok(gap) => Ok(gap.exceeds(within) == Some(true)),
         Err(e) => unproved(&e).map(|()| false),
     }
+}
+
+/// Whether `a` is proved farther than `d` from `b`.
+fn beyond(a: Point3, b: Point3, d: f64) -> bool {
+    let sq = |x: f64, y: f64| (Ivl::from(x) - Ivl::from(y)).square();
+    (sq(a.x, b.x) + sq(a.y, b.y) + sq(a.z, b.z)).sqrt().lo > d
 }
 
 #[cfg(test)]

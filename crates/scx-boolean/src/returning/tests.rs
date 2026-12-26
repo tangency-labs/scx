@@ -7,11 +7,12 @@ use core::f64::consts::PI;
 
 use scx_brep::{Brep, Document, Draft, EdgeGeom, FaceRecord, RegionId, ShellRecord, VertexRecord};
 use scx_curve::{Ellipse, Line};
+use scx_num::cert::Basis;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::Plane;
-use scx_testkit::bodies::made::wire;
+use scx_testkit::bodies::made::{sphere, wire};
 
 use super::*;
 use crate::faceface::{Section, section_follows};
@@ -128,6 +129,44 @@ fn a_dip_over_a_trimmed_arc_keeps_both_crossings() {
                 "from {y} by {way}, turned {turned}: {got:?}"
             );
         }
+    }
+}
+
+/// A sphere's collapsed edge recorded wider than its vertex: a ball that reaches the edge's record and not
+/// the vertex is not clear of it. Clear of the same pole with no record, and past the record.
+#[test]
+fn a_ball_within_a_collapsed_edges_record_is_not_clear_of_it() {
+    let doc = Document::default();
+    let bare = sphere(&Frame::WORLD, Length::from_mm(1.0), &doc)
+        .unwrap()
+        .body;
+    let pole = |b: &Brep| {
+        let north = |e: &Edge<'_>| {
+            matches!(e.shape(), EdgeShape::Collapsed)
+                && e.ends()
+                    .iter()
+                    .all(|&v| b.vertex(v).unwrap().point().z > 0.0)
+        };
+        b.edges().find(north).unwrap().id()
+    };
+    let mut d = bare.edit();
+    d.edge_mut(pole(&bare)).unwrap().accuracy = Some(std::sync::Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(1e-4)).unwrap(),
+        basis: Basis::Measured,
+    }));
+    let wide = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let x: f64 = 0.00025;
+    let p = Point3::new(x, 0.0, (1.0 - x * x).sqrt());
+    for (body, ball, want) in [
+        (&wide, 2e-4, false),
+        (&bare, 2e-4, true),
+        (&wide, 1e-4, true),
+    ] {
+        let ops = Operands { a: body, b: body };
+        let rim = body.edge(pole(body)).unwrap();
+        let budget = &mut Budget::unlimited();
+        let got = clear_of(ops, Side::A, rim, (p, ball), budget, &Stop::new());
+        assert_eq!(got, Ok(want), "{ball}");
     }
 }
 
