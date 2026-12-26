@@ -46,6 +46,23 @@ Rules that follow, until Brett says otherwise:
   OR MIT, taken as MIT, Copyright (c) 2015 Andrew Gallant). Neither is copied into this repository. A product
   that ships `scx-qif` carries both notices (sources read 2026-12-25). `quick-xml` has its default features
   off; `memchr` comes with its own on (`default`, `std`, `alloc`).
+- The fast path of `exp` in `crates/scx-num/src/fmath/exp.rs`, from `fast_exp` to `exp_edge`, comes from
+  Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `src/dyadic/exp.rs` and
+  `src/dyadic/fast.rs`), which is MIT. Mattias Grönlund wrote the Fushimi code that this repository uses,
+  with Claude, and offers it to SCX under the Apache License, Version 2.0 (statement of 2026-12-26). The
+  statement also covers their other code in Fushimi. It does not cover code of inari, from which Fushimi
+  is a fork (Copyright (c) 2020 Masashi Mizuno), and none of that is here.
+- The fast path of `hypot` in `crates/scx-num/src/fmath/root.rs`, `diagonal` and the first part of `hypot`, has
+  two sources. The squares, their sum and the remainder of the root come from Fushimi
+  (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `hypot_dd` in `src/dyadic/root.rs` and
+  `dd_sqrt` in `src/dyadic/fast.rs`), which is MIT. Mattias Grönlund wrote that code, with Claude, and offers
+  it to SCX under the Apache License, Version 2.0 (statement of 2026-12-26). The last step of `diagonal` and
+  the form of the rounding test come from Rattle (<https://github.com/anthropics/rattle>, commit `3237c149`,
+  `hypot` and `is_clear` in
+  `rattle/library/third_party/llvm-libc/core/src/num/elementary/nearest/estimate.rt`), Apache-2.0, Copyright
+  2026 Anthropic PBC (read 2026-12-26). Rattle's `NOTICE` says that this step follows CORE-MATH, which is MIT,
+  and Fushimi says that its sum of the squares does too. `NOTICE` carries the notices of Rattle and CORE-MATH.
+  The exact search of Rattle is not here.
 - Nothing is published until the notices are in place.
 - `prototypes/body-structure/` was written from scratch with nothing copied.
 - `prototypes/field-device/` (#483) is the one prototype with outside crates: wgpu and what it pulls in, 101
