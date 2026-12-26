@@ -105,7 +105,12 @@ fn endpoint_and_midpoint_poses_all_miss_a_rolling_ball_collision() -> Result<(),
     }
     let full = path(&tool, &Rolling, DOMAIN, 3)?;
     let report = check(&full, &target)?;
-    let Outcome::Overlap { ball, at, witness } = report.outcome else {
+    let Outcome::Overlap {
+        ball,
+        at,
+        witness: Some(witness),
+    } = report.outcome
+    else {
         return Err(Error::Defect);
     };
     assert_eq!((report.spans, ball, at), (2, 1, 0.25));
@@ -337,7 +342,12 @@ fn a_signed_primitive_enclosure_proves_a_point_of_overlap() -> Result<(), Error>
         path(&tool, pass, [0., 0.], 1)?.against_brep(&body, &mut Budget::new(100_000), &Stop::new())
     };
     let mut pose = fixed(0.875)?;
-    let Outcome::Overlap { ball, at, witness } = run(&pose)?.outcome else {
+    let Outcome::Overlap {
+        ball,
+        at,
+        witness: Some(witness),
+    } = run(&pose)?.outcome
+    else {
         return Err(Error::Defect);
     };
     assert_eq!((ball, at), (0, 0.));
@@ -357,6 +367,22 @@ fn a_signed_primitive_enclosure_proves_a_point_of_overlap() -> Result<(), Error>
         ));
     }
     assert_eq!(run(&fixed(1.5)?)?.outcome, Outcome::Separated);
+
+    // The centre is outside the solid but within a radius of its
+    // boundary. No common interior point was located.
+    let mut grazing = fixed(1.125)?;
+    assert_eq!(
+        run(&grazing)?.outcome,
+        Outcome::Overlap {
+            ball: 0,
+            at: 0.,
+            witness: None
+        }
+    );
+    // A valid pose error can erase that overlap. The travel and error
+    // padding of the enclosing ball cannot supply evidence for a hit.
+    grazing.pose.origin_error = MM(0.1875);
+    assert!(matches!(run(&grazing)?.outcome, Outcome::Unresolved { .. }));
 
     // The whole ball fits inside the primitive's box. Its nominal
     // centre has a strictly positive signed-distance lower bound.

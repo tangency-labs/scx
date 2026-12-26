@@ -164,7 +164,7 @@ fn a_continuous_sweep_can_pass_inside_the_global_box() -> Result<(), String> {
 #[test]
 fn moving_cover_can_use_an_exterior_anchor_from_another_span() -> Result<(), String> {
     use scx_field::Error;
-    use scx_hybrid::sweep::motion::{BallPath, Motion, Outcome, Pose, Rates, Reason, ToolBall};
+    use scx_hybrid::sweep::motion::{BallPath, Motion, Outcome, Pose, Rates, ToolBall};
     use scx_num::{
         extent1d::Extent1d,
         frame::Frame,
@@ -214,17 +214,41 @@ fn moving_cover_can_use_an_exterior_anchor_from_another_span() -> Result<(), Str
         run(3.25, &mut Budget::new(work.used() - 1)),
         Err(Error::Limit)
     );
-    // At x=y=1.5 and z=1.875 the first ball is in the material.
+    // The nonprimitive STEP saddle has rational caps at z=1.5 and
+    // z=2.25 on this vertical. Both face boxes contain the centre.
+    // The cheap enclosure cannot prove a hit. Classification bounds
+    // signed distance above by zero, strictly below the inner radius.
+    let p = Point3::new(1.5, 1.5, 1.875);
+    let cell = scx_field::Aabb {
+        min: p.to_array(),
+        max: p.to_array(),
+    };
+    let mut probe = Budget::unlimited();
+    let coarse = scx_hybrid::NativeSolid::distance_range_with(&solid, cell, &mut probe, &stop)
+        .map_err(explain)?;
+    assert!(coarse.hi > 0.0625);
+    let mut probe = Budget::unlimited();
+    let refined = solid
+        .distance_bounds_at(p, &mut probe, &stop)
+        .map_err(explain)?;
+    assert_eq!(refined.hi, 0.);
     let mut work = Budget::unlimited();
     let hit = run(1.875, &mut work).map_err(explain)?;
-    assert!(work.used() < 1_000_000);
-    assert!(matches!(
+    assert!(work.used() > probe.used() && work.used() < 25_000);
+    assert_eq!(hit.spans, 1);
+    assert_eq!(
         hit.outcome,
-        Outcome::Unresolved {
-            reason: Reason::Boundary(_),
-            ..
+        Outcome::Overlap {
+            ball: 0,
+            at: 0.5,
+            witness: None
         }
-    ));
+    );
+    assert_eq!(run(1.875, &mut Budget::new(work.used())), Ok(hit));
+    assert_eq!(
+        run(1.875, &mut Budget::new(work.used() - 1)),
+        Err(Error::Limit)
+    );
 
     let at = Extent1d::point(0.5).ok_or("pose")?;
     // The centre (1.03125, 1.5, 3.25) lies inside the body box. The
@@ -241,17 +265,23 @@ fn moving_cover_can_use_an_exterior_anchor_from_another_span() -> Result<(), Str
     // Two disconnected stationary balls. One is outside the box, the
     // other entirely inside material. Neither meets the boundary.
     let tool = [ball(-1., 0.)?, ball(0., 0.)?];
-    let trapped = BallPath::new(&tool, &Pass(1.875), at, 1)
-        .map_err(explain)?
-        .against_brep(&solid, &mut work, &stop)
-        .map_err(explain)?;
+    let stationary = |work: &mut Budget| {
+        BallPath::new(&tool, &Pass(1.875), at, 1)?.against_brep(&solid, work, &stop)
+    };
+    let mut work = Budget::unlimited();
+    let trapped = stationary(&mut work).map_err(explain)?;
     assert_eq!(
         trapped.outcome,
-        Outcome::Unresolved {
+        Outcome::Overlap {
             ball: 1,
-            span: at,
-            reason: Reason::NoExteriorAnchor
+            at: 0.5,
+            witness: None
         }
+    );
+    assert_eq!(stationary(&mut Budget::new(work.used())), Ok(trapped));
+    assert_eq!(
+        stationary(&mut Budget::new(work.used() - 1)),
+        Err(Error::Limit)
     );
     stop.set();
     assert_eq!(run(3.25, &mut work), Err(Error::Cancelled));

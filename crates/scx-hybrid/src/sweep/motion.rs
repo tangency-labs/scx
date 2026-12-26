@@ -8,11 +8,11 @@
 //! whole time interval, including both ends. See [`Motion`] for assumptions.
 
 mod enclosure;
+mod native;
 
 use super::{
     Aabb, BallSweep, BrepSolid, Budget, Error, FaceId, Field, Interference, Length, Stop, charge,
 };
-use crate::NativeSolid;
 use enclosure::Placement;
 use scx_num::{extent1d::Extent1d, frame::Frame, interval::norm3_upper, vector3d::Vec3};
 use std::collections::VecDeque;
@@ -112,9 +112,11 @@ pub enum Outcome {
         ball: usize,
         /// Parameter of the witness pose.
         at: f64,
-        /// A closed box strictly inside both the target and the modeled
-        /// ball at this pose. It can be a single point.
-        witness: Aabb,
+        /// When present, a closed box strictly inside both the target
+        /// and the modeled ball at this pose. It can be a single point.
+        /// A distance upper bound can prove overlap without locating
+        /// any common point. In that case this is `None`.
+        witness: Option<Aabb>,
     },
     /// One unresolved case. There may be others.
     Unresolved {
@@ -146,7 +148,7 @@ pub struct BallPath<'a> {
 
 enum Check {
     Clear,
-    Hit(Aabb),
+    Hit(Option<Aabb>),
     Pending(Reason),
 }
 
@@ -186,7 +188,7 @@ impl<'a> BallPath<'a> {
         if max_cells == 0 || !tolerance.mm().is_finite() || tolerance.mm() <= 0. {
             return Err(Error::Invalid);
         }
-        self.check(budget, stop, |_, placement, budget| {
+        self.check(budget, stop, |_, _, placement, budget| {
             let outer = placement
                 .outer
                 .against_field(field, tolerance, max_cells, budget, stop)?;
@@ -202,80 +204,18 @@ impl<'a> BallPath<'a> {
                     inner.against_field(field, tolerance, max_cells, budget, stop)?
                 };
                 if let Interference::Overlap { witness, .. } = overlap {
-                    return Ok(Check::Hit(witness));
+                    return Ok(Check::Hit(Some(witness)));
                 }
             }
             Ok(Check::Pending(Reason::Field))
         })
     }
 
-    /// Check a validated bounded solid in the part frame. Exclude every
-    /// trimmed face throughout the path. Each ball needs an exterior anchor
-    /// for its own connected trajectory. An enclosing ball reaching outside
-    /// the body's box or a positive signed-distance bound at its centre
-    /// supplies one once all boundary faces are excluded. A lower bound
-    /// exceeding the enclosing radius already excludes the entire ball.
-    /// A strictly negative bound at a point inside the moving ball can
-    /// establish overlap. Many solids only supply coarse box bounds.
-    pub fn against_brep(
-        &self,
-        solid: &BrepSolid,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Report, Error> {
-        let bounds = solid.spatial_bounds();
-        let mut anchored = Vec::new();
-        let mut report = self.check(budget, stop, |i, placement, budget| {
-            if i == anchored.len() {
-                anchored.push(false);
-            }
-            let anchor = anchored.get_mut(i).ok_or(Error::Defect)?;
-            let p = placement.outer.from.to_array();
-            let mut outside = super::outside(placement.outer.from, bounds);
-            if !outside {
-                let cell = Aabb { min: p, max: p };
-                match solid.distance_range_with(cell, budget, stop) {
-                    // This is a signed Euclidean enclosure from the
-                    // native solid, including its resolution allowance.
-                    Ok(d) if d.lo > placement.outer.radius => {
-                        *anchor = true;
-                        return Ok(Check::Clear);
-                    }
-                    Ok(d) if d.hi < 0. && placement.inner.is_some() => return Ok(Check::Hit(cell)),
-                    Ok(d) => outside = d.lo > 0.,
-                    Err(Error::Unknown | Error::Unsupported) => (),
-                    Err(e) => return Err(e),
-                }
-            }
-            if let Some(id) = placement.outer.boundary_candidate(solid, budget, stop)? {
-                return Ok(Check::Pending(Reason::Boundary(id)));
-            }
-            // An enclosing ball disjoint from the boundary connects
-            // any exterior point in it to the true ball at this pose.
-            *anchor |= outside || placement.reaches_exterior(bounds);
-            Ok(Check::Clear)
-        })?;
-        if report.outcome == Outcome::Separated {
-            for (ball, found) in anchored.into_iter().enumerate() {
-                charge(budget, stop, 1)?;
-                if !found {
-                    report.outcome = Outcome::Unresolved {
-                        ball,
-                        span: self.domain,
-                        reason: Reason::NoExteriorAnchor,
-                    };
-                    break;
-                }
-            }
-        }
-        completed(Ok(report), stop)
-    }
-
     fn check(
         &self,
         budget: &mut Budget,
         stop: &Stop,
-        mut test: impl FnMut(usize, Placement, &mut Budget) -> Result<Check, Error>,
+        mut test: impl FnMut(usize, f64, Placement, &mut Budget) -> Result<Check, Error>,
     ) -> Result<Report, Error> {
         let mut queue = VecDeque::from([self.domain]);
         let mut spans = 0;
@@ -299,7 +239,7 @@ impl<'a> BallPath<'a> {
             let mut pending = None;
             for (ball, tool) in self.cover.iter().enumerate() {
                 charge(budget, stop, 1)?;
-                match completed(test(ball, sample.place(*tool)?, budget), stop)? {
+                match completed(test(ball, mid, sample.place(*tool)?, budget), stop)? {
                     Check::Clear => (),
                     Check::Hit(witness) => {
                         return Ok(Report {

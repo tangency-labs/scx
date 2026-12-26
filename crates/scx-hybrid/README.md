@@ -289,11 +289,19 @@ inside the true ball at the midpoint.
   ball for strict overlap. It never interprets a field level as distance.
 - `against_brep` excludes the boundary from the enclosing ball and needs
   one exterior point per ball across the path. A ball reaching beyond the
-  body box can supply it. A signed distance enclosure at the nominal
-  centre can also establish an exterior point, exclude the whole ball
-  when its lower bound exceeds the enclosing radius, or prove strict
-  overlap from a negative upper bound inside the smaller ball. General
-  STEP solids often lack tight enough signed bounds.
+  body box can supply it. A signed distance lower bound at the nominal
+  centre can also establish an exterior point or exclude the whole ball
+  when it exceeds the enclosing radius.
+- When a face resists exclusion, `distance_bounds_at` can still prove
+  overlap. The same check runs once at the end for each boundary-free
+  ball lacking an anchor. It charges the shared budget for the enclosure,
+  face boxes and any point classification. If the signed distance upper
+  bound at the nominal centre is strictly below the contracted radius
+  `r − e > 0`, the true ball at the midpoint contains material. This
+  includes some cases with the centre outside. Equality stays unresolved.
+  `Overlap.witness` holds a common interior box or point when one is
+  known. An upper bound of zero proves overlap here but gives no strict
+  interior point, so the witness can be `None`.
 - The search bisects unresolved time intervals in breadth-first order.
   Caps on spans and spatial work can leave `Unresolved`. The shared budget
   pays one unit per pose and rate call, ball placement and final anchor
@@ -316,14 +324,15 @@ cargo run -p scx-hybrid --example tool_motion -- target/flange.step
 | Target | Lateral shift | Evidence | Spans | Work units |
 | --- | ---: | --- | ---: | ---: |
 | Field | 0 mm | Separated through the 16 mm bore | 7 | 241,179 |
-| STEP | 0 mm | Separated | 7 | 16,985 |
+| STEP | 0 mm | Separated | 7 | 17,313 |
 | Field | 10 mm | Overlap of ball 0 at t = 0.5 | 1 | 24,341 |
-| STEP | 10 mm | Unresolved at a face | 63 | 105,711 |
+| STEP | 10 mm | Overlap of ball 0 at t = 0.5, no common point located | 1 | 11,045 |
 
 The motion tests also include a rolling offset ball. Both endpoints and
 the midpoint are clear, but at t = 0.25 a strict overlap is found. The
-STEP saddle regression checks two balls independently. Exterior evidence
-from one cannot clear the other when it is trapped inside material.
+STEP saddle regression checks two balls independently. The first is
+outside the body box. The second lies wholly in material between two
+rational caps and proves overlap even though no boundary crosses it.
 
 ## From a field back to a body
 
