@@ -464,8 +464,8 @@ point end_on_both_ways_nurbs
   equivalence required the NURBS twin is the same solid as the analytic input
 
 point end_on_both_ways_prove
-  note As end_on_both_ways with proofs. A failure: Prove refuses what Sample builds.
-  row PF9555
+  note As end_on_both_ways with proofs. The body is the right one (scx-blend's smooth_point_vertex derives its volume); a failure: the check leaves its faces that touch only at the two smooth points undecided.
+  row PF6580
   mode prove
   param blend round
   param joint end_on
@@ -476,10 +476,10 @@ point end_on_both_ways_prove
   param size 5.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_net","node":3,"outcome":"geom_net","rank":0,"volume":null}
+  scx {"area":13479.107318512622,"edges":14,"faces":7,"outcome":"invalid","rank":1,"vertices":5,"volume":117809.71827158914}
 
 point end_on_both_ways_prove_nurbs
-  note NURBS twin of end_on_both_ways_prove: As end_on_both_ways with proofs. A failure: Prove refuses what Sample builds.
+  note NURBS twin of end_on_both_ways_prove: As end_on_both_ways with proofs. The body is the right one (scx-blend's smooth_point_vertex derives its volume); a failure: the check leaves its faces that touch only at the two smooth points undecided.
   row PF9680
   mode prove
   param blend round
@@ -492,6 +492,8 @@ point end_on_both_ways_prove_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_rail","node":3,"outcome":"trace_rail","rank":0,"volume":null}
+  twin scx PF9680 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input
 
 point end_on_one_circle
   note The same joint drawn as one whole circle: one edge turns from outward to inward. A failure: refused as smooth; solidcore refuses too.
