@@ -148,10 +148,10 @@ fn an_enclosed_void_is_not_an_exterior_anchor() -> Result<(), Error> {
 }
 
 #[test]
-fn overlap_does_not_depend_on_a_later_unverified_face_box() -> Result<(), Error> {
+fn a_proved_pole_allows_point_refinement_after_a_failed_sweep_exclusion() -> Result<(), Error> {
     use scx_hybrid::sweep::{
         BallSweep, Separation,
-        motion::{BallPath, Motion, Outcome, Pose, Rates, Reason, ToolBall},
+        motion::{BallPath, Motion, Outcome, Pose, Rates, ToolBall},
     };
     use scx_num::extent1d::Extent1d;
 
@@ -188,28 +188,26 @@ fn overlap_does_not_depend_on_a_later_unverified_face_box() -> Result<(), Error>
     );
     let p = Point3::new(1., 1., 1.);
     let frame = Frame::from_axes(p, Vec3::X, Vec3::Z).map_err(|_| Error::Defect)?;
-    // The point report rejects the same unverified trim. Motion
-    // preserves its own first failed exclusion on this snapshot.
-    assert_eq!(
-        body.distance_bounds_at(p, &mut Budget::new(1), &stop),
-        Err(Error::Unsupported)
-    );
+    // The registration proof checks the exact meridian endpoints.
+    // It allows point refinement even where a swept exclusion stalls.
+    assert!(body.distance_bounds_at(p, &mut work, &stop)?.hi < 0.);
     let tool = [ToolBall::new(Vec3::ZERO, radius)?];
     let pose = Extent1d::point(0.).ok_or(Error::Invalid)?;
     let still = Still(frame);
     let path = BallPath::new(&tool, &still, pose, 1)?;
     let mut motion_work = Budget::unlimited();
     let report = path.against_brep(&body, &mut motion_work, &stop)?;
-    // The first failed exclusion is a different, earlier face. Refining
-    // only that face would still ask distance_bounds_at about every box.
-    let Outcome::Unresolved {
-        reason: Reason::Boundary(face),
-        ..
-    } = report.outcome
-    else {
-        return Err(Error::Defect);
-    };
-    assert_ne!(face, sphere.id());
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Overlap {
+                ball: 0,
+                at: 0.,
+                witness: Some(_)
+            }
+        ),
+        "{report:?}"
+    );
     let run = |n| path.against_brep(&body, &mut Budget::new(n), &stop);
     assert_eq!(run(motion_work.used()), Ok(report));
     assert_eq!(run(motion_work.used() - 1), Err(Error::Limit));

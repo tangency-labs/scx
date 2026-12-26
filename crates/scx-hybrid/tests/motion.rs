@@ -511,7 +511,7 @@ fn inconsistent_child_poses_are_rejected_only_beyond_both_errors() -> Result<(),
 }
 
 #[test]
-fn a_clipped_procedural_cap_blocks_the_distance_fallback() -> Result<(), Error> {
+fn a_clipped_procedural_cap_is_refused_before_motion() -> Result<(), Error> {
     use scx_brep::{Document, op::PlainCx};
     use scx_hybrid::native::BrepSolid;
     use scx_surface::{Extrusion, Generator, Procedural};
@@ -534,7 +534,7 @@ fn a_clipped_procedural_cap_blocks_the_distance_fallback() -> Result<(), Error> 
             .map_err(|_| Error::Defect)?;
         face.surface = Procedural::new(top).map_err(|_| Error::Defect)?.into();
         let (body, _) = draft.finish(&doc).map_err(|_| Error::Defect)?;
-        BrepSolid::metered_only(body)
+        Ok::<_, Error>(body)
     };
     let tool = [ToolBall::new(Vec3::ZERO, MM(2.))?];
     let mut pose = fixed(0.)?;
@@ -542,25 +542,20 @@ fn a_clipped_procedural_cap_blocks_the_distance_fallback() -> Result<(), Error> 
     pose.pose.frame = Frame::from_axes(p, Vec3::X, Vec3::Z).map_err(|_| Error::Defect)?;
     let path = path(&tool, &pose, [0., 0.], 1)?;
     let stop = Stop::new();
-    let full = with_top(1.)?;
+    let full = BrepSolid::metered_only(with_top(1.)?)?;
     let mut work = Budget::unlimited();
     let hit = path.against_brep(&full, &mut work, &stop)?;
     assert!(matches!(hit.outcome, Outcome::Overlap { .. }));
     let clipped = with_top(1. - 1e-6)?;
-    let cap = clipped.body().face(id).ok_or(Error::Defect)?;
+    let cap = clipped.face(id).ok_or(Error::Defect)?;
     assert!(cap.uv_box().ok_or(Error::Defect)?.y_max() < 1.);
     assert!(cap.surface_box().ok_or(Error::Defect)?.y_max() < 1.);
-    let mut work = Budget::unlimited();
-    let refused = path.against_brep(&clipped, &mut work, &stop)?;
     assert!(matches!(
-        refused.outcome,
-        Outcome::Unresolved {
-            reason: Reason::Boundary(_),
-            ..
-        }
+        BrepSolid::metered_only(clipped),
+        Err(Error::Unsupported)
     ));
     assert_eq!(
-        path.against_brep(&clipped, &mut Budget::new(work.used() - 1), &stop),
+        path.against_brep(&full, &mut Budget::new(work.used() - 1), &stop),
         Err(Error::Limit)
     );
     Ok(())
