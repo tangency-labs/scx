@@ -11,4 +11,7 @@ and written as the pin's B-rep record by `crates/scx-pin-record/examples/smb_to_
 --boolean`, as a one-off. `<name>.json.gz` holds `{"b0": record, "faces": [...]}`, where
 `faces[i]` is the record face of the pin's `i`th face. scx does not read the SMLib file format
 itself (Brett 12-04).
+`arch_web.json.gz` is the pin's own record at commit 0b976da3bc2406ccde5b057f049805e1a13a8ab6 of the
+two bodies of its case `booleans/37154-web-trimmed-at-an-arch-joins-the-arch` (keys `b10`, `b15`),
+copied unchanged; the pin dropped the case later.
 These files are read by `t_boolean_inputs`. Do not edit.

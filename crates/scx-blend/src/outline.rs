@@ -124,7 +124,10 @@
 //!
 //! **Not taken here** (rolled past, as on main): a round of several edges, a law, offsets,
 //! a NURBS face about an axis, a NURBS rim, an open circular edge other than above, an end vertex of more
-//! than three edges. But a lone round along a straight edge, wider than a face beside it that is a
+//! than three edges. A lone round that passes a far edge and keeps none says so
+//! ([`NotHonoured::EdgeRolledPast`], row `PF9623`) where both its faces are too narrow for a ball that keeps
+//! one, and where a slanted or a curved edge of the face kept crosses the ball's contact line. An edge clear
+//! of the line is no bar, straight or curved. But a lone round along a straight edge, wider than a face beside it that is a
 //! net not proved a plane, up to a rim of that face as above, is refused under [`EdgeOverflow::KeepEdges`]
 //! ([`RollWhy::FarEdge`], row `PF7881`): the ball that touches the rim is not built beside a
 //! curved face, and the one rolled past is not what was asked. Beside a side that is one curve moved
@@ -390,6 +393,18 @@ fn decide(
         [one] => Some(*one),
         _ => None,
     }
+}
+
+/// The first face a ball's rail runs past the rim of, and that rim in the section ([`sides_at`]).
+fn first_passed(
+    lines: [Line2; 2],
+    c2: Point2,
+    rims: [&[Point2]; 2],
+    tol: f64,
+) -> Option<(usize, Point2)> {
+    let (_, sides, passed) = sides_at(lines, c2, rims, tol)?;
+    let k = passed.iter().position(|p| *p)?;
+    Some((k, sides.get(k)?.rim?.0))
 }
 
 /// The faces at vertex `v`, each once.
@@ -1818,29 +1833,55 @@ pub(crate) fn with_room(
 /// Whether the line through `contact` along the unit `dir` stays on the planar `face` over the
 /// span `[lo, hi]` of the straight edge along it (the pin's `contact_on_face`): no other edge of
 /// the face crosses that stretch at a slant inside its ends (an edge that meets it only at an
-/// end, or that crosses it square, a notch's or an opening's side, does not count). Every
-/// other edge of the face must be a line; any other edge, or a slanted edge crossing the
-/// stretch (the face narrowing across the round, as a wedge's top does), gives `false`. A
+/// end, or that crosses it square, a notch's or an opening's side, does not count). A slanted edge crossing the
+/// stretch (the face narrowing across the round, as a wedge's top does) gives [`Beside::Crossed`]. A
+/// curved edge is told by [`curved_beside`] (the pin takes no face with one, row `PF9623`). Of several edges
+/// that are not clear one that crosses tells, whatever their order: no ball is kept over the whole edge then,
+/// a boss in the band or not. A
 /// line past the whole of the face passes ([`stretch_in_face`]). So does one along an edge of the
 /// face where `ends_there` allows it: a chamfer that uses its kept side up exactly.
+#[allow(clippy::too_many_arguments)]
 fn contact_on_face(
     body: &Brep,
     face: FaceId,
-    e: EdgeId,
-    contact: Point3,
-    dir: Vec3,
+    (e, r): (EdgeId, f64),
+    (contact, dir): (Point3, Vec3),
     [lo, hi]: [f64; 2],
     ends_there: bool,
     tol: f64,
-) -> bool {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Beside, InsertError> {
+    // from the line back to the picked edge, square to it
+    let Some(back) = body.edge(e).map(|x| {
+        let back = x.start().point() - contact;
+        back - dir * back.dot(dir)
+    }) else {
+        return Ok(Beside::Left);
+    };
     let along = |p: Point3| (p - contact).dot(dir);
     let across = |v: Vec3| v - dir * v.dot(dir);
+    let mut found = Beside::Clear;
     for x in face_edges(body, face) {
         if x == e {
             continue;
         }
         let Some((l, [p, q])) = line_edge_within(body, x, tol) else {
-            return false;
+            // (a curved edge: row PF9623)
+            match curved_beside(
+                body,
+                (x, r),
+                (contact, dir),
+                (back, [lo, hi]),
+                tol,
+                budget,
+                stop,
+            )? {
+                Beside::Crossed => return Ok(Beside::Crossed),
+                Beside::Left => found = Beside::Left,
+                Beside::Clear => {}
+            }
+            continue;
         };
         // an edge square to the line only cuts the round where the face does: the round is
         // trimmed there by the faces beyond it, as at its ends
@@ -1863,10 +1904,136 @@ fn contact_on_face(
             false
         };
         if meets {
-            return false;
+            return Ok(Beside::Crossed);
         }
     }
-    true
+    Ok(found)
+}
+
+/// How the edges of the kept face stand to the contact line of a round kept along a straight edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    /// None crosses it inside its ends.
+    Clear,
+    /// A straight edge crosses it at a slant, or a curved one is not shown clear of it.
+    Crossed,
+    /// A curved edge that does not turn away from the material (a boss's foot) stands in the band between
+    /// it and the picked edge: not this round's to keep.
+    Left,
+}
+
+/// How deep [`within_strip`] halves a curve.
+const STRIP_HALVINGS: u32 = 24;
+
+/// How many pieces of a curve [`within_strip`] reads before it leaves it untold. Halving down to one place
+/// takes about two a level.
+const STRIP_PIECES: u32 = 512;
+
+/// How the curved edge `x` of the kept face stands to the contact line through `contact` along the unit
+/// `dir` over `[lo, hi]`, `back` from it to the picked edge (row `PF9623`): clear of the line, and where
+/// the outline does not turn away from the material there, clear of the whole band.
+#[allow(clippy::too_many_arguments)]
+fn curved_beside(
+    body: &Brep,
+    (x, r): (EdgeId, f64),
+    line: (Point3, Vec3),
+    (back, span): (Vec3, [f64; 2]),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Beside, InsertError> {
+    let width = back.length();
+    let Some(EdgeShape::Curve { curve, interval }) = body.edge(x).map(scx_brep::Edge::shape) else {
+        return Ok(Beside::Crossed);
+    };
+    if width.is_nan() || width <= tol {
+        return Ok(Beside::Crossed);
+    }
+    let across = back * (1.0 / width);
+    let over = [interval.min(), interval.max()];
+    if within_strip(
+        curve,
+        over,
+        (line, across),
+        (span, [0.0, 0.0]),
+        tol,
+        budget,
+        stop,
+    )? {
+        return Ok(Beside::Crossed);
+    }
+    if within_strip(
+        curve,
+        over,
+        (line, across),
+        (span, [0.0, width]),
+        tol,
+        budget,
+        stop,
+    )? && !crate::plan::convex(body, x, r, budget, stop).map_err(InsertError::Plan)?
+    {
+        return Ok(Beside::Left);
+    }
+    Ok(Beside::Clear)
+}
+
+/// Whether some of `curve` over `[a, b]` is not shown to keep off the strip `lo` to `hi` along the unit
+/// `dir` from `at`, less `tol` at each end, and `near` to `far` along the unit `across`, with `tol` more on
+/// each side. By enclosures, halved where one does not tell; a piece still not told is on it, and so is a
+/// curve not told in [`STRIP_PIECES`] of them.
+///
+/// # Errors
+///
+/// A spent budget or a stop: each piece read is charged and polled.
+fn within_strip(
+    curve: &Curve,
+    over: [f64; 2],
+    ((at, dir), across): ((Point3, Vec3), Vec3),
+    ([lo, hi], [near, far]): ([f64; 2], [f64; 2]),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let mut read = 0;
+    let mut todo = vec![(over, STRIP_HALVINGS)];
+    while let Some(([a, b], halvings)) = todo.pop() {
+        if read >= STRIP_PIECES {
+            return Ok(true);
+        }
+        stop.check()?;
+        budget.charge(1)?;
+        read += 1;
+        let x = curve.enclose_over(a, b);
+        let along = |d: Vec3| {
+            (x.x - Ivl::from(at.x)) * Ivl::from(d.x)
+                + (x.y - Ivl::from(at.y)) * Ivl::from(d.y)
+                + (x.z - Ivl::from(at.z)) * Ivl::from(d.z)
+        };
+        let (u, v) = (along(dir), along(across));
+        if u.hi <= lo + tol || u.lo >= hi - tol || v.hi < near - tol || v.lo > far + tol {
+            continue;
+        }
+        let m = 0.5 * (a + b);
+        if halvings == 0 || !(a < m && m < b) {
+            return Ok(true);
+        }
+        // a point of it well inside tells at once
+        let p = curve.point(m) - at;
+        let (pu, pv) = (p.dot(dir), p.dot(across));
+        if pu > lo + 2.0 * tol && pu < hi - 2.0 * tol && pv >= near && pv <= far {
+            return Ok(true);
+        }
+        todo.push(([m, b], halvings - 1));
+        todo.push(([a, m], halvings - 1));
+    }
+    Ok(false)
+}
+
+/// Whether every edge of `face` is a line within `tol`.
+fn outline_straight(body: &Brep, face: FaceId, tol: f64) -> bool {
+    face_edges(body, face)
+        .into_iter()
+        .all(|x| line_edge_within(body, x, tol).is_some())
 }
 
 /// Whether some of the stretch `[lo, hi]` of the line through `contact` along the unit `dir` lies in
@@ -2359,7 +2526,10 @@ enum Settled {
 /// What has a round roll past.
 #[derive(Clone, Copy)]
 enum PastBy {
-    /// A net proved off its plane.
+    /// Read, and owing no proof: a net proved off its plane; no ball that keeps one far edge and fits the
+    /// other face; an end on a curved face with no plane there; or an edge of the kept face not clear of the
+    /// ball's line (row PF9623). That last is no proof of a crossing: a curved edge is taken for one as well
+    /// where its enclosures do not show it clear ([`Beside::Crossed`]). The warning says only what rolled.
     Proof,
     /// The points tried on a net told neither way (the sampled arm).
     Points,
@@ -3665,7 +3835,10 @@ fn touch(
         Cut::Ball(_) => {
             // however little past the side: a foot and an outer edge are kept alike (row PF8630)
             let Some(outline) = decide(lines, c2, r, [r0, r1], tol) else {
-                return Ok(None);
+                // no one ball keeps an edge and fits the other face: rolled past, and said
+                return Ok(first_passed(lines, c2, [r0, r1], tol)
+                    .and_then(|(k, q)| far_of(body, *rd.faces.get(k)?, q, &sect, spine, tol))
+                    .map(|far| Taken::Past { edge: e, far }));
             };
             let (kk, q) = match outline.touches {
                 [Some(q), None] => (1, q),
@@ -3703,6 +3876,8 @@ fn touch(
     };
     // the contact along a straight edge: a point of it, its direction and the edge's span
     let mut line = None;
+    // an edge of the kept face that crosses it, or is not shown clear of it
+    let mut crossed = false;
     match spine {
         // along a straight edge, the ball's contact line on the kept face stays on that face
         // over the whole edge
@@ -3712,8 +3887,20 @@ fn touch(
             let contact = sect.lift(f);
             let c0 = along(contact);
             let span = [a0.min(a1) - c0, a0.max(a1) - c0];
-            if !contact_on_face(body, kept, e, contact, du, span, !ball, tol) {
-                return Ok(None);
+            match contact_on_face(
+                body,
+                kept,
+                (e, r),
+                (contact, du),
+                span,
+                !ball,
+                tol,
+                budget,
+                stop,
+            )? {
+                Beside::Clear => {}
+                Beside::Left => return Ok(None),
+                Beside::Crossed => crossed = true,
             }
             line = Some((contact, du, span));
         }
@@ -3788,6 +3975,14 @@ fn touch(
     }
     if foot_only && !foot {
         return Ok(None);
+    }
+    // past a foot the blend rolls, and says so ([`feet_passed`])
+    if foot && line.is_some() && (crossed || !outline_straight(body, kept, tol)) {
+        return Ok(None);
+    }
+    // no ball is kept over the whole edge: rolled past, and said (row PF9623)
+    if crossed {
+        return Ok(Some(Taken::Past { edge: e, far }));
     }
     // no region is cut at an end on a curved face with no plane there: past an outer edge the
     // round rolls, and says so as beside a net's end
@@ -4787,6 +4982,51 @@ fn region(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A spline 1.2e-5 off a line slanted to the axes, clear of it by a hair no box of it shows: left untold,
+    /// for a bounded and charged number of pieces. A spent budget and a stop are passed on.
+    #[test]
+    fn a_curve_is_told_off_a_strip_in_charged_pieces() {
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let (dir, across) = (Vec3::new(h, h, 0.0), Vec3::new(-h, h, 0.0));
+        let curve = |points: [[f64; 2]; 3]| {
+            let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+            let points = points.map(|[u, v]| {
+                let p = dir * u + across * v;
+                [p.x, p.y, p.z]
+            });
+            Curve::Nurbs(Arc::new(
+                scx_nurbs::NurbsCurve::new(knots, points.to_vec(), None).unwrap(),
+            ))
+        };
+        let on = |c: &Curve, budget: &mut Budget, stop: &Stop| {
+            let line = ((Point3::ORIGIN, dir), across);
+            let strip = ([-1.0, 2.0], [0.0, 0.0]);
+            within_strip(c, [0.0, 1.0], line, strip, 1e-5, budget, stop)
+        };
+        let hair = curve([[0.0, 1.2e-5], [0.2, 1.2e-5], [1.2, 0.1]]);
+        let mut budget = Budget::unlimited();
+        assert!(on(&hair, &mut budget, &Stop::new()).unwrap());
+        assert_eq!(budget.used(), u64::from(STRIP_PIECES));
+        // told clear, and told on it
+        let clear = curve([[0.0, 0.1], [0.2, 0.1], [1.2, 0.2]]);
+        let mut budget = Budget::unlimited();
+        assert!(!on(&clear, &mut budget, &Stop::new()).unwrap());
+        assert!(
+            budget.used() > 1 && budget.used() < 100,
+            "{}",
+            budget.used()
+        );
+        let crossing = curve([[0.0, -0.1], [0.2, -0.1], [1.2, 0.2]]);
+        assert!(on(&crossing, &mut Budget::unlimited(), &Stop::new()).unwrap());
+        assert!(matches!(
+            on(&hair, &mut Budget::new(10), &Stop::new()),
+            Err(InsertError::Exhausted(_))
+        ));
+        let stop = Stop::new();
+        stop.set();
+        assert!(on(&hair, &mut Budget::unlimited(), &stop).is_err());
+    }
 
     /// The block 40 x 20 x 10 with its side bowed out by 0.05, the side's net with a knot 0.006
     /// above its bottom edge, and the point next to that edge at x = 40 drawn out by `by`.

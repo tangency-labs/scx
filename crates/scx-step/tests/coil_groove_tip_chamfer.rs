@@ -165,17 +165,21 @@ fn both_rims_chamfered_by_0_3_take_the_d59_volume() {
 
 /// At 0.05 the Full check under Prove leaves one pair open: the two flanks, nets, in a cell of
 /// 9e-6 where a chamfer's foot meets the crease along the groove's bottom. Under Sample it finds
-/// nothing and leaves nothing undecided.
+/// nothing and leaves nothing undecided. The first order is checked, all take the same.
 #[test]
 fn both_rims_chamfered_by_0_05_take_the_d59_removal() {
     let b = body();
-    let out = chamfered(&b, rims(&b).concat(), 0.05);
-    assert_clean_under(&out, "d 0.05", Settings::new().with_proofs(Proofs::Sample));
-    let r = V0 - vol(&out);
-    assert!(
-        (r - 0.208_657_183).abs() < 0.5 * 6.25e-6 + 1e-6,
-        "removal {r}"
-    );
+    for (i, edges) in orders(&b).into_iter().enumerate() {
+        let out = chamfered(&b, edges, 0.05);
+        if i == 0 {
+            assert_clean_under(&out, "d 0.05", Settings::new().with_proofs(Proofs::Sample));
+        }
+        let r = V0 - vol(&out);
+        assert!(
+            (r - 0.208_657_183).abs() < 0.5 * 6.25e-6 + 1e-6,
+            "order {i}: removal {r}"
+        );
+    }
 }
 
 /// Row PF9477: at 0.8 a rail on the sphere ends short of the other blend's past a tip. The refusal

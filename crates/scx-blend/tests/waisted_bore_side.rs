@@ -1,0 +1,210 @@
+// Written for solidcorex. Apache-2.0.
+//! Rounds on the uprights where a bore tapered both ways from its middle cuts a cube's side
+//! (row `PF9582`).
+//!
+//! The cube is 20, centred on the origin; the bore's axis is `(0, -10, z)`, in the cube's front,
+//! its radius `m + |z| tan a`. Each half of the bore leaves two straight uprights on the front,
+//! `x = +-(m + |z| tan a)`, and the two on one side meet at the waist, `z = 0`. A round of radius
+//! `r` there touches the front along `x(z) = sqrt((m + |z| tan a + r / cos a)^2 - r^2)`, which
+//! passes the cube's side `x = 10` before the end from `r = 1.7745` on (`m` 7.5, `a` 5 degrees).
+//! The round is then cut at that side, and the two rounds on one side, each other's mirror
+//! image, meet on the plane `z = 0`.
+//!
+//! The volumes are an independent quadrature of the balls' envelope over slices `z`, cut at
+//! `x = 10` and at the mitre plane; the same to 3e-7 with 12 and 18 points along `z`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use scx_blend::{BlendAsk, InsertError, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_make::{Turn, revolve};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::blend::Section;
+
+/// The cube less the bore of waist radius `m`, tapering `up` and `down` degrees each way, where
+/// `place` puts it.
+fn bored(doc: Document, m: f64, [up, down]: [f64; 2], place: &Frame) -> Brep {
+    let slope = |a: f64| fmath::tan(a.to_radians());
+    let profile = [
+        (0.0, -12.0),
+        (m + 12.0 * slope(down), -12.0),
+        (m, 0.0),
+        (m + 12.0 * slope(up), 12.0),
+        (0.0, 12.0),
+    ];
+    let segs = profile
+        .iter()
+        .zip(profile.iter().cycle().skip(1))
+        .map(|(&(ax, ay), &(bx, by))| Segment::line(Point2::new(ax, ay), Point2::new(bx, by)))
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let at = |x, y, z| place.to_world(Point3::new(x, y, z));
+    let dir = |x, y, z| place.dir_to_world(Vec3::new(x, y, z));
+    // the profile's height is the axis, its start in front of the cube
+    let turned = Frame::new(
+        at(0.0, -10.0, 0.0),
+        dir(-1.0, 0.0, 0.0),
+        dir(0.0, -1.0, 0.0),
+    )
+    .unwrap();
+    let bore = revolve(&region, &turned, Turn::Full, cx).unwrap().body;
+    let corner = Frame::new(
+        at(-10.0, -10.0, -10.0),
+        dir(0.0, 0.0, 1.0),
+        dir(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let cube = scx_make::block(&corner, [Length::from_mm(20.0); 3], cx)
+        .unwrap()
+        .body;
+    boolean(&cube, &bore, BooleanOp::Subtract, cx).unwrap().body
+}
+
+/// The edge whose middle is `q` in `place`.
+fn edge(body: &Brep, place: &Frame, q: [f64; 3]) -> EdgeId {
+    let q = place.to_world(Point3::new(q[0], q[1], q[2]));
+    body.edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                (curve.point(interval.mid()) - q).length() < 1e-6
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// The four uprights: two at `x > 0`, then two at `x < 0`.
+fn uprights(body: &Brep, m: f64, [up, down]: [f64; 2], place: &Frame) -> Vec<EdgeId> {
+    let x = |a: f64| m + 5.0 * fmath::tan(a.to_radians());
+    [
+        [x(up), -10.0, 5.0],
+        [x(down), -10.0, -5.0],
+        [-x(up), -10.0, 5.0],
+        [-x(down), -10.0, -5.0],
+    ]
+    .map(|q| edge(body, place, q))
+    .to_vec()
+}
+
+fn round(
+    doc: Document,
+    body: &Brep,
+    edges: &[EdgeId],
+    r: f64,
+    settings: &Settings,
+) -> Result<Brep, InsertError> {
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    };
+    let done = blend(body, &[ask], &mut cx)?.done.body;
+    let report = scx_check::check(&done, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "r {r}: {report:?}");
+    assert!(report.list.is_empty(), "r {r}: {report:?}");
+    Ok(done)
+}
+
+fn volume(body: &Brep) -> f64 {
+    scx_mass::volume(
+        body,
+        scx_mass::RelAccuracy::new(1e-11).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// Every size on either side of the one whose rail reaches the cube's side, those whose rail is
+/// off the front at the uprights' middles (2.4, 2.6; at 10 degrees 2) included. The pin builds
+/// each at the same volume.
+#[test]
+fn rounds_past_the_cube_s_side_that_meet_at_the_waist_take_the_quadrature_s_volume() {
+    let doc = Document::default();
+    for (a, r, truth) in [
+        (5.0, 1.77, 5_998.699_116_8),
+        (5.0, 1.78, 5_998.502_487_5),
+        (5.0, 2.0, 5_994.009_816_2),
+        (5.0, 2.2, 5_989.675_094_8),
+        (5.0, 2.4, 5_985.142_819_2),
+        (5.0, 2.6, 5_980.454_579_9),
+        (10.0, 1.0, 5_777.476_229_0),
+        (10.0, 2.0, 5_760.114_263_7),
+    ] {
+        let body = bored(doc, 7.5, [a; 2], &Frame::WORLD);
+        let edges = uprights(&body, 7.5, [a; 2], &Frame::WORLD);
+        let done = round(doc, &body, &edges, r, &Settings::new())
+            .unwrap_or_else(|e| panic!("{a} degrees r {r}: {e}"));
+        let v = volume(&done);
+        assert!((v - truth).abs() < 1e-6, "{a} degrees r {r}: {v}, {truth}");
+        assert_eq!(done.faces().count(), 13, "{a} degrees r {r}");
+    }
+}
+
+/// The two uprights of one side alone, on the cube turned in space and with promotion off: half
+/// of what the four take away.
+#[test]
+fn one_side_s_two_rounds_take_half_on_a_turned_cube() {
+    let doc = Document::default();
+    let place = Frame::new(
+        Point3::new(3.0, -4.0, 5.0),
+        Vec3::new(0.3, -0.5, 0.8),
+        Vec3::new(1.0, 0.2, 0.1),
+    )
+    .unwrap();
+    let body = bored(doc, 7.5, [5.0; 2], &place);
+    let edges = uprights(&body, 7.5, [5.0; 2], &place);
+    let mut settings = Settings::new();
+    settings.disable_geometry_promotion = true;
+    let done = round(doc, &body, &edges[..2], 2.0, &settings).unwrap();
+    let truth = 6_018.698_296_5 - 0.5 * (6_018.698_296_5 - 5_994.009_816_2);
+    let v = volume(&done);
+    assert!((v - truth).abs() < 1e-6, "{v}, {truth}");
+}
+
+/// The waist rounded after the uprights, all at radius 2, its arc picked: the creases the
+/// uprights' rounds meet along run on from it smoothly and are rounded with it. The volume is
+/// the pin's.
+#[test]
+fn the_waist_is_rounded_after_the_uprights() {
+    let doc = Document::default();
+    let body = bored(doc, 7.5, [5.0; 2], &Frame::WORLD);
+    let edges = uprights(&body, 7.5, [5.0; 2], &Frame::WORLD);
+    let first = round(doc, &body, &edges, 2.0, &Settings::new()).unwrap();
+    let arc = edge(&first, &Frame::WORLD, [0.0, -2.5, 0.0]);
+    let done = round(doc, &first, &[arc], 2.0, &Settings::new()).unwrap();
+    let v = volume(&done);
+    assert!((v - 5_993.991_550_7).abs() < 1e-6, "{v}");
+    assert_eq!(done.faces().count(), 14);
+}
+
+/// Tapers of 5 and 3 degrees are no mirror images: refused, never cut on a plane the two rounds
+/// do not meet on. The pin refuses it too (`trim_leaks`).
+#[test]
+fn two_unlike_tapers_past_the_side_are_refused() {
+    let doc = Document::default();
+    let body = bored(doc, 7.5, [5.0, 3.0], &Frame::WORLD);
+    let edges = uprights(&body, 7.5, [5.0, 3.0], &Frame::WORLD);
+    let done = round(doc, &body, &edges, 2.0, &Settings::new());
+    assert!(
+        matches!(done, Err(InsertError::Unrolled { .. })),
+        "{:?}",
+        done.map(|b| volume(&b))
+    );
+}

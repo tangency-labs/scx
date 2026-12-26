@@ -14,6 +14,10 @@
 //!   tangentially along an edge (the pin's curve inside the tolerance band, dropped by its
 //!   strip certificate). The two touch along coincident faces and do not overlap: the union's
 //!   volume is the sum of theirs.
+//!
+//! And one pair of the pin's own case corpus that the pin has since dropped with its fix:
+//! - `arch_web`, the bodies of `booleans/37154-web-trimmed-at-an-arch-joins-the-arch`: solidcore
+//!   joined them at 0b976da3bc and refuses again since e5dbdcde30 (its #40533).
 
 use std::io::Read as _;
 
@@ -27,6 +31,11 @@ use scx_num::budget::{Budget, Stop};
 /// The body of `tests/data/boolean-inputs/<name>.json.gz` (the pin's record of its `.smb`),
 /// opened by scx.
 fn converted(name: &str) -> Brep {
+    recorded(name, "b0")
+}
+
+/// The body `key` of `tests/data/boolean-inputs/<name>.json.gz`, opened by scx.
+fn recorded(name: &str, key: &str) -> Brep {
     let path = format!(
         "{}/tests/data/boolean-inputs/{name}.json.gz",
         env!("CARGO_MANIFEST_DIR")
@@ -37,7 +46,7 @@ fn converted(name: &str) -> Brep {
         .read_to_string(&mut text)
         .unwrap();
     let j: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let tree = super::pin_record::tree(&j["b0"]).unwrap();
+    let tree = super::pin_record::tree(&j[key]).unwrap();
     let r = scx_import_sc::record::Brep::from_value(&tree).unwrap();
     let doc = Document::default();
     let built =
@@ -102,4 +111,20 @@ fn a_blend_leaving_a_cone_tangentially_joins_its_body_as_one_solid() {
         (v - want).abs() <= 2.5e-6 * want,
         "union {v} vs {want} (body {v_body}, kept {v_kept})"
     );
+}
+
+/// A web trimmed at an arched sheet and thickened, joined to the sheet thickened away from it.
+/// The web crosses the crest at a slant, so its foot meets the arch along two curves that nearly
+/// cross there. The volume is the case's own, pad and web less their overlap, integrated from the
+/// definitions; its bar, 1e-6 of it, is what the thickened faces are fitted within.
+#[test]
+fn a_web_trimmed_at_an_arch_joins_the_arch() {
+    let joined = run(
+        &recorded("arch_web", "b10"),
+        &recorded("arch_web", "b15"),
+        BooleanOp::Union,
+    );
+    solid(&joined);
+    let (v, want) = (vol(&joined), 52_497.902_925);
+    assert!((v - want).abs() <= 1e-6 * want, "union {v} vs {want}");
 }
