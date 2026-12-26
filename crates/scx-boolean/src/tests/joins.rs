@@ -457,3 +457,50 @@ fn a_lines_gap_is_a_bound_and_zero_on_itself() {
         );
     }
 }
+
+/// Reassemble two complementary pieces of a bored block. The cutter
+/// meets both pieces at the same vertex, but the two angular parameters
+/// there round independently. Only the cylinder seam splits the rims.
+#[test]
+fn a_distant_bore_gets_its_whole_rims_back() {
+    let doc = Document::default();
+    for x in [0., 630000.] {
+        let y = -0.35 * x;
+        let z = 1.1 * x;
+        for side in [-1., 1.] {
+            let drill = cyl([x + 8.9, y + 5., z - 1.], Z, [side, 0., 0.], 1., 6., doc);
+            let part = |a, b| {
+                let block = cuboid([x + a, y, z], [x + b, y + 10., z + 4.], doc);
+                checked(&block, &drill, SUBTRACT, doc).body
+            };
+            let (left, right) = (part(0., 9.75), part(9.75, 10.));
+            for (a, b) in [(&left, &right), (&right, &left)] {
+                let body = checked(a, b, UNION, doc).body;
+                assert_eq!(
+                    (
+                        body.faces().len(),
+                        body.edges().len(),
+                        body.vertices().len()
+                    ),
+                    (7, 15, 10),
+                    "{x} {side}"
+                );
+                let rims: Vec<_> = body
+                    .edges()
+                    .filter(|e| {
+                        matches!(
+                            e.shape(),
+                            EdgeShape::Curve {
+                                curve: Curve::Circle(_),
+                                ..
+                            }
+                        )
+                    })
+                    .collect();
+                assert_eq!(rims.len(), 2);
+                assert!(rims.iter().all(|e| e.start().id() == e.end().id()));
+                near(volume(&body), 400. - 4. * std::f64::consts::PI, 1e-8);
+            }
+        }
+    }
+}

@@ -4941,6 +4941,40 @@ pub(crate) fn backwards(curve: &Curve, i: Extent1d) -> Option<(Curve, Extent1d)>
     Some((back, Extent1d::new(-i.max(), -i.min())?))
 }
 
+/// Two trims of the very same circle can have different parameters
+/// at the same vertex when the origin is far away. Read the join
+/// once, leaving both outer ends where they were. Only a whole turn
+/// can be added to the second end, never the parameter discrepancy.
+fn shared_circle_interval(
+    curve: &Curve,
+    a: Extent1d,
+    b: Extent1d,
+    vertex: Point3,
+    rounding: f64,
+) -> Option<Extent1d> {
+    let Curve::Circle(c) = curve else { return None };
+    let turn = TAU;
+    let shift = ((a.max() - b.min()) / turn).round() * turn;
+    let start = b.min() + shift;
+    let end = b.max() + shift;
+    let gap = (a.max() - start).abs();
+    if !(start > a.min()
+        && end > a.max()
+        && gap < a.max() - a.min()
+        && gap < b.max() - b.min()
+        && gap < turn * 0.5
+        && gap * c.radius().mm() <= rounding
+        // Either operand can supply the stored vertex. The two trims
+        // must evaluate to the very same point, whichever copy won.
+        && c.point(a.max()) == c.point(b.min())
+        && c.point(a.max()).distance(vertex) <= rounding
+        && c.point(end) == c.point(b.max()))
+    {
+        return None;
+    }
+    run_on(curve, a, Extent1d::new(a.max(), end)?, 0.)
+}
+
 /// How `e0` and `e1` become one at `v`, if they run on there.
 ///
 /// Which way an edge is stored says nothing about the solid: a section line runs along the
@@ -5027,7 +5061,20 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         );
     let (curve, interval) = if c0 == c1 {
         accuracy = joined_accuracy(first.accuracy(), second.accuracy());
-        (c0.clone(), run_on(c0, *i0, *i1, 0.0)?)
+        (
+            c0.clone(),
+            run_on(c0, *i0, *i1, 0.0).or_else(|| {
+                shared_circle_interval(
+                    c0,
+                    *i0,
+                    *i1,
+                    at,
+                    rounding_of_copies(ops.size())
+                        .mm()
+                        .min(ops.a.resolution().zone().mm()),
+                )
+            })?,
+        )
     } else if let (Curve::Circle(k0), Curve::Circle(k1)) = (c0, c1) {
         // One circle written in two frames (a profile's two arcs, each turned or cut with
         // its own start; MR1r): the second's interval read in the first's frame runs on.
@@ -5573,6 +5620,31 @@ mod circle_join_tests {
 
     const REACH: f64 = 1e-5;
     const ROUNDING: f64 = 1e-13;
+
+    #[test]
+    fn a_shared_rim_vertex_preserves_the_outer_ends_and_the_turn_limit() {
+        let at = Point3::new(1048576., 1048576., 1048576.);
+        let frame = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+        let circle = Circle::new(frame, Length::from_mm(1.), Sense::Forward).unwrap();
+        let curve = scx_curve::Curve::Circle(circle);
+        let here = circle.point(0.);
+        let first = Extent1d::new(-1., 0.).unwrap();
+        let join = |start, end, vertex, rounding| {
+            let next = Extent1d::new(start, end).unwrap();
+            super::shared_circle_interval(&curve, first, next, vertex, rounding)
+        };
+        let gap = 1e-11;
+        assert_eq!(circle.point(gap), here);
+        assert_eq!(join(gap, 1., here, 1e-9), Extent1d::new(-1., 1.));
+        let copy = circle.point(5e-10);
+        assert_ne!(copy, here);
+        assert_eq!(join(gap, 1., copy, 1e-9), Extent1d::new(-1., 1.));
+        assert!(join(gap, 1., copy, 1e-10).is_none());
+        assert!(join(gap, 1., here, 1e-12).is_none());
+        assert!(join(gap, 1., circle.point(0.1), 1e-9).is_none());
+        assert!(join(gap, 5.5, here, 1e-9).is_none());
+        assert!(join(5e-10, 1., here, 1e-9).is_none());
+    }
 
     fn sampled(mm: f64, owed: Owed) -> Recorded {
         record(mm, Basis::Sampled { owed })
