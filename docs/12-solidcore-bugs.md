@@ -8973,3 +8973,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, every fix on, run): 9063.464519, valid, 0.307429 more. It rounds the edge that is left, y 4..50, and the tip x 51.6..53, y 0..4 keeps its sharp foot, a step at y 4. Also 2 thick with 6 and 8 moved -1.6 (0.018015), 4 thick with 1 and 5 moved -3.2 and -1.2 (1.464115, 0.001067), and the inside wall of the last moved out by 1.2, past the relief from the other side (-0.005366).
 - scx gives the same bodies. Whether a user wants the tip rounded is open: the edge it would lie on is gone.
 - Row: none yet. Evidence: the size table of PF9490 (docs/research/88).
+
+### `flat-face-offset-past-its-ridge-refused`
+
+**A bevel offset past the edge it closes to is refused, alone and with other faces, though the body is the one with that edge sharp.**
+
+- Input: a block 20 x 20 x 16, one or both long top edges chamfered (2, 0.2, or 1 and 3), offset out by one distance: the bevel alone, both bevels, or a bevel with the bottom, a pocket's floor, a boss's side or the roof of a pocket from below.
+- Truth: the bevel is used up at its width over the root of 2; from there on its edge is sharp, and the other faces go the whole distance. With a bevel of 2 and the bottom out by 3: 400 x 19 = 7600.
+- solidcore (pin e5dbdcde30, every fix on, run): right up to the ridge and exactly on it (`off` below 3e-12). Past it every one is refused, "an edge of its offset closes to nothing". One bevel alone is refused exactly on its ridge too, "the operation did nothing".
+- scx (PF9952): builds all of them, Full clean, at the closed volumes; the bevel is said to have ended short.
+- Row: none (scx right). Evidence: scx-offset `tests/direct/vanish.rs`, `one_bevel_closes_while_another_selected_plane_keeps_moving`, `different_bevels_close_in_order_with_the_other_end_selected`.

@@ -171107,3 +171107,20 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+## PF9952 as built (2026-12-26)
+
+PR #693 (voki6). One distance on several flat faces, where some close at their ridge on the way and the others go on (`direct::move_faces` and `prepare`; the face offset, `offset_faces`, already did this).
+
+- **Before**: only a selection that closed as a whole was taken; a mixed one was refused `GapDoesNotClose`.
+- **The PR**: `vanish::separate` reads each picked plane alone, up front. Those that close are taken out together, then the others are moved the whole distance on the healed body. One history, one budget, no second try. It asked that no two picked faces share a vertex.
+- **Ours on top**: only a face that closes must share no vertex with another pick; those that go on may meet each other. The rest is then read as a move of its own (`bare`), so an end that also passes a countersink is found.
+- **What stops it**: where faces that go on meet, `vanish::holds` reads each corner as the meet of its three planes, before the second step. If an edge there would not keep its way, or a corner is not of three planes, the move is refused, `TopologyChanges`. Without it one table row was a wrong body: main turns a riser round that is used up beside a moving tread (row PF10121), and refused the same move only because of the bevel picked with it.
+- **Table**, random picks on prisms and blocks with pockets, bosses, bores, rounds, voids and a loose lump, one to three bevels, the distance at, 1e-9, 1e-7 and more either side of a ridge, out and in; volumes from the drawn section or a fresh build, Full check:
+  - plain bodies at the origin (9,492 moves with a known body): main refuses 6,211, the PR 853, with ours 89.
+  - turned, far (1e5 mm), scaled, nets, Prove and Sample, `prepare` too, picks that may meet: of 16,358 more, 2,865 refused on main are right; 10,139 stay refused, mostly a closing face that meets another pick.
+  - none that main builds right is lost, and no new wrong body. 266 new bodies where faces pass each other: all as the face offset builds them on the part without the bevel, but for four it refuses or gets wrong, which were followed by hand.
+- **Refused as before**: a closing face that shares a vertex with another pick, and anything but planes.
+- Cost, instructions of one move on a cube with a bevel, nothing closing: one face 1.07 M, unchanged; two 1.68 to 1.70 M; three 7.82 to 7.86 M.
+- solidcore (e5dbdcde30) refuses all of them past the ridge: docs/12, `flat-face-offset-past-its-ridge-refused`.
+- Tests: scx-offset `direct/vanish.rs`, two of the author's and three of ours. sampled: none. retries: none. slow-downs: the reading of each face alone, above.
