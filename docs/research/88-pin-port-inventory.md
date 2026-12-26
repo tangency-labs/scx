@@ -171122,9 +171122,13 @@ kept, silently, with the corner outside the bar.
   resolution. An edge that isn't is refused with the names of the two, unless the wall goes no more than half way round.
 - The stored curve itself is enclosed over the edge's interval. One cut to it, or a point of it, is rounded: at 2^38 from
   the origin that hid 1.5e-5 (review 1321B).
+- The distance is the one from the stored axis, `|(p - o) x z|^2 / z.z` in intervals (`NurbsCurve::axis_sq_range` for a
+  net). Read along the frame's X and Y, an X that leans within the frame's tolerance (8 epsilon) hid 3e-5 at 2^34 up
+  the axis (review 1322J).
 - That reads every edge between two planes or nets of a bar next to a picked face, also where the end is the net, or a
   round wall is picked too and the flats were not asked about at all. Then the edit says where each face of the wall
-  goes; the edge has to stand in the cylinders of them all, and a wall sent to a net that is not read as round is not
+  goes, each from its own cylinder, since those of one wall may differ by the resolution; the edge has to stand in the
+  cylinders of them all, and a wall sent to a net that is not read as round is not
   known, and is refused. A wall sent to another analytic surface is none any more. Sides that are analytic
   cylinders are not asked.
 - **Before anything is built** the net is proved to be that plane, distance and side, by the proof a wall's net has

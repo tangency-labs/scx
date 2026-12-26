@@ -43,15 +43,23 @@ pub fn radial_sq_range(
     x: Vec3,
     y: Vec3,
 ) -> Option<Ivl> {
+    squares(net, degrees, o, [x, y])
+}
+
+/// [`radial_sq_range`] of the sum of the squares along each of the directions `across`.
+fn squares<const N: usize>(
+    net: &[[Ivl; 4]],
+    degrees: (usize, usize),
+    o: [Ivl; 3],
+    across: [Vec3; N],
+) -> Option<Ivl> {
     let (p, q) = degrees;
-    let (x, y) = (
-        [x.x, x.y, x.z].map(Ivl::from),
-        [y.x, y.y, y.z].map(Ivl::from),
-    );
+    let across = across.map(|d| d.to_array().map(Ivl::from));
+    let sum = |terms: [Ivl; N]| terms.into_iter().reduce(|a, b| a + b);
     if net.len() != (p + 1) * (q + 1) {
         return None;
     }
-    // (a, b, w) of each control point.
+    // (a, b, w) of each control point, one of `a`, `b` for each direction.
     let mut abw = Vec::with_capacity(net.len());
     for &[hx, hy, hz, w] in net {
         if !(w.lo > 0.0 && w.hi.is_finite()) {
@@ -59,7 +67,7 @@ pub fn radial_sq_range(
         }
         let rel = [hx - w * o[0], hy - w * o[1], hz - w * o[2]];
         let dot = |d: &[Ivl; 3]| rel[0] * d[0] + rel[1] * d[1] + rel[2] * d[2];
-        abw.push((dot(&x), dot(&y), w));
+        abw.push((across.each_ref().map(dot), w));
     }
     let bu: Vec<Ivl> = (0..=p)
         .map(|i| binomial(p, i).map(Ivl::from))
@@ -71,17 +79,21 @@ pub fn radial_sq_range(
     let zero = Ivl::from(0.0);
     let mut num = vec![zero; (2 * p + 1) * cols];
     let mut den = vec![zero; (2 * p + 1) * cols];
-    for (s, &(a1, b1, w1)) in abw.iter().enumerate() {
+    for (s, &(a1, w1)) in abw.iter().enumerate() {
         let (i1, j1) = (s / (q + 1), s % (q + 1));
-        for (t, &(a2, b2, w2)) in abw.iter().enumerate().skip(s) {
+        for (t, &(a2, w2)) in abw.iter().enumerate().skip(s) {
             let (i2, j2) = (t / (q + 1), t % (q + 1));
             let c = *bu.get(i1)? * *bu.get(i2)? * *bv.get(j1)? * *bv.get(j2)?;
             let (n, d) = if s == t {
-                (sq(a1) + sq(b1), sq(w1))
+                (sum(a1.map(sq))?, sq(w1))
             } else {
                 // the pairs (s, t) and (t, s) land on one coefficient: counted twice
                 let two = Ivl::from(2.0);
-                ((a1 * a2 + b1 * b2) * two, w1 * w2 * two)
+                let mut both = a1;
+                for (a, b) in both.iter_mut().zip(a2) {
+                    *a = *a * b;
+                }
+                (sum(both)? * two, w1 * w2 * two)
             };
             let k = (i1 + i2) * cols + j1 + j2;
             *num.get_mut(k)? = *num.get(k)? + c * n;
@@ -120,6 +132,42 @@ impl NurbsCurve<3> {
     /// range is not certified.
     #[must_use]
     pub fn radial_sq_range(&self, lo: f64, hi: f64, o: Point3, x: Vec3, y: Vec3) -> Option<Ivl> {
+        self.squares(lo, hi, o, [x, y])
+    }
+
+    /// An interval holding the squared distance of every point of the curve over `[lo, hi]`
+    /// from the line through `o` along `z`, both as given: `z` need not be unit, and no basis
+    /// across it is asked for, whose lean towards `z` would count the height along the line as
+    /// distance from it. It is `|(S - o) x z|^2 / z . z`, and the cross product's three
+    /// coordinates are read along `(0, z, -y)`, `(-z, 0, x)` and `(y, -x, 0)` of `z`'s own,
+    /// which are exact. Otherwise as [`Self::radial_sq_range`].
+    #[must_use]
+    pub fn axis_sq_range(&self, lo: f64, hi: f64, o: Point3, z: Vec3) -> Option<Ivl> {
+        let across = [
+            Vec3::new(0.0, z.z, -z.y),
+            Vec3::new(-z.z, 0.0, z.x),
+            Vec3::new(z.y, -z.x, 0.0),
+        ];
+        let size = z
+            .to_array()
+            .map(|c| sq(Ivl::from(c)))
+            .into_iter()
+            .reduce(|a, b| a + b)?;
+        if !size.is_positive() {
+            return None;
+        }
+        let out = self.squares(lo, hi, o, across)? / size;
+        out.is_finite().then_some(out)
+    }
+
+    /// The sum of the squares along each of `across`, joined over the pieces.
+    fn squares<const N: usize>(
+        &self,
+        lo: f64,
+        hi: f64,
+        o: Point3,
+        across: [Vec3; N],
+    ) -> Option<Ivl> {
         if !(lo < hi && lo.is_finite() && hi.is_finite()) {
             return None;
         }
@@ -148,7 +196,7 @@ impl NurbsCurve<3> {
                 .map(|(&a, b)| Ivl::from(a) - Ivl::from(b))
                 .collect::<Vec<_>>();
             let rel = [*rel.first()?, *rel.get(1)?, *rel.get(2)?];
-            let r = radial_sq_range(&net, (p, 0), rel, x, y)?;
+            let r = squares(&net, (p, 0), rel, across)?;
             out = Some(out.map_or(r, |s| s.hull(r)));
         }
         out
@@ -283,6 +331,43 @@ mod tests {
             .unwrap_or_else(|| panic!("range"));
         assert!(r.hi.sqrt() >= off, "{off} outside {r:?}");
         assert!(r.hi.sqrt() < 1e-7, "{r:?}");
+    }
+
+    /// Seen from an axis `2^34` below, an `x` that leans by the frame's tolerance reads a line
+    /// `2^-15` nearer or farther than it stands. The distance from the axis itself does not, with
+    /// `z` leaning or of another length either.
+    #[test]
+    fn the_distance_from_an_axis_takes_no_basis() {
+        let far = 17_179_869_184.0;
+        let knots =
+            crate::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap_or_else(|e| panic!("{e}"));
+        let up = NurbsCurve::<3>::new(knots, vec![[11.0, 0.0, 0.0], [11.0, 0.0, 17.0]], None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let o = Point3::new(0.0, 0.0, -far);
+        for lean in [0.0, 1.0, -1.0] {
+            let x = Vec3::new(1.0, 0.0, lean / 562_949_953_421_312.0);
+            let r = up
+                .radial_sq_range(0.0, 1.0, o, x, Vec3::Y)
+                .unwrap_or_else(|| panic!("range"));
+            let off = r.mid().sqrt() - 11.0;
+            assert!((off - lean / 32_768.0).abs() < 1e-9, "{off}");
+        }
+        for z in [Vec3::Z, Vec3::Z * 3.0] {
+            let r = up
+                .axis_sq_range(0.0, 1.0, o, z)
+                .unwrap_or_else(|| panic!("range"));
+            assert!(
+                r.lo <= 121.0 && 121.0 <= r.hi && r.hi - r.lo < 1e-11,
+                "{r:?}"
+            );
+        }
+        // An axis up the diagonal of x and z: from its foot the line runs from 11 / sqrt 2 out
+        // to nearer it.
+        let r = up
+            .axis_sq_range(0.0, 1.0, Point3::ORIGIN, Vec3::new(1.0, 0.0, 1.0))
+            .unwrap_or_else(|| panic!("range"));
+        assert!(r.lo <= 0.0 && 60.5 <= r.hi && r.hi < 60.5 + 1e-9, "{r:?}");
+        assert!(up.axis_sq_range(0.0, 1.0, o, Vec3::ZERO).is_none());
     }
 
     /// The line `x = 3` over `y` in `[-4, 4]` stands `y^2` past the square of the radius 3, whose

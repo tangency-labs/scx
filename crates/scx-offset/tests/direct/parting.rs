@@ -1422,3 +1422,138 @@ fn a_wall_in_two_faces_that_moves_with_the_flats_counts_whole() {
         }
     });
 }
+
+/// The round wall `id` of a body of radius 11 about Z as a net, stretched by `x` and `y`
+/// along those axes and 2 mm larger all round.
+fn stretched(b: &Brep, id: FaceId, [x, y]: [f64; 2]) -> Surface {
+    let f = b.face(id).unwrap();
+    let uv = f.uv_box().unwrap();
+    let grow = scx_num::vector2d::Vec2::new(2., 2.);
+    let uv = scx_num::extent2d::Extent2d::spanning(uv.min() - grow, uv.max() + grow);
+    let Surface::Cylinder(c) = f.surface() else {
+        panic!()
+    };
+    let round = Surface::Cylinder(*c).to_nurbs(&uv.unwrap()).unwrap();
+    let points = round.points().map(|&[px, py, pz]| [x * px, y * py, pz]);
+    Surface::Nurbs(std::sync::Arc::new(round.with_points(points).unwrap()))
+}
+
+/// The wall is sent to a net as the first flat moves out. Where the net reads as a cylinder, the
+/// edge of the two flats is held against that. An oval one says nothing of where the wall
+/// is, and the edit is refused with the names of the flats. A plate's bulge, no more than
+/// half way round, asks nothing of its corners: they stay square under the same oval.
+#[test]
+fn a_wall_sent_to_a_net_that_is_not_round_is_refused_by_the_flats_names() {
+    in_both(|cx| {
+        let wall = |b: &Brep| {
+            let mut walls = b
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Cylinder(_)));
+            let id = walls.next().unwrap().id();
+            assert!(walls.next().is_none());
+            id
+        };
+        let out = |b: &Brep, id: FaceId, by: Vec3| {
+            let go = Affine::translation(by);
+            b.face(id).unwrap().surface().transformed(&go).unwrap().0
+        };
+        let bar = stock(&[(0., 10.), (40., 10.)], 8.5, cx);
+        let [x, y] = [0., 40.].map(|a| facing(&bar, at(a)));
+        let w = wall(&bar);
+        // The bar with the wider wall, cut anew.
+        let mut anew = scx_make::cylinder(&frame(0., 0., -8.5), mm(12.), mm(17.), cx)
+            .unwrap()
+            .body;
+        for (degrees, h) in [(0., 10.7), (40., 10.)] {
+            anew = flat(&anew, degrees, Vec3::Y, h, cx);
+        }
+        let want = valid(&anew, cx);
+        for with in [[0, 1], [1, 0]] {
+            let to = |k: [f64; 2]| {
+                let both = [(w, stretched(&bar, w, k)), (x, out(&bar, x, at(0.) * 0.7))];
+                with.map(|i: usize| both[i].clone())
+            };
+            let made = direct::replace_faces(&bar, &to([12. / 11.; 2]), cx).unwrap();
+            assert_eq!(made.body.faces().count(), 5);
+            let v = valid(&made.body, cx);
+            assert!((v - want).abs() < 1e-6, "{v} {want}");
+            let made = direct::replace_faces(&bar, &to([12. / 11., 12.2 / 11.]), cx);
+            let e = format!("{:?}", made.unwrap_err());
+            assert!(e.contains("TopologyChanges"), "{e}");
+            for id in [x, y] {
+                assert!(e.contains(&format!("{id:?}")), "{e}");
+            }
+        }
+        // The disk's part with x over -6 and y within 8, its back out by 6.
+        let block = scx_make::block(&frame(-6., -8., -8.5), [mm(30.), mm(16.), mm(17.)], cx)
+            .unwrap()
+            .body;
+        let disk = stock(&[], 8.5, cx);
+        let plate = scx_boolean::boolean(&disk, &block, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let (w, back) = (wall(&plate), facing(&plate, -Vec3::X));
+        let with = [
+            (w, stretched(&plate, w, [12. / 11., 12.2 / 11.])),
+            (back, out(&plate, back, -Vec3::X * 6.)),
+        ];
+        let made = direct::replace_faces(&plate, &with, cx).unwrap();
+        assert_eq!(made.body.faces().count(), 6);
+        // The oval's half axes are 12 and 12.2: the part of it over y within 8.
+        let (a, b) = (12_f64, 12.2_f64);
+        let c = ((b - 8.) * (b + 8.)).sqrt();
+        let bulge = a / b * (8. * c + b * b * scx_num::fmath::atan2(8., c));
+        let v = valid(&made.body, cx);
+        assert!((v - 17. * (16. * 12. + bulge)).abs() < 1e-6, "{v}");
+    });
+}
+
+/// The two faces of a parted wall may lie on cylinders 8 nm apart and count as one wall. The edge
+/// two flats share is held against each face's own: on the wider one it stands outside the other
+/// by more than half the resolution, whichever of the two that is.
+#[test]
+fn a_wall_in_two_faces_not_quite_alike_is_held_by_the_narrower() {
+    in_both(|cx| {
+        let bar = stock(&[(0., 10.), (40., 10.), (200., 10.)], 8.5, cx);
+        let x = facing(&bar, at(0.));
+        let walls: Vec<FaceId> = bar
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(walls.len(), 2);
+        // Where the first flat stands, at the caps, as the edge comes to stand `r` out.
+        let to = |r: f64| {
+            let turn = 40_f64.to_radians() - scx_num::fmath::atan2((r * r - 100.).sqrt(), 10.);
+            r * scx_num::fmath::cos(turn) - 10.
+        };
+        for narrow in [None, Some(walls[0]), Some(walls[1])] {
+            let b = narrow.map(|id| {
+                let Surface::Cylinder(c) = bar.face(id).unwrap().surface() else {
+                    panic!()
+                };
+                let c = scx_surface::Cylinder::new(*c.frame(), mm(11. - 8e-6), c.sense());
+                let to = Surface::Cylinder(c.unwrap());
+                direct::replace_faces(&bar, &[(id, to)], cx).unwrap().body
+            });
+            let b = b.as_ref().unwrap_or(&bar);
+            let radii = b.faces().filter_map(|f| match f.surface() {
+                Surface::Cylinder(c) => Some(c.radius().mm()),
+                _ => None,
+            });
+            let narrower = radii.filter(|&r| r < 11. - 7e-6).count();
+            assert_eq!(narrower, usize::from(narrow.is_some()));
+            for (r, held) in [(11., narrow.is_none()), (10.99999, true)] {
+                let net = barrelled(b, x, [to(r), -0.01, 0.], Vec3::Z);
+                let made = direct::replace_faces(b, &[(x, net)], cx);
+                if held {
+                    assert_eq!(made.unwrap().body.faces().count(), 7, "{narrow:?} {r}");
+                } else {
+                    let e = format!("{:?}", made.unwrap_err());
+                    assert!(e.contains("TopologyChanges"), "{narrow:?} {e}");
+                    assert!(e.contains(&format!("{x:?}")), "{narrow:?} {e}");
+                }
+            }
+        }
+    });
+}

@@ -144,18 +144,20 @@ pub(in crate::direct) fn stays(
     Ok(())
 }
 
-/// The cylinders that the patches of `round` lie on after the edit; one that is
+/// The cylinders that the patches of `round` in `b` lie on after the edit, each from
+/// its own before it: those of one wall may differ by the resolution. One that is
 /// sent to another analytic surface is a wall no more. The edit says it, not the
 /// first patch that can be read: a patch that stays keeps its cylinder, and one
 /// that is moved takes it along. None where a patch is sent to a net that is not
 /// read as a round wall, so that nothing is known of it.
 fn walls(
+    b: &Brep,
     round: &Round,
     (faces, request): (&[FaceId], Request<'_>),
     made: &Done<Moved>,
 ) -> Option<Vec<(Frame, f64)>> {
-    let old = (round.at, round.r);
-    let rigid = |by: &Affine| {
+    let zone = b.resolution().zone().mm();
+    let rigid = |old: (Frame, f64), by: &Affine| {
         let c = Cylinder::new(old.0, Length::from_mm(old.1), Sense::Forward).ok()?;
         match Surface::Cylinder(c).transformed(by).ok()?.0 {
             Surface::Cylinder(c) => Some((*c.frame(), c.radius().mm())),
@@ -164,23 +166,24 @@ fn walls(
     };
     let mut out = Vec::new();
     for &id in &round.patches {
+        // As `rounds` read it.
+        let old = wall(b, b.face(id)?, false, zone)?;
         let to = match request {
             _ if !faces.contains(&id) => old,
             // An outer wall faces away from its axis.
             Request::Motion(Motion::Offset(d)) => (old.0, old.1 + d.mm()),
-            Request::Motion(by) => rigid(&by.rigid()?)?,
+            Request::Motion(by) => rigid(old, &by.rigid()?)?,
             Request::Supports(with) => match &with.iter().find(|w| w.0 == id)?.1 {
                 Surface::Cylinder(c) => (*c.frame(), c.radius().mm()),
                 Surface::Nurbs(_) => {
-                    let zone = made.body.resolution().zone().mm();
                     let now = made.changes.faces.kept(id);
-                    let mut read = None;
-                    for f in now {
-                        let at = wall(&made.body, made.body.face(f)?, false, zone)?;
-                        out.push(at);
-                        read = Some(at);
+                    if now.is_empty() {
+                        return None;
                     }
-                    read?
+                    for f in now {
+                        out.push(wall(&made.body, made.body.face(f)?, false, zone)?);
+                    }
+                    continue;
                 }
                 _ => continue,
             },
@@ -199,7 +202,7 @@ fn holds(
 ) -> Option<bool> {
     let (body, kept) = (&made.body, &made.changes.faces);
     let zone = b.resolution().zone().mm();
-    let walls = walls(&it.round, edit, made);
+    let walls = walls(b, &it.round, edit, made);
     let [mine, next] = it.pair.map(|f| kept.kept(f));
     let others: BTreeSet<EdgeId> = (it.others.iter())
         .flat_map(|&e| made.changes.edges.kept(e))
@@ -261,12 +264,17 @@ fn within(
 }
 
 /// The square of the distance from the axis of `at` of a point that is `from` its
-/// origin.
+/// origin. It is read off the stored axis alone: a frame's X and Y may lean towards it
+/// by a rounding, which far along the axis is more than the distances told apart here.
 fn across(at: &Frame, from: Vec3<Ivl>) -> Ivl {
-    let along =
-        |d: Vec3| from.x * Ivl::from(d.x) + from.y * Ivl::from(d.y) + from.z * Ivl::from(d.z);
-    let (u, v) = (along(at.x().as_vec()), along(at.y().as_vec()));
-    u * u + v * v
+    let [x, y, z] = at.z().as_vec().to_array().map(Ivl::from);
+    let square = |[a, b, c]: [Ivl; 3]| a.square() + b.square() + c.square();
+    let off = [
+        from.y * z - from.z * y,
+        from.z * x - from.x * z,
+        from.x * y - from.y * x,
+    ];
+    square(off) / square([x, y, z])
 }
 
 /// Whether the square of the distance from the axis of `at` is proved no more than
@@ -289,7 +297,7 @@ fn runs_within(
         return Some(ends.all(|t| across(at, curve.point_about(Ivl::from(t), o)).hi <= most));
     }
     let range = |a: f64, c: f64| match curve {
-        Curve::Nurbs(net) => net.radial_sq_range(a, c, o, at.x().as_vec(), at.y().as_vec()),
+        Curve::Nurbs(net) => net.axis_sq_range(a, c, o, at.z().as_vec()),
         _ => Some(across(at, curve.point_about(Ivl::new(a, c), o))),
     };
     let mut left = vec![(interval.min(), interval.max())];
@@ -349,5 +357,40 @@ fn an_edge_far_from_the_origin_is_read_as_it_is_stored() {
         };
         assert!(!reads(&line(0.375), 0., 1.), "{h}");
         assert!(reads(&line(-0.375), 0., 1.), "{h}");
+    }
+}
+
+/// A frame's X may lean towards its axis by a rounding: seen from an origin 2^34 below, by
+/// 3e-5 (review 1322J). The distance is the axis's own, whichever way X leans.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn an_edge_is_read_from_the_axis_and_not_from_the_frame_across_it() {
+    use scx_curve::Line;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let most = (11. + 5e-6) * (11. + 5e-6);
+    for lean in [0., 1., -1.] {
+        let x = Vec3::new(1., 0., lean / 562_949_953_421_312.);
+        let at = Frame::from_axes(Point3::new(0., 0., -17_179_869_184.), x, Vec3::Z).unwrap();
+        // What the two ends of an edge 17 long stand past 11, and whether it is held.
+        for (from, to, held) in [
+            (2e-5, 2e-5, false),
+            (0., 2e-5, false),
+            (2e-5, 0., false),
+            (0., 0., true),
+            (0., -2e-5, true),
+            (-2e-5, -2e-5, true),
+        ] {
+            let ends = [(from, 0.), (to, 17.)].map(|(d, z)| [11. + d, 0., z]);
+            let [a, b] = ends.map(|[x, y, z]| Point3::new(x, y, z));
+            let knots = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+            let net = NurbsCurve::new(knots, ends.to_vec(), None).unwrap();
+            let line = Curve::Line(Line::new(a, b - a).unwrap());
+            for curve in [line, Curve::Nurbs(std::sync::Arc::new(net))] {
+                let over = Extent1d::new(0., 1.).unwrap();
+                let read = runs_within(&curve, over, &at, most, &mut || Some(()));
+                assert_eq!(read, Some(held), "{lean} {from} {to} {curve:?}");
+            }
+        }
     }
 }
