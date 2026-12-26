@@ -8924,6 +8924,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: a plate 63 x 24 x 10, its uprights rounded 10; a boss of radius 10 leaning in 5 degrees at x -16.5, 20 high, and a straight one of radius 7.5 at x 13.5. The first foot rounded 5, or the second 8.
 - Truth: the band cut off by the plate's walls carried up, one integral over the distance from the boss's axis: 23334.342421 and 23829.032333.
 - solidcore (0b976da3bc, every fix on, run): refuses both, `TooLarge`. While the band crosses the long sides alone it builds, and is right (3: 23147.774186).
+  At e5dbdcde30, run on a plate 40 x 24 with a boss of radius 7 in its middle: 6 builds and is right, 10 is
+  refused, `TooLarge` naming 4.99, with an opening beside the boss or without.
 - scx (PF9584): builds every size tried, 2 to 6 and 4 to 10, within 1e-7, Full clean.
 - Evidence: crates/scx-blend/tests/boss_past_plate_corner.rs.
 
@@ -8933,6 +8935,9 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 - Input: a cube of 20, on its top a boss of radius 6 leaning in 5 degrees, 10 high, and two squares drawn round it, 12 and 16 wide. Its foot rounded 1.5 and 3.
 - Truth: the lines change no solid, so the uncut cube's round, in closed form: 9038.770476 at 3.
-- solidcore (0b976da3bc, every fix on, run): `BlendFailed` at 1.5, `NoRoom` at 3.
+- solidcore (0b976da3bc, every fix on, run): `BlendFailed` at 1.5, `NoRoom` at 3. At e5dbdcde30, run: with the
+  squares as here, the inner one touching the foot, `CornerUnsupported` at every size from 0.5 to 3.5; with
+  squares 13 and 17 wide, clear of the foot, it builds 0.5 to 2.3 and is right, and refuses 3 (`NotSolid`) and
+  3.5 (`TooLarge`), the boss straight or leaning.
 - scx (PF9587): builds both, the volume to 1e-9, what is left of the lines kept.
 - Evidence: crates/scx-blend/tests/foot_over_drawn_lines.rs.
