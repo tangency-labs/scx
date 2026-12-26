@@ -45,6 +45,8 @@ pub struct BrepSolid {
     // both forms of pruning for this snapshot.
     boxes: Option<Vec<Extent3d>>,
     index: Option<index::FaceIndex>,
+    // Indexed in full snapshot order, even when the initial search prunes faces.
+    round_domains: Vec<bool>,
     legacy_limit: Option<u64>,
     bounds: Aabb,
     primitive: Option<Primitive>,
@@ -52,6 +54,36 @@ pub struct BrepSolid {
 
 fn query_error(err: BodyqError) -> Error {
     kernel_error(err.kind())
+}
+
+// The closest point on the entire supporting surface was removed.
+// On a surface of revolution, the nearest angle is the query's azimuth
+// (every angle ties on the axis). At that angle the meridian is a line,
+// ray or circle. All local minima form one connected set of global
+// minima, including the circle-centre tie. If any survived in the
+// interior, this set would have crossed the searched boundary.
+fn round_support(surface: &scx_surface::Surface) -> bool {
+    use scx_surface::Surface;
+    match surface {
+        Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Cone(_) => true,
+        Surface::Torus(t) => t.major().mm() > t.minor().mm(),
+        _ => false,
+    }
+}
+
+// A trim can continue slightly past a pole. Do not apply the meridian
+// argument to the reflected part of a sphere or the cone's other nappe.
+fn within_latitudes(face: Face<'_>) -> bool {
+    use scx_nurbs_surface::ParamAxis::V;
+    match face.surface() {
+        scx_surface::Surface::Cone(c) => face
+            .uses()
+            .all(|u| u.geom().stays(V, c.pole().v, c.slope() > 0.)),
+        scx_surface::Surface::Sphere(_) => face
+            .uses()
+            .all(|u| u.geom().stays(V, 0., true) && u.geom().stays(V, 1., false)),
+        _ => true,
+    }
 }
 
 impl BrepSolid {
@@ -109,9 +141,11 @@ impl BrepSolid {
         let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
         let boxes = body.faces().map(index::cover).collect::<Option<Vec<_>>>();
+        let round_domains = body.faces().map(within_latitudes).collect();
         Ok(Self {
             index: boxes.as_deref().and_then(index::FaceIndex::new),
             boxes,
+            round_domains,
             primitive: Primitive::recognize(&body),
             body,
             faces,
@@ -175,9 +209,9 @@ impl BrepSolid {
 
     // closest_to_point checked the trim edges for each visited face
     // without an inside foot. To promote its upper estimate, exclude every
-    // competing interior minimum. On a cylinder, the axial derivative gives
-    // 2(v - v_foot) for squared distance, even on the axis. If v_foot is
-    // outside the entire trim window, a minimum must be on a trim edge.
+    // competing interior minimum. An exterior projection on an eligible
+    // round face leaves only the searched rim. A coincidence-band foot
+    // needs other evidence.
     fn boundary_minima_checked(
         &self,
         p: Point3,
@@ -191,19 +225,20 @@ impl BrepSolid {
         let shortlist = search.verification_faces(limit);
         for (i, &id) in shortlist.unwrap_or(&self.faces).iter().enumerate() {
             scx_field::charge(budget, stop, 1)?;
+            // Boxes and pole checks are dense in live face order. Face IDs
+            // can have gaps after edits, so never use a raw ID as a
+            // position, nor a place in the shortlist.
+            let pos = if shortlist.is_some() {
+                self.faces.binary_search(&id).map_err(|_| Error::Defect)?
+            } else {
+                i
+            };
             // The box includes the trimmed surface, its edges, their end
             // vertices and all their recorded accuracies. An unrelated ambiguous inverse on a
             // strictly farther face cannot disqualify this witness.
             if hit.member != Entity::Face(id)
                 && let (Some(boxes), Some(limit)) = (&self.boxes, limit)
             {
-                // Boxes are dense in live face order. Face IDs can have
-                // gaps after edits, so never use a raw ID as a position.
-                let pos = if shortlist.is_some() {
-                    self.faces.binary_search(&id).map_err(|_| Error::Defect)?
-                } else {
-                    i
-                };
                 let gap = boxes.get(pos).ok_or(Error::Defect)?.separation_lower(p);
                 if gap.is_finite() && gap > limit {
                     continue;
@@ -215,6 +250,12 @@ impl BrepSolid {
                 continue;
             }
             let exterior = foot.side == Some(UvSide::Outside) && face.uses().next().is_some();
+            if exterior
+                && *self.round_domains.get(pos).ok_or(Error::Defect)?
+                && round_support(face.surface())
+            {
+                continue;
+            }
             if let scx_surface::Surface::Sphere(s) = face.surface() {
                 let gap = support::sphere(s, p);
                 // The trim edges have already been searched. If even
@@ -298,13 +339,7 @@ impl BrepSolid {
                     continue;
                 }
             }
-            if !exterior {
-                return Ok(false);
-            }
-            let uv = face.uv_box().ok_or(Error::Unknown)?;
-            if !(foot.uv.y < uv.min().y - zone || foot.uv.y > uv.max().y + zone) {
-                return Ok(false);
-            }
+            return Ok(false);
         }
         Ok(true)
     }
