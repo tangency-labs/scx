@@ -367,8 +367,8 @@ impl Pair<'_> {
             dom: [None; 2],
             tol: self.tol,
         };
-        let Some((st, ..)) =
-            Rate::along(cur, t).and_then(|lead| free.stepped(cur, &lead, t, h, |st| st.tangent(t)))
+        let Some((st, ..)) = Rate::along(cur, t)
+            .and_then(|lead| free.stepped(cur, &lead, t, h, false, |st| st.tangent(t)))
         else {
             return false;
         };
@@ -436,6 +436,39 @@ impl Pair<'_> {
         self.correct_within(guess, q, t, true)
     }
 
+    /// Near a tangency the Newton system amplifies the rounding of two world
+    /// positions. Put its transverse plane through zero before evaluating the
+    /// surfaces when that rounding can consume the step's stopping threshold.
+    /// Only translate analytic frames, exactly and without remapping either
+    /// parameter. The returned state and all acceptance checks stay in world space.
+    fn correction_frame(&self, q: Point3) -> Option<[Surface; 2]> {
+        use scx_num::{eft::two_sum, math::Affine, tol::rounding_of_copies};
+        let size = q.x.abs().max(q.y.abs()).max(q.z.abs());
+        if rounding_of_copies(size).mm() < 1e-4 * self.tol {
+            return None;
+        }
+        let shift = Affine::translation(Point3::ORIGIN - q);
+        let moved = |s: &Surface| {
+            let o = match s {
+                Surface::Plane(p) => p.frame().origin(),
+                Surface::Cylinder(c) => c.frame().origin(),
+                Surface::Cone(c) => c.frame().origin(),
+                Surface::Sphere(b) => b.frame().origin(),
+                Surface::Torus(t) => t.frame().origin(),
+                _ => return None,
+            };
+            if two_sum(o.x, -q.x).1 != 0.
+                || two_sum(o.y, -q.y).1 != 0.
+                || two_sum(o.z, -q.z).1 != 0.
+            {
+                return None;
+            }
+            let (local, uv) = s.transformed(&shift).ok()?;
+            (uv == scx_surface::UvMap::IDENTITY).then_some(local)
+        };
+        Some([moved(self.s[0])?, moved(self.s[1])?])
+    }
+
     /// [`Pair::correct`], held inside the domains where `bounded`; else a point outside one
     /// is taken only within the tolerance of its side ([`Pair::by_side`]): a rib's end just
     /// past an open side (the pin's `surface_plane_curve`, #23575, takes an end within its
@@ -447,10 +480,22 @@ impl Pair<'_> {
         t: Vec3,
         bounded: bool,
     ) -> Option<State> {
+        self.correct_on(self, guess, q, t, bounded)
+    }
+
+    /// Iterate in the working frame, but return a state on the original pair.
+    fn correct_on(
+        &self,
+        work: &Pair<'_>,
+        guess: [Point2; 2],
+        q: Point3,
+        t: Vec3,
+        bounded: bool,
+    ) -> Option<State> {
         let mut x = [guess[0].x, guess[0].y, guess[1].x, guess[1].y];
         for _ in 0..24 {
             let uv = [Point2::new(x[0], x[1]), Point2::new(x[2], x[3])];
-            let (a, b) = (self.eval(0, uv[0])?, self.eval(1, uv[1])?);
+            let (a, b) = (work.eval(0, uv[0])?, work.eval(1, uv[1])?);
             let d = a.p - b.p;
             let rhs = [-d.x, -d.y, -d.z, -(a.p - q).dot(t)];
             let m = [
@@ -489,6 +534,7 @@ impl Pair<'_> {
         lead: &Rate,
         t: Vec3,
         h: f64,
+        relative: bool,
         tangent: impl Fn(&State) -> Option<Vec3>,
     ) -> Option<(State, Vec3, Rate, f64)> {
         let ra = cur.at[0].rates(t)?;
@@ -497,7 +543,17 @@ impl Pair<'_> {
             Point2::new(cur.uv[0].x + ra.x * h, cur.uv[0].y + ra.y * h),
             Point2::new(cur.uv[1].x + rb.x * h, cur.uv[1].y + rb.y * h),
         ];
-        let st = self.correct(guess, cur.p + t * h, t)?;
+        let q = cur.p + t * h;
+        let st = if relative && let Some([a, b]) = self.correction_frame(q) {
+            let work = Pair {
+                s: [&a, &b],
+                dom: self.dom,
+                tol: self.tol,
+            };
+            self.correct_on(&work, guess, Point3::ORIGIN, t, true)?
+        } else {
+            self.correct(guess, q, t)?
+        };
         let tn = tangent(&st)?;
         let step = (st.p - cur.p).length();
         if !(t.dot(tn) > fmath::cos(CLOSE_TURN) && step <= 2.0 * h && step > 0.25 * h) {
@@ -3301,7 +3357,7 @@ pub(crate) fn onward(
         budget.charge(1)?;
         stop.check()?;
         let next = Rate::along(&cur, t).and_then(|lead| {
-            let (st, tn, to, gap) = pair.stepped(&cur, &lead, t, h, |st| st.tangent(t))?;
+            let (st, tn, to, gap) = pair.stepped(&cur, &lead, t, h, false, |st| st.tangent(t))?;
             Some((st, tn, [lead, to], gap))
         });
         if let Some((st, tn, leads, gap)) = next {
@@ -3352,6 +3408,33 @@ fn march(
     len: f64,
     budget: &mut Budget,
     stop: &Stop,
+) -> Result<Rib, Miss> {
+    // Retry, declared (RD53, ScxRetry): a near-tangent solve can stall on
+    // the rounding of the placement. Preserve every completed march, including
+    // its knots. Only a declined tangent close can try local corrections, once
+    // and out of the same budget.
+    let mut walk = |relative| march_in(pair, first, last, along, land, len, budget, stop, relative);
+    match walk(false) {
+        Err(Miss::Declined) if land == Land::Close && pair.correction_frame(first.p).is_some() => {
+            let mut rib = walk(true)?;
+            rib.retried = true;
+            Ok(rib)
+        }
+        result => result,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn march_in(
+    pair: &Pair<'_>,
+    first: State,
+    last: State,
+    along: Vec3,
+    land: Land,
+    len: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+    relative: bool,
 ) -> Result<Rib, Miss> {
     let tol = pair.tol;
     let fit = FIT * tol;
@@ -3429,7 +3512,7 @@ fn march(
         let turned_off = land == Land::Close
             && to_end.dot(t) > 0.0
             && to_end.dot(t) <= to_end.length() * fmath::cos(CLOSE_TURN);
-        let next = pair.stepped(&cur, &lead, t, h, |st| {
+        let next = pair.stepped(&cur, &lead, t, h, relative, |st| {
             if turned_off {
                 st.direction(t, EFF_ZERO_SQRT)
             } else {
@@ -3742,6 +3825,59 @@ mod tests {
         let ua = on(a, &mut budget);
         let ub = on(b, &mut budget);
         (p, [ua, ub])
+    }
+
+    /// Two round walls under a tilted lid. The side point is transverse,
+    /// the ends on the lid are tangent. The cut must not stall just short
+    /// of the lid because adding the placement rounds the Newton residual.
+    #[test]
+    fn a_distant_cylinder_mitre_reaches_the_tangent_rail() {
+        let cylinder = |o, x, z, r| {
+            let f = Frame::from_axes(o, x, z).unwrap();
+            Surface::Cylinder(Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let a = cylinder(
+            Point3::new(630007.75, -220499.60790024215, 693008.1033949959),
+            Vec3::X,
+            Vec3::new(0., -0.9988313960820002, 0.04833055142332259),
+            2.25,
+        );
+        let b = cylinder(
+            Point3::new(630000., -220507.85373039357, 693008.6062385327),
+            Vec3::Y,
+            -Vec3::X,
+            2.1462696064186684,
+        );
+        let side = Point3::new(630010., -220510., 693008.6062385327);
+        let touch = Point3::new(630007.75, -220507.75, 693010.75);
+        let tol = 5e-6;
+        for ends in [[side, touch], [touch, side]] {
+            let m = between(
+                &a,
+                &b,
+                [None, None],
+                ends.map(|p| feet(&a, &b, p)),
+                tol,
+                2e-5,
+                None,
+                &mut Budget::new(1_000_000),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(m.tangent_end);
+            let knots = rib_knots(&m);
+            assert!((m.curve.point(knots[0]) - ends[0]).length() <= tol);
+            assert!((m.curve.point(*knots.last().unwrap()) - ends[1]).length() <= tol);
+            for span in knots.windows(2) {
+                for j in 0..=8 {
+                    let t = span[0] + (span[1] - span[0]) * f64::from(j) / 8.;
+                    let p = m.curve.point(t);
+                    for (s, on) in [&a, &b].into_iter().zip(&m.on) {
+                        assert!((s.point(on.point(t)) - p).length() <= tol);
+                    }
+                }
+            }
+        }
     }
 
     /// The tilted plane `z = y / 2` cuts the cylinder `x^2 + y^2 = 4` in an ellipse: the
