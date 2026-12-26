@@ -171630,3 +171630,13 @@ on its rim, which the kernel's search has already read.
   `indexed.rs::a_pole_check_belongs_to_its_face_behind_a_shortlist`. sampled: none. retries: none.
 - slow-downs: a query that stopped at the first undecided face now reads on: up to half as many units again over the points of
   one solid (a ring torus, unbored), and up to 3.3 times for one benchmark query. Such a query had no answer before.
+
+### PF10061 as built (12-26)
+
+**`fmath::atan2` gave a last bit one too low for some subnormal results** (outside PR #720 by Mattias Grönlund). For a tiny ratio the last phase rounds a number a little below the quotient `q = |y|/x`, since `atan q` is below `q` and `q` itself can be a halfway point of two doubles. It took a part in `2^100` off, and a subnormal `q` can lie above a halfway point by less than that. It takes a part in `2^115` off now.
+
+- The two limits, worked out again: a halfway point `m` has at most 54 bits and `x` has 53, so a `q` that is not `m` differs from it by more than a part in `2^107`. The branch is for `q < 2^-61`, where `atan q` is below `q` by less than `q^3/3`, a part in `2^123.5`; the three-limb quotient is good to a part in `2^187`. So `q (1 - 2^-115)` and `atan q` are on the same side of every halfway point.
+- Measured against exact integers (`q - q^3/3 < atan q < q - q^3/3 + q^5/5`, both ends rounded): 300,000 quotients beside a halfway point, 60,000 on one and 59,801 of the closest there are. The nearest is a part in `2^105.99` away. Before, 12,706 were wrong, each one unit too low; now none is. On a halfway point the old answer was right too.
+- No other answer changes: 200 million random pairs, half of them with a tiny ratio, are the same before and after, and so is the pinned hash.
+- Tests: `atan2_where_the_quotient_is_near_a_midpoint`, 12 ratios and both signs, against fractions and the test kit's own `atan2`.
+- pin: nothing to port. Its `det::atan2` is stated to one unit in the last place and hands a ratio under `2^-60` to the libm crate; it does not round correctly, and was not run on these ratios. sampled: none. retries: none. slow-downs: none, the same operations with another constant.
