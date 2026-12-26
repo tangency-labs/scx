@@ -540,6 +540,7 @@ mod seam_parts_a_rim;
 mod seam_run_on_fans;
 mod seam_spline;
 mod section_ends;
+mod segment_rim;
 mod separate_ends;
 mod setback;
 mod setback_both_convexities;

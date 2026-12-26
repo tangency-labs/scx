@@ -3570,6 +3570,7 @@ fn pair<'n, 'b: 'n>(
             .iter()
             .map(|k| dropped_at(body, &bands, k.vertex))
             .collect();
+        let mut tip = None;
         // The balls proved, each by its centre and radius: an ask with a box inside one is
         // not asked (module doc, "Corners decided first").
         let mut balls: Vec<(Point3, f64)> = Vec::new();
@@ -3699,6 +3700,21 @@ fn pair<'n, 'b: 'n>(
                 budget,
                 stop,
             ) else {
+                // A tube ending at a net's pole can leave a run the corner
+                // cannot read as a graph. Decide the remaining boxes directly
+                // on the two trimmed faces where possible (parted::Joint).
+                if least > 0.0
+                    && pads == [0.0; 2]
+                    && let [id] = shared.as_slice()
+                    && let Some(edge) = body.edge(*id)
+                    && edge.ends().contains(&k.vertex)
+                    && [a, b].iter().any(|&f| {
+                        matches!(f.surface(), Surface::Nurbs(_))
+                            && corner::collapsed_at(f, k.vertex)
+                    })
+                {
+                    tip = parted::Joint::new(edge, k.vertex);
+                }
                 continue;
             };
             balls.push((at, r));
@@ -3953,6 +3969,16 @@ fn pair<'n, 'b: 'n>(
                 ) {
                     return Ok(());
                 }
+            }
+            // perf: charge the cell proof to the pair's existing share for
+            // boundary proofs. Anything left open takes the usual ask.
+            if let Some(joint) = &mut tip
+                && on_share(budget, &mut out.asked, |own| {
+                    joint.clear([a, b], [ea, eb], &mut sides, allowed, own, stop)
+                })
+                .is_some()
+            {
+                continue;
             }
             let asked = match kept_as {
                 Some((ka, kb)) => general::intersect_kept(
