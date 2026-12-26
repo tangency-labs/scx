@@ -923,7 +923,7 @@ impl OnChart {
     }
 
     /// The same pcurve moved by `turns` whole periods in `u` and `v` (a coordinate with no
-    /// period ignores its count).
+    /// period ignores its count), at the parameter it has ([`OnChart::shift`]) and over its domain.
     ///
     /// # Errors
     ///
@@ -935,7 +935,13 @@ impl OnChart {
             pv.map_or(0.0, |p| turns[1] * p),
         );
         let reference = self.reference.map(|e| e + step);
-        Self::new(self.curve.clone(), self.chart, self.over, reference)
+        if !reference.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+            return Err(CurveError::NotFinite(Part::Origin));
+        }
+        Ok(Self {
+            reference,
+            ..self.clone()
+        })
     }
 }
 
@@ -1949,6 +1955,36 @@ pub(crate) mod tests {
                 assert!((fwd - rev).length() <= 1e-12, "{oc:?} {s}: {fwd:?} {rev:?}");
             }
             assert_eq!(back.reversed().shift(), b);
+        }
+    }
+
+    /// A pcurve at a moved parameter keeps it, and its domain, when it is moved by whole periods:
+    /// the two moves are one, in either order. Its points move by the periods alone.
+    #[test]
+    fn a_move_by_periods_keeps_the_moved_parameter() {
+        for (oc, _) in pairs() {
+            for sh in shifts() {
+                let was = oc.reparametrized(sh).unwrap();
+                for turns in [[0.0, 0.0], [1.0, -1.0], [-2.0, 3.0]] {
+                    let now = was.shifted(turns).unwrap();
+                    assert_eq!(
+                        now,
+                        oc.shifted(turns).unwrap().reparametrized(sh).unwrap(),
+                        "{oc:?} {sh:?} {turns:?}"
+                    );
+                    assert_eq!((now.shift(), now.domain()), (was.shift(), was.domain()));
+                    let [pu, pv] = oc.chart().periods();
+                    let step = Vec2::new(
+                        pu.map_or(0.0, |p| turns[0] * p),
+                        pv.map_or(0.0, |p| turns[1] * p),
+                    );
+                    for i in 0..20 {
+                        let s = sh.apply(0.21 * f64::from(i));
+                        let miss = (now.point(s) - was.point(s) - step).length();
+                        assert!(miss <= 1e-12, "{oc:?} {sh:?} {turns:?} at {s}: {miss:e}");
+                    }
+                }
+            }
         }
     }
 

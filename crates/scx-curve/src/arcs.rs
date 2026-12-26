@@ -198,6 +198,9 @@ impl Arcs {
     /// ends and its middle alone: past them the end arc's own formula runs on, and a multiple of the span is
     /// no multiple of a quarter turn there. (Exact: a break under `2^20` spans out is a small multiple.)
     pub(crate) fn break_quarters(self, at: f64) -> Option<f64> {
+        if self.is_mobius() {
+            return None;
+        }
         let k = (at / self.span).round();
         let on = k.abs() < 1_048_576.0
             && Expansion::of(k)
@@ -314,6 +317,42 @@ impl Arcs {
     #[inline]
     fn rate(self) -> f64 {
         2.0 * TAN_PI_8 / self.span
+    }
+
+    /// Prove `tan(angle/2) / rate <= room` for a single arc, with
+    /// `-1 <= angle <= 1`. On this branch the map is increasing.
+    pub(crate) fn mobius_within(self, angle: &Expansion, room: &Expansion) -> bool {
+        if room.sign() < 0 {
+            return false;
+        }
+        if angle.sign() <= 0 {
+            return true;
+        }
+        // 0 < x <= 1/2. The alternating terms decrease, so sin through x^13
+        // ends high and cos through x^14 ends low (and positive). Scale both
+        // by 14! to compare the quotient without division. All factorial
+        // ratios are integers <= 14!, hence exact doubles.
+        let x = angle.mul(&Expansion::of(0.5));
+        let xx = x.mul(&x);
+        let series = |n: u32| {
+            let mut value = Expansion::of(1.0);
+            let mut factor = 1.0;
+            for k in (2..=n).rev().step_by(2) {
+                factor *= f64::from(k * (k - 1));
+                value = Expansion::of(factor).sub(&xx.mul(&value));
+            }
+            value
+        };
+        let num = series(13).mul(&x).mul(&Expansion::of(14.0));
+        let rhs = series(14).mul(room);
+        // Check both the evaluator's lifted rate and the defining formula.
+        // TAN_PI_8 rounds down, so the second comparison is conservative.
+        num.sub(&rhs.mul(&Expansion::of(self.rate()))).sign() <= 0
+            && num
+                .mul(&Expansion::of(self.span))
+                .sub(&rhs.mul(&Expansion::of(2.0 * TAN_PI_8)))
+                .sign()
+                <= 0
     }
 
     /// `tau` at `t` on `piece`, in any ring.
@@ -1215,6 +1254,13 @@ impl Arcs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_single_arc_comparison_uses_a_lower_bound_for_tan_pi_over_eight() {
+        // tan(pi/8) = sqrt(2) - 1.
+        let root = Expansion::of(1.0).add(&Expansion::of(TAN_PI_8));
+        assert!(root.mul(&root).sub(&Expansion::of(2.0)).sign() < 0);
+    }
 
     /// PF8349: over a range each Taylor coefficient holds the derivative over `n!` at points
     /// of it, on every quarter arc, and is no wider than the derivative's own change over the

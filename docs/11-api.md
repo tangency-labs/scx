@@ -64,6 +64,7 @@ need: a crate pulls in only the crates below it ([01 §1.4](01-architecture.md#1
 | Facets for display or export; hidden lines | [`scx-tess`](api/scx-tess.md), [`scx-hlr`](api/scx-hlr.md) |
 | Meshes into bodies, STL | [`scx-mesh`](api/scx-mesh.md) |
 | STEP read and write (Part 21 text in [`scx-p21`](api/scx-p21.md)) | [`scx-step`](api/scx-step.md) |
+| QIF 3.0: a part's model and requirements with persistent identifiers, written; measured results, read | [`scx-qif`](api/scx-qif.md) |
 | Save and load bodies exactly | [`scx-record`](api/scx-record.md) |
 | Open designs saved by solidcore; the CADIR neutral model | [`scx-import-sc`](api/scx-import-sc.md), [`scx-cadir`](api/scx-cadir.md) |
 | Features (hole, pocket, pattern, gear, emboss, fill, helix, hatch lines); frames; welds; naming across edits | [`scx-prismatic`](api/scx-prismatic.md), [`scx-gears`](api/scx-gears.md), [`scx-plastic`](api/scx-plastic.md), [`scx-surfacing`](api/scx-surfacing.md), [`scx-paths`](api/scx-paths.md), [`scx-drawing`](api/scx-drawing.md), [`scx-frames`](api/scx-frames.md), [`scx-weld`](api/scx-weld.md), [`scx-fates`](api/scx-fates.md) |
@@ -283,6 +284,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-taper`](api/scx-taper.md) | 9 | solidcorex layer 9: tapered extrusion (research 78 §5, tasks TA1-TA5). | 10 |
 | [`scx-weld`](api/scx-weld.md) | 9 | solidcorex layer 9: weld beads and weld symbol marks (research 86 §5, tasks WE1 to WE3). | 44 |
 | [`scx-offset`](api/scx-offset.md) | 10 | solidcorex layer 11: offset faces, shell and thicken (research 80, tasks OF1-OF7). | 46 |
+| [`scx-qif`](api/scx-qif.md) | 13 | QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it and what was measured. | 75 |
 <!-- api-index:end -->
 
 ## API1 as built (11-30)

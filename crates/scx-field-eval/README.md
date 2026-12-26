@@ -136,6 +136,58 @@ and cell tolerance control work, without weakening the sign criteria.
 A global conclusion requires a domain covering all possible interference,
 stable providers and conservative enclosures for the mathematical inputs.
 
+### Distance to the zero set
+
+`Evaluator::distance_to_zero` bounds the unsigned Euclidean distance in mm
+from a point to the field's zeros **inside a closed query box**. The point
+can be outside. A closer zero outside the box is invisible to this query.
+A zero with no change of sign still counts, including one left by a Boolean
+cancellation. This measures the zero set as defined by the expression.
+
+The search visits cells in increasing order of their lower distance bounds.
+It projects the query onto each box, encloses the distance with outward
+rounding and excludes cells whose field range misses zero. Unvisited or
+undecidable cells still constrain the lower endpoint. A finite upper endpoint
+comes with a `DistanceWitness`. `At(p)` certifies an exact zero at p.
+`Between(a, b)` certifies a zero on the closed segment from a to b. Its
+endpoints have opposite weak signs and all operations are continuous on the
+box enclosing the segment. A sign flip across a pole cannot qualify.
+External providers carry no continuity promise, so only an exact zero
+enclosure supplies a witness for graphs with external leaves.
+
+Consider two boxes centered at the origin with half lengths (1, 6, 6)
+and (6, 2, 6) mm. Their union has scalar −2 at the origin. The nearest
+exit moves 1 mm along X and 2 mm along Y, so its distance is √5 mm.
+The [crossing bars test](src/distance/tests.rs) uses [−8, 8]³ mm and a
+requested width of 0.01 mm. Bounds below are rounded outward.
+
+| Cells visited | Lower mm | Upper mm | Work units |
+| ---: | ---: | ---: | ---: |
+| 64 | 0 | 3.000521 | 283 |
+| 512 | 1.972466 | 2.250452 | 2,084 |
+| 4,096 | 2.222597 | 2.236545 | 16,432 |
+| 5,111 | 2.226507 | 2.236503 | 20,495 |
+
+Each `ZeroDistance` includes the number of cells visited. `Within`
+certifies the requested interval width and includes a witness. `Empty`
+proves there are no zeros in the box. `Unresolved` retains the available
+bounds, with an infinite upper endpoint if no finite witness was found.
+
+Tangencies and many equally near zeros can leave a search unresolved.
+At the centre of a sphere of radius 2 mm, every surface point is equally
+near. With the same box and requested width as above, the search reaches
+the cap of 10,000 cells (20,020 work units) with a bracket and distance
+bounds of [1.856155, 2.001416] mm, rounded outward.
+
+The cell cap limits queue growth. Shared budget exhaustion, cancellation
+and hard provider errors abort the query. Each cell costs one unit plus
+all graph enclosures and provider work, including probes. The compiler
+checks continuity where defined as it emits each instruction. This check
+is independent of packed evaluation and adds no per-query tape scan.
+
+Run `cargo test -p scx-field-eval distance::` for the analytic cases, work
+checks and failure paths.
+
 ## Regions and rendering
 
 [Regional tapes](REGIONAL.md) reduce a plan over a closed box.

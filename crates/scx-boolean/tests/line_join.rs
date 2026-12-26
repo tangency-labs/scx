@@ -2163,3 +2163,35 @@ fn a_post_split_along_a_pins_crevice_closes_it_in_every_order() {
         }
     }
 }
+
+/// Row PF9176: a notch cut by a net tool whose flat side runs a hair (`8e-10`) beside the block's, on
+/// either side of it, a little nearer it above the block. The sides are one place, so the notch opens
+/// the block's side: one solid of `1000 - 5 x 4 x 2`, with no wall left standing there. The two sides
+/// were read as nothing met, their nearest ruling being past the block's top, and the cut was refused.
+#[test]
+fn a_net_tool_s_side_a_hair_beside_the_block_s_opens_it() {
+    let doc = Document::default();
+    let size = |x: f64, y: f64, z: f64| [x, y, z].map(Length::from_mm);
+    let block = made::block(&frame([0.0; 3]), size(10.0, 10.0, 10.0), &doc)
+        .unwrap()
+        .body;
+    for off in [8e-10, -8e-10] {
+        // leaning toward the block's side by 1e-13 a millimetre going up
+        let z = Vec3::new(-1e-13 * f64::signum(off), 0.0, 1.0);
+        let at = Frame::new(Point3::new(off, 3.0, 8.0), z, Vec3::X).unwrap();
+        let tool = made::block(&at, size(5.0, 4.0, 4.0), &doc).unwrap().body;
+        let tool = scx_bodyq::nurbs_twin(&tool, &[]).unwrap().body;
+        for plain in [false, true] {
+            let settings = Settings::new().with_geometry_promotion_disabled(plain);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let body = boolean(&block, &tool, BooleanOp::Subtract, &mut cx)
+                .unwrap_or_else(|e| panic!("{off:e}, plain {plain}: {e:?}"))
+                .body;
+            assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1);
+            contract(&body, Contacts::Refused).unwrap();
+            let got = volume(&body);
+            assert!((got - 960.0).abs() <= 1e-6, "{off:e}, plain {plain}: {got}");
+        }
+    }
+}

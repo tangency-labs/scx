@@ -72,6 +72,7 @@ pub struct Presentation {
 pub fn presentation(ex: &Exchange) -> Presentation {
     let mut styled: BTreeMap<u64, u64> = BTreeMap::new();
     let mut styles: BTreeMap<u64, Style> = BTreeMap::new();
+    let mut long = Long::default();
     let mut layers = Vec::new();
     let mut reps: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let mut links: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
@@ -88,13 +89,13 @@ pub fn presentation(ex: &Exchange) -> Presentation {
                 if styles.contains_key(&item) {
                     continue;
                 }
-                if let Some((colour, cname)) = colour(ex, p.get(1)) {
+                if let Some((colour, cname)) = colour(ex, &mut long, p.get(1)) {
                     styles.insert(
                         item,
                         Style {
                             colour,
                             name: cname,
-                            opacity: transparency(ex, p.get(1)).map(|t| 1.0 - t),
+                            opacity: transparency(ex, &mut long, p.get(1)).map(|t| 1.0 - t),
                         },
                     );
                 }
@@ -168,6 +169,47 @@ pub fn presentation(ex: &Exchange) -> Presentation {
     }
 }
 
+/// The look of each item a `STYLED_ITEM` gives a curve style or a point style, by item: the
+/// colour of the first such style its list reaches. The first styled item of an item wins.
+pub(crate) fn curve_styles(ex: &Exchange) -> BTreeMap<u64, Style> {
+    let mut out = BTreeMap::new();
+    let mut long = Long::default();
+    for (_, e) in ex.instances() {
+        if !matches!(e.name(), "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM") || e.is_complex() {
+            continue;
+        }
+        let p = e.params();
+        let Some(item) = p.get(2).and_then(Param::as_ref_id) else {
+            continue;
+        };
+        if out.contains_key(&item) {
+            continue;
+        }
+        // CURVE_STYLE: (name, font, width, colour); POINT_STYLE: (name, marker, size, colour).
+        let own = search(
+            ex,
+            &mut long,
+            p.get(1),
+            |n| n.starts_with("SURFACE_"),
+            |e| match e.name() {
+                "CURVE_STYLE" | "POINT_STYLE" => e.params().get(3).cloned(),
+                _ => None,
+            },
+        );
+        if let Some((colour, name)) = colour(ex, &mut long, own.as_ref()) {
+            out.insert(
+                item,
+                Style {
+                    colour,
+                    name,
+                    opacity: None,
+                },
+            );
+        }
+    }
+    out
+}
+
 /// The entities a style search does not follow: not the surface's colour.
 fn not_surface(name: &str) -> bool {
     matches!(
@@ -200,20 +242,80 @@ fn refs(p: &Param, out: &mut VecDeque<u64>, depth: usize) {
     }
 }
 
+/// The references of the long entities styles go through. Any number of items may share a style,
+/// so a long one is walked once and not for each of them. Nothing a search would reach is lost:
+/// it stops after [`MAX_STYLE_ENTITIES`], so of one entity it needs no more than the first
+/// different ones.
+#[derive(Default)]
+pub(crate) struct Long(BTreeMap<u64, Vec<u64>>);
+
+/// Most parameters and list entries of an entity that is walked anew each time.
+const SHORT: usize = 256;
+
+impl Long {
+    /// Pushes the references of entity `id`.
+    fn refs(&mut self, id: u64, e: &scx_p21::Instance, out: &mut VecDeque<u64>) {
+        if let Some(known) = self.0.get(&id) {
+            out.extend(known);
+            return;
+        }
+        let params = || e.records().iter().flat_map(|r| &r.params);
+        let mut left = SHORT;
+        if params().all(|p| short(p, 0, &mut left)) {
+            params().for_each(|p| refs(p, out, 0));
+            return;
+        }
+        let mut all = VecDeque::new();
+        params().for_each(|p| refs(p, &mut all, 0));
+        let mut seen = BTreeSet::new();
+        all.retain(|r| seen.len() <= MAX_STYLE_ENTITIES + 1 && seen.insert(*r));
+        out.extend(&all);
+        self.0.insert(id, all.into());
+    }
+}
+
+/// Whether `p` is walked with `left` more parameters, which it takes.
+fn short(p: &Param, depth: usize, left: &mut usize) -> bool {
+    let Some(less) = left.checked_sub(1) else {
+        return false;
+    };
+    *left = less;
+    match p {
+        Param::List(v) if depth < MAX_STYLE_DEPTH => v.iter().all(|x| short(x, depth + 1, left)),
+        Param::Typed { value, .. } if depth < MAX_STYLE_DEPTH => short(value, depth + 1, left),
+        _ => true,
+    }
+}
+
 /// The bounded breadth-first search from a style list, in the file's order: the first
 /// entity `hit` takes, skipping what `skip`
 /// names (and not descending into it).
-fn search<T>(
-    ex: &Exchange,
+fn search<'a, T>(
+    ex: &'a Exchange,
+    long: &mut Long,
     styles: Option<&Param>,
     skip: impl Fn(&str) -> bool,
-    hit: impl Fn(&scx_p21::Instance) -> Option<T>,
+    hit: impl Fn(&'a scx_p21::Instance) -> Option<T>,
 ) -> Option<T> {
     let mut queue: VecDeque<u64> = VecDeque::new();
     refs(styles?, &mut queue, 0);
+    search_from(ex, long, queue, skip, hit)
+}
+
+/// [`search`] from the references of a style list.
+fn search_from<'a, T>(
+    ex: &'a Exchange,
+    long: &mut Long,
+    mut queue: VecDeque<u64>,
+    skip: impl Fn(&str) -> bool,
+    hit: impl Fn(&'a scx_p21::Instance) -> Option<T>,
+) -> Option<T> {
     let mut seen = BTreeSet::new();
     while let Some(id) = queue.pop_front() {
-        if seen.len() > MAX_STYLE_ENTITIES || !seen.insert(id) {
+        if seen.len() > MAX_STYLE_ENTITIES {
+            break;
+        }
+        if !seen.insert(id) {
             continue;
         }
         let Some(e) = ex.get(id) else { continue };
@@ -223,31 +325,38 @@ fn search<T>(
         if let Some(t) = hit(e) {
             return Some(t);
         }
-        for r in e.records() {
-            for p in &r.params {
-                refs(p, &mut queue, 0);
-            }
-        }
+        long.refs(id, e, &mut queue);
     }
     None
 }
 
 /// The surface colour a style list reaches first, with its name in the file.
-fn colour(ex: &Exchange, styles: Option<&Param>) -> Option<([f64; 3], Option<String>)> {
-    search(ex, styles, not_surface, |e| match e.name() {
+fn colour(
+    ex: &Exchange,
+    long: &mut Long,
+    styles: Option<&Param>,
+) -> Option<([f64; 3], Option<String>)> {
+    search(ex, long, styles, not_surface, colour_of)
+}
+
+/// The colour a colour entity gives, with its name in the file.
+fn colour_of(e: &scx_p21::Instance) -> Option<([f64; 3], Option<String>)> {
+    let name = e.params().first().and_then(Param::as_str);
+    let rgb = rgb_of(e)?;
+    Some((rgb, name.filter(|s| !s.is_empty()).map(str::to_owned)))
+}
+
+/// The colour alone.
+fn rgb_of(e: &scx_p21::Instance) -> Option<[f64; 3]> {
+    match e.name() {
         "COLOUR_RGB" => {
             let p = e.params();
             let c = |i: usize| p.get(i).and_then(Param::as_f64).map(|x| x.clamp(0.0, 1.0));
-            let name = p
-                .first()
-                .and_then(Param::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            Some(([c(1)?, c(2)?, c(3)?], name))
+            Some([c(1)?, c(2)?, c(3)?])
         }
         "DRAUGHTING_PRE_DEFINED_COLOUR" => {
             let named = e.params().first().and_then(Param::as_str).unwrap_or("");
-            let rgb = match named {
+            Some(match named {
                 "red" => [1.0, 0.0, 0.0],
                 "green" => [0.0, 1.0, 0.0],
                 "blue" => [0.0, 0.0, 1.0],
@@ -256,17 +365,62 @@ fn colour(ex: &Exchange, styles: Option<&Param>) -> Option<([f64; 3], Option<Str
                 "cyan" => [0.0, 1.0, 1.0],
                 "black" => [0.0, 0.0, 0.0],
                 _ => [1.0, 1.0, 1.0],
-            };
-            Some((rgb, (!named.is_empty()).then(|| named.to_owned())))
+            })
         }
         _ => None,
-    })
+    }
+}
+
+/// How a style list draws lines: the first colour it reaches, and the first `CURVE_STYLE`'s
+/// width, in the file's unit, and font, which is the file's own text: many lines may share it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Line<'a> {
+    pub(crate) colour: Option<[f64; 3]>,
+    pub(crate) width: Option<f64>,
+    pub(crate) font: Option<&'a str>,
+}
+
+pub(crate) fn line<'a>(ex: &'a Exchange, long: &mut Long, styles: Option<&Param>) -> Line<'a> {
+    // The list is walked once for the two searches.
+    let mut from = VecDeque::new();
+    if let Some(styles) = styles {
+        refs(styles, &mut from, 0);
+    }
+    let curve = search_from(
+        ex,
+        long,
+        from.clone(),
+        |_| false,
+        |e| {
+            (e.name() == "CURVE_STYLE").then(|| {
+                let p = e.params();
+                let font = p
+                    .get(1)
+                    .and_then(Param::as_ref_id)
+                    .and_then(|f| ex.get(f))
+                    .and_then(|f| f.params().first())
+                    .and_then(Param::as_str);
+                let width = match p.get(2) {
+                    Some(Param::Typed { value, .. }) => value.as_f64(),
+                    p => p.and_then(Param::as_f64),
+                };
+                (width, font)
+            })
+        },
+    );
+    let (width, font) = curve.unwrap_or_default();
+    Line {
+        colour: search_from(ex, long, from, |_| false, rgb_of),
+        width,
+        font,
+    }
 }
 
 /// The transparency in `[0, 1]` a style list reaches first (0 opaque).
-fn transparency(ex: &Exchange, styles: Option<&Param>) -> Option<f64> {
+fn transparency(ex: &Exchange, long: &mut Long, styles: Option<&Param>) -> Option<f64> {
     search(
         ex,
+        long,
         styles,
         |n| n == "COLOUR_RGB",
         |e| {

@@ -15,7 +15,7 @@ use super::pieces::Form;
 use super::reads::Reads;
 use super::soup::TessellatedMesh;
 use super::{
-    Contexts, MAX_ITEMS, MAX_LOOK_UPS, NotPart, TessellatedError, is_item, kind_name, layers_alone,
+    Contexts, MAX_ITEMS, MAX_LOOK_UPS, NotPart, TessellatedError, is_item, kind_name, not_parts,
 };
 use crate::presentation::Style;
 
@@ -81,7 +81,8 @@ pub struct ListedMesh {
     /// mesh has no angles, so the angle unit is not asked for.
     pub mm: Result<f64, UnitsFault>,
     /// What it is of, where that is no part, as [`Tessellated::of`](super::Tessellated::of) says:
-    /// the product tree places no layer's mesh.
+    /// the product tree places no layer's
+    /// mesh, and says of each it places for construction geometry alone that it does.
     pub of: Option<NotPart>,
 }
 
@@ -233,11 +234,31 @@ pub(crate) fn listed(
     mut reads: Option<&mut Reads<'_>>,
 ) -> (Vec<ListedMesh>, Holders, BTreeSet<u64>) {
     let representations = representations(ex);
+    // What a callout is drawn with is no mesh of the part, where a representation lists it for
+    // its unit (RP 4.1 §8.2). A solid, shell, face or wire stays one: `callouts` reads none.
+    let read_drawn = |id: &u64| {
+        let form = ex.get(*id).map(Form::of);
+        matches!(
+            form,
+            Some(Form::Set | Form::Curves | Form::Facets { face: false, .. })
+        )
+    };
+    let annotates = |e: &&Instance| e.has("TESSELLATED_ANNOTATION_OCCURRENCE");
+    // A file that lists no tessellated item is not looked through for them.
+    let some = representations.iter().any(|r| !r.items.is_empty());
+    let annotations = some.then(|| ex.instances().map(|(_, e)| e).filter(annotates));
+    let of_callouts: BTreeSet<u64> = annotations
+        .into_iter()
+        .flatten()
+        .filter_map(|e| crate::callouts::styled(e).1)
+        .filter(read_drawn)
+        .collect();
+    let drawn = |id: u64, e: &Instance| is_drawn(e) || of_callouts.contains(&id);
     let items: BTreeMap<u64, &Instance> = representations
         .iter()
         .flat_map(|r| r.items.iter().copied())
         // One that is no mesh takes the place of none.
-        .filter(|(_, e)| !is_drawn(e))
+        .filter(|(id, e)| !drawn(*id, e))
         .collect();
     let mut holders = Holders::new(ex, &items);
     let mut all = BTreeMap::new();
@@ -279,13 +300,13 @@ pub(crate) fn listed(
     let read = holders.taken_to_read();
     // The tree asks again where it places those that are meshes.
     let holders = holders.only(|item| all.contains_key(item));
-    let layers = layers_alone(ex, contexts.assume());
+    let of = not_parts(ex, contexts.assume());
     let meshes = all
         .into_iter()
         .filter_map(|(entity, from)| {
-            let e = ex.get(entity).filter(|e| !is_drawn(e))?;
+            let e = ex.get(entity).filter(|e| !drawn(entity, e))?;
             Some(ListedMesh {
-                of: layers.contains(&entity).then_some(NotPart::Layer),
+                of: of.get(&entity).copied(),
                 ..ListedMesh::new((entity, e), from, contexts.length(from.1))
             })
         })

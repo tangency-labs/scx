@@ -312,6 +312,9 @@ pub enum Counted {
     Points,
     /// The bounds of a face (its loops).
     Bounds,
+    /// The edge uses of a body's faces: a loop's own, once for each time a face it bounds is
+    /// listed with it.
+    Uses,
 }
 
 impl fmt::Display for Counted {
@@ -323,6 +326,7 @@ impl fmt::Display for Counted {
             Self::ControlPoints => "control points",
             Self::Points => "points",
             Self::Bounds => "bounds",
+            Self::Uses => "edge uses",
         })
     }
 }

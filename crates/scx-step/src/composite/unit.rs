@@ -4,12 +4,9 @@
 //! made-up number, so here such a measure has no value.
 
 use scx_p21::exchange::{Exchange, Instance, Param};
-use scx_p21::units::{UnitKind, stated_prefix};
+use scx_p21::units::{UnitKind, listed, unit_factor};
 
 use super::orientation::item_name;
-
-/// The deepest chain of conversions followed.
-const MAX_CONVERSIONS: usize = 8;
 
 /// The most elements of a derived unit read.
 const MAX_ELEMENTS: usize = 6;
@@ -21,41 +18,10 @@ pub(super) struct NoValue;
 /// What a measure item states: `None` where it is no measure of the kind asked for.
 pub(super) type Stated<T> = Option<Result<T, NoValue>>;
 
-/// The kind and size of unit `#id` (millimetres, radians), where the file states them: an
-/// `SI_UNIT` of the kind's own base with a prefix STEP defines, or a conversion to one.
+/// The kind and size of unit `#id` (millimetres, radians), where the file states them, by the one
+/// reader of the file's units ([`unit_factor`]).
 fn size(ex: &Exchange, id: u64) -> Option<(UnitKind, f64)> {
-    let (mut at, mut factor, mut kind) = (id, 1.0, None);
-    for _ in 0..=MAX_CONVERSIONS {
-        let e = ex.get(at)?;
-        let own = if e.has("LENGTH_UNIT") {
-            UnitKind::Length
-        } else if e.has("PLANE_ANGLE_UNIT") {
-            UnitKind::Angle
-        } else {
-            return None;
-        };
-        if *kind.get_or_insert(own) != own {
-            return None;
-        }
-        if let Some(si) = e.record("SI_UNIT") {
-            let base = match (own, si.get(1)?.as_enum()?) {
-                (UnitKind::Length, "METRE") => 1000.0,
-                (UnitKind::Angle, "RADIAN") => 1.0,
-                _ => return None,
-            };
-            // The prefix first: a thousandth of 1000 mm is 1, exactly.
-            let size = factor * (stated_prefix(si.first())? * base);
-            return (size.is_finite() && size > 0.0).then_some((own, size));
-        }
-        let by = ex.get(e.record("CONVERSION_BASED_UNIT")?.get(1)?.as_ref_id()?)?;
-        let by = by
-            .records()
-            .iter()
-            .find(|r| r.name.ends_with("MEASURE_WITH_UNIT") && r.params.len() >= 2)?;
-        factor *= by.params.first()?.as_f64()?;
-        at = by.params.get(1)?.as_ref_id()?;
-    }
-    None
+    unit_factor(ex, id).filter(|(kind, _)| *kind != UnitKind::Other)
 }
 
 /// The size of the one length unit (millimetres) and the one plane angle unit (radians) context
@@ -63,16 +29,7 @@ fn size(ex: &Exchange, id: u64) -> Option<(UnitKind, f64)> {
 /// of a kind differ.
 pub(super) fn sizes(ex: &Exchange, id: u64) -> Result<[Option<f64>; 2], NoValue> {
     let mut sizes = [None; 2];
-    let units = ex
-        .get(id)
-        .and_then(|e| e.record("GLOBAL_UNIT_ASSIGNED_CONTEXT"))
-        .and_then(|p| p.first()?.as_list())
-        .unwrap_or_default();
-    for u in units.iter().filter_map(Param::as_ref_id) {
-        let named = ex.get(u);
-        if !named.is_some_and(|e| e.has("LENGTH_UNIT") || e.has("PLANE_ANGLE_UNIT")) {
-            continue;
-        }
+    for (_, u) in listed(ex, id) {
         let (kind, size) = size(ex, u).ok_or(NoValue)?;
         let [length, angle] = &mut sizes;
         let slot = if kind == UnitKind::Length {
@@ -113,7 +70,7 @@ fn scaled(ex: &Exchange, e: &Instance, name: &str, kind: UnitKind) -> Stated<f64
         Err(e) => return Some(Err(e)),
     };
     let size = unit.and_then(|u| size(ex, u)).filter(|s| s.0 == kind);
-    let value = size.map(|s| value * s.1).filter(|v| v.is_finite());
+    let value = size.and_then(|s| crate::units::scaled(value, s.1));
     Some(value.ok_or(NoValue))
 }
 

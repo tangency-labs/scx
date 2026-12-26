@@ -499,7 +499,14 @@ impl Cut {
             Surface::Procedural(p) => match p.definition() {
                 Definition::Revolution(r) => [Vec::new(), along(&r.generator())],
                 Definition::Extrusion(e) => [along(&e.generator()), Vec::new()],
-                Definition::DraftWall(w) => [along(&w.generator()), Vec::new()],
+                Definition::DraftWall(w) => {
+                    // a wall that closes repeats, as a closed net does (row PF8949); a conic's
+                    // own turn has no lines
+                    if w.closes() {
+                        period = [p.domain().u.period(), None];
+                    }
+                    [along(&w.generator()), Vec::new()]
+                }
                 Definition::Blend(b) => {
                     net = Some(Surface::Nurbs(b.shared_net().clone()));
                     both(b.net())

@@ -10,8 +10,10 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_step::pmi::{
-    Compartment, Datum, DatumRef, Dimension, Item, Limits, Location, Material, Measured, On, Pmi,
-    Qualifier, Size, Standard, Tolerance, ToleranceKind, Zone,
+    AffectedPlane, Allowed, AngleSide, Applies, Bound, Cell, Compartment, Datum, DatumModifier,
+    DatumRef, Dimension, DimensionModifier, Format, Formats, General, Item, Limit, Limits,
+    Location, Material, Measured, Note, NoteOn, On, PerUnit, Pmi, Principle, Projection, Qualifier,
+    Range, Record, Size, Standard, Tolerance, ToleranceKind, ToleranceModifier, Unit, Zone,
 };
 use scx_step::write::{Body, Part, WriteOptions, write};
 
@@ -104,34 +106,44 @@ pub fn product_data() -> Result<String, String> {
     let faces: Vec<On> = block.faces().map(|f| on(Item::Face(f.id()))).collect();
     let edges: Vec<On> = block.edges().map(|e| on(Item::Edge(e.id()))).collect();
     let corners: Vec<On> = block.vertices().map(|v| on(Item::Vertex(v.id()))).collect();
-    let of = |v: &[On], i: usize| v.get(i).copied().into_iter().collect::<Vec<On>>();
+    let of = |v: &[On], i: usize| v.get(i).cloned().into_iter().collect::<Vec<On>>();
     let datum = |letters: &str, items| Datum {
         letters: letters.to_owned(),
         items,
     };
     let distance = |location, from, to| Measured::Distance { location, from, to };
     let dimension = |measured, value, limits, qualifier, datum: Option<&str>| Dimension {
-        measured,
-        value,
         limits,
         qualifier,
         datum: datum.map(str::to_owned),
+        ..Dimension::new(measured, value)
     };
-    let to = |letters: &str, material| {
-        Compartment::from(DatumRef {
-            letters: letters.to_owned(),
-            material,
+    let inches = Some(Format {
+        unit: Some(Unit::Inch),
+        ..Format::new(1, 3)
+    });
+    let limit = |value| {
+        Some(Limit {
+            value,
+            format: inches,
         })
     };
-    let tolerance = |kind, zone, material, datums, items| Tolerance {
-        kind,
+    let to = |letters: &str, material: Option<Material>| {
+        Compartment::from(DatumRef {
+            modifiers: material.into_iter().map(DatumModifier::from).collect(),
+            ..DatumRef::new(letters)
+        })
+    };
+    let tolerance = |kind, zone, material: Option<Material>, datums, items| Tolerance {
         name: "F".to_owned(),
-        value_mm: 0.1,
         zone,
-        material,
+        modifiers: material.into_iter().map(ToleranceModifier::from).collect(),
         datums,
-        items,
-        lower: Vec::new(),
+        ..Tolerance::new(kind, 0.1, items)
+    };
+    let all_over = || {
+        let kind = ToleranceKind::SurfaceProfile;
+        tolerance(kind, Zone::Width, None, vec![to("A", None)], Vec::new())
     };
     let pmi = Pmi {
         standard: Some(Standard::Asme2009),
@@ -178,6 +190,44 @@ pub fn product_data() -> Result<String, String> {
                 Some(Qualifier::Theoretical),
                 None,
             ),
+            // What a dimension says beside those: its path, its range, its formats, its words.
+            Dimension {
+                path: of(&edges, 2),
+                bound: Some(Bound::Average),
+                limits: Some(Limits::Deviations {
+                    upper: 0.254,
+                    lower: -0.254,
+                }),
+                range: Some(Range {
+                    lower: limit(25.146),
+                    upper: limit(25.654),
+                }),
+                formats: Formats {
+                    value: inches,
+                    upper: inches,
+                    lower: inches,
+                },
+                principle: Some(Principle::Envelope),
+                qualifier: Some(Qualifier::Auxiliary),
+                modifiers: vec![
+                    DimensionModifier::Statistical,
+                    DimensionModifier::Other("as built".to_owned()),
+                ],
+                ..Dimension::new(
+                    Measured::Size {
+                        size: Size::CurveLength,
+                        items: of(&edges, 3),
+                    },
+                    25.4,
+                )
+            },
+            Dimension::new(
+                Measured::Size {
+                    size: Size::Angle(AngleSide::Small),
+                    items: of(&faces, 4),
+                },
+                0.5,
+            ),
         ],
         tolerances: vec![
             tolerance(
@@ -194,7 +244,45 @@ pub fn product_data() -> Result<String, String> {
                 vec![to("A", None), to("B", Some(Material::Least))],
                 of(&faces, 1),
             ),
+            // What a tolerance says beside those: its zone, its unit, its shift and its elements.
+            Tolerance {
+                zone: Zone::NonUniform,
+                non_uniform: true,
+                projected: vec![Projection {
+                    length_mm: 5.0,
+                    from: of(&faces, 2),
+                }],
+                affected_planes: vec![AffectedPlane::Plane(frame)],
+                modifiers: vec![ToleranceModifier::EachRadialElement],
+                per_unit: Some(PerUnit::Rectangle(5.0, 6.0)),
+                unequal_mm: Some(0.02),
+                element_sizes: vec![2, 1],
+                ..Tolerance::new(
+                    ToleranceKind::SurfaceProfile,
+                    0.2,
+                    faces.iter().take(3).cloned().collect(),
+                )
+            },
         ],
+        notes: vec![
+            Note::new("SRFMRR\\w\\w\\w0.8 / Ra 1.6", NoteOn::Part),
+            Note::new("WLDFNN\\w\\w\\w\u{25fa}", NoteOn::Items(of(&faces, 1))),
+            Note::new("2X\nDEBURR", NoteOn::Record(Record::Tolerance(0))),
+        ],
+        general: vec![General {
+            cells: vec![Cell {
+                class: "m".to_owned(),
+                of: Applies::Decimals(2),
+                limits: Some(Allowed::Length {
+                    lower: -0.1,
+                    upper: 0.1,
+                }),
+                text: "of a cell".to_owned(),
+            }],
+            ..General::new("ISO 2768-1", "m")
+        }],
+        overall: vec![all_over()],
+        unspecified: vec![all_over()],
     };
     let part = Part {
         name: "Part",
@@ -203,6 +291,7 @@ pub fn product_data() -> Result<String, String> {
         bodies: vec![Body::new("Block", &block)],
         children: Vec::new(),
         pmi,
+        ..Part::default()
     };
     let opts = WriteOptions::default().without_validation();
     let made = write(&[part], 0, &opts, &mut cx).map_err(|e| format!("{e:?}"))?;

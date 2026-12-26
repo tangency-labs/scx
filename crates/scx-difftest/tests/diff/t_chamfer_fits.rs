@@ -305,7 +305,12 @@ fn a_tile_chamfer_passing_over_its_end_face_is_refused_as_a_round_is() {
         });
     assert!(on_f, "the wall rail ends on the end face");
     let limit = 24_f64.sqrt() - 21_f64.sqrt() - zone(&o);
-    for size in [0.33, 0.38, 0.5, 1.0] {
+    // the size named is the largest: it and a hair under it build, a hair over its margin does not
+    for size in [limit - 1e-6, limit] {
+        let built = blended(&o, &chain, "chamfer", size).expect("a chamfer at the fit");
+        assert!(solid(&built), "chamfer {size}");
+    }
+    for size in [limit + 1.1 * zone(&o), 0.33, 0.38, 0.5, 1.0] {
         let e = blended(&o, &chain, "chamfer", size).expect_err("a chamfer over the fit");
         let (cause, named) =
             end_fit(&e).unwrap_or_else(|| panic!("no End's too-large refusal: {e:?}"));
@@ -315,7 +320,14 @@ fn a_tile_chamfer_passing_over_its_end_face_is_refused_as_a_round_is() {
             "chamfer {size}: {named} {limit}"
         );
     }
-    for size in [0.6, 1.0] {
+    // a ball of radius r on the wall y = 3 and the top stands at z = 5 + sqrt(21 + 6 r), which is
+    // `F`'s 5 + sqrt(24) at the corner's end where r = 0.5. The size named is the pin's fit margin
+    // (a thousand of the edge's tolerances, 0.04) under it, and the rounds between build too
+    for size in [0.46, 0.499] {
+        let built = blended(&o, &chain, "round", size).expect("a round at the fit");
+        assert!(solid(&built), "round {size}");
+    }
+    for size in [0.501, 0.6, 1.0] {
         let e = blended(&o, &chain, "round", size).expect_err("a round over the fit");
         let (cause, named) =
             end_fit(&e).unwrap_or_else(|| panic!("no End's too-large refusal: {e:?}"));

@@ -14,8 +14,7 @@
 use std::sync::Arc;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, CreaseError, EdgeOverflow, InsertError, RollWhy, Size, blend,
-    blend_with,
+    BlendAsk, BlendOptions, Blended, EdgeOverflow, InsertError, RollWhy, Size, blend, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, FaceRecord, UseGeom};
@@ -445,10 +444,11 @@ fn corners_unread(body: &Brep, at: [[f64; 3]; 2]) -> Brep {
     draft.finish(&Document::default()).unwrap().0
 }
 
-/// Row PF9250, review 1299Z: a side whose normal is not read at the edge's end is not taken as turned
-/// out. Its two edges there and the face beside them tell: out by 5 degrees the kept round ends square,
-/// in by 5 it is what it is beside the side as read. With that face not read either, neither is shown,
-/// and the round kept is refused by name; rolled past it does not ask.
+/// Row PF9250, review 1299Z: a round kept on its top's far edge ends square at the end of the edge picked
+/// (Brett D166), so it needs no reading of the side there: out or in by 5 degrees, with the side's normal
+/// not read, and with the face beside it not read either, it takes the kept section times the edge's 10.
+/// (The kept round was refused by name where neither was read, and went on along the side turned in,
+/// 393.05.)
 #[test]
 fn a_side_not_read_at_the_edges_end_is_never_taken_as_turned_out() {
     let r = 11.0_f64;
@@ -473,21 +473,22 @@ fn a_side_not_read_at_the_edges_end_is_never_taken_as_turned_out() {
         for (how, s) in settings() {
             let what = format!("{leave} out, {how}");
             let want = round(&read, EdgeOverflow::KeepEdges, &s).unwrap();
-            // 254.9616 square, 393.05 carried on along the side turned in
-            assert_eq!(want < 260.0, leave > 0.0, "{what}: {want}");
-            let gone = round(&side, EdgeOverflow::KeepEdges, &s).unwrap();
-            assert!((gone - want).abs() < 1e-3, "{what}: {gone} for {want}");
-            let said = round(&both, EdgeOverflow::KeepEdges, &s);
+            // the ball on the wall and on the far edge, its centre 1 past that edge: the section over the
+            // top is the centre's height times 10 less the area under the arc
+            let level = (r * r - 1.0).sqrt();
+            let under =
+                0.5 * (r * r * (core::f64::consts::FRAC_PI_2 - fmath::asin(1.0 / r)) - level);
             assert!(
-                matches!(
-                    said,
-                    Err(InsertError::KeptEdge {
-                        cause: CreaseError::SideUnread { .. },
-                        ..
-                    })
-                ),
-                "{what}: {said:?}"
+                (want - 10.0 * (10.0 * level - under)).abs() < 1e-5,
+                "{what}: {want}"
             );
+            for (unread, body) in [("side", &side), ("side and front", &both)] {
+                let gone = round(body, EdgeOverflow::KeepEdges, &s).unwrap();
+                assert!(
+                    (gone - want).abs() < 1e-3,
+                    "{what}, {unread}: {gone} for {want}"
+                );
+            }
             // with promotion off a round rolled past on nets is refused, read or not (`TracedWall`)
             let want = round(&read, EdgeOverflow::RollPast, &s);
             let gone = round(&both, EdgeOverflow::RollPast, &s);

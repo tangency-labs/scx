@@ -52,16 +52,16 @@ use crate::error::{LocalCause, LocalDefect, LocalError};
 use crate::replace::{Work, absent};
 
 /// A stretch of a loop on the gap: its uses' places in order, and the uses before and after it.
-struct Stretch {
-    at: Vec<usize>,
-    before: EdgeUse,
-    after: EdgeUse,
-    from: VertexId,
-    to: VertexId,
+pub(super) struct Stretch {
+    pub(super) at: Vec<usize>,
+    pub(super) before: EdgeUse,
+    pub(super) after: EdgeUse,
+    pub(super) from: VertexId,
+    pub(super) to: VertexId,
 }
 
 /// How a cycle's stretches close (module docs).
-enum Ends {
+pub(super) enum Ends {
     Along,
     Corner,
     Closed,
@@ -69,11 +69,11 @@ enum Ends {
 }
 
 /// A cycle on one loop of one face that the face's seam or a pole meets.
-struct Met {
-    face: FaceId,
-    lp: usize,
-    stretches: Vec<Stretch>,
-    ends: Ends,
+pub(super) struct Met {
+    pub(super) face: FaceId,
+    pub(super) lp: usize,
+    pub(super) stretches: Vec<Stretch>,
+    pub(super) ends: Ends,
 }
 
 /// Plans the closure of `cycles`, each a loop of its own inside its neighbour or [`Met`]; `None`
@@ -284,8 +284,8 @@ pub(super) struct Run {
     pub(super) curve: Curve,
     pub(super) ivl: Extent1d,
     pub(super) sense: Sense,
-    from: VertexId,
-    to: Option<VertexId>,
+    pub(super) from: VertexId,
+    pub(super) to: Option<VertexId>,
 }
 
 impl Run {
@@ -511,7 +511,7 @@ fn write(body: &Brep, m: &Met, runs: Runs, plan: &mut Plan) -> Result<(), LocalE
 }
 
 /// A box over the part of `m`'s surface inside cycle `c`, as [`loop_cover`] gives it for a loop.
-fn cover(work: &Work<'_, '_>, m: &Met, c: &[Bound]) -> Result<Extent3d, LocalError> {
+pub(super) fn cover(work: &Work<'_, '_>, m: &Met, c: &[Bound]) -> Result<Extent3d, LocalError> {
     let body = work.body;
     let rec = body
         .face(m.face)

@@ -2999,7 +2999,11 @@ fn a_cylinder_s_net_is_not_continued_round_over_itself() {
         let (p, q) = (at(side), at(out));
         // under half a turn, the shorter way round
         let past = fmath::atan2(p.x * q.y - p.y * q.x, p.x * q.x + p.y * q.y).abs();
-        assert!((past - half).abs() < 1e-6, "{past} for {half}");
+        // short of it by what keeps the two sides apart, 2.1e-5 mm each
+        assert!(
+            (half - past - 2.1e-5 / 5.0).abs() < 1e-6,
+            "{past} for {half}"
+        );
     }
     assert!(to.y_interval().min() <= v.min() - 5.0 && to.y_interval().max() >= v.max() + 5.0);
 
@@ -3049,9 +3053,9 @@ fn a_net_that_turns_fast_between_close_knots_is_not_continued_over_itself() {
     let s = Surface::Nurbs(Arc::new(net));
     let (grown, to) = extend_short_of_itself(&s, fb, 2.0, &known, zone());
     let (lo, hi) = angles(&grown, &axis, to, 0.5);
-    assert!(hi - lo <= TAU + 1e-6, "{}", (hi - lo).to_degrees());
-    // the most there is, on both sides
-    assert!(hi - lo >= TAU - 1e-6, "{}", (hi - lo).to_degrees());
+    assert!(hi - lo < TAU - 4e-5 / 5.0, "{}", (hi - lo).to_degrees());
+    // the most there is, on both sides, but for what keeps them apart
+    assert!(hi - lo > TAU - 2e-5, "{}", (hi - lo).to_degrees());
 }
 
 /// Row PF8667: a cone's net, 286 degrees round and from 2.5 to 6 from its apex, asked for a margin
@@ -3073,7 +3077,7 @@ fn a_cone_s_net_is_not_continued_round_over_itself() {
     for v in [to.y_min(), fb.mid().y, to.y_max()] {
         let (lo, hi) = angles(&grown, &axis, to, v);
         let round = hi - lo;
-        assert!((round - TAU).abs() <= 1e-5, "{v}: {round}");
+        assert!(round < TAU && round > TAU - 2e-5, "{v}: {round}");
     }
 }
 
@@ -3095,7 +3099,7 @@ fn a_torus_s_net_is_not_continued_round_over_itself() {
     for v in [to.y_min(), fb.mid().y, to.y_max()] {
         let (lo, hi) = angles(&grown, &axis, to, v);
         let round = hi - lo;
-        assert!((round - TAU).abs() <= 1e-6, "{v}: {round}");
+        assert!(round < TAU && round > TAU - 2e-5, "{v}: {round}");
     }
 }
 
@@ -3280,5 +3284,61 @@ fn a_box_grown_to_hold_goes_round_a_net_closed_at_a_crease() {
     assert!(
         to.y_min() < 0.1 && to.y_max() >= 4.0 && to.x_min() <= 1.0,
         "{to:?}"
+    );
+}
+
+/// Row PF9495: the two sides of a cone's net run on round its axis do not run together
+/// where they are nearest, at its narrow end: by its health check, with the parameters either
+/// way round and with a knot line across the net near that end.
+#[test]
+fn a_cone_s_net_run_on_stays_apart_at_its_narrow_end() {
+    use scx_surface::{Flaw, nurbs_health};
+    let mut overlapping = Vec::new();
+    for degrees in [10.0_f64, 45.0, 80.0] {
+        let cone = Cone::new(frame(), mm(0.0), degrees.to_radians(), Sense::Forward).unwrap();
+        let known = Surface::Cone(cone);
+        let turn = known.domain().u.period().unwrap();
+        for open in [286.0, 340.0, 358.0] {
+            for (near, far) in [(2.5, 6.0), (2.0, 20.0), (1.0, 50.0), (0.1, 50.0)] {
+                for split in [None, Some(0.003), Some(0.03), Some(0.3)] {
+                    for swapped in [false, true] {
+                        for within in [1e-6, 1e-5] {
+                            let fb = boxed(0.0, near, turn * open / 360.0, far);
+                            let mut n = cone.to_nurbs(&fb).unwrap();
+                            if let Some(part) = split {
+                                let v = n.domain().y_interval();
+                                let at = v.min() + part * v.length();
+                                n = n.insert_knot(ParamAxis::V, at, 1).unwrap();
+                            }
+                            if swapped {
+                                n = n.swapped();
+                            }
+                            let (fb, s) = (n.domain(), Surface::Nurbs(Arc::new(n)));
+                            let within = Accuracy::new(mm(within)).unwrap();
+                            for margin in [0.5 * near, 0.2 * far] {
+                                let (grown, _) =
+                                    extend_short_of_itself(&s, fb, margin, &known, within);
+                                let Surface::Nurbs(g) = &grown else {
+                                    panic!("no net");
+                                };
+                                let flaws = nurbs_health(g).flaws;
+                                if flaws.iter().any(|f| matches!(f, Flaw::SidesOverlap { .. })) {
+                                    overlapping.push(format!(
+                                        "cone {degrees} open {open} {near}..{far} split {split:?} \
+                                         swapped {swapped} within {within:?} margin {margin}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        overlapping.is_empty(),
+        "{} {:#?}",
+        overlapping.len(),
+        overlapping.first()
     );
 }

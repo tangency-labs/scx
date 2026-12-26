@@ -1044,8 +1044,8 @@ fn a_chamfer_either_side_of_the_rim_is_one_law() {
 
 /// The foot on the ball reaches the planes of the cube's sides, `x = 10`, level with its centre,
 /// `10 acos(0.9125) = 4.2144` round from the edge: refused a point's width short of it, naming a
-/// size that builds. Past it the ball on the feet's normals is wider than the tube, and the
-/// trace refuses it.
+/// size that builds. Past it the ball on the feet's normals is wider than the tube: refused the
+/// same way (row PF9405).
 #[test]
 fn a_chamfer_to_the_balls_middle_names_its_size() {
     let b = body();
@@ -1058,23 +1058,16 @@ fn a_chamfer_to_the_balls_middle_names_its_size() {
             Proofs::Sample,
         )
     };
-    let e = ask(4.205).unwrap_err();
-    let InsertError::TooLarge { fits, .. } = e else {
-        panic!("{e:?}");
-    };
     let most = 10.0 * scx_num::fmath::acos(0.9125);
-    // the foot is `10 (1 - cos t)` short of the plane at `t` from the middle: a point's width
-    assert!(fits < most && most - fits < 0.05, "{fits}, not {most}");
-    full_clean(&ask(fits).unwrap());
-    let e = ask(4.3).unwrap_err();
-    let tight = matches!(
-        &e,
-        InsertError::Plan(scx_blend::PlanError::Trace {
-            cause: scx_blend::TraceError::TooTight { .. },
-            ..
-        })
-    );
-    assert!(tight, "{e:?}");
+    for d in [4.205, 4.3] {
+        let e = ask(d).unwrap_err();
+        let InsertError::TooLarge { fits, .. } = e else {
+            panic!("{d}: {e:?}");
+        };
+        // the foot is `10 (1 - cos t)` short of the plane at `t` from the middle: a point's width
+        assert!(fits < most && most - fits < 0.05, "{d}: {fits}, not {most}");
+        full_clean(&ask(fits).unwrap());
+    }
 }
 
 /// The lower junction and both in one blend; the ball's seam turned; the part 2 m off.

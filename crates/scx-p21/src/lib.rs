@@ -34,7 +34,7 @@ pub mod write;
 pub use error::{Limit, P21Error, Refusal, Syntax, Warning};
 pub use exchange::{
     DataSection, EndsEarly, Exchange, FileDescription, FileName, Header, InIdOrder, Instance,
-    Param, Record,
+    Lookup, Param, Record,
 };
 pub use parse::{
     Limits, ParseOptions, Parsed, Progress, Unwatched, check_memory, parse, parse_as, parse_with,

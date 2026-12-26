@@ -28,6 +28,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::{extend, extend_by_margin};
 use crate::Surface;
+use crate::health::SECTION_TOL;
 
 /// The times a part's patches are halved both ways before it is left unproved. A quadratic of
 /// positive weights turns under half a turn and needs none; a patch that holds the axis is never
@@ -53,7 +54,8 @@ const LEAST_ROW: f64 = 4.0;
 
 /// [`extend_by_margin`] of `s` over the face box `fb`, where [`crate::recognize`] proves `s` the
 /// surface `known` there to `within`, stopped short of coming round onto itself: past each side the
-/// continuation turns round `known`'s axis by at most half of the turn the face leaves open.
+/// continuation turns round `known`'s axis by at most half of the turn the face leaves open, less
+/// a small angle that keeps the two sides from meeting (row PF9376, [`About::clear`]).
 ///
 /// A net has no period to say so, so without this the wall of a bore open at a plate's side, 286
 /// degrees of a cylinder, is continued past both sides over part of itself. Each point there has
@@ -68,8 +70,8 @@ const LEAST_ROW: f64 = 4.0;
 /// stops where it was asked.
 ///
 /// The pin stops at a quarter of the open turn (`analytic_extended_sides`). Half is what a net
-/// with a period is given ([`super::grown_by_sides`]): the two sides then meet and no part of the
-/// surface is out of reach. A direction with a period is left to that rule. A sphere has no one
+/// with a period is given ([`super::grown_by_sides`]): the two sides then all but meet: what
+/// is out of reach is a strip too narrow to tell its sides apart. A direction with a period is left to that rule. A sphere has no one
 /// axis and is continued as by [`extend_by_margin`]; so is every other kind. A torus's turn round
 /// its tube is not bounded here.
 ///
@@ -176,7 +178,9 @@ impl About<'_> {
         let mid = had.mid();
         let face = self.turn(had, had.mid(), 0.0)?;
         let (least, most) = face.range();
-        let half = 0.5 * (TAU - (most - least)).max(0.0);
+        // each side is held back by an angle: sides that come all the way round run together
+        // ([`crate::health::Flaw::SidesOverlap`])
+        let half = (0.5 * (TAU - (most - least)) - self.clear(had)).max(0.0);
         // the angle the net's own distance off its surface takes up
         let slack = self.within / face.radius;
         let mut out = [to.x_min(), to.x_max(), to.y_min(), to.y_max()];
@@ -217,8 +221,8 @@ impl About<'_> {
             // a side is bounded once: one along `v` is as wide as what is grown along `u`, whose
             // ends are at the bound already
             let spare = match axis {
-                ParamAxis::U => slack,
-                ParamAxis::V => 2.0 * slack,
+                ParamAxis::U => 0.0,
+                ParamAxis::V => slack,
             };
             let angle = self.angle(&face, at);
             let fits = |t: f64| {
@@ -265,6 +269,25 @@ impl About<'_> {
         // a side not grown keeps the face's own
         let [u0, u1, v0, v1] = out;
         Extent2d::from_bounds(u0, v0, u1, v1)
+    }
+
+    /// The angle each side is held back by from the place half way round to the other:
+    /// [`SECTION_TOL`] and [`About::within`] over the greatest distance from the axis of the four
+    /// corners of `over`. An angle, not a length: the gap left at the distance `r` is
+    /// `2 r sin` of it, so it shrinks toward a cone's narrow end and may be under the tolerance
+    /// there.
+    fn clear(&self, over: Extent2d) -> f64 {
+        let (o, z) = (self.axis.origin(), self.axis.z().as_vec());
+        let far = [
+            (over.x_min(), over.y_min()),
+            (over.x_max(), over.y_min()),
+            (over.x_min(), over.y_max()),
+            (over.x_max(), over.y_max()),
+        ]
+        .into_iter()
+        .map(|(u, v)| z.cross(self.surface.point(Point2::new(u, v)) - o).length())
+        .fold(0.0, f64::max);
+        (SECTION_TOL + self.within) / far
     }
 
     /// The net over `over` with one continuous angle, `angle` at its point `at`; `None` where

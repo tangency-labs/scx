@@ -1101,7 +1101,7 @@ pt-a3ca5c9db72efdf6#0 built - pin=built -
 pt-a4019bc1b50160b4#0 built - pin=built -
 pt-a41d5b055c5e23b7#0 built sampled pin=built owed=PinRetry
 pt-a4225732fc124464#0 built sampled pin=built owed=RibTrace
-pt-a424ae5842aa9378#0 built - pin=built -
+pt-a424ae5842aa9378#0 built sampled pin=built owed=RollSections
 pt-a438e355a1ba8db8#0 built - pin=built -
 pt-a459539d72a53224#0 built - pin=built -
 pt-a49c343304c7d40f#0 built truth pin=built - differs=1e-6

@@ -1259,7 +1259,8 @@ fn ring(
     // so the closed one's parameters are the source's.
     let mut whole: Option<Extent2d> = None;
     if disc.is_none() && matches!(surface, Surface::Nurbs(_)) {
-        let grown = extend_sides(&surface, ContinueAs::Tangent, ext)?;
+        let grown = extend_sides(&surface, ContinueAs::Tangent, ext)
+            .map_err(|e| LocalError::extension(f, e))?;
         for o in grown.owed {
             cx.scratch.owe(o, Some(Entity::Face(f)));
         }
@@ -1277,8 +1278,8 @@ fn ring(
     // base: the pin's non-B-spline arms of `extended_in_turn`, [`extend_sides_over`]), on its
     // own parameters, so the pcurves stand.
     if disc.is_none() && matches!(surface, Surface::Procedural(_)) {
-        let grown =
-            extend_sides_over(&surface, uv, ContinueAs::Tangent, ext, work.budget, cx.stop)?;
+        let grown = extend_sides_over(&surface, uv, ContinueAs::Tangent, ext, work.budget, cx.stop)
+            .map_err(|e| LocalError::extension(f, e))?;
         for o in grown.owed {
             cx.scratch.owe(o, Some(Entity::Face(f)));
         }
@@ -2323,7 +2324,8 @@ pub(super) fn lone_turn(body: &Brep, c: &[Bound], cx: &mut Cx<'_>) -> Result<boo
         Surface::Nurbs(_) => {}
         _ => return Ok(false),
     }
-    let grown = extend_sides(surface, ContinueAs::Tangent, extension(body, c)?)?;
+    let grown = extend_sides(surface, ContinueAs::Tangent, extension(body, c)?)
+        .map_err(|e| LocalError::extension(first.face, e))?;
     for o in grown.owed {
         cx.scratch.owe(o, Some(Entity::Face(first.face)));
     }
@@ -2441,7 +2443,8 @@ fn turned(
     // `u`); an analytic kind's turn is its `u`.
     let (surface, along, closed_v) = match face.surface() {
         Surface::Nurbs(_) => {
-            let ex = extend_sides(face.surface(), ContinueAs::Tangent, ext)?;
+            let ex = extend_sides(face.surface(), ContinueAs::Tangent, ext)
+                .map_err(|e| LocalError::extension(f, e))?;
             for o in ex.owed {
                 cx.scratch.owe(o, Some(Entity::Face(f)));
             }
@@ -2469,7 +2472,8 @@ fn turned(
                 ext,
                 work.budget,
                 cx.stop,
-            )?;
+            )
+            .map_err(|e| LocalError::extension(f, e))?;
             for o in ex.owed {
                 cx.scratch.owe(o, Some(Entity::Face(f)));
             }

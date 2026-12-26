@@ -320,7 +320,8 @@ fn blossoms<const D: usize>(
     let first = s.checked_sub(p)?;
     // With `about`, each point is `w (P - about)`, the difference taken before the weight:
     // the blossom is affine in the points, so its result is the blossom's `w (C - about)`,
-    // accurate to the size of that difference rather than of the coordinates.
+    // accurate to the size of that difference rather than of the coordinates. (Where the stored
+    // numerator underflowed it is `H - w about` instead: [`less`].)
     //
     // A weight scale is a free factor of a rational curve, so the weights are taken as a
     // power of two times themselves that brings the largest to `[1, 2)` where that is exact
@@ -335,13 +336,10 @@ fn blossoms<const D: usize>(
         };
         let pt = curve.points().get(k)?;
         let p = match about {
-            Some(o) => {
-                let mut out = [Ivl::from(0.0); D];
-                for ((x, &c), &o) in out.iter_mut().zip(pt).zip(&o) {
-                    *x = (Ivl::from(c) - Ivl::from(o)) * Ivl::from(w);
-                }
-                out
-            }
+            Some(o) => match curve.weighted_points() {
+                Some(wp) => less(pt, wp.get(k)?, (w, norm), &o),
+                None => less(pt, pt, (w, norm), &o),
+            },
             None => match curve.weighted_points() {
                 Some(wp) => wp.get(k)?.map(|x| Ivl::from(x * norm)),
                 None => pt.map(Ivl::from),
@@ -350,6 +348,36 @@ fn blossoms<const D: usize>(
         Some(Homog { p, w: Ivl::from(w) })
     };
     blossoms_of(curve, s, a, b, derivative, control)
+}
+
+/// The least size at which a stored numerator is its control point times the weight to a
+/// rounding: below it the product may have lost digits, or all of them, among the subnormals.
+const LEAST_KEPT: f64 = 1e-280;
+
+/// The control point `c`, stored under a weight as the numerators `h`, less `w o`, `w` that
+/// weight times `norm`, a power of two that scales both exactly ([`exact_norm`]): `w (c - o)`, as
+/// near as the difference; but `H - w o`, `H` the numerator `h norm`, in a coordinate whose
+/// product underflowed. There the curve that is read is another than the control points' by all
+/// of the coordinate, and their hull did not hold its points (row PF8799). The point's box and
+/// every derivative's take their coefficients here, so they are boxes of one curve. Above
+/// [`LEAST_KEPT`] that curve is the control points', the stored one's to one rounding of each
+/// numerator.
+#[inline]
+fn less<const D: usize>(
+    c: &[f64; D],
+    h: &[f64; D],
+    (w, norm): (f64, f64),
+    o: &[f64; D],
+) -> [Ivl; D] {
+    let mut out = [Ivl::from(0.0); D];
+    for ((x, (&c, &h)), &o) in out.iter_mut().zip(c.iter().zip(h)).zip(o) {
+        *x = if h.abs() >= LEAST_KEPT || c == 0.0 {
+            (Ivl::from(c) - Ivl::from(o)) * Ivl::from(w)
+        } else {
+            numerator_off(h * norm, w, o).unwrap_or(Ivl::new(0.0, 0.0))
+        };
+    }
+    out
 }
 
 /// [`blossoms`] of the homogeneous points `control` gives, by their index in the curve.
@@ -724,17 +752,13 @@ fn boxes_over<const D: usize, const K: usize>(
             let last = kv.span(y, Approach::Below).ok()?.max(first);
             let start = first.checked_sub(p)?;
             // a weight scale is a free factor of the curve ([`blossoms`])
-            let norm = weight_norm(ws.get(start..=last)?);
+            let norm = exact_norm(curve, start..=last)?;
             let points = curve.points();
+            let stored = curve.weighted_points()?;
             let o = *points.get(start)?;
             let mut a_boxes = hodograph_boxes(curve, x, y, |i| {
-                let w = Ivl::from(ws.get(i)? * norm);
-                let pt = points.get(i)?;
-                Some(core::array::from_fn(|j| {
-                    (Ivl::from(pt.get(j).copied().unwrap_or(f64::NAN))
-                        - Ivl::from(o.get(j).copied().unwrap_or(f64::NAN)))
-                        * w
-                }))
+                let w = ws.get(i)? * norm;
+                Some(less(points.get(i)?, stored.get(i)?, (w, norm), &o))
             })?;
             let mut w_boxes =
                 hodograph_boxes(curve, x, y, |i| Some([Ivl::from(ws.get(i)? * norm)]))?;
@@ -908,6 +932,32 @@ mod tests {
                 q[0].w
             );
             assert!(holds(q[2].w * Ivl::from(1.0 / scale), big), "{:?}", q[2].w);
+        }
+    }
+
+    /// Control points at height `2^-16` under a weight of `2^-1060`, which stores them at zero:
+    /// the boxes of the point and of the first three derivatives are the stored curve's, whose
+    /// height is zero all along, over the whole span and over parts of it (row PF8799). The
+    /// point's box is as narrow as that curve; a derivative's holds it.
+    #[test]
+    fn the_boxes_hold_a_curve_whose_numerators_underflow() {
+        let y = 1.0 / 65_536.0;
+        let w = f64::from_bits(1 << 14);
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[0.0, y], [1.0, y], [2.0, 2.0 * y], [4.0, y]];
+        let c = NurbsCurve::<2>::new(knots, points, Some(vec![w, 2.0 * w, w, w])).unwrap();
+        assert_eq!(c.point(0.5, Approach::Above).unwrap()[1], 0.0);
+        for (a, b) in [(0.0, 1.0), (0.25, 0.5), (0.5, 0.5 + 1.0 / 4096.0)] {
+            let h = hull(&c, a, b).unwrap();
+            let ds = derivatives::<2, 3>(&c, a, b, (h.point, h.d)).unwrap();
+            assert_eq!(
+                hull_point(&c, a, b).unwrap().map(|x| x.lo),
+                h.point.map(|x| x.lo)
+            );
+            assert!(holds(h.point[1], 0.0) && h.point[1].hi - h.point[1].lo < 1e-9);
+            for x in [h.d[1], ds[0][1], ds[1][1], ds[2][1]] {
+                assert!(holds(x, 0.0), "{a} {b}: {x:?}");
+            }
         }
     }
 

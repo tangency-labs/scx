@@ -128,7 +128,7 @@ pub(super) fn parallel(
     let range = Extent1d::new(u0, u1)?;
     let mut budget = Budget::new(PIECE_BUDGET);
     let stop = Stop::new();
-    let zeros = curve
+    let mut zeros = curve
         .property_zeros(
             range,
             Property::Plane { origin: p0, normal },
@@ -156,6 +156,30 @@ pub(super) fn parallel(
     let close = at.close([u0, u1]);
     if zeros.is_empty() && close.is_empty() {
         return Some(Intersection::Empty);
+    }
+
+    // Whole spans within the tolerance that stay a hair to one side of the plane have no zero for
+    // the search to answer, and are in it all the same: no one ruling, the nearest, stands for them
+    // (PF9176: a tool's flat side 8e-10 beside the block's, whose nearest ruling was past the block's
+    // face, read as nothing met).
+    let (mut flat, mut other) = (Vec::new(), false);
+    for &[a, b] in &close {
+        if zeros.iter().any(|z| z.start() <= b && a <= z.end()) {
+            continue;
+        }
+        if lying(sweep, n, p0, room, [a, b])?.is_empty() {
+            other = true;
+        } else {
+            flat.push(Zero::Along(Extent1d::new(a, b)?));
+        }
+    }
+    if !flat.is_empty() {
+        // Beside a range the places nearest the plane are not looked for below: the general method's.
+        if other {
+            return None;
+        }
+        zeros.extend(flat);
+        zeros.sort_by(|x, y| x.start().total_cmp(&y.start()));
     }
 
     // The ranges in the plane, and the points where the generator meets it.

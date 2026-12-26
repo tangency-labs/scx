@@ -10,8 +10,8 @@
 //! a dense LU of the same system is `size^3` and `size^2`. Without pivoting the decomposition
 //! is sound only for a matrix whose pivots stay away from zero, so every pivot is checked to
 //! be at least `least_pivot` of the largest diagonal number, and positive; a matrix that is
-//! not positive definite to within that share is refused ([`BandedError::NotDefinite`]), and
-//! never solved to a wrong answer.
+//! not positive definite to within that share is refused ([`BandedError::NotDefinite`]).
+//! The test bounds no error: an ill-conditioned matrix can pass it.
 //!
 //! The pin scales the equations first so that the largest diagonal number is
 //! `LU_TOL / least_pivot`, which makes its absolute pivot test `LU_TOL` the relative one. Here
@@ -123,8 +123,10 @@ pub fn solve_banded_many<const N: usize>(
                 for (c, up) in row.iter_mut().zip(top) {
                     *c -= m * up;
                 }
-                let xk = *x.get(k).ok_or(shape)?;
-                for (v, y) in x.get_mut(i).ok_or(shape)?.iter_mut().zip(xk) {
+                // A row of X may be wider than the stack: update it in place.
+                let (above, below) = x.split_at_mut_checked(i).ok_or(shape)?;
+                let top = above.get(k).ok_or(shape)?;
+                for (v, y) in below.first_mut().ok_or(shape)?.iter_mut().zip(top) {
                     *v -= m * y;
                 }
             }
@@ -132,15 +134,18 @@ pub fn solve_banded_many<const N: usize>(
     }
     // `U x = y` from the bottom: the forward substitution above rode along with the rows.
     for i in (0..size).rev() {
-        let mut v = *x.get(i).ok_or(shape)?;
-        for j in i + 1..(i + band + 1).min(size) {
+        let (rest, solved) = x.split_at_mut_checked(i + 1).ok_or(shape)?;
+        let row = rest.last_mut().ok_or(shape)?;
+        for (j, below) in (i + 1..(i + band + 1).min(size)).zip(solved.iter()) {
             let u = *a.get(cell(i, j)).ok_or(shape)?;
-            for (value, y) in v.iter_mut().zip(x.get(j).ok_or(shape)?) {
+            for (value, y) in row.iter_mut().zip(below) {
                 *value -= u * y;
             }
         }
         let d = a.get(cell(i, i)).copied().unwrap_or(f64::NAN);
-        *x.get_mut(i).ok_or(shape)? = v.map(|y| y / d);
+        for value in row {
+            *value /= d;
+        }
     }
     if x.as_flattened().iter().any(|v| !v.is_finite()) {
         return Err(BandedError::NotFinite);
@@ -234,6 +239,26 @@ mod tests {
                 assert!((x[i][j] - want[i][j]).abs() < 1e-14);
             }
         }
+    }
+
+    /// One row of X is 1 MiB here and the stack half of that: no row may be copied to it.
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "wasi has no threads")]
+    fn a_row_wider_than_the_stack_is_solved_in_place() {
+        const N: usize = 1 << 17;
+        let wide = || {
+            let one = vec![2.0; N];
+            let x = solve_banded_many::<N>(1, 0, &[2.0], one.as_chunks().0, 1e-14).unwrap();
+            assert!(x.as_flattened().iter().all(|v| *v == 1.0));
+            // [[2, -1], [-1, 2]] X = 1 runs both substitutions
+            let two = vec![1.0; 2 * N];
+            let a = [0., 2., -1., -1., 2., 0.];
+            let x = solve_banded_many::<N>(2, 1, &a, two.as_chunks().0, 1e-14).unwrap();
+            assert_eq!(x.as_flattened().len(), 2 * N);
+            assert!(x.as_flattened().iter().all(|v| *v == 1.0));
+        };
+        let thread = std::thread::Builder::new().stack_size(1 << 19);
+        thread.spawn(wide).unwrap().join().unwrap();
     }
 
     #[test]

@@ -1501,16 +1501,25 @@ impl Writing<'_, '_> {
         let mut budget = cx.budget();
         let unnamed = |_| String::new();
         let named = Named::default();
-        let written = topology::body(self.w, b, name, &unnamed, &named, &mut budget, cx.stop)
-            .map_err(|f| match f {
-                Fault::Body(BodyCause::Sign(_)) if cx.stop.is_set() => WriteError::Cancelled,
-                Fault::Body(cause) => CompositeCause::Body {
-                    ply: self.at.ply_of.get(ply).copied().unwrap_or(ply),
-                    cause,
-                }
-                .into(),
-                Fault::Exchange(e) => WriteError::from(e),
-            })?;
+        let written = topology::body(
+            self.w,
+            b,
+            name,
+            &unnamed,
+            &named,
+            out.uncertainty,
+            &mut budget,
+            cx.stop,
+        )
+        .map_err(|f| match f {
+            Fault::Body(BodyCause::Sign(_)) if cx.stop.is_set() => WriteError::Cancelled,
+            Fault::Body(cause) => CompositeCause::Body {
+                ply: self.at.ply_of.get(ply).copied().unwrap_or(ply),
+                cause,
+            }
+            .into(),
+            Fault::Exchange(e) => WriteError::from(e),
+        })?;
         let edges = written.edges.iter().map(|e| (e.1, e.2));
         let vertices = written.vertices.iter().map(|v| (v.1, v.2));
         let zone = self.at.zone;

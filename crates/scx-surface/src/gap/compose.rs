@@ -248,7 +248,7 @@ fn spans(knots: &[f64], p: usize, a: f64, b: f64) -> Option<(usize, usize)> {
 
 /// The Bernstein coefficients over `ab` of span `s` of a NURBS curve of degree `p`, its
 /// control values the `coords` of each index.
-fn span_piece<const K: usize>(
+pub(super) fn span_piece<const K: usize>(
     knots: &[f64],
     p: usize,
     s: usize,

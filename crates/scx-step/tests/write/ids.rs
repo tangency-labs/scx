@@ -5,6 +5,7 @@
 use super::*;
 use scx_p21::protocol::Ap242Edition;
 use scx_step::ids::{self, FileTarget, Relationship, Role, Version};
+use scx_step::pmi::{General, Note, NoteOn};
 use scx_step::write::{
     EditionChoice, Element, IdCause, IdPlace, Identifier, Ids, Omitted, OnUnwritable, PRACTICE,
     Target, plan,
@@ -218,7 +219,7 @@ fn boxed(size: V) -> Vec<String> {
     let on = ids::on_bodies(&got, &imp.built);
     let sides_of: Vec<_> = named_items(&b, size).into_iter().map(|x| x.0).collect();
     for (k, want) in sides_of.iter().enumerate() {
-        let [found] = on.of(&got[k + 2])[..] else {
+        let [found] = &on.of(&got[k + 2])[..] else {
             panic!("{:?}", got[k + 2]);
         };
         let ends: Vec<V> = match found.item {
@@ -243,7 +244,7 @@ fn boxed(size: V) -> Vec<String> {
     };
     let found = pmi.parts[0].ids.records();
     assert_eq!(found.get(&dimension), Some(&Record::Dimension(0)));
-    assert_eq!(pmi.parts[0].pmi.dimensions[0].value, size[0]);
+    assert_eq!(pmi.parts[0].pmi.dimensions[0].value, Some(size[0]));
     uuids
 }
 
@@ -363,14 +364,14 @@ fn an_identifier_that_cannot_stand_is_left_out_with_its_cause() {
     let text = uuid(4)[..35].to_owned();
     assert_eq!(short, [(id_(4), IdCause::NotAUuid { text })]);
 
-    let on_vertex = left(&|i| i.identifiers[5].on = vec![item(0, corner.item)]);
+    let on_vertex = left(&|i| i.identifiers[5].on = vec![item(0, corner.item.clone())]);
     let cause = IdCause::Vertex {
         part: 0,
         on: corner,
     };
     assert_eq!(on_vertex, [(id_(5), cause)]);
 
-    let on_centre = left(&|i| i.identifiers[5].on = vec![item(0, centre.item)]);
+    let on_centre = left(&|i| i.identifiers[5].on = vec![item(0, centre.item.clone())]);
     let cause = IdCause::Centre {
         part: 0,
         on: centre,
@@ -395,7 +396,7 @@ fn an_identifier_that_cannot_stand_is_left_out_with_its_cause() {
             record: Record::Datum(0),
         },
     ] {
-        let got = left(&|i| i.identifiers[2].on.push(target));
+        let got = left(&|i| i.identifiers[2].on.push(target.clone()));
         assert_eq!(got, [(id_(2), IdCause::NotWritten { target })]);
     }
 }
@@ -406,7 +407,7 @@ fn an_identifier_goes_with_its_record() {
     let size = [20.0, 30.0, 10.0];
     let b = block([0.0; 3], size);
     let mut part = box_part(&b, size);
-    part.pmi.dimensions[0].value = 0.0;
+    part.pmi.dimensions[0].value = Some(0.0);
     let opts = carrying(box_ids(&b, size));
     let w = run(|cx| write(&[part.clone()], 0, &opts, cx)).unwrap();
     let record = Record::Dimension(0);
@@ -518,7 +519,7 @@ fn one_identifier_on_two_half_cylinders_reads_back_as_one_with_two_faces() {
     let found: std::collections::BTreeSet<Item> = ids::on_bodies(&got, &imp.built)
         .of(&got[0])
         .iter()
-        .map(|on| on.item)
+        .map(|on| on.item.clone())
         .collect();
     let built = cylinders(&imp.built[0].body);
     assert_eq!(found, built.iter().map(|x| Item::Face(x.1)).collect());
@@ -529,11 +530,25 @@ fn one_identifier_on_two_half_cylinders_reads_back_as_one_with_two_faces() {
 /// datum's on its feature: the `DATUM_FEATURE`, or the size that is one, never the `DATUM`.
 #[test]
 fn the_identifier_of_a_datum_stands_on_its_feature() {
-    let (bodies, pmi) = every_kind();
+    let (bodies, mut pmi) = every_kind();
+    pmi.notes = [NoteOn::Part, NoteOn::Record(Record::Datum(1))]
+        .map(|on| Note::new("DEBURR", on))
+        .into();
+    pmi.unspecified = vec![pmi.tolerances[0].clone()];
+    pmi.unspecified[0].items.clear();
+    pmi.unspecified[0].lower.clear();
+    pmi.overall = pmi.unspecified.clone();
+    pmi.general = vec![General::new("ISO 2768-1", "m")];
     let mut records: Vec<Record> = (0..pmi.datums.len()).map(Record::Datum).collect();
     records.extend((0..pmi.dimensions.len()).map(Record::Dimension));
     records.extend((0..pmi.tolerances.len()).map(Record::Tolerance));
     records.extend((0..pmi.targets.len()).map(Record::Target));
+    records.extend((0..pmi.notes.len()).map(Record::Note));
+    records.extend([
+        Record::Overall(0),
+        Record::Unspecified(0),
+        Record::General(0),
+    ]);
     let identifiers = records
         .iter()
         .enumerate()
@@ -554,8 +569,11 @@ fn the_identifier_of_a_datum_stands_on_its_feature() {
     assert_eq!(standing.len(), records.len());
     let found = read_pmi(&ex).parts[0].ids.records();
     for ((_, on), record) in standing.iter().zip(&records) {
-        let FileTarget::Pmi(entity) = *on else {
-            panic!("{on:?}")
+        let entity = match (*on, record) {
+            // Its property has no name that says what it is.
+            (FileTarget::Attribute(entity), Record::General(_)) => entity,
+            (FileTarget::Pmi(entity), _) => entity,
+            _ => panic!("{on:?}"),
         };
         assert_eq!(found.get(&entity), Some(record));
         let e = get(&ex, entity);
@@ -709,7 +727,7 @@ fn identifiers_on_everything_come_back_where_they_were() {
             .iter()
             .map(|&record| Target::Record { part: 1, record }),
     );
-    let identifiers = on.iter().enumerate().map(|(k, t)| id(k, vec![*t]));
+    let identifiers = on.iter().enumerate().map(|(k, t)| id(k, vec![t.clone()]));
     let opts = carrying(Ids {
         identifiers: identifiers.collect(),
         relationships: vec![split(1000, 1001, 0)],
@@ -737,7 +755,7 @@ fn identifiers_on_everything_come_back_where_they_were() {
         let [stands] = read.on[..] else {
             panic!("{read:?}");
         };
-        match (*target, stands) {
+        match (target.clone(), stands) {
             (Target::Product { part }, FileTarget::Product(shape)) => {
                 assert_eq!(part_of(rid(&get(&ex, shape).params()[2])), part);
             }
@@ -760,16 +778,16 @@ fn identifiers_on_everything_come_back_where_they_were() {
                 assert_eq!(written[k], (part, body));
             }
             (Target::Item { part: 1, on }, FileTarget::Face(_) | FileTarget::Edge(_)) => {
-                let [found] = on_bodies.of(read)[..] else {
+                let [found] = &on_bodies.of(read)[..] else {
                     panic!("{read:?}");
                 };
                 assert_eq!(found.body, 0);
                 let is = &imp.built[0].body;
-                match (on.item, found.item) {
-                    (Item::Face(_), Item::Face(f)) => assert_eq!(f, plane(is, 2, 10.0)),
+                match (&on.item, &found.item) {
+                    (Item::Face(_), Item::Face(f)) => assert_eq!(*f, plane(is, 2, 10.0)),
                     (Item::Edge(_), Item::Edge(e)) => {
                         let low = |p: V| p[2].abs() < 1e-9 && p[1].abs() < 1e-9;
-                        let ends = is.edge(e).unwrap().ends();
+                        let ends = is.edge(*e).unwrap().ends();
                         assert!(ends.iter().all(|v| low(point(is, *v))));
                     }
                     x => panic!("{x:?}"),
@@ -799,7 +817,7 @@ fn a_body_of_two_solids_has_each_identifier_where_it_belongs() {
         item(0, Item::Edge(low)),
     ];
     let ids = Ids {
-        identifiers: (0..3).map(|k| id(k, vec![on[k]])).collect(),
+        identifiers: (0..3).map(|k| id(k, vec![on[k].clone()])).collect(),
         relationships: vec![],
     };
     let (ex, imp) = read_back(&text(&[plain(&b)], &carrying(ids)));
@@ -816,10 +834,10 @@ fn a_body_of_two_solids_has_each_identifier_where_it_belongs() {
         .collect();
     assert_eq!(solids.len(), 2);
     assert_eq!(got.identifiers[0].on, solids);
-    let [face] = on_bodies.of(&got.identifiers[1])[..] else {
+    let [face] = &on_bodies.of(&got.identifiers[1])[..] else {
         panic!("{got:?}")
     };
-    let [line] = on_bodies.of(&got.identifiers[2])[..] else {
+    let [line] = &on_bodies.of(&got.identifiers[2])[..] else {
         panic!("{got:?}")
     };
     assert_eq!(line.body, face.body);
@@ -887,7 +905,7 @@ fn each_edge_named_is_written_in_its_own_part_and_body() {
     let on = ids::on_bodies(&got, &imp.built);
     assert_eq!(got.len(), named.len());
     for (read, (part, body)) in got.iter().zip(named) {
-        let [found] = on.of(read)[..] else {
+        let [found] = &on.of(read)[..] else {
             panic!("{read:?}")
         };
         let Item::Edge(e) = found.item else {

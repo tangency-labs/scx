@@ -81,8 +81,8 @@
 //! pieces they meet (`pieces`). Any other procedural surface not read by its formula gets
 //! the direct enclosure alone ([`Surface::box_over`]), which converges at the first order.
 //!
-//! One budget unit per cell and per corner evaluated, and a NURBS foot's search its own; the
-//! stop flag is polled per cell.
+//! One budget unit per cell and per corner evaluated, a block of two nets by its degrees, and a
+//! NURBS foot's search its own; the stop flag is polled per cell.
 //!
 //! | solidcore at the pin | here |
 //! |---|---|
@@ -102,8 +102,11 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 mod difference;
+mod form;
+mod patch;
 
 use difference::{Block, Difference, Walk, composes, differences};
+use patch::Patches;
 
 use super::nurbs::{chain, homed, partials, point_over, read_at, shifted, short, wraps};
 use super::{
@@ -217,35 +220,7 @@ pub fn sheet_surface_gap(
     let (from_net, to_net) = (exact_net(from), exact_net(to));
     let from = from_net.as_ref().unwrap_or(from);
     let to = to_net.as_ref().unwrap_or(to);
-    // Two nets are composed block by block, their knots no concern of the cells'.
-    let nets = match (from, to) {
-        (Surface::Nurbs(a), Surface::Nurbs(b)) if composes(a, b) => Some(Nets {
-            from: a,
-            to: b,
-            walk: Walk::of(b, allowance),
-        }),
-        _ => None,
-    };
-    let breaks = if nets.is_some() {
-        [Vec::new(), Vec::new()]
-    } else {
-        first_breaks(from, cell)
-    };
-    let mut s = Sheet {
-        from,
-        to: To::of(to),
-        nets,
-        breaks,
-        allowance,
-        coaxial: coaxial_pad(from, cell, to, allowance),
-        corners: HashMap::new(),
-        lower: 0.0,
-        settled: 0.0,
-        stuck: None,
-        last_foot: None,
-        last_at: None,
-    };
-    s.run(cell, region, budget, stop)
+    Sheet::of(from, to, cell, allowance).run(cell, region, budget, stop)
 }
 
 /// The NURBS surface `s` is exactly, where it is a procedural surface that evaluates as one (a
@@ -337,6 +312,8 @@ struct Nets<'a> {
     from: &'a NurbsSurface<3>,
     to: &'a NurbsSurface<3>,
     walk: Walk,
+    /// The knot cells of each read so far.
+    patches: [Patches; 2],
 }
 
 impl Nets<'_> {
@@ -424,6 +401,8 @@ struct Sheet<'a> {
     stuck: Option<f64>,
     /// The last foot found, a warm start for the next.
     last_foot: Option<Point2>,
+    /// The box of the control points of `to`'s net, once a witness has asked for it.
+    to_box: Option<([f64; 3], [f64; 3])>,
     /// The corner of the first cells last walked to ([`Sheet::walk_to`]).
     last_at: Option<Point2>,
 }
@@ -447,8 +426,8 @@ struct Bound {
     cut: Option<(bool, bool)>,
     /// The middle of the block it is of, between nets.
     at: Option<Point2>,
-    /// The blocks composed for it.
-    blocks: u64,
+    /// The budget units of the blocks tried for it.
+    units: u64,
 }
 
 impl Bound {
@@ -458,7 +437,7 @@ impl Bound {
         term_v: f64::INFINITY,
         cut: None,
         at: None,
-        blocks: 0,
+        units: 0,
     };
     const ZERO: Self = Self {
         upper: 0.0,
@@ -466,7 +445,7 @@ impl Bound {
         term_v: 0.0,
         cut: None,
         at: None,
-        blocks: 0,
+        units: 0,
     };
 
     const fn of((upper, term_u, term_v): (f64, f64, f64)) -> Self {
@@ -476,7 +455,7 @@ impl Bound {
             term_v,
             cut: None,
             at: None,
-            blocks: 0,
+            units: 0,
         }
     }
 
@@ -489,12 +468,45 @@ impl Bound {
             term_v: of(self.term_v, o.term_v),
             cut: self.cut.or(o.cut),
             at: self.at.or(o.at),
-            blocks: self.blocks + o.blocks,
+            units: self.units + o.units,
         }
     }
 }
 
-impl Sheet<'_> {
+impl<'a> Sheet<'a> {
+    fn of(from: &'a Surface, to: &'a Surface, cell: Extent2d, allowance: f64) -> Self {
+        // Two nets are composed block by block, their knots no concern of the cells'.
+        let nets = match (from, to) {
+            (Surface::Nurbs(a), Surface::Nurbs(b)) if composes(a, b) => Some(Nets {
+                from: a,
+                to: b,
+                walk: Walk::of(b, allowance),
+                patches: Default::default(),
+            }),
+            _ => None,
+        };
+        let breaks = if nets.is_some() {
+            [Vec::new(), Vec::new()]
+        } else {
+            first_breaks(from, cell)
+        };
+        Self {
+            from,
+            to: To::of(to),
+            nets,
+            breaks,
+            allowance,
+            coaxial: coaxial_pad(from, cell, to, allowance),
+            corners: HashMap::new(),
+            lower: 0.0,
+            settled: 0.0,
+            stuck: None,
+            last_foot: None,
+            to_box: None,
+            last_at: None,
+        }
+    }
+
     fn run(
         &mut self,
         cell: Extent2d,
@@ -666,7 +678,7 @@ impl Sheet<'_> {
             return Err(Short::Defect("a corner of a cell was not kept"));
         };
         let b = self.bound(ext, &[c00, c10, c01, c11]);
-        budget.charge(b.blocks).map_err(Short::Exhausted)?;
+        budget.charge(b.units).map_err(Short::Exhausted)?;
         if b.upper <= self.allowance {
             return Ok(Outcome::Settled(b.upper));
         }
@@ -870,9 +882,15 @@ impl Sheet<'_> {
                 bracket_of(&kind.dist(&l)).lower
             }
             To::Feet(t) => match t {
-                Surface::Nurbs(n) => net_lower(n, c.p, c.foot, budget, stop)?,
+                Surface::Nurbs(n) => {
+                    let held = *self.to_box.get_or_insert_with(|| net_box(n));
+                    net_lower((n, held), c.p, c.foot, budget, stop)?
+                }
                 Surface::Procedural(q) => match through_net(q) {
-                    Ok((n, net)) => round_down(net_lower(n, c.p, c.foot, budget, stop)? - net),
+                    Ok((n, net)) => {
+                        let held = *self.to_box.get_or_insert_with(|| net_box(n));
+                        round_down(net_lower((n, held), c.p, c.foot, budget, stop)? - net)
+                    }
                     Err(_) => 0.0,
                 },
                 _ => 0.0,
@@ -908,7 +926,7 @@ impl Sheet<'_> {
     /// An upper bound on the distance over the cell `ext` with these corners (`[u0 v0, u1
     /// v0, u0 v1, u1 v1]`), and each direction's curvature term. Coaxial, the bound along
     /// `v` at the cell's least `u`, plus the pad.
-    fn bound(&self, ext: Extent2d, c: &[Corner; 4]) -> Bound {
+    fn bound(&mut self, ext: Extent2d, c: &[Corner; 4]) -> Bound {
         let (lo, hi) = (ext.min(), ext.max());
         let (u, v) = match self.coaxial {
             Some(_) => (Ivl::from(lo.x), Ivl::new(lo.y, hi.y)),
@@ -922,7 +940,7 @@ impl Sheet<'_> {
         let c = if step > 0.0 { &stepped } else { c };
         let mut b = match &self.to {
             To::Kind { kind, about } => self.kind_bound(*kind, about, (u, v), h, c),
-            To::Feet(t) => self.feet_bound(t, (u, v), h, c),
+            &To::Feet(t) => self.feet_bound(t, (u, v), h, c),
         };
         if let Some(pad) = self.coaxial {
             b.upper = round_up(b.upper + pad);
@@ -1036,35 +1054,42 @@ impl Sheet<'_> {
     }
 
     /// The bound over a cell between two nets: the largest of its blocks'.
-    fn nets_bound(&self, n: &Nets<'_>, t: &Surface, uv: (Ivl, Ivl), c: &[Corner; 4]) -> Bound {
+    fn nets_bound(&mut self, t: &Surface, uv: (Ivl, Ivl), c: &[Corner; 4]) -> Bound {
+        let Some(n) = &mut self.nets else {
+            return Bound::NONE;
+        };
         let feet = n.walked(c.map(|k| k.foot));
-        let blocks = match differences(n.from, n.to, uv, &feet, &n.walk) {
+        let blocks = match differences(n.from, n.to, uv, &feet, &n.walk, &mut n.patches) {
             Ok(b) => b,
             Err(cut) => {
                 return Bound {
-                    cut: Some(cut),
+                    cut: Some(cut.by),
+                    units: cut.units,
                     ..Bound::NONE
                 };
             }
         };
-        let composed = blocks.len() as u64;
+        let units = blocks.iter().map(|b| b.units).sum();
         let mut worst = Bound::ZERO;
-        for Block { on, feet, mid } in blocks {
+        for Block { on, feet, mid, .. } in blocks {
             // no chord terms: the sides are not read
             let b = self.parts_bound(t, (0.0, 0.0), &[Part::Net(on)], feet, None);
             if b.upper > worst.upper || b.upper.is_nan() {
                 worst = Bound { at: Some(mid), ..b };
             }
         }
-        Bound {
-            blocks: composed,
-            ..worst
-        }
+        Bound { units, ..worst }
     }
 
-    fn feet_bound(&self, t: &Surface, (u, v): (Ivl, Ivl), h: (f64, f64), c: &[Corner; 4]) -> Bound {
-        if let Some(n) = &self.nets {
-            return self.nets_bound(n, t, (u, v), c);
+    fn feet_bound(
+        &mut self,
+        t: &Surface,
+        (u, v): (Ivl, Ivl),
+        h: (f64, f64),
+        c: &[Corner; 4],
+    ) -> Bound {
+        if self.nets.is_some() {
+            return self.nets_bound(t, (u, v), c);
         }
         // The feet, each periodic direction within half a period of the first's.
         let dom = t.domain();
@@ -1195,7 +1220,15 @@ impl Part {
             (d[0] * x + d[1] * y + d[2] * z).mag()
         };
         match self {
-            Self::Net(d) => Bound::of(d.most(dot)),
+            Self::Net(d) => Bound::of(d.most(|d, off| {
+                let ([x, y, z], [a, b, c]) = (d, w);
+                let each = [x * a, y * b, z * c];
+                let size = each[0].abs() + each[1].abs() + each[2].abs();
+                let wide = (a.abs() + b.abs() + c.abs()) * off;
+                let sum = (each[0] + each[1] + each[2]).abs();
+                // at most eight roundings, of numbers no larger than `size` and `wide`
+                round_up(round_up(sum + wide) + 8.0 * f64::EPSILON * (size + wide))
+            })),
             Self::Jets(j) => {
                 let Jets { du, dv, ends } = &**j;
                 let e = most(ends.iter().map(|&d| dot(d)));
@@ -1210,10 +1243,17 @@ impl Part {
     /// The bound on `|D|` over the cell of sides `h`, and its terms.
     fn whole(&self, h: (f64, f64)) -> Bound {
         match self {
-            Self::Net(d) => Bound::of(d.most(|x| norm(x).mag())),
+            Self::Net(d) => Bound::of(d.most(longest)),
             Self::Jets(j) => chord(h, j.du, j.dv, &j.ends),
         }
     }
+}
+
+/// The length of the longest vector whose coordinates are each within `off` of `d`'s.
+fn longest(d: [f64; 3], off: f64) -> f64 {
+    let [x, y, z] = d.map(|x| round_up(x.abs() + off));
+    let sum = round_up(round_up(x * x) + round_up(y * y));
+    round_up(round_up(sum + round_up(z * z)).sqrt())
 }
 
 /// The box of the feet.
@@ -1320,6 +1360,7 @@ fn slid_bound(
         parts.iter().fold(Bound::ZERO, |s, p| s.max(p.along(h, w)))
     };
     let (off, du, dv) = (sup(m), sup(a), sup(b));
+    let lengths = [tu.length(), tv.length()];
     let aims = [du.upper, dv.upper];
     if !aims.iter().all(|x| x.is_finite()) {
         return None;
@@ -1337,16 +1378,21 @@ fn slid_bound(
     };
     // The box the feet are looked for in, a quarter larger than the least `r = |(a, b) . D| + |I -
     // (a, b) . M| r` with `M` over the box of `phi` alone, kept in the domain; where that has no
-    // `r`, a larger box has none.
+    // `r`, a larger box has none. A slide one way alone has room the other way too, a thousandth of
+    // its length: a box with none is lost to the rounding of `M` (row `PF9336`).
     let sides = sides(t, feet)?;
     let [[k00, k01], [k10, k11]] = turned(near);
     let det = (1.0 - k00) * (1.0 - k11) - k01 * k10;
     if !(k00 < 1.0 && k11 < 1.0 && det > 0.0) {
         return None;
     }
+    let room = [
+        aims[0].max(aims[1] * lengths[1] / lengths[0] / 1024.0),
+        aims[1].max(aims[0] * lengths[0] / lengths[1] / 1024.0),
+    ];
     let reach = [
-        1.25 * ((1.0 - k11) * aims[0] + k01 * aims[1]) / det,
-        1.25 * (k10 * aims[0] + (1.0 - k00) * aims[1]) / det,
+        1.25 * ((1.0 - k11) * room[0] + k01 * room[1]) / det,
+        1.25 * (k10 * room[0] + (1.0 - k00) * room[1]) / det,
     ];
     let to = both(both(feet, reach), sides).map(|((f, r), side)| {
         let x = f + Ivl::new(-r, r);
@@ -1598,7 +1644,7 @@ fn loc(p: &[Jet2; 3], about: &About) -> Loc {
 /// as [`super::nurbs`]'s point brackets are: the search's gap, the query's distance from the
 /// enclosed point, and the rounding of the search's own point.
 fn net_lower(
-    n: &NurbsSurface<3>,
+    (n, (lo, hi)): (&NurbsSurface<3>, ([f64; 3], [f64; 3])),
     p: [Ivl; 3],
     near: Point2,
     budget: &mut Budget,
@@ -1614,7 +1660,6 @@ fn net_lower(
     let g = norm(sub3(p, s));
     let qi = [Ivl::from(q.x), Ivl::from(q.y), Ivl::from(q.z)];
     let cq = norm(sub3(p, qi)).mag();
-    let (lo, hi) = net_box(n);
     let [l0, l1, l2] = lo;
     let [h0, h1, h2] = hi;
     let side = |l: f64, h: f64| Ivl::from(h) - Ivl::from(l);

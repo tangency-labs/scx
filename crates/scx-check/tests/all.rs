@@ -26,6 +26,7 @@ mod faces_cross_stalled_knot;
 mod faces_cross_turned_wall;
 mod faces_cross_unplaced;
 mod faulty;
+mod folds_since;
 mod gaps;
 mod gaps_deferred;
 mod gaps_since;

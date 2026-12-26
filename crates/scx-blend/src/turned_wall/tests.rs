@@ -148,7 +148,7 @@ fn a_budget_that_ends_in_the_read_names_no_face() {
                     body,
                     &asks,
                     made.clone(),
-                    (spent, opts.surface_extension),
+                    (spent, &opts),
                     &mut plain.cx(&doc),
                 )
                 .unwrap();

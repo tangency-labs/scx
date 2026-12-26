@@ -39,7 +39,7 @@ A closed surface body is read as a solid by default and as the surface it was wr
 
 | Files | What it is | In scx |
 |---|---|---|
-| 5 | a ball bounded by its seam and a point off its poles | PF4987, belongs to scx#417 |
+| 5 | a ball bounded by its seam and a point off its poles | built since PF8777, the point kept as a loop of its own |
 | 5 | one corner written as two vertices at one point | stays refused: the file's sharing is the topology, no vertex is joined to another by distance (04, SP2) |
 | 7 | the file names no units | refused unless the caller assumes them |
 | 1 | a hole that touches its face's outer loop at two vertices | refused as not valid; the pin keeps the body with a note, and its own check fails it |

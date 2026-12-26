@@ -29,7 +29,13 @@
 //! - no other edge of the three faces crosses the corner's plane in the straight triangle
 //!   `A B C` grown by two tolerances: an edge of `T` short of `C`, a hole, or the far end of a
 //!   side face ([`clear`], which says what that leaves open);
-//! - the next corner along a chamfer leaves its rails room ([`settle`]).
+//! - the next corner along a chamfer leaves its rails room ([`settle`]);
+//! - no rail leaves its face on the way to the corner ([`off_the_face`]).
+//!
+//! The trace reads each rail past the corner, three times a chamfer of equal distances, and so
+//! finds it off its face beyond the end the corner gives it: over a wall 10 thick from a third
+//! of 10 on (row `PF9486`). No part of the rail there is built, so it is no leave of this blend
+//! ([`Settled::past`]).
 //!
 //! A split of one surface or of one edge is no edge of the solid: those on the chamfers' faces are
 //! taken out before anything is read ([`crate::own_splits::beside`]), so a split never changes the
@@ -62,7 +68,7 @@ use super::three_two::on_line;
 use super::{Solved, crossings, flat, lift, rails, run_faces, surface, trim_to};
 use crate::corner::{Contact, CornerError, CornerFace, CornerRoute, SidesFrom, ends_at, face_at};
 use crate::plan::{Bend, Character, Corner};
-use crate::{BlendAsk, BlendFace, CornerEvent, Plan, Size};
+use crate::{BlendAsk, BlendFace, CornerEvent, Leave, Overflow, Plan, Run, Size};
 
 /// The least height of the triangle `A B C`, in tolerances: its three points are each within a
 /// tolerance, so a flatter one has no plane of its own.
@@ -579,14 +585,25 @@ fn clear(
     Ok(())
 }
 
+/// What [`settle`] decides beside the routes.
+#[derive(Debug, Default)]
+pub(crate) struct Settled {
+    /// The corners the flat face is asked at and does not close, each with why.
+    pub(crate) left: Vec<(VertexId, NoFlatCorner)>,
+    /// The leaves (chain, run, leave) past the end a flat corner gives their rail: no part of
+    /// the blend.
+    pub(crate) past: Vec<(usize, usize, Leave)>,
+}
+
 /// The corners of `plan` the flat face is asked at, each with how it is built: routed to it
 /// ([`CornerRoute::ChamferPair`], `routes` changed), or left as routed, with why.
 ///
 /// Every corner is read on its own first. Then, from all of them together, so no answer depends
 /// on the order of the picks: a chamfer between two corners needs its rails to end in order on
-/// both faces ([`NoFlatCorner::NoRoom`]); and where chains joined at corners still hold one that
-/// is built in passes, none of theirs is flat ([`NoFlatCorner::Passes`]), since a pass would
-/// part the two chamfers.
+/// both faces ([`NoFlatCorner::NoRoom`]); a chamfer whose rail leaves its face before it ends is
+/// built on its own, by the trim of blends of one bend ([`NoFlatCorner::Passes`],
+/// [`off_the_face`]); and where chains joined at corners still hold one that is built in passes,
+/// none of theirs is flat ([`NoFlatCorner::Passes`]), since a pass would part the two chamfers.
 pub(crate) fn settle(
     body: &Brep,
     plan: &Plan,
@@ -595,7 +612,7 @@ pub(crate) fn settle(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<(VertexId, NoFlatCorner)>, Halt> {
+) -> Result<Settled, Halt> {
     let mut found: Vec<(VertexId, Result<Fits, NoFlatCorner>)> = Vec::new();
     for (corner, (v, route)) in plan.corners().iter().zip(routes.iter()) {
         if *route != CornerRoute::Built(CornerEvent::Mixed)
@@ -611,7 +628,7 @@ pub(crate) fn settle(
         found.push((*v, r));
     }
     if found.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Settled::default());
     }
     let mut crowded = Vec::new();
     for (v, r) in &found {
@@ -624,6 +641,20 @@ pub(crate) fn settle(
     for (v, r) in &mut found {
         if crowded.contains(v) {
             *r = Err(NoFlatCorner::NoRoom);
+        }
+    }
+    let tol = res.approx().mm();
+    let off: Vec<VertexId> = found
+        .iter()
+        .filter(|(_, r)| {
+            r.as_ref()
+                .is_ok_and(|f| off_the_face(body, plan, f, &found, tol))
+        })
+        .map(|(v, _)| *v)
+        .collect();
+    for (v, r) in &mut found {
+        if off.contains(v) {
+            *r = Err(NoFlatCorner::Passes);
         }
     }
     // the groups that still hold a corner built in passes
@@ -645,6 +676,10 @@ pub(crate) fn settle(
         }
     }
     let mut left = Vec::new();
+    let past = leaves(plan)
+        .filter(|(_, r, l)| past_a_flat_end(body, r, l, &found, tol))
+        .map(|((chain, run), _, l)| (chain, run, *l))
+        .collect();
     for (v, r) in found {
         match r {
             Ok(f) => {
@@ -657,7 +692,81 @@ pub(crate) fn settle(
             Err(why) => left.push((v, why)),
         }
     }
-    Ok(left)
+    Ok(Settled { left, past })
+}
+
+/// The leaves of the plan's rails, each with its chain and run.
+fn leaves(plan: &Plan) -> impl Iterator<Item = ((usize, usize), &Run, &Leave)> {
+    plan.overflows().iter().filter_map(|o| {
+        let Overflow::Leaves { chain, run, leave } = o else {
+            return None;
+        };
+        let r = plan.chains().get(*chain)?.trace()?.runs().get(*run)?;
+        Some(((*chain, *run), r, leave))
+    })
+}
+
+/// Whether a rail of a chamfer of `fits` leaves its face where the chamfer is built: not past
+/// the end a flat corner of `found` gives it, at either end of its edge.
+fn off_the_face(
+    body: &Brep,
+    plan: &Plan,
+    fits: &Fits,
+    found: &[(VertexId, Result<Fits, NoFlatCorner>)],
+    tol: f64,
+) -> bool {
+    leaves(plan).any(|(_, r, l)| {
+        fits.sides.iter().any(|s| r.covers(s.edge)) && !past_a_flat_end(body, r, l, found, tol)
+    })
+}
+
+/// Whether `leave` of `run` lies past the end that the flat corner at that end of the run's edge
+/// gives the rail, `C`, `A` or `B`, by more than its own bound and a tolerance. The pin reads no
+/// leave past an end of the edge as an overflow: the corner there trims the rail
+/// (`FilletSolver::rails_fit_their_faces`, `leaves_past_an_end`). `A` may stand past the edge's
+/// end, and `C` on either side of it, so it is the corner's own end that decides here.
+fn past_a_flat_end(
+    body: &Brep,
+    run: &Run,
+    leave: &Leave,
+    found: &[(VertexId, Result<Fits, NoFlatCorner>)],
+    tol: f64,
+) -> bool {
+    let read = || {
+        let e = run.sole();
+        let v = body.edge(e)?.ends().get(leave.end()).copied()?;
+        let (_, Ok(fits)) = found.iter().find(|(x, _)| *x == v)? else {
+            return None;
+        };
+        let face = *run.faces().get(leave.rail())?;
+        let (_, rail, end) = fits.ends(e)?.into_iter().find(|x| x.0 == face)?;
+        let from = body.vertex(v)?.point();
+        // away from the edge, along it at V
+        let out = -crate::runout::leaving(body, e, v)?;
+        let foot = |p: Point3| rail.invert(p, None).ok().map(|i| i.foot().at);
+        let (at_v, at_end, at_leave) = (foot(from)?, foot(end)?, foot(leave.point())?);
+        let way = rail.tangent_dir(at_v, Approach::Above)?.as_vec().dot(out);
+        let sense = if way < 0.0 { -1.0 } else { 1.0 };
+        let (mut to_end, mut to_leave) = ((at_end - at_v) * sense, (at_leave - at_v) * sense);
+        if let Some(period) = rail.domain().period() {
+            // the corner's end by the short way from V; the leave on the side of V's section it
+            // was traced on, within a turn of it
+            to_end -= period * (to_end / period).round();
+            let EdgeShape::Curve { interval, .. } = body.edge(e)?.shape() else {
+                return None;
+            };
+            let [lo, hi] = leave.t();
+            let beyond = if leave.end() == 0 {
+                lo.max(hi) <= interval.min()
+            } else {
+                lo.min(hi) >= interval.max()
+            };
+            to_leave = to_leave.rem_euclid(period) - if beyond { 0.0 } else { period };
+        }
+        let apart = (leave.point() - end).length();
+        Some(to_leave > to_end && apart > leave.bound() + tol)
+    };
+    read().unwrap_or(false)
 }
 
 /// Whether each chamfer of `fits`, at `v`, has its rails end here before the corner at its far

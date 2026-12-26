@@ -67,9 +67,9 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::rc::Rc;
 
 use scx_p21::exchange::{Exchange, InIdOrder, Instance, Param};
-use scx_p21::product::{ProductStructure, representation_params};
+use scx_p21::product::{ProductStructure, Representation, representation_params};
 
-use crate::products::{Part, ProductTree, plain_links};
+use crate::products::{Part, ProductTree, Related};
 use crate::report::ImportWarning;
 
 /// The most references to external files one read follows: past it the rest are left out
@@ -461,7 +461,7 @@ fn of<'a>(ex: &All<'a>, e: u64, name: &str) -> Option<&'a [Param]> {
 
 /// The document's own attributes, where `e` is a document. A complex instance has them in its
 /// `DOCUMENT` record.
-fn document(e: &Instance) -> Option<&[Param]> {
+pub(crate) fn document(e: &Instance) -> Option<&[Param]> {
     ["DOCUMENT", "DOCUMENT_FILE", "DOCUMENT_WITH_CLASS"]
         .iter()
         .find_map(|name| e.record(name))
@@ -655,28 +655,16 @@ fn format<'a>(ex: &All<'a>, rep: u64) -> Option<&'a str> {
     })
 }
 
-/// Each representation of `structure` that a plain relationship joins to others, with the first
-/// of them: the shapes the walk of the bodies finds from any one of them (`Walk::closure`), here
-/// found for all in one pass, since a hostile file may ask about every one.
-fn joined(structure: &ProductStructure) -> BTreeMap<u64, u64> {
-    let links = plain_links(structure);
-    let entity = |r: usize| structure.representations.get(r).map(|r| r.entity);
-    let mut first_of: BTreeMap<u64, u64> = BTreeMap::new();
-    for start in 0..links.len() {
-        let Some(first) = entity(start).filter(|e| !first_of.contains_key(e)) else {
-            continue;
-        };
-        let mut todo = vec![start];
-        while let Some(r) = todo.pop() {
-            for &next in links.get(r).map_or(&[][..], Vec::as_slice) {
-                if let Some(e) = entity(next).filter(|e| !first_of.contains_key(e)) {
-                    first_of.insert(e, first);
-                    todo.push(next);
-                }
-            }
-        }
-    }
-    first_of
+/// Each representation of `structure` that is one shape with an earlier one, with the first of
+/// them: the shapes the walk of the bodies finds from any one of them.
+fn joined(structure: &ProductStructure, related: &Related) -> BTreeMap<u64, u64> {
+    let representations = &structure.representations;
+    let first_of = |(at, r): (usize, &Representation)| {
+        let first = representations.get(related.group(at))?.entity;
+        (first != r.entity).then_some((r.entity, first))
+    };
+    let all = representations.iter().enumerate();
+    all.filter_map(first_of).collect()
 }
 
 /// Gives each part of `parts` the external files the file names for it, in the order of the
@@ -685,6 +673,7 @@ fn joined(structure: &ProductStructure) -> BTreeMap<u64, u64> {
 pub(crate) fn fill(
     ex: &Exchange,
     structure: &ProductStructure,
+    related: &Related,
     parts: &mut [Part],
 ) -> (Option<ImportWarning>, BTreeSet<u64>) {
     let ex = &All(ex.in_id_order());
@@ -772,7 +761,7 @@ pub(crate) fn fill(
     // Representations joined by plain relationships are one shape, so each stands for all it is
     // joined to.
     if !defining.is_empty() {
-        let same = joined(structure);
+        let same = joined(structure, related);
         for reps in defining.values_mut().chain(shapes.values_mut()) {
             *reps = reps
                 .iter()

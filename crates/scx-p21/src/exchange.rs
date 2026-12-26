@@ -465,6 +465,27 @@ impl<'a> InIdOrder<'a> {
     }
 }
 
+/// Where an instance is looked up by its id: the [`Exchange`], which asks each DATA section in
+/// turn, or its [`InIdOrder`], which halves one list. Both find the same instance. A reader that
+/// has the list passes that: a file may have as many sections as instances, and one look for each
+/// of them through all the sections is a number that grows with the square.
+pub trait Lookup {
+    /// The instance `#id` (of an id two sections define, the first).
+    fn instance(&self, id: u64) -> Option<&Instance>;
+}
+
+impl Lookup for Exchange {
+    fn instance(&self, id: u64) -> Option<&Instance> {
+        self.get(id)
+    }
+}
+
+impl Lookup for InIdOrder<'_> {
+    fn instance(&self, id: u64) -> Option<&Instance> {
+        self.get(id)
+    }
+}
+
 /// The most `ORIENTED_FACE` wrappers a face label is read through: the pin's bound, the one its
 /// topology reader keeps.
 pub const ORIENTED_FACE_DEPTH: usize = 4;

@@ -13,6 +13,8 @@ them.
 - Tessellated shapes, kept as meshes beside the bodies.
 - Colours, layers, materials, persistent identifiers, geometric validation properties, and semantic
   PMI (dimensions, tolerances and datums).
+- What no reader takes: named in the report, and given on request as records that a caller can keep,
+  each group of them tied to the parts, faces and PMI it is about.
 - Optional steps on import: closing gaps, healing, and building a refused solid as surfaces.
 
 ## Main entry points
@@ -25,6 +27,8 @@ them.
   `write::write_files` splits an assembly over several files.
 - `pmi`, `material`, `presentation`, `ids`, `validation`, `tessellated`, `external`: the modules for
   the other data.
+- `nets::read`: the records that the import does not use. `Nets::to_text` saves them, and
+  `write::KeptNets` hands them to a write.
 - `StepError`, `BuildError`.
 
 A file that names no length or angle unit is refused unless the caller says what to assume. A body

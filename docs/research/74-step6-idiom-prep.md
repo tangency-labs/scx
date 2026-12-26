@@ -2280,6 +2280,48 @@ A unit that states its size goes first: beside one, the unit with the undefined 
 named (`IgnoredUnit`), as any unit whose size does not read. Millimetres beside such a metre were two
 different units, and the file was refused.
 
+### 23.10 One size of a unit for every reader (scx#436, 12-25)
+
+ISO 10303-41's `named_unit` has the attribute `dimensions`, so a simple instance of a subtype has it
+first: `SI_UNIT(*,.CENTI.,.METRE.)`, `CONVERSION_BASED_UNIT(#9,'INCH',#8)`. In a complex instance it is
+in `NAMED_UNIT` and the `SI_UNIT` has two values. The readers took the values by the place of the
+complex form. Since the unknown base of §23.7 is no unit, an inch of 2.54 such centimetres had no size
+to the geometry, and the import was refused (before that it was 2.54 mm). The PMI had a unit reader of
+its own, which took the `*` for no prefix and, with no `LENGTH_UNIT` beside it, the metre for 1: the
+same inch was 2.54 mm to a dimension and a tolerance. Validation properties and densities in it were
+not read.
+
+`units::reading` is now the one reader of a unit's size, and `unit_factor`, `length_mm` and `grams`
+are its lengths and angles, its lengths and its masses. `declared` gives the values a unit's own type
+declares in either form. The PMI's reader is gone. What follows:
+
+- A unit whose type does not say what it measures (a simple instance, or `(NAMED_UNIT(*)SI_UNIT(..))`)
+  is a length or an angle by its SI base, or that of the unit it is converted from. A context that
+  lists such a unit names it, unless it lists one of that kind whose type says so: beside a
+  `LENGTH_UNIT` it is ignored, as it was, and does not conflict with it.
+- A conversion factor that is a complex instance is read from its `...MEASURE_WITH_UNIT` record with
+  two values, wherever that is listed. Densities already did (pin #25702); the geometry read the first
+  record, and refused the file where that one is empty. A simple `MEASURE_REPRESENTATION_ITEM` is read
+  after its name.
+- A `LENGTH_UNIT` whose `SI_UNIT` names the radian has no size. The geometry read it as 1 mm, the PMI
+  as 1000 mm, and a validation property not at all.
+- The PMI knows every SI prefix (it knew five). It followed five conversions and the geometry four;
+  both now follow five. A value in a unit that is neither a length nor an angle, whose size it took to
+  be that of the prefix, is not read, and neither is a length in radians or an angle in millimetres.
+- The rule of §23.9 for an undefined prefix holds in either form.
+- A context that is a simple `GLOBAL_UNIT_ASSIGNED_CONTEXT` has its identifier and type first. The
+  validation reader knew that; now the geometry does too.
+
+The functions take the instances from whatever the caller has (`exchange::Lookup`): the exchange, or
+its list in id order. The PMI passes its list, as it does for every other entity. A file may have as
+many DATA sections as records, and `Exchange::get` asks each in turn. A unit and what it is converted
+from are looked up once, or twice where the unit's type does not say what it measures.
+
+`scx-step` `tests/inch_of_si_unit.rs` has the block of 1 x 2 x 3 inches in 160 spellings: volume,
+dimension, tolerance and validation properties agree in all of them. A second table there has the
+unusual units (other record orders, no or wrong dimensions, factors of 0 and less, cycles, undefined
+prefixes) against bodies, PMI, validation properties, densities and meshes.
+
 ## 20. SU7 as built (11-27)
 
 `scx_surface::recognize` and `scx_surface::recognize_written`, in `crates/scx-surface/src/recognize.rs`
@@ -16427,10 +16469,12 @@ an import.
 - **Complex instances** read as the simple ones: each type's record holds only what that type
   declares. All 405,112 simple instances of a type with supertypes in the 33 NIST files (AP203 and
   AP242), written as complex ones, gave the same attributes, list and materials.
-- **Limits.** 256 attributes a part, those on its geometry and PMI among them, and 4,096 bytes a text.
-  An occurrence has its own 256. The bytes are of each text, as SolidCraft's reader has it, not of
-  the part. Over the file, shared values and items are read at most as often as it has entities, so
-  that 100 parts naming one list of 200 values do not give 20,000 attributes.
+- **Limits.** By default 256 attributes a part, those on its geometry and PMI among them, and 4,096
+  bytes a text; a caller sets others in `attributes::Limits` (`attributes`, `text_bytes`). An
+  occurrence has as many of its own as a part. The bytes are of each text, as SolidCraft's reader has
+  it, not of the part. Whatever the limits, shared values and items are read over the file at most as
+  often as it has entities, so that 100 parts naming one list of 200 values do not give 20,000
+  attributes.
 - **Descriptions.** `Part` has the definition's (`description`, as before), the formation's and the
   product's; the caller picks one.
 
@@ -16458,8 +16502,9 @@ an import.
   `characterized_definition` takes a part, an occurrence and a shape aspect from edition 1 on. The
   schemas' rules were not evaluated.
 - **The counts** (section 8) are of what is in the file, by element and by type. An occurrence's are
-  stated at the assembly it is in, a group's on the group. `Written::attributes` has the same numbers
-  for validation (scx#428).
+  stated at the assembly it is in, a group's on the group. They are validation properties, so none is
+  written with `WriteOptions::validation` off. `Written::attributes` has the numbers either way
+  (scx#428).
 - **Without any of this** the file is byte for byte the earlier writer's (`tests/data/plate_pmi.step`).
 
 ## Materials that are products, and on one occurrence (12-24, scx#420)

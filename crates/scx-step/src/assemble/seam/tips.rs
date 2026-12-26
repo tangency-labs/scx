@@ -397,8 +397,10 @@ fn stretches_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::fmath;
     use scx_num::frame::Frame;
-    use scx_surface::Plane;
+    use scx_num::units::Length;
+    use scx_surface::{Cone, Cylinder, Plane, Sphere, Torus};
 
     /// A flat at `z = 30` whose frame stands at `x`, a point over it 5 along each axis from there.
     fn over(x: f64, z: f64) -> (Surface, Point2, Point3) {
@@ -440,6 +442,64 @@ mod tests {
         for (steps, on) in [(5.0, true), (6.0, false)] {
             let p = Point3::new(5.0, 5.0, z + steps * ulp);
             assert_eq!(within(&flat, uv, p, 1e-5), on, "{steps} steps of {ulp}");
+        }
+    }
+
+    /// Points `gap` off each closed form, less the form's origin. Each `x` is whole, so no moving
+    /// along x rounds it; `(r, sqrt(gap (2 r + gap)))` is `r + gap` from the axis.
+    fn beside(gap: f64, frame: Frame) -> [(&'static str, Surface, Vec3); 5] {
+        let beyond = |r: f64, gap: f64| (gap * (2.0 * r + gap)).sqrt();
+        let [r3, r5, r20] = [3.0, 5.0, 20.0].map(Length::from_mm);
+        // Across the way it is moved: 3 along x is 0.6 of the normal's.
+        let slant = Frame::new(frame.origin(), Vec3::new(0.6, 0.8, 0.0), Vec3::Z).unwrap();
+        // Widens by 1 in 2 from radius 3: radius 5 at height 4.
+        let cone = Cone::new(frame, r3, fmath::atan(0.5), Sense::Forward).unwrap();
+        let ring = Torus::new(frame, r20, r5, Sense::Forward).unwrap();
+        [
+            (
+                "plane",
+                Plane::new(slant).into(),
+                Vec3::new(4.0, gap / 0.8 - 3.0, 0.0),
+            ),
+            (
+                "cylinder",
+                Cylinder::new(frame, r5, Sense::Forward).unwrap().into(),
+                Vec3::new(5.0, beyond(5.0, gap), 2.0),
+            ),
+            (
+                "cone",
+                cone.into(),
+                Vec3::new(5.0, beyond(5.0, gap * 1.25_f64.sqrt()), 4.0),
+            ),
+            (
+                "sphere",
+                Sphere::new(frame, r5, Sense::Forward).unwrap().into(),
+                Vec3::new(5.0, beyond(5.0, gap), 0.0),
+            ),
+            (
+                "torus",
+                ring.into(),
+                Vec3::new(25.0, beyond(25.0, gap), 0.0),
+            ),
+        ]
+    }
+
+    /// The same on every closed form, moved across itself: a ten thousandth within the reach is on
+    /// it, and two thousandths past it, twice what the last digits may add, is not.
+    #[test]
+    fn a_point_stands_as_far_off_any_closed_form_wherever_the_two_lie() {
+        let reach = 1e-5;
+        for x in [0.0, 33_554_432.0] {
+            let frame = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            for (share, on) in [(0.9999, true), (1.002, false)] {
+                for (name, surface, d) in beside(share * reach, frame) {
+                    let p = frame.origin() + d;
+                    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                    let found = surface.invert(p, None, None, &mut budget, &stop).unwrap();
+                    let is = within(&surface, found.foot().at, p, reach);
+                    assert_eq!(is, on, "{name} at {x}, {share} of the reach");
+                }
+            }
         }
     }
 }

@@ -260,7 +260,7 @@ fn wrapped(d: &LocalDefect) -> Option<ErrorKind> {
     Some(match d {
         LocalDefect::Make(e) => e.kind(),
         LocalDefect::Curve(e) => e.kind(),
-        LocalDefect::Surface(e) => e.kind(),
+        LocalDefect::Surface(e) | LocalDefect::Extension { cause: e, .. } => e.kind(),
         LocalDefect::Tangency(e) | LocalDefect::Corner(e) => e.kind(),
         LocalDefect::NetEdit(e) => e.kind(),
         LocalDefect::Field(e) => e.kind(),

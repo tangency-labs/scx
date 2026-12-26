@@ -3587,6 +3587,12 @@ fn copy_in(
     rims: &[FaceId],
     turn: Turn,
 ) -> Result<Copied, OffsetError> {
+    // The result answers for what either body left out; the offset's list starts with the
+    // body's own, which the draft has.
+    let known = body.removed().len();
+    for r in from.removed().iter().skip(known) {
+        draft.note_removed(*r);
+    }
     let table = |e| OffsetError::Defect(OffsetDefect::Table(e));
     let lineage = |e| OffsetError::Defect(OffsetDefect::Lineage(e));
     let mut wanted: BTreeSet<EdgeId> = BTreeSet::new();

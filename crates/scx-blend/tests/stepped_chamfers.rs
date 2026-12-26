@@ -1380,13 +1380,15 @@ fn the_up_edge_alone_is_the_pins_blend() {
 
 /// Row `TG89`, `PF2459`: the slope's edge with the cove's. The pin refuses the chamfer of 0.5
 /// (`TrimLeaks`), the chamfer of 1 (`TooLarge`) and both rounds (pin ba1011fe0d, 12-08).
-/// scx refuses the chamfer and the round of 1, and builds the chamfer and the round of 0.5
-/// (the round since the stepped turn takes rounds, row `PF2459`): each a sound solid of 16
-/// faces, 39 edges and 25 vertices. The chamfer takes below the part about what two
+/// scx refuses the chamfer of 1, and builds the chamfer of 0.5 and the rounds of 0.5 and 1
+/// (the rounds since the stepped turn takes rounds, row `PF2459`; the round of 1 since a blend
+/// that takes away is not judged by its end face before it is built, row `PF9007`): each a
+/// sound solid of 16 faces, 39 edges and 25 vertices. The chamfer takes below the part about what two
 /// chamfers of 0.5 take (0.78 mm3). The round takes less than the chamfer of its size (its
 /// arc lies outside the chamfer's chord on these convex edges) and more than the cove's
-/// round alone. The pin's refusal there is its trim, not a limit of the geometry; the pin's
-/// answer is not graded against truth beyond those bounds.
+/// round alone. The round of 1 is checked against the integral of what a ball rolling along
+/// the two edges cannot reach, computed apart from both kernels to 1e-6. The pin's refusal
+/// there is its trim, not a limit of the geometry.
 #[test]
 fn the_slope_and_cove_edges_build_at_half_where_the_pin_refuses() {
     let part = part();
@@ -1408,14 +1410,18 @@ fn the_slope_and_cove_edges_build_at_half_where_the_pin_refuses() {
         cove < rounded && rounded < chamfered,
         "{cove} {rounded} {chamfered}"
     );
-    for size in [chamfer(1.0), round(1.0)] {
-        let asks = set_ask(&part, &[SLOPE, COVE], size.clone());
-        let err = with_cx(|cx| blend(&part, &asks, cx)).unwrap_err();
-        assert!(
-            matches!(err.kind(), ErrorKind::Unsupported | ErrorKind::Refused),
-            "{size:?}: {err:?}"
-        );
-    }
+    let asks = set_ask(&part, &[SLOPE, COVE], round(1.0));
+    let out = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done.body;
+    sound(&out);
+    assert_eq!(counts(&out), [16, 39, 25]);
+    let (v, truth) = (vol(&out), 33_230.563_410);
+    assert!((v - truth).abs() <= 2e-6, "{v} against {truth}");
+    let asks = set_ask(&part, &[SLOPE, COVE], chamfer(1.0));
+    let err = with_cx(|cx| blend(&part, &asks, cx)).unwrap_err();
+    assert!(
+        matches!(err.kind(), ErrorKind::Unsupported | ErrorKind::Refused),
+        "{err:?}"
+    );
 }
 
 /// Row `TG89`, `PF2326`: the cove's edge alone, which ends at the step where the cove is split.

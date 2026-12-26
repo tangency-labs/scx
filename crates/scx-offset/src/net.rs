@@ -89,7 +89,10 @@ impl fmt::Display for OffsetNetError {
             }
             Self::Placed => f.write_str("a placed or reversed offset is not refitted"),
             Self::NotCertified { bound, .. } => {
-                write!(f, "no certified net within the tolerance (bound {bound})")
+                write!(
+                    f,
+                    "no net is fitted within the tolerance (reported error bound {bound})"
+                )
             }
             Self::Refit(_) => f.write_str("the offset could not be refitted"),
         }

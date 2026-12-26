@@ -175,7 +175,7 @@ use scx_surface::Surface;
 use crate::corner::BlendOptions;
 use crate::edge_reach::{Found, Framed, Piece};
 use crate::flat::line_of;
-use crate::insert::{blend_step, reported};
+use crate::insert::{reported, step_within};
 use crate::plan::{Bend, Character};
 use crate::retried::Retried;
 use crate::{BlendAsk, Blended, InsertError, MadeFace, Size, TraceError};
@@ -1928,6 +1928,32 @@ fn reaches(
     Ok(Some(()))
 }
 
+/// The circle the loop `l` runs once round in two pieces or more, read as the one edge it is when
+/// whole (row `PF9244`): taken arc by arc, a boss about a rim's own axis stands between two circles
+/// of the band, where the whole foot goes round the axis and is no feature in it.
+fn circle_in_pieces(l: scx_brep::Loop<'_>, zone: f64) -> Option<scx_curve::Circle> {
+    let mut first: Option<scx_curve::Circle> = None;
+    let (mut pieces, mut turn) = (0, 0.0);
+    for u in l.uses() {
+        let edge = u.edge();
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval,
+        } = edge.shape()
+        else {
+            return None;
+        };
+        if !crate::outline::one_circle(first.get_or_insert(*c), c, zone) {
+            return None;
+        }
+        pieces += 1;
+        turn += interval.length();
+    }
+    let c = first?;
+    let short = (core::f64::consts::TAU - turn).abs() * c.radius().mm();
+    (pieces > 1 && short <= zone).then_some(c)
+}
+
 /// Whether the loop `l` lies whole in `band`, by [`reaches`].
 ///
 /// # Errors
@@ -1941,6 +1967,11 @@ fn in_band(
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
     let mut reach = Reach::of(band);
+    if let Some(c) = circle_in_pieces(l, zone) {
+        let f = c.frame();
+        band.disc(f.origin(), f.z().into(), c.radius().mm(), &mut reach);
+        return Ok(band.holds(&reach, zone));
+    }
     for u in l.uses() {
         let edge = u.edge();
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -4815,7 +4846,7 @@ pub(crate) fn blend_kept(
         done,
         mut made,
         corners: mut shaped,
-    } = blend_step(&deleted.body, asks, opts, cx)?;
+    } = step_within(&deleted.body, asks, opts, cx)?;
     let mut work = done.report.work;
     let mut changes = deleted.changes.then(done.changes, &done.body, |o| o);
     let mut at = done.body;

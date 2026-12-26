@@ -116,6 +116,7 @@ mod largest_gap;
 mod loops;
 mod nest;
 mod nest_loops;
+mod outward;
 mod pinched_walls;
 mod radial;
 mod rolled;

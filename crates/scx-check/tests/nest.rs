@@ -21,7 +21,9 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId, RegionId, ShellId, VertexId};
-use scx_check::{Breach, Contacts, ContractError, contract, contract_since};
+use scx_check::{
+    Breach, Contacts, ContractError, Finding, Scope, Undecided, check, contract, contract_since,
+};
 use scx_curve::ParamShift;
 use scx_num::budget::Stop;
 use scx_num::extent2d::Extent2d;
@@ -40,6 +42,27 @@ fn run<T>(b: &Brep, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 
 fn full(b: &Brep) -> Result<(), ContractError> {
     run(b, |cx| contract(b, cx, Contacts::Refused)).map(|_| ())
+}
+
+/// What the Full check says of the shells' sides, proved and open.
+fn sides(b: &Brep) -> (Vec<Finding>, Vec<Undecided>) {
+    let found = run(b, |cx| check(b, cx, Scope::Full)).unwrap();
+    let side = |f: &Finding| {
+        matches!(
+            f,
+            Finding::InsideOut { .. } | Finding::ShellMisplaced { .. }
+        )
+    };
+    let open = |u: &Undecided| {
+        matches!(
+            u,
+            Undecided::InsideOut { .. } | Undecided::ShellMisplaced { .. }
+        )
+    };
+    (
+        found.list.into_iter().filter(side).collect(),
+        found.undecided.into_iter().filter(open).collect(),
+    )
 }
 
 fn scoped(b: &Brep, base: &Brep) -> Result<(), ContractError> {
@@ -179,6 +202,7 @@ fn a_cavity_in_place_is_proved() {
     for nurbs in [false, true] {
         let b = cavity(nurbs);
         full(&b).unwrap_or_else(|e| panic!("nurbs {nurbs}: {e:?}"));
+        assert_eq!(sides(&b), (vec![], vec![]), "nurbs {nurbs}");
     }
 }
 
@@ -196,6 +220,8 @@ fn a_cavity_outside_its_skin_is_refused() {
             other: p.skin,
         };
         assert_eq!(broken(full(&out)), want, "nurbs {nurbs}");
+        let misplaced = Finding::ShellMisplaced { shell: p.lining };
+        assert_eq!(sides(&out), (vec![misplaced], vec![]), "nurbs {nurbs}");
         full(&base).unwrap();
         let proved = run(&base, |cx| contract(&base, cx, Contacts::Refused)).unwrap();
         assert_eq!(
@@ -231,6 +257,11 @@ fn a_lump_in_the_outside_inside_another_is_refused() {
                 shell: p.lining,
                 other: skin_outside
             },
+            "nurbs {nurbs}"
+        );
+        assert!(
+            matches!(sides(&b), (list, open) if open.is_empty()
+                && matches!(list[..], [Finding::ShellMisplaced { .. }])),
             "nurbs {nurbs}"
         );
     }

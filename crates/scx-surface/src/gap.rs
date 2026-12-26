@@ -3751,11 +3751,13 @@ fn analytic_gap(
 ) -> Result<Bracket, GapError> {
     // A first pass for a pcurve that is the edge's curve through the surface's own chart:
     // a Bernstein bound per span, no search (74 §109); on a plane, also for the projected
-    // B-spline that shares the curve's knots (PF1512).
+    // B-spline that shares the curve's knots (PF1512). Matched cubic splines on
+    // a cylinder use a common Taylor parameter on each span.
     let spans = chart::spans_in(curve, (lo, hi));
     if budget.remaining() >= spans
         && let Some(g) = chart::self_gap(surface, pcurve, curve, (lo, hi), aim.reach())
             .or_else(|| chart::plane_spline_gap(surface, pcurve, curve, (lo, hi)))
+            .or_else(|| cubic::gap(surface, pcurve, curve, (lo, hi), aim.reach(), stop))
     {
         let b = Bracket {
             lower: 0.0,
@@ -3810,8 +3812,8 @@ pub enum GapRoute {
     /// charges do not depend on the aim, which only says when it stops.
     Search,
     /// On a plane, cylinder, cone, sphere or torus: a closed form, then [`GapRoute::Search`].
-    /// Only the chart pcurve's closed form reads the aim besides when to stop: it halves a
-    /// span while its bound is above the aim's reach, a few times at most, so a larger reach
+    /// The chart pcurve and matched cubic cylinder passes halve a span while its bound
+    /// is above the aim's reach, a few times at most, so a larger reach
     /// halves a subset of the same pieces. The projected spline's closed form on a plane, which
     /// applies only to a spline pcurve, not to a chart one, does not read it. Where the chart
     /// pcurve's closed form does not meet the aim, its spans are searched on their Bézier
@@ -5659,6 +5661,7 @@ pub use sampled::{
 
 mod chart;
 mod compose;
+mod cubic;
 mod nurbs;
 mod sampled;
 mod seam;

@@ -102,6 +102,19 @@ fn a_seeded_sweep_of_banded_systems_recovers_its_known_solution_and_the_dense_so
                         .collect();
                     let batch = solve_banded_many(n, band, &rows, &rhs, 1e-14)
                         .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    // Each column alone gives the same numbers, bit for bit.
+                    for c in 0..3 {
+                        let alone: Vec<f64> = rhs.iter().map(|r| r[c]).collect();
+                        let alone = solve_banded(n, band, &rows, &alone, 1e-14)
+                            .unwrap_or_else(|e| panic!("{what} column {c}: {e:?}"));
+                        for i in 0..n {
+                            assert_eq!(
+                                batch[i][c].to_bits(),
+                                alone[i].to_bits(),
+                                "{what} row {i} column {c}"
+                            );
+                        }
+                    }
                     let dense = Matrix::from_row_major(n, n, a.clone())
                         .unwrap()
                         .solve_linear_system(&b)
@@ -152,6 +165,30 @@ fn an_overflowed_pivot_cannot_give_a_finite_answer() {
     );
     assert_eq!(
         solve_banded_many(2, 1, &rows, &[[0., 0., 0.], [t, -t, 1.]], 1e-14),
+        Err(BandedError::NotFinite)
+    );
+}
+
+/// A pivot that overflowed downwards, or lost its number, is refused as not finite. The second
+/// matrix has every pivot 1, so "not positive definite" would be false of it.
+#[test]
+fn a_pivot_overflowed_downwards_or_lost_is_not_finite() {
+    let t = 1e200;
+    // [[1, t], [t, 1]]: the second pivot is 1 - t^2, below every finite number.
+    assert_eq!(
+        solve_banded(2, 1, &[0., 1., t, t, 1., 0.], &[1., 1.], 1e-14),
+        Err(BandedError::NotFinite)
+    );
+    // [[1, 0, -t], [0, 1, t], [t, t, 1]]: the last pivot is 1 + t^2 - t^2 = 1, computed as
+    // infinity less infinity.
+    let rows = [
+        [0., 0., 1., 0., -t],
+        [0., 0., 1., t, 0.],
+        [t, t, 1., 0., 0.],
+    ]
+    .concat();
+    assert_eq!(
+        solve_banded(3, 2, &rows, &[1.; 3], 1e-14),
         Err(BandedError::NotFinite)
     );
 }

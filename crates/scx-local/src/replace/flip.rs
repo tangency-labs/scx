@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! An edge between two planes whose new ends meet or cross (the pin's #1126,
+//! An edge whose new ends meet or cross (the pin's #1126,
 //! `offset_executive::step_gaps::edge_flip`, the closed edge `close_loop_gap` squeezes and the
 //! split `split_corner_vertices` makes of each end).
 //!
@@ -12,6 +12,7 @@
 //! - **Closed** (the ends within the tolerance): the edge is squeezed out, its two vertices
 //!   one, as the pin squeezes an edge whose vertices met (`squeeze_closed_edge`, for a straight
 //!   edge, `squeezes_to_its_vertex`).
+//!   A fixed hyperbolic ridge can also shrink back to a bevel stop on a round wall.
 //! - **Crossed** (by more than the tolerance): the edge flips. Its faces, `wall` and `across`,
 //!   part, and the two faces at its ends (`sides`, one more at each end, which joins exactly
 //!   three edges) meet instead, along their planes' line from where it meets the wall's plane
@@ -109,6 +110,58 @@ pub(super) fn plane(s: &Surface) -> Option<(Point3, Vec3)> {
     }
 }
 
+/// The third face at an ordinary corner of an edge, and the two
+/// rails in the order of the incident faces.
+fn corner(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+    [w, a]: [FaceId; 2],
+) -> Result<Option<(FaceId, EdgeId, EdgeId)>, LocalError> {
+    let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+    let others: Vec<EdgeId> = vx
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|&x| x != e)
+        .collect();
+    let mut unique = others.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    if unique.len() != 2 || others.len() != 2 {
+        return Ok(None);
+    }
+    let mut side = None;
+    let (mut on_w, mut on_a) = (None, None);
+    for &x in &unique {
+        let fins: Vec<FaceId> = body
+            .edge(x)
+            .ok_or_else(|| absent(x.into()))?
+            .fins()
+            .map(|f| f.face)
+            .collect();
+        let [f, g] = fins[..] else {
+            return Ok(None);
+        };
+        let (here, other) = if f == w || f == a { (f, g) } else { (g, f) };
+        if other == w || other == a || (here != w && here != a) {
+            return Ok(None);
+        }
+        if side.is_some_and(|s| s != other) {
+            return Ok(None);
+        }
+        side = Some(other);
+        if here == w {
+            on_w = Some(x);
+        } else {
+            on_a = Some(x);
+        }
+    }
+    let (Some(s), Some(x), Some(y)) = (side, on_w, on_a) else {
+        return Ok(None);
+    };
+    Ok(Some((s, x, y)))
+}
+
 impl Work<'_, '_> {
     /// The squeezes and flips of the touched edges, or of the changed ones alone
     /// ([`Work::passing`]), `vertices` their ends' new places
@@ -133,6 +186,36 @@ impl Work<'_, '_> {
             let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
                 continue;
             };
+            // The ridge left by a bevel stop is a single nonperiodic
+            // branch. It can close back onto the fixed barrel corner,
+            // but crossing that corner is a different change.
+            if matches!(curve, Curve::Hyperbola(_)) && !changed.contains(&e) {
+                let (held, moving, p) = match (vertices.get(&v0), vertices.get(&v1)) {
+                    (Some(&p), None) => (edge.end(), edge.start(), p),
+                    (None, Some(&p)) => (edge.start(), edge.end(), p),
+                    _ => continue,
+                };
+                if p.distance(held.point()) > self.tol || edge.fins().len() != 2 {
+                    continue;
+                }
+                let mut fins = edge.fins();
+                let (Some(l), Some(r)) = (fins.next(), fins.next()) else {
+                    continue;
+                };
+                let sides = [l.face, r.face];
+                if let Some((barrel, _, _)) = corner(body, e, held.id(), sides)?
+                    && let Some((stop, _, _)) = corner(body, e, moving.id(), sides)?
+                    && self.bevel_stop(
+                        [l.face, barrel, r.face, stop],
+                        p,
+                        held.point(),
+                        moving.point(),
+                    )
+                {
+                    out.squeezed.push((e, held.id(), moving.id()));
+                }
+                continue;
+            }
             // On a fixed line one end can pass the other even
             // when only one transverse plane moves. The far end
             // then has no entry in the vertex plan.
@@ -377,54 +460,10 @@ impl Work<'_, '_> {
         planes: [(Point3, Vec3); 2],
         at_ends: [Point3; 2],
     ) -> Result<Option<Flip>, LocalError> {
-        let [w, a] = faces;
-        // At each end: the one more face, the edge on the wall and the edge on the other.
-        let mut at: Vec<(FaceId, EdgeId, EdgeId)> = Vec::new();
-        for v in ends {
-            let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
-            let others: Vec<EdgeId> = vx
-                .edges()
-                .map(scx_brep::Edge::id)
-                .filter(|&x| x != e)
-                .collect();
-            let mut unique = others.clone();
-            unique.sort_unstable();
-            unique.dedup();
-            if unique.len() != 2 || others.len() != 2 {
-                return Ok(None);
-            }
-            let mut side = None;
-            let (mut on_w, mut on_a) = (None, None);
-            for &x in &unique {
-                let fins: Vec<FaceId> = body
-                    .edge(x)
-                    .ok_or_else(|| absent(x.into()))?
-                    .fins()
-                    .map(|f| f.face)
-                    .collect();
-                let [f, g] = fins[..] else {
-                    return Ok(None);
-                };
-                let (here, other) = if f == w || f == a { (f, g) } else { (g, f) };
-                if other == w || other == a || (here != w && here != a) {
-                    return Ok(None);
-                }
-                if side.is_some_and(|s| s != other) {
-                    return Ok(None);
-                }
-                side = Some(other);
-                if here == w {
-                    on_w = Some(x);
-                } else {
-                    on_a = Some(x);
-                }
-            }
-            let (Some(s), Some(x), Some(y)) = (side, on_w, on_a) else {
-                return Ok(None);
-            };
-            at.push((s, x, y));
-        }
-        let [(s0, w0, a0), (s1, w1, a1)] = at[..] else {
+        let Some((s0, w0, a0)) = corner(body, e, ends[0], faces)? else {
+            return Ok(None);
+        };
+        let Some((s1, w1, a1)) = corner(body, e, ends[1], faces)? else {
             return Ok(None);
         };
         if s0 == s1 {

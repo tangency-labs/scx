@@ -101,12 +101,41 @@ tests/step-regressions/tiny_rounds_stepped_bar.step (written entity by entity fr
 crates/engine/src/tests/fixtures/rounded-cylinder-0.69.0.step (a synthetic part exported by
 SolidCraft 0.69.0). Copyright the SolidCraft contributors, MIT OR Apache-2.0.
 
+src/unused/ap242_entities.txt is a list of names alone: the entities of the AP242 schemas, Editions 1
+to 4, one a line, sorted, with the first and the last edition that have it where these are not 1 and
+4. It has no attribute, rule or text of a schema. Put together by maxwxyz for
+scx#561; ISO's list of short names has 2,407 of them (crates/scx-p21/src/short_names.rs), the other
+ten are in Edition 1, 2 or 3 alone. Compared on 2026-12-26 with the four schemas that ISO and the
+MBx Interoperability Forum offer for download: the same 2,417, in the same editions. What short_names.rs says of the terms
+of that list holds here too: nothing says that ISO has agreed to this use. The same names stand in
+crates/scx-step/src/unused/kinds.rs; the three files are to be changed together.
+
 plate_pmi.step is no input: it is the file scx's own writer (Apache-2.0) wrote at commit 3e3dc89396
 for the plate with a hole and PMI of crates/scx-step/tests/write/edition.rs, kept to hold the
 default options to the same bytes (the test
 a_file_asked_for_no_edition_is_the_one_written_before_there_were_editions). None of it comes from
 another program.
 
-The STEP text in tests/write/losses.rs is written by hand for that test, entity by entity; none of
+The STEP text in tests/write/losses.rs, which tests/write/tolerances.rs reads too, is written by
+hand for those tests, entity by entity; none of it comes from another file or program. The NIST
+PMI files the tests also read are not in this repository (cargo xtask corpus fetch nist-pmi).
+
+The STEP text in tests/write/dimensions.rs is written by hand for that test in the same way; the
+lines of its plain dimension are scx-step's own output. The NIST PMI files it also reads are not in
+this repository either.
+
+The STEP text in tests/construction.rs is written by hand for that test, record by record; none of
 it comes from another file or program. The NIST PMI files the test also reads are not in this
 repository (cargo xtask corpus fetch nist-pmi).
+
+The STEP text in tests/curves.rs is written by hand for that test, record by record, or by this
+crate's own writer and changed there; none of it comes from another file or program. The NIST PMI
+files the test also reads are not in this repository (cargo xtask corpus fetch nist-pmi).
+
+usage_root_with_documents.step, usage_specified_higher.step and usage_quantified.step are the files
+01_root_with_documents.stp, 02_specified_higher_usage.stp and 03_quantified_usage.stp attached to
+scx#560, unchanged: a block of 10 x 20 x 5 mm in small assemblies, written by hand from the entities'
+definitions. None of it comes from another program. Same licence as scx (Apache-2.0).
+
+nets_v1.txt is a text of saved nets written by hand for this crate, not a file of a program: every
+kind of entry and anchor of version 1.

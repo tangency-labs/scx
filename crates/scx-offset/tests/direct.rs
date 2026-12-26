@@ -28,6 +28,7 @@ mod mixed;
 mod nested;
 mod net_end;
 mod notch;
+mod parting;
 mod post;
 mod rim;
 mod ringed;

@@ -23,6 +23,9 @@
 //!   another is said to be). Each other one with the same claim is said
 //!   ([`JoinWarning::AlsoRead`]).
 //!
+//! What is joined are the bodies in [`ProductTree::placed`]. The construction geometry, the
+//! alternative shapes and the meshes of a file stay in its own tree.
+//!
 //! What cannot be joined is left out and said, never the whole assembly: a file that was not
 //! read, files that name each other, more files inside files, or more levels of components across
 //! all of them, than [`MAX_ASSEMBLY_DEPTH`], and

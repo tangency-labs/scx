@@ -256,6 +256,36 @@ pub(crate) fn lift_gap(
     Ok(proved(gap)?.map(|b| b.upper()))
 }
 
+/// The points [`lift_gap_capped`] reads at most. A line beside a plane or a cylinder takes a few.
+const LIFT_POINTS: u64 = 1 << 12;
+
+/// [`lift_gap`] to at most [`LIFT_POINTS`] points, then the bound reached by then, which is proved
+/// too, only wider. A pcurve moved by many periods is read at parameters whose own rounding is wider
+/// than the width asked: no cut meets it, and the search would spend all of `budget`.
+pub(crate) fn lift_gap_capped(
+    surface: &Surface,
+    pc: &Curve2,
+    (curve, over): (&Curve, Extent1d),
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, InsertError> {
+    let share = budget.remaining().min(LIFT_POINTS);
+    let mut own = Budget::new(share);
+    let aim = Aim::Width(NEAR * res.approx().mm());
+    let gap = pcurve_edge_gap(surface, pc, curve, &over, aim, &mut own, stop);
+    budget.charge(own.used().min(share))?;
+    if let Err(GapError::Undecided {
+        reached,
+        why: Short::Exhausted(_),
+    }) = &gap
+        && share == LIFT_POINTS
+    {
+        return Ok(Some(reached.upper()).filter(|b| b.is_finite()));
+    }
+    Ok(proved(gap)?.map(|b| b.upper()))
+}
+
 /// How far an edge may stand off a blend whose rail the ask puts the zone itself from it: the zone,
 /// the rail's own fit ([`NEAR`] of the zone) and the width a gap is read to (the same share). The
 /// ask, not this, decides whether the two are within the zone.

@@ -9,8 +9,10 @@ use std::sync::Arc;
 
 use scx_curve::{Circle, Curve, Ellipse, Line};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -372,7 +374,7 @@ fn drafted_prism_volumes_are_steiners() {
 #[test]
 fn extension_widens_the_heights() {
     let s = wall(&nurbs_quarter(3.0), ext(0.0, 1.0), 0.4, 2.0).unwrap();
-    let to = scx_num::extent2d::Extent2d::from_bounds(0.0, -1.0, 1.0, 3.0).unwrap();
+    let to = Extent2d::from_bounds(0.0, -1.0, 1.0, 3.0).unwrap();
     let (e, _) = s.extended(to).unwrap().unwrap();
     assert_eq!(draft(&e).heights(), ext(-1.0, 3.0));
     for uv in grid(&e, 11, 4) {
@@ -380,7 +382,7 @@ fn extension_widens_the_heights() {
         assert!((fmath::hypot(p.x, p.y) - (3.0 - 0.4 * p.z)).abs() <= 1e-13);
     }
     // a lean past the radius is refused when the heights grow into it
-    let far = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 1.0, 8.0).unwrap();
+    let far = Extent2d::from_bounds(0.0, 0.0, 1.0, 8.0).unwrap();
     assert!(s.extended(far).is_err());
 }
 
@@ -527,7 +529,6 @@ fn the_net_is_one_span_in_height() {
 #[test]
 fn the_fits_enclosures_hold_the_partials() {
     use crate::approximate::SurfaceFn;
-    use scx_num::interval::Ivl;
     let walls = [
         wall(&step_cubic(), ext(0.0, 1.0), -fmath::tan(0.05), 12.0).unwrap(),
         wall(&two_span_cubic(), ext(0.0, 1.0), 0.2, 3.0).unwrap(),
@@ -641,9 +642,7 @@ fn a_polynomial_walls_net_is_ruled_between_its_offset_rows() {
         assert!(placed.bound() <= 4.0 * aim, "{}", placed.bound());
         net_within(&placed);
         // a window: its own rows at its own heights
-        let over =
-            scx_num::extent2d::Extent2d::from_bounds(0.3, hs.min() + 0.25, 0.8, hs.max() - 0.5)
-                .unwrap();
+        let over = Extent2d::from_bounds(0.3, hs.min() + 0.25, 0.8, hs.max() - 0.5).unwrap();
         let (net, b) = s.fit_over(&over, aim).unwrap();
         assert_eq!(net.degree(ParamAxis::U), degree);
         assert_eq!(net.domain(), over);
@@ -767,6 +766,144 @@ fn a_smoothly_closed_generators_wall_closes_across_its_seam() {
     assert_eq!(open.net().period(ParamAxis::U), None);
 }
 
+/// A closed wall of a period with no exact double, 1.1, read up to `2^36 + 1` turns away either
+/// way (t2 1294B): the point, the jet and the wall's line reduce the parameter as the certified
+/// projections do ([`ParamDomain::wrapped`]), so each lies in the projection about its parameter.
+/// `u - turns * 1.1` in `f64` was off by the product's rounding, 2e-5 at the farthest.
+#[test]
+fn a_closed_walls_far_turns_are_read_as_they_are_enclosed() {
+    let k = vec![0.0, 0.0, 0.0, 0.275, 0.55, 0.825, 1.1, 1.1, 1.1];
+    let k = KnotVector::new(2, k).unwrap();
+    let pts = [
+        [0.5, 0.5],
+        [0.0, 1.0],
+        [-1.0, 0.0],
+        [0.0, -1.0],
+        [1.0, 0.0],
+        [0.5, 0.5],
+    ];
+    let pts = pts.map(|[x, y]| [x, y, 0.0]).to_vec();
+    let g = Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()));
+    let sides = [Approach::Above; 2];
+    for slope in [0.0, 0.05] {
+        let s = wall(&g, ext(0.0, 1.1), slope, 1.0).unwrap();
+        let (turn, surf) = (s.domain().u, crate::Surface::from(s.clone()));
+        assert_eq!(turn.period(), Some(1.1));
+        for turns in [1.0, 2.0, 7.0, 4097.0, 68_719_476_737.0] {
+            for turns in [turns, -turns] {
+                for at in [0.125, 0.3, 0.7, 1.0] {
+                    let u = turns * 1.1 + at;
+                    let uv = Point2::new(u, 0.5);
+                    let far = s.jet::<2>(uv, sides);
+                    // the same place on the wall's own turn, to the bit, derivatives and all
+                    let own = turn.turned_to(u, turn.turns(u).unwrap());
+                    let near = s.jet::<2>(Point2::new(own, 0.5), sides);
+                    let line = s.wall_line::<2>(u, Approach::Above).unwrap();
+                    let line = s.jet_on_line::<2>(&line, 0.5).unwrap();
+                    for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1), (2, 0)] {
+                        assert_eq!(far.get(i, j), near.get(i, j), "{u} ({i}, {j})");
+                        assert_eq!(far.get(i, j), line.get(i, j), "{u} ({i}, {j})");
+                    }
+                    let p = s.point(uv).to_vec();
+                    // the box of the one parameter and its neighbour
+                    let e = Extent2d::from_bounds(u, 0.4, u.next_up(), 0.6).unwrap();
+                    assert!(surf.box_over(e).unwrap().contains_point(s.point(uv), 1e-15));
+                    for d in [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.6, 0.8]] {
+                        let d = Vec3::new(d[0], d[1], 0.0);
+                        let r = surf.along(d, e).unwrap();
+                        let [su, sv] = [(1, 0), (0, 1)].map(|(i, j)| far.get(i, j).unwrap());
+                        for (r, x) in [(r.range, p), (r.du, su), (r.dv, sv)] {
+                            let x = x.dot(d);
+                            assert!(r.lo - 1e-14 <= x && x <= r.hi + 1e-14, "{u}: {r:?} {x}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Row PF8949: past its generator's knots a wall that closes is its own turn again, as its
+/// domain's period says and as the pin's `EvalSurface::wrap` reads a closed spline: the point,
+/// the jet and every enclosure. The closed quadratic's last span runs on through
+/// `(0.359375, 0.625)` at `u = 1.125`, off the whole curve; its first span is at
+/// `(0.375, 0.609375)` there.
+#[test]
+fn a_closed_walls_every_turn_is_its_own() {
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 1.0]).unwrap();
+    let pts = [
+        [0.5, 0.5],
+        [0.0, 1.0],
+        [-1.0, 0.0],
+        [0.0, -1.0],
+        [1.0, 0.0],
+        [0.5, 0.5],
+    ];
+    let pts = pts.map(|[x, y]| [x, y, 0.0]).to_vec();
+    let g = Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()));
+    let s = wall(&g, ext(0.0, 1.0), 0.0, 1.0).unwrap();
+    assert!(draft(&s).closes());
+    let sides = [Approach::Above; 2];
+    let near = |a: Vec3, b: Vec3| (a - b).length() < 1e-12;
+    let p = s.point(Point2::new(1.0 + 1.0 / 32.0, 0.5));
+    assert!(
+        near(p.to_vec(), s.point(Point2::new(1.0 / 32.0, 0.5)).to_vec()),
+        "{p:?}"
+    );
+    for slope in [0.0, 0.05] {
+        let s = wall(&g, ext(0.0, 1.0), slope, 1.0).unwrap();
+        let surf = crate::Surface::from(s.clone());
+        for i in 0..32 {
+            // never a knot, where the sides differ
+            let u = (f64::from(i) + 0.5) / 32.0;
+            for m in [-2.0, -1.0, 1.0, 3.0] {
+                let (own, far) = (Point2::new(u, 0.5), Point2::new(u + m, 0.5));
+                let (a, b) = (s.jet::<2>(own, sides), s.jet::<2>(far, sides));
+                for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1), (2, 0)] {
+                    let (a, b) = (a.get(i, j).unwrap(), b.get(i, j).unwrap());
+                    assert!(near(a, b), "{u} {m} ({i}, {j}): {a:?} {b:?}");
+                }
+                // a box about the place, and one across the seam beside it
+                for (lo, hi) in [(u + m - 0.01, u + m + 0.01), (u + m - 0.6, u + m + 0.6)] {
+                    let e = Extent2d::from_bounds(lo, 0.4, hi, 0.6).unwrap();
+                    let own = s.point(own);
+                    let b = surf.box_over(e).unwrap();
+                    assert!(b.contains_point(own, 1e-12), "{lo} {hi}: {b:?} {own:?}");
+                    let d = Vec3::new(0.6, 0.8, 0.0);
+                    let r = surf.along(d, e).unwrap().range;
+                    let at = own.to_vec().dot(d);
+                    assert!(
+                        r.lo - 1e-12 <= at && at <= r.hi + 1e-12,
+                        "{lo} {hi}: {r:?} {at}"
+                    );
+                }
+            }
+        }
+        // its pieces a turn past either end
+        let w = draft(&s);
+        let lines = w.pieces();
+        assert_eq!(lines.len(), 13);
+        for piece in lines.windows(2) {
+            let u = 0.75 * piece[0] + 0.25 * piece[1];
+            let j = w
+                .partials_over_piece::<2>((piece[0], piece[1]), Ivl::from(u), Ivl::from(0.5))
+                .unwrap();
+            let want = s.jet::<2>(Point2::new(u.rem_euclid(1.0), 0.5), sides);
+            for (a, b) in [(0, 0), (1, 0), (2, 0)] {
+                let (got, want) = (j.get(a, b).unwrap(), want.get(a, b).unwrap().to_array());
+                for (x, y) in got.iter().zip(want) {
+                    assert!(x.lo - 1e-10 <= y && y <= x.hi + 1e-10 && x.hi - x.lo < 1e-6);
+                }
+            }
+        }
+        // one turn is the whole wall: nothing to extend, and nothing past it
+        let past = Extent2d::from_bounds(0.5, 0.0, 1.25, 1.0).unwrap();
+        assert!(s.extended(past).unwrap().is_none());
+        let twice = Extent2d::from_bounds(0.0, 0.0, 1.25, 1.0).unwrap();
+        assert!(s.extended(twice).is_err());
+    }
+}
+
 /// Row SD37: the fold check reads the generator once (a NURBS generator by its own interval
 /// jet). On the parabola `G(u) = (2u - 1, (2u - 1)^2)` (`G' = (2, 4 (2u - 1))`,
 /// `G'' = (0, 8)`, `G''' = 0`), the quantities are `|c|^2 = 4 + 16 (2u - 1)^2` with
@@ -775,7 +912,6 @@ fn a_smoothly_closed_generators_wall_closes_across_its_seam() {
 /// its value at every sample of the box (within the closed forms' rounding).
 #[test]
 fn the_fold_checks_quantities_are_the_closed_forms() {
-    use scx_num::interval::Ivl;
     let w = DraftWall::new(
         &parabola(),
         ext(0.0, 1.0),
@@ -822,7 +958,6 @@ fn the_fold_checks_quantities_are_the_closed_forms() {
 /// side's piece holds its own side's.
 #[test]
 fn a_piece_encloses_the_walls_partials() {
-    use scx_num::interval::Ivl;
     use scx_num::jet::SurfaceJet;
 
     let bent = {
@@ -898,8 +1033,6 @@ fn a_piece_encloses_the_walls_partials() {
 /// share. The generator is three straight runs of slopes 0, 1/8 and -1/4.
 #[test]
 fn a_piece_one_unit_wide_is_read_on_its_own_formula() {
-    use scx_num::interval::Ivl;
-
     let e = f64::EPSILON;
     let (k1, k2) = (1.0 + e, 1.0 + 2.0 * e);
     assert_eq!(k1 + (k2 - k1) / 2.0, k2);
