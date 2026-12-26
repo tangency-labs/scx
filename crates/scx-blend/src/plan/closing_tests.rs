@@ -246,7 +246,7 @@ fn planned(body: &Brep, edges: Vec<EdgeId>, proofs: Proofs) -> Result<Plan, Plan
         tolerance(),
         &mut Budget::unlimited(),
         &Stop::new(),
-        proofs,
+        proofs.into(),
     )
 }
 

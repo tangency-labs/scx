@@ -316,6 +316,7 @@ impl Tacnode {
             *out = foot;
         }
         Ok(Some(TouchEnd {
+            bend: None,
             point: self.star,
             uv,
             err: self.reach,
@@ -324,6 +325,7 @@ impl Tacnode {
             chart: None,
             crossed: 0,
             owes: false,
+            along: None,
         }))
     }
 }

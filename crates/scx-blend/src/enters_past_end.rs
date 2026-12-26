@@ -32,7 +32,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError};
 
 use crate::TraceError;
-use crate::chain::read;
+use crate::link_edge::LinkEdge;
 
 /// The most side edges followed from an end (the pin's `MAX_HOPS`).
 const MAX_HOPS: usize = 8;
@@ -52,30 +52,23 @@ const SEAM_COS: f64 = 1.0 - 1.0e-4;
 /// Those of reading the edge ([`read`]), the budget's and the stop's.
 pub(crate) fn rail_middle(
     body: &Brep,
-    e: EdgeId,
+    e: &LinkEdge<'_>,
     face: FaceId,
     r: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, TraceError> {
-    let Some(edge) = body.edge(e) else {
-        return Ok(None);
-    };
     let plane = |f: FaceId| {
         body.face(f)
             .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
     };
-    let EdgeShape::Curve {
-        curve: Curve::Line(_),
-        interval,
-    } = edge.shape()
-    else {
+    let (Ok((Curve::Line(_), [start, end])), Some(ends)) = (e.curve(body), e.vertices(body)) else {
         return Ok(None);
     };
-    if !edge.fins().all(|f| plane(f.face)) {
+    if !e.faces(body).into_iter().all(plane) {
         return Ok(None);
     }
-    let at = read(body, e, interval.mid(), budget, stop)?;
+    let at = e.read(body, f64::midpoint(start, end), budget, stop)?;
     let Some(k) = at.faces.iter().position(|&f| f == face) else {
         return Ok(None);
     };
@@ -84,7 +77,6 @@ pub(crate) fn rail_middle(
     // the ball between two planes at the angle `a` touches each `r / tan(a / 2)` from the edge
     let cos = b0.dot(b1);
     let off = r * ((1.0 + cos) / (1.0 - cos)).sqrt();
-    let ends = [edge.start(), edge.end()];
     let [p0, p1] = ends.map(scx_brep::Vertex::point);
     let Some(along) = (p1 - p0).normalized() else {
         return Ok(None);
@@ -95,8 +87,8 @@ pub(crate) fn rail_middle(
     };
     let rail = Plane::new(frame);
     let mut reach = [0.0; 2];
-    for (slot, v) in reach.iter_mut().zip(ends) {
-        let Some(p) = first_reach(body, e, v.id(), face, &rail, budget, stop)? else {
+    for ((slot, v), side) in reach.iter_mut().zip(ends).zip(e.edges()) {
+        let Some(p) = first_reach(body, side, v.id(), face, &rail, budget, stop)? else {
             return Ok(None);
         };
         *slot = (p - p0).dot(along);
@@ -130,7 +122,7 @@ pub(crate) fn rail_middle(
     let middle = f64::midpoint(from, to);
     let on = p0 + into * off + along * middle;
     match scx_bodyq::face_contains(body, face, on, budget, stop) {
-        Ok(true) => Ok(Some(interval.min() + middle / long * interval.length())),
+        Ok(true) => Ok(Some(start + middle / long * (end - start))),
         Err(scx_bodyq::BodyqError::Cancelled) => Err(TraceError::Stopped),
         Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
             Err(TraceError::Exhausted(scx_num::budget::Exhausted { limit }))

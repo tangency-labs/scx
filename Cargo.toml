@@ -45,6 +45,7 @@ members = [
     "crates/scx-deform",
     "crates/scx-step",
     "crates/scx-iges",
+    "crates/scx-qif",
     "crates/scx-frames",
     "crates/scx-cadir",
     "crates/scx-cadir-model",
@@ -76,7 +77,8 @@ members = [
 # their own workspaces too, so the interpreter and the window crates stay out of this lock file
 # and build; nothing here depends on them. Its solidcore comparison (`crates/scx-lab-pin`,
 # PF5730) links the pin, so it is a workspace of its own as well.
-exclude = ["crates/scx-pin-record", "crates/scx-bench", "crates/scx-lab", "crates/scx-lab-view", "crates/scx-lab-pin", ".scx-pin"]
+# The fuzz targets (`crates/scx-fuzz`) run on a schedule, never in a build of this workspace.
+exclude = ["crates/scx-pin-record", "crates/scx-bench", "crates/scx-lab", "crates/scx-lab-view", "crates/scx-lab-pin", "crates/scx-fuzz", ".scx-pin"]
 # scx-difftest is built only when asked for (`-p scx-difftest`).
 default-members = [
     "crates/scx-num",
@@ -122,6 +124,7 @@ default-members = [
     "crates/scx-deform",
     "crates/scx-step",
     "crates/scx-iges",
+    "crates/scx-qif",
     "crates/scx-frames",
     "crates/scx-cadir",
     "crates/scx-cadir-model",

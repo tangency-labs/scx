@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "field-document"
+edition = "2024"
+version = "0.1.0"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+scx-field = { path = "../../crates/scx-field" }
+scx-field-eval = { path = "../../crates/scx-field-eval" }
+scx-field-mesh = { path = "../../crates/scx-field-mesh" }
+scx-num = { path = "../../crates/scx-num" }

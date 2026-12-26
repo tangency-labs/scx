@@ -436,12 +436,14 @@ fn same_incidence(made: &Brep, cut: &Brep, of: &str) {
 /// The seam the ball gets back touches the rim of the flat that stays, or passes it by less than
 /// the tolerance or a little more, to either side. The body is the one the flat alone cuts, with
 /// a vertex where they touch and two where they cross. The touch had none, and two roots 0.016 mm
-/// apart were passed over. `k` is the depth in half tolerances. (A little deeper than 2 the flat
-/// alone is not cut: the subtraction fails.)
+/// apart were passed over. `k` is the depth in half tolerances: past 2 the two cross, or miss each
+/// other (PF8530).
 #[test]
 fn a_seam_that_touches_the_other_flat_s_rim_in_the_gap_is_cut_as_by_that_flat_alone() {
     let a = half_angle(9.5).to_radians();
-    for k in [-40.0, -3.0, -1.0, -0.1, 0.0, 0.1, 1.0, 2.0, 40.0] {
+    for k in [
+        -40.0, -3.0, -2.1, -1.0, -0.1, 0.0, 0.1, 1.0, 2.0, 2.1, 3.0, 40.0,
+    ] {
         let (sn, cs) = fmath::sin_cos(a - k * 1e-5 / (2.0 * R));
         for side in [1.0, -1.0] {
             for tilt in [0.0, 0.6] {

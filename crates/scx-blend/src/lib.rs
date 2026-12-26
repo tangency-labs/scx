@@ -80,6 +80,9 @@
 mod apart;
 mod asked_rail;
 mod ball_crease;
+mod ball_ends;
+mod ball_filled;
+mod ball_seam;
 pub(crate) mod band_cut;
 mod blended_fans;
 mod capped_foot;
@@ -96,6 +99,7 @@ mod cone_flat;
 mod cone_join;
 mod cone_wall;
 mod corner;
+mod corner_face;
 mod crease;
 mod crease_end;
 mod crease_net;
@@ -108,9 +112,11 @@ mod delete_later;
 mod edge_reach;
 mod end_face;
 mod end_fits;
+mod end_notes;
 mod end_read;
 mod end_sheet;
 mod end_tight;
+mod ends_shown;
 mod enters_past_end;
 mod error;
 mod far_edge;
@@ -120,6 +126,7 @@ mod fit;
 pub mod fit_search;
 mod flat;
 mod flat_corner;
+mod flat_end;
 mod foot;
 mod free_cap;
 mod geom;
@@ -140,6 +147,8 @@ mod law_hole;
 mod law_split;
 mod law_turn;
 mod leave;
+mod link_edge;
+mod made_corner;
 mod made_merge;
 mod meridian;
 mod mixed;
@@ -157,10 +166,13 @@ mod outline;
 mod overflow;
 mod own_plane;
 mod own_splits;
+mod own_turn;
+mod passed_strip;
 mod past_ends;
 mod past_opening;
 mod past_part;
 mod past_voids;
+mod patched_corners;
 mod pieces;
 mod pinched_wall;
 mod plan;
@@ -187,6 +199,7 @@ mod setback;
 mod short_box;
 mod short_seam;
 mod side_strip;
+mod side_trim;
 mod size;
 mod split_back;
 mod split_support;
@@ -208,9 +221,11 @@ mod touching_faces;
 mod trace;
 mod turn;
 mod turned_back;
+mod turned_wall;
 mod turns_passed;
 mod two_distance;
 mod unroll;
+mod used_up;
 mod vertex_chamfer;
 mod wedge;
 mod whole_rim;
@@ -218,26 +233,30 @@ mod whole_rim;
 pub use band_cut::BAND_CUT_BASIS;
 pub use capped_foot::{CappedFootError, FootPart};
 pub use carried::{
-    CarriedFace, CarryError, LEAN, SQUARE, carried_faces, past_edge_outline, plane_face_survives,
-    rolled_off_other_face, slab_outline,
+    BehindOther, CarriedFace, CarryError, LEAN, OtherTurns, SQUARE, behind_other, carried_faces,
+    past_edge_outline, plane_face_survives, rolled_off_other_face, slab_outline,
 };
 pub use chain::{Chain, Link, seam_continuation, sides};
 pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
-    BlendOptions, ChamferCorner, CornerAt, CornerChoice, CornerError, CornerEvent, CornerRoute,
-    CrossingMiss, EdgeOverflow, EdgeSetback, EdgeTurn, Fallback, LeastSetback, LeastSetbackError,
-    MixedChamfers, NamedFit, Order2Fill, SetBack, SetbackError, SetbackStyleWhy, SetbackWhy,
-    SweptRefusal, TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback,
-    patch_sphere, setbacks, vertex_least_setback,
+    BlendOptions, ChamferCorner, ChamfersMeet, CornerAt, CornerChoice, CornerError, CornerEvent,
+    CornerRoute, CrossingMiss, EdgeExtension, EdgeOverflow, EdgeSetback, EdgeTurn, EndPickWhy,
+    Fallback, LeastSetback, LeastSetbackError, MixedChamfers, MixedPatch, NamedFit, Order2Fill,
+    SetBack, SetbackError, SetbackStyleWhy, SetbackWhy, SurfaceExtension, SweptRefusal, TakenWhole,
+    TurnChoice, TurnKind, WallFoot, classify, least_setback, patch_sphere, setbacks,
+    vertex_least_setback,
 };
 pub use crease::CreaseError;
 pub use crease_sheet::{CreaseSheet, Inside, Lies, SheetFace, crease_sheet};
 pub use delete_later::delete_faces_past_later_round;
 pub use end_face::EndFaceStep;
+pub use end_notes::{ends_by_choice, ends_that_follow};
+pub use ends_shown::{EndsShown, Kept, ends_shown};
 pub use error::{PlanError, TraceError};
 pub use fill::{FillError, FillMade, GraphMade, SetbackFill, TooShortWhy, g1_scale, setback_fill};
 pub use fill_past_rim::{FillPastRim, FillPastRimError, RimBound, Unplanned, fill_past_rim};
 pub use fit::FIT_BASIS;
+pub use flat_end::{FlatEnd, flat_ends, with_flat_ends};
 pub use foot::Unread;
 pub use geom::{
     BlendFace, CapPiece, Crest, FaceEnd, FaceRail, FarCut, GeomError, Lens, NextValley, Rib,
@@ -245,12 +264,13 @@ pub use geom::{
 };
 pub use groove_tip::GrooveTipError;
 pub use insert::{
-    Blended, CornerPickWhy, EdgeRoll, FitSite, InsertError, MadeBlend, MadeFace, MadeFill, NoItems,
+    Blended, CornerPickWhy, EdgeRoll, FitSite, InsertError, MadeBlend, MadeFace, NoItems,
     OverOpeningWhy, RollRefusedWhy, RunOutWhy, SwallowedWhy, blend, blend_step, blend_with,
 };
 pub use keep_features::KeepError;
 pub use kept::kept;
 pub use leave::{Leave, leaves};
+pub use made_corner::{CornerShape, MadeCorner};
 pub use made_merge::OneNet;
 pub use mixed::{
     ConcaveNxNStep, ConvexNxNStep, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint,
@@ -259,9 +279,13 @@ pub use mixed::{
 pub use open_corners::{Hole, HoleEdge, OpenBlended, OpenError, blend_open};
 pub use overflow::{NoRoomWhy, OverflowPlan, Roll, RollWhy, SeamsHeld, WallCause, plan_overflow};
 pub use past_voids::Voids;
+pub use patched_corners::{
+    BlendPatched, CornerPatch, CornerPatchSpec, JumpBasis, PatchedError, ReportedJump, ShortCorner,
+    blend_patched, blend_patched_sizes,
+};
 pub use pieces::EdgePieces;
 pub use plan::{
-    Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
+    Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, Reads, plan,
     plan_across_seams, plan_under,
 };
 pub use planar_fill::PlanarFillRefusal;

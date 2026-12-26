@@ -12,7 +12,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
@@ -22,8 +22,10 @@ use crate::error::SsiError;
 use crate::general::{Branch, End, Ends, Rim, RimCrossing, Traced, intersect_crossing_under};
 
 use super::super::by_arms;
-use super::super::loops::{Judged, Seed, Side, Site};
-use super::super::march::{Rule, march};
+use super::super::loops::{Held, Judged, Seed, Side, Site};
+use super::super::march::{
+    ArmSight, Going, Marched, Rule, Unmet, arms_of, by_each_arm, march, search,
+};
 use super::super::touch_end::{AtRim, Strip, TouchEnd, owing, stated_node, touch_end};
 
 const RES: f64 = 1e-6;
@@ -167,7 +169,10 @@ fn a_square_in_a_stated_node_s_disc_is_the_node_s_once_its_pair_is() {
         let (uv, space) = part(&a, &b, [off, 0.0], half);
         t.takes([&a, &b], uv, space, t.point + Vec3::X * off, size)
     };
-    assert_eq!(judged(&t, 0.8 * r, 0.05 * r, 0.05 * r), Judged::Node);
+    assert_eq!(
+        judged(&t, 0.8 * r, 0.05 * r, 0.05 * r),
+        Judged::Node(Held::Whole)
+    );
     assert_eq!(judged(&t, 0.8 * r, 0.5 * r, 0.05 * r), Judged::Halve);
     assert_eq!(judged(&t, 0.8 * r, 0.05 * r, 0.3 * r), Judged::Refused);
     let (_, cut) = node(-0.8 * r);
@@ -371,6 +376,7 @@ fn met_pair(
         res.approx(),
         false,
         proofs,
+        super::super::SideReach::Half,
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -790,6 +796,198 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
         let refused = marched(&[one], true);
         assert_eq!(refused, Err(SsiError::NodeArms { at: t.point }));
     }
+
+    // Gone on with, with nothing more or with a start in the disc, the end keeps its two arms and
+    // is not asked for them again.
+    let go = |seeds: &[Seed], from: Option<Going<'_>>| {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let end = [TouchEnd {
+            owes: true,
+            held: 1e-4,
+            ..t
+        }];
+        let (rule, aim) = (Rule::CERTIFIED, Some(Length::from_mm(RES)));
+        let (s, e) = ([&a, &b], [&ae, &be]);
+        search(
+            s,
+            e,
+            seeds,
+            &[],
+            &[],
+            &end,
+            RES,
+            RES,
+            aim,
+            None,
+            false,
+            rule,
+            from,
+            true,
+            &mut budget,
+            &stop,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"))
+    };
+    for more in [&[][..], &[seed(0.0, 5e-5, Side::VHigh)][..]] {
+        let (marched, walked) = go(&[up, back], None);
+        assert_eq!(marched.by_each, [t.point]);
+        let from = Going {
+            marched,
+            walked: walked.unwrap_or_default(),
+            held: &[],
+            within: &[],
+            lost: &[],
+            unread: &[],
+        };
+        let (on, _) = go(more, Some(from));
+        assert_eq!((on.branches.len(), on.by_each), (2, vec![t.point]));
+    }
+
+    // Matched at the disc's rim, an arm is still held as far as it was read outside: a branch that
+    // ends short of a place beyond the disc lacks it, and an answer finished so is refused.
+    let end = TouchEnd {
+        owes: true,
+        held: 1e-4,
+        ..t
+    };
+    let (s, e) = ([&a, &b], [&ae, &be]);
+    let arms = arms_of(s, e, &end, RES).unwrap_or_else(|| panic!("no arms"));
+    let lacks = |m: &Marched| {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let rims: Option<Vec<Vec<AtRim>>> = (m.branches.iter())
+            .map(|b| b.crosses(end.point, end.held))
+            .collect();
+        let rims = rims.unwrap_or_else(|| panic!("no crossings")).concat();
+        let one_each = by_each_arm(s, e, &end, &rims, RES, &mut budget, &stop);
+        assert!(one_each && m.by_each == [end.point]);
+        m.unmet(s, &end, &arms, RES, None, &mut budget, &stop)
+            .unwrap_or_else(|e| panic!("{e:?}"))
+    };
+    let (mut m, _) = go(&[up, back], None);
+    let whole = lacks(&m);
+    assert_eq!(whole, Unmet::default());
+    assert_eq!(m.settle_arms(&[(end, whole)]), Ok(()));
+    let node = (m.nodes.iter())
+        .position(|n| (n.point - end.point).length() <= RES)
+        .unwrap_or_else(|| panic!("no node"));
+    let along_y = (m.branches.iter())
+        .position(|b| b.curve.points().iter().all(|p| (p[0] - 3.0).abs() < 1e-5))
+        .unwrap_or_else(|| panic!("no arm along y"));
+    // The places are 8e-6 out and each twice as far as the last.
+    for (short, missed) in [(0.002, 0.002_048), (0.005, 0.008_192)] {
+        let to = vec![[3.0, 2.0, 0.0], [3.0, 2.0 + short, 0.0]];
+        m.branches[along_y] = line(to, [End::Node(node), ON_SIDE], &m.branches[along_y]);
+        let state = lacks(&m);
+        let [(at, _)] = state.lost[..] else {
+            panic!("{short}: {state:?}");
+        };
+        let off = (at - Point3::new(3.0, 2.0 + missed, 0.0)).length();
+        assert!(off < 1e-9, "{short}: {at:?}");
+        let refused = SsiError::Unresolved {
+            at: end.point,
+            size: Length::from_mm(end.err),
+        };
+        assert_eq!(m.settle_arms(&[(end, state)]), Err(refused));
+    }
+}
+
+/// The saddle a fifth of the resolution past the ground: each curve leaves the ground beside the touch,
+/// 7e-4 from it, and is carried on to it from a vertex outside the disc. A place between the two lies
+/// off that span and over the strip proved for it, and is the span's; not where the branch ends short
+/// of the strip's start.
+#[test]
+fn a_place_on_the_way_into_the_disc_is_the_carried_span_s() {
+    let up: f64 = -2e-7;
+    let ([a, b], [ae, be], t) = half_ground(up);
+    let end = TouchEnd { owes: true, ..t };
+    assert!(t.held > 0.0 && t.crossed == 2, "{t:?}");
+    let (sin, cos) = scx_num::fmath::sin_cos(30_f64.to_radians());
+    let seed = |x: f64, y: f64, site: Site| {
+        let uv = [
+            Point2::new(cos * x + sin * y, cos * y - sin * x),
+            Point2::new(0.5 * (1.0 + x), 0.5 * (1.0 + y)),
+        ];
+        Seed::found(Point3::new(3.0 + x, 2.0 + y, 0.0), uv, site)
+    };
+    let on = |surface: usize, side: Side| Site::Edge { surface, side };
+    let r = (-up / (sin * cos)).sqrt();
+    let seeds = [
+        seed(-up, 1.0, on(1, Side::VHigh)),
+        seed(-1.0, up, on(1, Side::ULow)),
+        seed(r * cos, r * sin, on(0, Side::VLow)),
+        seed(-r * cos, -r * sin, on(0, Side::VLow)),
+    ];
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let (s, e) = ([&a, &b], [&ae, &be]);
+    let (rule, aim) = (Rule::CERTIFIED, Some(Length::from_mm(RES)));
+    let ends = [end];
+    let mut m = march(
+        s,
+        e,
+        &seeds,
+        &[],
+        &[],
+        &ends,
+        RES,
+        RES,
+        aim,
+        None,
+        false,
+        rule,
+        &mut budget,
+        &stop,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!((m.branches.len(), m.ways.len()), (2, 2));
+    let arms = arms_of(s, e, &end, RES).unwrap_or_else(|| panic!("no arms"));
+    let mut of = |m: &Marched, arms: &[ArmSight]| {
+        m.unmet(s, &end, arms, RES, None, &mut budget, &stop)
+            .unwrap_or_else(|e| panic!("{e:?}"))
+    };
+    assert_eq!(of(&m, &arms), Unmet::default());
+    // Without its strips the answer would lack a place: they are what settles it.
+    let ways = core::mem::take(&mut m.ways);
+    let without = of(&m, &arms).lost;
+    m.ways = ways;
+    let over = without.first().unwrap_or_else(|| panic!("none lost")).0;
+    // Another sheet of either surface that comes back over the strip or the disc, with a meeting
+    // there on no branch: it has the same place across, and other parameters.
+    let own = (arms.iter().flat_map(|a| &a.places))
+        .find(|p| p.point == over)
+        .unwrap_or_else(|| panic!("no place at {over:?}"));
+    let rise = 0.1 * (over - end.point).length();
+    for (point, uv) in [
+        (over + Vec3::Z * rise, own.uv),
+        (end.point + Vec3::Z * (0.5 * t.held), end.uv),
+    ] {
+        let mut meets = |uv: [Point2; 2]| {
+            let mut other = arms.clone();
+            let place = (other.iter_mut().flat_map(|a| &mut a.places))
+                .find(|p| p.point == over)
+                .unwrap_or_else(|| panic!("no place at {over:?}"));
+            (place.point, place.uv) = (point, uv);
+            of(&m, &other)
+        };
+        assert_eq!(meets(uv), Unmet::default(), "on the proved sheets");
+        for k in 0..2 {
+            let mut far = uv;
+            far[k] += Vec2::new(0.4, 0.0);
+            assert_eq!(meets(far).lost, [(point, far)], "{k}");
+        }
+    }
+    let mut lacks = |m: &Marched| of(m, &arms);
+    let node = (m.nodes.iter())
+        .position(|n| (n.point - end.point).length() <= RES)
+        .unwrap_or_else(|| panic!("no node"));
+    let along_y = (m.branches.iter())
+        .position(|b| b.curve.points().iter().any(|p| p[1] > 2.5))
+        .unwrap_or_else(|| panic!("no arm along y"));
+    let to = vec![[3.0, 2.0, 0.0], [3.0, 2.0 + 1.05 * t.held, 0.0]];
+    m.branches[along_y] = line(to, [End::Node(node), ON_SIDE], &m.branches[along_y]);
+    let state = lacks(&m);
+    assert_eq!(state.lost.len(), 1, "{state:?}");
+    let (at, _) = state.lost[0];
+    assert!((at - end.point).length() > t.held && at.y > 2.0, "{at:?}");
 }
 
 /// Where squares were left to the end, a march whose curve then has no certificate still owes the end its

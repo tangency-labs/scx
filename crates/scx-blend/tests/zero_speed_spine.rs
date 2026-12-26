@@ -376,6 +376,35 @@ fn a_curved_edge_with_no_speed_at_an_end_rounds_as_its_arc() {
     }
 }
 
+/// Row `PF9545`: the same at sizes where the last station before the still end, and the foot at the
+/// end on its face's boundary, fall otherwise by rounding. Of 160 sizes from 0.03 to 4.8, 95 of the
+/// 320 rounds were refused as running out and 2 stalled beside the end. The volume as above:
+/// `(1 - pi/4) r^2` swept a quarter turn at its centroid's radius `ARC - r + (r/6) / (1 - pi/4)`.
+#[test]
+fn a_still_ended_arc_rounds_at_every_size() {
+    let plain = pie();
+    let ends = [Point3::new(ARC, 0.0, SIDE), Point3::new(0.0, ARC, SIDE)];
+    let g = edge_at(&plain, ends[0], ends[1]);
+    let corner = 1.0 - std::f64::consts::FRAC_PI_4;
+    let quarter = std::f64::consts::FRAC_PI_4 * ARC * ARC * SIDE;
+    for still in [Still::Start, Still::End] {
+        let b = still_arc(&plain, g, still);
+        let g = edge_at(&b, ends[0], ends[1]);
+        for r in [0.3, 3.0, 3.21, 3.48, 3.66, 3.81, 3.96, 4.17, 4.35, 4.8] {
+            let round = corner * r * r * std::f64::consts::FRAC_PI_2 * (ARC - r + r / 6.0 / corner);
+            takes_from(
+                &b,
+                quarter,
+                g,
+                Size::Radius(mm(r)),
+                Section::Circle,
+                round,
+                &format!("{r} {still:?}"),
+            );
+        }
+    }
+}
+
 /// As [`takes`], from a body of volume `whole`.
 fn takes_from(
     body: &Brep,

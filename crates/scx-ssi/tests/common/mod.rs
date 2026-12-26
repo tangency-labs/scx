@@ -68,6 +68,7 @@ pub fn tframe(f: &Frame, sense: Sense) -> ta::Frame {
 }
 
 /// The surface, its testkit form and its extent in STEP's `u` and `v`.
+#[derive(Clone)]
 pub struct Side {
     pub surface: Surface,
     pub kind: SurfaceKind,

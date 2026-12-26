@@ -212,11 +212,15 @@ fn a_loop_through_two_knife_tips_rounds_as_the_pin_does() {
 /// the closed loop `y^2 = 22.01 - 20.2 z` on the sphere of radius 19 and the cylinder of
 /// radius 21, so the round exists, and scx builds it at the opening's volume
 /// ([`opened_volume`], 29812.248).
+///
+/// Within 1e-3 mm³, a fixed limit. It was 1e-6, which this one size met
+/// (7e-9) by where its links were cut; cut square to the path (row `PF8471`) it is 1.3e-4 off, as
+/// 6.5 and 7 were before and are.
 #[test]
 fn a_loop_through_two_knife_tips_rounds_past_the_cylinder_seam() {
     let body = cut();
     let (v, truth) = (rounded(&body, 6.0), opened_volume(6.0));
-    assert!((v - truth).abs() < 1e-6, "{v} != {truth}");
+    assert!((v - truth).abs() < 1e-3, "{v} != {truth}");
 }
 
 /// The loop rounded at radius `r`, the body checked clean: its volume, and how far that may
@@ -558,6 +562,97 @@ fn the_round_at_8_is_the_same_sampled() {
     assert!((v - truth).abs() <= bar, "{v} != {truth} within {bar}");
 }
 
+/// Row `PF8471`: with the sphere's seam 15 to 45 degrees off -X its vertex lies beside a knife
+/// tip, where the wedge is thin and the ball stands far off: 24 from the vertex at 6 with the seam
+/// at 135 degrees, past the edge's centre of curvature. In the plane square to the edge that ball
+/// runs back along its path as the plane goes on, and both links' runs to it were refused (`Rail`
+/// at 6, `EndBall` at 7, `Folds` at 3 to 4.5 with the seam at 150). A joint of a link whose edge's
+/// planes fold is cut square to the path. The round is the opening in both modes, as with every
+/// other seam.
+#[test]
+fn the_round_does_not_depend_on_a_seam_beside_a_knife_tip() {
+    let places = [135.0, 225.0].map(|turn| (turn, [6.0, 7.0]));
+    let nearer = [150.0, 210.0].map(|turn| (turn, [3.0, 4.5]));
+    for (turn, sizes) in places.into_iter().chain(nearer) {
+        rounds_to_the_opening_in_both_modes(turn, &sizes);
+    }
+}
+
+/// Row `PF8471`: with the sphere's seam at 120 or 240 degrees the long link runs over a knife tip
+/// well inside it. At 5 the ball at one end of it stands so far off that the edge's curvature
+/// asks for the fold test along the whole link, which read one place, its middle, 20 from the
+/// tip: under Sample the edge's own planes were taken and folded at the tip.
+#[test]
+fn a_fold_at_a_tip_away_from_the_link_s_middle_is_found() {
+    for turn in [120.0, 240.0] {
+        rounds_to_the_opening_in_both_modes(turn, &[5.0]);
+    }
+}
+
+/// Row `PF8471`: at 5.75 with the sphere's seam away from the tips the short link over the tip
+/// runs on the centres' path from one of the cylinder's seam vertices to the other. Ended in the
+/// edge's planes there, off that path, it turned at its last step and was refused (`Folds` at t
+/// 53.2 of 54.8) at most seams, by where the step fell.
+#[test]
+fn a_run_on_the_centres_path_does_not_turn_at_its_last_step() {
+    rounds_to_the_opening_in_both_modes(90.0, &[5.75]);
+}
+
+/// Row `PF8747`: 0.01 short of the largest ball, with the sphere's seam at 45 or 135 degrees. The
+/// joint's ball was followed up to its size by no less than a 4096th of it at once, a quarter of
+/// what was left there, and was lost one step short; the link was then ended in the edge's plane,
+/// which holds no ball (`Folds`). At 10.049 every seam was refused.
+#[test]
+fn a_joint_s_ball_is_followed_up_to_the_largest_that_fits() {
+    rounds_to_the_opening_in_both_modes(45.0, &[10.04, 10.049]);
+    rounds_to_the_opening_in_both_modes(135.0, &[10.04]);
+}
+
+/// Row `PF8747`: at 9.95 the short link's march came to its end with a step whose tangent stopped
+/// just short of the end's plane and whose ball stood just past it. The crossing was not seen, and
+/// the march ran round the closed path of the centres once more to the same end; the sphere's seam
+/// then left the round across two rails (`SeamUndecided`), with the seam at 60 to 300 degrees.
+#[test]
+fn a_march_ends_the_first_time_it_comes_to_its_end() {
+    rounds_to_the_opening_in_both_modes(90.0, &[9.95]);
+}
+
+/// Row `PF8747`: the two places above on the NURBS twin, promotion off.
+#[test]
+fn the_nurbs_twin_s_round_near_the_largest_ball_is_the_plain_one_s() {
+    for (turn, r) in [(45.0, 10.04), (135.0, 10.04), (225.0, 10.04), (90.0, 9.95)] {
+        let twin = nurbs_twin(&cut_with_sphere(&turned(turn, 1.0)), &[])
+            .unwrap()
+            .body;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let settings = Settings::new()
+                .with_proofs(proofs)
+                .with_geometry_promotion_disabled(true);
+            let ((v, bar), truth) = (rounded_with_bar_under(&twin, r, settings), opened_volume(r));
+            assert!(
+                (v - truth).abs() <= bar.min(1e-3),
+                "{proofs:?} seam {turn} r {r}: {v} != {truth} within {bar} and 1e-3"
+            );
+        }
+    }
+}
+
+/// [`rounds_to_the_opening`] with the sphere's seam at `turn` degrees, proved and sampled, and
+/// within 1e-3 mm³ of the opening's volume whatever accuracy the round states.
+fn rounds_to_the_opening_in_both_modes(turn: f64, sizes: &[f64]) {
+    let body = cut_with_sphere(&turned(turn, 1.0));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for &r in sizes {
+            let settings = Settings::new().with_proofs(proofs);
+            let ((v, bar), truth) = (rounded_with_bar_under(&body, r, settings), opened_volume(r));
+            assert!(
+                (v - truth).abs() <= bar.min(1e-3),
+                "{proofs:?} seam {turn} r {r}: {v} != {truth} within {bar} and 1e-3"
+            );
+        }
+    }
+}
+
 /// Row `PF7410`: the NURBS twin with promotion off, at 2 and at 8. Its centre march started from
 /// the feet of the link's middle, from which a net's search gave the centre across the hole
 /// (x -16.86 for 16.86 at 2), and every size was refused. The cylinder is a net the pin's closed
@@ -607,7 +702,9 @@ fn the_nurbs_twin_s_round_is_not_judged_by_a_ball_past_its_pole() {
 /// Row `PF8037`: the NURBS twin, promotion off, with the sphere's seam where the round's ball at the
 /// seam's vertex stands across it or on its other side: at 180 degrees the centres' march started
 /// with its foot at the wrong end of the net's domain; at 90 the joint was read from a ball that
-/// touches nothing, past the net's pole, and its link's net was not unrolled; at 270 the same.
+/// touches nothing, past the net's pole, and its link's net was not unrolled; at 270 the same. At 30
+/// (row `PF8471`) the edge's plane holds a farther ball that touches both faces too, and the joint
+/// was not cut.
 #[test]
 fn the_nurbs_twin_s_round_is_followed_over_the_sphere_s_seam() {
     let settings = Settings::new()
@@ -617,6 +714,8 @@ fn the_nurbs_twin_s_round_is_followed_over_the_sphere_s_seam() {
         (Vec3::new(-1.0, 0.0, 0.0), 7.0),
         (Vec3::Y, 8.5),
         (Vec3::new(0.0, -1.0, 0.0), 8.5),
+        (Vec3::new(0.75_f64.sqrt(), 0.5, 0.0), 6.5),
+        (Vec3::new(0.75_f64.sqrt(), 0.5, 0.0), 7.0),
     ] {
         let frame = Frame::new(Point3::ORIGIN, Vec3::Z, seam).unwrap();
         let twin = nurbs_twin(&cut_with_sphere(&frame), &[]).unwrap().body;

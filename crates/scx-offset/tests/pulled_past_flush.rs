@@ -103,6 +103,8 @@ struct Made {
     /// What was used up (row PF7500): after how far, and how many faces. A lump gone whole is
     /// said once, at no distance.
     used: Vec<(Option<f64>, usize)>,
+    /// What was passed and left standing (row PF8520): how far over the end.
+    left: Vec<f64>,
 }
 
 /// The ends `picks` of `b` pulled back by `by` in both operations ([`pulled_to`]), an end
@@ -141,15 +143,22 @@ fn pulled_to(b: &Brep, picks: &[FaceId], by: f64, flush: f64) -> Made {
     let c = run(|cx| scx_check::check(&moved.body, cx, scx_check::Scope::Full)).unwrap();
     assert!(c.list.is_empty(), "by {by}: {:?}", c.list);
     let said = moved.warnings();
-    let used = said.iter().map(|w| match w.kind {
-        WarningKind::FaceUsedUp { after, others, .. } => (after.map(Mm::mm), others + 1),
-        WarningKind::PieceGone { faces, .. } => (None, faces),
-        _ => panic!("by {by}: {w:?}"),
-    });
-    let mut used: Vec<_> = used.collect();
+    let mut left = Vec::new();
+    let mut used = Vec::new();
+    for w in said.iter() {
+        match w.kind {
+            WarningKind::FaceUsedUp { after, others, .. } => {
+                used.push((after.map(Mm::mm), others + 1));
+            }
+            WarningKind::PieceGone { faces, .. } => used.push((None, faces)),
+            WarningKind::LeftStanding { above, .. } => left.push(above.mm()),
+            _ => panic!("by {by}: {w:?}"),
+        }
+    }
     used.sort_by(|a, b| a.partial_cmp(b).unwrap());
     Made {
         used,
+        left,
         kept: kept(&moved.changes),
         body: moved.body,
     }
@@ -182,6 +191,15 @@ fn used(made: &Made, want: &[(f64, usize)], what: &str) {
     }
 }
 
+/// The block's bottom stands over the end, `by - 7` of it, once the end is past it, also where
+/// the end came out at the other side.
+fn bottom_left(made: &Made, by: f64) {
+    let want: Vec<f64> = (by > 7.).then_some(by - 7.).into_iter().collect();
+    assert_eq!(made.left.len(), want.len(), "by {by}: {:?}", made.left);
+    let near = |(a, b): (&f64, &f64)| (a - b).abs() < 1e-8;
+    assert!(made.left.iter().zip(&want).all(near), "by {by}");
+}
+
 /// Beside the block: 48 of the end's 144 mm2 is under it. The outer part of the post ends at
 /// 20. Exactly flush was refused by the offset (PF7636). The wall under the block is used up at 7,
 /// the other three and the far end at 20.
@@ -205,6 +223,7 @@ fn a_post_beside_the_block_cuts_a_step() {
         let want = [(7., 1), (20., 4)];
         let passed = usize::from(by >= 7.) + usize::from(by >= 20.);
         used(&made, &want[..passed], &format!("by {by}"));
+        bottom_left(&made, by);
     }
 }
 
@@ -229,6 +248,7 @@ fn a_boss_under_the_block_cuts_a_pocket() {
         assert_eq!(made.kept, [usize::from(by < 27.)], "by {by}");
         let want = [(7., 4)];
         used(&made, &want[..usize::from(by >= 7.)], &format!("by {by}"));
+        bottom_left(&made, by);
     }
 }
 
@@ -340,8 +360,14 @@ fn a_leaning_side_runs_on_into_the_pocket() {
         // Flush, the post's four sides are gone, and that is said once (row PF7500). Past it
         // the pocket's walls are the post's, run on: none is used up.
         assert_eq!(made.warnings(), offset.warnings(), "by {by}");
+        // The block's bottom stands over the pocket (row PF8520).
+        let left = |w: &&scx_brep::op::Warning| {
+            matches!(w.kind, WarningKind::LeftStanding { above, .. }
+                if (above.mm() - (by - 7.)).abs() < 1e-8)
+        };
         let said = made.warnings();
-        let sides = said.iter().map(|w| match w.kind {
+        assert_eq!(said.iter().filter(left).count(), usize::from(by > 7.));
+        let sides = said.iter().filter(|w| !left(w)).map(|w| match w.kind {
             WarningKind::FaceUsedUp {
                 after: Some(after),
                 others,

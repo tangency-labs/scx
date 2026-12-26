@@ -1164,8 +1164,6 @@ point offset_xyz_round_0_1_nurbs
   param z 4.0
   pin {"area":2029.3991462306535,"edges":55,"faces":21,"outcome":"valid","rank":4,"vertices":36,"volume":6960.271717089927}
   expect match
-  twin scx PF6041 patches right=both
-  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
 
 point offset_xyz_far
   note The ball moved (6, 6, 6): 3 cube faces left and one sphere face (4604.093833).
@@ -1250,6 +1248,39 @@ point corners_collide_nurbs
   param y 0.0
   param z 0.0
   pin {"area":null,"kind":"pin","name":"ContinuesInto","node":3,"outcome":"ContinuesInto","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  twin scx PF6508 verdict right=analytic
+  equivalence required the images are the same faces, so the blend is one solid: scx builds it from the analytic faces and does not read the images' arcs and sphere as circles and a ball; the pin refuses both ways
+
+point offset_xy_seam_touch
+  note The ball 1.53125 and 3 off: its seam touches the +x circle's round in the rail the round ends at (row PF8587: the last bit of that touch decided the blend). 9 faces, 4817.289245 (by integration); the pin refuses.
+  row PF8587
+  mode sample
+  param R 11.0
+  param blend round
+  param edges arcs
+  param nurbs off
+  param s 0.5
+  param x 1.53125
+  param y 3.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point offset_xy_seam_touch_nurbs
+  note NURBS twin of offset_xy_seam_touch: 9 faces, 4817.289245 (by integration) off the images; the pin refuses both ways.
+  row PF6508
+  mode sample
+  param R 11.0
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 0.5
+  param x 1.53125
+  param y 3.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
   twin scx PF6508 verdict right=analytic
@@ -1439,3 +1470,36 @@ point ball_10_5_chamfer_nurbs
   expect truth 4778.28752 tol 0.0002 bug pin-chamfer-volume-changes-over-nurbs
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
   equivalence required the images are the same faces, so the chamfer is one solid with one face for each ring: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
+
+point corner_ball
+  note All 36 edges rounded 1 at R = s + sqrt 3 (10 - s), where the ball's patch on each corner is a point: each corner is one ball of radius 1, the body the plain rounded cube, a^3 + 6 a^2 s + 3 pi a s^2 + 4/3 pi s^3, a = 20 - 2 s, as at every larger R.
+  row PF8547
+  mode sample
+  param R 16.588457268119896
+  param blend round
+  param edges all
+  param nurbs off
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect truth 7949.834793499 tol 0.000001 bug pin-rounds-that-use-up-a-corner-face-refused
+
+point corner_ball_nurbs
+  note NURBS twin of corner_ball: the same faces, so the same rounded cube. With geometry promotion off, as the lab runs a twin, scx does not read the net as the ball and refuses; with it on it builds (scx-blend tests/corner_face_taken.rs).
+  row PF8608
+  mode sample
+  param R 16.588457268119896
+  param blend round
+  param edges all
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  twin scx PF8608 verdict right=analytic
+  equivalence required the images are the same faces, so the rounded cube is one solid; a refusal is no answer

@@ -547,8 +547,10 @@ fn parallel_walls(
 /// Two cones whose axes are parallel within the tolerance and whose walls slope alike
 /// (module docs): `a`'s section by the plane the two cones' equations differ by, clipped to
 /// both extents. `General` where moving `b` onto `a`'s direction and slope moves a point by
-/// past the tolerance, where the plane is no plane (the axes one), or where the section
-/// grazes `a` (the walls touch; [`parallel_walls`] measured the touches it can).
+/// past the tolerance, where the plane is no plane (the axes one), where the section
+/// grazes `a` (the walls touch; [`parallel_walls`] measured the touches it can), or where there is
+/// none and the walls stand apart by no more than the move: `b` as it is may cross `a` where `b`
+/// moved does not.
 fn equal_slopes(
     (a, ae): (&Surface, &Extent2d),
     [ra, rb]: [&Revolution; 2],
@@ -596,6 +598,23 @@ fn equal_slopes(
         || found.raws.iter().any(|r| r.contact == Tangent)
     {
         return Closed::General;
+    }
+    if found.raws.is_empty() {
+        // The walls' cross-sections at a height: two circles, `d` between their centres, one
+        // inside the other or beside it, `apart` between them, and so `apart cos` in space. It
+        // is linear in the height for walls that lean one way, so least at an end of the heights.
+        let d = fmath::hypot(x, y);
+        let apart = |h: f64| {
+            let (p, q) = (r1 + k1 * h, beta + s * h);
+            ((p - q).abs() - d).max(d - p - q)
+        };
+        let ends = rb.heights.map(|t| h0 + dir * t);
+        let low = ra.heights[0].max(ends[0].min(ends[1]));
+        let high = ra.heights[1].min(ends[0].max(ends[1]));
+        let least = apart(low).min(apart(high)) / fmath::hypot(1.0, k1);
+        if low <= high && least >= 0.0 && least <= tilt + reslope {
+            return Closed::General;
+        }
     }
     section::clipped(clip, found, tol)
 }

@@ -347,7 +347,7 @@ fn placed_among(done: &Blended, within: Option<Extent3d>, cx: &Cx<'_>) -> Result
         .iter()
         .map(|s| within.is_none_or(|w| meets(body, s, w)))
         .collect();
-    let new: Vec<(FaceId, Breaker)> = crate::room::new_faces(&done.made, &done.fills);
+    let new: Vec<(FaceId, Breaker)> = crate::room::new_faces(&done.made, &done.corners);
     let mut budget = cx.budget();
     for (i, blended) in skins.iter().enumerate() {
         let by: Vec<(FaceId, Breaker)> = new

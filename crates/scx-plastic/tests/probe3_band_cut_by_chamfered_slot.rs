@@ -38,7 +38,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face};
 use scx_check::{Class, Scope, Undecided, Why, check};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -499,10 +499,7 @@ fn a_wider_band_keeps_the_same_full_depth_chamfered_round_pocket() {
 }
 
 /// Row PF8010: the same pocket with its outline's arcs meeting a hundredth of a radian off the
-/// middle height, so that nothing is even about the rim's lowest and highest points. Before, the
-/// wall was split 7.3e-3 beside the chamfer's touch with the rim, and the cut refused (`LoopSense`).
-/// With the net proved in longer spans the rail and the rim are read as one line over a
-/// stretch about the touch, and the wall is left whole.
+/// middle height, so that nothing is even about the rim's lowest and highest points.
 #[test]
 fn a_full_depth_chamfered_round_pocket_drawn_from_beside_its_middle_is_cut() {
     let at = [0.01, 3.15];
@@ -510,10 +507,153 @@ fn a_full_depth_chamfered_round_pocket_drawn_from_beside_its_middle_is_cut() {
     holds_the_pocket(&format!("arcs {at:?}"), band, sleeve, c);
 }
 
-/// The same with every body built under [`Proofs::Sample`], and held to the same. Its sleeve
-/// has 8 faces, 10 under Prove: the chamfer's touch at the rim's lowest and highest points is
-/// read as a run there, not as a point, and the wall is not split at it (row PF5043). The two
-/// bodies enclose the same solid within what they record, and the cut has 8 faces in both.
+/// The pocket is one circle wherever its arcs meet, so each drawing gives the same band. Its walls
+/// run along the cylinder's radii and are all as high as the chamfer is deep, so the chamfer takes
+/// them off all round: the band has 4 faces, two of them the chamfer's.
+///
+/// `POCKET_CHAMFERED` is the integral of `rho^2 / 2` over the pocket's rim, floor and chamfer, each
+/// foot 0.2 along the floor and the wall in the section square to the edge (no kernel in it; 400
+/// stations round, 12 across). The pin holds the 0.2 at one station only and leaves slivers of the
+/// wall, `0.0445716` (`bug:equal-chamfer-distance-held-at-one-station`); so did scx before `PF1992`.
+#[test]
+fn a_full_depth_chamfered_round_pocket_is_the_same_wherever_its_arcs_meet() {
+    the_same_pocket(Proofs::Prove, &[0.0, 0.001, 0.0492]);
+}
+
+/// The same under [`Proofs::Sample`].
+#[test]
+fn a_sampled_chamfered_round_pocket_is_the_same_wherever_its_arcs_meet() {
+    the_same_pocket(Proofs::Sample, &[0.0, 0.02, 1.5]);
+}
+
+const POCKET_CHAMFERED: f64 = 0.044_416_222;
+
+fn the_same_pocket(proofs: Proofs, at: &[f64]) {
+    let mut wrong = Vec::new();
+    for &a in at {
+        let what = format!("{proofs:?}, arcs from {a}");
+        let (band, c, faces, sleeve) = drawn_pocket(proofs, 14.5, 15.5, POCKET, &[a, a + PI]);
+        holds_the_pocket(&what, band, sleeve, c);
+        if faces != 4 || (band - POCKET_CHAMFERED).abs() > 1e-6 {
+            wrong.push(format!("{what}: {faces} faces, {band}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A cylinder of radius `rod` with a round pocket of radius `r` sunk into its side at z 15 down to
+/// the flat floor y = `floor`, the pocket's one seam at the angle `a` from the x axis. Its wall is
+/// lowest at x = -`r` and `r`, and the floor's edge is chamfered by just that height: the chamfer's
+/// rail touches the wall's rim at those two points. Returned with the volume the pocket has left:
+/// the disc under the cylinder, less the chamfer's ring, no kernel in it.
+fn flat_floored(proofs: Proofs, [rod, r, floor]: [f64; 3], a: f64) -> (Brep, f64) {
+    let (sin, cos) = fmath::sin_cos(a);
+    let tool = cylinder(
+        &frame([0.0, floor, ZC], [0.0, 1.0, 0.0], [cos, 0.0, sin]),
+        Length::from_mm(r),
+        Length::from_mm(rod - floor + 1.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let base = upright(rod, 0.0, 40.0);
+    let pocket = with_proofs(proofs, |cx| boolean(&base, &tool, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let edges = pocket
+        .edges()
+        .filter(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            (0..=4).all(|k| {
+                let t = interval.min() + (interval.max() - interval.min()) * f64::from(k) / 4.0;
+                (curve.point(t).y - floor).abs() < 1e-6
+            })
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let low = (rod * rod - r * r).sqrt() - floor;
+    let ask = BlendAsk {
+        edges,
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(low))),
+        section: Section::Chord,
+    };
+    let sleeve = with_proofs(proofs, |cx| blend(&pocket, &[ask], cx))
+        .unwrap()
+        .done
+        .body
+        .clone();
+    // with x = r sin q the integrand is smooth and periodic, so the midpoint rule converges to
+    // rounding
+    let steps = 200_u32;
+    let step = PI / f64::from(steps);
+    let under: f64 = (0..steps)
+        .map(|i| {
+            let (sin, cos) = fmath::sin_cos(step * (f64::from(i) + 0.5));
+            // the angle runs from 0 to pi, so x = r cos q
+            2.0 * r * r * sin * sin * (rod * rod - r * r * cos * cos).sqrt() * step
+        })
+        .sum();
+    let inner = r - low;
+    let left = under - PI * r * r * (floor + low) + PI / 3.0 * (r * r * r - inner * inner * inner);
+    (sleeve, left)
+}
+
+/// That the check finds nothing wrong with `sleeve` and that it is its cylinder less `left`.
+fn right(sleeve: &Brep, rod: f64, left: f64, what: &str) {
+    let report = with_cx(|cx| check(sleeve, cx, Scope::Full).unwrap());
+    assert!(
+        report.list.is_empty() && report.class == Class::Solid,
+        "{what}: {report:?}"
+    );
+    let gone = PI * rod * rod * 40.0 - props(sleeve).0;
+    assert!((gone - left).abs() < 1e-7, "{what}: {gone} for {left}");
+}
+
+/// Row PF8450: about each touch the rail and the rim are read as running together. The touch is
+/// placed where the rail turns and gets its corner, so a band is cut by the sleeve; without the
+/// corner the band's cylinder was refused at the rail's edge (`Nurbs`).
+#[test]
+fn a_flat_floored_pocket_chamfered_to_its_lowest_wall_cuts_a_band() {
+    let shape = [30.0, 0.36, 29.8];
+    for a in [0.3, PI / 2.0] {
+        let what = format!("seam at {a}");
+        let (sleeve, left) = flat_floored(Proofs::Prove, shape, a);
+        right(&sleeve, 30.0, left, &what);
+        let band = band(Proofs::Prove, 30.0, 14.5, 15.5);
+        let cut = with_cx(|cx| boolean(&band, &sleeve, BooleanOp::Subtract, cx))
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .body;
+        let volume = props(&cut).0;
+        assert!((volume - left).abs() < 1e-9, "{what}: {volume} for {left}");
+    }
+}
+
+/// Row PF8450: the pocket's seam meets the rim just beside a touch. The rail and the rim are one
+/// edge from the touch to the seam's end, so there is no corner at the touch: it would leave a piece
+/// of each within the resolution of the other all along, which the check finds wrong. That is read
+/// from samples, and the seam's end owes the proof.
+#[test]
+fn a_flat_floored_pockets_seam_beside_the_chamfers_touch_leaves_no_twin_edges() {
+    for (proofs, shape, a) in [
+        (Proofs::Prove, [10.0, 2.0, 8.8], 0.001),
+        (Proofs::Sample, [30.0, 0.36, 29.8], 0.012),
+    ] {
+        let what = format!("{proofs:?}, {shape:?}, seam at {a}");
+        let (sleeve, left) = flat_floored(proofs, shape, a);
+        right(&sleeve, shape[0], left, &what);
+        let owes = sleeve.vertices().any(|v| {
+            let p = v.point();
+            (p.x - shape[1]).abs() < 1e-3
+                && (p.z - ZC).abs() < 1e-2
+                && v.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::RailMeetings)
+        });
+        assert!(owes, "{what}: the seam's end owes nothing");
+    }
+}
+
+/// The wide band with every body built under [`Proofs::Sample`], and held to the same.
 #[test]
 fn a_wider_band_keeps_the_same_chamfered_round_pocket_built_under_sample() {
     let (band, c, _, sleeve) = round_pocket(Proofs::Sample, 14.5, 15.5, POCKET);

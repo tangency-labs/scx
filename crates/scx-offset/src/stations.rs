@@ -1604,7 +1604,9 @@ fn smooth_image(
             None => piece.curve,
             // the pieces share their junction's station (both read `moved` at the same
             // parameter), and each cubic meets it to its solve's rounding: the joint is their
-            // ends' midpoint, half their distance from each, added to the record
+            // ends' midpoint, half their distance from each, added to the record. Asked within the
+            // approximation tolerance and not the distance itself, which `joined` rounds another
+            // way (row PF7836: one unit in the last place past it, a whole edge refused)
             Some(c) => {
                 let gap = match (c.points().last(), piece.curve.points().first()) {
                     (Some(p), Some(q)) => {
@@ -1613,7 +1615,7 @@ fn smooth_image(
                     _ => f64::INFINITY,
                 };
                 joint = joint.max(0.5 * gap);
-                match c.joined(&piece.curve, gap) {
+                match c.joined(&piece.curve, within) {
                     Ok(c) => c,
                     Err(_) => return Ok(Smooth::Refused),
                 }

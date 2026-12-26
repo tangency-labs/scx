@@ -108,10 +108,9 @@ pub(crate) fn reach(body: &Brep, run: &Run) -> Result<[f64; 2], TraceError> {
     if run.blend().supports().iter().all(|s| s.leads().is_empty()) {
         return Ok(out);
     }
-    let (_, over) = curve_of(body, run.sole())?;
-    let Some(ends) = body.edge(run.sole()).map(scx_brep::Edge::ends) else {
-        return Ok(out);
-    };
+    let along = run.along(body)?;
+    let (_, over) = along.curve(body)?;
+    let ends = along.ends(body)?;
     for (i, (end, slot)) in ends.into_iter().zip(out.iter_mut()).enumerate() {
         let at = run.ends().map(|e| pick(e, i == 0));
         let joined = at
@@ -139,12 +138,11 @@ pub(crate) fn reach(body: &Brep, run: &Run) -> Result<[f64; 2], TraceError> {
 /// Whether at `end` of `run` a rail leaves a face that is not its edge's own: the smooth
 /// neighbour the run lay on there, from which it rolls back.
 fn left_neighbour(body: &Brep, run: &Run, end: usize) -> bool {
-    body.edge(run.sole()).is_some_and(|edge| {
-        run.faces().iter().zip(run.ends()).any(|(f, ends)| {
-            matches!(pick(ends, end == 0), TraceEnd::Boundary { .. })
-                && edge.fins().all(|fin| fin.face != *f)
+    let own: Vec<FaceId> = run.pieces().faces(body).collect();
+    !own.is_empty()
+        && run.faces().iter().zip(run.ends()).any(|(f, ends)| {
+            matches!(pick(ends, end == 0), TraceEnd::Boundary { .. }) && !own.contains(f)
         })
-    })
 }
 
 /// The sections of `run` at the parameters `ts` (ascending, within [`span`]), each solved
@@ -328,6 +326,7 @@ fn marched(
         for t in order {
             stop.check()?;
             budget.charge(1)?;
+            seed = r.start(t, (last, seed), budget, stop)?;
             let near = if proved {
                 None
             } else {
@@ -411,6 +410,61 @@ fn marched(
 pub(crate) const SETTLED: f64 = 1e-3;
 
 impl Rolling<'_> {
+    /// Where Newton starts for the section at `t`: at the feet `last` of the section at `from`,
+    /// or, for a chamfer held along its faces' sections ([`Blend::held_along`]) still on the
+    /// run's own supports, on the run's traced rails there. Its distances are read along the
+    /// faces from the edge, and from feet a sixteenth of a whole rim away its Newton does not
+    /// settle, or settles on the mirror root across the edge (row `PF8635`). A foot past its
+    /// rail's end is moved from the last section's as the edge itself moves on its support.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn start(
+        &self,
+        t: f64,
+        (from, last): (f64, [Point2; 2]),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<[Point2; 2], TraceError> {
+        if self.faces != self.run.faces() || !self.blend.held_along() {
+            return Ok(last);
+        }
+        let mut out = last;
+        let supports = self.blend.supports();
+        for ((s, over), at) in supports.iter().zip(self.run.rails()).zip(&mut out) {
+            if over[0] <= t && t <= over[1] {
+                *at = s.rail().point(t);
+                continue;
+            }
+            let surface = s.surface();
+            let mut edge = [Point2::new(0.0, 0.0); 2];
+            let mut read = true;
+            for (e, x) in edge.iter_mut().zip([from, t]) {
+                budget.charge(1)?;
+                stop.check()?;
+                match surface.invert(self.blend.spine().point(x), None, None, budget, stop) {
+                    Ok(on) => *e = on.foot().at,
+                    Err(_) => read = false,
+                }
+            }
+            if !read {
+                continue;
+            }
+            // the shorter way round a period
+            let d = surface.domain();
+            let step = |by: f64, period: Option<f64>| match period {
+                Some(p) => by - p * (by / p).round(),
+                None => by,
+            };
+            *at = Point2::new(
+                at.x + step(edge[1].x - edge[0].x, d.u.period()),
+                at.y + step(edge[1].y - edge[0].y, d.v.period()),
+            );
+        }
+        Ok(out)
+    }
+
     /// The unproved section at `t`; `None` where it does not settle or a foot of it is off
     /// its face.
     fn near(
@@ -505,8 +559,8 @@ impl Rolling<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Station>, TraceError> {
-        let edge = self.run.sole();
-        let (_, edge_t) = curve_of(self.body, edge)?;
+        let edge = self.run.along(self.body)?;
+        let (_, edge_t) = edge.curve(self.body)?;
         let tracer = Tracer {
             sides: super::Sides::default(),
             inward: [scx_num::vector2d::Vec2::default(); 2],
@@ -539,6 +593,7 @@ impl Rolling<'_> {
             proofs: self.run.proofs(),
             grown: None,
             flat_past: [[None; 2]; 2],
+            ring_rail: None,
             planned: None,
             far_edge: [None; 2],
             free_end: false,
@@ -577,7 +632,7 @@ impl Rolling<'_> {
             let moved = if matches!(size, DefSize::Chords(_)) {
                 led_across(
                     self.body,
-                    edge,
+                    &edge,
                     left,
                     (face, seam, onto),
                     pick(s.uv(), first),

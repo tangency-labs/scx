@@ -22,6 +22,7 @@ mod curvature;
 mod curve_contact;
 mod curve_on_face;
 mod cylinder_extent;
+mod edge_beside;
 mod edge_chain;
 mod edge_contacts;
 mod edge_end;

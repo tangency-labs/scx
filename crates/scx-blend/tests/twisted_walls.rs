@@ -21,7 +21,9 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, PlanError, Size, TraceError, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, InsertError, PlanError, Size, TraceError, blend_with,
+};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope, Undecided};
@@ -337,15 +339,9 @@ fn the_edges_at_a_corner_with_a_cylinder_wall_round() {
     assert!((v - want).abs() <= off(3.0, 0.5), "{v} against {want}");
 }
 
-/// Row PF6368: the end cap's rim of a hole through a twisted rod, a square whose sides bow out
-/// (arcs of radius 26 about points 24 off the axis), rounded 0.2 under both modes. Under Prove
-/// each side rail runs on past its corner before it is cut there. The run-on lies on the gap's
-/// surface, not on the wall, and the rail's stand-off over both, 0.030 mm, was left on each
-/// piece and on the vertex between them: too wide for a solid, though every rail is within the
-/// zone of the faces it bounds. The check names no edge or vertex now, and every record on the
-/// cap's side is within the zone. The volume is the rod less the hole less the rim's slices.
-#[test]
-fn the_cap_rim_of_a_twisted_hole_keeps_no_stand_off_from_a_part_cut_away() {
+/// The rod of radius 6 swept `L` up Z, turning 90 degrees, with a hole through it, a square whose
+/// sides bow out (arcs of radius 26 about points 24 off the axis); and the hole's end rim.
+fn holed_rod() -> (Brep, Vec<EdgeId>) {
     let (big, c) = (26.0_f64, 24.0);
     let s = (-c + (2.0 * big * big - c * c).sqrt()) / 2.0;
     let p = Point2::new;
@@ -377,6 +373,19 @@ fn the_cap_rim_of_a_twisted_hole_keeps_no_stand_off_from_a_part_cut_away() {
             fmath::hypot(q.x, q.y) < 4.0
         })
         .collect();
+    (b, rim)
+}
+
+/// Row PF6368: the end cap's rim of a hole through a twisted rod, a square whose sides bow out
+/// (arcs of radius 26 about points 24 off the axis), rounded 0.2 under both modes. Under Prove
+/// each side rail runs on past its corner before it is cut there. The run-on lies on the gap's
+/// surface, not on the wall, and the rail's stand-off over both, 0.030 mm, was left on each
+/// piece and on the vertex between them: too wide for a solid, though every rail is within the
+/// zone of the faces it bounds. The check names no edge or vertex now, and every record on the
+/// cap's side is within the zone. The volume is the rod less the hole less the rim's slices.
+#[test]
+fn the_cap_rim_of_a_twisted_hole_keeps_no_stand_off_from_a_part_cut_away() {
+    let (b, rim) = holed_rod();
     assert_eq!(rim.len(), 4);
     for proofs in [Proofs::Sample, Proofs::Prove] {
         let doc = Document::default();
@@ -425,5 +434,49 @@ fn the_cap_rim_of_a_twisted_hole_keeps_no_stand_off_from_a_part_cut_away() {
             (v - want).abs() <= 16.0 * core::f64::consts::FRAC_PI_2 * 0.2 * 1e-5,
             "{proofs:?} {v} against {want}"
         );
+    }
+}
+
+/// Row PF9477: the same rim, the end cap's of the hole through the twisted rod, chamfered. The
+/// corners between two sides stand on both walls' own sides, and past a corner a chamfer's foot, measured
+/// along its wall, had no wall to stand on: both sizes were refused, by a contact nobody had
+/// looked for. The removal is an integral made without the kernel: each side's square section
+/// between the cap, the twisted wall and the chord, less what the rim's curvature takes, and at
+/// each corner, the faces taken flat there, 0.276575 d^3 more. It is right to `d^4`, 0.018 d^4 as measured.
+#[test]
+fn the_cap_rim_of_a_twisted_hole_is_chamfered_round_its_corners() {
+    let (b, rim) = holed_rod();
+    assert_eq!(rim.len(), 4);
+    let vol = |b: &Brep| {
+        let acc = RelAccuracy::new(1e-10).unwrap();
+        let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+        volume(b, acc, &mut scratch, &mut budget, &Stop::new())
+            .unwrap()
+            .value
+    };
+    let whole = vol(&b);
+    for (d, proofs, want) in [
+        (0.2, Proofs::Sample, 0.315_020),
+        (0.2, Proofs::Prove, 0.315_020),
+        (0.5, Proofs::Sample, 2.063_390),
+    ] {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks = [BlendAsk {
+            edges: rim.clone(),
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+            section: Section::Chord,
+        }];
+        let done = blend_with(&b, &asks, &BlendOptions::default(), &mut cx)
+            .unwrap_or_else(|e| panic!("{d} {proofs:?}: {e}"))
+            .done
+            .body;
+        let took = whole - vol(&done);
+        assert!((took - want).abs() <= 0.03 * d * d * d * d, "{d}: {took}");
+        let found = scx_check::check(&done, &mut cx, Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{d} {proofs:?}: {:?}", found.list);
+        assert_eq!(found.class, Class::Solid);
     }
 }

@@ -24,6 +24,7 @@ use scx_brep::{
 };
 use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::eft::two_prod;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -2084,6 +2085,140 @@ fn nurbs_wires_reach_their_true_box_within_the_tolerance() {
         assert_eq!(got.outer, body_box(&body));
         assert_inner("wire", &got, truth, 1e-3 * zone(&body) + 1e-12);
     }
+}
+
+/// PF8904: `inner_error` bounds how far the values reached are from the true box where a point's
+/// evaluation cancels, on whichever side of it they come out.
+///
+/// A circle of radius R about (-R, -R, 0) in the plane z = 0, its frame's x at an angle: along x
+/// it reaches -R + R h, h the length of the x parts of the frame's two axes. As h² = 1 + d for a d
+/// of a few roundings (found with error-free products), that is R d / 2 to a part in 1e16 of
+/// itself, and the same along y. A point there is the difference of two numbers of size R.
+#[test]
+fn the_error_of_the_values_reached_holds_where_they_cancel() {
+    for r in [1e6, 1e9, 1e12] {
+        for i in 0..200 {
+            let a = 0.01 + 0.031 * f64::from(i);
+            let f = frame(
+                [-r, -r, 0.0],
+                [0.0, 0.0, 1.0],
+                [fmath::cos(a), fmath::sin(a), 0.0],
+            );
+            let circle = Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+            let got = boxes(&wire(&Curve::Circle(circle), 0.0, TAU), None);
+            let top = |x: f64, y: f64| {
+                let ((xx, lost_x), (yy, lost_y)) = (two_prod(x, x), two_prod(y, y));
+                let lost = lost_x + lost_y;
+                let (big, small) = (xx.max(yy), xx.min(yy));
+                0.5 * r * ((big - 1.0) + small + lost)
+            };
+            let (x, y) = (f.x(), f.y());
+            let error = got.inner_error()[1];
+            let reached = got.inner.max();
+            for (truth, reached, error) in [
+                (top(x.x, y.x), reached.x, error[0]),
+                (top(x.y, y.y), reached.y, error[1]),
+            ] {
+                let off = (reached - truth).abs();
+                assert!(off <= error, "{r:e} {i}: {off:e} past {error:e}");
+                assert!(error <= 2e-5 + 1e-14 * r, "{r:e} {i}: {error:e}");
+            }
+        }
+    }
+}
+
+/// PF8904: a rational curve in a plane x = X has X for its largest x and its least, exactly where
+/// X and the weights have so few digits that their products are exact, while the float value of a point
+/// of it is a quotient of two rounded sums and can come out past X. The certified side, a rounding
+/// or two past X, then lies nearer to that value than X does, and only a point proved to be reached
+/// bounds the error. X is far out, where the zone the box is grown by is less than a coordinate's
+/// last place.
+#[test]
+fn a_value_reached_past_the_true_side_is_within_the_error() {
+    let mut past = 0;
+    for i in 0..600 {
+        // 20 bits each.
+        let x = f64::from((1 << 20) - 1 - i) * f64::from(1 << 21);
+        let digits = |j: u32| 1 + (i * 7919 + j * 104_729 + i * j * 31) % ((1 << 20) - 1);
+        let weights = (0..20).map(|j| f64::from(digits(j)) / f64::from(1 << 20));
+        let points: Vec<[f64; 3]> = (0..20u32)
+            .map(|j| [x, 10.0 * f64::from(j), f64::from(j % 2)])
+            .collect();
+        let knots: Vec<f64> = (0..30i32)
+            .map(|k| f64::from((k - 9).clamp(0, 11)) / 11.0)
+            .collect();
+        let curve = nurbs_curve(9, &knots, &points, Some(weights.collect()));
+        let got = boxes(&wire(&curve, 0.0, 1.0), None);
+        let [low, high] = got.inner_error();
+        for (reached, side, error, sign) in [
+            (got.inner.max().x, got.outer.max().x, high[0], 1.0),
+            (got.inner.min().x, got.outer.min().x, low[0], -1.0),
+        ] {
+            let off = (reached - x).abs();
+            assert!(off <= error, "{i}: {off:e} past {error:e}");
+            assert!(error <= 1e-13 * x, "{i}: {error:e}");
+            assert!(sign * (side - x) >= 0.0, "{i}: {side}");
+            past += usize::from(sign * (side - reached) < sign * (reached - x));
+        }
+    }
+    assert!(past > 0, "no value came out past the true side");
+}
+
+/// PF8904: with a weight of 1e-320 the numerator w P has lost its last places, and the curve passes
+/// through what is stored of it over the weight, not through P. Two arcs meet at a double knot at
+/// such a weight of 10000 of the least float: for h = 1.000049 and 0.999951 the numerator is 10000
+/// too, so the joint is at x = 1 (y = 2), and no other point is as far out (every other control is
+/// at 0 or 0.5). Mirrored, the least x is -1.
+#[test]
+fn a_joint_is_where_the_stored_numerator_puts_it() {
+    let knots = [0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
+    for h in [1.000_049, 0.999_951] {
+        for sign in [1.0, -1.0] {
+            let points = [
+                [0.0, 0.0, 0.0],
+                [sign * 0.5, 1.0, 0.0],
+                [sign * h, 2.0, 0.0],
+                [sign * 0.5, 3.0, 0.0],
+                [0.0, 4.0, 0.0],
+            ];
+            let weights = vec![1.0, 1.0, f64::from_bits(10_000), 1.0, 1.0];
+            let curve = nurbs_curve(2, &knots, &points, Some(weights));
+            assert_eq!(curve.point(0.5), Point3::new(sign, 2.0, 0.0));
+            let body = wire(&curve, 0.0, 1.0);
+            let edge = Entity::Edge(body.edges().next().unwrap().id());
+            for got in [boxes(&body, None), boxes(&body, Some(edge))] {
+                let side = |b: Extent3d| (sign * b.min().x).max(sign * b.max().x);
+                let [low, high] = got.inner_error();
+                let error = if sign > 0.0 { high[0] } else { low[0] };
+                let off = (side(got.inner) - 1.0).abs();
+                assert!(side(got.outer) >= 1.0, "{h} {sign}: {got:?}");
+                assert!(
+                    off <= error && error <= 2e-5,
+                    "{h} {sign}: {off:e} {error:e}"
+                );
+            }
+        }
+    }
+}
+
+/// PF8904: a cubic whose weights are all that small has no enclosure (their reciprocals are past a
+/// number), so it gets no box, not one that says more than is known.
+#[test]
+fn a_cubic_of_lost_places_gets_no_box() {
+    let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let points = [
+        [0.0; 3],
+        [1.0, 2.0, 0.0],
+        [1.000_049, 1.0, 0.0],
+        [0.0, 3.0, 0.0],
+    ];
+    let weights = vec![f64::from_bits(10_000); 4];
+    let body = wire(&nurbs_curve(3, &knots, &points, Some(weights)), 0.0, 1.0);
+    let mut scratch = Scratch::new();
+    let got = with_cx(&mut scratch, &Settings::new(), |cx| {
+        tight_body_boxes(&body, cx)
+    });
+    assert!(matches!(got, Err(BodyqError::Defect(_))), "{got:?}");
 }
 
 // ---- conic spans in closed form (PF1689, SD222) ---------------------------------------------

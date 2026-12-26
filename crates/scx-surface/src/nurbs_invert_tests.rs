@@ -987,3 +987,38 @@ fn a_midpoint_is_told_from_the_middle() {
     assert!((far / two_to(-55) + 1.0).abs() < 1e-9, "{far:e}");
     assert_eq!(off_half(least, two_to(1000)), -f64::MIN_POSITIVE);
 }
+
+/// A flat 2^-16 over the origin at a weight so small that its height is stored as zero: it passes
+/// through the origin, and is not told to be farther than 2^-17. The control points' box alone
+/// said it was (row PF8613).
+#[test]
+fn a_patch_whose_numerators_underflow_is_not_told_farther() {
+    let high = 1.0 / 65_536.0;
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = Net::new(
+        2,
+        2,
+        vec![
+            [-1.0, -1.0, high],
+            [-1.0, 1.0, high],
+            [1.0, -1.0, high],
+            [1.0, 1.0, high],
+        ],
+    )
+    .unwrap();
+    let far = |w: f64| {
+        let weights = Net::new(2, 2, vec![w; 4]).unwrap();
+        let n = NurbsSurface::new(k(), k(), points.clone(), Some(weights)).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        all_farther_than(
+            &n,
+            Point3::new(0.0, 0.0, 0.0),
+            high / 2.0,
+            &mut budget,
+            &stop,
+        )
+        .unwrap()
+    };
+    assert!(!far(f64::from_bits(1 << 14)));
+    assert!(far(0.7));
+}

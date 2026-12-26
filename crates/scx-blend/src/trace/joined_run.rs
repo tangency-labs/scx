@@ -14,9 +14,9 @@
 
 use std::sync::Arc;
 
-use super::{Run, Tracer, join_link, own_closes, placeholder, valleys_on};
+use super::{NextOn, Run, Tracer, join_link, own_closes, placeholder, valleys_on};
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
-use scx_curve::Curve2;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
@@ -50,13 +50,23 @@ impl JoinedRun {
     }
 }
 
+/// A link after the first of a group ([`joined_run`]).
+pub(crate) struct NextLink<'a> {
+    pub(crate) edge: EdgeId,
+    /// Its own run's supports, in the first link's order.
+    pub(crate) supports: [&'a Support; 2],
+    /// Its own run's centre curve, where the group is joined on the centre curves (the first
+    /// link's run is on its own too) and not on the edges (row `PF7705`).
+    pub(crate) centres: Option<&'a Curve>,
+}
+
 /// `first`'s run marched on past its end `end` (0 its start) along the spine joined across
 /// `links` in order (each across the vertex the one before ends at), to spine parameter
 /// `to`'s first (the module docs). `last` is the last link's own run and its end away from the
 /// group. The joined run may run on past that end ([`super::past_end`])
 /// as far as `to`'s second, the last link's own run's limit read on the joined spine (row
 /// PF2544), as its own run may past its own end. Each link's stretch is led as the link's own
-/// run is ([`led_along`]): `links` gives each one's supports, in `first`'s order. `None` where the group is not one smooth spine
+/// run is ([`led_along`]). `None` where the group is not one smooth spine
 /// ([`super::join_link`]), `first` is a closed form's run, closes at an end, or is on a
 /// spine joined at that end to other pieces than the group's, or the march does not reach `to`:
 /// its faces are then built each on its own net, as before.
@@ -69,7 +79,7 @@ pub(crate) fn joined_run(
     body: &Brep,
     first: &Run,
     end: usize,
-    links: &[(EdgeId, [&Support; 2])],
+    links: &[NextLink<'_>],
     last: (&Run, usize),
     to: impl Fn(&JoinedRun) -> Option<(f64, f64)>,
     size: f64,
@@ -89,7 +99,7 @@ fn march_joined(
     body: &Brep,
     first: &Run,
     end: usize,
-    links: &[(EdgeId, [&Support; 2])],
+    links: &[NextLink<'_>],
     last: (&Run, usize),
     to: impl Fn(&JoinedRun) -> Option<(f64, f64)>,
     size: f64,
@@ -97,14 +107,14 @@ fn march_joined(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<JoinedRun>, TraceError> {
-    let e = first.sole();
+    let e = first.along(body)?;
     if first.closed.is_some() || first.closes.iter().any(Option::is_some) {
         return Ok(None);
     }
     let (Some(from), Some(until)) = (first.spans.first(), first.spans.last()) else {
         return Ok(None);
     };
-    let (_, edge_t) = curve_of(body, e)?;
+    let (_, edge_t) = e.curve(body)?;
     // the spine joined across the links, each from the far end of the one before
     // (row PF7073: a first run already traced on past an end, along the next link's edge to the
     // section their join holds ([`super::spine_past`]): what is joined at its other end stays,
@@ -118,13 +128,14 @@ fn march_joined(
     let Ok(mut spine) = Spine::from_pieces(held.own().clone(), before, after) else {
         return Ok(None);
     };
-    let (mut link, mut at_end) = (e, end);
+    let (mut link, mut at_end) = (e.at_end(end), end);
     let mut joint = if end == 0 { edge_t[0] } else { edge_t[1] };
     let mut maps = Vec::with_capacity(links.len());
     // the faces whose own seam a joint is on (row PF2703): the rails cross it there
     let mut at_seam = [false; 2];
     let mut on_rim = first.rim;
-    for &(next, _) in links {
+    for link_on in links {
+        let next = link_on.edge;
         let shared = body
             .edge(link)
             .ok_or(TraceError::NoEdge { edge: link })?
@@ -140,9 +151,12 @@ fn march_joined(
             _ => None,
         };
         on_rim = on_rim.or_else(|| rim.is_some().then_some(Owed::RimBetween));
-        let rim = rim.as_ref();
+        let on = link_on
+            .centres
+            .map(NextOn::Centres)
+            .or_else(|| rim.as_ref().map(NextOn::Rim));
         let Some((joined, far)) =
-            join_link(body, link, &spine, joint, shared, end == 1, next, rim, size)?
+            join_link(body, link, &spine, joint, shared, end == 1, next, on, size)?
         else {
             return Ok(None);
         };
@@ -194,7 +208,9 @@ fn march_joined(
     } else {
         last.blend.spine().before()
     };
-    if let (Some(&(joint, at, scale)), false) = (maps.last(), beyond.is_empty()) {
+    // (a link read by its centres has them run on themselves)
+    let run_on = links.last().is_some_and(|l| l.centres.is_none()) && !beyond.is_empty();
+    if let (Some(&(joint, at, scale)), true) = (maps.last(), run_on) {
         let on = beyond.iter().map(|p| Piece {
             curve: p.curve.clone(),
             joint: joint + (p.joint - at) / scale,
@@ -272,7 +288,7 @@ fn march_joined(
     let each = supports.iter_mut().zip(first.blend.supports()).enumerate();
     for (j, (s, own)) in each {
         let later: Vec<_> = (out.maps.iter().copied())
-            .zip(links.iter().filter_map(|(_, x)| x.get(j)))
+            .zip(links.iter().filter_map(|l| l.supports.get(j)))
             .map(|(map, x)| (map, x.leads()))
             .collect();
         let leads = led_along(own.leads(), &later, end == 1);
@@ -329,6 +345,7 @@ fn march_joined(
         proofs: first.proofs,
         grown: None,
         flat_past: [[None; 2]; 2],
+        ring_rail: None,
         planned: None,
         far_edge: [None; 2],
         free_end: false,
@@ -342,11 +359,17 @@ fn march_joined(
     let station = tracer
         .blend
         .station_from(t0, seeds)
-        .map_err(|cause| TraceError::Station { edge: e, cause })?;
+        .map_err(|cause| TraceError::Station {
+            edge: e.named(),
+            cause,
+        })?;
     budget.charge(1)?;
     let k0 = tracer
         .first_knot(&station, dir)
-        .map_err(|cause| TraceError::Rail { edge: e, cause })?;
+        .map_err(|cause| TraceError::Rail {
+            edge: e.named(),
+            cause,
+        })?;
     tracer.held_before(&first.spans, &k0, dir, budget)?;
     let leg = tracer.march(&k0, dir, limit, None, false, budget, stop)?;
     if leg.out || leg.reached != limit || leg.spans.is_empty() {
@@ -379,7 +402,7 @@ fn march_joined(
         });
     }
     let [r0, r1] =
-        <[Curve2; 2]>::try_from(curves).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
+        <[Curve2; 2]>::try_from(curves).map_err(|_| TraceError::NotTwoFaces { edge: e.named() })?;
     let [s0, s1] = own;
     let blend = Blend::new(
         [s0.with_rail(r0), s1.with_rail(r1)],
@@ -548,9 +571,11 @@ mod tests {
 
     use super::*;
     use scx_curve::{Curve, Line};
+    use scx_num::extent2d::Extent2d;
     use scx_num::frame::{Frame, Sense};
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs_surface::ParamAxis;
     use scx_surface::Plane;
 
     /// A lead told by its seed, holding on `on`.
@@ -633,5 +658,106 @@ mod tests {
             let next = [lead(3.0, ahead(4.0)), lead(4.0, behind(4.0 - 5.0 * dir))];
             assert_eq!(read(&own, &[(map, &next)]), [1.0, 0.0, 0.0, 4.0], "up {up}");
         }
+    }
+
+    /// `body` with each wall that goes all the way round as its NURBS image, closed at a cut.
+    fn cut_walls(body: &Brep) -> Brep {
+        let turn = core::f64::consts::TAU;
+        let mut draft = body.clone().into_draft();
+        for face in body.faces() {
+            let (Surface::Cylinder(_), Some(over)) = (face.surface(), face.uv_box()) else {
+                continue;
+            };
+            let (lo, hi) = (over.min(), over.max());
+            if hi.x - lo.x < turn - 1e-9 {
+                continue;
+            }
+            // a turn is an exact difference from 0
+            assert!(lo.x.abs() < 1e-9, "the wall is cut at 0: {}", lo.x);
+            let over = Extent2d::from_bounds(0.0, lo.y, turn, hi.y).unwrap();
+            let net = face.surface().to_nurbs(&over).unwrap();
+            // the image of a leaning wall closes to rounding alone: its last row is made its first
+            let mut points = net.points().points().to_vec();
+            let across = net.knot_vector(ParamAxis::V).point_count();
+            let last = points.len() - across;
+            points.copy_within(..across, last);
+            let rows = points.len() / across;
+            let weights = net.weights().map(|w| {
+                let mut w = w.points().to_vec();
+                w.copy_within(..across, last);
+                scx_nurbs_surface::Net::new(rows, across, w).unwrap()
+            });
+            let net = scx_nurbs_surface::NurbsSurface::new(
+                net.knot_vector(ParamAxis::U).clone(),
+                net.knot_vector(ParamAxis::V).clone(),
+                scx_nurbs_surface::Net::new(rows, across, points).unwrap(),
+                weights,
+            )
+            .unwrap();
+            draft.face_mut(face.id()).unwrap().surface = Surface::Nurbs(Arc::new(net));
+        }
+        let done = draft.finish(&scx_brep::Document::default());
+        done.map_err(|u| u.cause).unwrap().0
+    }
+
+    /// Row `PF7118` (t2 1284Z): a run joined over a NURBS wall's own cut, from either end, owes
+    /// the cut's proof; a first link that owes another keeps it, and is never taken for proved.
+    #[test]
+    fn a_run_over_a_walls_cut_is_never_proved() {
+        let body = cut_walls(&crate::link_edge::tests::rods(180.0));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let tol = scx_num::units::Length::from_mm(1e-4);
+        let r = scx_num::units::Length::from_mm(0.05);
+        let mut read = 0;
+        for e in body.edges() {
+            let v = e.end().id();
+            let Some(next) = crate::chain::across_seam_vertex(&body, e.id(), v).unwrap() else {
+                continue;
+            };
+            let on_cut = e.fins().any(|f| on_own_seam(&body, v, f.face));
+            let pair = crate::EdgePieces::pair([e.id(), next]);
+            if !on_cut || crate::link_edge::LinkEdge::of(&body, &pair).is_err() {
+                continue;
+            }
+            let chain = crate::Chain::new(&body, &[e.id(), next]).unwrap();
+            let size = crate::Size::Radius(r);
+            let section = scx_surface::blend::Section::Circle;
+            let traced =
+                crate::trace(&body, &chain, &size, section, tol, &mut budget, &stop).unwrap();
+            let [a, b] = traced.runs() else {
+                panic!("two links")
+            };
+            for (first, last, end) in [(a, b, 1), (b, a, 0)] {
+                let far = match end {
+                    1 => last.spans().last().unwrap().t()[1],
+                    _ => last.spans().first().unwrap().t()[0],
+                };
+                let links = [NextLink {
+                    edge: last.pieces().lead(),
+                    supports: last.blend().supports().each_ref(),
+                    centres: None,
+                }];
+                for own in [None, Some(Owed::TraceContraction)] {
+                    let mut first = first.clone();
+                    first.sampled = own;
+                    let run = joined_run(
+                        &body,
+                        &first,
+                        end,
+                        &links,
+                        (last, end),
+                        |jr| jr.t(1, far).map(|t| (t, t)),
+                        r.mm(),
+                        tol.mm(),
+                        &mut budget,
+                        &stop,
+                    );
+                    let run = run.unwrap().unwrap().run;
+                    assert_eq!(run.sampled, own.or(Some(Owed::TraceAtSeam)), "end {end}");
+                    read += 1;
+                }
+            }
+        }
+        assert!(read > 0);
     }
 }

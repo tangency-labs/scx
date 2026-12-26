@@ -797,6 +797,7 @@ impl Bounds {
             how: r.how,
             area,
             bound,
+            owed: r.owed,
         })
     }
 

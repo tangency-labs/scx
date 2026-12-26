@@ -25,6 +25,8 @@
 //!   piece carries every profile point across the carried plane one way
 //!   ([`crosses_one_way`], refused [`LawFault::Crossing`]; the pin does not check), which
 //!   also keeps it off an arc's axis; its caps lie in its own plane, carried.
+//!   Along one straight line it does not come here: it is the plain walls' exact oblique prism
+//!   (PF8675).
 //! - **One motion for every wall.** Each profile segment's wall is the procedural sweep of
 //!   that segment by one [`PathMotion`]: the definition is the law exactly (the placement at
 //!   every arc length), and the net is `FT7`'s fit within the resolution's approximation

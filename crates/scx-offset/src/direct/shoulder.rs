@@ -10,15 +10,19 @@
 //!
 //! A support pulled back into the stock keeps its own footprint too
 //! ([`super::pull`]).
+use core::f64::consts::TAU;
+
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use crate::thin::outward_plane;
+use scx_bodyq::Convexity;
 use scx_brep::op::{Closure, Mm, UsedUp};
-use scx_brep::{EdgeShape, Entity, Face, FaceSide, Merge, Origin, RegionId, Use};
+use scx_brep::{EdgeShape, Entity, Face, FaceSide, Loop, Merge, Origin, RegionId, Use};
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
-use scx_num::{budget::Budget, extent3d::Extent3d, units::Length, vector3d::Point3};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_num::{budget::Budget, extent3d::Extent3d, units::Length};
 use scx_planar::{CurveRegion, Region};
 
 pub(super) fn neighbours(face: Face<'_>) -> BTreeSet<FaceId> {
@@ -28,6 +32,9 @@ pub(super) fn neighbours(face: Face<'_>) -> BTreeSet<FaceId> {
         .filter(|&id| id != face.id())
         .collect()
 }
+
+/// An edge of a wall and the wall's surface.
+type Walled<'b> = (Use<'b>, &'b Surface);
 
 /// A curve and the stretch of it used.
 pub(super) type Piece = (Curve, Extent1d);
@@ -175,7 +182,7 @@ pub(super) fn advance(
     budget: &mut Budget,
 ) -> Result<Done<Moved>, OffsetError> {
     let outline = b.face(id).map_or_default(|f| pieces(f.uses()));
-    advance_over(b, (id, own), &outline, distance, cx, budget)
+    advance_over(b, (id, own), (&outline, &[]), distance, cx, budget)
 }
 
 /// The curves along `uses`.
@@ -189,7 +196,7 @@ pub(super) fn pieces<'b>(uses: impl Iterator<Item = Use<'b>>) -> Vec<Piece> {
 
 /// The one region `outline` bounds in `frame`'s plane. `id` is the face
 /// a refusal names.
-fn profile(
+pub(super) fn profile(
     b: &Brep,
     id: FaceId,
     outline: &[Piece],
@@ -252,7 +259,7 @@ pub(super) fn prism(
 }
 
 /// The lump whose stock lies behind `face`.
-fn lump(face: Face<'_>) -> Option<RegionId> {
+pub(super) fn lump(face: Face<'_>) -> Option<RegionId> {
     [FaceSide::Front, FaceSide::Back]
         .map(|side| face.shell(side).region())
         .into_iter()
@@ -382,38 +389,338 @@ fn stops_on(
 }
 
 /// The sides of `tool` in the holes of the end `id`, but where what the hole shows is the stock the
-/// post stands on ([`crate::planar::stock_behind`]).
-fn open_gaps(b: &Brep, id: FaceId, tool: &Prism) -> Vec<FaceId> {
+/// post stands on ([`crate::planar::stock_behind`]); and apart from them those round something that
+/// rises from the end, which keeps the stock under it (PF8813), or in a gap with a corner in `spared`,
+/// where something stands that touches its wall (PF8810).
+fn open_gaps(b: &Brep, id: FaceId, tool: &Prism, spared: &[Point3]) -> [Vec<FaceId>; 2] {
     if tool.gaps.is_empty() {
-        return Vec::new();
+        return [Vec::new(), Vec::new()];
     }
     let zone = b.resolution().zone().mm();
-    let kept: Vec<Point3> = crate::planar::stock_behind(b, id)
-        .into_iter()
-        .flat_map(|l| l.uses().map(|u| u.start().point()))
-        .collect();
-    let on_kept = |f: FaceId| {
-        tool.body.face(f).is_some_and(|f| {
-            f.uses().any(|u| {
-                kept.iter()
-                    .any(|&p| (u.start().point() - p).length() <= zone)
-            })
+    let points = |loops: Vec<Loop<'_>>| -> Vec<Point3> {
+        let uses = loops.into_iter().flat_map(Loop::uses);
+        uses.map(|u| u.start().point()).collect()
+    };
+    let kept = points(crate::planar::stock_behind(b, id));
+    let rises = |l: &Loop<'_>| {
+        l.uses().all(|u| {
+            scx_bodyq::convex_mid(b, u.edge().id(), scx_num::math::EFF_ZERO_RAD)
+                .is_ok_and(|c| c == Convexity::Concave)
         })
     };
-    tool.gaps
+    let risen = b.face(id).map_or_default(|f| {
+        let holes = f
+            .loops()
+            .filter(|l| l.record().is_outer(f.surface()) == Some(false));
+        points(holes.filter(rises).collect())
+    });
+    let on = |hole: &[FaceId], at: &[Point3]| {
+        let sides = hole.iter().filter_map(|&f| tool.body.face(f));
+        let mut starts = sides.flat_map(Face::uses).map(|u| u.start().point());
+        starts.any(|q| at.iter().any(|&p| (q - p).length() <= zone))
+    };
+    let mut gaps = [Vec::new(), Vec::new()];
+    let [open, under] = &mut gaps;
+    for hole in tool.gaps.iter().filter(|hole| !on(hole, &kept)) {
+        if on(hole, &risen) || on(hole, spared) {
+            under.extend(hole);
+        } else {
+            open.extend(hole);
+        }
+    }
+    gaps
+}
+
+/// The refusal of a move of `id` past an end it cannot take along.
+pub(super) fn passes_end(id: FaceId) -> OffsetError {
+    let refused = scx_local::MoveRefusal::PassesEnd { faces: vec![id] };
+    OffsetError::Local(scx_local::LocalRefusal::Move(refused).into())
+}
+
+/// How far along `out` from `p` the edge at `u` lies at least and at most; `None` for a curve not read.
+pub(super) fn heights(u: Use<'_>, p: Point3, out: Vec3) -> Option<[f64; 2]> {
+    let at = |q: Point3| (q - p).dot(out);
+    let (a, b) = (at(u.start().point()), at(u.end().point()));
+    let mut span = [a.min(b), a.max(b)];
+    let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+        return None;
+    };
+    let mid = match curve {
+        Curve::Line(_) => return Some(span),
+        Curve::Circle(c) => at(c.frame().origin()),
+        Curve::Ellipse(c) => at(c.frame().origin()),
+        _ => return None,
+    };
+    // The height is `mid + x cos t + y sin t`: its two turns, where the arc has them.
+    let (x, y) = (
+        at(curve.point(0.)) - mid,
+        at(curve.point(core::f64::consts::FRAC_PI_2)) - mid,
+    );
+    let (reach, top) = ((x * x + y * y).sqrt(), scx_num::fmath::atan2(y, x));
+    let has = |t: f64| (t - interval.min()).rem_euclid(TAU) <= interval.max() - interval.min();
+    if has(top) {
+        span[1] = span[1].max(mid + reach);
+    }
+    if has(top + core::f64::consts::PI) {
+        span[0] = span[0].min(mid - reach);
+    }
+    Some(span)
+}
+
+/// The run of the edge at `u` along `wall`, a wall square to an end that looks along `out`, seen along
+/// `out`: from where to where in mm, on a cylinder round its axis. `None` for one not read.
+fn run(u: Use<'_>, wall: &Surface, out: Vec3) -> Option<[f64; 2]> {
+    let EdgeShape::Curve { curve, .. } = u.edge().shape() else {
+        return None;
+    };
+    let (from, to) = (u.start().point(), u.end().point());
+    match wall {
+        Surface::Plane(s) => {
+            let along = s.frame().z().as_vec().cross(out);
+            let [a, b] = [from, to].map(|q| (q - s.frame().origin()).dot(along));
+            matches!(curve, Curve::Line(_)).then_some([a.min(b), a.max(b)])
+        }
+        Surface::Cylinder(s) => {
+            let (f, r) = (s.frame(), s.radius().mm());
+            let turn = |q: Point3| {
+                let d = q - f.origin();
+                scx_num::fmath::atan2(d.dot(f.y().as_vec()), d.dot(f.x().as_vec()))
+            };
+            let start = turn(from);
+            if u.start().id() == u.end().id() {
+                return Some([start * r, (start + TAU) * r]);
+            }
+            let on = |q: Point3| (turn(q) - start).rem_euclid(TAU);
+            let (mid, end) = (on(u.edge().middle()?), on(to));
+            Some(if mid < end {
+                [start * r, (start + end) * r]
+            } else {
+                [(start + end) * r, (start + TAU) * r]
+            })
+        }
+        _ => None,
+    }
+}
+
+/// `uses`, each with the one of `walls` it bounds; `None` where one bounds none.
+fn walled<'b>(
+    b: &'b Brep,
+    walls: &BTreeSet<FaceId>,
+    uses: impl Iterator<Item = Use<'b>>,
+) -> Option<Vec<Walled<'b>>> {
+    uses.map(|u| {
+        let wall = u.edge().fins().find(|f| walls.contains(&f.face))?;
+        Some((u, b.face(wall.face)?.surface()))
+    })
+    .collect()
+}
+
+/// What the runs `by` leave of the run `of`.
+fn uncovered(of: [f64; 2], by: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    by.iter().fold(vec![of], |left, c| {
+        left.into_iter()
+            .flat_map(|[a, b]| [[a, b.min(c[0])], [a.max(c[1]), b]])
+            .filter(|r| r[0] < r[1])
+            .collect()
+    })
+}
+
+/// Whether the edges `these`, seen along `out`, lie on edges of `those` on the same wall, each edge given
+/// with its wall, but for stretches within the zone. One may be split where the other is not: a stretch goes
+/// on over the ends of the edges, so many short edges in a row are as long as they are together.
+fn lies_on(these: &[Walled<'_>], those: &[Walled<'_>], out: Vec3, b: &Brep) -> bool {
+    let (zone, Some(bounds)) = (b.resolution().zone().mm(), b.bounding_box()) else {
+        return false;
+    };
+    these.iter().all(|&(_, wall)| {
+        let on = |uses: &[Walled<'_>]| -> Option<Vec<[f64; 2]>> {
+            uses.iter()
+                .filter(|(_, w)| scx_surface::same_surface(w, wall, &bounds, b.resolution()))
+                .map(|&(u, _)| run(u, wall, out))
+                .collect()
+        };
+        let (Some(own), Some(runs)) = (on(these), on(those)) else {
+            return false;
+        };
+        let turns: &[f64] = match wall {
+            Surface::Cylinder(_) => &[-2., -1., 0., 1., 2.],
+            _ => &[0.],
+        };
+        let round = match wall {
+            Surface::Cylinder(s) => TAU * s.radius().mm(),
+            _ => 0.,
+        };
+        let runs: Vec<[f64; 2]> = runs
+            .iter()
+            .flat_map(|r| turns.iter().map(|t| [r[0] + t * round, r[1] + t * round]))
+            .collect();
+        // Each stretch once more a turn on, for one that goes on over the seam.
+        let mut left: Vec<[f64; 2]> = own
+            .iter()
+            .flat_map(|&r| uncovered(r, &runs))
+            .flat_map(|r| [r, [r[0] + round, r[1] + round]])
+            .collect();
+        left.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut stretch: Option<[f64; 2]> = None;
+        left.into_iter().all(|r| {
+            // What covers less than the zone between two parts nothing.
+            let now = match stretch {
+                Some(s) if r[0] <= s[1] + zone => [s[0], s[1].max(r[1])],
+                _ => r,
+            };
+            stretch = Some(now);
+            now[1] - now[0] <= zone
+        })
+    })
+}
+
+/// `uses` in the chains they join up to at their vertices, each chain that closes and crosses itself
+/// nowhere.
+fn rings(uses: Vec<Use<'_>>) -> Vec<Vec<Use<'_>>> {
+    let ends = |u: &Use<'_>| [u.start().id(), u.end().id()];
+    let mut chains: Vec<Vec<Use<'_>>> = Vec::new();
+    for u in uses {
+        let meets = |c: &Vec<Use<'_>>| {
+            c.iter()
+                .any(|v| ends(v).iter().any(|e| ends(&u).contains(e)))
+        };
+        let (joined, apart): (Vec<_>, Vec<_>) = chains.into_iter().partition(meets);
+        chains = apart;
+        chains.push(joined.into_iter().flatten().chain([u]).collect());
+    }
+    chains.retain(|c| {
+        let all: Vec<_> = c.iter().flat_map(ends).collect();
+        all.iter()
+            .all(|e| all.iter().filter(|o| *o == e).count() == 2)
+    });
+    chains
+}
+
+/// Whether the inner loop `gap` of an end is the foot of a boss the end does not pass by going `rise`
+/// along `out`: another face shares with the walls that stand on `gap` a closed chain of edges
+/// ([`rings`]), at that height or over it, in one plane that is not upright, and seen along `out` the
+/// chain and `gap` lie on each other all round ([`lies_on`]): a wall can be wider above a ledge than at
+/// its foot. So the walls reach up to it all round, whatever is on top. What is open in them below it is
+/// a window, and stays so where the end comes to it (D129).
+///
+/// A window as wide as a wall cuts it in two. The piece over it counts as that wall, where the chain runs on
+/// a wall that stands on `gap` too: that one ties the two over the window. A roof that hangs over the boss
+/// from elsewhere has no such edge.
+pub(super) fn over_all(gap: Loop<'_>, b: &Brep, out: Vec3, rise: f64) -> bool {
+    let end = gap.face().id();
+    let walls: BTreeSet<FaceId> = gap
+        .uses()
+        .flat_map(|u| u.edge().fins())
+        .map(|f| f.face)
+        .filter(|&f| f != end)
+        .collect();
+    let Some(p) = gap.uses().next().map(|u| u.start().point()) else {
+        return false;
+    };
+    let (zone, Some(bounds)) = (b.resolution().zone().mm(), b.bounding_box()) else {
+        return false;
+    };
+    let foot = walled(b, &walls, gap.uses());
+    let pieces: BTreeSet<FaceId> = b
+        .faces()
+        .filter(|f| {
+            walls.iter().filter_map(|&w| b.face(w)).any(|w| {
+                scx_surface::same_surface(f.surface(), w.surface(), &bounds, b.resolution())
+            })
+        })
+        .map(Face::id)
+        .filter(|&f| f != end)
+        .collect();
+    let on = |u: &Use<'_>, of: &BTreeSet<FaceId>| u.edge().fins().any(|f| of.contains(&f.face));
+    let covers = |ring: &[Use<'_>]| {
+        foot.as_ref()
+            .zip(walled(b, &pieces, ring.iter().copied()))
+            .is_some_and(|(foot, ring)| {
+                lies_on(&ring, foot, out, b) && lies_on(foot, &ring, out, b)
+            })
+    };
+    let round = |ring: &[Use<'_>], leans: bool| {
+        let spans: Option<Vec<_>> = ring.iter().map(|&u| heights(u, p, out)).collect();
+        spans.is_some_and(|spans| {
+            let low = spans.iter().map(|s| s[0]).fold(f64::INFINITY, f64::min);
+            let high = spans.iter().map(|s| s[1]).fold(f64::NEG_INFINITY, f64::max);
+            low + zone >= rise
+                && (leans || high - low <= zone)
+                && ring.iter().any(|u| on(u, &walls))
+                && covers(ring)
+        })
+    };
+    let tops: BTreeSet<FaceId> = pieces
         .iter()
-        .filter(|hole| !hole.iter().any(|&f| on_kept(f)))
-        .flatten()
-        .copied()
-        .collect()
+        .filter_map(|&w| b.face(w))
+        .flat_map(neighbours)
+        .collect();
+    tops.into_iter()
+        .filter(|f| *f != end && !pieces.contains(f))
+        .filter_map(|f| b.face(f))
+        .any(|f| {
+            let leans =
+                outward_plane(f).is_some_and(|(_, n)| n.dot(out).abs() > 64. * f64::EPSILON);
+            let on_walls = f.uses().filter(|u| on(u, &pieces));
+            rings(on_walls.collect()).iter().any(|r| round(r, leans))
+        })
+}
+
+/// The sides of `tool`, swept by `rise` out from the end `end`, but those on the wall of a hole in the
+/// body or round a boss that is as high all over ([`over_all`]). Where one is left, the tool may have
+/// passed the top of a boss and stand around a pit over it. A side goes by the edge of `end` it stands
+/// on, read from its corners; where they fit several edges, or none, it stays among them unless all fit.
+fn pit_sides(b: &Brep, end: Face<'_>, (out, rise): (Vec3, f64), tool: &Prism) -> Vec<FaceId> {
+    let zone = b.resolution().zone().mm();
+    let mut edges: Vec<([Point3; 2], bool)> = Vec::new();
+    for l in end.loops() {
+        let whole = over_all(l, b, out, rise);
+        for u in l.uses() {
+            let p = u.start().point();
+            let rises =
+                |wall: Face<'_>| wall.uses().any(|w| (w.start().point() - p).dot(out) > zone);
+            let mut walls = u.edge().fins().filter_map(|f| b.face(f.face));
+            let clear = whole || walls.all(|w| w.id() == end.id() || !rises(w));
+            edges.push(([p, u.end().point()], clear));
+        }
+    }
+    let clear = |side: FaceId| {
+        let corners: Vec<Point3> = tool
+            .body
+            .face(side)
+            .map_or_default(|f| f.uses().map(|u| u.start().point()).collect());
+        let at = |p: &Point3| corners.iter().any(|q| (*q - *p).length() <= zone);
+        let both: Vec<_> = edges.iter().filter(|e| e.0.iter().all(at)).collect();
+        let on = if both.is_empty() {
+            edges.iter().filter(|e| e.0.iter().any(at)).collect()
+        } else {
+            both
+        };
+        !on.is_empty() && on.iter().all(|e| e.1)
+    };
+    let sides = tool.gaps.iter().flatten().copied();
+    sides.filter(|&f| !clear(f)).collect()
+}
+
+/// Whether a face of `made` came from one of `sides` of the tool.
+fn stands(made: &Done<Moved>, sides: &BTreeSet<FaceId>) -> bool {
+    let of = |o: &Origin| matches!(o, Origin::Operand(_, Entity::Face(f)) if sides.contains(f));
+    let faces = &made.changes.faces;
+    faces.created.iter().any(|c| c.1.iter().any(of))
+        || faces.merged.iter().any(|m| m.taken.iter().any(of))
 }
 
 /// [`advance`] over `outline`, in the support's plane, for the support's
-/// own.
+/// own. The gaps of it with a corner in `spared` have something standing in them that touches their walls.
+///
+/// # Errors
+///
+/// The Booleans, and [`scx_local::MoveRefusal::PassesEnd`] where the sweep would leave a post under a
+/// hole of the end or a pit over a boss on it.
 pub(super) fn advance_over(
     b: &Brep,
     (id, own): (FaceId, &BTreeSet<FaceId>),
-    outline: &[Piece],
+    (outline, spared): (&[Piece], &[Point3]),
     distance: f64,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
@@ -436,7 +743,7 @@ pub(super) fn advance_over(
     // The cap the end becomes, by its place in the span.
     let [start, stop] = tool.caps;
     let ahead = if rise > 0. { stop } else { start };
-    let (mut made, caps) = if distance > 0. {
+    let (mut made, caps, left) = if distance > 0. {
         let made = super::stage(
             cx,
             budget,
@@ -446,23 +753,32 @@ pub(super) fn advance_over(
             },
             |d| Some(&d.report),
         )?;
-        (made.kind(), BTreeSet::from([ahead]))
+        let pits = pit_sides(b, face, (out, distance), &tool)
+            .into_iter()
+            .collect();
+        (made.kind(), BTreeSet::from([ahead]), pits)
     } else {
-        let gaps = open_gaps(b, id, &tool);
-        let (made, [caps, gaps]) = cut(b, (id, own), &tool, [&[ahead], &gaps], cx, budget)?;
-        // A side of the tool in a hole of the end bounds stock only past the hole's own end.
-        let stands =
-            |o: &Origin| matches!(o, Origin::Operand(_, Entity::Face(f)) if gaps.contains(f));
-        let faces = &made.changes.faces;
-        let created = faces.created.iter().any(|c| c.1.iter().any(stands));
-        if created || faces.merged.iter().any(|m| m.taken.iter().any(stands)) {
-            let refused = scx_local::MoveRefusal::PassesEnd { faces: vec![id] };
-            return Err(OffsetError::Local(
-                scx_local::LocalRefusal::Move(refused).into(),
-            ));
+        let [open, under] = open_gaps(b, id, &tool, spared);
+        let marked: [&[FaceId]; 3] = [&[ahead], &open, &under];
+        let (made, [caps, open, under]) = cut(b, (id, own), &tool, marked, cx, budget)?;
+        // What rises from the end keeps the stock under it, but may not come loose over a void there.
+        let loose = || {
+            let left = own
+                .iter()
+                .flat_map(|&f| made.changes.faces.kept(f))
+                .collect();
+            lumps(&made.body, &left).len() > lumps(b, own).len()
+        };
+        if stands(&made, &under) && loose() {
+            return Err(passes_end(id));
         }
-        (made, caps)
+        (made, caps, open)
     };
+    // A side of the tool in a hole of the end bounds stock only past the hole's own end, and one round
+    // a boss only past its top.
+    if stands(&made, &left) {
+        return Err(passes_end(id));
+    }
     // The end is what the cap left, by its lineage: another face of the
     // body may lie in the same plane.
     let of_cap = |o: &Origin| matches!(o, Origin::Operand(_, Entity::Face(f)) if caps.contains(f));

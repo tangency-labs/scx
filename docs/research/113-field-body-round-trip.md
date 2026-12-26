@@ -1,6 +1,6 @@
 # 113. Moving between field definitions and native bodies
 
-Prototype for review, 2026-12-24. All coordinates and distances are in mm.
+Prototype, 2026-12-24 (PR #493). All coordinates and distances are in mm.
 
 ## What the conversion means
 
@@ -85,12 +85,18 @@ The indexed and direct results also agreed on all 150 probes of a concave
 224-triangle shell translated by 2⁴⁰ mm on each axis. The work limit regression
 checks success at the measured cost and exhaustion one unit below it.
 
+A skipped face is proved farther than the best upper end. The scan's own enclosure of that
+face can still reach lower by rounding, so near a tie the index may give a tighter lower end,
+or a normal where the scan gives none. A triangle's distance overflows from about 10¹⁵⁴ mm.
+Past 10⁶⁰ mm the index takes the scan, and so refuses where the scan does.
+
 ## Indexed native witnesses
 
 **Read.** A finished, immutable `BrepSolid` with more than 16 faces builds
 the same SCX box tree when every trimmed face has a conservative box.
-These boxes include the face, edge and vertex accuracy records and model
-resolution. A node contains at least one boundary point. Its outward radius
+Each box joins the face's own box with those of its edges and their end
+vertices, each grown by its accuracy record and the model resolution.
+A vertex may stand outside its face's own box. A node contains at least one boundary point. Its outward radius
 about the query therefore bounds the nearest distance from above. Update
 the upper bound on every retained box. Skip a box only when a downward
 rounded separating-axis gap strictly exceeds this bound. The gap test is
@@ -159,18 +165,22 @@ above, cancellation and exhaustion at each verification charge on one rim.
 The kernel encloses the surface over `Face::uv_box` before adding the
 rim accuracy and resolution. A bounded spline axis can clip that UV
 box even when the face continues onto the extension of its end piece.
-The snapshot checks that `Face::net_reach` is available and contained
-in the UV box used for enclosure. That read keeps a cut where every
-trim proves it stops at the knot. Otherwise it restores the uncut side.
-Failure to prove coverage returns `Unsupported` at registration. Even a
-full scan uses the kernel's face boxes to decide whether its closest
-point is exact, and spatial bounds also depend on them.
+The snapshot checks that the clipped cover from `Face::net_cover_past`
+fits the UV box. That call reads `Face::net_reach`, which keeps a cut
+where every trim proves it stops at the knot. Otherwise it restores
+the uncut side. Multiply the returned travel factor by an upper bound
+on the control net diameter, including the homogeneous quotients.
+Registration requires a proven bound of at most 1/1024 of the zone
+and expands the body and every face box by the largest such bound.
+This small allowance keeps the numerical inversion within the existing
+resolution policy. It does not certify the inverted point.
 
 The regression replaces the top plane of a unit cube by the same
 bilinear surface ending at u = 0.999999. The trim still reaches u = 1.
 The ungrown surface box misses the last strip. On this unit plane the
-resolution of 0.00001 mm happens to cover that gap. The check requires
-coverage before padding. The same cap ending at u = 1 is admitted.
+resolution of 0.00001 mm happens to cover that gap. The travel bound
+exceeds the allowance, so registration refuses the snapshot. The same
+cap ending at u = 1 or one representable step below it is admitted.
 
 ### Why retaining an overrun face does not suffice
 
@@ -198,9 +208,16 @@ checks the unsigned witness independently of sign classification.
 
 Always retaining the face, widening the tree box or scanning every face
 would still use that same inversion. The adapter would accept the wall
-without a second pass. Registration therefore keeps returning
-`Unsupported` for the entire snapshot until the search covers the
-continuation and the spatial bounds can enclose it.
+without a second pass. The continuation here exceeds the travel
+allowance, so registration still returns `Unsupported` for this snapshot.
+
+A box is skipped only when its gap clears the bound by more than the rounding of a computed
+distance at that place, so a query far from the body ties as the full scan does. A face
+left out is not inverted, so it cannot refuse the query either.
+
+A trim may run past the open end of a net. Finishing a body checks at sampled places that it
+does so by no more than its recorded accuracy and the zone, and `Face::bounding_box` is grown
+by that much. The samples alone cannot bound excursions between them.
 
 ## Spherical meridians
 

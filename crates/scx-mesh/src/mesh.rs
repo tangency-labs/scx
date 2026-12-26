@@ -500,6 +500,20 @@ mod closed_import {
             TriMesh::weld_closed_exact(&soup[..3], &mut work, &stop),
             Err(MeshError::Refused(MeshRefusal::OpenEdge { .. }))
         ));
+        // Two shells that share only the corner `a`: each edge has two uses, `a` two fans.
+        let far = soup.map(|t| t.map(|p| Point3::new(-p.x, -p.y, -p.z)));
+        let pinched = [soup, far].concat();
+        for r in [
+            TriMesh::weld_closed_exact(&pinched, &mut work, &stop),
+            crate::weld(&pinched, crate::Weld::Exact, &scx_brep::Document::default()),
+        ] {
+            assert!(matches!(
+                r,
+                Err(MeshError::Refused(MeshRefusal::NonManifoldVertex {
+                    vertex: VertexId(0)
+                }))
+            ));
+        }
         stop.set();
         assert_eq!(
             TriMesh::weld_closed_exact(&soup, &mut work, &stop),

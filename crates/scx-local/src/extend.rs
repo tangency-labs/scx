@@ -176,7 +176,7 @@ use scx_surface::{
 };
 
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
-use crate::loops::{plane_region_loops, uv_loops};
+use crate::loops::{UvLoops, plane_region_loops, uv_loops};
 use crate::motion::TANGENT_ANGLE;
 use crate::remove::remove_faces;
 use crate::replace::{NewCurve, Work, absent};
@@ -4673,20 +4673,34 @@ fn check_loops(body: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> 
 /// loop across a seam), checked as a region; any other face is left unchecked here, as
 /// before (research 78, `LO8n` as built; traced pcurves since task `CO29b`).
 fn check_uv(body: &Brep, face: scx_brep::Face<'_>) -> Result<(), LocalError> {
-    let Some(mut loops) = uv_loops(face, body.resolution().zone().mm()) else {
-        return Ok(());
-    };
+    uv_loops(face, body.resolution().zone().mm())
+        .map_or(Ok(()), |read| uv_holds(face.id(), read, body.resolution()))
+}
+
+/// [`check_uv`] of face `f`, whose loops read as `read`.
+pub(crate) fn uv_holds(f: FaceId, read: UvLoops, res: Resolution) -> Result<(), LocalError> {
+    let UvLoops {
+        mut loops,
+        lines,
+        kept,
+    } = read;
+    if kept {
+        return Err(ExtendRefusal::Crosses(f).into());
+    }
     if loops.is_empty() {
         return Ok(());
     }
     let outer = loops.remove(0);
-    match Region::new(outer, loops, body.resolution()) {
+    match Region::new(outer, loops, res) {
+        Ok(region) if !region.holds_lines(&lines) => Err(ExtendRefusal::Crosses(f).into()),
         Err(
             PlanarError::Crossing { .. }
             | PlanarError::Touching { .. }
             | PlanarError::HoleOutside { .. }
             | PlanarError::HoleInHole { .. },
-        ) => Err(ExtendRefusal::Crosses(face.id()).into()),
+        ) => Err(ExtendRefusal::Crosses(f).into()),
+        // No region to hold the lines against.
+        Err(_) if !lines.is_empty() => Err(ExtendUnsupported::Unchecked(f).into()),
         _ => Ok(()),
     }
 }

@@ -63,8 +63,14 @@ use crate::TraceError;
 use crate::geom::GeomError;
 use crate::trace::Run;
 
-/// The stations the centre curve is read through.
+/// The stations the centre curve is read through: the least, and how many the crease's own
+/// curve may take ([`Centres::resolved`]).
 const NODES: usize = 48;
+const MOST_NODES: usize = 384;
+/// The tail of the centre's series, in ball radii, at which it is the curve ([`Centres::resolved`]).
+const RESOLVED: f64 = 1e-8;
+/// The turn, in radians of the series' last term, one set of [`GAUSS`]'s nodes is read over.
+const PHASE: f64 = 16.0;
 /// The stations marched to bracket them.
 const MARCH: usize = 64;
 /// The derivatives of the centre curve kept: the crease's own derivative reads the fifth.
@@ -244,17 +250,54 @@ fn through(near: &[Ball], y: f64) -> Ball {
 type March = Vec<(Meet, [f64; 5])>;
 
 impl Centres {
-    /// The centre curve of `blend`'s ball of `radius` over the spine parameters `over`.
+    /// The centre curve of `blend`'s ball of `radius` over the spine parameters `over`, read
+    /// through [`NODES`] stations.
     pub(crate) fn of(
+        blend: &Blend,
+        over: [f64; 2],
+        radius: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, NoCrease> {
+        let mut found = Self::marked(blend, over, radius, budget, stop)?;
+        found.read_through(blend, NODES, budget, stop)?;
+        Ok(found)
+    }
+
+    /// The same, through as many stations as the curve needs (row `PF8731`): doubled until its
+    /// series ends under [`RESOLVED`]. Near the largest ball that stands at a corner the centre
+    /// bends ever more sharply there, and the crease is read from its derivatives.
+    ///
+    /// # Errors
+    ///
+    /// [`NoCrease::Centres`] too where [`MOST_NODES`] do not resolve it.
+    // perf: each doubling solves its stations anew, on a sharply bent centre only
+    pub(crate) fn resolved(
+        blend: &Blend,
+        over: [f64; 2],
+        radius: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, NoCrease> {
+        let mut found = Self::marked(blend, over, radius, budget, stop)?;
+        let mut nodes = NODES;
+        while found.read_through(blend, nodes, budget, stop)? > RESOLVED * radius {
+            nodes *= 2;
+            if nodes > MOST_NODES {
+                return Err(NoCrease::Centres);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The marched stations of the curve, its series not read yet.
+    fn marked(
         blend: &Blend,
         [t0, t1]: [f64; 2],
         radius: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, NoCrease> {
-        budget
-            .charge(8 * NODES as u64)
-            .map_err(|x| NoCrease::Halt(TraceError::Exhausted(x)))?;
         let read: Vec<_> = marched_stations(blend, [t0, t1], budget, stop)?
             .into_iter()
             .map(|s| (s.t, s.centre, s.uv))
@@ -285,7 +328,7 @@ impl Centres {
                 radius,
             })
             .collect();
-        let mut found = Self {
+        Ok(Self {
             origin: first,
             along,
             span,
@@ -293,38 +336,53 @@ impl Centres {
             series: Default::default(),
             stations,
             marks,
-        };
-        let mut nodes = Vec::with_capacity(NODES);
-        for j in 0..NODES {
+        })
+    }
+
+    /// The series of the curve and its derivatives, read through `count` stations: the size of
+    /// its last quarter.
+    fn read_through(
+        &mut self,
+        blend: &Blend,
+        count: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, NoCrease> {
+        budget
+            .charge(8 * count as u64)
+            .map_err(|x| NoCrease::Halt(TraceError::Exhausted(x)))?;
+        let span = self.span;
+        let mut nodes = Vec::with_capacity(count);
+        for j in 0..count {
             halted(stop)?;
-            let x = fmath::cos(PI * (j as f64 + 0.5) / NODES as f64);
+            let x = fmath::cos(PI * (j as f64 + 0.5) / count as f64);
             let s = 0.5 * (span[0] + span[1]) + 0.5 * (span[1] - span[0]) * x;
-            nodes.push(found.station(blend, s).ok_or(NoCrease::Centres)?.1 - ORIGIN);
+            nodes.push(self.station(blend, s).ok_or(NoCrease::Centres)?.1 - ORIGIN);
         }
-        let mut series: Vec<Vec3> = (0..NODES)
+        let mut series: Vec<Vec3> = (0..count)
             .map(|k| {
                 let sum = nodes.iter().enumerate().fold(ZERO, |a, (j, c)| {
-                    a + *c * fmath::cos(PI * k as f64 * (j as f64 + 0.5) / NODES as f64)
+                    a + *c * fmath::cos(PI * k as f64 * (j as f64 + 0.5) / count as f64)
                 });
-                sum * (if k == 0 { 1.0 } else { 2.0 } / NODES as f64)
+                sum * (if k == 0 { 1.0 } else { 2.0 } / count as f64)
             })
             .collect();
         // the coefficients past the solves' rounding only roughen the high derivatives: what the
         // last quarter still holds is that rounding, and the series ends where it is reached
         let floor = series
             .iter()
-            .skip(NODES - NODES / 4)
+            .skip(count - count / 4)
             .fold(0.0_f64, |a, c| a.max(c.length()));
         let kept = series
             .iter()
             .rposition(|c| c.length() > 4.0 * floor)
             .map_or(1, |k| k + 1);
         series.truncate(kept.max(DERIVS + 1));
-        for slot in &mut found.series {
+        for slot in &mut self.series {
             let next = differentiated(&series, 2.0 / (span[1] - span[0]));
             *slot = core::mem::replace(&mut series, next);
         }
-        Ok(found)
+        Ok(floor)
     }
 
     /// Whether the edge's normal planes meet before the centre at a marched station
@@ -405,9 +463,22 @@ impl Centres {
     }
 
     /// The four contact conditions at `z` and their derivatives in `(X, m, q)` (module docs).
-    fn contact(&self, z: &Meet) -> ([f64; 4], [[f64; 5]; 4]) {
+    /// `None` where its stations are farther apart than the whole curve: a step of the solve gone
+    /// astray, of which no crease is read. With it the parts below are at most
+    /// `4 * MOST_NODES / (2 * PHASE)`, 48.
+    fn contact(&self, z: &Meet) -> Option<([f64; 4], [[f64; 5]; 4])> {
         let d = z.q.max(0.0).sqrt();
+        let span = self.span[1] - self.span[0];
+        if 2.0 * d > span {
+            return None;
+        }
         let x = z.at - ORIGIN;
+        // the means between the stations, in as many parts as the series turns there: one set of
+        // nodes over a whole wide crease misses a sharp bend between them (row `PF8731`)
+        let [c, ..] = &self.series;
+        let turns = c.len() as f64 * 4.0 * d / span;
+        let parts = (turns / PHASE).ceil().max(1.0) as u32;
+        let each = 1.0 / f64::from(parts);
         let mut h = [0.0; 4];
         let mut j = [[0.0; 5]; 4];
         let mut add = |i: usize, w: f64, v: f64, dx: Vec3, dm: f64, dq: f64| {
@@ -421,8 +492,8 @@ impl Centres {
         for side in [-1.0, 1.0] {
             let ([c0, ..], [g0, g1, ..]) = self.g(z.m + side * d, x);
             add(0, 0.5, g0, (x - c0) * 2.0, g1, 0.0);
-            for [a, w] in GAUSS {
-                let a = side * a;
+            for ([a, w], k) in GAUSS.iter().flat_map(|g| (0..parts).map(move |k| (g, k))) {
+                let (a, w) = ((f64::from(2 * k + 1) + side * a) * each - 1.0, w * each);
                 let ([_, c1, c2, c3, ..], [_, g1, g2, g3, g4, g5]) = self.g(z.m + a * d, x);
                 let b = 1.0 - a * a;
                 add(0, 0.25 * w, 0.0, ZERO, 0.0, g2);
@@ -431,7 +502,7 @@ impl Centres {
                 add(3, 0.25 * w * b, g3, c3 * -2.0, g4, 0.125 * b * g5);
             }
         }
-        (h, j)
+        Some((h, j))
     }
 
     /// The angle from the centre curve's bend, either way, at which the round at `s` stops
@@ -527,7 +598,7 @@ impl Centres {
 
     /// The direction of the line at `z`, unit in the march's scale, on the side of `like`.
     fn heading(&self, z: &Meet, like: &[f64; 5]) -> Option<[f64; 5]> {
-        let (_, j) = self.contact(z);
+        let (_, j) = self.contact(z)?;
         let v = self.solved(&j, like, [0.0; 4], 1.0)?;
         let n = v.iter().map(|x| x * x).sum::<f64>().sqrt();
         Some(v.map(|x| x / n))
@@ -559,7 +630,7 @@ impl Centres {
     fn corrected(&self, mut z: Meet, row: &[f64; 5]) -> Option<Meet> {
         let mut last = f64::INFINITY;
         for _ in 0..20 {
-            let (h, j) = self.contact(&z);
+            let (h, j) = self.contact(&z)?;
             let x = self.solved(&j, row, h.map(|h| -h), 0.0)?;
             z = self.moved(&z, &x, 1.0);
             let by = x.iter().map(|x| x * x).sum::<f64>().sqrt();
@@ -569,7 +640,8 @@ impl Centres {
             }
             last = by;
         }
-        None
+        // solved too where the rounding, a few parts in 1e16, still fell at the last step
+        (last < 1e-9).then_some(z)
     }
 
     fn moved(&self, z: &Meet, by: &[f64; 5], h: f64) -> Meet {
@@ -670,16 +742,7 @@ impl Centres {
         let near = (0..=12)
             .map(|k| s + by * (f64::from(k) / 6.0 - 1.0))
             .filter(|u| (a..=b).contains(u))
-            .map(|u| {
-                GAUSS
-                    .iter()
-                    .flat_map(|[y, w]| [[0.5 - 0.5 * y, 0.5 * w], [0.5 + 0.5 * y, 0.5 * w]])
-                    .map(|[y, w]| {
-                        let (_, [_, _, g2, ..]) = self.g(s + y * (u - s), x);
-                        w * (1.0 - y) * g2
-                    })
-                    .sum::<f64>()
-            })
+            .map(|u| self.curl(x, s, u))
             .fold(f64::INFINITY, f64::min);
         let r = self.radius;
         self.stations
@@ -690,24 +753,58 @@ impl Centres {
             .fold(near, f64::min)
     }
 
-    /// The least of the fourth derivative of `g` between and beside the two stations of the
-    /// crease's point `z`: above zero, `g / ((u - a)^2 (u - b)^2)`, a value of that over 24
-    /// there, is too, and neither contact's neighbours cover the point; and the least of `g`
-    /// over the rest of the run.
-    fn clear_of_both(&self, z: &Meet) -> [f64; 2] {
+    /// The least over the run of `g(u, X) / ((u - a)^2 (u - b)^2)` for the crease's point `z`, `a`
+    /// and `b` its two stations: above zero, no other ball of the run covers it. Within a marched
+    /// step of the nearer station, and no farther than the middle, `g` over that station's square
+    /// is the mean of `g''` between weighted by `1 - y` (no difference of near values).
+    ///
+    /// The quotient itself, not the sign of the fourth derivative over the stretch: a centre that bends
+    /// sharply between the two stations has a fourth derivative below zero there with no ball
+    /// nearer (row `PF8731`).
+    fn clear_of_both(&self, z: &Meet) -> f64 {
         let x = z.at - ORIGIN;
-        let [a, b] = self.span;
+        let [lo, hi] = self.span;
         let d = z.q.max(0.0).sqrt();
-        let by = d.max((b - a) / MARCH as f64);
-        let (lo, hi) = ((z.m - d - by).max(a), (z.m + d + by).min(b));
-        let near = self.least([lo, hi], |u| {
-            let (_, [.., g4, _]) = self.g(u, x);
-            g4
-        });
-        let rest = self
-            .least([a, lo], |u| self.off(u, x))
-            .min(self.least([hi, b], |u| self.off(u, x)));
-        [near, rest]
+        let step = (hi - lo) / MARCH as f64;
+        let mut least = f64::INFINITY;
+        for side in [-1.0, 1.0] {
+            let (s, other) = (z.m + side * d, z.m - side * d);
+            let inward = step.min(d);
+            for k in 0..=12 {
+                let by = f64::from(k) / 6.0 - 1.0;
+                let u = s + side * by * if by < 0.0 { inward } else { step };
+                if (lo..=hi).contains(&u) {
+                    least = least.min(self.curl(x, s, u) / ((u - other) * (u - other)));
+                }
+            }
+            let over = |u: f64| {
+                let by = (u - s) * (u - other);
+                self.off(u, x) / (by * by)
+            };
+            let (inner, outer) = (s - side * inward, s + side * step);
+            let parts = if side > 0.0 {
+                [[z.m, inner], [outer, hi]]
+            } else {
+                [[inner, z.m], [lo, outer]]
+            };
+            for part in parts {
+                least = least.min(self.least(part, over));
+            }
+        }
+        least
+    }
+
+    /// `g(u, X) / (u - s)^2` for a point `x` the ball at `s` touches: the mean of `g''` between,
+    /// weighted by `1 - y`.
+    fn curl(&self, x: Vec3, s: f64, u: f64) -> f64 {
+        GAUSS
+            .iter()
+            .flat_map(|[y, w]| [[0.5 - 0.5 * y, 0.5 * w], [0.5 + 0.5 * y, 0.5 * w]])
+            .map(|[y, w]| {
+                let (_, [_, _, g2, ..]) = self.g(s + y * (u - s), x);
+                w * (1.0 - y) * g2
+            })
+            .sum()
     }
 
     /// The reach of the ball solved at the spine's `t`.
@@ -736,8 +833,8 @@ impl Centres {
 struct Exposed {
     /// The least of [`Centres::clear_of`] over the kept parts' points: above zero.
     kept: f64,
-    /// The least of [`Centres::clear_of_both`] over the crease's: both above zero.
-    crease: [f64; 2],
+    /// The least of [`Centres::clear_of_both`] over the crease's: above zero.
+    crease: f64,
     /// The greatest over the removed part's points of the least `g`: below zero, each is
     /// inside another ball of the run.
     removed: f64,
@@ -753,10 +850,8 @@ impl Exposed {
     /// inside one, and no other run's ball deeper over the kept parts, or this one's over
     /// theirs, than `tol`, the runs' joints sharing a ball.
     fn holds(&self, tol: f64) -> bool {
-        let [near, rest] = self.crease;
         self.kept > 0.0
-            && near > 0.0
-            && rest > 0.0
+            && self.crease > 0.0
             && self.removed < 0.0
             && self.others >= -tol
             && self.inside >= -tol
@@ -776,7 +871,7 @@ fn exposed(
     let of = |p: [f64; 3]| Vec3::new(p[0], p[1], p[2]);
     let mut out = Exposed {
         kept: f64::INFINITY,
-        crease: [f64::INFINITY; 2],
+        crease: f64::INFINITY,
         removed: f64::NEG_INFINITY,
         others: f64::INFINITY,
         inside: f64::INFINITY,
@@ -818,8 +913,7 @@ fn exposed(
         }
     }
     for (z, _) in line {
-        let [near, rest] = centres.clear_of_both(z);
-        out.crease = [out.crease[0].min(near), out.crease[1].min(rest)];
+        out.crease = out.crease.min(centres.clear_of_both(z));
         points.push(z.at - ORIGIN);
     }
     for (c, theirs) in others {
@@ -945,7 +1039,7 @@ fn summed(a: &[Vec3], x: Ivl) -> Option<[Ivl; 3]> {
         return None;
     }
     let one = Ivl::from(1.0);
-    let mut ts = [one; NODES];
+    let mut ts: Vec<Ivl> = Vec::with_capacity(a.len());
     let mut out = [Ivl::from(0.0); 3];
     for (k, c) in a.iter().enumerate() {
         let t = match k {
@@ -957,7 +1051,7 @@ fn summed(a: &[Vec3], x: Ivl) -> Option<[Ivl; 3]> {
                 within((*ts.get(i)? * *ts.get(j)?).times_point(2.0) - less)
             }
         };
-        *ts.get_mut(k)? = t;
+        ts.push(t);
         for (out, c) in out.iter_mut().zip(row(*c)) {
             *out = *out + t.times_point(c);
         }
@@ -1337,7 +1431,7 @@ pub(crate) fn cut(
     };
     let net = held(&rec.surface).ok_or(NoCrease::Face)?.net();
     let rails = net.knot_vector(ParamAxis::V).domain();
-    let centres = Centres::of(blend, along, radius, budget, stop)?;
+    let centres = Centres::resolved(blend, along, radius, budget, stop)?;
     let mut ends = centres.ends()?;
     let place = |z: &Meet| -> Option<f64> {
         let u = centres.station(blend, z.m)?.0 * turn;
@@ -1356,7 +1450,7 @@ pub(crate) fn cut(
     });
     let line = opened(&centres, &line, apart).ok_or(NoCrease::March)?;
     let mut made = None;
-    for n in [16, 32, 64, 128] {
+    for n in [16, 32, 64, 128, 256] {
         let ks =
             knots(&centres, blend, (&rec.surface, rails, turn), &line, n).ok_or(NoCrease::March)?;
         let ws: Vec<f64> = ks.iter().map(|k| k.w).collect();
@@ -2186,6 +2280,26 @@ mod tests {
                     radius: 100.0,
                 })
                 .to_vec(),
+        }
+    }
+
+    /// Review 1285B: a step of the solve may put the two stations any finite distance apart.
+    /// Past the span it is declined before anything is summed over it; just inside, near the
+    /// widest two stations of the curve stand, it is read.
+    #[test]
+    fn a_step_past_the_curves_span_is_declined() {
+        let mut c = under();
+        c.span = [-1e-3, 1e-3];
+        let apart = |q: f64| Meet {
+            at: ORIGIN,
+            m: 0.0,
+            q,
+        };
+        assert!(c.contact(&apart(0.999e-6)).is_some());
+        for q in [1.1e-6, 1.0, 1e30, f64::MAX, f64::INFINITY] {
+            assert!(c.contact(&apart(q)).is_none(), "{q}");
+            assert!(c.corrected(apart(q), &[0.0, 0.0, 0.0, 0.0, 1.0]).is_none());
+            assert!(c.heading(&apart(q), &[0.0, 0.0, 0.0, 0.0, 1.0]).is_none());
         }
     }
 

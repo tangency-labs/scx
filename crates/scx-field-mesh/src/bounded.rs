@@ -110,7 +110,15 @@ fn coverage(
     if field.metric() != Metric::SignedDistance {
         return Err(MeshError::Field(Error::Unsupported));
     }
-    let (mesh, reverse) = extract(field, domain, settings, true, 0, work, None)?;
+    let (mesh, reverse) = extract(
+        field,
+        domain,
+        settings,
+        super::Purpose::Distance,
+        0,
+        work,
+        None,
+    )?;
     // The link audit requires a nonempty triangle fan at *every* vertex.
     // With no unresolved leaves, every unpruned leaf contributed one such
     // vertex inside its own box. Any zero there is within one leaf diagonal.

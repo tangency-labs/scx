@@ -29,18 +29,45 @@ gives (S − p) · Sᵤ and (S − p) · Sᵥ. A closed UV cell is resolved if a
 one of these tests succeeds.
 
 - An interval lower bound on distance exceeds the radius.
-- Either derivative interval excludes zero.
+- Either derivative interval excludes zero and the crease check below passes.
 - The entire cell is proved outside by the face's pcurve enclosures.
 
 A centre sample cannot stand in for the last test. Subdivide unresolved
 cells into four closed children and require all children to resolve.
-The point and first derivatives come from `Surface::jet1_over`.
+Inside the domain the point and first derivatives come from `Surface::jet1_over`.
 `Face::cell_sides` shares trim enclosures within the query.
 
 For a clamped nonperiodic spline the initial cells are all nonempty knot
-span pairs. The trim cover must fit the domain. The proof refuses internal
-knot multiplicity at least the degree, since a crease may minimise distance
-without either one-sided derivative vanishing. The degree limit is three.
+span pairs. Degrees through seven in
+each direction fit the stack tables for interval partials. Reject a copy
+carrying a different surface's formula, and internal multiplicity above
+the degree. A knot of multiplicity equal to the degree keeps the surface
+continuous but may give a crease.
+
+Where `Face::net_reach` extends past an open end, add the interval
+beyond that knot to the grid. This includes corners past both ends.
+Read the end polynomial with `partials_over_continued` on each such
+cell and any adjoining strip used for a crease check. The end knot
+itself introduces no crease. A clipped trim test cannot discard these
+cells, so only distance and slope checks can resolve them.
+
+At a retained local minimum on such a knot the one-sided derivatives of
+squared distance in that direction must satisfy D₋ ≤ 0 ≤ D₊. If a cell's
+slope is strictly positive, descent is toward its lower end. A crease
+at its upper end cannot hold a minimum because D₋ is positive there.
+At a lower crease check that the adjoining slope is also strictly
+positive. Reverse the ends and signs for a strictly negative slope.
+A range containing zero cannot exclude a minimum in this direction.
+
+The neighbouring strip extends one representable step across the knot.
+No further knot can lie strictly inside it. Along a transverse crease
+the two pieces agree on the same curve, so the tangential derivative
+agrees too. This holds separately for each one-sided derivative at a
+crossing. The cell therefore needs at most three pieces, its own and
+one per direction. Only the original cell enters the trim test. Each
+jet piece costs ⌈((p + 1)(q + 1))² / 256⌉ units, the Bernstein pair count
+in multiples of a bicubic piece, rounded up.
+
 For a sphere the initial cell is the face's UV cover in a bounded longitude
 window. On a coordinate axis through the centre the only possible interior
 minimum is the nearer pole. Strict exclusion of that latitude by the cover
@@ -130,11 +157,11 @@ For w = (1, 0, 0), c = (2, 1, 0), p = (t, 1, 0) the exact dot product
 is t. Taking t as the least positive subnormal and subtracting first
 in floating point gives a false tie. The regression checks both signs.
 
-Both the control hull and the stationary check on splines require the
+The control hull and the separate distance bracket require the
 entire trim to stay in the natural domain. Use `Face::net_reach` since
 `uv_cover` can clip a loop at an open knot end. A flat net ending at
 u = 1 − 1e-6 with its original trim at 1 can have an interior minimum
-at 1 − 5e-7. Searching only the natural spans misses that point.
+at 1 − 5e-7. The stationary check retains it on the extra cell.
 
 The hull test charges work for each
 control visited. A failed support test leaves the other checks in place.
@@ -257,3 +284,141 @@ ellipse, an oblique wall and planar caps. At (7/4, 0, 1) the rim is
 1/4 mm away. The nearer wall gives signed distance −√2/8 mm. This
 case needs the stationary check when inversion lands near the trim.
 The examples still assume a correct nearest point on each rim edge.
+
+## Full knot multiplicity and higher degrees
+
+The test in `scx-hybrid/tests/rational.rs` changes the two caps of the
+rational saddle to degree one in u, with a knot at 1/2. It reuses the
+nets, weights and perimeter. The signed distance at (1.5, 1.03125, 1.25)
+is still exactly −1/32 mm. The body-query tests also cover a V-shaped
+crease, a crossing of two rational creases and a degree (7, 2) peak, each
+with and without a hole over the closest point.
+
+On the unit square with z = |2u − 1| the point (1/2, 1/2, 2) sees a
+ridge in squared distance at u = 1/2. A joined slope range over both
+sides contains zero. With a 2.5 mm radius the previous check at
+`1460d1048` stayed inconclusive after 174 units. The directional test
+excludes both spans in 12 units, also with u and v exchanged.
+The same surface viewed from (1/2, 1/2, −1/8) still retains the trough
+minimum unless the hole removes it. On a flat degree-one unit square
+with eight equal spans per axis, query (−1, −1, 1) and radius 4 mm, the
+cost of exclusion falls from 507 to 143 units. Both versions spend
+23 on setup. The old one reads 484 pieces and the new one reads 64
+cells and 56 neighbouring strips.
+
+A separate experiment compared signed queries against 41ae8df60. For
+four more saddle variants take degree (p, 2), m equal clamped spans in u
+with internal multiplicity p, and one span in v. In both caps use rows
+i = 0…mp and columns j = 0…2. Set x = 1 + i/(mp), y = 1 + j/2 and z = xy
+on top, xy − 3/4 below. The weight is 1.5 at (⌊mp/2⌋, 1) and 1 elsewhere.
+The other STEP entities are unchanged.
+
+For each STEP solid take 128 Halton triples (bases 2, 3, 5 from index 1),
+centre each coordinate by subtracting 1/2 and map to two sets of queries.
+Use the solid's field box expanded about its centre by a factor of 1.2.
+Also offset one `span_points` anchor by the centred triple times 0.002
+of the longest original box side. Pick the zero-based anchor by the
+floor of the same index's base-7 value times the number of anchors.
+Allow 50 million units per query. Both runs used the same coordinates.
+
+The first crease implementation (`1460d1048`) joined the slope ranges.
+Replaying all 2,304 probes with the directional test preserved every
+answer and undecided reason. Work fell for 250 probes and rose for
+none. Total work went from 1,657,208 to 1,653,928 units. These counts
+measure charged work, without a timing comparison.
+
+| Input | Answered before / 256 | Answered after / 256 | Work before | Work, joined | Work, directional |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Degree one test | 177 | 256 | 117035 | 134693 | 134229 |
+| p = 2, m = 2 | 182 | 256 | 120687 | 141467 | 140982 |
+| p = 4, m = 1 | 182 | 256 | 133899 | 163953 | 163953 |
+| p = 7, m = 1 | 182 | 256 | 151411 | 193479 | 193479 |
+| p = 7, m = 2 | 182 | 256 | 153711 | 195233 | 193851 |
+| AP203 moon_buggy | 148 | 166 | 418112 | 454161 | 453212 |
+| AP203 bull | 237 | 237 | 48159 | 48159 | 48159 |
+| AP203 filler | 160 | 160 | 143098 | 143098 | 143098 |
+| AP203 piston | 140 | 140 | 182965 | 182965 | 182965 |
+
+The last four inputs are from the [STEP Tools AP203 samples](https://www.steptools.com/docs/stpfiles/ap203/index.html),
+each named file with extension `.stp`. These counts apply to this branch's
+reader and acceptance checks. Every previous answer was unchanged. For
+the added answers a separate import with CadQuery 2.6.1 and OCP 7.8.1.1
+used the minimum over the faces for magnitude and solid classification
+for sign. All signs agreed. The largest signed-distance difference was
+below 3.80e−15 mm for the 375 saddle additions and 5.96e−13 mm for the
+18 AP203 additions. These samples give no general accuracy guarantee.
+
+## A distance bracket on one trimmed spline
+
+`scx_bodyq::trimmed_spline_distance` takes one finished face, a point, a
+cap and a tolerance. If D is the minimum over the image of the closed UV
+trim, the bracket encloses min(cap, D). A caller with a proven upper
+distance to the rim image can use it as the cap to bracket D. Otherwise
+an unchanged cap need not be attained. An improved upper bound comes
+with a UV proved inside the trim. The pcurve image and the separate 3D
+edges can disagree within the model's recorded accuracy. Sign and any
+allowance for edge accuracy remain separate calculations. The scalar
+field adapter does not consume this bracket.
+
+The query returns a bracket or a typed error. A negative cap gives
+`BodyqRefusal::NegativeCap`. Zero is valid and gives [0, 0] on a supported
+face. `BodyqUnsupported::TrimmedSpline` names the face and the first
+condition that prevents the search. For example, a degree above seven,
+a periodic axis and a trim cover outside the knot domain have separate
+reasons. `OutsideDomain` refers to the conservative cover. The trim
+itself need not reach every point in that box.
+
+Start with every knot span pair. Discard cells proved outside the trim
+and cells whose lower bound meets or exceeds the incumbent. Order the
+rest by lower bound, breaking ties in visit order. For squared distance
+F = ‖S − p‖², a box B with midpoint m has two enclosures.
+
+- Evaluate F on the interval point enclosure S(B).
+- Evaluate F(m) + ∇F(B) · (B − m) in outward intervals. The segment from
+  m to each UV stays in one closed span. The mean-value bound needs
+  continuity at the ends and the derivative inside this span. It tightens
+  quadratically near a smooth stationary point.
+
+Take the greater distance lower bound. Midpoints and local projections
+from the first two levels may improve the incumbent after checking trim
+membership and enclosing the point evaluation. If the midpoint is closer
+but rejected, probe one cell across each side for a retained witness.
+Otherwise the queue can spend its entire budget approaching a hole from
+the discarded side while ignoring a nearby retained point. All these
+probes affect only the upper bound.
+
+Every unvisited candidate remains covered by a queued cell. The
+`termination` field reports `Converged` for an empty queue or when the
+outward width meets the requested tolerance. Otherwise the search retains
+the least queued lower bound capped at the incumbent. It reports
+`DepthLimit` at depth 32, `CellLimit` with fewer than four visits left of
+8192 or `Stalled` if the next split has no representable interior midpoint.
+These intervals can exceed the requested width. Caller cancellation and
+budget exhaustion propagate as errors.
+
+For S = (x, y, (2x − 1)²) on the unit square and p = (61/128, 1/2, 89/128)
+write F* for F at (7/8, 1/2). Then
+
+    F − F* = (y − 1/2)² + (8x − 7)²(16x − 3)(16x − 1)/1024.
+
+The second term can be negative only on 1/16 < x < 3/16 and is at least
+−49/1024 there. Removing the open rectangle (1/32, 1/4) × (1/4, 3/4)
+therefore leaves the unique minimum at (7/8, 1/2). The untrimmed foot at
+x ≈ 0.119862 is gone. With cap 0.5 mm and tolerance 1e−8 mm the test used
+7328 units and returned a bracket within [0.41998999229, 0.41999000175]
+mm containing 17√10/128. With cap 0.4 mm it returned [0.4, 0.4] and no
+witness. A separate test puts the minimum on a hole rim.
+
+On the AP203 moon_buggy input above, take each NURBS face's UV cover
+centre followed by the first 127 Halton pairs (bases 2, 3) in the cover.
+Keep the first eight UVs classified inside with a unit normal available,
+taking the span above a knot. Offset each surface point ±0.01 mm along
+that normal. With cap 1 mm, tolerance 1e−6 mm and a million units per
+query, 176 of 240 probes on 15 faces returned `Converged` with a retained
+witness. Of those, 144 involved full-multiplicity rational knots. All 64
+remaining probes reported `OutsideDomain` on four faces, including the
+degree (7, 2) face. The median and maximum work over the 176 answers
+were 2078 and 4794 units. The nearest distance to the entire independently
+imported skin in Open CASCADE lay in each returned bracket and differed
+from 0.01 mm by less than 5.60e−13 mm. The whole-skin comparison checks
+consistency. On other inputs another face may be nearer.

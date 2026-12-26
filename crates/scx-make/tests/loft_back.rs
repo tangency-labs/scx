@@ -641,6 +641,7 @@ fn a_loft_whose_wall_is_drawn_to_a_point_twice_is_not_called_clean() {
             MakeError::Loft(LoftError::Refused(LoftRefusal::WallsCross {
                 at: [_, v],
                 how: Crossed::Centre,
+                ..
             })) => assert!((v - 0.6274).abs() < 1e-4, "{v}"),
             e => panic!("{e:?}"),
         }

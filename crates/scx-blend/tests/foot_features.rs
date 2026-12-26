@@ -15,7 +15,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Chamfer, EdgeLaw, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -243,8 +243,13 @@ fn added(kind: &str, off: Option<f64>) -> Option<f64> {
 
 /// What `ask` adds to `body`, and the result's faces: one solid that checks clean.
 fn blended(kind: &str, body: &Brep, ask: BlendAsk) -> (f64, usize) {
+    blended_by(kind, body, ask, &BlendOptions::default())
+}
+
+/// [`blended`] with the options `opts`.
+fn blended_by(kind: &str, body: &Brep, ask: BlendAsk, opts: &BlendOptions) -> (f64, usize) {
     let doc = Document::default();
-    let out = blend(body, &[ask], &mut PlainCx::new().cx(&doc))
+    let out = blend_with(body, &[ask], opts, &mut PlainCx::new().cx(&doc))
         .unwrap_or_else(|e| panic!("{kind}: {e:?}"))
         .done
         .body;
@@ -448,7 +453,9 @@ fn a_hole_or_a_pin_past_the_fill_leaves_the_blend_alone() {
 /// 2 x 0.4 x 0.1 on its side at x = 10, 0.05 clear of the floor, and the step's edge rounded 1:
 /// the round reaches the floor at x = 9.6. Beside the round without the peg the part gains the
 /// peg's 0.08 and what lies between its foot and the round, about (9, 19.2):
-/// `0.4 int (1 - sqrt(1 - (z - 19.2)^2)) dz` over z from 20.05 to 20.15. Solidcore leaves the
+/// `0.4 int (1 - sqrt(1 - (z - 19.2)^2)) dz` over z from 20.05 to 20.15. That is the round rolled
+/// past the floor's edge (`EdgeOverflow::RollPast`); by default it ends on that edge (row
+/// `PF7858`), its axis at x = 9.4 for 9, and the 1 of the integral is 0.6. Solidcore leaves the
 /// peg loose, two solids, by its own test of #36291 (not run here).
 #[test]
 fn a_peg_on_a_wall_a_round_takes_is_carried_on_to_the_round() {
@@ -462,7 +469,7 @@ fn a_peg_on_a_wall_a_round_takes_is_carried_on_to_the_round() {
         &block([10.0, 5.0, 20.05], [2.0, 0.4, 0.1]),
         BooleanOp::Union,
     );
-    let rounded = |body: &Brep| {
+    let rounded = |body: &Brep, edge_overflow: EdgeOverflow| {
         let edge = body
             .edges()
             .find(|e| {
@@ -479,17 +486,31 @@ fn a_peg_on_a_wall_a_round_takes_is_carried_on_to_the_round() {
             size: Size::Radius(mm(1.0)),
             section: Section::Circle,
         };
-        let (added, faces) = blended("round 1", body, ask);
+        let opts = BlendOptions {
+            edge_overflow,
+            ..BlendOptions::default()
+        };
+        let (added, faces) = blended_by("round 1", body, ask, &opts);
         (volume_of(body) + added, faces)
     };
-    let gap = simpson(
-        |z| 0.4 * (1.0 - (1.0 - (z - 19.2) * (z - 19.2)).sqrt()),
-        20.05,
-        20.15,
-        200,
-    );
-    let ((with, faces), (without, bare)) = (rounded(&pegged), rounded(&step));
-    let got = with - without;
-    assert!((got - 0.08 - gap).abs() < 1e-8, "{got}, not {}", 0.08 + gap);
-    assert_eq!([faces, bare], [13, 8]);
+    for (overflow, back) in [
+        (EdgeOverflow::RollPast, 1.0),
+        (EdgeOverflow::KeepEdges, 0.6),
+    ] {
+        let gap = simpson(
+            |z| 0.4 * (back - (1.0 - (z - 19.2) * (z - 19.2)).sqrt()),
+            20.05,
+            20.15,
+            200,
+        );
+        let (with, faces) = rounded(&pegged, overflow);
+        let (without, bare) = rounded(&step, overflow);
+        let got = with - without;
+        assert!(
+            (got - 0.08 - gap).abs() < 1e-8,
+            "{overflow:?}: {got}, not {}",
+            0.08 + gap
+        );
+        assert_eq!([faces, bare], [13, 8], "{overflow:?}");
+    }
 }

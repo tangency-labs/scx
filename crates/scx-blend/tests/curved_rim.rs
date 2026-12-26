@@ -178,8 +178,8 @@ fn retried(b: &Brep) -> bool {
 /// on its rim, each scallop's floor arc rounded 5 (the first at `phase` from +y); its top rim;
 /// and, for scallop `which`, the five edges round its outside: its two walls, the floor round's
 /// two feet on the side and the floor's arc between them. `frame` turns (0, 20) to its axis.
-struct Knob {
-    body: Brep,
+pub(crate) struct Knob {
+    pub(crate) body: Brep,
     rim: Vec<EdgeId>,
     walls: Vec<EdgeId>,
     frame: (f64, f64),
@@ -194,7 +194,7 @@ fn turned(frame: (f64, f64), [u, v, z]: [f64; 3]) -> [f64; 3] {
     [u * cos - v * sin, u * sin + v * cos, z]
 }
 
-fn knob(count: u32, phase: f64, which: u32) -> Knob {
+pub(crate) fn knob(count: u32, phase: f64, which: u32) -> Knob {
     let step = 2.0 * PI / f64::from(count);
     let axis = |i: u32| {
         let a = f64::from(i) * step + phase;
@@ -240,7 +240,7 @@ fn knob(count: u32, phase: f64, which: u32) -> Knob {
 
 /// The knob's rim rounded 3.5 and the scallop's outside edges `r`, asked together: the rim's
 /// turns mitred, the walls' mitred first.
-fn knob_asks(k: &Knob, r: f64) -> ([BlendAsk; 2], BlendOptions) {
+pub(crate) fn knob_asks(k: &Knob, r: f64) -> ([BlendAsk; 2], BlendOptions) {
     let turns = |edges: &[EdgeId], turn, group| {
         edges
             .iter()
@@ -284,7 +284,7 @@ fn spends_one_budget(k: &Knob, r: f64) {
 
 /// The rim's rails on the top, the circles of radius 20 - 3.5 about the knob's axis and
 /// 8 + 3.5 about the scallop's, cross at `y = (400 + 16.5^2 - 11.5^2) / 40`.
-fn tips(k: &Knob) -> [[f64; 3]; 2] {
+pub(crate) fn tips(k: &Knob) -> [[f64; 3]; 2] {
     let y = (400.0 + 16.5 * 16.5 - 11.5 * 11.5) / 40.0;
     let x = (16.5_f64 * 16.5 - y * y).sqrt();
     [x, -x].map(|x| turned(k.frame, [x, y, 15.0]))

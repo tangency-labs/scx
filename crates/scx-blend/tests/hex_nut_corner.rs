@@ -246,10 +246,12 @@ fn removed_per_corner(picks: &[[f64; 3]], corners: f64, full: bool) -> (usize, f
 /// one net group (row PF2489): the group's joined march now holds, so insert merges them
 /// across their Join rib into one face, where on polyline ribs the joined march declined and
 /// they stayed two (26, the pin probe's count). The removed volume is unchanged to 1e-10.
+/// Row PF7705: 24 faces, a group's net now taking a member that ends at a corner; the volume
+/// is the same to the last bit.
 #[test]
 fn one_corner_rounds_under_sample() {
     let (faces, removed) = removed_per_corner(&CORNER_EDGES[..3], 1.0, true);
-    assert_eq!(faces, 25);
+    assert_eq!(faces, 24);
     assert!(
         (removed - CORNER_TRUTH).abs() <= CORNER_TRUTH_BOUND,
         "{removed}, truth {CORNER_TRUTH}"

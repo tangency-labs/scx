@@ -30,6 +30,9 @@
 //! ([`TaperUnsupported::Undecided`]). There is no event search: an apex, a ridge or a
 //! change of the section's shape is not built for these regions.
 
+mod placed;
+mod trimmed;
+
 use core::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
@@ -49,13 +52,14 @@ use scx_nurbs::fit::{End, interpolate};
 use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_planar::{
-    Clearance, ConicPieces, Corner, CornerCut, Joint, JointPlan, LoopId, PieceCarrier, PlanPiece,
-    Region, Segment, SegmentRef, smooth_joint_moved, walls_apart_cut,
+    Clearance, ConicPieces, Corner, CornerCut, EllipseRun, Joint, JointPlan, LoopId, MovedLine,
+    PieceCarrier, PlanPiece, Region, Segment, SegmentRef, smooth_joint_moved, walls_apart_cut,
 };
 use scx_surface::{DraftWall, Fold, Plane, Procedural, ProceduralError, Surface, SurfaceError};
 
 use super::{Build, TaperFaces};
 use crate::error::{TaperDefect, TaperError, TaperRefusal, TaperUnsupported};
+use trimmed::Section;
 
 /// How far an ellipse arc's end angle may stand from a quarter turn and still be read as
 /// on an axis: the rounding of the angle from its end point. On a large ellipse that is a
@@ -90,8 +94,7 @@ const OFFSET_FIT: f64 = 0.001;
 /// An edge and the sense a loop runs along it.
 type Use = (EdgeId, Sense);
 
-/// The parameters an ellipse arc's wall runs between, and the sense of its ellipse; `None`
-/// for any other segment. `moved` is how far the wall's top stands from its foot in the plane.
+/// The run of an ellipse arc's wall along it; `None` for any other segment. `moved` is how far the wall's top stands from its foot in the plane.
 ///
 /// Each end is read from the arc as given, so the wall next to it reads the shared end as the
 /// same place. An end within [`QUARTER_SLACK`] of an axis is put on it where that moves the
@@ -99,7 +102,7 @@ type Use = (EdgeId, Sense);
 /// a point `v` out along the normal moves by at most `a + |v| a / b` for each radian, the most at
 /// the top. Else it stays. Only an arc that ends in its start point is a whole turn; where the
 /// two moves would close another arc or leave nothing of it, both ends stay.
-fn ellipse_ends(s: &Segment, moved: f64, limit: f64) -> Option<(Sense, [f64; 2])> {
+fn ellipse_ends(s: &Segment, moved: f64, limit: f64) -> Option<EllipseRun> {
     let Segment::Ellipse {
         major,
         ratio,
@@ -138,7 +141,7 @@ fn ellipse_ends(s: &Segment, moved: f64, limit: f64) -> Option<(Sense, [f64; 2])
     } else {
         [t0, t1]
     };
-    Some((sense, ends))
+    Some(EllipseRun { sense, ends })
 }
 
 /// A loop's wall faces, one a segment, its rim uses at the start and at the top, and the
@@ -165,6 +168,9 @@ struct Ring {
     walls: Vec<Option<(Wall, Option<Extent1d>)>>,
     /// The corners for [`walls_apart_cut`].
     cuts: Vec<CornerCut>,
+    /// At a closing corner whose curved wall keeps its drafted surface, the curve the two
+    /// walls meet in ([`Build::sections`], row `PF8846`).
+    sections: Vec<Option<Section>>,
 }
 
 /// A wall the build drafts or rules.
@@ -253,7 +259,9 @@ pub(super) fn solid(
     let d = b.slope * b.h_top;
     let mut reach = d.abs();
     let mut cuts = Vec::new();
-    for r in &loops {
+    let mut lines = Vec::new();
+    let ids = core::iter::once(LoopId::Outer).chain((0..region.holes().len()).map(LoopId::Hole));
+    for (in_loop, r) in ids.zip(&loops) {
         for (k, s) in r.segs.iter().enumerate() {
             let p = s.end();
             let moved = [
@@ -265,9 +273,22 @@ pub(super) fn solid(
                 reach = reach.max(fmath::hypot(q.x - p.x, q.y - p.y));
             }
         }
-        cuts.extend_from_slice(&r.cuts);
+        cuts.extend(r.cuts.iter().map(|c| r.trimmed_cut(c)));
+        // each line's wall by the ends stored for it (PF8650)
+        for (k, s) in r.segs.iter().enumerate() {
+            let prev = (k + r.segs.len() - 1) % r.segs.len();
+            if let (Segment::Line { .. }, Some(&q0), Some(&q1)) =
+                (s, r.outs.get(prev), r.tops.get(k))
+            {
+                let at = SegmentRef {
+                    in_loop,
+                    segment: k,
+                };
+                lines.push(MovedLine { at, ends: [q0, q1] });
+            }
+        }
     }
-    if let Clearance::Undecided { between } = walls_apart_cut(region, d, reach, &cuts) {
+    if let Clearance::Undecided { between } = walls_apart_cut(region, d, reach, &cuts, &lines) {
         return Err(TaperError::Unsupported(TaperUnsupported::Undecided {
             between,
         }));
@@ -334,18 +355,23 @@ fn left(v: Vec2) -> Option<Vec2> {
     (l > 0.0 && l.is_finite()).then(|| Vec2::new(-v.y / l, v.x / l))
 }
 
-/// The meet of the lines through `p` along `ta` and `tc`, each moved `d` to its left.
+/// The meet of the lines through `p` along `ta` and `tc`, each moved `d` to its left. Solved for
+/// its travel from `p`, so that no product of a coordinate far from the origin is divided by the
+/// small determinant of a slight turn (PF8650: 7e-5 off at 1e6 for a turn of 5e-7).
 fn meet(p: Point2, ta: Vec2, tc: Vec2, d: f64) -> Option<Point2> {
     let (na, nc) = (left(ta)?, left(tc)?);
     let det = na.x * nc.y - na.y * nc.x;
     if det.abs() <= 1e-12 {
         return None;
     }
-    let (ra, rc) = (na.x * p.x + na.y * p.y + d, nc.x * p.x + nc.y * p.y + d);
-    Some(Point2::new(
-        (ra * nc.y - rc * na.y) / det,
-        (na.x * rc - nc.x * ra) / det,
-    ))
+    // the travel `v` has `v . na = v . nc = d`; the form whose divisor loses nothing
+    let along = na.x * nc.x + na.y * nc.y;
+    let v = if along > 0.0 {
+        (na + nc) * (d / (1.0 + along))
+    } else {
+        Vec2::new(nc.y - na.y, na.x - nc.x) * (d / det)
+    };
+    Some(p + v)
 }
 
 fn defect() -> TaperError {
@@ -378,8 +404,7 @@ impl Build<'_> {
     /// method moves it (`CreateTaperExtrude`'s trimmed offsets, `ruled_surface_from_offset`)
     /// when the corner rule is not [`Corner::Extend`] (the pin's `CurveExtension` refuses a curve
     /// that is neither a line nor an arc, `sm_DraftInput`):
-    /// - where the moved segments cross ([`Self::crossing`]) and both are lines, arcs or
-    ///   Béziers (a cubic, a hyperbola arc or a Bézier), each wall is ruled from its
+    /// - where the moved segments cross ([`Self::crossing`]), whatever the two segments are, each wall is ruled from its
     ///   segment to its moved curve cut at the crossing, so the two share the straight seam
     ///   from the joint to it (an arc's from its exact rows, [`Self::arc_rows`], PF1722);
     /// - where they part, each wall is its own and the gap is closed (whatever the two
@@ -398,6 +423,10 @@ impl Build<'_> {
     /// the one plane through the joint and the two moved ends, which holds
     /// both walls' end rulings (the pin's straight pieces between the moved ends where its
     /// corner curves are all shorter than its tolerance, `add_corner`, B632).
+    ///
+    /// Where a drafted wall's crossed corners all meet lines, and the curve each pair meets in
+    /// is proved, the wall is not ruled: it keeps its drafted surface and is trimmed by that
+    /// curve ([`Self::sections`], row `PF8846`).
     ///
     /// Any other sharp corner is refused by name ([`TaperUnsupported::Seam`]).
     fn plan_ring(
@@ -478,16 +507,6 @@ impl Build<'_> {
                 };
                 let cross = ta.x * tc.y - ta.y * tc.x;
                 let lines = matches!((s, t), (Segment::Line { .. }, Segment::Line { .. }));
-                let cuttable = |x: &Segment| {
-                    matches!(
-                        x,
-                        Segment::Line { .. }
-                            | Segment::Arc { .. }
-                            | Segment::Cubic { .. }
-                            | Segment::Conic { .. }
-                            | Segment::Bezier(_)
-                    )
-                };
                 let gap = cross * d < 0.0;
                 // two lines meet exactly but under the round rule
                 let chord = if !fold
@@ -543,8 +562,6 @@ impl Build<'_> {
                     // the round's arc lies in the tangent planes' gap: the certificate
                     // reads that
                     cuts.push(CornerCut::Gap { at: at(j), meet: m });
-                } else if !cuttable(s) || !cuttable(t) {
-                    return Err(seam);
                 } else {
                     // closing: the moved curves cross; an arc's wall is ruled from its rows
                     // (PF1722), as the pin rules every wall from its offset
@@ -590,6 +607,7 @@ impl Build<'_> {
                         at: at(j),
                         end,
                         start,
+                        runs: [s, t].map(|x| self.ellipse_run(x)),
                     });
                     tops.push(top);
                     outs.push(top);
@@ -666,7 +684,7 @@ impl Build<'_> {
                 return Err(refusal.clone());
             }
         }
-        Ok(Ring {
+        let mut ring = Ring {
             in_loop,
             segs: segs.to_vec(),
             tops,
@@ -675,7 +693,10 @@ impl Build<'_> {
             fills,
             walls,
             cuts,
-        })
+            sections: vec![None; n],
+        };
+        ring.sections = self.sections(&ring, (budget, stop))?;
+        Ok(ring)
     }
 
     /// At a gap (the moved segments part) at the joint `p`, the segments' tangents there
@@ -824,8 +845,7 @@ impl Build<'_> {
 
     /// The drafted wall of a general segment, its fold check passed.
     fn draft_wall(&self, s: &Segment, seg: SegmentRef) -> Result<DraftWall, TaperError> {
-        let g = if self.place.g > 0.0 { *s } else { s.reversed() };
-        let (curve, range) = self.generator(&g)?;
+        let (curve, range) = self.generator(s)?;
         let heights = Extent1d::new(0.0, self.h_top).ok_or(Defect::Interval)?;
         let wall = DraftWall::new(
             &curve,
@@ -858,14 +878,18 @@ impl Build<'_> {
         Ok(wall)
     }
 
-    /// The segment placed at the start as a curve, and its parameter range: an ellipse arc,
-    /// wherever it is cut, as the ellipse over its angles ([`Self::ellipse_arc`]: the wall's
-    /// fit is many times cheaper on the conic than on its rational image, PF8349); a cubic,
-    /// a hyperbola arc (its rational quadratic) or a Bézier as its Bézier over `[0, 1]`.
+    /// The segment placed at the start as a curve, run backward when the span descends, and its
+    /// parameter range: an ellipse arc, wherever it is cut, as the ellipse over its angles
+    /// ([`Self::ellipse_arc`]: the wall's fit is many times cheaper on the conic than on its
+    /// rational image, PF8349); a cubic, a hyperbola arc (its rational quadratic) or a Bézier
+    /// as its Bézier over `[0, 1]`.
     fn generator(&self, s: &Segment) -> Result<(Curve, Extent1d), TaperError> {
+        if let Segment::Ellipse { .. } = s {
+            return self.ellipse_arc(s).ok_or_else(defect);
+        }
+        let g = if self.place.g > 0.0 { *s } else { s.reversed() };
         let lift = |p: Point2| self.place.at(p, 0.0).to_array();
-        let (knots, pts, weights, top, degree) = match *s {
-            Segment::Ellipse { .. } => return self.ellipse_arc(s).ok_or_else(defect),
+        let (knots, pts, weights, top, degree) = match g {
             Segment::Cubic { start, c1, c2, end } => (
                 vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
                 vec![lift(start), lift(c1), lift(c2), lift(end)],
@@ -915,8 +939,7 @@ impl Build<'_> {
     // `Owed::RuledCorner` as every ruled wall here ([`Self::draft_face`])
     fn folded_rows(&self, s: &Segment) -> Result<Wall, TaperError> {
         let ascending = self.place.g > 0.0;
-        let g = if ascending { *s } else { s.reversed() };
-        let (curve, range) = self.generator(&g)?;
+        let (curve, range) = self.generator(s)?;
         let Curve::Nurbs(bottom) = curve else {
             return Err(defect());
         };
@@ -992,8 +1015,15 @@ impl Build<'_> {
         })
     }
 
-    /// An ellipse arc as the placed ellipse over its angles ([`ellipse_ends`]; the parameter
-    /// runs clockwise for a clockwise arc); `None` for any other segment.
+    /// The run of an ellipse arc's wall along the segment as given ([`ellipse_ends`]), the one
+    /// its drafted wall ([`Self::ellipse_arc`]) and its clearance ([`CornerCut::Closing`]) both
+    /// have; `None` for any other segment.
+    fn ellipse_run(&self, s: &Segment) -> Option<EllipseRun> {
+        ellipse_ends(s, self.slope * self.h_top, END_SHIFT * self.res.zone().mm())
+    }
+
+    /// An ellipse arc as the placed ellipse over its run, backward when the span descends (the
+    /// parameter runs clockwise for a clockwise arc); `None` for any other segment.
     fn ellipse_arc(&self, s: &Segment) -> Option<(Curve, Extent1d)> {
         let Segment::Ellipse {
             centre,
@@ -1004,8 +1034,13 @@ impl Build<'_> {
         else {
             return None;
         };
-        let (sense, [t0, t1]) =
-            ellipse_ends(s, self.slope * self.h_top, END_SHIFT * self.res.zone().mm())?;
+        let run = self.ellipse_run(s)?;
+        let run = if self.place.g > 0.0 {
+            run
+        } else {
+            run.reversed()
+        };
+        let (sense, [t0, t1]) = (run.sense, run.ends);
         let semi = fmath::hypot(major.x, major.y);
         let frame = Frame::new(
             self.place.at(centre, 0.0),
@@ -1076,7 +1111,10 @@ impl Build<'_> {
             };
             let b = self.w.vertex(self.place.at(s.end(), 0.0))?;
             let t = self.w.vertex(self.place.at(q, h))?;
-            let seam = self.w.line(b, t)?;
+            let seam = match ring.sections.get(k).and_then(Option::as_ref) {
+                Some(section) => self.section_edge(section, b, t)?,
+                None => self.w.line(b, t)?,
+            };
             let fill = ring.fills.get(k).copied().flatten();
             let (t_out, seam_out) = if let Some(one @ (Fill::Chord | Fill::Round)) = fill {
                 let to = self.w.vertex(self.place.at(o, h))?;
@@ -1116,50 +1154,45 @@ impl Build<'_> {
                 return Err(defect());
             };
             let (f, lo, hi) = if let Some((w, rule)) = wall {
-                self.draft_face(&w, rule, [b0, b1, t0, t1], [s0, s1])?
+                let sections = [prev, k].map(|j| ring.sections.get(j).and_then(Option::as_ref));
+                self.draft_face(&w, rule, [b0, b1, t0, t1], [s0, s1], sections)?
             } else {
-                let (carrier, upper_seg) = match *s {
-                    Segment::Line { start, end } => {
-                        let nrm = left(end - start).ok_or_else(defect)?;
-                        (
-                            PieceCarrier::Line {
-                                normal: nrm,
-                                offset: nrm.x * start.x + nrm.y * start.y,
-                            },
-                            Segment::line(q0, q1),
-                        )
-                    }
+                let (surface, upper_seg) = match *s {
+                    Segment::Line { .. } => (
+                        Surface::Plane(self.place.line_plane(s, self.slope)?),
+                        Segment::line(q0, q1),
+                    ),
                     Segment::Arc {
                         centre,
                         start,
                         end,
                         sense,
-                    } => (
-                        PieceCarrier::Circle {
-                            centre,
-                            radius: 0.5
-                                * (fmath::hypot(start.x - centre.x, start.y - centre.y)
-                                    + fmath::hypot(end.x - centre.x, end.y - centre.y)),
-                            sense,
-                        },
-                        Segment::arc(centre, q0, q1, sense),
-                    ),
+                    } => {
+                        let radius = 0.5
+                            * (fmath::hypot(start.x - centre.x, start.y - centre.y)
+                                + fmath::hypot(end.x - centre.x, end.y - centre.y));
+                        let piece = PlanPiece {
+                            source: at(k),
+                            base: Some(*s),
+                            carrier: PieceCarrier::Circle {
+                                centre,
+                                radius,
+                                sense,
+                            },
+                            end: Some(JointPlan {
+                                kind: Joint::Lines,
+                                at: s.end(),
+                            }),
+                        };
+                        let upper = Segment::arc(centre, q0, q1, sense);
+                        (self.wall(&piece)?.surface(), upper)
+                    }
                     _ => return Err(defect()),
                 };
-                let piece = PlanPiece {
-                    source: at(k),
-                    base: Some(*s),
-                    carrier,
-                    end: Some(JointPlan {
-                        kind: Joint::Lines,
-                        at: s.end(),
-                    }),
-                };
-                let surface = self.wall(&piece)?;
                 let lo = self.rim(s, 0.0, [b0, b1], at(k))?;
                 let hi = self.rim(&upper_seg, h, [t0, t1], at(k))?;
                 let uses = vec![lo, s1, (hi.0, hi.1.reversed()), (s0.0, s0.1.reversed())];
-                (self.face(surface.surface(), uses)?, lo, hi)
+                (self.face(surface, uses)?, lo, hi)
             };
             faces.push(f);
             bottom.push(lo);
@@ -1281,11 +1314,18 @@ impl Build<'_> {
         rule: Option<Extent1d>,
         [b0, b1, t0, t1]: [VertexId; 4],
         [s0, s1]: [Use; 2],
+        [c0, c1]: [Option<&Section>; 2],
     ) -> Result<(FaceId, Use, Use), TaperError> {
         let h = self.h_top;
         let along = wall.along();
         let (u0, u1) = (along.min(), along.max());
         let (bottom_row, top_row) = wall.rows()?;
+        // a wall trimmed by its neighbours is its drafted self: only its top rim is cut
+        let (rule, over) = if c0.is_some() || c1.is_some() {
+            (None, rule.unwrap_or(along))
+        } else {
+            (rule, along)
+        };
         // an arc's rows are always ruled (made only at a closing corner)
         let rule = match wall {
             Wall::Rows { .. } => Some(rule.unwrap_or(along)),
@@ -1325,25 +1365,29 @@ impl Build<'_> {
         );
         // `u` runs along the loop when the span ascends, against it when it descends.
         let ascending = self.place.g > 0.0;
-        let ([bu0, bu1], [tu0, tu1], [left_seam, right_seam]) = if ascending {
-            ([b0, b1], [t0, t1], [s0, s1])
+        let ([bu0, bu1], [tu0, tu1], [left_seam, right_seam], [left_cut, right_cut]) = if ascending
+        {
+            ([b0, b1], [t0, t1], [s0, s1], [c0, c1])
         } else {
-            ([b1, b0], [t1, t0], [s1, s0])
+            ([b1, b0], [t1, t0], [s1, s0], [c1, c0])
         };
         let lo = self.w.edge(bottom_curve, along, [bu0, bu1])?;
-        let hi = self.w.edge(top_curve, along, [tu0, tu1])?;
+        let hi = self.w.edge(top_curve, over, [tu0, tu1])?;
         let unit = Extent1d::new(0.0, 1.0).ok_or(Defect::Interval)?;
         // A seam's line runs from its lower vertex id to its higher: up when the use from
         // base to top is forward.
-        let seam = |(e, up): (EdgeId, Sense), u: f64, sense: Sense, w: [f64; 2]| {
-            if w[0] != w[1] {
-                on_ruling(e, sense, u, h, up == Sense::Forward, w)
-            } else if up == Sense::Forward {
-                on_line(e, sense, Point2::new(u, 0.0), Vec2::new(0.0, h), unit)
-            } else {
-                on_line(e, sense, Point2::new(u, h), Vec2::new(0.0, -h), unit)
-            }
-        };
+        let seam =
+            |(e, up): (EdgeId, Sense), u: f64, sense: Sense, w: [f64; 2], cut: Option<&Section>| {
+                if let Some(section) = cut {
+                    Ok(section.on_wall(e, sense))
+                } else if w[0] != w[1] {
+                    on_ruling(e, sense, u, h, up == Sense::Forward, w)
+                } else if up == Sense::Forward {
+                    on_line(e, sense, Point2::new(u, 0.0), Vec2::new(0.0, h), unit)
+                } else {
+                    on_line(e, sense, Point2::new(u, h), Vec2::new(0.0, -h), unit)
+                }
+            };
         // A drafted wall's rims are its net's rows, which stand off its definition by up to
         // the net's bound (4.4e-6 mm at the top of four cubics drafted 5 degrees over 10,
         // PF2371), so its rim uses carry that bound (01 §2.1: `None` on a use is exact).
@@ -1364,15 +1408,15 @@ impl Build<'_> {
                 Vec2::new(1.0, 0.0),
                 along,
             )?,
-            seam(right_seam, u1, right_seam.1, w1)?,
+            seam(right_seam, u1, right_seam.1, w1, right_cut)?,
             on_line(
                 hi,
                 Sense::Reversed,
                 Point2::new(0.0, h),
                 Vec2::new(1.0, 0.0),
-                along,
+                over,
             )?,
-            seam(left_seam, u0, left_seam.1.reversed(), w0)?,
+            seam(left_seam, u0, left_seam.1.reversed(), w0, left_cut)?,
         ];
         for k in [0, 2] {
             if let Some(u) = uses.get_mut(k) {
@@ -1505,6 +1549,30 @@ mod tests {
         )
     }
 
+    /// Two lines that turn by `2^-21` at a joint 1e6 from the origin (PF8650): the moved lines meet
+    /// `d tan(turn / 2)` before the joint, and the stored point is there to its own rounding. It
+    /// was 7e-5 off, seven zones. A square corner and one that nearly turns back beside it.
+    #[test]
+    fn two_lines_meet_where_they_do_far_from_the_origin() {
+        let p = Point2::new(999_999.999_93, 1_000_000.0);
+        let k = fmath::exp2(-21.0);
+        // the half turn's tangent, by the turn: slight, square, and back but for 1e-3
+        for (out, half) in [
+            (Vec2::new(1.0, k), 0.5 * k),
+            (Vec2::new(0.0, 1.0), 1.0),
+            (
+                Vec2::new(-fmath::cos(1e-3), fmath::sin(1e-3)),
+                1.0 / fmath::tan(5e-4),
+            ),
+        ] {
+            for d in [1.0, -1.0] {
+                let q = meet(p, Vec2::new(1.0, 0.0), out, d).unwrap();
+                let off = q - (p + Vec2::new(-d * half, d));
+                assert!(off.length() < 1e-9, "{out:?} {d}: {off:?}");
+            }
+        }
+    }
+
     /// The point of the wall's ruling at the parameter `t`, `v` out along the left normal.
     fn on_wall([a, b]: [f64; 2], sense: Sense, t: f64, v: f64) -> Point2 {
         let g = sense.sign();
@@ -1531,7 +1599,8 @@ mod tests {
                     let ends = [0, 1, 2].map(|k: usize| {
                         let s = arc(semi, cuts[k], cuts[(k + 1) % 3]);
                         let s = if turned { s.reversed() } else { s };
-                        let (sense, [t0, t1]) = ellipse_ends(&s, v, limit).unwrap();
+                        let run = ellipse_ends(&s, v, limit).unwrap();
+                        let (sense, [t0, t1]) = (run.sense, run.ends);
                         assert!(t0 < t1 && t1 < t0 + TAU);
                         // the normal's side turns with the arc
                         let v = if turned { -v } else { v };
@@ -1563,7 +1632,7 @@ mod tests {
     #[test]
     fn an_arc_is_whole_only_where_it_ends_in_its_start() {
         let semi = [4.0, 2.0];
-        let ends = |s: &Segment| ellipse_ends(s, 0.7, END_SHIFT * ZONE).unwrap().1;
+        let ends = |s: &Segment| ellipse_ends(s, 0.7, END_SHIFT * ZONE).unwrap().ends;
         assert_eq!(ends(&arc(semi, 1e-15, FRAC_PI_2)), [0.0, FRAC_PI_2]);
         for s in [
             arc(semi, 5e-13, -5e-13),

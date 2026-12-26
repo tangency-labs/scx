@@ -137,6 +137,7 @@ pub(super) fn crossing(
         return Err(LoftError::Refused(LoftRefusal::WallsCross {
             at,
             how: Crossed::Walls,
+            apart: None,
         }));
     }
     Ok(Necks::of(copies, neck))
@@ -192,6 +193,7 @@ pub(super) fn crossing_alone(
         Some(at) => Err(LoftError::Refused(LoftRefusal::WallsCross {
             at,
             how: Crossed::Walls,
+            apart: None,
         })),
         None => Ok(found),
     }
@@ -205,6 +207,7 @@ fn centred(walls: &Walls<'_>, zone: f64) -> Result<Option<Scale>, LoftError> {
         Some(Scale::Crosses(v)) => Err(LoftError::Refused(LoftRefusal::WallsCross {
             at: [walls.us.first().copied().unwrap_or(0.0), v],
             how: Crossed::Centre,
+            apart: None,
         })),
         _ => Ok(found),
     }
@@ -413,6 +416,7 @@ pub(super) fn named(e: MakeError, skin: &NurbsSurface<3>, us: &[f64], zone: f64)
         Some(at) => LoftError::Refused(LoftRefusal::WallsCross {
             at,
             how: Crossed::Width,
+            apart: None,
         })
         .into(),
         None => e,

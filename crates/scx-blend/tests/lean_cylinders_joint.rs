@@ -15,7 +15,7 @@
 //! held within the bound the rounds' approximation gives: the resolution's approximation
 //! tolerance (5e-6 mm) times the rounds' area, under 1 mm^2 (a joint under 8 mm long, each
 //! round's section under 0.16 mm across), so 5e-6 mm^3 and 5e-6 mm^2. The chamfers at `rb` 1
-//! are refused by name (row `PF7293`).
+//! meet along the walls' rulings (rows `PF7293`, `PF8082`) and are held to an integral of their own.
 
 #![allow(
     clippy::unwrap_used,
@@ -199,23 +199,23 @@ fn a_leaning_joint_rounded_past_the_end_disc_s_rim_is_the_pins() {
 }
 
 /// Row `PF7293`: at `rb` 1 the walls touch at `(0, +-1, 0)`, where the joint's two equal chamfers
-/// run into each other along the walls' rulings: refused by that name wherever `b`'s seam lies.
-/// Row `PF5738` held them to the pin's bodies with the seam off the joint, 26.194349677 at 0.05
-/// and 26.219907078 at 0.1. Those are not the held distance's: its sections integrated along the
-/// joint, the wall run ended at the end disc's plane and the disc run on it, give 26.191306 and
-/// 26.213040 (to 2e-6; each rim corner's part, which rests on how the corner is closed, is
-/// 0.000047 and 0.00038). The pin adds 0.0030 of 0.0076 and 0.0069 of 0.0293 too much.
+/// run into each other along the walls' rulings and meet in an edge, wherever `b`'s seam lies.
+/// Truth: the held distance's sections integrated along the joint, the wall run ended at the end
+/// disc's plane and the disc run on it, 26.191306 and 26.213040 (to 2e-6; each rim corner's part,
+/// which rests on how the corner is closed, is 0.000047 and 0.00038). Row `PF5738` held them to the
+/// pin's bodies, 26.194349677 and 26.219907078: the pin adds 0.0030 of 0.0076 and 0.0069 of 0.0293
+/// too much.
 #[test]
-fn a_leaning_joint_chamfered_round_its_tangent_points_is_refused_by_name() {
+fn a_leaning_joint_is_chamfered_round_its_tangent_points() {
     let mut failed = Vec::new();
-    for d in [0.05, 0.1] {
+    for (d, want) in [(0.05, 26.191_306), (0.1, 26.213_040)] {
         for hint in [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)] {
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let size = Size::Chamfer(Chamfer::Equal(mm(d)));
                 match built(&joined_with(1.0, hint), 1.0, size, Section::Chord, proofs) {
-                    Err(e) if e.contains("ChamfersMeetAlong") => {}
+                    Ok(b) if (measures(&b).0 - want).abs() <= BOUND => {}
                     got => failed.push(format!(
-                        "d {d} seam {hint:?} {proofs:?}: {:?}",
+                        "d {d} seam {hint:?} {proofs:?}: {:?}, not {want}",
                         got.map(|b| measures(&b))
                     )),
                 }

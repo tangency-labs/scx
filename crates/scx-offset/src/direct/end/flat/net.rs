@@ -9,7 +9,7 @@ use scx_num::{
     budget::Budget,
     error::ErrorKind,
     extent2d::Extent2d,
-    frame::Sense,
+    frame::{Frame, Sense},
     interval::Ivl,
     math::Affine,
     units::{Accuracy, Length},
@@ -226,8 +226,37 @@ pub(in super::super) fn stock(
     let Some((sides, c)) = scan(cx, budget, |tick| flanks(b, id, tick))? else {
         return Ok(None);
     };
+    Ok(written(b, &sides, c, cx, budget)?.map(|(body, changes)| (body, changes, c)))
+}
+
+/// `b` with its outer walls `faces`, nets with circles about `at` on their rims,
+/// written as that cylinder. None where one is not proved to be it, or nets are
+/// to stay nets.
+pub(in super::super) fn read(
+    b: &Brep,
+    faces: &[FaceId],
+    (at, r): (Frame, f64),
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<(Brep, Changes)>, OffsetError> {
+    if !cx.promotes() {
+        return Ok(None);
+    }
+    let Ok(c) = Cylinder::new(at, Length::from_mm(r), Sense::Forward) else {
+        return Ok(None);
+    };
+    written(b, faces, c, cx, budget)
+}
+
+fn written(
+    b: &Brep,
+    faces: &[FaceId],
+    c: Cylinder,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<(Brep, Changes)>, OffsetError> {
     let mut draft = b.edit();
-    for face in sides {
+    for &face in faces {
         let Some(f) = b.face(face) else {
             return Ok(None);
         };
@@ -254,10 +283,7 @@ pub(in super::super) fn stock(
             return Ok(None);
         }
     }
-    Ok(draft
-        .finish(cx.doc)
-        .ok()
-        .map(|(body, changes)| (body, changes, c)))
+    Ok(draft.finish(cx.doc).ok())
 }
 
 #[test]

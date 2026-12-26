@@ -23,7 +23,6 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::exchange::Param;
 use scx_p21::{Exchange, parse};
-use scx_step::pmi::Pmi;
 use scx_step::write::{Body, Child, Part, WriteOptions, write};
 use scx_step::{ReadOptions, import};
 
@@ -104,7 +103,7 @@ fn one_part<'a>(name: &'a str, part_number: &'a str, revision: &'a str, b: &'a B
         revision,
         bodies: vec![Body::new(name, b)],
         children: vec![],
-        pmi: Pmi::default(),
+        ..Part::default()
     }
 }
 
@@ -163,11 +162,10 @@ fn identifiers_are_written_as_given() {
                 revision: "",
                 bodies: vec![],
                 children: vec![Child {
-                    part: 1,
-                    placement: identity(),
                     name: "child",
+                    ..Child::new(1, identity())
                 }],
-                pmi: Pmi::default(),
+                ..Part::default()
             },
             one_part("Body 1", part_number, revision, &b),
         ];

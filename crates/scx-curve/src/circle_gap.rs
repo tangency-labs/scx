@@ -8,6 +8,7 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_num::eft::{two_prod, two_sum};
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{AXIS_TOLERANCE, Frame};
@@ -78,6 +79,163 @@ pub fn distance_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<
         }
     }
     Some((lo, hi))
+}
+
+/// Where the signed distances of a conic's piece from a plane lie, as [`conic_range`] encloses them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConicRange {
+    /// Holds the distance of every point of the piece.
+    pub holds: Ivl,
+    /// The least and the most that points of the piece are shown to reach: each encloses the distance
+    /// of one of its points.
+    pub reached: [Ivl; 2],
+}
+
+/// `x`'s value: a point where it is a double.
+fn value(x: &Expansion) -> Ivl {
+    x.exact_double().map_or_else(|| x.enclosure(), Ivl::from)
+}
+
+/// The range of the signed distance of `curve` over `t` from the plane through `o` with normal `n`
+/// (times `n`'s length), as [`distance_range`] reads it, enclosed. The centre's distance and the axes'
+/// products are exact, and what turns about the centre is added to it exactly, so a centre and a radius
+/// that cancel leave no rounding behind; the root and the sines' roundings are held. `None` for another
+/// kind than a circle or an ellipse, and where a term or its square is past the doubles (a radius of
+/// 1e155): an expansion takes finite terms only.
+///
+/// Over a piece of less than a quarter turn the distance `c + p cos s + q sin s` turns at most once,
+/// at `c + r` where `p cos s + q sin s` is above zero at the piece's ends and at `c - r` where it is below
+/// (`r = hypot(p, q)`). It turns inside where its slope is shown to change sign, and not where the slope
+/// is shown to keep it. An end whose slope is not told from zero stands beside a turning point that may
+/// lie on either side of it: the range then holds that point, and it is not said to be reached.
+#[must_use]
+pub fn conic_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<ConicRange> {
+    let (frame, rx, ry): (&Frame, f64, f64) = match curve {
+        Curve::Circle(c) => (
+            c.frame(),
+            c.radius().mm(),
+            c.radius().mm() * c.sense().sign(),
+        ),
+        Curve::Ellipse(e) => (
+            e.frame(),
+            e.semi_x().mm(),
+            e.semi_y().mm() * e.sense().sign(),
+        ),
+        _ => return None,
+    };
+    let dot = |v: [Expansion; 3]| {
+        let [x, y, z] = v;
+        x.mul(&Expansion::of(n.x))
+            .add(&y.mul(&Expansion::of(n.y)))
+            .add(&z.mul(&Expansion::of(n.z)))
+    };
+    let axis = |v: Vec3, r: f64| dot([v.x, v.y, v.z].map(Expansion::of)).mul(&Expansion::of(r));
+    let from = frame.origin();
+    let c = dot(
+        [(from.x, o.x), (from.y, o.y), (from.z, o.z)].map(|(a, b)| Expansion::difference(a, b))
+    );
+    let p = axis(frame.x().as_vec(), rx);
+    let q = axis(frame.y().as_vec(), ry);
+    let finite = |v: Ivl| v.is_finite().then_some(v);
+    let square = p.mul(&p).add(&q.mul(&q));
+    let r = {
+        let r = finite(value(&square).sqrt_ulp())?;
+        // the root itself, where it is a double
+        let m = Expansion::of(r.mid());
+        if m.mul(&m).sub(&square).sign() == 0 {
+            Ivl::from(r.mid())
+        } else {
+            r
+        }
+    };
+    // `c` and what turns about it, added exactly
+    let about = |v: Ivl| {
+        let v = finite(v)?;
+        let end = |v: f64| value(&c.add(&Expansion::of(v)));
+        finite(Ivl::new(end(v.lo).lo, end(v.hi).hi))
+    };
+    let (most, least) = (about(r)?, about(Ivl::new(-r.hi, -r.lo))?);
+    let (p, q) = (finite(value(&p))?, finite(value(&q))?);
+    let less_p = Ivl::new(-p.hi, -p.lo);
+    let whole = ConicRange {
+        holds: least.hull(most),
+        reached: [least, most],
+    };
+    // more than a turn, whatever the difference rounds to
+    if t.max() - t.min() > 7.0 {
+        return Some(whole);
+    }
+    // the part turning about `c`, and its slope
+    let at = |s: f64| {
+        let (sin, cos) = Ivl::from(s).sin_cos();
+        let sum = |a: Ivl, b: Ivl| a.mul_ulp(cos).add_ulp(b.mul_ulp(sin));
+        (sum(p, q), sum(q, less_p))
+    };
+    let sign = |x: Ivl| {
+        if x.lo > 0.0 {
+            1
+        } else if x.hi < 0.0 {
+            -1
+        } else {
+            0
+        }
+    };
+    let (mut a, mut end) = (t.min(), at(t.min()));
+    let mut holds = about(end.0)?;
+    let mut reached = [holds; 2];
+    let reach = |d: Ivl, reached: &mut [Ivl; 2]| {
+        if d.hi < reached[0].hi {
+            reached[0] = d;
+        }
+        if d.lo > reached[1].lo {
+            reached[1] = d;
+        }
+    };
+    while a < t.max() {
+        // less than a quarter turn
+        let b = if t.max() - a > 1.5 { a + 1.5 } else { t.max() };
+        if b <= a {
+            // so far from zero that a step is lost: the turning points are not told
+            return Some(ConicRange { reached, ..whole });
+        }
+        let next = at(b);
+        let d = about(next.0)?;
+        holds = holds.hull(d);
+        reach(d, &mut reached);
+        match (sign(end.1), sign(next.1)) {
+            (1, 1) | (-1, -1) => {}
+            (1, -1) => {
+                holds = holds.hull(most);
+                reach(most, &mut reached);
+            }
+            (-1, 1) => {
+                holds = holds.hull(least);
+                reach(least, &mut reached);
+            }
+            _ => {
+                for v in [end.0, next.0] {
+                    if v.hi >= 0.0 {
+                        holds = holds.hull(most);
+                    }
+                    if v.lo <= 0.0 {
+                        holds = holds.hull(least);
+                    }
+                }
+            }
+        }
+        (a, end) = (b, next);
+    }
+    // the turning points bound every point, and an end's own value may be told less closely
+    let within = |v: Ivl| {
+        Ivl::new(
+            v.lo.max(whole.holds.lo).min(whole.holds.hi),
+            v.hi.min(whole.holds.hi).max(whole.holds.lo),
+        )
+    };
+    Some(ConicRange {
+        holds: within(holds),
+        reached: reached.map(within),
+    })
 }
 
 /// A bound on how far any point of `a` over `t` is from the circle `b`: exact but for rounding
@@ -565,7 +723,7 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
 
-    use super::{arc_apart, distance_range, one_circle, one_hyperbola, same_circle};
+    use super::{arc_apart, conic_range, distance_range, one_circle, one_hyperbola, same_circle};
     use crate::{Circle, Curve, Hyperbola};
 
     fn circle(c: Point3, r: f64, z: Vec3) -> Circle {
@@ -575,6 +733,78 @@ mod tests {
 
     fn arc(a: f64, b: f64) -> Extent1d {
         Extent1d::new(a, b).unwrap()
+    }
+
+    /// The enclosed range holds every sampled point of the arc and is the plain one to its rounding,
+    /// and what it says is reached lies in it: with the turning points inside, just at an end or
+    /// just past it, over more than a turn, and where a step is lost.
+    #[test]
+    fn a_conics_enclosed_range_holds_its_arc_and_no_more() {
+        let lean = Vec3::new(0.36, 0.48, 0.8);
+        let c = Curve::Circle(circle(Point3::new(3.0, -40.0, 7.0), 18.0, Vec3::Z));
+        let from = Point3::new(1.0, 10.0, 20.0);
+        // the angle at which the distance is most
+        let top = fmath::atan2(lean.y, lean.x);
+        let tiny = 1e-15;
+        for (a, b) in [
+            (top, top + 1.0),
+            (top - tiny, top + 1.0),
+            (top + tiny, top + 1.0),
+            (top - 1.0, top),
+            (top - PI, top),
+            (top - 0.7, top + 0.7),
+            (top + 0.1, top + 1.4),
+            (top - 4.0, top + 2.0),
+            (0.0, 20.0),
+        ] {
+            let t = arc(a, b);
+            let got = conic_range(&c, t, from, lean).unwrap();
+            let (lo, hi) = distance_range(&c, t, from, lean).unwrap();
+            assert!(got.holds.lo <= lo && hi <= got.holds.hi, "{a} {b}");
+            assert!(
+                lo - got.holds.lo < 1e-12 && got.holds.hi - hi < 1e-12,
+                "{a} {b}: {got:?} for {lo} {hi}"
+            );
+            for i in 0..=1000 {
+                let d = (c.point(a + (b - a) * f64::from(i) / 1000.0) - from).dot(lean);
+                assert!(got.holds.lo - 1e-13 <= d && d <= got.holds.hi + 1e-13);
+            }
+            for r in got.reached {
+                assert!(got.holds.lo <= r.lo && r.hi <= got.holds.hi, "{a} {b}");
+            }
+        }
+        // a step of 1.5 is nothing at 2^54, whose doubles stand 4 apart: the whole circle holds it
+        let far = conic_range(
+            &c,
+            arc(1.8014398509481984e16, 1.8014398509481988e16),
+            from,
+            lean,
+        )
+        .unwrap();
+        assert!(far.holds.hi - far.holds.lo > 21.0);
+    }
+
+    /// A range that is returned holds the arc, whatever its radius. At 1e155 (t2's 1290F)
+    /// the radius is a double and its square is not: the root was read as the whole line, and the range
+    /// as nothing but zero. There is none there now.
+    #[test]
+    fn a_conics_enclosed_range_is_none_where_the_square_is_past_the_doubles() {
+        for (r, told) in [(18.0, true), (1e150, true), (1e155, false), (1e300, false)] {
+            let c = Curve::Circle(circle(Point3::ORIGIN, r, Vec3::Z));
+            for (a, b) in [(0.0, 1.0), (0.0, TAU + 0.1), (0.0, 20.0)] {
+                let got = conic_range(&c, arc(a, b), Point3::ORIGIN, Vec3::X);
+                assert_eq!(got.is_some(), told, "{r} over {a} to {b}");
+                let Some(got) = got else { continue };
+                for i in 0..=1000 {
+                    let d = c.point(a + (b - a) * f64::from(i) / 1000.0).x;
+                    let slack = 1e-14 * r;
+                    assert!(
+                        got.holds.lo - slack <= d && d <= got.holds.hi + slack,
+                        "{r} over {a} to {b}: {d} in {got:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// A unit circle's distance from the plane x = 0 is `cos s`. Its range is read in fixed work:

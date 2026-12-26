@@ -151,6 +151,12 @@ fn a_spline_continuation_cannot_hide_outside_the_face_box() -> Result<(), Error>
     let bx = rounded.bounding_box().ok_or(Error::Defect)?;
     let solid = BrepSolid::metered_only(rounded)?;
     assert!(solid.spatial_bounds().max[0] > bx.max().x);
+    let boxes = solid.boxes.as_ref().ok_or(Error::Defect)?;
+    for (face, padded) in solid.body().faces().zip(boxes) {
+        let original = index::cover(face).ok_or(Error::Defect)?;
+        assert!(padded.x_min() < original.x_min());
+        assert!(padded.x_max() > original.x_max());
+    }
     assert_eq!(
         solid
             .body()

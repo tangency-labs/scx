@@ -26,6 +26,7 @@ const NOTED: Removed = Removed {
     how: Removal::Closed,
     area: 9.0,
     bound: 9e-5,
+    owed: None,
 };
 
 /// The block [0, 3]^3 carrying [`NOTED`].

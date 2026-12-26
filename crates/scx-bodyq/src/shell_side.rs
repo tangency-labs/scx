@@ -20,6 +20,8 @@ use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::{Axis, Point3, UnitVec3};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
+use crate::geom::ABOVE;
+use crate::on::on_kinds;
 use crate::rays::{Cast, RAYS, cast_in};
 
 /// Which side of a closed shell a point lies on.
@@ -65,6 +67,12 @@ pub fn shell_side(
     };
     if !b.contains_point(p, 0.0) {
         return Ok(Some(ShellSide::Unbounded));
+    }
+    // A ray that starts on the shell's far side of a touch leaves it clean: a point the shell passes
+    // within the coincidence, on either side, tells nothing (PF8415).
+    // perf: a foot on each face of the shell whose box holds the point, before the rays.
+    if on_kinds(body, Some(shell), p, true, budget, stop)?.is_some() {
+        return Ok(None);
     }
     let len = b.max_distance_to_point(p) * 1.0625 + 1.0;
     for &d in &RAYS {
@@ -187,6 +195,68 @@ pub fn outside_of_shell(
         }
     }
     Ok(none(cast > 1))
+}
+
+/// The most faces [`beyond_shell`] aims at.
+const AIMS: usize = 8;
+
+/// The most work of one ray of [`beyond_shell`]. A ray through a pole or along a sliver of a
+/// net has no end to its search in reasonable time.
+const RAY_WORK: u64 = 1 << 16;
+
+/// The region on the side of the closed shell `shell` that reaches infinity, the body's other
+/// shells not read; `None` when no ray decides, as of a shell so thin that each one lies within
+/// coincidence of an edge or leaves it within coincidence of entering.
+///
+/// Each ray starts outside the shell's box and runs along the normal of one of the shell's
+/// faces through a point inside it, from either end: the way that stands furthest off the
+/// face's edges. The start is on the side that reaches infinity, and so is all of the ray up
+/// to the first face it meets: the region on that face's near side is the answer. The hits are
+/// certified as [`shell_side`]'s are, so no volume is measured and none need be large enough to
+/// measure. The first clean one ends it: two of a closed shell never disagree.
+///
+/// # Errors
+///
+/// As [`shell_side`].
+pub fn beyond_shell(
+    body: &Brep,
+    shell: ShellId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<RegionId>, BodyqError> {
+    stop.check()?;
+    let Some(b) = shell_box(body, shell)? else {
+        return Ok(None);
+    };
+    let s = body
+        .shell(shell)
+        .ok_or(BodyqError::Refused(BodyqRefusal::NoShell { shell }))?;
+    let mut faces: Vec<_> = s.faces().map(|(f, _)| f).collect();
+    faces.sort_unstable_by_key(|f| f.id());
+    faces.dedup_by_key(|f| f.id());
+    let aims = faces.into_iter().filter_map(|f| {
+        let uv = f.inner_uv()?;
+        Some((
+            f.surface().point(uv),
+            f.surface().normal(uv, ABOVE)?.as_vec(),
+        ))
+    });
+    for (p, n) in aims.take(AIMS) {
+        let reach = b.max_distance_to_point(p) * 1.0625 + 1.0;
+        for d in [n, -n] {
+            let start = p - d * reach;
+            // Each ray has its share, and one that spends it decides nothing.
+            let mut share = Budget::new(RAY_WORK.min(budget.remaining()));
+            let read = cast_in(body, Some(shell), start, d, 2.0 * reach, &mut share, stop);
+            budget.charge(share.used())?;
+            match read {
+                Ok(Cast::Clean(Some(r))) => return Ok(Some(r)),
+                Ok(_) | Err(BodyqError::Exhausted { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The box of `shell`'s faces (`None` for a shell of none).

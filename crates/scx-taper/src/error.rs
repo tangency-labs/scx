@@ -99,7 +99,7 @@ pub enum TaperUnsupported {
     /// The SSI's analytic section has no closed form for a corner's seam (a conic too
     /// long for its precision); or, in a region with an ellipse arc or a cubic, a corner
     /// under [`Corner::Extend`](scx_planar::Corner::Extend) other than two lines meeting,
-    /// or one whose moved segments cross where one is an arc, an ellipse arc or a circle.
+    /// or one whose moved segments' crossing is not proved.
     Seam {
         /// The segment ending at the corner, and the one starting there.
         between: [SegmentRef; 2],

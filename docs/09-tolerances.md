@@ -126,8 +126,9 @@ Two quantities, never one field serving both.
   contact (a curve on both surfaces) records δ + max εᵢ, since it bounds each surface and not
   the crossing. A NURBS face read as a plane (PF907) stands off its reading in the same way, so a crossing
   of two faces read as planes records the angle form of the two bounds as well (PF8316, 12-24); its certificate still
-  claims the distance from each face alone. One found on a cylinder or a torus read records that distance only: beside a
-  touch the crossing may lie any way off. A pcurve records its residual plus its own side's ε.
+  claims the distance from each face alone. One found on a cylinder or a torus read records the angle form at the least
+  angle the readings are proved to meet at along it (PF8483, 12-24); through or beside a touch, where the crossing may lie
+  any way off, it records the distance from each face and owes the other (`Owed::NetGap`). A pcurve records its residual plus its own side's ε.
 - **For imported data**, it is the stated value, raised only to an enclosed gap and recorded
   (§6 below).
 - **It never grows to let a check pass.**

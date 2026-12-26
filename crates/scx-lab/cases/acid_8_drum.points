@@ -35,8 +35,7 @@ point two
   expect match
 
 point two_nurbs
-  note NURBS twin of two. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: Control: two neighbouring bores. Derived volume 104795.600.
-  row PF7739
+  note NURBS twin of two. With nurbs on: Both kernels build it. Of the body with nurbs off: Control: two neighbouring bores. Derived volume 104795.600.
   mode sample
   param bosses no
   param half whole
@@ -44,9 +43,7 @@ point two_nurbs
   param nurbs on
   param wall 2.0
   pin {"area":104758.83587122716,"edges":26,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":104795.59955034145}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":5,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
-  twin scx PF7739 verdict right=analytic
+  expect match
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 
 point three
@@ -61,8 +58,7 @@ point three
   expect match
 
 point three_nurbs
-  note NURBS twin of three. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: Control: three neighbouring bores. Derived volume 105747.196.
-  row PF7739
+  note NURBS twin of three. With nurbs on: Both kernels build it. Of the body with nurbs off: Control: three neighbouring bores. Derived volume 105747.196.
   mode sample
   param bosses no
   param half whole
@@ -70,9 +66,7 @@ point three_nurbs
   param nurbs on
   param wall 2.0
   pin {"area":105649.11967425895,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":22,"volume":105747.19611274377}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":7,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
-  twin scx PF7739 verdict right=analytic
+  expect match
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 
 point every_second
@@ -98,8 +92,7 @@ point ring
   expect match
 
 point ring_nurbs
-  note NURBS twin of ring. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: A whole ring of bores, each running into the next once grown: one void all round. Derived volume 125681.495.
-  row PF7835
+  note NURBS twin of ring. With nurbs on: Both kernels build it. Of the body with nurbs off: A whole ring of bores, each running into the next once grown: one void all round. Derived volume 125681.495.
   mode sample
   param bosses no
   param half whole
@@ -107,9 +100,7 @@ point ring_nurbs
   param nurbs on
   param wall 2.0
   pin {"area":124235.12111374343,"edges":250,"faces":102,"outcome":"valid","rank":4,"vertices":150,"volume":125681.4946055682}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":49,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
-  twin scx PF7835 verdict right=analytic
+  expect match
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 
 point five_rings_bosses

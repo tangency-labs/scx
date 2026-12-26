@@ -17,7 +17,7 @@
     clippy::panic
 )]
 
-use core::f64::consts::PI;
+use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_blend::{
     BlendAsk, BlendOptions, Corner, CrossingMiss, CurvedFace, EdgeSetback, FillMade, HoleError,
@@ -1302,6 +1302,82 @@ fn a_slanted_corner_set_back_is_filled_at_every_lean() {
             (v - want).abs() <= 1e-7,
             "lean {deg}: {v}, the pin {want} from the middle, {bottom} from the bottom"
         );
+    }
+}
+
+/// The volume of [`slanted`]'s body with its top's arc and chord rounded 1, without the kernel:
+/// at height `z` the disc of radius `10 - w` less what is past `x = c`, `w` the arc's round's
+/// depth from the cylinder and `c` the chord's round, or the flat below it. The rounds' heights
+/// are taken by angle, where both are smooth; Simpson's rule.
+fn two_rounds_volume(deg: f64) -> f64 {
+    let lean = deg.to_radians();
+    let (sin, cos) = fmath::sin_cos(lean);
+    let t = sin / cos;
+    let axis = 4.0 - 9.0 * t - 1.0 / cos;
+    let area = |z: f64, h: f64| {
+        let round = (1.0 - h * h).max(0.0).sqrt();
+        let r = if h <= 0.0 { 10.0 } else { 9.0 + round };
+        let c = if h <= sin { 4.0 - z * t } else { axis + round };
+        r * r * (PI - fmath::acos(c / r)) + c * (r * r - c * c).sqrt()
+    };
+    let simpson = |f: &dyn Fn(f64) -> f64, a: f64, b: f64| {
+        let h = (b - a) / 1000.0;
+        let inner = |from: i32| {
+            (from..1000)
+                .step_by(2)
+                .map(|i| f(a + h * f64::from(i)))
+                .sum::<f64>()
+        };
+        h / 3.0 * (f(a) + f(b) + 4.0 * inner(1) + 2.0 * inner(2))
+    };
+    let turned = |a: f64| {
+        let (s, c) = fmath::sin_cos(a);
+        area(9.0 + s, s) * c
+    };
+    simpson(&|z| area(z, -1.0), 0.0, 9.0 + sin.min(0.0))
+        + simpson(&turned, lean.min(0.0), lean.max(0.0))
+        + simpson(&turned, lean.max(0.0), FRAC_PI_2)
+}
+
+/// Row `PF8620`: the top's arc and chord of [`slanted`]'s disc rounded 1, over the flat's lean.
+/// Where the flat leans, the two rounds reach the sharp edge beside them apart (at 0.01 degrees
+/// 1.7e-4 mm), and the side face's cut from the one end to the other leaves that edge by far
+/// less than the zone. The edge ends where the deeper round's rail reaches it however thin the
+/// cut is: read by distance, the cut's other end was as near, and the face did not close.
+#[test]
+fn two_rounds_beside_a_flat_that_hardly_leans_end_apart() {
+    for deg in [
+        0.0012, -0.0012, -0.002, 0.003, 0.01, 0.03, 0.1, 1.0, -0.01, -0.1, -1.0,
+    ] {
+        let (body, top) = slanted(deg);
+        let [_, arc, chord] = slanted_edges(&body, top);
+        with_cx(|cx| {
+            let asks = [ask(arc, 1.0), ask(chord, 1.0)];
+            let out = scx_blend::blend_with(&body, &asks, &BlendOptions::default(), cx)
+                .unwrap_or_else(|e| panic!("lean {deg}: {e:?}"))
+                .done
+                .body;
+            let report = scx_check::check(&out, cx, Scope::Full).unwrap();
+            assert_eq!(report.class, Class::Solid, "lean {deg}: {report:?}");
+            assert!(report.list.is_empty(), "lean {deg}: {report:?}");
+            let counts = [
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count(),
+            ];
+            assert_eq!(counts, [6, 12, 8], "lean {deg}");
+            let v = volume(
+                &out,
+                RelAccuracy::new(1e-11).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            let truth = two_rounds_volume(deg);
+            assert!((v - truth).abs() <= 1e-7, "lean {deg}: {v}, truth {truth}");
+        });
     }
 }
 

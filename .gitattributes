@@ -7,3 +7,5 @@ crates/scx-num/src/cert/owed.rs merge=union
 docs/05-status.md merge=sampled-ledger
 # The record reader checks the exact bytes embedded in the loft tests on Windows too.
 crates/scx-check/tests/data/*.scx.txt text eol=lf
+# Saved nets are compared with what is written, byte for byte.
+crates/scx-step/tests/data/nets_v1.txt text eol=lf

@@ -470,6 +470,24 @@ impl BlendSurface {
         self.bound
     }
 
+    /// What the placement scales every length of the blend by: `1` for one that keeps sizes
+    /// ([`Affine::keeps_sizes`]), and above zero for a mirror, which turns no length. `None`
+    /// for a map that is no similarity, to the roundings every edit takes one within: under it
+    /// a ball's section is no circle. A length read from [`BlendSurface::base`] is in the
+    /// lengths the blend was made in, and is a length of the face times this.
+    #[must_use]
+    pub fn scale(&self) -> Option<f64> {
+        crate::edit::length_scale(&self.place)
+    }
+
+    /// The least and the greatest [`BlendSurface::scale`] may be: equal where the placement
+    /// states its scale (a map along the axes) or keeps sizes; apart by the roundings it is
+    /// read within where the scale is composed with a turn.
+    #[must_use]
+    pub fn scale_bounds(&self) -> Option<[f64; 2]> {
+        crate::edit::length_scale_bounds(&self.place)
+    }
+
     /// The closed form this face's net keeps as its definition, placed as the net is: a held
     /// chamfer's on two lines ([`crate::blend::Blend::kept`], row `PF5146`, the pin's
     /// `Surface::set_exact_round` from `fillet_exact::keep_circle_chord`). `None` for every

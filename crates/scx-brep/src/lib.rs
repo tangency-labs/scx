@@ -46,6 +46,7 @@ pub mod need;
 pub mod op;
 mod part;
 pub mod pcurve;
+mod pinch;
 mod proof;
 mod query;
 pub mod radial_tie;
@@ -86,6 +87,7 @@ pub use pcurve::{
     PcurveWriteError, Projected, Written, between_samples, between_sections, chart_gap,
     turns_past_check, undecided, within_reach,
 };
+pub use pinch::{Pinch, pinched};
 pub use proof::{Contacts, ContractProof};
 pub use query::CellSides;
 pub use record::{

@@ -56,7 +56,7 @@ fn extrude(segs: Vec<Segment>, z0: f64, z1: f64) -> Brep {
 }
 
 /// The tangent peg.
-fn peg() -> Brep {
+pub(crate) fn peg() -> Brep {
     let c = [q(0.0, 0.0), q(40.0, 0.0), q(40.0, 16.0), q(0.0, 16.0)];
     let bar = extrude(
         (0..4)
@@ -394,27 +394,27 @@ fn a_peg_s_concave_arc_rounded_alone_ends_in_ribs_their_pcurves_follow() {
     }
 }
 
-/// Where the Roll-over is tried and refused, the corner's refusal names why: at `r = 10` the
-/// second pass's round runs off its face as a concave chain, which no overflow is built for.
+/// Rounds as large as the bar is high (row `PF5830`): the front round takes the whole front
+/// wall, and the second pass's fill, its middle off the top, touches the top further along.
+/// The volumes are the shape's own, apart from any kernel: the peg less the front round's cut
+/// outside the cylinder, with the fill under the ball rolled along the arc (on the top, then on
+/// the front round) summed in columns; two grids agree to 8e-5, and the sum gives
+/// 9399.383264 at 2, where the test above has 9399.383266. The pin's 8961.163130 is 2e-3 off.
 #[test]
-fn a_refused_cusp_says_why_its_roll_over_was() {
+fn the_peg_s_front_edge_and_concave_arc_rounded_together_as_high_as_the_bar_roll_over() {
     let body = peg();
-    let asks = asks_of(&body, &Size::Radius(mm(10.0)), Section::Circle);
-    let refused = run(&body, &asks).unwrap_err();
-    let InsertError::RailsCross {
-        rolled: Some(why), ..
-    } = &refused
-    else {
-        panic!("{refused:?}")
-    };
-    assert!(matches!(**why, InsertError::Unrolled { .. }), "{why:?}");
-    let (said, why) = (refused.to_string(), why.to_string());
-    assert!(
-        said.ends_with(&format!(
-            "rolling one round over the other was tried first: {why}"
-        )),
-        "{said}"
-    );
+    for (r, want) in [(9.0, 9_048.358_953), (10.0, 8_961.165_304)] {
+        let asks = asks_of(&body, &Size::Radius(mm(r)), Section::Circle);
+        let made = run(&body, &asks).unwrap().done.body;
+        let v = vol(&made);
+        assert!((v - want).abs() < 2e-5, "r{r}: {v}");
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+        assert!(found.is_clean(), "r{r}: {found:?}");
+        assert_eq!(made.faces().len(), 10, "r{r}");
+    }
 }
 
 /// How the end face of [`turned_peg`] stands over its height.

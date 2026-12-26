@@ -9,12 +9,12 @@
 # PF7783: 4055-chamfer-bar-edge-over-joined-pin#3 (built at a wrong volume until 12-24)
 # PF8090: pt/pt-27e0da6e3b34640f#0 report-peg-concave-round-then-front-round-r2#3 (the same bodies as when they read held: the exact ones became Full-clean with PF7317, which shows the nets' one undecided pair; the volumes are right)
 # PF8091: bt/20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#8 (no prior record, refused on every revision checked, as its r 1.9)
+# PF9493: 36165-round-a-rib-s-root-beside-a-boss-seam#6 36165-round-an-upright-edge-beside-a-cylinder-seam#4 (new in repin c32, no prior record: the same on a141f51a92; the bodies are right, the Full check leaves one pair undecided: faces 6/12 at (7.934, 6.087, 11.820), faces 1/5 at (8.315, 5.556, 18.000); any other finding is new)
+# PF9494: 38397-floor-round-a-hair-under-the-upright-ones#6 (new in repin c32, no prior record: refused on a141f51a92 too)
 # differs PF6008: 11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 cov-fillet-section-chamfer-pipe-on-plate-2#3 pt/pt-2a9feb56ac5daa17#0 pt/pt-4952074070b19a50#0 pt/pt-7185e676043b4b4c#0 pt/pt-ac68784778b51b6f#0 pt/pt-fb315feef96198d4#0
 # differs PF6876: 32020-chamfer-ball-pocket-ends-meet-at-side-x-plus#4 32020-chamfer-ball-pocket-ends-meet-at-side-y-minus#4 32020-chamfer-ball-pocket-ends-meet-at-side-y-plus#4 32020-chamfer-ball-pocket-ends-meet-beside-seam#4
 # differs PF6877: pt/pt-a324a057b28c50aa#0
 # differs PF7566: pt/pt-0f9096fb11969558#0 pt/pt-186afd8434ea1115#0 pt/pt-2536d6fc01bf04c7#0 pt/pt-3f6b12ca506f4361#0 pt/pt-40523afb4e5ef95d#0 pt/pt-44a9ac321149d726#0 pt/pt-5d15dafa28871b8e#0 pt/pt-5dc59f2019e81603#0 pt/pt-5dfe25dc6faa0d9b#0 pt/pt-616cfdd339c208c2#0 pt/pt-63c9730d5caefe57#0 pt/pt-6431e16cd9777ac8#0 pt/pt-7ff65977fa58480f#0 pt/pt-9ecde5ae981c34e9#0 pt/pt-a49c343304c7d40f#0 pt/pt-aac9a175300f2db0#0 pt/pt-b77293b139cc8232#0 pt/pt-bff6e1ecb2035e58#0 pt/pt-c2e712175365dd8c#0 pt/pt-c5bbed1128c661ca#0 pt/pt-c785bce9b2e1b811#0 pt/pt-cb52cc8dd37b5b7d#0 pt/pt-d3d552efd42424e6#0
-# differs PF7576: 18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3 18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart#3 18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart#3 18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3 18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3 18823-chamfer-slot-wall-edge-running-on-into-a-round#3
-# differs PF7720: pt/pt-0a4b738d70c42f4a#0 pt/pt-a0512a39dbdc302e#0 pt/pt-db652d229c288211#0 pt/pt-e6c65d5958312ddd#0
 # differs PF7782: 12342-round-wall-edge-r5-past-the-wall-refused#0 pt/pt-20c3ed08a5ab6016#0 pt/pt-3a2e79b72b2b67d1#0 pt/pt-8ea88a463935eb56#0 pt/pt-c963274792443a41#0 pt/pt-d3a1be8c33422976#0 pt/pt-efc53f20c289ac76#0
 # differs PF7785: chamfer-slot-back-wall-across-a-rounded-groove-0-4#25
 1008-fillet-tray-floor-and-three-of-four-corners#3 held
@@ -88,17 +88,17 @@
 17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner#3 held
 17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner-r0-3#12 held
 17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner-r0-3#3 held
-18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3 differs volume 4961.453334917712 vs 4961.748769764831 (differ 2.954e-1, band 3.627e-2) edges 72->70
-18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3 differs volume 4961.453334917712 vs 4961.748769764831 (differ 2.954e-1, band 3.627e-2) edges 72->70
-18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3 differs volume 4961.481461214843 vs 4961.758694891916 (differ 2.772e-1, band 3.627e-2) edges 72->70
-18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart#3 differs volume 4961.453334896158 vs 4961.748769743277 (differ 2.954e-1, band 3.627e-2) edges 72->70
-18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart#3 differs volume 4961.509097017401 vs 4961.768454219878 (differ 2.594e-1, band 3.627e-2) edges 72->70
-18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart#3 differs volume 4961.553290360033 vs 4961.784077681997 (differ 2.308e-1, band 3.628e-2) edges 72->70
-18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3 differs volume 4961.45333488538 vs 4961.7487697325 (differ 2.954e-1, band 3.627e-2) edges 72->70
-18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart#3 differs volume 4961.453334874604 vs 4961.748769721723 (differ 2.954e-1, band 3.627e-2) edges 72->70
-18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3 differs volume 4961.540725540698 vs 4961.779633404491 (differ 2.389e-1, band 3.627e-2) edges 72->70
-18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3 differs volume 4961.453334863827 vs 4961.748769710946 (differ 2.954e-1, band 3.627e-2) edges 72->70
-18823-chamfer-slot-wall-edge-running-on-into-a-round#3 differs volume 4961.569335271955 vs 4961.864770119075 (differ 2.954e-1, band 3.624e-2) edges 57->55
+18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3 held
+18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3 held
+18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3 held
+18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart#3 held
+18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart#3 held
+18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart#3 held
+18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3 held
+18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart#3 held
+18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3 held
+18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3 held
+18823-chamfer-slot-wall-edge-running-on-into-a-round#3 held
 190-fillet-disc-rim-past-its-2mm-wall#3 refuses BL16: blend_unrolled RunsOff
 190-fillet-rim-as-tall-as-wall#3 held
 193-paste-copies-the-fillets#3 held
@@ -189,11 +189,14 @@
 3314-round-running-on-into-an-earlier-round#5 held
 334-fillet-top-outline-after-concave-rounds#3 held
 3369-fillet-edge-ends-on-tangent-seam#3 held
+36165-round-a-rib-s-root-beside-a-boss-seam#6 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(12), cause: Unresolved { at: Point3 { x: 7.934043907823781, y: 6.086948929424857, z: 11.820207179227284 }, size: Length(7.78498671838434...
+36165-round-an-upright-edge-beside-a-cylinder-seam#4 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(5), cause: Unresolved { at: Point3 { x: 8.314789128371496, y: 5.555563135269665, z: 18.00000869403938 }, size: Length(8.893510795360271e...
 3655-chamfer-edge-order-box#3 held
 3662-round-mirror-set-r0-5#2 refuses Crowded
 3753-circular-pattern-of-hole-and-its-rim-chamfer#3 held
 3779-chamfer-all-spline-spans#3 held
 3779-fillet-all-spline-spans#3 held
+38397-floor-round-a-hair-under-the-upright-ones#6 refuses trace_station (along the edge: the station at t = 1.2884453763805648 is not proved (residual 0.00000000033116975828306755))
 3868-chamfer-concave-edge-adds-material#3 held
 4055-chamfer-bar-edge-over-joined-pin#3 refuses blend_too_large
 4101-chamfer-tapered-plug-corners#3 held
@@ -567,7 +570,7 @@ pt/pt-07459d7b2fc7fcee#0 held
 pt/pt-078e0fc5f9a0574e#0 held
 pt/pt-0802f3451a9ca2f2#0 held
 pt/pt-0812e97cdc637ec3#0 held
-pt/pt-0858ea9f86bf9707#0 refuses trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
+pt/pt-0858ea9f86bf9707#0 refuses trace_undecided (could not determine where the blend rail continues across the boundary or seam)
 pt/pt-085dd3592e7d0eb9#0 held
 pt/pt-08656c40dea68b9b#0 held
 pt/pt-08816c407045d0c7#0 refuses blend_mitre
@@ -576,7 +579,7 @@ pt/pt-08a61de7793f8314#0 held
 pt/pt-0949faaf6094a54a#0 invalid 1 undecided, first SsiRefused { a: FaceId(4), b: FaceId(9), cause: Unresolved { at: Point3 { x: 0.1914864822433861, y: -3.503872786763879, z: 5.554633500595528 }, size: Length(9.33890369836376...
 pt/pt-09a10bfa466b8a11#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 0.2548887397977011, y: 39.120510001342424, z: 5.710109155865918 } } }
 pt/pt-0a47b0fe90ebc80a#0 held
-pt/pt-0a4b738d70c42f4a#0 invalid and differs area 31512.054032843043 vs 31514.440265733003 (differ 2.386e0, band 6.319e-2); 1 undecided, first FacesTangent { a: FaceId(7), b: FaceId(9), edge: EdgeId(25) }
+pt/pt-0a4b738d70c42f4a#0 held
 pt/pt-0a64402ebff9f704#0 refuses blend_bands_cross
 pt/pt-0a6afe12178e3479#0 held
 pt/pt-0abc0b9862b90221#0 refuses BL10: blend_corner End(AtSmooth { edge: EdgeId(5) })
@@ -1355,7 +1358,7 @@ pt/pt-8bf500d6f18466e7#0 held (kept 1 faces)
 pt/pt-8c2a5c742f6370f4#0 held faces 10->11 edges 19->22
 pt/pt-8c31fd5aa11e3ac8#0 refuses blend_bands_cross
 pt/pt-8cace4039a399a26#0 refuses blend_rail_at_seam
-pt/pt-8d024e2f5657e09f#0 held
+pt/pt-8d024e2f5657e09f#0 held faces 21->22 edges 49->54
 pt/pt-8d2b4ab9148ffae9#0 held
 pt/pt-8d47ecfd8f612c0f#0 held
 pt/pt-8d4cd735be913f3f#0 refuses blend_mitre
@@ -1476,7 +1479,7 @@ pt/pt-9f60eca667dc6717#0 refuses BL16: blend_unrolled Cap
 pt/pt-9f8201170a93152f#0 held
 pt/pt-9f87a724eced165e#0 held
 pt/pt-a02defbcc61e60d8#0 refuses BL16: blend_unrolled Blocked
-pt/pt-a0512a39dbdc302e#0 invalid and differs area 31512.054032843043 vs 31514.440265733003 (differ 2.386e0, band 6.319e-2); 1 undecided, first FacesTangent { a: FaceId(6), b: FaceId(9), edge: EdgeId(25) }
+pt/pt-a0512a39dbdc302e#0 held
 pt/pt-a0537c98ef42b37e#0 held (base not Full-clean)
 pt/pt-a07a0ddc624c7b7e#0 held
 pt/pt-a07ead2037adf6f7#0 held
@@ -1852,7 +1855,7 @@ pt/pt-db1ec493e0482b5c#0 held
 pt/pt-db25d1d7d478ee3d#0 held
 pt/pt-db462a795e612b94#0 held
 pt/pt-db47e1c653b1a124#0 held
-pt/pt-db652d229c288211#0 invalid and differs area 31517.881618340423 vs 31518.14675524375 (differ 2.651e-1, band 6.319e-2); 1 undecided, first FacesTangent { a: FaceId(7), b: FaceId(9), edge: EdgeId(25) }
+pt/pt-db652d229c288211#0 held
 pt/pt-db6d35cf6a029e7f#0 held
 pt/pt-db7a80b7a5230a07#0 held
 pt/pt-dba5ec92a9d85b16#0 held
@@ -1909,7 +1912,7 @@ pt/pt-e5926edb5af6563e#0 refuses blend_bands_cross
 pt/pt-e5ef562dccd715f8#0 refuses blend_mitre
 pt/pt-e6611f647c6d8b60#0 held
 pt/pt-e6aecb6f71ea0ee4#0 held
-pt/pt-e6c65d5958312ddd#0 invalid and differs area 31517.881618340423 vs 31518.14675524375 (differ 2.651e-1, band 6.319e-2); 1 undecided, first FacesTangent { a: FaceId(6), b: FaceId(9), edge: EdgeId(25) }
+pt/pt-e6c65d5958312ddd#0 held
 pt/pt-e6d3b45356ee28ba#0 held
 pt/pt-e712dbdf9d690663#0 held
 pt/pt-e72a7297fa0dfa7c#0 held

@@ -1024,15 +1024,15 @@ fn one_shape(s: [&Surface; 2], uv: [Point2; 2], tol: f64, angle: f64) -> bool {
 }
 
 /// A point of a patch nearest another point, near where it was looked for.
-struct Foot {
-    uv: Point2,
+pub(super) struct Foot {
+    pub(super) uv: Point2,
     /// Whether it is on a side with the other point beyond that: no perpendicular foot.
-    held: bool,
+    pub(super) held: bool,
 }
 
 /// The foot of `p` on `s` over `e`, by Newton's method from `near` (Gauss-Newton's step where
 /// Newton's matrix is not positive definite); `None` where it does not settle.
-fn foot(s: &Surface, e: &Extent2d, near: Point2, p: Point3) -> Option<Foot> {
+pub(super) fn foot(s: &Surface, e: &Extent2d, near: Point2, p: Point3) -> Option<Foot> {
     let size = e.max_dimension();
     let mut uv = near;
     for _ in 0..FOOT_STEPS {

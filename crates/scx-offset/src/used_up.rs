@@ -44,7 +44,6 @@ use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 
 use crate::join::Offset;
-use crate::thin::outward_plane;
 
 /// A plane of the body as it cuts the moving plane of the face read: `row . (u, v, t) <= c`.
 struct Cut {
@@ -122,45 +121,76 @@ pub(crate) fn one_distance(asks: &[(FaceId, Length)], far: f64) -> bool {
         .all(|a| a.1.mm() == 0.0 || a.1.mm().abs().to_bits() == far.to_bits())
 }
 
-/// Whether the plane face `face`, among planes, is empty at the end of the move, `height` along
-/// its outward normal: its own neighbours close it, and moved they leave nothing over `height`
-/// (`crate::lens`, row `PF7962`). The first is read with the zone's slack and only finds which
-/// planes to ask; the second is read from those planes ([`top_of`]), within `tol`. Both only pick
-/// the route. What shows it is the finished body: no face the walls became may stand over
-/// `height` there, or the offset is refused (`crate::lens`, `tip_clear`). An end between two level
-/// walls closes too, but they never meet: nothing takes its place, and what lies behind it goes
-/// with it.
-// perf: for each plane face at a moved one, a walk over its own neighbours, in every offset.
+/// The tip that the neighbours of a flat face make in its place ([`shut_among_planes`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tip {
+    /// The face's unit normal toward the tip.
+    pub(crate) n: Vec3,
+    /// The face's height along it at the end of the move.
+    pub(crate) height: f64,
+    /// 1 where the tip is material, `n` out of the solid; -1 where it is air, a pocket's end
+    /// under its floor, `n` into the solid.
+    pub(crate) side: f64,
+}
+
+/// The tip in place of the flat face `face`, among flat faces, where it is empty at the end of
+/// the move: its own neighbours close it, and moved they leave nothing past its moved plane
+/// (`crate::lens`, rows `PF7962` and `PF7500`). The first is read with the zone's slack and only
+/// finds which planes to ask; the second is read from those planes ([`top_of`]), within `tol`.
+/// Both only pick the route. What shows it is the finished body: no face the walls became may
+/// stand past the moved plane there, or the offset is refused (`crate::lens`, `tip_clear`). An
+/// end between two level walls closes too, but they never meet: nothing takes its place, and
+/// what lies behind it goes with it.
+// perf: for each flat face at a moved one, a walk over its own neighbours, in every offset.
 pub(crate) fn shut_among_planes(
     body: &Brep,
     face: Face<'_>,
     asks: &[(FaceId, Length)],
-    height: f64,
     tol: f64,
-) -> bool {
+) -> Option<Tip> {
     let moves = |f: FaceId| asks.iter().any(|a| a.0 == f && a.1.mm() != 0.0);
-    face.uses()
+    if !face
+        .uses()
         .flat_map(|u| u.edge().fins())
         .any(|x| moves(x.face))
-        && closing(body, face, asks, farthest(asks), false)
-            .and_then(|(used, _)| top_of(body, face, &used.met, asks))
-            .is_some_and(|top| top <= height + tol)
+    {
+        return None;
+    }
+    let (used, _) = closing(body, face, asks, farthest(asks), false)?;
+    let (o, out) = face.outward_flat()?;
+    let own = asks
+        .iter()
+        .find(|a| a.0 == face.id())
+        .map_or(0.0, |a| a.1.mm());
+    [1.0, -1.0].into_iter().find_map(|side| {
+        let n = out * side;
+        let height = n.dot(o.to_vec()) + own * side;
+        let top = top_of(body, face, &used.met, asks, side)?;
+        (top <= height + tol).then_some(Tip { n, height, side })
+    })
 }
 
-/// The height along the plane face `face`'s outward normal up to which the planes of `met`, each
-/// moved by its ask, reach, to rounding: the least sum of their distances over the sums of
-/// their outward normals, none taken less than zero times, that are the face's ([`sums`]), all
-/// read from a corner of the face, so that where the part lies in space does not count.
-/// `None` where there is none, the planes leaving a way up without end, or where the face is not
-/// within each of them.
-fn top_of(body: &Brep, face: Face<'_>, met: &[FaceId], asks: &[(FaceId, Length)]) -> Option<f64> {
+/// The height along the flat face `face`'s normal, out of the solid or (`side` -1) into it, up to
+/// which the planes of `met`, each moved by its ask, reach, to rounding: the least sum of their
+/// distances over the sums of their normals to that side, none taken less than zero times, that
+/// are the face's ([`sums`]), all read from a corner of the face, so that where the part lies in
+/// space does not count. `None` where there is none, the planes leaving a way up without end, or
+/// where the face is not within each of them.
+fn top_of(
+    body: &Brep,
+    face: Face<'_>,
+    met: &[FaceId],
+    asks: &[(FaceId, Length)],
+    side: f64,
+) -> Option<f64> {
     let zone = body.resolution().zone().mm();
-    let (_, up) = outward_plane(face)?;
+    let up = face.outward_flat()?.1 * side;
     let from = face.uses().next()?.start().point();
     let mut rows = Vec::with_capacity(met.len());
     let mut ends = Vec::with_capacity(met.len());
     for &f in met {
-        let (p, m) = outward_plane(body.face(f)?)?;
+        let (p, m) = body.face(f)?.outward_flat()?;
+        let m = m * side;
         let own = m.dot(p.to_vec());
         if face
             .uses()
@@ -168,8 +198,9 @@ fn top_of(body: &Brep, face: Face<'_>, met: &[FaceId], asks: &[(FaceId, Length)]
         {
             return None;
         }
+        let ask = asks.iter().find(|a| a.0 == f).map_or(0.0, |a| a.1.mm());
         rows.push(m);
-        ends.push(m.dot(p - from) + asks.iter().find(|a| a.0 == f).map_or(0.0, |a| a.1.mm()));
+        ends.push(m.dot(p - from) + ask * side);
     }
     sums(&rows, up)
         .map(|sum| {
@@ -193,7 +224,7 @@ pub(crate) fn closing(
     let zone = body.resolution().zone().mm();
     let asked = |f: FaceId| asks.iter().find(|a| a.0 == f).map(|a| a.1.mm());
     let pace = |f: FaceId| asked(f).unwrap_or(0.0) / far;
-    let (_, n) = outward_plane(face)?;
+    let (_, n) = face.outward_flat()?;
     let corners: Vec<Vec3> = face.uses().map(|u| u.start().point().to_vec()).collect();
     let o = *corners.first()?;
     let hint = if n.x.abs() < 0.6 { Vec3::X } else { Vec3::Y };
@@ -221,7 +252,7 @@ pub(crate) fn closing(
     };
     let mut cuts = Vec::with_capacity(beside.len());
     for f in beside {
-        let (p, m) = outward_plane(body.face(f)?)?;
+        let (p, m) = body.face(f)?.outward_flat()?;
         let over = |q: &Vec3| (*q - p.to_vec()).dot(m);
         let side = if corners.iter().all(|q| over(q) <= zone) {
             1.0

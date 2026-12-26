@@ -30,11 +30,13 @@ use core::convert::Infallible;
 
 use scx_algo::krawczyk::Linearised;
 use scx_brep::Brep;
+use scx_curve::{CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Unproved};
+use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 use scx_surface::blend::FeetNear;
@@ -46,6 +48,9 @@ use crate::{Run, TraceError};
 /// The most steps narrowing a window: each Illinois step at least halves it within two, so
 /// this is far past what a root of `f64` takes.
 const STEPS: u32 = 128;
+
+/// The last places of a rail's point as its `f64` feet read it, per unit of `1 + |p|`.
+const PLACES: f64 = 16.0 * f64::EPSILON;
 
 /// The Sample arm of [`super::leave_fenced`]: its read with each crossing narrowed at the
 /// rail's `f64` feet, the leave recorded owing the site ([`Leave::owed`]); it does not fail
@@ -225,11 +230,106 @@ impl Leaver<'_, '_> {
         })
     }
 
+    /// The crossing [`Self::narrowed`] closes to, with the end of the rail's run read beside it
+    /// ([`Self::beside`]).
+    pub(super) fn root_sampled(
+        &self,
+        licence: &Licence<'_>,
+        c: &Candidate<'_>,
+        gauge: Gauge<'_>,
+        window: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Root, TraceError> {
+        let root = self.narrowed(licence, c, gauge, window, budget)?;
+        let beside = self.beside(licence, c, &root, budget, stop)?;
+        Ok(Root { beside, ..root })
+    }
+
+    /// Where the rail's run ends just outside the window of the crossing `root` with `c`, and how
+    /// far the rail's point there stands from the crossing's (row `PF6966`): at the edge's own
+    /// end on a knot of the spine, or at a turn of the rail, as [`crate::geom`]'s `leaves_at`
+    /// takes them inside a window. `None` where neither is so near.
+    ///
+    /// `g` is read at `f64` feet, so the window it closes to may stand beside the crossing by
+    /// their rounding. A crossing at the spine's end was closed to `[1.4000000000000004,
+    /// 1.400000000000002]`, the end at `1.4000000000000001` outside it: the rail's edge then ran
+    /// past the end, where its wall is carried on and it turns.
+    ///
+    /// The reach along the spine (the last places of the point, [`PLACES`], over the spine's
+    /// speed) only proposes a place: the rail is read there from the run's side, and it is
+    /// taken where its point is the crossing's to its bound and those places, and on the
+    /// candidate's edge ([`end_beside`]). The crossing itself is not widened, and where the reach
+    /// or the point's foot on the edge cannot be read there is no proposal: the crossing stands.
+    fn beside(
+        &self,
+        licence: &Licence<'_>,
+        c: &Candidate<'_>,
+        root: &Root,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(f64, f64)>, TraceError> {
+        let spine = self.run.blend().spine();
+        let own = crate::chain::curve_of(self.body, self.run.sole()).map(|(_, [t0, t1])| {
+            if self.inward == Approach::Above {
+                t0
+            } else {
+                t1
+            }
+        })?;
+        let own = crate::geom::has_knot(spine, own).then_some(own);
+        let turns = crate::geom::rail_turns(self.run, self.j);
+        let places = PLACES * (1.0 + (root.point - Point3::ORIGIN).length());
+        let speed = spine.jet::<1>(root.t.mid(), self.inward).d[0].length();
+        let Some(reach) = reach_at(licence, places, speed) else {
+            return Ok(None);
+        };
+        let within = up(root.bound + places);
+        let from = seed(self.run.spans(), root.t.mid());
+        let Some(near) = nearest_beside(
+            licence,
+            [root.t.lo, root.t.hi],
+            reach,
+            own.into_iter().chain(turns),
+        ) else {
+            return Ok(None);
+        };
+        let rail = |t: f64| {
+            budget.charge(1)?;
+            let feet = self
+                .blend()
+                .feet_settled_on_side(t, from, self.inward)
+                .map_err(|cause| TraceError::Station {
+                    edge: self.run.lead(),
+                    cause,
+                });
+            Ok(soft(feet)?.and_then(|f| f.feet.get(self.j).copied()))
+        };
+        let Some((point, moved)) = end_beside(licence, near, root.point, within, rail)? else {
+            return Ok(None);
+        };
+        budget.charge(1)?;
+        let domain = Extent1d::new(c.interval[0], c.interval[1]);
+        let foot = c.curve.invert_within(point, domain.as_ref(), budget, stop);
+        let Some(foot) = foot_or_none(licence, foot).map_err(|err| self.no_foot(err, c))? else {
+            return Ok(None);
+        };
+        let room = within + c.accuracy;
+        let on = match foot {
+            Inversion::Inside(f) => up(f.distance) <= room,
+            Inversion::Outside(_) => c
+                .ends
+                .iter()
+                .any(|(_, p)| up((*p - point).length()) <= room),
+        };
+        Ok(on.then_some((near[1], moved)))
+    }
+
     /// The crossing of `g` between the feet `a` and `b`, whose signs differ: regula falsi
     /// with the Illinois step (a bisection where the window did not halve over the last
     /// step), to a few ulps of `t` or a foot where `g` is zero. Its point is the foot at the
     /// last step, its bound the farther of the window's end feet from it.
-    pub(super) fn root_sampled(
+    fn narrowed(
         &self,
         licence: &Licence<'_>,
         c: &Candidate<'_>,
@@ -252,11 +352,11 @@ impl Leaver<'_, '_> {
             let (f, o) = if ga.abs() <= gb.abs() { (a, b) } else { (b, a) };
             let point = f.feet.get(self.j).copied().ok_or_else(|| self.unproved())?;
             let other = o.feet.get(self.j).copied().ok_or_else(|| self.unproved())?;
-            return Ok(Root {
-                t: Ivl::new(ta.min(tb), ta.max(tb)),
+            return Ok(Root::at(
+                Ivl::new(ta.min(tb), ta.max(tb)),
                 point,
-                bound: up((other - point).length()),
-            });
+                up((other - point).length()),
+            ));
         }
         // which end the last step kept (-1 `a`, 1 `b`), for the Illinois halving
         let mut kept = 0_i8;
@@ -277,11 +377,7 @@ impl Leaver<'_, '_> {
             let g = mid(&f).ok_or(grazing)?;
             if g == 0.0 {
                 let point = f.feet.get(self.j).copied().ok_or_else(|| self.unproved())?;
-                return Ok(Root {
-                    t: Ivl::from(t),
-                    point,
-                    bound: 0.0,
-                });
+                return Ok(Root::at(Ivl::from(t), point, 0.0));
             }
             if (g > 0.0) == (ga > 0.0) {
                 a = f;
@@ -307,12 +403,81 @@ impl Leaver<'_, '_> {
             .iter()
             .filter_map(|e| e.feet.get(self.j))
             .fold(0.0_f64, |m, q| m.max((*q - point).length()));
-        Ok(Root {
-            t: Ivl::new(a.t, b.t),
-            point,
-            bound: up(far),
-        })
+        Ok(Root::at(Ivl::new(a.t, b.t), point, up(far)))
     }
+}
+
+/// The reach along the spine of `places` in space, at the spine's `speed`; `None` where the speed
+/// is not positive or the reach not finite, which would propose a place at any distance.
+fn reach_at(_licence: &Licence<'_>, places: f64, speed: f64) -> Option<f64> {
+    let reach = places / speed;
+    (speed > 0.0 && reach.is_finite()).then_some(reach)
+}
+
+/// The foot of a proposed point, or `None` where it cannot be read: a proposal is optional, and
+/// its failure never costs the crossing it stands beside.
+///
+/// # Errors
+///
+/// A stop and a spent budget, which end the whole trace.
+fn foot_or_none<T>(
+    _licence: &Licence<'_>,
+    foot: Result<T, CurveError>,
+) -> Result<Option<T>, CurveError> {
+    match foot {
+        Ok(foot) => Ok(Some(foot)),
+        Err(err @ (CurveError::Exhausted(_) | CurveError::Stopped)) => Err(err),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Of the places `proposed`, the one nearest the window `[lo, hi]` outside it, no farther than
+/// `reach` (the first of two as near), with the window's end on its side: `[that end, the
+/// place]`. `None` where there is none, or where one is in the window, which holds the rail's
+/// end itself then.
+fn nearest_beside(
+    _licence: &Licence<'_>,
+    [lo, hi]: [f64; 2],
+    reach: f64,
+    proposed: impl Iterator<Item = f64>,
+) -> Option<[f64; 2]> {
+    let mut near: Option<[f64; 2]> = None;
+    for x in proposed {
+        let from = x.clamp(lo, hi);
+        let off = (x - from).abs();
+        if off == 0.0 {
+            return None;
+        }
+        if off <= reach && near.is_none_or(|[f, y]| off < (y - f).abs()) {
+            near = Some([from, x]);
+        }
+    }
+    near
+}
+
+/// The rail's point at `x` and how far it stands from the crossing's point `at`, both there and
+/// halfway from the window's end `from`; `None` where that is more than `within` or the rail is
+/// not read. The rail may run at any multiple of the spine's speed, so how far it moves is
+/// measured on it, never taken from the step along the spine.
+fn end_beside(
+    _licence: &Licence<'_>,
+    [from, x]: [f64; 2],
+    at: Point3,
+    within: f64,
+    mut rail: impl FnMut(f64) -> Result<Option<Point3>, TraceError>,
+) -> Result<Option<(Point3, f64)>, TraceError> {
+    let mut end = None;
+    for t in [0.5 * (from + x), x] {
+        let Some(p) = rail(t)? else {
+            return Ok(None);
+        };
+        let moved = up((p - at).length());
+        if !(moved <= within) {
+            return Ok(None);
+        }
+        end = Some((p, moved));
+    }
+    Ok(end)
 }
 
 /// How many steps [`first_change`] reads a window in.
@@ -408,6 +573,39 @@ mod tests {
         d.settle_with(|_| {})
     }
 
+    /// Row `PF6966`: a speed that is not positive, or a reach past every number, proposes nothing.
+    #[test]
+    fn a_spine_that_stands_still_proposes_no_end() {
+        sampled(|l| {
+            assert_eq!(reach_at(l, 1e-15, 2.0), Some(5e-16));
+            for speed in [0.0, -0.0, -1.0, f64::NAN, f64::MIN_POSITIVE * f64::EPSILON] {
+                assert_eq!(reach_at(l, 1e-15, speed), None, "{speed}");
+            }
+            assert_eq!(reach_at(l, f64::INFINITY, 1.0), None);
+            assert_eq!(reach_at(l, f64::NAN, 1.0), None);
+        });
+    }
+
+    /// Row `PF6966`: a proposed end whose foot on the edge cannot be read is declined; a stop and
+    /// a spent budget still end the trace.
+    #[test]
+    fn a_proposed_end_without_a_foot_is_declined() {
+        sampled(|l| {
+            assert_eq!(foot_or_none(l, Ok(1.5)).unwrap(), Some(1.5));
+            let line = Extent1d::new(0.0, 1.0).unwrap();
+            let ordinary = CurveError::OutsideDomain {
+                extent: line,
+                domain: line,
+            };
+            assert_eq!(foot_or_none::<f64>(l, Err(ordinary)).unwrap(), None);
+            let stop = foot_or_none::<f64>(l, Err(CurveError::Stopped));
+            assert!(matches!(stop, Err(CurveError::Stopped)));
+            let spent = CurveError::Exhausted(scx_num::budget::Exhausted { limit: 1 });
+            let spent = foot_or_none::<f64>(l, Err(spent));
+            assert!(matches!(spent, Err(CurveError::Exhausted(_))));
+        });
+    }
+
     /// Row `PF5771`: two feet on either side of a wide band's middle, both inside it, read no
     /// side (before, each read the side of the middle, a crossing the band does not prove);
     /// feet outside read their side, and a single value reads as before.
@@ -486,6 +684,72 @@ mod tests {
             assert_eq!(at(&|t| (t != 0.5).then_some(t - 0.5)), None);
             // a zero at the window's end
             assert_eq!(at(&|t| Some(t - 1.0)), None);
+        });
+    }
+
+    /// Row `PF6966`: a sampled crossing at the spine's end, its window a few last places past it
+    /// (1 to 5 bending in, NURBS twin). The end is proposed and taken, the rail's point there
+    /// the crossing's to its last places. Nothing is proposed beside a window that holds an end or
+    /// a turn itself, or for one out of reach.
+    #[test]
+    fn a_crossing_a_few_places_past_the_spines_end_ends_on_it() {
+        sampled(|l| {
+            let end = 1.400_000_000_000_000_1;
+            let window = [1.400_000_000_000_000_4, 1.400_000_000_000_002];
+            let reach = PLACES * 30.0 / 20.0;
+            let near = nearest_beside(l, window, reach, [end, 0.7].into_iter());
+            assert_eq!(near, Some([window[0], end]));
+            let rail = |t: f64| Ok(Some(Point3::new(20.0 * t, 0.0, 10.0)));
+            let at = Point3::new(20.0 * window[1], 0.0, 10.0);
+            let (p, moved) = end_beside(l, near.unwrap(), at, PLACES * 31.0, rail)
+                .unwrap()
+                .unwrap();
+            assert_eq!(p, Point3::new(20.0 * end, 0.0, 10.0));
+            assert!(moved >= (p - at).length() && moved < 1e-13, "{moved}");
+            let none = |w, x: &[f64]| nearest_beside(l, w, reach, x.iter().copied());
+            assert_eq!(none([1.3, 1.5], &[end]), None);
+            assert_eq!(none(window, &[end, window[1]]), None);
+            assert_eq!(none(window, &[1.4 + 1e-12]), None);
+        });
+    }
+
+    /// Row `PF6966` (t2 1293Y): a rail that runs four times as fast as its spine, 2^30 from the
+    /// origin, where the point's last places are 3.8e-6 long. Two exits stand 1e-6 apart along the
+    /// spine, less than those places: each keeps its own one-parameter window, so the first stays
+    /// the first. A turn 3e-6 along is in reach by the spine's speed but 1.2e-5 away on the rail,
+    /// past the places: neither exit is moved to it. One 5e-7 along is 2e-6 away: it is taken, with
+    /// the distance the rail moved, not the spine's.
+    #[test]
+    fn a_fast_rail_far_from_the_origin_is_moved_by_its_own_length() {
+        sampled(|l| {
+            let far = 1_073_741_824.0;
+            let rail = |t: f64| Ok(Some(Point3::new(far, 4.0 * (t - 1.0), 0.0)));
+            let places = PLACES * (1.0 + far);
+            let exit = |t: f64| Root::at(Ivl::from(t), rail(t).unwrap().unwrap(), 0.0);
+            let (first, next) = (exit(1.0), exit(1.0 + 1e-6));
+            assert!(1e-6 < places && first.t.hi < next.t.lo);
+            let read = |r: &Root, turn: f64| {
+                nearest_beside(l, [r.t.lo, r.t.hi], places, [turn].into_iter())
+                    .map(|near| end_beside(l, near, r.point, up(r.bound + places), rail).unwrap())
+            };
+            for r in [&first, &next] {
+                assert_eq!(read(r, 1.0 + 3e-6), Some(None), "in reach, not on the rail");
+            }
+            let (_, moved) = read(&first, 1.0 + 5e-7).unwrap().unwrap();
+            assert!((moved - 2e-6).abs() < 1e-12, "{moved}");
+        });
+    }
+
+    /// Row `PF6966`: a spine that nearly stands still proposes a place far off. The rail that
+    /// has come back there by the time it is read has been away between, so it is not the same
+    /// place.
+    #[test]
+    fn a_rail_that_comes_back_to_the_crossing_is_not_beside_it() {
+        sampled(|l| {
+            let out_and_back = |t: f64| Ok(Some(Point3::new(4.0 * t * (1.0 - t), 0.0, 0.0)));
+            let near = nearest_beside(l, [0.0, 0.0], 2.0, [1.0].into_iter()).unwrap();
+            let read = end_beside(l, near, Point3::ORIGIN, 1e-14, out_and_back);
+            assert_eq!(read, Ok(None));
         });
     }
 

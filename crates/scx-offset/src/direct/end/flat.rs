@@ -1133,6 +1133,7 @@ fn closed([area, bound]: [f64; 2]) -> Removed {
         how: Removal::Closed,
         area,
         bound,
+        owed: None,
     }
 }
 

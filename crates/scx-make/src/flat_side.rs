@@ -107,6 +107,7 @@ pub(crate) fn flattened(
         how: Removal::Collapsed,
         area,
         bound: area * (0.25 * (rise + rounding) + rounding) * (1.0 + gamma(8)),
+        owed: None,
     }
 }
 
@@ -126,6 +127,7 @@ pub(crate) fn onto_axis(e: f64, far: f64, high: f64, theta: f64) -> Option<Remov
         how: Removal::Collapsed,
         area,
         bound: area * e * (1.0 + gamma(8)),
+        owed: None,
     })
 }
 
@@ -160,6 +162,7 @@ impl Slid {
             how: Removal::Collapsed,
             area: by * self.length * (1.0 + gamma(8)),
             bound: by * self.between * (1.0 + gamma(8)),
+            owed: None,
         }
     }
 }

@@ -209,6 +209,16 @@ impl<'a> NetRead<'a> {
         Some(Self { net, uv, gap })
     }
 
+    /// The surface read.
+    pub(crate) const fn net(&self) -> &'a Surface {
+        self.net
+    }
+
+    /// Its box.
+    pub(crate) const fn uv(&self) -> &Extent2d {
+        &self.uv
+    }
+
     /// The gap `g` of the module docs whole, rounded up: how far a point of the face may lie from
     /// the net's points over its domain, what the box runs past an end with no period
     /// (`run_on`) included. `None` where the face is not read as a net, or that is not enclosed.
@@ -222,7 +232,7 @@ impl<'a> NetRead<'a> {
 
 /// `gap` and what `uv` runs past the end of `net` ([`run_on`]), rounded up; `None` where that is
 /// no bound.
-fn strayed(net: &NurbsSurface<3>, gap: f64, uv: &Extent2d) -> Option<f64> {
+pub(crate) fn strayed(net: &NurbsSurface<3>, gap: f64, uv: &Extent2d) -> Option<f64> {
     let gap = (Ivl::from(gap) + run_on(net, uv)?).hi;
     (gap.is_finite() && gap >= 0.0).then_some(gap)
 }

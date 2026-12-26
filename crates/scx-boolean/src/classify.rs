@@ -326,7 +326,9 @@ fn classify_pieces(
         }
     }
     let mut hosts = read_on.clone();
-    let (strip_pairs, strip_edges, apart, strip_gaps) = strips(ops, ff, m, &owner)?;
+    let mut beside = BTreeMap::new();
+    let (strip_pairs, strip_edges, apart, strip_gaps) =
+        strips(ops, ff, m, &owner, &read_on, &mut beside)?;
     let strip_faces = strip_pairs.iter().map(|&(pa, pb, _)| [pa, pb]).collect();
     for (pa, pb, same) in strip_pairs {
         for [p, q] in [[pa, pb], [pb, pa]] {
@@ -571,6 +573,18 @@ fn classify_pieces(
         if let Some(c) = banded {
             put(&mut answer, &owner, &mut set, root, c)?;
             continue;
+        }
+        // PF9323: a lone piece across a slit from a face of the other operand, all of it within the
+        // coincidence of that face: its side of the face where its height past rounding proves it.
+        if let &[f] = faces.as_slice()
+            && let Some(&g) = beside.get(&f)
+            && let Some(&(_, mine)) = owner.get(&f)
+        {
+            let q = inside(ops, m, side, f)?;
+            if let Some(c) = exact_side(ops, side, q, mine, g, budget, stop)? {
+                put(&mut answer, &owner, &mut set, root, c)?;
+                continue;
+            }
         }
         let (c, on) = by_point(ops, m, side, faces, &met, read, budget, stop)?;
         if let Some(Placed { on: g, alone }) = on {
@@ -835,8 +849,16 @@ fn welded(
 /// rim on one and at the second pin's own section of the bottom on the other, 1.3 zones
 /// apart. There the second pin's section seeded its wall out of the first operand and the
 /// mouth line seeded it in (`Defect(Seeds)`).
+///
+/// A wall runs on over an edge inside the crevice into the next piece of its face, which no mouth
+/// line need bound: where the plane ends in a corner inside the mouth, the corner's edge closes
+/// the crevice on that side, and the cylinder's seam on the touch line parts the wall there from
+/// the one the mouth's one line bounds (PF8417: read as a lone piece beside the plane's part
+/// outside the crevice, it was kept, `Defect(Build)`). Such a piece is read the same way. The walk
+/// crosses the operand's own edges alone: a section or a lying edge of any pair ends it, and so
+/// does a piece another face hosts.
 // perf: one inside point and one point query per piece of a crevice's pair a mouth line
-// bounds, only in a union that closed a crevice.
+// bounds or that such a wall runs on into, only in a union that closed a crevice.
 fn mouth_walls(
     ops: Operands<'_>,
     ff: &FaceFace,
@@ -866,15 +888,38 @@ fn mouth_walls(
             let Some(pieces) = m.pieces.get(&(side, mine)) else {
                 continue;
             };
-            for &p in pieces {
-                if on.contains_key(&p) {
-                    continue;
-                }
-                let bounded = m.draft.face(p).is_some_and(|f| {
-                    f.uses()
-                        .any(|u| u.edge().is_some_and(|e| mouth.contains(&e.id())))
-                });
-                if !bounded {
+            let edges = |p: FaceId| -> Vec<EdgeId> {
+                m.draft
+                    .face(p)
+                    .map_or_default(|f| f.uses().map(|u| u.record().edge).collect())
+            };
+            let mut todo: Vec<FaceId> = pieces
+                .iter()
+                .copied()
+                .filter(|&p| edges(p).iter().any(|e| mouth.contains(e)))
+                .collect();
+            let mut read_of: BTreeSet<FaceId> = todo.iter().copied().collect();
+            let mut next = 0;
+            while let Some(&p) = todo.get(next) {
+                next += 1;
+                // The pieces across an edge of the operand's own from a wall. A section or an
+                // edge of the other operand (`m.cuts`) ends the wall: what lies past it is
+                // another face's to say.
+                let beyond = |read_of: &mut BTreeSet<FaceId>, todo: &mut Vec<FaceId>| {
+                    for e in edges(p)
+                        .into_iter()
+                        .filter(|e| m.cuts.binary_search(e).is_err())
+                    {
+                        for f in m.draft.edge(e).into_iter().flat_map(scx_brep::Edge::fins) {
+                            if pieces.contains(&f.face) && read_of.insert(f.face) {
+                                todo.push(f.face);
+                            }
+                        }
+                    }
+                };
+                // A wall read before runs on too, where it is this pair's.
+                let known = on.contains_key(&p);
+                if known && hosts.get(&p).is_some_and(|h| *h != theirs) {
                     continue;
                 }
                 stop.check()?;
@@ -901,11 +946,15 @@ fn mouth_walls(
                 let Some(at) = on_theirs else {
                     continue;
                 };
-                if let Some(c) = lies_on(ops, m, side, mine, p, theirs, false, budget, stop)? {
+                if known {
+                    beyond(&mut read_of, &mut todo);
+                } else if let Some(c) = lies_on(ops, m, side, mine, p, theirs, false, budget, stop)?
+                {
                     on.insert(p, c);
                     if at.alone {
                         hosts.insert(p, theirs);
                     }
+                    beyond(&mut read_of, &mut todo);
                 }
             }
         }
@@ -1976,11 +2025,20 @@ pub(crate) fn class_of(other: &Brep, r: RegionId) -> Class {
 /// (PF7302, [`ball_gap`]): kept as two, the tip of a slab and the ball's piece over it met along an edge
 /// of four faces, and in a section across that edge each passes through the other, so no order of the
 /// four about it is right (`Defect(Build)`).
+///
+/// A piece `read_on` holds is one place with the face it names, and is no strip with another face of
+/// that operand (PF9323). A round's edge under a boss that hangs over it by a hair, the slit between
+/// them filled by a column: the column's end lies on the boss's underside, and over the slit's tip the
+/// round is within coincidence of it too. Read as one place with the round, the round's piece took the
+/// end's class and stood for a boundary, where it is inside the column. Such a piece goes to `beside`
+/// with the face it is across from, whose side of it is read exactly ([`exact_side`]).
 fn strips(
     ops: Operands<'_>,
     ff: &FaceFace,
     m: &Imprint,
     owner: &BTreeMap<FaceId, (Side, FaceId)>,
+    read_on: &BTreeMap<FaceId, FaceId>,
+    beside: &mut BTreeMap<FaceId, FaceId>,
 ) -> Result<(StripPairs, BTreeSet<usize>, ApartPairs, StripGaps), BooleanError> {
     let mut out = BTreeSet::new();
     let mut bounding = BTreeSet::new();
@@ -2067,6 +2125,19 @@ fn strips(
                     (Surface::Plane(_), Surface::Plane(_))
                 );
                 if gap <= reach {
+                    // PF9323: a piece found lying on another face of the other operand is one place
+                    // with that face already, and the two faces of that operand bound a slit or a
+                    // film of its own: the piece on the slit's far side has a side of its own.
+                    let elsewhere = |p, g| read_on.get(&p).is_some_and(|&at| at != g);
+                    let taken = [elsewhere(pa, gb), elsewhere(pb, ga)];
+                    if taken != [false; 2] {
+                        if taken == [false, true] {
+                            beside.insert(pa, gb);
+                        } else if taken == [true, false] {
+                            beside.insert(pb, ga);
+                        }
+                        continue;
+                    }
                     gaps.insert([pa, pb], gap);
                     let backs = [material_back(ops.a, ga)?, material_back(ops.b, gb)?];
                     let same = with == (backs[0] == backs[1]);
@@ -2466,13 +2537,14 @@ pub(crate) fn bodyq(e: BodyqError, side: Side, f: FaceId) -> BooleanError {
     match e {
         BodyqError::Exhausted { limit } => BooleanError::Exhausted { limit },
         BodyqError::Cancelled => BooleanError::Cancelled,
-        BodyqError::Unsupported(BodyqUnsupported::Nurbs { at }) => {
-            BooleanError::Unsupported(BooleanUnsupported::Nurbs {
-                operand: side.other().operand(),
-                at,
-                site: crate::error::NurbsSite::Classify,
-            })
-        }
+        // an open conic with no foot found is a gap too, not a defect
+        BodyqError::Unsupported(
+            BodyqUnsupported::Nurbs { at } | BodyqUnsupported::EdgeFoot { at },
+        ) => BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+            operand: side.other().operand(),
+            at,
+            site: crate::error::NurbsSite::Classify,
+        }),
         BodyqError::Unsupported(BodyqUnsupported::NonManifold { at }) => {
             BooleanError::Unsupported(BooleanUnsupported::NonManifold { at })
         }

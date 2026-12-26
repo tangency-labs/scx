@@ -96,7 +96,7 @@ fn true_bends(blend: &Blend, joint: &Knot, far: &Knot) -> Option<[Vec3; 2]> {
     for (r, a) in rate.iter_mut().zip(x) {
         *r = w * (*r - a);
     }
-    let lines = station::feet_on_lines(blend, x, approach, KNOT_ORDER, |_| Some(rate));
+    let lines = station::feet_on_lines(blend, t, x, approach, KNOT_ORDER, |_| Some(rate));
     let ov = point_over(blend, t, approach, x, lines)?;
     let foot = station_solved_on(blend, Ivl::from(t), approach, x, lines, &ov, 3)?
         .feet

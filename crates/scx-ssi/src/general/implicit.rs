@@ -41,6 +41,7 @@ use scx_surface::Surface;
 
 use super::algebraic::{Fitted, PROOF};
 use super::axial::Axial;
+use super::difference::{Difference, SpindlePair};
 use super::net::{Held, Net, scale_inexact, up};
 
 /// The canonical shape, in local coordinates.
@@ -68,6 +69,11 @@ enum Shape {
         form: Arc<Fitted>,
         shift: f64,
     },
+    /// The difference of two spindle tori's forms over the first ([`Difference`], rows PF7135,
+    /// PF7136), whose zeros on the first are the second's; the frame is the world's, moved
+    /// to the first's centre, and the form's `slack` is how far the net side may lie from
+    /// the first.
+    Difference(Arc<Difference>),
 }
 
 /// The implicit form of an analytic surface: a canonical shape in the kind's frame (module
@@ -115,7 +121,9 @@ impl Implicit {
                 centre: origin,
                 radius: r,
             }),
-            Shape::Plane | Shape::Torus { .. } | Shape::Fitted { .. } => None,
+            Shape::Plane | Shape::Torus { .. } | Shape::Fitted { .. } | Shape::Difference(_) => {
+                None
+            }
         }
     }
 }
@@ -446,6 +454,40 @@ impl Implicit {
         })
     }
 
+    /// The difference of `pair`'s two forms, the net side's torus its first: the form of the
+    /// crossing over that side ([`Difference`]). `None` where there is none: one torus twice.
+    pub(crate) fn difference(pair: &SpindlePair) -> Option<Self> {
+        let form = Difference::with_nodes(pair)?;
+        let (origin, off) = pair.centre();
+        let slack = up(form.net_off() + off);
+        Some(Self {
+            origin,
+            rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            shape: Shape::Difference(Arc::new(form)),
+            eta: 0.0,
+            slack,
+            by_rounding: false,
+        })
+    }
+
+    /// How far the surface the form stands for may lie from its zero set.
+    pub(super) const fn slack(&self) -> f64 {
+        self.slack
+    }
+
+    /// The place in the world the form's own coordinates are read from.
+    pub(super) const fn origin(&self) -> [f64; 3] {
+        self.origin
+    }
+
+    /// The difference form this is, if it is one.
+    pub(super) fn divided(&self) -> Option<&Difference> {
+        match &self.shape {
+            Shape::Difference(d) => Some(d),
+            _ => None,
+        }
+    }
+
     /// The degree `k` of the form: 1 for a plane, 2 for a quadric, 4 for a torus, the fit's
     /// for a fitted one.
     pub(crate) fn degree(&self) -> usize {
@@ -454,6 +496,7 @@ impl Implicit {
             Shape::Cylinder { .. } | Shape::Cone { .. } | Shape::Sphere { .. } => 2,
             Shape::Torus { .. } => 4,
             Shape::Fitted { form, .. } => form.degree,
+            Shape::Difference(_) => Difference::DEGREE,
         }
     }
 
@@ -509,6 +552,10 @@ impl Implicit {
                 sq(&s)?.sub(&t).ok()?
             }
             Shape::Fitted { form, .. } => composed(form, [&lx, &ly, &lz, &w])?,
+            Shape::Difference(d) => {
+                let centre = [(); 3].map(|()| Expansion::default());
+                d.about(&[lx, ly, lz], &w, &centre)?
+            }
         };
         g.is_finite().then_some(g)
     }
@@ -598,6 +645,9 @@ impl Implicit {
                     s.add(&Expansion::difference(*x, o).mul(&Expansion::of(*a)))
                 })
         });
+        if let Shape::Difference(d) = &self.shape {
+            return d.about(&z, &w, &c);
+        }
         let k = self.degree();
         let mut wp = vec![Bounded::exact(Bernstein2::constant(1.0)), w.clone()];
         for _ in 2..=k {
@@ -679,7 +729,7 @@ impl Implicit {
                 let f0 = s_c.mul(&s_c).sub(&four_r2.mul(&c_radial));
                 (f0, grad, Some(sum(&[order2, order3, order4])?))
             }
-            Shape::Fitted { .. } => return None,
+            Shape::Fitted { .. } | Shape::Difference(_) => return None,
         };
         let order0 = times(power(k)?, &f0)?;
         let order1 = dot(&grad)?.mul(power(k - 1)?).ok()?;
@@ -769,6 +819,7 @@ impl Implicit {
                 )
             }
             Shape::Fitted { form, .. } => form.interval_gradient([y1, y2, y3]),
+            Shape::Difference(d) => d.gradient([y1, y2, y3]),
         }
     }
 
@@ -807,6 +858,7 @@ impl Implicit {
                 s * s - Ivl::from(4.0) * bi * bi * radial
             }
             Shape::Fitted { form, .. } => form.interval([y1, y2, y3]),
+            Shape::Difference(d) => d.value([y1, y2, y3]),
         }
     }
 
@@ -878,6 +930,17 @@ impl Implicit {
     /// ([`Self::local_hull`]); the bounds are taken over the two boxes' common part, which
     /// does not depend on how the points are turned against the world's axes.
     pub(crate) fn gradient(&self, b: &Extent3d, hull: Option<[Ivl; 3]>) -> Option<(f64, f64)> {
+        let grad = self.local_gradient(self.spread(b, hull));
+        let n = grad.norm();
+        if !n.is_finite() {
+            return None;
+        }
+        let m = 1.0 + 2.0 * self.eta;
+        Some((up(n.hi * m), (n.lo / m) * (1.0 - gamma(4))))
+    }
+
+    /// The box in local coordinates [`Self::gradient`] is taken over.
+    pub(crate) fn spread(&self, b: &Extent3d, hull: Option<[Ivl; 3]>) -> [Ivl; 3] {
         let x = Vec3::new(
             Ivl::new(b.x_min(), b.x_max()),
             Ivl::new(b.y_min(), b.y_max()),
@@ -895,13 +958,7 @@ impl Implicit {
             let ([a1, a2, a3], [h1, h2, h3]) = (y, h);
             y = [met(a1, h1), met(a2, h2), met(a3, h3)];
         }
-        let grad = self.local_gradient(y);
-        let n = grad.norm();
-        if !n.is_finite() {
-            return None;
-        }
-        let m = 1.0 + 2.0 * self.eta;
-        Some((up(n.hi * m), (n.lo / m) * (1.0 - gamma(4))))
+        y
     }
 }
 
@@ -996,7 +1053,7 @@ fn composed(form: &Fitted, [lx, ly, lz, w]: [&Bounded; 4]) -> Option<Bounded> {
 
 /// `x b` for an exact `x`: the double nearest it, within a few units in its last place
 /// ([`Expansion::quotient`]), the rest carried into the bound. `None` where it is not finite.
-fn times(b: &Bounded, x: &Expansion) -> Option<Bounded> {
+pub(super) fn times(b: &Bounded, x: &Expansion) -> Option<Bounded> {
     let v = x.quotient(&Expansion::of(1.0));
     let rad = up(gamma(4) * v.abs());
     (v.is_finite() && rad.is_finite()).then(|| scale_inexact(b, v, rad))

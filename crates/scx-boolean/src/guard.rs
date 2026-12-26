@@ -16,7 +16,9 @@
 //!   refused where its solid is kept elsewhere (ruling (b), Brett 12-12: to be built valid
 //!   with a warning, PF3319): a wall between two voids, thinner than the resolution along the line, is closed there into an edge of four fins, a body
 //!   touching itself where the exact one is a manifold wall (a tube bored a micron from its
-//!   wall, brep-bench `tangent/bore-a-micron-from-the-wall`, research 88 `PF506`). Surfaces
+//!   wall, brep-bench `tangent/bore-a-micron-from-the-wall`, research 88 `PF506`). One as thick
+//!   as the resolution, within the reach stage 4 read its two surfaces as one place at, is
+//!   closed so too (`PF8251`). Surfaces
 //!   tangent within rounding (a wall of nothing) build the four-fin edge as D5 has it. Faces stage 4 found coincident over a
 //!   patch are asked the same at points of the patch (`MR1q`, 74 §106): a cube less a copy of
 //!   itself raised by less than the resolution would otherwise lose the slab between them, and
@@ -51,12 +53,12 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::general::SharedRegion;
-use scx_surface::Surface;
+use scx_surface::{Surface, revolution_twin, turning};
 
 use crate::cells::{Labels, Membership, Rule};
 use crate::classify::material_back;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, NurbsSite};
-use crate::faceface::{Coincidence, FaceFace, Lying};
+use crate::faceface::{Coincidence, FaceFace, Lying, Section};
 use crate::film::{NetFilms, NetRead};
 use crate::geom::{Operands, Side, nurbs_at, surface_foot};
 use scx_ssi::analytic::Contact;
@@ -327,6 +329,10 @@ pub(crate) fn thin_at_contacts(
             // within the resolution of its wall) by their moves off that axis
             // ([`circle_spread`]).
             (scx_curve::Curve::Circle(c), Some((sa, sb))) => circle_spread(c, &[sa, sb]),
+            // PF7888: the helix a screw wall and a cylinder on its axis touch along
+            // ([`helix_spread`]).
+            (_, Some((Surface::Procedural(w), Surface::Cylinder(c)))) => helix_spread(sec, 0, w, c),
+            (_, Some((Surface::Cylinder(c), Surface::Procedural(w)))) => helix_spread(sec, 1, w, c),
             // PF3347: any other straight section (a cylinder beside a cone along its
             // generator) by its surfaces' leans along it.
             (_, Some((sa, sb))) => {
@@ -398,11 +404,17 @@ pub(crate) fn thin_at_contacts(
                 more,
                 bend: contact_bend(ops, ff, key),
                 depth: [None; 3],
+                rounding: [0.0; 3],
                 wall: false,
                 mid_wall: false,
             });
             if let Some(slot) = at_part.depth.get_mut(part) {
                 *slot = height;
+            }
+            if let Some((a, b)) = ops.a.face(faces[0]).zip(ops.b.face(faces[1]))
+                && let Some(slot) = at_part.rounding.get_mut(part)
+            {
+                *slot = feet_rounding([a, b], at);
             }
             at_part.wall |= matches!(reading, Reading::Lost { kind, .. } if solid_kept(kind));
             at_part.mid_wall |=
@@ -492,8 +504,16 @@ pub(crate) fn thin_at_contacts(
             (0, i, _) => Seat::Section(i),
             (_, i, _) => Seat::Lying(i),
         };
-        if a.bound(more) < zone {
+        let bound = a.bound(more);
+        // PF8251: a wall as thick as the resolution to rounding, whose nominal readings bound it
+        // within the coincidence reach stage 4 holds nominal distances to ([`Along::nominal`]),
+        // is pinched with the thinner ones. That bound decides only which rule holds here; the
+        // wall is recorded at its proved depth, `bound`.
+        if bound < zone {
             thin.pinch(a.faces, seat);
+        } else if a.mid_wall && a.nominal(more) <= ops.coincidence(None, None) {
+            thin.pinch(a.faces, seat);
+            thin.at_reach(a.faces, bound);
         } else if a.mid_wall {
             let piece = match key {
                 (1, i, own) if !a.section && more.is_infinite() => ff.lying.get(i).zip(Some(own)),
@@ -871,7 +891,7 @@ pub(crate) fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2], side: Option<
             return one_side(h.lo, h.hi, toward.map(|u| u.dot(n))) + 4.0 * h.rounding();
         }
         within(of)
-            .and_then(|x| film_bound(on.surface(), of.surface(), &x, toward))
+            .and_then(|x| film_bound(ops, on.surface(), of.surface(), &x, toward))
             .map_or(f64::INFINITY, |f| f.bound)
     };
     off(face_a, face_b, side).min(off(face_b, face_a, side.map(|u| -u)))
@@ -938,6 +958,71 @@ fn line_spread(
         };
     }
     reach * lean
+}
+
+/// How much more than at its middle the wall between a screw wall `w`, of the operand `on`, and a
+/// cylinder `c` on the screw's axis may stand along the section `sec` of the two (PF7888), where that
+/// runs along one row of the wall. The screw's own motion carries both surfaces onto themselves,
+/// and the row with them, so with the axes one the wall is as high all along. The cylinder's axis
+/// stands off the screw's by at most their distance at the screw's origin and their angle over the
+/// section's reach from it, and the wall's surface off its definition by its bound, or the section
+/// off the row by the pcurve's gap where that is more: a height is read off each at both places.
+///
+/// The row is the section's own pcurve on the wall, one value of the profile's parameter all along
+/// ([`along_a_row`]), as the closed form gives a helix. Infinite where the section carries none (a
+/// traced one, tangent or not, may wander over the profile), for a wall that is no screw, one whose
+/// radius grows with the turn, and a curve with no control points to bound its reach by.
+fn helix_spread(
+    sec: &Section,
+    on: usize,
+    w: &scx_surface::Procedural,
+    c: &scx_surface::Cylinder,
+) -> f64 {
+    let t = sec.t;
+    let row = sec.pcurves.get(on).and_then(Option::as_ref);
+    if !row.is_some_and(along_a_row) {
+        return f64::INFINITY;
+    }
+    let Some(gap) = sec.gaps.get(on).copied().flatten() else {
+        return f64::INFINITY;
+    };
+    let scx_surface::Definition::Sweep(sweep) = w.definition() else {
+        return f64::INFINITY;
+    };
+    let scx_surface::Motion::Screw(m) = sweep.motion() else {
+        return f64::INFINITY;
+    };
+    let scx_curve::Curve::Nurbs(n) = &sec.curve else {
+        return f64::INFINITY;
+    };
+    if m.law().is_some() || t.min() >= t.max() {
+        return f64::INFINITY;
+    }
+    let (o, k) = (m.origin(), m.axis().as_vec());
+    let z = c.frame().z().as_vec();
+    let rel = o - c.frame().origin();
+    // The section lies in the hull of its control points.
+    let reach = n
+        .points()
+        .iter()
+        .map(|&p| Point3::from_array(p).distance(o))
+        .fold(0.0, f64::max);
+    let off = (rel - z * rel.dot(z)).length() + z.cross(k).length() * reach;
+    2.0 * (off + w.bound().max(gap.mm()) + NORMAL_ROUNDING * (reach + rel.length()))
+}
+
+/// Whether a pcurve on a swept wall holds one value of the profile's parameter, `v`, exactly: a line
+/// along the row, or a curve without weights whose control points all have that `v`. One with weights
+/// is not read: its control points are quotients, and equal ones do not prove the row.
+fn along_a_row(pc: &scx_curve::Curve2) -> bool {
+    match pc {
+        scx_curve::Curve2::Line(l) => l.direction().y == 0.0,
+        scx_curve::Curve2::Nurbs(n) if n.weights().is_none() => match n.points() {
+            [[_, v], rest @ ..] => rest.iter().all(|[_, x]| x == v),
+            [] => false,
+        },
+        _ => false,
+    }
 }
 
 /// How much deeper than at one point the wall between two surfaces of revolution may stand
@@ -2391,6 +2476,8 @@ struct Along {
     /// How much the wall may stand above the lines through its readings ([`line_bend`]).
     bend: f64,
     depth: [Option<f64>; 3],
+    /// What the feet's rounding adds to each reading of `depth`.
+    rounding: [f64; 3],
     wall: bool,
     mid_wall: bool,
 }
@@ -2428,7 +2515,20 @@ impl Along {
     /// contact (filleted boxes 1e-4 apart: 0 at one end, a quarter at the middle, 2.5e-7 at
     /// the other, the lean's `more` 5e-4).
     fn bound(&self, more: f64) -> f64 {
-        let [start, mid, end] = self.depth;
+        self.bound_of(self.depth, more)
+    }
+
+    /// [`Self::bound`] of the distances as they were read, each reading less what its own
+    /// feet's rounding adds to it: what a nominal distance is held to, not a proof.
+    fn nominal(&self, more: f64) -> f64 {
+        let mut read = self.depth;
+        for (d, r) in read.iter_mut().zip(self.rounding) {
+            *d = d.map(|d| d - r);
+        }
+        self.bound_of(read, more)
+    }
+
+    fn bound_of(&self, [start, mid, end]: [Option<f64>; 3], more: f64) -> f64 {
         let Some(mid) = mid else {
             return f64::INFINITY;
         };
@@ -2656,7 +2756,7 @@ fn lost_sliver(
         // their pieces ([`crate::film`]); else they are in contact, read as `Within` below.
         let read = face_b
             .bounding_box()
-            .and_then(|x| film_bound(face_a.surface(), face_b.surface(), &x, None))
+            .and_then(|x| film_bound(ops, face_a.surface(), face_b.surface(), &x, None))
             .or_else(|| {
                 let off = film + feet_rounding([face_a, face_b], at);
                 let n = net.filter(|n| n.apart || s.abs() > off)?;
@@ -2766,10 +2866,12 @@ pub(crate) struct Thin {
     /// side of the planes' crossing ([`pair_depth`] with a side), the largest read: a sheet
     /// dropped on that pair is proved under the zone by it (PF3261/PF3262).
     pub(crate) depths: BTreeMap<[FaceId; 2], f64>,
-    /// Each coincident pair whose film is proved within the coincidence reach stage 4 read
-    /// the pair at, but not under the zone, with that proved depth, the largest read
-    /// (PF4881): the pair is one place, so a sheet dropped on it is proved by the reach, and
-    /// the solid recorded at that depth, not the zone.
+    /// Each coincident pair whose film is proved within the coincidence reach stage 4 read the
+    /// pair at, but not under the zone, with that proved depth, the largest read (PF4881): the
+    /// pair is one place, so a sheet dropped on it is proved by the reach, and the solid
+    /// recorded at that depth, not the zone. Also each pinched pair whose wall's nominal
+    /// readings bound it within that reach ([`Along::nominal`], PF8251), with its proved depth,
+    /// which their rounding may put past the reach: the solid is recorded at that depth.
     pub(crate) at_reach: BTreeMap<[FaceId; 2], f64>,
     /// Each pair (`a`'s face, then `b`'s) at whose tangent section a wall kept elsewhere,
     /// proved thinner than the resolution along it, is pinched to an edge of four fins: built
@@ -2807,8 +2909,8 @@ impl Thin {
         }
     }
 
-    /// The depth `depth` proved at the coincident pair `faces` within its reach but not under
-    /// the zone, the largest kept (PF4881).
+    /// The depth `depth` proved at the pair `faces`, not under the zone, whose film or wall is
+    /// within the pair's reach as [`Self::at_reach`] has it, the largest kept (PF4881).
     fn at_reach(&mut self, faces: [FaceId; 2], depth: f64) {
         let d = self.at_reach.entry(faces).or_insert(depth);
         *d = d.max(depth);
@@ -3264,7 +3366,8 @@ struct FilmBound {
 }
 
 /// The largest distance from any point of `b`'s surface inside `within` to `a`'s surface,
-/// with rounding, where the two are cylinders or cones, balls or planes; `None` for any other
+/// with rounding, where the two are cylinders or cones, balls, planes or procedural revolutions
+/// of one generator within the coincidence reach of `ops`; `None` for any other
 /// pair, whose film is not bounded here.
 ///
 /// Two cylinders or cones (PF3318; axes `LA`, `LB` along the directions `v` runs, radii
@@ -3283,6 +3386,7 @@ struct FilmBound {
 /// affine function's largest over the box; with `toward` (a direction off `a`'s plane), only
 /// the heights on that side. `toward` is read for two planes only.
 fn film_bound(
+    ops: Operands<'_>,
     a: &Surface,
     b: &Surface,
     within: &scx_num::extent3d::Extent3d,
@@ -3383,6 +3487,22 @@ fn film_bound(
             let far = one_side(lo, hi, toward.map(|u| u.dot(n)));
             Some(FilmBound {
                 bound: far + rounding,
+                rounding,
+            })
+        }
+        // Two revolutions of one generator (PF8463: a spindle less itself slid 5e-6 along its
+        // axis): every point of `b`'s has its pair on `a`'s within the twins' own bound, read in
+        // intervals, whatever part of them `within` holds. Asked within the coincidence reach: a
+        // generator is paired with the other either way along it, the first within the tolerance
+        // taken, and only the true pairing is within that.
+        // perf: two generators' control nets read once, per coincident pair of such walls
+        // whose film a lost solid asks for.
+        (Surface::Procedural(_), Surface::Procedural(_)) => {
+            let (ta, tb) = (turning(a)?, turning(b)?);
+            let twin =
+                revolution_twin(&ta.revolution, &tb.revolution, ops.coincidence(None, None))?;
+            Some(FilmBound {
+                bound: twin.gap + ta.gap + tb.gap + rounding,
                 rounding,
             })
         }
@@ -3530,6 +3650,7 @@ mod tests {
             more,
             bend: f64::INFINITY,
             depth: [None; 3],
+            rounding: [0.0; 3],
             wall: false,
             mid_wall: false,
         }
@@ -3727,6 +3848,24 @@ mod tests {
         // As filled before (the start read as within the rounding): under the true wall.
         a.depth[0] = Some(1e-13);
         assert!(a.bound(more) < 1.02 * ZONE);
+    }
+
+    /// PF8251: each reading is held to the reach less its own feet's rounding: a middle whose
+    /// spread bounds the wall borrows no larger rounding from an end, nor from one that gave no
+    /// height.
+    #[test]
+    fn a_reading_borrows_no_rounding_from_another() {
+        let mut a = along(0.2 * ZONE);
+        a.depth = [None, Some(ZONE), None];
+        a.rounding = [0.5 * ZONE, 1e-15, 0.5 * ZONE];
+        assert!(a.nominal(a.more) >= 1.19 * ZONE);
+        a.depth = [Some(ZONE), Some(ZONE), Some(3.0 * ZONE)];
+        assert!(a.nominal(a.more) >= 1.19 * ZONE);
+        a.rounding = [1e-15; 3];
+        a.depth = [Some(ZONE + 1e-15); 3];
+        a.bend = 0.0;
+        assert!((a.nominal(a.more) - ZONE).abs() < 1e-18);
+        assert!(a.bound(a.more) > ZONE);
     }
 
     /// PF3439: a line tangent to a fillet's cylinder (radius 2) square to its axis, as the

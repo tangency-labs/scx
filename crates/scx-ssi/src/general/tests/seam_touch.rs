@@ -63,13 +63,16 @@ fn walls_either_side_of_a_shared_seam_line_meet_along_it() {
             mm(1e-3),
             true,
             Proofs::Sample,
+            super::super::SideReach::Half,
             &mut budget,
             &Stop::new(),
         );
         let mut mark = None;
         let (t, owed) = got.unwrap().settle_with(|m| mark = Some(m.site().owed()));
-        // The march's sampled arm ran, and the curve is owed as one found from the sides.
-        assert_eq!((mark, t.owed), (Some(Owed::MarchCert), None));
+        // The march's sampled arm ran, and the curve is owed as one found from the sides; that no
+        // line leaves the touch and comes back is read at stations of it (row PF8220).
+        assert_eq!(mark, Some(Owed::MarchCert));
+        assert_eq!(t.debts().collect::<Vec<_>>(), vec![Owed::LineBesideTouch]);
         assert_eq!(owed, Some(Owed::BoundaryCurve));
         let [b] = &t.branches[..] else {
             panic!("{} curves", t.branches.len());

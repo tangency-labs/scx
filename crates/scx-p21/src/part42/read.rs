@@ -675,6 +675,24 @@ impl<'a> Reader<'a> {
         self.point_in(id, Space::model(self.units.len, Dim::Three))
     }
 
+    /// A `CARTESIAN_POINT` of a drawing in the plane, of one or two coordinates: in millimetres,
+    /// at z = 0.
+    ///
+    /// # Errors
+    /// The point's fault.
+    pub fn plane_point(&self, id: u64) -> Result<P3> {
+        self.point_in(id, Space::model(self.units.len, Dim::Two))
+    }
+
+    /// The curve `#id` of a drawing in the plane, its points and placements of two coordinates:
+    /// in millimetres, at z = 0. A reader that reads one so should read no `PCURVE`.
+    ///
+    /// # Errors
+    /// The curve's fault.
+    pub fn plane_curve(&mut self, id: u64) -> Result<Arc<Curve>> {
+        self.curve_at(id, Space::model(self.units.len, Dim::Two), 0)
+    }
+
     /// The ratios of a `DIRECTION`, each times `s`. Refused when every ratio is exactly zero:
     /// that needs no arithmetic. A direction too short to normalise is the kernel's to refuse.
     fn ratios(&self, id: u64, s: [f64; 3], dim: Dim) -> Result<P3> {

@@ -16,7 +16,9 @@ use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::parse;
 use scx_p21::units::{MissingUnits, UnitsFault};
-use scx_step::{ProductTree, ReadOptions, StepError, Unplaced, World, read};
+use scx_step::{
+    ImportWarning, MAX_PLACED, ProductTree, ReadOptions, StepError, Unplaced, World, read,
+};
 
 const HEADER: &str = "ISO-10303-21;\nHEADER;FILE_DESCRIPTION(('t'),'2;1');\
 FILE_NAME('t','',(''),(''),'','','');FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;\nDATA;\n\
@@ -747,4 +749,37 @@ fn a_placeholder_product_takes_its_shape_representations_name() {
         assert_eq!(t.parts.len(), 1, "{expected}");
         assert_eq!(t.parts[0].name, expected, "{text}");
     }
+}
+
+/// Copies of a shape that lists its body in two related representations are one placement each,
+/// and count once towards the limit: 5,001 of them, 10,002 listings, are all placed (PF8670).
+#[test]
+fn copies_of_a_shape_in_two_representations_count_once_towards_the_limit() {
+    const COPIES: u64 = 5_001;
+    assert!(2 * COPIES as usize > MAX_PLACED);
+    let copy = |k: u64| 10_000 + 10 * k;
+    let mut data = solid(101)
+        + &at(300, [0.0; 3])
+        + "#2000=SHAPE_REPRESENTATION('',(#101,#300),#3);\n\
+           #2001=SHAPE_REPRESENTATION('',(#101,#300),#3);\n\
+           #2002=SHAPE_REPRESENTATION_RELATIONSHIP('','',#2000,#2001);\n\
+           #2003=REPRESENTATION_MAP(#300,#2000);\n";
+    for k in 0..COPIES {
+        data += &at(copy(k), [20.0 * k as f64, 0.0, 0.0]);
+        data += &format!("#{}=MAPPED_ITEM('',#2003,#{});\n", copy(k) + 5, copy(k));
+    }
+    let items: Vec<String> = (0..COPIES).map(|k| format!("#{}", copy(k) + 5)).collect();
+    data += &part(10, 1000, &items.join(","));
+    let text = format!("{HEADER}{data}\nENDSEC;\nEND-ISO-10303-21;\n");
+    let got = read(&parse(&text).unwrap().exchange, &ReadOptions::default()).unwrap();
+    let along: Vec<f64> = got
+        .products
+        .placed
+        .iter()
+        .map(|p| placed(&p.world).translation_part().x)
+        .collect();
+    let row: Vec<f64> = (0..COPIES).map(|k| 20.0 * k as f64).collect();
+    assert_eq!(along, row);
+    let left_out = |w: &ImportWarning| matches!(w, ImportWarning::BodiesLeftOut { .. });
+    assert!(!got.report.warnings.iter().any(left_out));
 }

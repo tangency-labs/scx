@@ -1298,6 +1298,236 @@ fn a_plane_side_nearly_along_a_cone_s_touch_line_keeps_the_crossing() {
     }
 }
 
+/// The crossings of `a` and `b` within `tol` in both orders: each curve's ends, the lower first,
+/// the curves by their lower end's `y`. No touch, no point, nothing unresolved.
+fn crossings(name: &str, a: &Side, b: &Side, tol: f64) -> Vec<[Point3; 2]> {
+    let acc = Accuracy::new(Length::from_mm(tol)).unwrap();
+    let res = Resolution::new(Length::from_mm(tol)).unwrap();
+    let [one, other] = [(a, b), (b, a)].map(|(x, y)| {
+        let got = analytic::intersect(
+            &x.surface,
+            &x.extent,
+            &y.surface,
+            &y.extent,
+            [acc, acc],
+            res,
+        );
+        let mut out = Vec::new();
+        match got.as_solved() {
+            Some(Intersection::Empty) => {}
+            Some(Intersection::Pieces { curves, points }) => {
+                assert!(points.is_empty(), "{name}: {got:?}");
+                for c in curves {
+                    let mut ends = [c.span.min(), c.span.max()].map(|t| c.curve.point(t));
+                    ends.sort_by(|p, q| p.z.total_cmp(&q.z));
+                    out.push(ends);
+                }
+            }
+            _ => panic!("{name}: {got:?}"),
+        }
+        out.sort_by(|p, q| p[0].y.total_cmp(&q[0].y));
+        out
+    });
+    assert_eq!(one.len(), other.len(), "{name}: {one:?} {other:?}");
+    for (p, q) in one.iter().flatten().zip(other.iter().flatten()) {
+        assert!(p.distance(*q) <= 1e-9, "{name}: {one:?} {other:?}");
+    }
+    one
+}
+
+/// A wall of radius `1 + z k` over the heights 0 to 8 and a plane along its generator at angle 0,
+/// half a tolerance inside it: the plane crosses the wall at `y^2 = 2 rho e - e^2`, `e` its
+/// distance from the generator square to the axis, and the generator between the two stands for
+/// both. A plane face beginning beside the generator holds one of them, for as far up as it is
+/// past the face's side, and that is the answer, not a miss (row PF8112).
+#[test]
+fn a_plane_face_beside_a_touch_line_keeps_the_side_it_crosses() {
+    for (tol, k) in [(TOL, 0.125), (1e-5, 0.125), (TOL, 0.0), (1e-5, 0.0)] {
+        let e = 0.5 * tol * fmath::hypot(1.0, k);
+        let y = |z: f64| (2.0 * (1.0 + k * z) * e - e * e).sqrt();
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let up = sense.sign();
+            let wall = if k == 0.0 {
+                cylinder(world(), 1.0, sense, TURN, [0.0, 8.0])
+            } else {
+                cone(world(), 1.0, fmath::atan2(k, 1.0), sense, TURN, [0.0, 8.0])
+            };
+            for (side, facing) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                let n = v(1.0, 0.0, -k * up) * facing;
+                let f = frame(p(1.0 - e, 0.0, 0.0), n, Vec3::Y * side);
+                let name = format!("k {k} tol {tol} {sense:?} side {side} facing {facing}");
+                let beside = |from: f64| {
+                    let pl = plane_side(f, [from, 9.0], [-20.0, 20.0]);
+                    if tol == TOL {
+                        check(&name, &wall, &pl, Expect::Generators);
+                    }
+                    crossings(&name, &wall, &pl, tol)
+                };
+                // Clear of the generator, inside the crossing all the way up.
+                let got = beside(0.4 * y(0.0));
+                let [ends] = got.as_slice() else {
+                    panic!("{name}: {got:?}");
+                };
+                for q in ends {
+                    let at = y(up * q.z) * side;
+                    assert!((q.y - at).abs() <= 1e-9, "{name}: {q:?} not {at}");
+                }
+                assert!((ends[1].z - ends[0].z - 8.0).abs() <= 1e-9, "{name}");
+                // Past the crossing's far end: they do not meet.
+                assert!(beside(1.2 * y(8.0)).is_empty(), "{name}");
+                if k > 0.0 {
+                    // The side crossed half way up: the crossing from there to the wide rim.
+                    let got = beside(y(4.0));
+                    let [ends] = got.as_slice() else {
+                        panic!("{name}: {got:?}");
+                    };
+                    let mut z = ends.map(|q| up * q.z);
+                    z.sort_by(f64::total_cmp);
+                    assert!((z[0] - 4.0).abs() <= 1e-6, "{name}: {ends:?}");
+                    assert!((z[1] - 8.0).abs() <= 1e-9, "{name}: {ends:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The plane clear of the generator by half a tolerance: there is no crossing, whichever part of
+/// the plane the face keeps, and a face beside the generator meets nothing (row PF8112).
+#[test]
+fn a_plane_face_beside_a_generator_it_clears_is_a_miss() {
+    for k in [0.125, 0.0] {
+        let e = 0.5 * TOL * fmath::hypot(1.0, k);
+        let wall = if k == 0.0 {
+            cylinder(world(), 1.0, Sense::Forward, TURN, [0.0, 8.0])
+        } else {
+            let half = fmath::atan2(k, 1.0);
+            cone(world(), 1.0, half, Sense::Forward, TURN, [0.0, 8.0])
+        };
+        let f = frame(p(1.0 + e, 0.0, 0.0), v(1.0, 0.0, -k), Vec3::Y);
+        let pl = plane_side(f, [0.4 * e.sqrt(), 9.0], [-20.0, 20.0]);
+        let got = check("clear", &wall, &pl, Expect::Generators);
+        assert_eq!(got.as_solved(), Some(&Intersection::Empty), "{k}");
+    }
+}
+
+/// The cone `rho = 1 + z / 8` and a plane 0.9 tolerances from its apex, a little steeper than
+/// its generators: read as the two generators beside it, at `y = +-rho sin a`, though it crosses the
+/// cone at `y^2 = rho^2 - (rho cos a - e)^2`, up to `0.4 sqrt(tol)` farther out. A plane face beginning
+/// between the two at the wide rim keeps the crossing's end there (row PF8112).
+#[test]
+fn a_plane_face_beside_a_generator_near_the_apex_keeps_the_crossing() {
+    for tol in [TOL, 1e-5] {
+        let (cos, e) = (1.0 - 2.0 * tol, 0.9 * tol);
+        let y = |z: f64| {
+            let rho = 1.0 + 0.125 * z;
+            ((rho * (1.0 - cos) + e) * (rho * (1.0 + cos) - e)).sqrt()
+        };
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let up = sense.sign();
+            let k = cone(
+                world(),
+                1.0,
+                fmath::atan2(0.125, 1.0),
+                sense,
+                TURN,
+                [0.0, 8.0],
+            );
+            for side in [1.0, -1.0] {
+                let n = v(1.0, 0.0, -0.125 * cos * up);
+                let f = frame(p(cos - e, 0.0, 0.0), n, Vec3::Y * side);
+                let name = format!("tol {tol} {sense:?} side {side}");
+                let pl = plane_side(f, [4.1 * tol.sqrt(), 9.0], [-20.0, 20.0]);
+                let got = crossings(&name, &k, &pl, tol);
+                let [ends] = got.as_slice() else {
+                    panic!("{name}: {got:?}");
+                };
+                let mut ends = *ends;
+                ends.sort_by(|a, b| (up * a.z).total_cmp(&(up * b.z)));
+                for q in ends {
+                    let at = side * y(up * q.z);
+                    assert!((q.y - at).abs() <= 1e-9, "{name}: {q:?} not {at}");
+                }
+                // It enters the face where `2 rho (2 rho + 0.9)` is `4.1^2`.
+                let z = 8.0 * ((272.2_f64.sqrt() - 1.8) / 8.0 - 1.0);
+                assert!((up * ends[0].z - z).abs() <= 1e-3, "{name}: {ends:?}");
+                assert!((up * ends[1].z - 8.0).abs() <= 1e-9, "{name}: {ends:?}");
+            }
+        }
+    }
+}
+
+/// The cylinder of [`a_plane_face_beside_a_touch_line_keeps_the_side_it_crosses`] as a net ruled
+/// along its axis, and with that direction raised to degree 2: the same crossing, on the plane
+/// and the cylinder (row PF8112).
+#[test]
+fn a_plane_face_beside_a_nurbs_cylinder_s_touch_line_keeps_the_side_it_crosses() {
+    use scx_nurbs_surface::ParamAxis;
+    for tol in [TOL, 1e-5] {
+        let e = 0.5 * tol;
+        let y = (2.0 * e - e * e).sqrt();
+        // The generator inside a span of the net, and at its seam.
+        for turned in [0.3, 0.0] {
+            let (sn, cs) = fmath::sin_cos(turned);
+            let base = frame(Point3::ORIGIN, Vec3::Z, v(cs, -sn, 0.0));
+            let mut wall = cylinder(base, 1.0, Sense::Forward, TURN, [0.0, 8.0]);
+            let Surface::Nurbs(ruled) = net(&wall) else {
+                unreachable!()
+            };
+            let raised = [ParamAxis::U, ParamAxis::V]
+                .into_iter()
+                .find(|&a| ruled.degree(a) == 1)
+                .map(|a| ruled.elevate(a, 1).unwrap())
+                .unwrap();
+            for (what, n) in [("ruled", (*ruled).clone()), ("raised", raised)] {
+                wall.surface = Surface::Nurbs(std::sync::Arc::new(n));
+                for side in [1.0, -1.0] {
+                    let f = frame(p(1.0 - e, 0.0, 0.0), Vec3::X, Vec3::Y * side);
+                    let name = format!("{what} tol {tol} turned {turned} side {side}");
+                    let pl = plane_side(f, [0.4 * y, 9.0], [-20.0, 20.0]);
+                    if what == "raised" {
+                        let acc = Accuracy::new(Length::from_mm(tol)).unwrap();
+                        let res = Resolution::new(Length::from_mm(tol)).unwrap();
+                        let (w, q) = (&wall, &pl);
+                        let got = analytic::intersect(
+                            &w.surface,
+                            &w.extent,
+                            &q.surface,
+                            &q.extent,
+                            [acc, acc],
+                            res,
+                        );
+                        // A dip wider than one place is the general method's; at the net's own
+                        // seam each side of it is found alone.
+                        if got.as_solved().is_none() {
+                            continue;
+                        }
+                    }
+                    let got = crossings(&name, &wall, &pl, tol);
+                    let [ends] = got.as_slice() else {
+                        panic!("{name}: {got:?}");
+                    };
+                    for q in ends {
+                        // On the wall to rounding, within the tolerance of the plane, and on
+                        // this flank: near a touch a height within the tolerance leaves `y` free
+                        // by far more.
+                        let off = (fmath::hypot(q.x, q.y) - 1.0).abs();
+                        assert!(off <= 1e-12, "{name}: {q:?} off by {off}");
+                        assert!((q.x - 1.0 + e).abs() <= tol, "{name}: {q:?}");
+                        assert!(side * q.y > 0.4 * y, "{name}: {q:?} not {y}");
+                    }
+                    assert!((ends[1].z - ends[0].z - 8.0).abs() <= 1e-9, "{name}");
+                    let pl = plane_side(f, [2.0 * y, 9.0], [-20.0, 20.0]);
+                    assert!(crossings(&name, &wall, &pl, tol).is_empty(), "{name}");
+                    let pl = plane_side(f, [-9.0, 9.0], [-20.0, 20.0]);
+                    // Holding both sides it is one touch, or both where they are told apart.
+                    let whole = crossings(&name, &wall, &pl, tol).len();
+                    assert!((1..=2).contains(&whole), "{name}: {whole}");
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Planar nets (row PF2068): a plane cut along a knot line or rim of a NURBS net.
 
@@ -1441,4 +1671,519 @@ fn a_plane_along_a_torus_knot_line() {
         p(0.0, -10.0, 2.0),
     ];
     planar_net("torus-ridge", &tor, &xp, 2, on, &ends);
+}
+
+/// A face parted by a seam between the touch line and the crossing beside it (row PF8112): told that
+/// its surface goes on over the seam into a piece that holds the line, the pair past the seam meets
+/// nothing, the touch of the other pair standing for both: the two pieces answer together what the
+/// face in one piece does, one touch or, on a net that tells them apart, both crossings. A piece that ends in a corner before the
+/// line is no such piece, and the crossing stands. Every kind the line is read on, the plane parted
+/// and the wall, in both orders.
+#[test]
+fn a_seam_beside_a_touch_line_parts_the_touch_and_not_the_crossing() {
+    let read = |tol: f64, a: &Side, b: &Side, on_b: &Side| {
+        let acc = Accuracy::new(Length::from_mm(tol)).unwrap();
+        let res = Resolution::new(Length::from_mm(tol)).unwrap();
+        let on = [(&on_b.surface, on_b.extent)];
+        let beyond = analytic::Beyond([&(), &on]);
+        let [one, other] = [(a, b, beyond), (b, a, beyond.swapped())].map(|(x, y, beyond)| {
+            let got = analytic::intersect_lens(
+                &x.surface,
+                &x.extent,
+                &y.surface,
+                &y.extent,
+                [acc, acc],
+                res,
+                analytic::Rims::default(),
+                analytic::ThinLens::Touch,
+                beyond,
+            );
+            match got.as_solved() {
+                Some(Intersection::Empty) => 0,
+                Some(Intersection::Pieces { curves, points }) => {
+                    assert!(points.is_empty(), "{got:?}");
+                    curves.len()
+                }
+                _ => panic!("{got:?}"),
+            }
+        });
+        assert_eq!(one, other);
+        one
+    };
+    // Its own seam off the generator, which a net's would part there.
+    let (sn, cs) = fmath::sin_cos(0.3);
+    let turned = frame(Point3::ORIGIN, Vec3::Z, v(cs, -sn, 0.0));
+    let straight = cylinder(turned, 1.0, Sense::Forward, TURN, [0.0, 8.0]);
+    let half = fmath::atan2(0.125, 1.0);
+    let leaning = cone(world(), 1.0, half, Sense::Forward, TURN, [0.0, 8.0]);
+    let as_net = |s: &Side| {
+        let mut out = s.clone();
+        out.surface = net(s);
+        out
+    };
+    let walls = [
+        ("cone", 0.125, leaning),
+        ("cylinder", 0.0, straight.clone()),
+        ("ruled", 0.0, as_net(&straight)),
+    ];
+    for tol in [TOL, 1e-5] {
+        let e = 0.5 * tol;
+        let y = (2.0 * e).sqrt();
+        for (name, k, wall) in &walls {
+            let f = frame(p(1.0 - e, 0.0, 0.0), v(1.0, 0.0, -k), Vec3::Y);
+            let part = |from: f64, to: f64| plane_side(f, [from, to], [-20.0, 20.0]);
+            let (past, over) = (part(0.4 * y, 9.0), part(-9.0, 0.4 * y));
+            let short = part(0.2 * y, 0.4 * y);
+            let whole = read(tol, wall, &part(-9.0, 9.0), &short);
+            let two = [read(tol, wall, &past, &over), read(tol, wall, &over, &past)];
+            // A net's touch line may stand to either side of the deepest place.
+            assert_eq!(two[0] + two[1], whole, "{name} {tol}: over a seam {two:?}");
+            if *name != "ruled" {
+                assert_eq!(two, [0, 1], "{name} {tol}: one touch");
+            }
+            let corner = read(tol, wall, &past, &short);
+            assert_eq!(corner, 1, "{name} {tol}: a corner");
+        }
+        let f = frame(p(1.0 - e, 0.0, 0.0), Vec3::X, Vec3::Y);
+        let flat = plane_side(f, [-3.0, 3.0], [-20.0, 20.0]);
+        let round = |u: [f64; 2]| cylinder(world(), 1.0, Sense::Forward, u, [0.0, 8.0]);
+        // A flat net is read as swept along its first direction: the cylinder's axis here.
+        let f = frame(p(1.0 - e, 0.0, 0.0), Vec3::X, Vec3::Z);
+        let flat_net = as_net(&plane_side(f, [-20.0, 20.0], [-3.0, 3.0]));
+        for (name, flat) in [("plane", flat), ("flat net", flat_net)] {
+            let past = round([0.4 * y, 2.0]);
+            let over = round([TAU - 2.0, TAU + 0.4 * y]);
+            let short = round([0.2 * y, 0.4 * y]);
+            let whole = read(tol, &flat, &round([TAU - 2.0, TAU + 2.0]), &short);
+            let two = [
+                read(tol, &flat, &past, &over),
+                read(tol, &flat, &over, &past),
+            ];
+            if name == "plane" {
+                // A wall that ends within the tolerance of a plane touches it along that end (the
+                // depth rule): each piece along the seam, the one line of both.
+                assert_eq!((two, whole), ([1, 1], 1), "{name} {tol}: the wall's seam");
+            } else {
+                let sum = two[0] + two[1];
+                assert_eq!(sum, whole, "{name} {tol}: the wall's seam {two:?}");
+            }
+            let corner = read(tol, &flat, &past, &short);
+            assert_eq!(corner, 1, "{name} {tol}: the wall's corner");
+        }
+    }
+}
+
+/// The plane's side goes on over its seam into two pieces that hold the touch line and leave a gap
+/// between them: over the gap nothing reads the touch, so the crossing beside it is the answer,
+/// though the line is held beside both its ends. With the gap filled the line stands for it.
+#[test]
+fn a_gap_past_a_seam_leaves_the_crossing() {
+    let acc = Accuracy::new(Length::from_mm(1e-5)).unwrap();
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let f = frame(p(1.0 - 5e-6, 0.0, 0.0), Vec3::X, Vec3::Y);
+    // Its own seam off the generator, which a net's would part there.
+    let (sn, cs) = fmath::sin_cos(0.3);
+    let turned = frame(Point3::ORIGIN, Vec3::Z, v(cs, -sn, 0.0));
+    let straight = cylinder(turned, 1.0, Sense::Forward, TURN, [-20.0, 20.0]);
+    let as_net = || {
+        let mut out = straight.clone();
+        out.surface = net(&straight);
+        out
+    };
+    let y = (5e-6_f64 * (2.0 - 5e-6)).sqrt();
+    for (name, wall, side) in [("cylinder", straight.clone()), ("ruled", as_net())]
+        .iter()
+        .flat_map(|w| [1.0, -1.0].map(|side| (w.0, &w.1, side)))
+    {
+        // The face to one side of the seam, the pieces it goes on into to the other.
+        let part = |[from, to]: [f64; 2], z: [f64; 2]| {
+            let (from, to) = (side * from, side * to);
+            plane_side(f, [from.min(to), from.max(to)], z)
+        };
+        let main = part([1e-3, 1.0], [-20.0, 20.0]);
+        let low = part([-1.0, 1e-3], [-20.0, 11.0]);
+        let high = part([-1.0, 1e-3], [14.0, 20.0]);
+        let filled = part([-1.0, 1e-3], [11.0, 14.0]);
+        let read = |mates: &dyn analytic::Pieces, plane_first: bool| {
+            let beyond = analytic::Beyond([mates, &()]);
+            let (a, b, beyond) = if plane_first {
+                (&main, wall, beyond)
+            } else {
+                (wall, &main, beyond.swapped())
+            };
+            let got = analytic::intersect_lens(
+                &a.surface,
+                &a.extent,
+                &b.surface,
+                &b.extent,
+                [acc, acc],
+                res,
+                analytic::Rims::default(),
+                analytic::ThinLens::Touch,
+                beyond,
+            );
+            match got.as_solved() {
+                Some(Intersection::Empty) => Vec::new(),
+                Some(Intersection::Pieces { curves, .. }) => curves.clone(),
+                _ => panic!("{name}: {got:?}"),
+            }
+        };
+        let gap = [(&low.surface, low.extent), (&high.surface, high.extent)];
+        let whole = [gap[0], gap[1], (&filled.surface, filled.extent)];
+        for plane_first in [true, false] {
+            let curves = read(&gap, plane_first);
+            assert_eq!(curves.len(), 1, "{name} {plane_first}: over the gap");
+            let c = &curves[0];
+            let ends = [c.span.min(), c.span.max()].map(|t| c.curve.point(t));
+            // A net's touch line may stand to either side of the deepest place, and then runs on
+            // the face itself: it is held to the face, the cylinder's crossing to its place.
+            let crossing = c.contact == Contact::Transversal;
+            assert!(crossing || name != "cylinder", "{name} {side}");
+            for q in ends {
+                let y0 = q.y * side;
+                let on = if crossing {
+                    (y0 - y).abs() < 1e-5
+                } else {
+                    (1e-3 - 1e-5..y + 1e-5).contains(&y0)
+                };
+                assert!(on, "{name} {side}: {q:?}, the crossing at {y}");
+            }
+            let long = (ends[1].z - ends[0].z).abs();
+            assert!((long - 40.0).abs() < 1e-9, "{name}: {long}");
+            if name == "cylinder" {
+                let none = read(&whole, plane_first);
+                assert!(none.is_empty(), "{name} {plane_first}: filled {none:?}");
+            } else {
+                // A net's touch line may stand to either side of the deepest place.
+                let one = part([-1.0, 1e-3], [-20.0, 20.0]);
+                assert_eq!(
+                    read(&whole, plane_first).len(),
+                    read(&[(&one.surface, one.extent)], plane_first).len(),
+                    "{name} {plane_first}: filled as in one piece"
+                );
+            }
+        }
+    }
+}
+
+/// A plane 2^-30 inside a wall of radius 1024, its face beginning a hundred tolerances past the
+/// generator, crosses the wall 0.00138 to that side, and does so wherever the pair stands square to
+/// what the depth is read along, 2^20 out too: along a cylinder, across a cone. That far out along the
+/// normal the depth is within the rounding of the places: a touch as well as a crossing, but the face
+/// does not hold the touch, so the crossing is the answer there too, never a miss (row PF8112).
+#[test]
+fn a_plane_far_out_keeps_the_side_it_crosses() {
+    let (tol, depth) = (1e-5, 1.0 / 1_073_741_824.0);
+    let far = 1_048_576.0;
+    for (out, normal) in [(0.0, false), (far, false), (far, true)] {
+        for (side, k) in [(1.0, 0.0), (-1.0, 0.0), (1.0, 0.125), (-1.0, 0.125)] {
+            let at = if normal {
+                p(out, 0.0, 0.0)
+            } else if k == 0.0 {
+                p(0.0, 0.0, out)
+            } else {
+                p(0.0, out, 0.0)
+            };
+            let base = frame(at, Vec3::Z, Vec3::Y);
+            let wall = if k == 0.0 {
+                cylinder(base, 1024.0, Sense::Forward, TURN, [-20.0, 20.0])
+            } else {
+                let half = fmath::atan2(k, 1.0);
+                cone(base, 1024.0, half, Sense::Forward, TURN, [-20.0, 20.0])
+            };
+            let f = frame(
+                at + Vec3::X * (1024.0 - depth),
+                v(1.0, 0.0, -k),
+                Vec3::Y * side,
+            );
+            let flat = plane_side(f, [1e-3, 1.0], [-30.0, 30.0]);
+            let name = format!("out {out} {normal} side {side} k {k}");
+            let got = crossings(&name, &wall, &flat, tol);
+            let [ends] = got.as_slice() else {
+                panic!("{name}: {got:?}");
+            };
+            for q in ends {
+                let rho = 1024.0 + k * (q.z - at.z);
+                let y = (2.0 * rho * depth - depth * depth).sqrt();
+                let got = (q.y - at.y) * side;
+                assert!((got - y).abs() <= 1e-6, "{name}: {got} not {y}");
+            }
+            assert!((ends[1].z - ends[0].z - 40.0).abs() <= 1e-6, "{name}");
+        }
+    }
+}
+
+/// A plane's face with a hole over these heights, 0.0005 to either side of the touch line.
+#[derive(Debug)]
+struct Holed([f64; 2]);
+
+impl analytic::Pieces for Holed {
+    fn pieces(&self) -> Vec<(&Surface, scx_num::extent2d::Extent2d)> {
+        Vec::new()
+    }
+
+    fn held(&self, _: Option<usize>, (o, d): (Point3, Vec3), run: [f64; 2]) -> Vec<[f64; 2]> {
+        if o.y.abs() > 5e-4 {
+            return vec![run];
+        }
+        let mut hole = self.0.map(|z| (z - o.z) / d.z);
+        hole.sort_by(f64::total_cmp);
+        [[run[0], hole[0]], [hole[1], run[1]]]
+            .into_iter()
+            .filter(|r| r[0] < r[1])
+            .collect()
+    }
+}
+
+/// A plane 2^-36 inside a wall, its face 0.0005 to either side of the generator and both sides it
+/// crosses 5e-6 from it. The wall's sweep ends 0.002 past the generator, within the tolerance of the
+/// plane, and the touch is read at that end, off the plane's face: still the pair meets, all along
+/// (row PF8112).
+#[test]
+fn a_narrow_chord_is_met_though_the_line_is_read_at_the_sweep_s_end() {
+    let depth = 1.0 / 68_719_476_736.0;
+    for k in [0.0, 0.125] {
+        let base = frame(Point3::ORIGIN, Vec3::Z, -Vec3::Y);
+        let sweep = [0.0, FRAC_PI_2 + 0.002];
+        let wall = if k == 0.0 {
+            cylinder(base, 1.0, Sense::Forward, sweep, [0.0, 8.0])
+        } else {
+            let half = fmath::atan2(k, 1.0);
+            cone(base, 1.0, half, Sense::Forward, sweep, [0.0, 8.0])
+        };
+        let f = frame(p(1.0 - depth, 0.0, 0.0), v(1.0, 0.0, -k), Vec3::Y);
+        let flat = plane_side(f, [-5e-4, 5e-4], [-1.0, 9.0]);
+        let acc = Accuracy::new(Length::from_mm(1e-5)).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+        for (a, b) in [(&wall, &flat), (&flat, &wall)] {
+            let got = analytic::intersect(
+                &a.surface,
+                &a.extent,
+                &b.surface,
+                &b.extent,
+                [acc, acc],
+                res,
+            );
+            let Some(Intersection::Pieces { curves, .. }) = got.as_solved() else {
+                panic!("{k}: {got:?}");
+            };
+            assert!(!curves.is_empty(), "{k}");
+            for c in curves {
+                let ends = [c.span.min(), c.span.max()].map(|t| c.curve.point(t));
+                assert!(ends.iter().all(|q| q.y.abs() <= 1e-5), "{k}: {ends:?}");
+                assert!(
+                    ((ends[1].z - ends[0].z).abs() - 8.0).abs() <= 1e-6,
+                    "{k}: {ends:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A hole on the touch line, the face all round it and its extent whole: the line does not stand
+/// for the two sides the plane crosses, on a cone as on a cylinder, nor 2^20 out along the normal,
+/// where the depth is within the rounding of the places (row PF8112).
+#[test]
+fn a_hole_on_a_touch_line_leaves_both_crossings() {
+    let tol = Length::from_mm(1e-5);
+    let (acc, res) = (Accuracy::new(tol).unwrap(), Resolution::new(tol).unwrap());
+    let far = 1_048_576.0;
+    for (k, size, out) in [
+        (0.0, 1.0, 0.0),
+        (0.125, 1.0, 0.0),
+        (0.0, 1024.0, 0.0),
+        (0.0, 1024.0, far),
+        (0.125, 1024.0, 0.0),
+        (0.125, 1024.0, far),
+    ] {
+        let depth = if size == 1.0 {
+            5e-6
+        } else {
+            1.0 / 1_073_741_824.0
+        };
+        let (at, base) = (format!("{k} {size} {out}"), p(out, 0.0, 0.0));
+        let base = frame(base, Vec3::Z, Vec3::X);
+        let wall = if k == 0.0 {
+            cylinder(base, size, Sense::Forward, TURN, [0.0, 8.0])
+        } else {
+            let half = fmath::atan2(k, 1.0);
+            cone(base, size, half, Sense::Forward, TURN, [0.0, 8.0])
+        };
+        let f = frame(p(out + size - depth, 0.0, 0.0), v(1.0, 0.0, -k), Vec3::Y);
+        let flat = plane_side(f, [-1.0, 1.0], [-20.0, 20.0]);
+        let read = |on: &dyn analytic::Pieces| {
+            let beyond = analytic::Beyond([&(), on]);
+            let got =
+                [(&wall, &flat, beyond), (&flat, &wall, beyond.swapped())].map(|(a, b, beyond)| {
+                    let got = analytic::intersect_lens(
+                        &a.surface,
+                        &a.extent,
+                        &b.surface,
+                        &b.extent,
+                        [acc, acc],
+                        res,
+                        analytic::Rims::default(),
+                        analytic::ThinLens::Touch,
+                        beyond,
+                    );
+                    match got.as_solved() {
+                        Some(Intersection::Pieces { curves, .. }) => {
+                            curves.iter().map(|c| c.contact).collect::<Vec<_>>()
+                        }
+                        _ => panic!("{at}: {got:?}"),
+                    }
+                });
+            assert_eq!(got[0], got[1], "{at}");
+            got[0].clone()
+        };
+        assert_eq!(read(&()), [Contact::Tangent], "{at}: whole");
+        // Inside the face, and a notch open to its end.
+        for hole in [[3.0, 4.0], [3.0, 30.0]] {
+            let got = read(&Holed(hole));
+            assert_eq!(got, [Contact::Transversal; 2], "{at}: holed {hole:?}");
+        }
+    }
+}
+
+/// A plane's face up to a step at `z` 2, 4 and 6 across the touch line, 0.0005 to either side of it,
+/// and a hole beside the line on the high side.
+#[derive(Debug)]
+struct Stepped;
+
+impl analytic::Pieces for Stepped {
+    fn pieces(&self) -> Vec<(&Surface, scx_num::extent2d::Extent2d)> {
+        Vec::new()
+    }
+
+    fn held(&self, _: Option<usize>, (o, d): (Point3, Vec3), run: [f64; 2]) -> Vec<[f64; 2]> {
+        let parts: &[[f64; 2]] = match o.y {
+            y if y < -5e-4 => &[[-20.0, 2.0]],
+            y if y <= 5e-4 => &[[-20.0, 4.0]],
+            y if 8e-4 < y && y < 0.01 => &[[-20.0, 4.5], [5.5, 6.0]],
+            _ => &[[-20.0, 6.0]],
+        };
+        parts
+            .iter()
+            .map(|part| {
+                let mut at = part.map(|z| (z - o.z) / d.z);
+                at.sort_by(f64::total_cmp);
+                [at[0].max(run[0]), at[1].min(run[1])]
+            })
+            .filter(|r| r[0] < r[1])
+            .collect()
+    }
+}
+
+/// The face's ends at the touch line and at both crossings are in line, but no one rim makes them:
+/// the piece above the hole holds a crossing the line has no part beside. Far out along the normal,
+/// where the depth is within the rounding of the places (row PF8112).
+#[test]
+fn a_step_across_a_touch_line_leaves_both_crossings() {
+    let tol = Length::from_mm(1e-5);
+    let (acc, res) = (Accuracy::new(tol).unwrap(), Resolution::new(tol).unwrap());
+    for out in [0.0, 1_048_576.0] {
+        let base = frame(p(out, 0.0, 0.0), Vec3::Z, Vec3::X);
+        let wall = cylinder(base, 1024.0, Sense::Forward, TURN, [0.0, 8.0]);
+        let x = out + 1024.0 - 1.0 / 1_073_741_824.0;
+        let f = frame(p(x, 0.0, 0.0), Vec3::X, Vec3::Y);
+        let flat = plane_side(f, [-1.0, 1.0], [-20.0, 20.0]);
+        let beyond = analytic::Beyond([&(), &Stepped]);
+        for (a, b, beyond) in [(&wall, &flat, beyond), (&flat, &wall, beyond.swapped())] {
+            let got = analytic::intersect_lens(
+                &a.surface,
+                &a.extent,
+                &b.surface,
+                &b.extent,
+                [acc, acc],
+                res,
+                analytic::Rims::default(),
+                analytic::ThinLens::Touch,
+                beyond,
+            );
+            let Some(Intersection::Pieces { curves, .. }) = got.as_solved() else {
+                panic!("{out}: {got:?}");
+            };
+            let mut at: Vec<f64> = curves
+                .iter()
+                .map(|c| {
+                    assert_eq!(c.contact, Contact::Transversal, "{out}");
+                    assert!((c.span.max() - c.span.min() - 8.0).abs() < 1e-6, "{out}");
+                    c.curve.point(c.span.min()).y
+                })
+                .collect();
+            at.sort_by(f64::total_cmp);
+            let near = |y: &f64, want: f64| (y - want).abs() < 1e-5;
+            assert!(
+                matches!(&at[..], [lo, hi] if near(lo, -0.001_381) && near(hi, 0.001_381)),
+                "{out}: {at:?}"
+            );
+        }
+    }
+}
+
+/// A cone of half angle 45 degrees and a plane 8e-6 off its apex, steeper than its generators by a
+/// hair: each of the two is within the tolerance of a plane that touches it, together the wall is
+/// 1.22e-5 to 1.65e-5 deep in the plane. The plane crosses it, on both flanks, 5.9e-3 to 9.7e-3 to
+/// either side of the generator, also for a caller that does not tell of its faces' seams: a face
+/// with one flank has one crossing. Half as deep it is a touch to that caller, wherever the face is
+/// (row PF8112).
+#[test]
+fn two_errors_within_the_tolerance_do_not_hide_a_deeper_crossing() {
+    let tol = Length::from_mm(1e-5);
+    let (acc, res) = (Accuracy::ZERO, Resolution::new(tol).unwrap());
+    let wall = cone(world(), 1.0, 0.25 * PI, Sense::Forward, TURN, [0.0, 1.0]);
+    for (off, slope, deep) in [(8e-6, 0.999_994, true), (4e-6, 0.999_998, false)] {
+        let n = *v(1.0, 0.0, -slope).normalized().unwrap();
+        let base = frame(p(0.0, 0.0, -1.0) - n * off, n, Vec3::Y);
+        for (across, flanks) in [([-5.0, 5.0], 2), ([1e-3, 2e-2], 1), ([-2e-2, -1e-3], 1)] {
+            let flat = plane_side(base, across, [-5.0, 5.0]);
+            for (a, b) in [(&wall, &flat), (&flat, &wall)] {
+                let read = |beyond| {
+                    let got = analytic::intersect_lens(
+                        &a.surface,
+                        &a.extent,
+                        &b.surface,
+                        &b.extent,
+                        [acc, acc],
+                        res,
+                        analytic::Rims::default(),
+                        analytic::ThinLens::Touch,
+                        beyond,
+                    );
+                    match got.as_solved() {
+                        Some(Intersection::Empty) => Vec::new(),
+                        Some(Intersection::Pieces { curves, points }) => {
+                            assert!(points.is_empty(), "{got:?}");
+                            curves.clone()
+                        }
+                        _ => panic!("{got:?}"),
+                    }
+                };
+                let told = read(analytic::Beyond::default());
+                let untold = read(analytic::Beyond::untold());
+                if !deep {
+                    let touches = untold.iter().all(|c| c.contact == Contact::Tangent);
+                    assert!(
+                        touches && untold.len() == flanks - 1,
+                        "{across:?}: {untold:?}"
+                    );
+                    continue;
+                }
+                for curves in [told, untold] {
+                    assert_eq!(curves.len(), flanks, "{across:?}: {curves:?}");
+                    for c in curves {
+                        assert_eq!(c.contact, Contact::Transversal);
+                        for t in [c.span.min(), c.span.max()] {
+                            let q = c.curve.point(t);
+                            let h = 1.0 + q.z;
+                            let x = slope * h - off / n.x;
+                            let y = (h * h - x * x).sqrt();
+                            assert!((q.x - x).abs() < 1e-8, "{q:?}");
+                            assert!((q.y.abs() - y).abs() < 1e-7, "{q:?} not {y}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

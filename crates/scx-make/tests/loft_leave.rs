@@ -832,8 +832,8 @@ fn a_leave_turning_a_near_cusp_corner_along_its_side_is_refused() {
 /// at whichever end the square is: at sag 2 and 3 (corners 44.8° and 23.2°) it builds and Full
 /// finds nothing; from 3.5 to 4.125 (12.8° to 0.34°) the walls cross at the corner's rail, as
 /// near the end as 1e-4 of the way up it, and the loft is refused, with the swell limited too
-/// (the pin builds these, its walls up to 66° off the angle). At sag 3.5 with 8° at the square
-/// it builds.
+/// (the pin builds these, its walls up to 66° off the angle). The refusal suggests an angle at
+/// the square, and it builds (PF8730). At sag 3.5 with 8° there it builds.
 #[test]
 fn walls_that_cross_at_a_sharp_corner_of_bent_sides_are_refused() {
     let ends = [leave(15.0, 1.0), leave(30.0, 1.0)];
@@ -866,15 +866,84 @@ fn walls_that_cross_at_a_sharp_corner_of_bent_sides_are_refused() {
             );
         }
     }
-    for sag in [3.5, 4.0, 4.1, 4.11, 4.125] {
-        for (sections, how) in lofts(sag, ends[0]) {
+    // What the walls take at the square (PF8730), the circle's end as asked, read apart from the
+    // kernel off this loft's own cubic between its two arcs: 8.85, 0.827, 0.171, 0.123 and 0.0587
+    // degrees. The refusal suggests it rounded toward 0, and that loft builds, at the volume of the
+    // same integral.
+    for (sag, most, volume) in [
+        (3.5, 8.8, 4_310.886_348),
+        (4.0, 0.82, 3_613.367_556),
+        (4.1, 0.17, 3_504.856_483),
+        (4.11, 0.12, 3_491.936_981),
+        (4.125, 0.058, 3_474.864_311),
+    ] {
+        for (at_last, (sections, how)) in lofts(sag, ends[0]).into_iter().enumerate() {
+            let square = [End::Start, End::End][at_last];
             for how in [how.clone(), how.with_limited_swell()] {
-                let why = refusal(loft(&sections, &how, &mut PlainCx::new().cx(&doc)));
-                let LoftRefusal::WallsCross { at: [u, _], .. } = why else {
-                    panic!("sag {sag} {:?}: {why:?}", how.swell);
+                let what = format!("sag {sag} {square:?} {:?}", how.swell);
+                let e = loft(&sections, &how, &mut PlainCx::new().cx(&doc)).unwrap_err();
+                let said = e.to_string();
+                let LoftRefusal::WallsCross {
+                    at: [u, _], apart, ..
+                } = refusal::<()>(Err(e))
+                else {
+                    panic!("{what}: {said}");
                 };
-                assert_eq!(u.fract(), 0.0, "sag {sag}: a corner's rail");
+                assert_eq!(u.fract(), 0.0, "{what}: a corner's rail");
+                let apart = apart.unwrap_or_else(|| panic!("{what}: suggests no angle"));
+                assert_eq!(apart.end, square, "{what}");
+                let named = apart.angle.to_degrees();
+                assert!((named - most).abs() < 1e-9, "{what}: {named}");
+                let words = format!("try {most} degrees at the loft's");
+                assert!(said.contains(&words), "{what}: {said}");
+                let mut again = how.clone();
+                again.ends[at_last] = LoftEnd::Leave(Leave {
+                    angle: apart.angle,
+                    strength: 1.0,
+                });
+                let b = loft(&sections, &again, &mut PlainCx::new().cx(&doc))
+                    .unwrap_or_else(|e| panic!("{what}: {e}"))
+                    .body;
+                assert_eq!((b.faces().count(), b.edges().count()), (6, 12), "{what}");
+                if how.swell == Swell::AsAsked {
+                    assert_near(vol(&b), volume, &what);
+                }
             }
+        }
+    }
+    // At the angle suggested, within a fiftieth of the most, the walls beside the corner are too near
+    // each other for Full to tell: it finds nothing and leaves only the corners' pairs (four
+    // at most), within 1e-5 of the corner. A little lower it is clean.
+    for (sag, angle, clean) in [
+        (4.0, 0.82, false),
+        (4.1, 0.17, false),
+        (4.125, 0.058, false),
+        (4.0, 0.8, true),
+        (4.1, 0.14, true),
+        (4.125, 0.04, true),
+    ] {
+        let [(sections, how), _] = lofts(sag, leave(angle, 1.0));
+        let b = loft(&sections, &how, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let found =
+            scx_check::check(&b, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "sag {sag} {angle}: {:?}", found.list);
+        let open = &found.undecided;
+        assert!(open.len() <= 4, "sag {sag} {angle}: {open:?}");
+        if clean {
+            assert!(open.is_empty(), "sag {sag} {angle}: {open:?}");
+        }
+        for u in open {
+            let scx_check::Undecided::SsiRefused {
+                cause: scx_ssi::SsiError::Unresolved { at, .. },
+                ..
+            } = u
+            else {
+                panic!("sag {sag} {angle}: {u:?}");
+            };
+            let off = Vec3::new(at.x.abs() - 10.0, at.y.abs() - 10.0, at.z).length();
+            assert!(off < 1e-5, "sag {sag} {angle}: {u:?}");
         }
     }
 }

@@ -175,7 +175,7 @@ impl BrepSolid {
         let faces = body.faces().map(Face::id).collect();
         let boxes = body
             .faces()
-            .map(|face| face.bounding_box().and_then(grow))
+            .map(|face| index::cover(face).and_then(grow))
             .collect::<Option<Vec<_>>>();
         Ok(Self {
             index: boxes.as_deref().and_then(index::FaceIndex::new),
@@ -259,8 +259,8 @@ impl BrepSolid {
         let shortlist = search.verification_faces(limit);
         for (i, &id) in shortlist.unwrap_or(&self.faces).iter().enumerate() {
             scx_field::charge(budget, stop, 1)?;
-            // The box includes the trimmed surface, its rim and their
-            // recorded accuracies. An unrelated ambiguous inverse on a
+            // The box includes the trimmed surface, its edges, their end
+            // vertices and all their recorded accuracies. An unrelated ambiguous inverse on a
             // strictly farther face cannot disqualify this witness.
             if hit.member != Entity::Face(id)
                 && let (Some(boxes), Some(limit)) = (&self.boxes, limit)
@@ -308,23 +308,12 @@ impl BrepSolid {
                     && face
                         .net_reach()
                         .is_some_and(|uv| uv.is_contained_by(&n.domain(), 0.))
+                    && support::net_beyond(n, p, hit.point, budget, stop)?
                 {
-                    // Both accessors borrow the same optional rational net.
-                    let weighted = n
-                        .weighted_points()
-                        .zip(n.weights())
-                        .map(|(h, r)| (h.points(), r.points()));
-                    if support::control_hull(
-                        n.points().points(),
-                        weighted,
-                        p,
-                        hit.point,
-                        budget,
-                        stop,
-                    )? {
-                        continue;
-                    }
+                    continue;
                 }
+                // perf: up to 8192 cells of the face, each charged by its degree, where
+                // the query was undecided at once before.
                 let rim = face.rim_accuracy().map_or(0., |a| a.length().mm());
                 // Near also took the rim search. A foot in the trim band
                 // might itself be an interior minimum, so require the

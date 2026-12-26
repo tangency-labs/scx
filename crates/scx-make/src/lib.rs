@@ -111,16 +111,16 @@ pub use frames::{
 pub use nurbs_solid::{NurbsSolidFaces, NurbsSolidFault, nurbs_solid};
 pub use patch::{
     AcrossFace, ArcForm, CORNER_TOLERANCE, CoonsCurve, CoonsData, CoonsFaces, Corners,
-    CurvatureJump, CurvedFaces, FADE_SHARE, G1_ANGLE, GordonFaces, GordonFit, HeldGordonFaces,
-    HeldLoftFaces, InnerJoin, IsoAchieved, IsoFaces, IsoLayout, IsoSpec, LoftCurvesFaces, LoopDome,
-    LoopPointFn, MAX_CONTACT, MAX_CROWN, MAX_CURVES, MAX_FILL_POINTS, MAX_ISO_SPANS,
-    MAX_MATCHED_SPANS, MAX_SIDES, MAX_STRENGTH, MIN_CROWN, MIN_CURVES, MIN_SIDES, MIN_STRENGTH,
-    MatchedAcross, MatchedFill, MatchedSpec, MatchedStation, MatchedStationsFn, NSidedFaces,
-    Neighbour, OuterJoin, PatchError, PatchRefusal, PatchSide, PatchUnsupported, RingBreak,
-    RingEdge, Seamed, TWIST_TOLERANCE, Tangency, TangentFaces, chain_side, coons, coons_bicubic,
-    coons_chamfer, cross_derivative, dome_loop, fill_matched, fit_cross_ends, gordon,
-    gordon_across, is_ring, iso_fill, loft_curves, loft_curves_across, n_sided, n_sided_curvature,
-    n_sided_tangent, ring_breaks, seamed, stands_as_height_field, tube,
+    CurvatureJump, CurvedFaces, FADE_SHARE, FIRST_SIDE_STATIONS, G1_ANGLE, GordonFaces, GordonFit,
+    HeldGordonFaces, HeldLoftFaces, InnerJoin, IsoAchieved, IsoFaces, IsoLayout, IsoSpec,
+    LoftCurvesFaces, LoopDome, LoopPointFn, MAX_CONTACT, MAX_CROWN, MAX_CURVES, MAX_FILL_POINTS,
+    MAX_ISO_SPANS, MAX_MATCHED_SPANS, MAX_SIDES, MAX_STRENGTH, MIN_CROWN, MIN_CURVES, MIN_SIDES,
+    MIN_STRENGTH, MatchedAcross, MatchedFill, MatchedSpec, MatchedStation, MatchedStationsFn,
+    NSidedFaces, Neighbour, OuterJoin, PatchError, PatchRefusal, PatchSide, PatchUnsupported,
+    RingBreak, RingEdge, Seamed, TWIST_TOLERANCE, Tangency, TangentFaces, chain_side, coons,
+    coons_bicubic, coons_chamfer, cross_derivative, dome_loop, fill_matched, fill_matched_held,
+    fit_cross_ends, gordon, gordon_across, is_ring, iso_fill, loft_curves, loft_curves_across,
+    n_sided, n_sided_curvature, n_sided_tangent, ring_breaks, seamed, stands_as_height_field, tube,
 };
 pub use pieces::{error_of_region, joins_of_chain, joins_of_region};
 pub use polyhedron::{PolyhedronFaces, PolyhedronFault, polyhedron};
@@ -163,12 +163,12 @@ pub use sweep::{
     MIN_SKIN_STATIONS, NearLine, Needed, Orientation, PathFrame, Placement, Rail, RailFault,
     RailFit, RailGuide, RailKnot, Rails, RailsAt, SectionMotion, Sections, Shape, Spread,
     Straightened, Stretches, SweepFaces, carry_back, chain_extent_along, chain_reach,
-    collapsed_wall, comes_back_turned, cover_helices, facing_on, facing_on_chain, fractions,
-    frame_spin, has_region_walls, has_walls, helix_step, helix_steps, law_lean, leans_under_laws,
-    merged_straight, outline_extent_along, placement_at, placement_at_corner, placements,
-    profile_extent_along, profile_reach, re_origin, re_origin_chain, shown_clear, square_chain,
-    sweep, sweep_joined, sweep_open, sweep_open_joined, sweep_path, sweep_path_reaching,
-    tilted_by_laws,
+    collapsed_wall, comes_back_turned, cover_helices, enlarged, facing_on, facing_on_chain,
+    fractions, frame_spin, has_region_walls, has_walls, helix_step, helix_steps, law_lean,
+    leans_under_laws, merged_straight, outline_extent_along, placement_at, placement_at_corner,
+    placements, profile_extent_along, profile_reach, re_origin, re_origin_chain, shown_clear,
+    square_chain, sweep, sweep_joined, sweep_open, sweep_open_joined, sweep_path,
+    sweep_path_reaching, tilted_by_laws,
 };
 pub use sweep_general::{Steady, sweep_solid_pieces};
 pub use sweep_selected::{Selection, sweep_selected};

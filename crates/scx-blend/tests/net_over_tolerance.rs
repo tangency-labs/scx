@@ -2,7 +2,8 @@
 //! Row PF7425: a sampled net that no halving brings within its tolerance is kept, and its rails
 //! say so. A round's foot jumps along a wall's line where the wall turns. One jump past the
 //! tolerance splits the round; several, each under it and all within a span, do not, and the
-//! halvings stop before they part them.
+//! halvings stop before they part them. Lines far enough apart are parted, and the net is within
+//! its tolerance (row PF6126).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -30,8 +31,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
-use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_surface::{Definition, Surface};
 
 fn in_mode<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
@@ -40,18 +41,17 @@ fn in_mode<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
 
-/// The lines the front wall turns at, and how far apart they stand.
+/// The lines the front wall turns at.
 const LINES: u32 = 4;
-const APART: f64 = 1e-4;
 const R: f64 = 2.0;
 
-/// The front wall's lean `g(x)` at its ends and lines, a polyline that rises from 0 at `x = -20`
+/// The front wall's lean `g(x)` at its ends and at its lines, `apart` from each other, a polyline that rises from 0 at `x = -20`
 /// to about `lean` at the middle and falls back, its slope less by one step at each line.
-fn leans(lean: f64) -> Vec<(f64, f64)> {
+fn leans(lean: f64, apart: f64) -> Vec<(f64, f64)> {
     let mut at = vec![(-20.0, 0.0)];
     let mut slope = lean / 20.0;
     for j in 0..LINES {
-        let x = (f64::from(j) - 0.5 * f64::from(LINES - 1)) * APART;
+        let x = (f64::from(j) - 0.5 * f64::from(LINES - 1)) * apart;
         let &(x0, y0) = at.last().unwrap();
         at.push((x, y0 + slope * (x - x0)));
         slope -= lean / (10.0 * f64::from(LINES));
@@ -63,7 +63,7 @@ fn leans(lean: f64) -> Vec<(f64, f64)> {
 /// A block 40 by 20 by 10 (`|x| <= 20`, `0 <= y <= 20`, `0 <= z <= 10`) whose front wall is one
 /// face `y = z g(x)` ([`leans`]): it stands on a straight bottom edge and turns at each line, by
 /// more the higher.
-fn bent(lean: f64) -> Brep {
+fn bent(lean: f64, apart: f64) -> Brep {
     let doc = Document::default();
     let res = doc.resolution();
     let p = Point2::new;
@@ -105,7 +105,7 @@ fn bent(lean: f64) -> Brep {
         })
         .unwrap();
     let from = top.start().point().x;
-    let at = leans(lean);
+    let at = leans(lean, apart);
     let ku = || {
         let mut k = vec![-20.0];
         k.extend(at.iter().map(|p| p.0));
@@ -270,25 +270,13 @@ fn moved(b: &Brep, doc: Document) -> Brep {
 /// same round names on a wall that hardly turns, whose net is within its tolerance.
 #[test]
 fn a_rail_names_its_decision_and_its_nets_overrun_through_a_move_and_a_record() {
-    let rounded = |lean: f64| {
-        let body = bent(lean);
-        let ask = BlendAsk {
-            edges: front_edge(&body),
-            size: Size::Radius(Length::from_mm(R)),
-            section: Section::Circle,
-        };
-        in_mode(Proofs::Sample, |cx| blend(&body, &[ask], cx))
-            .unwrap()
-            .done
-            .body
-    };
-    let within = rounded(4e-7);
+    let within = rounded(&bent(4e-7, 1e-4));
     assert!(over_rails(&within).is_empty());
     let sites: Vec<Owed> = within
         .edges()
         .filter_map(|e| Marks::of_edge(e).0.decided().next())
         .collect();
-    let round = rounded(4e-5);
+    let round = rounded(&bent(-4e-5, 1e-6));
     let rails = over_rails(&round);
     assert_eq!(rails.len(), 2, "{rails:?}");
     for (site, gap) in &rails {
@@ -312,91 +300,153 @@ fn a_rail_names_its_decision_and_its_nets_overrun_through_a_move_and_a_record() 
     }
 }
 
-/// The wall turns at four lines 1e-4 apart, inward or outward, by 2e-6 each at the foot's height:
-/// the foot jumps 4e-6 at each, under the tolerance 5e-6, and 1.6e-5 over the four. The round is
-/// one face whose two rails owe `NetOverTolerance`. Each states how far it is off its own face,
-/// which holds what is found there: the one on the floor lies in it, the one on the wall is off
-/// it by less than the net's gap. The round itself stands off the ball's true envelope by no more
-/// than that gap. The volume is the closed form: a corner of angle `pi / 2 - g` loses
-/// `r^2 (cot(a / 2) - (pi - a) / 2) = r^2 (1 - pi / 4 + g / 2)` of its section, to `g^2`.
-#[test]
-fn a_round_over_a_wall_turning_at_close_lines_states_its_gap() {
-    for lean in [4e-5, -4e-5] {
-        let (body, at) = (bent(lean), leans(lean));
-        let edges = front_edge(&body);
-        assert_eq!(edges.len(), 1, "lean {lean}");
-        let ask = BlendAsk {
-            edges,
-            size: Size::Radius(Length::from_mm(R)),
-            section: Section::Circle,
+/// The front edge of `body` rounded, sampled.
+fn rounded(body: &Brep) -> Brep {
+    let edges = front_edge(body);
+    assert_eq!(edges.len(), 1);
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(R)),
+        section: Section::Circle,
+    };
+    in_mode(Proofs::Sample, |cx| blend(body, &[ask], cx))
+        .unwrap()
+        .done
+        .body
+}
+
+/// The round of a wall with lines `apart` and lean `lean` is one face and does not pass what it
+/// says of itself: the rail on the floor lies in it and the rail on the wall is off it by no more
+/// than the use there states; each end of a rail is off the block's end or its wall by no more
+/// than its vertex states; the face stands off the ball's true envelope by no more than the net's
+/// own gap. The volume is the closed form: a corner of angle `pi / 2 - g` loses
+/// `r^2 (cot(a / 2) - (pi - a) / 2) = r^2 (1 - pi / 4 + g / 2)` of its section, to `g^2`. Returns
+/// the net's gap and the distances the two rails' supports state.
+fn holds_what_it_says(lean: f64, apart: f64) -> (f64, Vec<(bool, f64)>) {
+    let (body, at) = (bent(lean, apart), leans(lean, apart));
+    let round = rounded(&body);
+    let faces: Vec<_> = round
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+        .collect();
+    let [face] = faces.as_slice() else {
+        panic!("lean {lean}, {apart} apart: {} round faces", faces.len());
+    };
+    let Surface::Procedural(p) = face.surface() else {
+        unreachable!()
+    };
+    let Definition::Blend(b) = p.definition() else {
+        panic!("a round");
+    };
+    let gap = b.base().sampled().unwrap();
+    let mut stated = Vec::new();
+    for u in face.uses() {
+        let e = round.edge(u.record().edge).unwrap();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("a rail is a curve");
         };
-        let round = in_mode(Proofs::Sample, |cx| blend(&body, &[ask], cx))
-            .unwrap()
-            .done
-            .body;
-        let mut stated: Vec<f64> = Vec::new();
-        for f in round.faces() {
-            for u in f.uses() {
-                let Some(rec) = u.bound() else { continue };
-                let e = round.edge(u.record().edge).unwrap();
-                if !says_over(e) {
-                    continue;
-                }
-                let gap = rec.acc.length().mm();
-                let EdgeShape::Curve { curve, interval } = e.shape() else {
-                    panic!("a rail is a curve");
-                };
-                let on_floor = curve.point(interval.mid()).z.abs() < 1.0;
-                let most = close(|s| {
-                    let q = curve.point(interval.min() + interval.length() * s);
-                    if on_floor {
-                        q.z.abs()
-                    } else {
-                        to_wall(&at, [q.x, q.y, q.z])
-                    }
-                });
-                // a coordinate of 20 is rounded by 4e-15
-                assert!(
-                    most <= gap + 1e-14,
-                    "lean {lean}: {most} found, {gap} stated"
-                );
-                stated.push(gap);
-            }
+        // an arc in an end wall
+        if curve.point(interval.mid()).x.abs() > 19.0 {
+            continue;
         }
-        assert_eq!(stated.len(), 2, "lean {lean}: {stated:?}");
-        let gap = stated.iter().copied().fold(0.0, f64::max);
-        assert!(5e-6 < gap && gap < 5e-5, "lean {lean}: {gap}");
-        let net = round
+        let on_floor = curve.point(interval.mid()).z.abs() < 1.0;
+        let off = |q: Point3| {
+            if on_floor {
+                q.z.abs()
+            } else {
+                to_wall(&at, [q.x, q.y, q.z])
+            }
+        };
+        let states = round
             .faces()
-            .find(|f| matches!(f.surface(), Surface::Procedural(_)))
-            .unwrap();
-        let (surface, uv) = (net.surface(), net.uv_box().unwrap());
-        let (u, v) = (uv.x_interval(), uv.y_interval());
-        for j in 0..=8 {
-            let v = v.min() + v.length() * f64::from(j) / 8.0;
-            let most = close(|s| {
-                let q = surface.point(Point2::new(u.min() + u.length() * s, v));
-                // the centre's line runs along x to 4e-6, so its nearest point is at `q`'s x
-                (fmath::hypot(q.y - centre(&at, q.x), q.z - R) - R).abs()
-            });
+            .filter(|f| f.id() != face.id())
+            .flat_map(scx_brep::Face::uses)
+            .filter(|w| w.record().edge == e.id())
+            .filter_map(scx_brep::Use::bound)
+            .map(|r| r.acc.length().mm())
+            .fold(0.0, f64::max);
+        let most = close(|s| off(curve.point(interval.min() + interval.length() * s)));
+        // a coordinate of 20 is rounded by 4e-15
+        assert!(
+            most <= states + 1e-14,
+            "lean {lean}, {apart} apart: {most} found, {states} stated"
+        );
+        for v in [e.start(), e.end()] {
+            let q = v.point();
+            let found = off(q).max((q.x.abs() - 20.0).abs());
+            let states = v.accuracy().map_or(0.0, |r| r.acc.length().mm());
             assert!(
-                most <= gap,
-                "lean {lean}: {most} off the ball, {gap} stated"
+                found <= states + 1e-14,
+                "lean {lean}, {apart} apart: an end {found} off, {states} stated"
             );
         }
-        // `g`'s mean over the edge, by the trapezium on each piece
-        let mean = at
-            .windows(2)
-            .map(|w| 0.5 * (w[0].1 + w[1].1) * (w[1].0 - w[0].0))
-            .sum::<f64>()
-            / 40.0;
-        let want = 40.0 * R * R * (1.0 - FRAC_PI_4 + 0.5 * mean);
-        let got = vol(&body) - vol(&round);
-        // the round's face, a quarter turn of radius 2 and 40 long, off by at most the gap
-        let reach = gap * 40.0 * R * FRAC_PI_2;
+        stated.push((says_over(e), states));
+    }
+    assert_eq!(stated.len(), 2, "lean {lean}, {apart} apart: {stated:?}");
+    let (surface, uv) = (face.surface(), face.uv_box().unwrap());
+    let (u, v) = (uv.x_interval(), uv.y_interval());
+    for j in 0..=8 {
+        let v = v.min() + v.length() * f64::from(j) / 8.0;
+        let most = close(|s| {
+            let q = surface.point(Point2::new(u.min() + u.length() * s, v));
+            // the centre's line runs along x to 4e-6, so its nearest point is at `q`'s x
+            (fmath::hypot(q.y - centre(&at, q.x), q.z - R) - R).abs()
+        });
         assert!(
-            (got - want).abs() <= reach,
-            "lean {lean}: {got}, not {want}"
+            most <= gap,
+            "lean {lean}, {apart} apart: {most} off the ball, {gap} stated"
+        );
+    }
+    // `g`'s mean over the edge, by the trapezium on each piece
+    let mean = at
+        .windows(2)
+        .map(|w| 0.5 * (w[0].1 + w[1].1) * (w[1].0 - w[0].0))
+        .sum::<f64>()
+        / 40.0;
+    let want = 40.0 * R * R * (1.0 - FRAC_PI_4 + 0.5 * mean);
+    let got = vol(&body) - vol(&round);
+    // the round's face, a quarter turn of radius 2 and 40 long, off by at most the gap
+    let reach = gap * 40.0 * R * FRAC_PI_2;
+    assert!(
+        (got - want).abs() <= reach,
+        "lean {lean}, {apart} apart: {got}, not {want}"
+    );
+    (gap, stated)
+}
+
+/// The wall turns inward at four lines 1e-5 or 1e-6 apart, by 2e-6 each at the foot's height: the
+/// foot jumps 4e-6 at each, under the tolerance 5e-6, and 1.6e-5 over the four, which no halving
+/// parts. The two rails owe `NetOverTolerance`, and the wall's states no less than the net's gap.
+#[test]
+fn a_round_over_a_wall_turning_at_close_lines_states_its_gap() {
+    for apart in [1e-5, 1e-6] {
+        let (gap, stated) = holds_what_it_says(-4e-5, apart);
+        assert!(5e-6 < gap && gap < 5e-5, "{apart} apart: {gap}");
+        assert!(stated.iter().all(|s| s.0), "{apart} apart: {stated:?}");
+        let most = stated.iter().map(|s| s.1).fold(0.0, f64::max);
+        assert!(gap <= most, "{apart} apart: {gap}, {stated:?}");
+    }
+}
+
+/// The same wall where the halvings part the lines, one foot's jump of 4e-6 to a span at most:
+/// the net is within the tolerance (1.7e-6 by its own measure) and no rail says otherwise. The
+/// ball rests on each line of a wall that turns away from it for 4e-6 of its way, where there is
+/// no foot on either side: a step that ended there went on from a false one, and at 3e-5 apart
+/// the round was refused.
+#[test]
+fn a_round_over_lines_its_halvings_part_is_within_the_tolerance() {
+    for (lean, apart) in [
+        (4e-5, 1e-4),
+        (-4e-5, 1e-4),
+        (4e-5, 3e-5),
+        (-4e-5, 3e-5),
+        (4e-5, 1e-5),
+    ] {
+        let (gap, stated) = holds_what_it_says(lean, apart);
+        assert!(gap <= 5e-6, "lean {lean}, {apart} apart: {gap}");
+        assert!(
+            !stated.iter().any(|s| s.0),
+            "lean {lean}, {apart} apart: {stated:?}"
         );
     }
 }

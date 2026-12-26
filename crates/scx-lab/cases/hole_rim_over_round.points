@@ -176,6 +176,30 @@ point through_9_nurbs
   pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
   expect ahead
 
+point short_of_10
+  note Chamfer 9.999985: the wall is left 1.5e-5 tall, more than the resolution, so it stands (11 faces); truth 20749.446533 mm3, from the section integrals at 9.999 and 10, 518.904 mm3 a mm (PF7665). The pin refuses (NoRoom).
+  row PF7665
+  mode sample
+  param R 10.0
+  param d 9.999985
+  param hx 10.0
+  param nurbs off
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
+  expect ahead
+
+point short_of_10_nurbs
+  note NURBS twin of short_of_10: Chamfer 9.999985: the wall is left 1.5e-5 tall, more than the resolution, so it stands (11 faces); truth 20749.446533 mm3, from the section integrals at 9.999 and 10, 518.904 mm3 a mm (PF7665). The pin refuses (BlendFailed).
+  row PF7665
+  mode sample
+  param R 10.0
+  param d 9.999985
+  param hx 10.0
+  param nurbs on
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
 point through_10
   note Chamfer 10: the wall's whole height: scx builds the truth 20749.438749 mm3 (docs/12, PF5548), the wall gone; the pin refuses (NoRoom).
   row PF5548
@@ -355,7 +379,7 @@ point chamfer_large_12
   scx {"area":null,"kind":"refused","name":"blend_too_large","node":8,"outcome":"blend_too_large","rank":0,"volume":null}
 
 point chamfer_large_12_nurbs
-  note NURBS twin of chamfer_large_12 (hx 20, chamfer 12, expected to build, PF6119): the pin refuses TooLarge; with geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 8. Before PF6194, with promotion on, scx was observed to fail with a defect, blend_flatten at node 8 (PF6115). Owed: a NURBS route here (PF6237).
+  note NURBS twin of chamfer_large_12 (hx 20, chamfer 12, expected to build, PF6119): the pin refuses TooLarge, scx blend_unrolled at node 8 (promotion disabled, PF6194). Owed: a NURBS route here (PF6237). Truth 19071.615069 (D59 sections in planes through the hole's axis, outside either kernel); 19197.036, the flat top's cone run on, is wrong.
   row PF6237
   mode sample
   param R 10.0
@@ -641,3 +665,55 @@ point hx_14_chamfer_8_1_nurbs
   param second chamfer
   pin {"area":6805.479853915842,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21711.269289832973}
   expect truth 21547.561275 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
+
+point rim_chamfer_1_round_4_5
+  note The rim stays on the flat top; the chamfer's foot crosses the round's tangent line. Each foot 1 along its face's section (ruling D59): 23980.539333, an integral without a kernel. The pin takes the feet of a ball, its own law, whose integral is 23980.2555.
+  row PF8638
+  mode sample
+  param R 4.5
+  param d 1.0
+  param hx 10.0
+  param nurbs off
+  param second chamfer
+  pin {"area":7034.522205301046,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":23980.255537678073}
+  expect truth 23980.539333 tol 0.0005 bug chamfer-held-at-feet-short-on-a-round
+
+point rim_chamfer_1_round_4_5_nurbs
+  note NURBS twin of rim_chamfer_1_round_4_5: The rim stays on the flat top; the chamfer's foot crosses the round's tangent line. Each foot 1 along its face's section (ruling D59): 23980.539333, an integral without a kernel. The pin takes the feet of a ball, its own law, whose integral is 23980.2555.
+  row PF8638
+  mode sample
+  param R 4.5
+  param d 1.0
+  param hx 10.0
+  param nurbs on
+  param second chamfer
+  pin {"area":7034.5222371305035,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":23980.255537678073}
+  expect truth 23980.539333 tol 0.0005 bug chamfer-held-at-feet-short-on-a-round
+  twin scx PF6041 patches right=both
+  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
+
+point rim_round_1_round_4_5
+  note The rim stays on the flat top; the ball's contact crosses the round's tangent line and comes back. Truth 23990.198225, an integral without a kernel.
+  row PF8638
+  mode sample
+  param R 4.5
+  param d 1.0
+  param hx 10.0
+  param nurbs off
+  param second round
+  pin {"area":7038.697356638595,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":23990.19822478763}
+  expect match
+
+point rim_round_1_round_4_5_nurbs
+  note NURBS twin of rim_round_1_round_4_5: The rim stays on the flat top; the ball's contact crosses the round's tangent line and comes back. Truth 23990.198225, an integral without a kernel.
+  row PF8638
+  mode sample
+  param R 4.5
+  param d 1.0
+  param hx 10.0
+  param nurbs on
+  param second round
+  pin {"area":7038.697388468049,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":23990.19822478763}
+  expect match
+  twin scx PF6041 patches right=both
+  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs

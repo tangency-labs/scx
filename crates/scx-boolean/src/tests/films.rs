@@ -15,7 +15,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
-use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
+use scx_testkit::bodies::made::{Region, Segment, Span, cylinder, extrude};
 
 use crate::film::{apart, rim, stand_apart};
 use crate::{BooleanError, BooleanOp, boolean};
@@ -143,7 +143,7 @@ fn a_rim_tells_its_piece_from_the_other_side_of_its_edges() {
 #[test]
 fn a_closed_wall_is_not_matched_by_its_rim() {
     let doc = Document::default();
-    let rod = scx_testkit::bodies::made::cylinder(
+    let rod = cylinder(
         &Frame::WORLD,
         Length::from_mm(1.0),
         Length::from_mm(2.0),
@@ -208,9 +208,15 @@ fn walls_stand_apart_inside_though_their_rims_touch() {
 /// The block 1 by 1 from z = `low` to 1 with its top a net, parted at x = 0.6 or whole, with the
 /// first top's id.
 fn topped(parted: bool, low: f64) -> (Brep, FaceId) {
+    topped_on(&[[0.0, low], [1.0, low]], parted)
+}
+
+/// [`topped`] on a section that goes round `foot`, from the block's left side to its right.
+fn topped_on(foot: &[[f64; 2]], parted: bool) -> (Brep, FaceId) {
     let doc = Document::default();
     let at = Point2::new;
-    let mut ring = vec![at(0.0, low), at(1.0, low), at(1.0, 1.0)];
+    let mut ring: Vec<_> = foot.iter().map(|p| at(p[0], p[1])).collect();
+    ring.push(at(1.0, 1.0));
     if parted {
         ring.push(at(0.6, 1.0));
     }
@@ -356,5 +362,49 @@ fn a_cap_left_out_beside_a_kept_slab_is_owed_too() {
             owed.then_some(Owed::FilmReadApart),
             "{proofs:?}"
         );
+    }
+}
+
+/// PF8353 with PF7598, one cut with a net and a mouth: the dent of
+/// [`a_cap_left_out_beside_a_kept_slab_is_owed_too`], whose cap is in no record, and a rod's hole half
+/// the resolution over the slab's bottom, between ends that lean, whose mouth is recorded by an
+/// estimate. The body notes both debts and the record its own. The mass names the cap's, a volume it
+/// has no figure for, before the estimate's, and so once the body is edited, saved and reloaded.
+#[test]
+fn a_dent_and_a_leaning_mouth_each_keep_their_debt() {
+    let (doc, mm) = (Document::default(), Length::from_mm);
+    // The block of `topped` down to z = 0, and under it a foot whose ends lean out.
+    let (deep, _) = topped_on(&[[0.0, 0.0], [-0.5, -1.0], [1.5, -1.0], [1.0, 0.0]], false);
+    let (dented, _) = bumped(-2e-6);
+    let r = 0.2;
+    let over = -1.0 + r + 0.5 * doc.resolution().zone().mm();
+    let axis = Frame::new(Point3::new(-2.0, -0.5, over), Vec3::X, Vec3::Y).unwrap();
+    let rod = cylinder(&axis, mm(r), mm(5.0), &doc).unwrap();
+    let [film, read] = [Owed::FilmLocal, Owed::FilmReadApart].map(|owed| Basis::Sampled { owed });
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut run = |a: &Brep, b: &Brep, op| {
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            boolean(a, b, op, &mut cx).unwrap().body
+        };
+        let tool = run(&dented, &rod.body, BooleanOp::Union);
+        assert!(tool.removed().is_empty());
+        let cut = run(&deep, &tool, BooleanOp::Subtract);
+        let saved = scx_record::encode(&cut).unwrap();
+        let back = scx_record::decode(&saved, &doc, scx_record::Limits::default()).unwrap();
+        let edited = back.edit().finish(&doc).unwrap().0;
+        for body in [&cut, &back, &edited] {
+            let debts: Vec<_> = body.removed().iter().map(|r| r.owed).collect();
+            assert_eq!(debts, [Some(Owed::FilmLocal)], "{proofs:?}");
+            assert_eq!(body.removed(), cut.removed(), "{proofs:?}");
+            for note in [film, read] {
+                assert!(body.noted().contains(&note), "{proofs:?}: {note:?}");
+            }
+            let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let m = mass(body, &spec, &mut scratch, &mut Budget::unlimited(), &stop).unwrap();
+            assert_eq!(m.removed_owed, Some(Owed::FilmReadApart), "{proofs:?}");
+        }
     }
 }

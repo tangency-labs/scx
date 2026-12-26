@@ -827,6 +827,79 @@ fn a_split_corner_edge_names_each_half_by_the_chain_holding_it() {
     }
 }
 
+/// Row `PF8295` (t2 1274C): an L-shaped plate's inner corner, two bottom edges and the concave
+/// edge between them, asked with two rounds of 14 and 8 along the far wall, whose bands cross and
+/// so go in two passes. The corner goes in the second, whose round wrapped round the concave
+/// round's arc (row `BL32`) has an edge no asked body holds: it is told as of a chain of the
+/// corner's bottom edges and that chain's ask, wherever those stand in the request. The two
+/// groups are apart, so together they take what each takes alone.
+#[test]
+fn a_wrap_made_in_the_second_pass_is_of_its_own_corner_s_chain() {
+    let pts = [
+        [-60.0, -10.0],
+        [0.0, -10.0],
+        [0.0, -40.0],
+        [20.0, -40.0],
+        [20.0, 10.0],
+        [-60.0, 10.0],
+    ];
+    let b = prism(&pts, 0.0, 20.0);
+    let [long, flange, upright, top, low] = [
+        p(-30.0, -10.0, 0.0),
+        p(0.0, -25.0, 0.0),
+        p(0.0, -10.0, 10.0),
+        p(20.0, -15.0, 20.0),
+        p(20.0, -15.0, 0.0),
+    ]
+    .map(|q| edge_at(&b, q));
+    let far = [ask(top, 14.0), ask(low, 8.0)];
+    let far_takes = vol(&b) - vol(&built(&b, &far, "far wall"));
+    for (r, rho) in [(2.0, 2.0), (3.0, 2.0), (2.0, 3.0)] {
+        let feet = BlendAsk {
+            edges: vec![long, flange],
+            ..ask(long, r)
+        };
+        let corners = [
+            vec![ask(long, r), ask(flange, r), ask(upright, rho)],
+            vec![feet, ask(upright, rho)],
+        ];
+        for corner in corners {
+            let name = format!("r {r}, {rho}, {} asks", corner.len());
+            let takes = vol(&b) - vol(&built(&b, &corner, &name));
+            let last = [corner.clone(), far.to_vec()].concat();
+            let first = [far.to_vec(), corner].concat();
+            for asks in [last, first] {
+                let out =
+                    with_cx(|cx| blend(&b, &asks, cx)).unwrap_or_else(|e| panic!("{name}: {e}"));
+                let (tol, budget) = (
+                    Document::default().resolution().approx(),
+                    &mut Budget::unlimited(),
+                );
+                let plan = scx_blend::plan(&b, &asks, tol, budget, &Stop::new()).unwrap();
+                let mut wraps = 0;
+                for m in &out.made {
+                    assert!(out.done.body.face(m.face()).is_some(), "{name}: {m:?}");
+                    let links = plan.chains()[m.chain()].chain().links();
+                    let holds = |e: EdgeId| links.iter().any(|l| l.covers(e));
+                    if b.edge(m.edge()).is_some() {
+                        assert!(holds(m.edge()), "{name}: {m:?}");
+                        assert!(asks[m.ask()].edges.contains(&m.edge()), "{name}: {m:?}");
+                        continue;
+                    }
+                    wraps += 1;
+                    let foot = [long, flange].into_iter().find(|&e| holds(e));
+                    let foot = foot.unwrap_or_else(|| panic!("{name}: {m:?}"));
+                    assert!(asks[m.ask()].edges.contains(&foot), "{name}: {m:?}");
+                }
+                assert_eq!(wraps, 1, "{name}");
+                assert_clean(&out.done.body, &name);
+                let took = vol(&b) - vol(&out.done.body);
+                assert!(rel(took, far_takes + takes) < 1e-9, "{name}: {took}");
+            }
+        }
+    }
+}
+
 /// Row `PF5630` (the pin's `issue_34105_three_edges_at_thin_block_corner_round_past_thickness`,
 /// past the thickness): the three edges at a top corner of a `10 x 10 x 3` block rounded
 /// `r > 3` build in two passes. The second pass's arc (the foot the upright's round leaves on

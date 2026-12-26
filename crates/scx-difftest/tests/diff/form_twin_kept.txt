@@ -36,6 +36,10 @@ booleans pt/pin_tests/pt-e3856ff3499a3a4c#0 held
 booleans pt/pin_tests/pt-f397771e8976df6d#0 held
 booleans pt/pin_tests/pt-fb37e264ba5f936f#0 held
 booleans pt/pin_tests/pt-fdf92bdf304d0209#0 held
+fillets 18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3 held
+fillets 18823-chamfer-slot-wall-edge-running-on-into-a-round#3 held
 fillets pt/pt-088ce3ee5229fc10#0 held
 fillets pt/pt-1eb2438bd17c225e#0 held
+fillets pt/pt-a0512a39dbdc302e#0 held
 fillets pt/pt-e38c67c35421a03d#0 invalid 3 undecided, first SsiRefused PF8610
+fillets pt/pt-e6c65d5958312ddd#0 held

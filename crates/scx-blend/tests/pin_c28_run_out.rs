@@ -434,7 +434,10 @@ fn rounds_that_meet_state_their_gap_wherever_the_part_stands() {
     use scx_num::math::Affine;
     use scx_num::vector3d::Vec3;
     let mut wrong = Wrong::default();
-    let b = bored_step(false, &[20.0]);
+    // a chip in the bore, on the foot's line: across an empty bore the two are one round, which
+    // has no such section (row PF8894)
+    let chip = block([25.0, 19.5, 12.0], [0.1, 1.0, 0.1]);
+    let b = union(&bored_step(false, &[20.0]), &chip);
     let mut seen = 0;
     for r in [1.36, 1.5] {
         let Some(o) = wrong.built(&format!("r {r}"), round_at(&b, &[6.0, 34.0].map(foot), r))

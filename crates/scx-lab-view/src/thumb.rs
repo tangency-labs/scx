@@ -566,20 +566,20 @@ mod tests {
 
     #[test]
     fn a_point_whose_blend_fails_gets_no_picture_of_its_input() {
-        // sphere_box edges_all_seam_20_nurbs: the round is refused and the viewer shows
-        // its input, which is not the model
+        // sphere_box edges_all on a box 6 wide with rounds of 4: there is no room for two of
+        // them, so the round is refused and the viewer shows its input, which is not the model
         let (_, source) = crate::CASES
             .iter()
             .find(|(n, _)| *n == "sphere_box")
             .unwrap();
         let points = crate::bundled_points();
         let file = crate::points::Points::load(points.get("sphere_box").map(|t| &**t));
-        let p = file
-            .list()
-            .iter()
-            .find(|p| p.name == "edges_all_seam_20_nurbs")
-            .unwrap();
-        let got = of_case_at(source, &p.values, p.mode, POINT_WIDTH, POINT_HEIGHT);
+        let p = file.list().iter().find(|p| p.name == "edges_all").unwrap();
+        let mut values = p.values.clone();
+        for (name, mm) in [("w", 6.0), ("d", 6.0), ("fillet", 4.0)] {
+            values.insert(name.to_string(), scx_lab::Value::Num(mm));
+        }
+        let got = of_case_at(source, &values, p.mode, POINT_WIDTH, POINT_HEIGHT);
         assert_eq!(got.err().as_deref(), Some("Round refused: no body made"));
     }
 

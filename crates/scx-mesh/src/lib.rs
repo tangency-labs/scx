@@ -54,6 +54,7 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod bounds;
 mod closed;
 mod crossed;
 mod distance;
