@@ -240,6 +240,10 @@ coefficients gave 1.12506644593345 and 1.12493362691667 mm³, rounded.
 Gmsh 5.0.0 read one volume per file. All tetrahedron Jacobians were
 positive and 122,412 cap probes had maximum residual under 0.000135 mm.
 
+These are measurements of this example. The pair promises only the
+`bound` of each sheet, at most the tolerance asked for. The error of a
+fit and the gap between two fits have to be asked for each new pair.
+
 ## Limits
 
 General closed level sets still require chart selection, trim and seam

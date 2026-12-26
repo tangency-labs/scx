@@ -58,7 +58,7 @@ def verify(path, direction="z", layer=False, taper=False):
     size = {"2": 18, "1": 2}
     panels, degrees = [], []
     for u, v, data in surfaces:
-        suffix = f",.UNSPECIFIED.,.U.,.U.,.U.,{mult[u]},{mult[v]},{knots[u]},{knots[v]},.UNSPECIFIED."
+        suffix = f",.UNSPECIFIED.,.F.,.F.,.U.,{mult[u]},{mult[v]},{knots[u]},{knots[v]},.UNSPECIFIED."
         require(data.endswith(suffix), "Unexpected knots or multiplicities")
         grid = data[:-len(suffix)]
         rows = re.findall(r"\((#\d+(?:,#\d+)+)\)", grid)

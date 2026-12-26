@@ -231,6 +231,8 @@ pub fn height_sheet_along(
 /// # Errors
 ///
 /// Same as [`height_sheet_along`]. A failure on either field discards both.
+/// The first field is sampled first in each pass. If both would fail, the
+/// order decides which error is returned.
 pub fn height_sheet_pair(
     fields: [&dyn Field; 2],
     domain: Aabb,
