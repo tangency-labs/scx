@@ -317,7 +317,7 @@ impl Work<'_, '_> {
         // Where the edge has the two rulings of a wall that touches now ([`Work::turned_touch`]),
         // the round goes on from it past the wall and may not cross it again, however the wall
         // met it before.
-        if !(self.rulings.contains(&edge) || touches(bend, into.dot(*before), self.tol)) {
+        if !(self.has_rulings(edge) || touches(bend, into.dot(*before), self.tol)) {
             return None;
         }
         let (at, axis) = (frame.origin(), frame.z().as_vec());
@@ -395,7 +395,7 @@ impl Work<'_, '_> {
         let bend = 1.0 / curved.abs();
         let (uv, _) = beside(wall_was, edge)?;
         let before = wall_was.surface().normal(uv, SIDES)?;
-        if !(self.rulings.contains(&edge) || touches(bend, into.dot(*before), self.tol)) {
+        if !(self.has_rulings(edge) || touches(bend, into.dot(*before), self.tol)) {
             return None;
         }
         // Going into the face the normal turns by `-curved into`.

@@ -1477,7 +1477,7 @@ fn replace_core(
         riding: BTreeMap::new(),
         rounds: BTreeMap::new(),
         noded: Vec::new(),
-        rulings: BTreeSet::new(),
+        turns: BTreeMap::new(),
         node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,
     };
@@ -2504,8 +2504,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) sampled: Option<Sampled>,
     /// The sections joined through a crossing node ([`nodes::through`]).
     pub(crate) noded: Vec<Arc<NurbsCurve<3>>>,
-    /// The edges whose section is a turned wall's two rulings ([`turned`], row `PF9517`).
-    pub(crate) rulings: BTreeSet<EdgeId>,
+    /// The edges between a round and a wall turned against each other ([`turned`], row `PF9517`).
+    pub(crate) turns: BTreeMap<EdgeId, turned::Turn>,
     /// The certified runs of traced crossings beside their crossing nodes ([`NodeRun`]).
     pub(crate) node_runs: Vec<NodeRun>,
     /// The frame the heal's reach is held in ([`crate::delete::Held`], PF808).
@@ -3700,6 +3700,7 @@ impl Work<'_, '_> {
             };
             edges.insert(e, new);
         }
+        self.turned_edges_stand(&edges)?;
         self.runs_past_tangent(&edges, &steps)?;
         dropped.extend(gone);
         dropped.extend(self.balls.values().flat_map(|b| &b.own));
@@ -4291,9 +4292,8 @@ impl Work<'_, '_> {
         };
         let section = self.section_over(e, (&sa, &ea), (&sb, &eb), Loose::Keep)?;
         if let NewCurve::Pieces(pieces, false) = &section
-            && let Some(rulings) = self.turned_touch(e, (a, b), pieces)?
+            && let Some(rulings) = self.turned_touch(e, (a, b), pieces)
         {
-            self.rulings.insert(e);
             return Ok(NewCurve::Pieces(rulings, false));
         }
         Ok(section)
@@ -5175,11 +5175,7 @@ impl Work<'_, '_> {
                         })
                     });
                     if let Some(pc) = picked.transpose()?.flatten() {
-                        let rank = if self.rulings.contains(&id) {
-                            RULING
-                        } else {
-                            3
-                        };
+                        let rank = if self.has_rulings(id) { RULING } else { 3 };
                         cands.push((rank, pc.curve.clone(), fins, None, None));
                     }
                 }
@@ -7860,7 +7856,7 @@ mod reach_extent_tests {
             riding: BTreeMap::new(),
             rounds: BTreeMap::new(),
             noded: Vec::new(),
-            rulings: BTreeSet::new(),
+            turns: BTreeMap::new(),
             node_runs: Vec::new(),
             held: crate::delete::Held::WORLD,
             open: BTreeSet::from([open]),
@@ -8305,7 +8301,7 @@ mod reach_extent_tests {
             riding: BTreeMap::new(),
             rounds: BTreeMap::new(),
             noded: Vec::new(),
-            rulings: BTreeSet::new(),
+            turns: BTreeMap::new(),
             node_runs: Vec::new(),
             held: crate::delete::Held::WORLD,
             open: BTreeSet::new(),

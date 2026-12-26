@@ -699,3 +699,105 @@ fn a_lid_turned_less_than_the_resolution_ends_on_the_rounds_side() {
         }
     }
 }
+
+/// A lid that touches the round at the middle of its length and leans along it by `h` per mm drops
+/// 1e-8 into it over 10 mm at `h` 1e-9, where the round's two rulings stand 2.8e-4 to either side of the
+/// middle one, and misses it at the other end. No one line is the section there: the edge ends within
+/// the resolution of the section, or the replacement is refused by name.
+#[test]
+fn a_lid_that_leans_along_the_round_keeps_no_middle_line() {
+    use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
+    use scx_surface::Plane;
+
+    /// The resolution two places are told apart by.
+    const ZONE: f64 = 2e-5;
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let (mut kept, mut refused) = (0, 0);
+    for (sign, inside, net) in [
+        (1., false, false),
+        (-1., false, false),
+        (1., true, false),
+        (1., false, true),
+    ] {
+        let mut body = rounded(sign, inside, cx);
+        let (lid, top) = body
+            .faces()
+            .find_map(|f| {
+                let Surface::Plane(p) = f.surface() else {
+                    return None;
+                };
+                let (z, o) = (p.frame().z().as_vec(), p.frame().origin());
+                (z.z.abs() > 0.999 && (o.z - 10.).abs() < 1e-9).then_some((f.id(), z.z))
+            })
+            .unwrap();
+        if net {
+            body = scx_bodyq::nurbs_twin_of(&body, &[lid]).unwrap().body;
+        }
+        // Unturned and moved in by less than the resolution the old touch stands: not asked here.
+        let deep = [
+            (2e-12, 1e-3_f64),
+            (2e-12, -1e-3),
+            (2e-12, 0.),
+            (1e-8, 1e-3),
+            (1e-8, -1e-3),
+        ];
+        for (depth, m) in deep {
+            for h in [0_f64, 1e-12, 1e-9, -1e-9, 1e-8] {
+                let s = (1. + m * m).sqrt();
+                let up = 4. * s - depth;
+                let normal = V::new(h, sign * m, 1.);
+                let frame = Frame::new(P::new(0., -sign * 6., 6. + up), normal * top, V::X);
+                let with = [(lid, Surface::Plane(Plane::new(frame.unwrap())))];
+                let done = match scx_local::replace_faces(&body, &with, cx) {
+                    Ok(done) => done.body,
+                    Err(e) => {
+                        assert!(
+                            h.abs() > 1e-10,
+                            "{e:?} at {sign} {inside} {net} {depth} {m} {h}"
+                        );
+                        assert!(
+                            matches!(
+                                e,
+                                LocalError::Unsupported(LocalCause::Replace(
+                                    ReplaceUnsupported::Section { .. }
+                                ))
+                            ),
+                            "{e:?}"
+                        );
+                        refused += 1;
+                        continue;
+                    }
+                };
+                assert!(
+                    h.abs() < 1e-10,
+                    "kept at {sign} {inside} {net} {depth} {m} {h}"
+                );
+                kept += 1;
+                for x in [-10., 10.] {
+                    // The wall stands this far inside the round there, and leaves half this chord.
+                    let into = (h * x + depth) / s;
+                    let half = (into * (8. - into)).max(0.).sqrt();
+                    let foot =
+                        P::new(x, -sign * 6., 6.) + V::new(0., sign * m, 1.) * ((4. - into) / s);
+                    let along = V::new(0., 1., -sign * m) * (half / s);
+                    let end = done
+                        .vertices()
+                        .map(scx_brep::Vertex::point)
+                        .min_by(|a, b| a.distance(foot).total_cmp(&b.distance(foot)))
+                        .unwrap();
+                    let off = [foot + along, foot - along].map(|p| end.distance(p));
+                    let off = off[0].min(off[1]);
+                    assert!(
+                        off <= ZONE,
+                        "{off} off at {sign} {inside} {net} {depth} {m} {h} {x}"
+                    );
+                }
+                let check = scx_check::check(&done, cx, scx_check::Scope::Full).unwrap();
+                assert!(check.is_clean(), "{check:?}");
+            }
+        }
+    }
+    assert_eq!((kept, refused), (40, 60));
+}
