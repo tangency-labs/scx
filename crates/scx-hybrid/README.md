@@ -313,11 +313,11 @@ inside the true ball at the midpoint.
   when it exceeds the enclosing radius.
 - When a face resists exclusion, `distance_bounds_at` can still prove
   overlap. The same check runs once at the end for each boundary-free
-  ball lacking an anchor. The point query can use every face box. Before
-  the first query, verify them all against the sweep's trim rules. A
-  possibly clipped box disables this fallback. The shared budget pays
-  one unit per face and per use of a spline, sphere or procedural face
-  for this check, plus the usual point query and classification work.
+  ball lacking an anchor. Registration checks the trim domains once.
+  It rejects unproved procedural trims. An unproved spherical trim
+  disables the point fallback, preserving the original reason for an
+  unresolved span. The shared budget pays for point bounds and any
+  classification, alongside the sweep's own face exclusions.
 - A signed distance upper bound strictly below the contracted radius
   `r − e > 0` at the nominal centre proves the true ball at the midpoint
   contains material. This includes some cases with the centre outside.
@@ -347,9 +347,9 @@ cargo run -p scx-hybrid --example tool_motion -- target/flange.step
 | Target | Lateral shift | Evidence | Spans | Work units |
 | --- | ---: | --- | ---: | ---: |
 | Field | 0 mm | Separated through the 16 mm bore | 7 | 241,185 |
-| STEP | 0 mm | Separated | 7 | 17,331 |
+| STEP | 0 mm | Separated | 7 | 17,319 |
 | Field | 10 mm | Overlap of ball 0 at t = 0.5 | 1 | 24,341 |
-| STEP | 10 mm | Overlap of ball 0 at t = 0.5, no common point located | 1 | 11,057 |
+| STEP | 10 mm | Overlap of ball 0 at t = 0.5, no common point located | 1 | 11,045 |
 
 The motion tests also include a rolling offset ball. Both endpoints and
 the midpoint are clear, but at t = 0.25 a strict overlap is found. The

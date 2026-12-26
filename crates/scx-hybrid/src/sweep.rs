@@ -125,25 +125,6 @@ fn inspect(face: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<Option<Fa
     }))
 }
 
-// A point-distance refinement can read boxes for the entire body,
-// including faces after the first unresolved one. Apply the sweep's
-// trim checks before relying on any such classification or bound.
-fn boxes_covered(solid: &BrepSolid, budget: &mut Budget, stop: &Stop) -> Result<bool, Error> {
-    use scx_surface::Surface;
-    for face in solid.body().faces() {
-        charge(budget, stop, 1)?;
-        if face.bounding_box().is_none()
-            || (matches!(
-                face.surface(),
-                Surface::Nurbs(_) | Surface::Sphere(_) | Surface::Procedural(_)
-            ) && inspect(face, budget, stop)?.is_none())
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 /// The swept volume is a capsule, including both endpoint balls.
 #[derive(Clone, Copy, Debug)]
 pub struct BallSweep {

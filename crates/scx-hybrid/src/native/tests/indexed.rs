@@ -504,8 +504,8 @@ fn unverified_report_domain_still_charges_and_observes_cancel() -> Result<(), Er
 }
 
 #[test]
-fn motion_at_the_shortened_procedural_cap_stays_unresolved() -> Result<(), String> {
-    use crate::sweep::motion::{BallPath, Motion, Outcome, Pose, Rates, Reason, ToolBall};
+fn motion_requires_the_procedural_cap_to_pass_registration() -> Result<(), String> {
+    use crate::sweep::motion::{BallPath, Motion, Outcome, Pose, Rates, ToolBall};
     use scx_num::extent1d::Extent1d;
 
     struct Still(Frame);
@@ -530,30 +530,22 @@ fn motion_at_the_shortened_procedural_cap_stays_unresolved() -> Result<(), Strin
     let path = BallPath::new(&tool, &pose, Extent1d::point(0.).ok_or("parameter")?, 1)
         .map_err(|e| format!("{e:?}"))?;
     let stop = Stop::new();
-    let full = procedural_cap(10.)?;
-    let short = procedural_cap(4.999)?;
+    let full = BrepSolid::metered_only(procedural_cap(10.)?).map_err(|e| format!("{e:?}"))?;
+    let mut work = Budget::unlimited();
     let hit = path
-        .against_brep(&full, &mut Budget::new(1_000_000), &stop)
+        .against_brep(&full, &mut work, &stop)
         .map_err(|e| format!("{e:?}"))?;
     assert!(matches!(hit.outcome, Outcome::Overlap { .. }), "{hit:?}");
-    let mut work = Budget::unlimited();
-    let answer = path
-        .against_brep(&short, &mut work, &stop)
-        .map_err(|e| format!("{e:?}"))?;
-    assert!(
-        matches!(
-            answer.outcome,
-            Outcome::Unresolved {
-                reason: Reason::Boundary(_),
-                ..
-            }
-        ),
-        "{answer:?}"
-    );
-    let run = |n| path.against_brep(&short, &mut Budget::new(n), &stop);
-    assert_eq!(run(work.used()), Ok(answer));
+    let run = |n| path.against_brep(&full, &mut Budget::new(n), &stop);
+    assert_eq!(run(work.used()), Ok(hit));
     assert_eq!(run(work.used() - 1), Err(Error::Limit));
     stop.set();
     assert_eq!(run(work.used()), Err(Error::Cancelled));
+
+    // The same trim on a cap ending before the foot cannot register.
+    assert!(matches!(
+        BrepSolid::metered_only(procedural_cap(4.999)?),
+        Err(Error::Unsupported)
+    ));
     Ok(())
 }

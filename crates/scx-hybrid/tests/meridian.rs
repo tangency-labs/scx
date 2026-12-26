@@ -196,8 +196,10 @@ fn overlap_does_not_depend_on_a_later_unverified_face_box() -> Result<(), Error>
     );
     let tool = [ToolBall::new(Vec3::ZERO, radius)?];
     let pose = Extent1d::point(0.).ok_or(Error::Invalid)?;
-    let report =
-        BallPath::new(&tool, &Still(frame), pose, 1)?.against_brep(&body, &mut work, &stop)?;
+    let still = Still(frame);
+    let path = BallPath::new(&tool, &still, pose, 1)?;
+    let mut motion_work = Budget::unlimited();
+    let report = path.against_brep(&body, &mut motion_work, &stop)?;
     // The first failed exclusion is a different, earlier face. Refining
     // only that face would still ask distance_bounds_at about every box.
     let Outcome::Unresolved {
@@ -208,5 +210,10 @@ fn overlap_does_not_depend_on_a_later_unverified_face_box() -> Result<(), Error>
         return Err(Error::Defect);
     };
     assert_ne!(face, sphere.id());
+    let run = |n| path.against_brep(&body, &mut Budget::new(n), &stop);
+    assert_eq!(run(motion_work.used()), Ok(report));
+    assert_eq!(run(motion_work.used() - 1), Err(Error::Limit));
+    stop.set();
+    assert_eq!(run(motion_work.used()), Err(Error::Cancelled));
     Ok(())
 }
