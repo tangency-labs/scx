@@ -28,8 +28,10 @@ pub struct Global {
     pub delim: char,
     /// The record delimiter (`;` unless field 2 names another).
     pub rdelim: char,
-    /// Millimetres per model unit (fields 14 and 15).
-    pub unit_mm: f64,
+    /// Units flag (field 14), kept as text even if it is not a number.
+    pub unit_flag: String,
+    /// Units name (field 15), as decoded from the file.
+    pub unit_name: String,
     /// The minimum user-intended resolution (field 19), in model units.
     pub resolution: f64,
     /// The native system ID (field 5): the system that wrote the file.
@@ -38,6 +40,47 @@ pub struct Global {
     pub author: String,
     /// The author's organization (field 22); empty when the field is null.
     pub organization: String,
+}
+
+impl Global {
+    /// Millimetres per model unit, or `None` if the file does not establish a known scale.
+    /// A standard flag sets the scale on its own. Only flag 3 uses the units name.
+    #[must_use]
+    pub fn unit_mm(&self) -> Option<f64> {
+        const UNITS: &[(i64, &str, f64)] = &[
+            (1, "IN", 25.4),
+            (2, "MM", 1.0),
+            (4, "FT", 304.8),
+            (5, "MI", 1_609_344.0),
+            (6, "M", 1000.0),
+            (7, "KM", 1e6),
+            (8, "MIL", 0.0254),
+            (9, "UM", 1e-3),
+            (10, "CM", 10.0),
+            (11, "UIN", 2.54e-5),
+        ];
+        // IGES 5.3 §2.2.4.3.14 defaults an omitted flag to inches. Keep the
+        // actual field intact and consult the name only for an explicit 3.
+        let flag = if self.unit_flag.trim().is_empty() {
+            1
+        } else {
+            int(&self.unit_flag)?
+        };
+        let unit = if flag == 3 {
+            let name = self.unit_name.trim();
+            let symbol = if name.eq_ignore_ascii_case("INCH") {
+                "IN"
+            } else {
+                name
+            };
+            UNITS
+                .iter()
+                .find(|(_, s, _)| symbol.eq_ignore_ascii_case(s))
+        } else {
+            UNITS.iter().find(|(code, _, _)| *code == flag)
+        };
+        unit.map(|&(_, _, mm)| mm)
+    }
 }
 
 /// One directory entry and its parameters.
@@ -247,36 +290,13 @@ fn global_fields(g: &str) -> (char, char, Vec<String>) {
     (delim, rdelim, tokens(&rest, delim, rdelim))
 }
 
-/// Millimetres per unit of the global section's units flag and name.
-fn unit_mm(flag: i64, name: &str) -> f64 {
-    match flag {
-        1 => 25.4,
-        3 => match name.trim().to_ascii_uppercase().as_str() {
-            "IN" | "INCH" => 25.4,
-            "FT" => 304.8,
-            "M" => 1000.0,
-            "CM" => 10.0,
-            "UM" => 1e-3,
-            _ => 1.0,
-        },
-        4 => 304.8,
-        5 => 1_609_344.0,
-        6 => 1000.0,
-        7 => 1e6,
-        8 => 0.0254,
-        9 => 1e-3,
-        10 => 10.0,
-        11 => 2.54e-5,
-        _ => 1.0,
-    }
-}
-
 /// The 8-column field `i` of a directory line.
 fn de_field(s: &[char], i: usize) -> String {
     s.iter().skip(i * 8).take(8).collect()
 }
 
-/// Parses IGES text of at most `max_bytes` bytes.
+/// Parses IGES text of at most `max_bytes` bytes. Lengths stay in model units even when
+/// [`Global::unit_mm`] cannot resolve the scale.
 ///
 /// # Errors
 ///
@@ -351,7 +371,8 @@ pub fn read(text: &str, max_bytes: usize) -> Result<File, IgesError> {
     let global = Global {
         delim,
         rdelim,
-        unit_mm: unit_mm(int(field(14)).unwrap_or(2), field(15)),
+        unit_flag: field(14).to_owned(),
+        unit_name: field(15).to_owned(),
         resolution: num(field(19)).filter(|x| *x > 0.0).unwrap_or(1e-6),
         native_system: field(5).trim().to_owned(),
         author: field(21).trim().to_owned(),

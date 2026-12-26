@@ -219,7 +219,7 @@ fn analytic_solids_round_trip_to_their_closed_form_volumes() {
     }
 }
 
-/// An IGES file written entity by entity: global section in millimetres with resolution 1e-6.
+/// An IGES file written entity by entity. The defaults are millimetres and resolution 1e-6.
 #[derive(Default)]
 struct Iges {
     ents: Vec<(i64, i64, i64, String)>,
@@ -241,9 +241,14 @@ impl Iges {
         2 * self.ents.len() as i64 - 1
     }
     fn text(&self) -> String {
+        self.text_with_units("2,2HMM", "1.0E-6")
+    }
+    fn text_with_units(&self, units: &str, resolution: &str) -> String {
         let mut out = format!("{:<72}S{:>7}\n", "hand-written", 1);
-        let g = "1H,,1H;,4Htest,4Htest,4Htest,4Htest,32,38,6,308,15,4Htest,1.0,2,2HMM,1,1.0,\
-                 15H20261202.000000,1.0E-6,100.0;";
+        let g = format!(
+            "1H,,1H;,4Htest,4Htest,4Htest,4Htest,32,38,6,308,15,4Htest,1.0,{units},1,1.0,\
+             15H20261202.000000,{resolution},100.0;"
+        );
         let gl: Vec<char> = g.chars().collect();
         for (k, c) in gl.chunks(72).enumerate() {
             let c: String = c.iter().collect();
@@ -304,6 +309,105 @@ impl Iges {
             0,
             &Self::reals(&[a[0], a[1], a[2], b[0], b[1], b[2]]),
         )
+    }
+}
+
+#[test]
+fn standard_global_units_also_read_by_name() {
+    for (flag, name, mm) in [
+        ("1", "IN", 25.4),
+        ("1.", "inch", 25.4),
+        ("5", "MI", 1_609_344.0),
+        ("6", "M", 1000.0),
+        ("7", "KM", 1e6),
+        ("8", "MIL", 0.0254),
+        ("9", "UM", 1e-3),
+        ("10", "CM", 10.0),
+        ("11", "UIN", 2.54e-5),
+    ] {
+        for units in [format!("{flag},"), format!("3,{}H{name}", name.len())] {
+            let file = read(&square_file(1.0, &units), 1 << 20).unwrap();
+            assert_eq!(file.global.unit_mm(), Some(mm), "{units}");
+        }
+    }
+}
+
+fn square_file(s: f64, units: &str) -> String {
+    let mut f = Iges::default();
+    f.patch([[0.0; 3], [s, 0.0, 0.0], [0.0, s, 0.0], [s, s, 0.0]]);
+    f.text_with_units(units, "1.E-7")
+}
+
+fn check_square(tr: &scx_iges::Translated, accuracy: f64) {
+    let imp = run(|cx| scx_step::import(&tr.exchange, &ReadOptions::default(), cx)).unwrap();
+    assert!(tr.skipped.is_empty() && imp.unbuilt.is_empty());
+    assert_eq!(imp.built.len(), 1);
+    close(surface_area(&imp.built[0].body), 914.4 * 914.4, 1e-9);
+    assert_eq!(
+        imp.read.bodies[0].context.uncertainty,
+        scx_step::Uncertainty::Stated(accuracy)
+    );
+}
+
+#[test]
+fn global_units_scale_both_the_patch_and_its_resolution() {
+    // The exchange states at least 1e-5 mm, even for the finer millimetre file.
+    for (units, side, scale, accuracy) in [
+        (",", 36.0, 25.4, 1e-5),
+        (",2HMM", 36.0, 25.4, 1e-5),
+        ("2,2HMM", 914.4, 1.0, 1e-5),
+        ("3,2HMM", 914.4, 1.0, 1e-5),
+        ("4,2HFT", 3.0, 304.8, 3.048e-5),
+        ("3,2Hft", 3.0, 304.8, 3.048e-5),
+    ] {
+        let file = read(&square_file(side, units), 1 << 20).unwrap();
+        assert_eq!(file.global.unit_mm(), Some(scale));
+        assert_eq!(file.global.resolution, 1e-7);
+        let tr = to_step(&file).unwrap();
+        check_square(&tr, accuracy);
+        assert_eq!(scx_iges::to_step_with_scale(&file, 914.4).unwrap(), tr);
+    }
+}
+
+#[test]
+fn unknown_global_units_can_be_resolved_without_rereading() {
+    let text = square_file(1.0, "3,2HYD");
+    let file = read(&text, 1 << 20).unwrap();
+    assert_eq!(file.global.unit_flag, "3");
+    assert_eq!(file.global.unit_name, "YD");
+    assert_eq!(file.global.resolution, 1e-7);
+    assert_eq!(file.global.unit_mm(), None);
+    let err = to_step(&file).unwrap_err();
+    assert_eq!(
+        err,
+        IgesError::UnresolvedUnit {
+            flag: "3".into(),
+            name: "YD".into(),
+        }
+    );
+    assert!(err.to_string().contains("YD"));
+    assert_eq!(err.kind(), scx_num::error::ErrorKind::Refused);
+    assert_eq!(
+        run(|cx| import(&text, &ReadOptions::default(), cx)).unwrap_err(),
+        err
+    );
+    for scale in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(
+            scx_iges::to_step_with_scale(&file, scale).unwrap_err(),
+            IgesError::InvalidUnitScale
+        );
+    }
+    let tr = scx_iges::to_step_with_scale(&file, 914.4).unwrap();
+    check_square(&tr, 1e-7 * 914.4);
+    assert_eq!(to_step(&file).unwrap_err(), err);
+}
+
+#[test]
+fn invalid_flags_and_unnamed_custom_units_remain_unresolved() {
+    for units in ["3,", "0,2HMM", "12,2HFT", "X,2HMM", "2.5,2HMM"] {
+        let file = read(&square_file(1.0, units), 1 << 20).unwrap();
+        assert_eq!(file.global.unit_mm(), None, "{units}");
+        assert_eq!(to_step(&file).unwrap_err().name(), "iges_unresolved_unit");
     }
 }
 
@@ -1273,7 +1377,7 @@ fn an_empty_author_or_organization_is_a_null_global_field() {
     assert_eq!(f.global.author, "");
     assert_eq!(f.global.organization, "");
     assert_eq!(f.global.native_system, "Tester");
-    assert_eq!(f.global.unit_mm, 1.0);
+    assert_eq!(f.global.unit_mm(), Some(1.0));
     assert_eq!(f.global.resolution, 1e-6);
     // The body still reads back.
     assert_eq!(import_text(&empty).len(), 1);
