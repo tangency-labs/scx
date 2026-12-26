@@ -180,7 +180,7 @@ use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, RegionBooleanError, RegionOp, Segment};
-use scx_surface::Surface;
+use scx_surface::{Aim, CurveSurfaceHit, Surface, curve_surface_gap, intersect_curve};
 
 use crate::corner::BlendOptions;
 use crate::edge_reach::{Found, Framed, Piece};
@@ -5575,8 +5575,9 @@ impl Reached {
 
 /// Which solids of `piece` reach the edges `rim` of `body`: a solid is joined by a stretch of the rim,
 /// never by a point of it, so what is told does not hang on where an edge of either is split. Each edge
-/// of the rim is cut where an edge of the piece meets it. Between two cuts it lies on one face of the
-/// piece, or on none; along an edge of the piece the two are proved to run together.
+/// of the rim is cut where an edge of the piece or the surface of one of its faces meets it. Between two
+/// cuts it lies on one face of the piece, inside it, or on none, as its middle does; that it lies on a
+/// face is proved along all of the stretch, and so is that it runs along an edge.
 ///
 /// The work is `budget`'s, one for all of the rim.
 ///
@@ -5659,6 +5660,43 @@ fn at_rim(
                 }
             }
         }
+        for f in piece.faces() {
+            cx.stop
+                .check()
+                .map_err(|s| crate::carry_on::stopped(s.kind(), cx))?;
+            budget
+                .charge(1)
+                .map_err(|x| crate::carry_on::stopped(x.kind(), cx))?;
+            if let (Some(a), Some(b)) = (held, f.bounding_box())
+                && a.are_disjoint(&b, 0.0)
+            {
+                continue;
+            }
+            match face_hits((curve, interval), f, piece.resolution(), budget, cx)? {
+                Some(hits) => {
+                    for t in hits {
+                        cuts.push(t);
+                        // a touch inside the face, or where the rim goes through it
+                        match placed(piece, curve.point(t), support, budget, cx)? {
+                            Some(PointClass::On(Entity::Face(h))) => {
+                                got.unsure
+                                    .extend(piece.face(h).into_iter().flat_map(solids));
+                            }
+                            // an edge or a corner there is met above
+                            Some(_) => {}
+                            None => got.unread = true,
+                        }
+                    }
+                }
+                // no hits are told where the rim lies on the surface of a net: that is no doubt
+                None => {
+                    let reach = near(acc(g), f.accuracy().unwrap_or(Accuracy::ZERO));
+                    if !lies_on((curve, interval), f, reach, budget, cx)? {
+                        got.unread = true;
+                    }
+                }
+            }
+        }
         cuts.sort_by(f64::total_cmp);
         let zone = near(acc(g), Accuracy::ZERO);
         for (&lo, &hi) in cuts.iter().zip(cuts.iter().skip(1)) {
@@ -5673,8 +5711,18 @@ fn at_rim(
             }
             match placed(piece, p, support, budget, cx)? {
                 Some(PointClass::On(Entity::Face(f))) => {
-                    got.joined
-                        .extend(piece.face(f).into_iter().flat_map(solids));
+                    let Some(f) = piece.face(f) else { continue };
+                    let reach = near(acc(g), f.accuracy().unwrap_or(Accuracy::ZERO));
+                    let proved = match Extent1d::new(lo, hi) {
+                        Some(over) => lies_on((curve, &over), f, reach, budget, cx)?,
+                        None => false,
+                    };
+                    let of = if proved {
+                        &mut got.joined
+                    } else {
+                        &mut got.unsure
+                    };
+                    of.extend(solids(f));
                 }
                 Some(PointClass::On(Entity::Edge(e))) => {
                     got.unsure
@@ -5691,6 +5739,75 @@ fn at_rim(
         }
     }
     Ok(got)
+}
+
+/// Where the curve meets the surface of `face` over the face's box: its crossings and touches, and the ends
+/// of what lies on it. `None` where that is not told.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn face_hits(
+    (curve, over): (&Curve, &Extent1d),
+    face: scx_brep::Face<'_>,
+    res: scx_num::units::Resolution,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec<f64>>, InsertError> {
+    let Some(uv) = face.uv_box() else {
+        return Ok(None);
+    };
+    let hits = match intersect_curve(curve, over, face.surface(), &uv, res, budget, cx.stop) {
+        Ok(hits) => hits,
+        Err(e) if crate::carry_on::stops(e.kind()) => {
+            return Err(crate::carry_on::stopped(e.kind(), cx));
+        }
+        Err(_) => return Ok(None),
+    };
+    // a piece across the start of a closed curve's turn runs on past its range
+    let turn = core::f64::consts::TAU;
+    let within = |t: f64| {
+        let t = if t > over.max() && over.contains_value(t - turn, 0.0) {
+            t - turn
+        } else {
+            t
+        };
+        t.clamp(over.min(), over.max())
+    };
+    Ok(Some(
+        hits.into_iter()
+            .flat_map(|h| match h {
+                CurveSurfaceHit::Point { t, .. } => vec![within(t)],
+                CurveSurfaceHit::Overlap { t } => vec![within(t.min()), within(t.max())],
+            })
+            .collect(),
+    ))
+}
+
+/// Whether all of the curve over `over` is proved within `reach` of the surface of `face`.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn lies_on(
+    (curve, over): (&Curve, &Extent1d),
+    face: scx_brep::Face<'_>,
+    reach: f64,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    match curve_surface_gap(
+        curve,
+        over,
+        face.surface(),
+        Aim::near(reach),
+        budget,
+        cx.stop,
+    ) {
+        Ok(gap) => Ok(gap.upper() <= reach),
+        Err(e) if crate::carry_on::stops(e.kind()) => Err(crate::carry_on::stopped(e.kind(), cx)),
+        Err(_) => Ok(false),
+    }
 }
 
 /// The solid regions of `past`, a boss and what its sides hold below it past the round, with an end or
@@ -6468,6 +6585,38 @@ mod tests {
                 "{rim:?}"
             );
             assert_eq!(got.apart(&piece), None, "{rim:?}");
+        }
+    }
+
+    /// A solid whose face the rim passes through or touches, with no edge of it on the rim: through it is
+    /// joined though the middle of the rim is clear of it, a touch is not told though it is at the middle.
+    #[test]
+    fn a_face_the_rim_goes_through_or_touches_is_no_edge_s_matter() {
+        let first = || split_box([1.0, 3.0], [2.0, 4.0], [0.0, 1.0], &[]);
+        let bar = {
+            let doc = scx_brep::Document::default();
+            let mut plain = scx_brep::op::PlainCx::new();
+            let to = Frame::new(Point3::new(5.0, -1.0, 1.0), Vec3::Y, Vec3::X).unwrap();
+            let mm = Length::from_mm;
+            scx_make::cylinder(&to, mm(1.0), mm(2.0), &mut plain.cx(&doc))
+                .unwrap()
+                .body
+        };
+        let through = split_box([7.0, 8.0], [-1.0, 1.0], [-0.5, 1.0], &[]);
+        for (other, x, joins) in [(through, 7.5, true), (bar, 5.0, false)] {
+            for at in [&[][..], &[5.0], &[7.5], &[4.0, 6.5]] {
+                let (below, rim, top, piece) = over_a_mouth(at, &[first(), other.clone()]);
+                let doc = scx_brep::Document::default();
+                let mut plain = scx_brep::op::PlainCx::new();
+                let cx = plain.cx(&doc);
+                let mut budget = cx.budget();
+                let got = at_rim(&below, &rim, &piece, top, &mut budget, &cx).unwrap();
+                let other = solid_at(&piece, x);
+                assert_eq!(got.joined.contains(&other), joins, "{x} {at:?} {got:?}");
+                assert!(joins || got.unsure.contains(&other), "{x} {at:?} {got:?}");
+                let apart = got.apart(&piece);
+                assert_eq!(apart, joins.then(Vec::new), "{x} {at:?} {got:?}");
+            }
         }
     }
 
