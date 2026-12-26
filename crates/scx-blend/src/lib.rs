@@ -74,6 +74,10 @@
 //! patch made tangent to each round's cylinder and each face's plane, with the certificate
 //! of the normals' angle along every side and inside ([`SetbackFill::is_g1`]), and
 //! [`g1_scale`] is the scale search with that as its predicate, not proved monotone.
+//!
+//! Between faces (issue 610): [`blend_between`] rounds between two faces that share no edge.
+//! It takes the faces of each side ([`BetweenAsk`]) instead of an edge, fills the gap between
+//! two boss walls and gives a [`MadeBetween`] for each round, as [`blend`] gives a [`MadeFace`].
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
@@ -84,6 +88,7 @@ mod ball_ends;
 mod ball_filled;
 mod ball_seam;
 pub(crate) mod band_cut;
+mod between;
 mod blended_fans;
 mod capped_foot;
 mod carried;
@@ -234,6 +239,7 @@ mod wedge;
 mod whole_rim;
 
 pub use band_cut::BAND_CUT_BASIS;
+pub use between::{BetweenAsk, BetweenError, BlendedBetween, MadeBetween, blend_between};
 pub use capped_foot::{CappedFootError, FootPart};
 pub use carried::{
     BehindOther, CarriedFace, CarryError, LEAN, OtherTurns, SQUARE, behind_other, carried_faces,
