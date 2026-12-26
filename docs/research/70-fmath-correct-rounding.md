@@ -83,6 +83,43 @@ unless marked absolute.
 `sinh` and `tanh` state their error absolutely. The cost of cancellation then shows up as a
 fallback only where it happens.
 
+**12-26: `exp` has a fast path of its own.** It is that of `exp_rn` in Fushimi
+(<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`): the reduction
+`x = k ln(2)/4096 + r`, two tables of 64 entries (the second is every other entry of `EXP2_J`),
+a polynomial of degree 4, and a direct test of `lo` against half a gap less `2^-68`. `exp_core` stays
+for the hyperbolic functions, `exp_m1` and `powf`. `docs/06-licence-and-source.md` records the source.
+
+- **The last phase does not change.** `accurate::exp` takes the arguments that the rounding test
+  leaves, 3 in 100,000: 128 bits, and then 512. It is the same code as before.
+- **The end of the ladder is not reached.** V. Lefèvre and J.-M. Muller ("Worst Cases for Correct
+  Rounding of the Elementary Functions in Double Precision", ARITH-15, 2001, table 2 and property 1)
+  searched all doubles whose exponential does not underflow or overflow. An error below `2^-112` is
+  sufficient to round `e^x` correctly for `|x| >= 2^-30`, and `2^-157` for a smaller `|x|`. The 512-bit
+  phase resolves `2^-464`. If it did not decide, `ziv` would return its 512-bit value rounded, as for
+  every function; `an_undecided_value_ends_beside_its_halfway_point` in `big.rs` forces that.
+- **The time has a limit.** A call makes at most two evaluations, at 128 and at 512 bits, and their
+  cost is almost the same for each `x`. MEASURED 2026-12-26 on a Ryzen 9 3900X, off the repository, for
+  2,508 inputs over the domain and for the vendored worst cases, with both evaluations forced: at most
+  9.5 us on x86-64 and 33 us on `wasm32-wasip1`. Of the 1,000 worst cases, 995 are in `(-745, 709.78)`;
+  128 bits decide 551 of them and 512 bits the other 444. The function before had the same limit.
+- **What is proved.** `fast_exp_near_correct` in Fushimi's `rocq/theories/FastExp.v`: a value that the
+  path returns for a finite `x` is `e^x` rounded to nearest. That proof is about a copy of Fushimi's
+  Rust in Rocq. A second proof, in Rattle (<https://github.com/anthropics/rattle>), is about the text
+  here: <https://github.com/mattiasgronlund/scx-profs>, tag `exp-1`. It covers all functions of `exp.rs`
+  from `fast_exp` to `exp_edge`, on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64).
+  A script compares the two texts.
+- **What is not proved.** `accurate::exp` as it is here (the repository has a proof of a later text of
+  it), and the product without an FMA, `two_prod_split`, which wasm32 uses. Tests cover these parts.
+- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part exp --scx SCX`
+  compares the texts; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
+  Rattle, and its `README.md` says how to build it.
+- **What differs from Fushimi.** `fast_exp` counts its steps from `FROM`, because the Rattle proof needs a
+  count that is never negative. `exp` returns infinity at once above 709.7827.., the last `x` with a
+  finite result; Fushimi leaves `(709.7827.., 710)` to its slow phase.
+- **Seen.** The function before and this one agree bit for bit on 400 million random inputs on x86-64,
+  401 million on `x86-64-v3` and 202 million on `wasm32-wasip1`, and on the vendored worst cases.
+  The `exp` row of §6 is of the function before.
+
 ### 4.2 `ln`, `log2`, `log10`
 
 `split`'s reduced logarithm is within `2^-73.5` absolute plus `2^-100` relative everywhere. In the
@@ -193,6 +230,93 @@ branch in `inverse.rs` gives the proof. The worst-case counter-example was `y =
 
 Unscaled `hypot` roots, the common case, return `hi` straight after `rounds_to_hi`. Scaled roots
 and roots that fail the test go out of line. So `hypot` got cheaper.
+
+**12-26: `hypot` has a fast path of its own.** The table and the paragraph above are now about
+`hypot_rare`, the function before, which takes what the fast path leaves. The fast path is `hypot_dd` of
+Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`) without its scaling: the two
+squares with their errors, the square root of their sum, and one step of Newton's method on the exact
+remainder. A longer side in `[2^-90, 2^300]` needs no scaling, because its square and the error of the
+square are normal numbers. A shorter side whose square underflows loses less than the bound.
+`docs/06-licence-and-source.md` records the source.
+
+- **The bound and the test.** The root `h + l` is within `2^-65`. The test is `h + l (1 + 129 2^-18) == h`.
+  It fails for about 1 pair in 2,000. A root that is a double passes it.
+- **A side of 0.** The other side is the result at once, when it is in the range. The proof covers this.
+- **The last phase does not change.** `hypot_rare` has the text of the function before. It takes the pairs
+  that fail the test, the longer sides outside the range, the infinities and the NaNs. It also takes a shorter
+  side of at most `2^-60` of the longer one, because the test would fail there. First it makes the
+  double-double root of the table, and then it calls `accurate::hypot_exact`.
+- **The search always decides.** `accurate::hypot_exact` compares exact numbers (§5), so no pair is left,
+  and a midpoint goes to the even double.
+- **The time has a limit.** A call makes at most two double-double roots and one exact search in numbers of
+  320 bits. The search starts within one unit in the last place, and it makes at most four steps. The
+  slowest call seen, MEASURED 2026-12-26 on the vendored worst cases, takes 0.7 µs on x86-64 and 2.1 µs on
+  wasm32 (before: 0.7 µs and 2.2 µs). The function before had the same phases without the first root.
+- **What is proved.** A value that the fast path returns is the root rounded to nearest, ties to even. The
+  proof is in Rattle (<https://github.com/anthropics/rattle>), about the text here:
+  <https://github.com/mattiasgronlund/scx-profs>, tag `hypot-2`, folder `proofs/fmath_root`. It covers
+  `diagonal` and the fast path in `hypot`, on the targets where `two_prod_err` is a `mul_add` (x86-64,
+  aarch64). A script compares the two texts.
+- **What is not proved.** `hypot_rare` as it is here, with `accurate::hypot_exact` (the repository has a proof
+  of another exact search in its place), and the product without an FMA, `two_prod_split`, which wasm32
+  uses. Tests cover these parts.
+- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part hypot --scx SCX`
+  compares the texts; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
+  Rattle, and its `README.md` says how to build it.
+- **What differs from Fushimi.** `hypot_dd` scales each pair, and it adds the errors to the sum before it takes
+  the root. Its step of Newton's method is `rest / (2 root)`. Here the step is `rest (0.5 / root)`, as in
+  Rattle and CORE-MATH, so that the division does not wait for the rest.
+- **Seen.** The function before and this one agree bit for bit on 100 million random pairs on x86-64,
+  101 million on `x86-64-v3` and 52 million on `wasm32-wasip1`, and on the vendored worst cases. Of these
+  1,000 worst cases, 573 leave the fast path.
+- **Time.** Sides from -10 to 10 take 11 ns (before: 19 ns), and a side of 0 takes 2 ns (before: 3 ns). A pair
+  that the test leaves pays for both roots: 29 ns (before: 19 ns). A longer side outside the range costs up to
+  3 ns more than before, and a NaN or an infinity 1 to 2 ns more. For pairs of random bits, a call takes 9 ns
+  (before: 5 ns). The `hypot` row of §6 is of the function before.
+
+**12-26: `cbrt` has a fast path of its own also.** The two `cbrt` rows of the table are now about `cbrt_rare`,
+the function before, which takes what the new fast path leaves. The new path takes a start `y` for the root
+of `a = |x|` from the bits of `a`: a fit to the significand, times `2^(i/3)`. With `y^3 = a (1 + g)`, the root is
+`y (1 + g)^(-1/3)`, and four terms of the series give it. The function before rounds its start to 17 bits, so
+that the cube is exact. Here the start keeps all its bits, and the cube comes with its rounding error. Sizes in
+`[2^-290, 2^800]` need no scaling. The parts come from the function before, from Fushimi (commit `2a14f1be`)
+and through it from CORE-MATH; `docs/06-licence-and-source.md` records the source.
+
+- **The bound and the tests.** The start is within `2^-16.2`. The code measures it: a start with
+  `|y^3 - a| > 3 2^-16 a` is not used, and the proof needs nothing else about the start. Then `h + l` is within
+  `2^-65`. The rounding test is that of `hypot`, `h + l (1 + 129 2^-18) == h`. It fails for about 1 argument in
+  2,000. A root that is a double passes it. No argument was seen where the start is not good.
+- **The last phase does not change.** `cbrt_rare` has the text of the function before. It takes the arguments
+  that fail the test, the sizes outside the range with the subnormal numbers, the zeros, the infinities and
+  the NaNs. It uses the two rows of the table, and then it calls `accurate::cbrt_exact`.
+- **The search always decides.** `accurate::cbrt_exact` compares `x` with the exact cube of a midpoint. That cube
+  has at most 162 bits, and the numbers have 256. The two are never equal (§5), so no argument is left and no
+  published search is necessary.
+- **The time has a limit.** A call makes at most the fast path, the two roots of the table, and one exact
+  search. The search starts within one unit in the last place, and it makes at most four steps. The function
+  before had the same phases without the first one. The slowest call seen, MEASURED
+  2026-12-26 on the vendored worst cases: 0.4 µs on x86-64 and 1.1 µs on wasm32 (before: 0.4 µs and 1.0 µs).
+- **What is proved.** A value that the fast path returns is the root rounded to nearest. The proof is in Rattle
+  (<https://github.com/anthropics/rattle>), about the text here:
+  <https://github.com/mattiasgronlund/scx-profs>, tag `cbrt-2`, folder `proofs/fmath_root`. It covers
+  `cube_start`, `cube_root` and the fast path in `cbrt`, on the targets where `two_prod_err` is a `mul_add`
+  (x86-64, aarch64). A script compares the two texts.
+- **What is not proved.** `cbrt_rare` as it is here, with `accurate::cbrt_exact` (the repository has a proof of
+  another exact search in its place), and the product without an FMA, `two_prod_split`, which wasm32 uses.
+  Tests cover these parts. That the start is within `2^-16.2` is a measured value of the function before.
+- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part cbrt --scx SCX`
+  compares the texts of `cbrt` and `hypot`; it needs only Python. `proofs/check.sh RATTLE` checks the proof, as
+  for `hypot`.
+- **What differs from Fushimi.** `fast_cbrt` scales `a` to `[1, 8)`. It improves its start with one more step, and
+  then it takes two terms of the series, where the cube is within `2^-32`. Here there is no scaling and no
+  second step, and four terms are necessary.
+- **Seen.** The function before and this one agree bit for bit on 100 million random arguments on x86-64,
+  101 million on `x86-64-v3` and 52 million on `wasm32-wasip1`, and on the vendored worst cases. Of these
+  1,000 worst cases, 954 are exact cubes and 26 have a root beside a midpoint. 29 leave the fast path, and
+  the 26 reach the exact search.
+- **Time.** Arguments in `[-10, 10]` take 13 ns (before: 15 ns). An argument that the test leaves pays for the
+  roots of both paths: 48 ns (before: 36 ns). A size outside the range pays for one more test and a call. For
+  random bits, a call takes 19 ns (before: 17 ns). The `cbrt` row of §6 is of the function before.
 
 ### 4.6 `powi`, `powf`
 

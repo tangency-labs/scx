@@ -184,6 +184,32 @@ fn two_prod_split(a: f64, b: f64) -> (f64, f64) {
     (p, e + 0.0)
 }
 
+/// `a * b - p` exactly, for `p = fl(a * b)` and factors that [`split_is_exact`] takes: the
+/// error of [`two_prod`] without its test of the range, for callers whose factors are known
+/// to lie in it (`fmath`'s `exp`, all in `[2^-1, 2^2]`). One `mul_add` on the targets where
+/// [`two_prod`] takes it, else [`two_prod_split`].
+#[inline]
+#[must_use]
+pub(crate) fn two_prod_err(a: f64, b: f64, p: f64) -> f64 {
+    #[cfg(any(
+        target_feature = "fma",
+        target_arch = "aarch64",
+        target_arch = "x86_64"
+    ))]
+    {
+        fma(a, b, -p)
+    }
+    #[cfg(not(any(
+        target_feature = "fma",
+        target_arch = "aarch64",
+        target_arch = "x86_64"
+    )))]
+    {
+        let _ = p; // `two_prod_split` makes the same product again
+        two_prod_split(a, b).1
+    }
+}
+
 /// Whether `q` is `w p` exactly. The residual of a product is itself exact only clear of
 /// underflow, so a smaller product that is not zero by a zero factor is not shown to be.
 #[must_use]
@@ -275,6 +301,7 @@ mod tests {
                 (f.0.to_bits(), f.1.to_bits()),
                 "{a:e} {b:e}: {s:?} against {f:?}"
             );
+            assert_eq!(two_prod_err(a, b, f.0).to_bits(), f.1.to_bits());
         }
     }
 

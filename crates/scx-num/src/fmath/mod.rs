@@ -24,6 +24,8 @@
 //! `cos`, `acos` and `cbrt` keep a plain-double fast path ahead of the double-double,
 //! tested the same way. `docs/research/70-fmath-correct-rounding.md` holds the design
 //! and each bound's proof.
+//! `hypot` keeps a shorter double-double root ahead of its double-double one, tested the same way.
+//! `cbrt` keeps a second plain-double fast path, without scaling, ahead of its first.
 //!
 //! Depends on nothing in the crate but [`crate::eft`], so the two can move to a crate of
 //! their own.
@@ -96,6 +98,12 @@
 //! `sin_cos` 397 to 356, `asin` 309 to 317, `acos` 278 to 270, `atan` 196 to 206, `atan2`
 //! 294 to 305, `sinh` 215 to 238, `cosh` 199 to 216, `tanh` 224 to 244, `cbrt` 123 to
 //! 114, `hypot` 188 to 179, `powf` 444 to 466, `powi` 351 to 368.
+//!
+//! `exp` has had a fast path of its own since. MEASURED 2026-12-26, off the repository, on a
+//! Ryzen 9 3900X, one core pinned, 4,096 random inputs in `[-10, 10]`, before and after:
+//! independent calls 18.7 to 11.8 ns and dependent calls 32.4 to 17.7 ns on the default x86-64
+//! target, 27.1 to 15.1 ns and 37.0 to 21.9 ns on `wasm32-wasip1`. No call takes more than
+//! about 10 us on x86-64 and 33 us on wasm32 (research note 70, section 4.1).
 //!
 //! The default x86-64 target has no fused multiply-add instruction, so every
 //! [`crate::eft::two_prod`] is a call to a library `fma`: on `x86_64-unknown-linux-gnu`,
