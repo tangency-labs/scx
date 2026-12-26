@@ -589,6 +589,7 @@ mod still_ball;
 mod strip_below_resolution;
 mod strip_beside_round;
 mod strip_lift_recorded;
+mod strip_round_past_mitre;
 mod strip_step;
 mod sub_reach;
 mod swallowed;
