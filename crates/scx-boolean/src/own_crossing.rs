@@ -1599,8 +1599,12 @@ impl<'a> Leaning<'a> {
                     [interval.min(), interval.max()]
                 };
                 // The line may start far off: its points, and the parameters stored on it, are then
-                // coarser than the frames.
-                let slack = slack + grain(line, [ends[0], ends[1], interval.min(), interval.max()]);
+                // coarser than the frames. That leaves a seam unread and lets none in: what is read is
+                // asked with `slack` alone, and the pair is left where `haze` could change an answer.
+                let haze = grain(line, [ends[0], ends[1], interval.min(), interval.max()]);
+                if 2.0 * haze > reach {
+                    return Ok(None);
+                }
                 let height = |t: f64| {
                     off(other, other.frame().origin(), line.point(t)) - other.radius().mm()
                 };
@@ -1610,20 +1614,29 @@ impl<'a> Leaning<'a> {
                     normal(wall, p).cross(normal(other, p)).length()
                 };
                 let part = reach * ((r.recip() - q.recip()).abs() + reach / (r * q));
-                let clear = |t: f64| height(t).abs() > reach * (turn(t) + part).min(1.0) + slack;
+                let bar = |t: f64| reach * (turn(t) + part).min(1.0) + slack;
+                let clear = |t: f64| height(t).abs() > bar(t);
+                let doubtful = |t: f64, by: f64| (height(t).abs() - bar(t)).abs() <= by;
                 // PF9121: by the axes' common normal and within the reach of the other wall, with no place
                 // of the wall within four reaches of the line on the other: no branch is near it.
-                let between = |t: f64| {
+                let between = |t: f64, slack: f64| {
                     let steep = turn(t) + 4.0 * reach * (r.recip() + q.recip());
                     height(t).abs() > 4.0 * reach * steep.min(1.0) + slack
                 };
                 let (lo, hi) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
                 let foot = nearest(line, other).filter(|&t| lo < t && t < hi);
-                let near = |t: f64| height(t).abs() <= reach + slack;
+                let near = |t: f64, haze: f64| height(t).abs() <= reach + slack - haze;
                 // read by the line's closest point, and only where rounding leaves no doubt of it
-                let parted = foot
-                    .filter(|&t| self.common && near(t) && between(t))
-                    .and_then(|t| Dip::at(line, wall, other, t).resolved(slack, reach));
+                let by = nearest(line, other).map_or(0.5 * (lo + hi), |t| t.clamp(lo, hi));
+                let dip = Dip::at(line, wall, other, by);
+                let sure = |haze: f64| {
+                    foot.filter(|&t| self.common && near(t, haze) && between(t, slack + haze))
+                        .and_then(|_| dip.resolved(slack + haze, reach))
+                };
+                let parted = sure(0.0);
+                if parted.is_some() && sure(haze).is_none() {
+                    return Ok(None);
+                }
                 let from = normal(wall, line.origin()).cross(common).length();
                 if parted.is_none() && from * wall.radius().mm() <= near_node {
                     return Ok(None);
@@ -1631,22 +1644,31 @@ impl<'a> Leaning<'a> {
                 if !(parted.is_some() || self.slight) {
                     continue;
                 }
-                if !ends.into_iter().chain(foot).any(near) {
+                let comes_near = |haze: f64| ends.into_iter().chain(foot).any(|t| near(t, haze));
+                if !comes_near(0.0) {
                     continue;
+                }
+                if !comes_near(haze) {
+                    return Ok(None);
                 }
                 let met = match parted {
                     Some(Met::At(roots)) => Some(roots),
-                    Some(Met::Nowhere) => None,
-                    None => {
-                        let by = nearest(line, other).map_or(0.5 * (lo + hi), |t| t.clamp(lo, hi));
-                        Dip::at(line, wall, other, by).roots()
+                    Some(Met::Nowhere) => {
+                        if ends.into_iter().any(|t| doubtful(t, haze)) {
+                            return Ok(None);
+                        }
+                        if ends.into_iter().all(clear) {
+                            found.push((side, ed.id(), ed.ends().to_vec(), Vec::new()));
+                        }
+                        continue;
                     }
+                    None => dip.roots(),
                 };
                 let Some(roots) = met else {
-                    if parted.is_some() && ends.into_iter().all(clear) {
-                        found.push((side, ed.id(), ed.ends().to_vec(), Vec::new()));
-                    }
                     continue;
+                };
+                let Some(moved) = dip.strays(haze).filter(|m| 2.0 * m <= reach) else {
+                    return Ok(None);
                 };
                 // An end that is not apart is the crossing the section runs to from there, where the
                 // line stays by the section on the way (read at quarters of it): the first of the two
@@ -1656,6 +1678,21 @@ impl<'a> Leaning<'a> {
                         .iter()
                         .all(|x| !clear(end + (root - end) * x))
                 };
+                // every place asked below, a crossing's own move along the lean counted
+                let quarters = |end: f64| {
+                    roots
+                        .into_iter()
+                        .flat_map(move |t| [0.25, 0.5, 0.75].map(|x| end + (t - end) * x))
+                };
+                let asked = [interval.min(), interval.max(), lo, hi].into_iter().chain(
+                    [lo, hi]
+                        .into_iter()
+                        .filter(|&t| !clear(t))
+                        .flat_map(quarters),
+                );
+                if asked.into_iter().any(|t| doubtful(t, haze + angle * moved)) {
+                    return Ok(None);
+                }
                 let at_end = [lo, hi].map(|end| {
                     if clear(end) {
                         return None;
@@ -1671,6 +1708,17 @@ impl<'a> Leaning<'a> {
                 });
                 if matches!(at_end, [Some(x), Some(y)] if x == y) {
                     continue;
+                }
+                let speed = line.direction().length();
+                let stops = [lo, hi, interval.min(), interval.max()];
+                let on_a_stop = |t: f64| stops.iter().any(|s| (t - s).abs() * speed <= haze);
+                let kept = |i: usize| !at_end.contains(&Some(i));
+                if roots
+                    .into_iter()
+                    .enumerate()
+                    .any(|(i, t)| kept(i) && on_a_stop(t))
+                {
+                    return Ok(None);
                 }
                 let at: Vec<f64> = roots
                     .into_iter()
@@ -1716,6 +1764,9 @@ struct Dip {
     /// The sine of the axes' angle, and the cylinder's radius.
     sine: f64,
     q: f64,
+    /// The wall's radius, and how far its axis stands from the cylinder's at `by`.
+    r: f64,
+    apart: f64,
 }
 
 /// Where a line surely crosses a cylinder ([`Dip::resolved`]).
@@ -1751,6 +1802,8 @@ impl Dip {
             along: l.direction().dot(z),
             sine: z.cross(zc).length(),
             q,
+            r,
+            apart: v.length(),
         }
     }
 
@@ -1762,6 +1815,25 @@ impl Dip {
         let m = -(b + root.copysign(b));
         let [x, y] = [m / a, c / m].map(|h| self.by + h / self.along);
         (x.is_finite() && y.is_finite() && x != y).then_some([x.min(y), x.max(y)])
+    }
+
+    /// How far a crossing moves where the line's own points and parameters are off by `haze` and the
+    /// walls stay ([`grain`]); `None` where the line may then not cross. The line is read on its wall:
+    /// `haze` turns it round the axis by `haze / r`, and slides the places told on it.
+    fn strays(&self, haze: f64) -> Option<f64> {
+        let Self {
+            a,
+            b,
+            c,
+            sine,
+            r,
+            apart,
+            ..
+        } = *self;
+        let (foot, off) = (b.abs() / a, haze / sine);
+        let w = foot * foot - c / a;
+        let e = off * (2.0 * foot + off) + 2.0 * haze * (apart / a + r);
+        (w > e).then(|| off + e / (w.sqrt() + (w - e).sqrt()) + haze)
     }
 
     /// [`Self::roots`] where rounding moves neither by more than half of `reach` (two readings of one

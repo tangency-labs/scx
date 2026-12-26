@@ -555,3 +555,67 @@ fn a_seam_told_by_coarse_parameters_is_not_read() {
         }
     }
 }
+
+/// Two rods of radius 2 through one point, their axes 0.008 apart in direction, the upright one's seam
+/// 0.008 to the side of their common normal: it dips 1.6e-5 into the other's wall, past the reach, and
+/// crosses it at heights of -3.2e-5 and 2. That is for the ordinary reading, and stays so when the seam
+/// is written from so far that its own rounding is as large as the dip. At 0.0069 the dip is 1.2e-5, and
+/// a rounding of 4e-6, under half the reach, would do.
+#[test]
+fn a_seam_dipping_past_the_reach_is_not_let_in_by_coarse_parameters() {
+    let doc = Document::default();
+    let mut read = Vec::new();
+    let far: [(f64, f64); 5] = [
+        (0.008, 16.0),
+        (0.008, 274_877_906_944.0),
+        (0.008, 2_199_023_255_552.0),
+        (0.0069, 16.0),
+        (0.0069, 2_147_483_648.0),
+    ];
+    for (s, h) in far {
+        let c = (1.0 - s * s).sqrt();
+        let made = |o: [f64; 3], z: Vec3, x: Vec3, h: f64| {
+            let f = Frame::new(pt(o), z, x).unwrap();
+            cylinder(&f, Length::from_mm(2.0), Length::from_mm(h), &doc).unwrap()
+        };
+        let to_seam = Vec3::new(s, (4.0 - s * s).sqrt(), 0.0);
+        let up = made(
+            [0.0, 0.0, -16.0],
+            Vec3::new(0.0, 0.0, 1.0),
+            to_seam / 2.0,
+            32.0,
+        );
+        let leaning = made(
+            [-20.0 * s, 0.0, -20.0 * c],
+            Vec3::new(s, 0.0, c),
+            Vec3::new(1.0, 0.0, 0.0),
+            40.0,
+        );
+        let seam = ruling(&up.body, |s| matches!(s, Surface::Cylinder(_)));
+        let a = seams_from_afar(&up.body, h - 16.0).unwrap();
+        for (ops, side) in [
+            (
+                Operands {
+                    a: &a,
+                    b: &leaning.body,
+                },
+                Side::A,
+            ),
+            (
+                Operands {
+                    a: &leaning.body,
+                    b: &a,
+                },
+                Side::B,
+            ),
+        ] {
+            let pairs = face_pairs(ops, &Stop::new()).unwrap();
+            let mut budget = Budget::unlimited();
+            let got = OwnCrossings::of(ops, &pairs, true, &mut budget, &Stop::new()).unwrap();
+            if let Some(ts) = got.pierced(side, seam, leaning.faces.wall) {
+                read.push((s, h, side, ts.to_vec()));
+            }
+        }
+    }
+    assert!(read.is_empty(), "{read:?}");
+}
