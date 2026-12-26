@@ -12,6 +12,7 @@ use crate::OffsetDefect;
 use scx_brep::{EdgeId, EdgeShape, FaceSide, op::Report};
 use scx_curve::Curve;
 use scx_local::blend::{Identified, Recognised};
+use scx_num::interval::Ivl;
 use scx_num::{extent1d::Extent1d, extent3d::Extent3d};
 use std::collections::BTreeMap;
 
@@ -37,12 +38,7 @@ fn wall(s: &Surface, n: Vec3) -> bool {
 // end. Enclose its actual height along the slide. Allow the whole
 // torus regardless of where the periodic parameter seams lie.
 fn bottom(f: scx_brep::Face<'_>, n: Vec3, zone: f64) -> Option<f64> {
-    use scx_num::interval::Ivl;
-    let dot = |p: Vec3| {
-        Ivl::from(p.x) * Ivl::from(n.x)
-            + Ivl::from(p.y) * Ivl::from(n.y)
-            + Ivl::from(p.z) * Ivl::from(n.z)
-    };
+    let dot = |p: Vec3| projection(p, n);
     let range = match f.surface() {
         Surface::Plane(_) => f.surface().range_along(n, f.uv_box()?)?,
         Surface::Torus(t) => {
@@ -57,10 +53,37 @@ fn bottom(f: scx_brep::Face<'_>, n: Vec3, zone: f64) -> Option<f64> {
         _ => return None,
     };
     let error = f.rim_accuracy().map_or(0., |r| r.length().mm());
-    let pad = (Ivl::from(error) + Ivl::from(zone))
-        * (Ivl::from(n.x.abs()) + Ivl::from(n.y.abs()) + Ivl::from(n.z.abs()));
-    let bound = range - pad;
+    let bound = range - margin(n, error, zone);
     bound.is_finite().then_some(bound.lo)
+}
+
+fn projection(p: Vec3, n: Vec3) -> Ivl {
+    Ivl::from(p.x) * Ivl::from(n.x)
+        + Ivl::from(p.y) * Ivl::from(n.y)
+        + Ivl::from(p.z) * Ivl::from(n.z)
+}
+
+// Project the same coordinate margins as the world box.
+fn margin(n: Vec3, error: f64, zone: f64) -> Ivl {
+    (Ivl::from(error) + Ivl::from(zone))
+        * (Ivl::from(n.x.abs()) + Ivl::from(n.y.abs()) + Ivl::from(n.z.abs()))
+}
+
+// A line across a wide, tilted base can have box corners above
+// the moving end. Enclose the full trimmed line, not just its vertices.
+fn line_below(e: scx_brep::Edge<'_>, n: Vec3, cut: f64, zone: f64) -> bool {
+    let EdgeShape::Curve {
+        curve: Curve::Line(l),
+        interval,
+    } = e.shape()
+    else {
+        return false;
+    };
+    let error = e.accuracy().map_or(0., |r| r.acc.length().mm());
+    let height = projection(l.origin().to_vec(), n)
+        + projection(l.direction(), n) * Ivl::new(interval.min(), interval.max())
+        + margin(n, error, zone);
+    height.is_finite() && height.hi < cut
 }
 
 fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Band> {
@@ -107,6 +130,7 @@ fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Ba
                 .corners()
                 .iter()
                 .any(|p| p.to_vec().dot(n) >= cut)
+            && bottom(f, -n, zone).is_none_or(|h| -h >= cut)
         {
             return None;
         }
@@ -127,6 +151,7 @@ fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Ba
                     .corners()
                     .iter()
                     .any(|p| p.to_vec().dot(n) >= cut)
+                    && !line_below(e, n, cut, zone)
                 {
                     return None;
                 }

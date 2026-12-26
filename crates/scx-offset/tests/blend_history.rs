@@ -392,3 +392,61 @@ fn the_box_of_an_oblique_end_can_overlap_the_far_rim() {
         }
     }
 }
+
+#[test]
+fn a_wide_oblique_plate_slides_clear_of_its_base_and_straight_edges() {
+    use std::f64::consts::PI;
+    let doc = Document::default();
+    let mut maker = scx_brep::op::PlainCx::new();
+    let cx = &mut maker.cx(&doc);
+    let n = Vec3::new(0.6, 0., 0.8);
+    let x = Vec3::new(0.8, 0., -0.6);
+    let frame = Frame::new(Point3::new(-40., -50., 30.), n, x).unwrap();
+    let stock = scx_make::block(&frame, [mm(100.), mm(100.), mm(16.)], cx)
+        .unwrap()
+        .body;
+    let axis = Frame::new(Point3::new(-3., 0., -4.), n, x).unwrap();
+    let tool = scx_make::cylinder(&axis, mm(3.), mm(30.), cx).unwrap().body;
+    let plate = scx_boolean::boolean(&stock, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let wall = plate
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let edges = between(&plate, facing(&plate, n), wall);
+    let (b, rounds) = blend(&plate, edges, Size::Radius(mm(1.)), cx);
+    let [rim] = rounds.as_slice() else {
+        panic!("one bore rim")
+    };
+    let top = facing(&b, n);
+    let base = facing(&b, -n);
+    let area = 10000. - 9. * PI;
+    // At the mouth of the bore the missing quarter-circle complement
+    // lies inside the radius-four contact circle.
+    let loss = 2. * PI * (4. * (1. - PI / 4.) - 1. / 6.);
+    holds(&b, 16. * area - loss, cx);
+    for ids in [[top, *rim], [*rim, top]] {
+        let prep = direct::prepare(&b, &ids, cx).unwrap();
+        for dz in [-16., -15.] {
+            assert!(prep.apply(Motion::Translate(n * dz), cx).is_err());
+        }
+        for dz in [-2., 0.5] {
+            let by = Motion::Translate(n * dz);
+            for out in [
+                direct::move_faces(&b, &ids, by, cx).unwrap(),
+                prep.apply(by, cx).unwrap(),
+            ] {
+                holds(&out.body, (16. + dz) * area - loss, cx);
+                for f in b.faces() {
+                    assert_eq!(one(&out.changes, f.id()), f.id());
+                }
+                assert_eq!(
+                    b.face(base).unwrap().surface(),
+                    out.body.face(base).unwrap().surface()
+                );
+            }
+        }
+    }
+}
