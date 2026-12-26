@@ -642,8 +642,9 @@ fn read(
             },
         })
     };
-    // the feet on the edge's own surfaces, run on: right all along the edge where no smooth edge onto
-    // another comes between it and them, whatever is known of the section past them
+    // the feet on the edge's own surfaces, run on: right all along a line or an arc where no smooth edge
+    // onto another comes between it and them, whatever is known of the section past them; any other edge
+    // is asked at its middle alone
     let own = Own::read(body, e, Some(along), d, budget, stop)?;
     let mut past = false;
     let mut second = None;

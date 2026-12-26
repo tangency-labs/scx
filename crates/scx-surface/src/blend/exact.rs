@@ -1071,7 +1071,7 @@ impl SectionMotion {
 
     /// Whether the motion takes `surface` onto itself by `near`, a point by it, to rounding at the
     /// scale of what turns there: the surface's size and how far `near` is from the axis, wherever in
-    /// space both are. Far out the coordinates' own rounding comes to it.
+    /// space both are. `false` where that is not told.
     #[must_use]
     pub fn holds(&self, surface: &Surface, near: Point3) -> bool {
         let Some((kind, size)) = kind(surface) else {
@@ -1090,13 +1090,13 @@ impl SectionMotion {
             (Self::Along(_), _) => false,
             (Self::About(_, a), Kind::Plane { n }) => parallel(n, a),
             (Self::About(o, a), Kind::Sphere { c, .. }) => {
-                about_moves(o, a, c) <= size_held(o, a, size, near)
+                turn_holds(o, a, c - o, (c - o).length(), size, near)
             }
             // its axis where it passes `near`, not at its own origin, which may be far along it
             (Self::About(o, a), Kind::Axial { o: o1, a: a1, .. }) => {
-                parallel(a1, a)
-                    && about_moves(o, a, o1 + a1 * (near - o1).dot(a1))
-                        <= size_held(o, a, size, near)
+                let along = a1 * (near - o1).dot(a1);
+                let run = (o1 - o).length().max((near - o1).length());
+                parallel(a1, a) && turn_holds(o, a, (o1 - o) + along, run, size, near)
             }
         }
     }
@@ -1128,16 +1128,16 @@ fn analytic_foot(s: &Surface, p: Point3) -> Option<Foot<Point2>> {
     }
 }
 
-/// How far the turn about the line through `o` along the unit `a` takes `c` off itself: at the most by
-/// half a turn, twice its distance from the line.
-fn about_moves(o: Point3, a: Vec3, c: Point3) -> f64 {
-    2.0 * off_line(c, o, a)
-}
-
-/// How far a surface of `size` may be taken off itself by that turn near `near`.
-fn size_held(o: Point3, a: Vec3, size: f64, near: Point3) -> f64 {
-    ROUNDING * (size + off_line(near, o, a))
-        + 16.0 * f64::EPSILON * near.max_dimension().max(o.max_dimension())
+/// Whether the turn about the line through `o` along the unit `a` takes a surface of `size` onto itself by
+/// `near`, its centre there `d` from `o`: half a turn, the most, moves that by twice its distance
+/// from the line, and this with what is not known of it is within rounding of the surface's size and of how
+/// far `near` is from the axis. Only differences of points come in, each good to the last bit of itself,
+/// so where the points lie does not matter. `run` is the longest of the differences `d` was made of; what its
+/// arithmetic rounds is under sixteen last bits of that.
+fn turn_holds(o: Point3, a: Vec3, d: Vec3, run: f64, size: f64, near: Point3) -> bool {
+    let off = |d: Vec3| (d - a * d.dot(a)).length();
+    let unknown = 16.0 * f64::EPSILON * run;
+    2.0 * off(d) + unknown <= ROUNDING * (size + off(near - o))
 }
 
 fn parallel(a: Vec3, b: Vec3) -> bool {
@@ -1911,10 +1911,10 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
 
     /// A turn is held by how far it takes a surface off itself, wherever in space: a ball of 5 with its
-    /// centre 1/1024 off the axis is taken 1/512 off itself, at the origin and `2^30` out.
+    /// centre 1/1024 off the axis is taken 1/512 off itself, at the origin and `2^40` out.
     #[test]
     fn a_turn_off_a_ball_s_centre_is_not_its_own_however_far_out() {
-        for h in [0.0, 1024.0, fmath::powi(2.0, 30)] {
+        for h in [0.0, 1024.0, fmath::powi(2.0, 30), fmath::powi(2.0, 40)] {
             let turn = SectionMotion::About(Point3::new(h, 0.0, 0.0), Vec3::Z);
             let ball = |x: f64| {
                 let frame = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();

@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Whether a chamfer's foot, measured on its own face's surface run on, has passed a smooth edge
-//! onto another surface anywhere along the picked edge (rows `PF9530`, `PF9531`, review 1319R).
+//! onto another surface along the picked edge (rows `PF9530`, `PF9531`, review 1319R).
 //!
 //! The offsets of a distance and an angle are those of the edge's own two surfaces. They are the
 //! chamfer asked at every station whose feet stand on those surfaces, and another chamfer at one whose
@@ -16,10 +16,11 @@
 //!
 //! The strip is bounded by the surfaces square to the section at the edge and at the foot (planes
 //! along a line, balls about a point of a circle's axis) and by the edge's ends. Beside any other
-//! edge it is looked at in the plane at the edge's middle alone.
+//! edge, neither a line nor a circle's arc, it is looked at in the plane at the edge's middle alone: a
+//! transition that comes under the foot at another station only is not seen there.
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
-use scx_curve::{Curve, Property};
+use scx_curve::{Curve, Property, Zero};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -60,6 +61,22 @@ impl Bound {
             Self::Plane(o, n) => (x - o).dot(n),
             Self::Ball(c, r, way) => way * ((x - c).length() - r),
         }
+    }
+
+    /// Itself moved by `near` into the strip, which it is above zero on the side `way` of, with that
+    /// side; `None` for a ball drawn in to nothing.
+    fn drawn(&self, near: f64, way: f64) -> Option<(Self, f64)> {
+        let by = way * near;
+        Some(match *self {
+            Self::Plane(o, n) => (Self::Plane(o + n * by, n), way),
+            Self::Ball(c, r, out) => {
+                let r = r + out * by;
+                if r <= 0.0 {
+                    return None;
+                }
+                (Self::Ball(c, r, out), way)
+            }
+        })
     }
 
     fn property(&self) -> Option<Property> {
@@ -150,7 +167,8 @@ impl Own {
     }
 
     /// Whether a smooth edge onto another surface comes between the edge and a foot of `feet`, on
-    /// either side, or whether it does is not told.
+    /// either side, or whether it does is not told: all along a line or a circle's arc, at the middle
+    /// alone of any other edge.
     pub(crate) fn crossed(
         &self,
         body: &Brep,
@@ -252,76 +270,127 @@ impl Own {
         Bound::Plane(q, t)
     }
 
-    /// Whether `curve` over `over` comes between the bounds and the edge's ends; `true` where a
-    /// search of it gives no answer.
+    /// Whether `curve` over `over` comes into the strip, more than sixteen zones inside each bound and
+    /// each end of the edge; `true` where that is not told.
+    ///
+    /// The curve is cut where it meets the *drawn in* bounds, the ones it is then held against, so
+    /// that between two cuts it is on one side of each and one point tells which, however its
+    /// parameter runs.
     fn enters(
         &self,
         curve: &Curve,
         over: Extent1d,
-        ([start, foot], far): (&[Bound; 2], f64),
+        (bounds, far): (&[Bound; 2], f64),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, InsertError> {
         let near = 16.0 * self.tol;
-        let within = |x: Point3| start.value(x) > near && foot.value(x) < -near;
-        let square = self.x.cross(self.y);
-        let mut met = vec![start.property(), foot.property()];
+        let [start, foot] = bounds;
+        // each above zero inside the strip
+        let mut inside = Vec::with_capacity(4);
+        for bound in [start.drawn(near, 1.0), foot.drawn(near, -1.0)] {
+            match bound {
+                Some(b) => inside.push(b),
+                // a ball drawn in to nothing: no point is inside it
+                None => return Ok(false),
+            }
+        }
         match self.course {
-            Course::Line(d, ends) => {
-                met.extend(ends.map(|s| Bound::Plane(self.p + d * s, d).property()));
+            Course::Line(d, [lo, hi]) => {
+                inside.push((Bound::Plane(self.p + d * (lo + near), d), 1.0));
+                inside.push((Bound::Plane(self.p + d * (hi - near), d), -1.0));
             }
-            Course::Turn(o, a, Some(ends)) => {
-                met.extend(ends.map(|s| Bound::Plane(o, self.round(o, a, s)[1]).property()));
-            }
-            Course::Turn(_, _, None) => {}
-            Course::Other => met = vec![Bound::Plane(self.p, square).property()],
+            // by the angle, as its two planes run on past the axis ([`Self::beside`])
+            Course::Turn(..) | Course::Other => {}
+        }
+        let mut met: Vec<Bound> = inside.iter().map(|(b, _)| *b).collect();
+        if let Course::Turn(o, a, Some([lo, hi])) = self.course {
+            let slack = self.slack(o, a, near);
+            met.extend([lo + slack, hi - slack].map(|s| Bound::Plane(o, self.round(o, a, s)[1])));
         }
         let mut at = vec![over.min(), over.max()];
-        for property in met {
-            let Some(property) = property else {
-                return Ok(true);
-            };
-            let zeros = curve.property_zeros(over, property, self.tol, budget, stop);
-            let Some(zeros) = read_off(zeros)? else {
+        for bound in met {
+            let Some(zeros) = self.zeros(curve, over, &bound, budget, stop)? else {
                 return Ok(true);
             };
             at.extend(zeros.iter().flat_map(|z| [z.start(), z.end()]));
         }
+        // a stretch along a drawn in bound is within the zone of it: possibly inside
+        let within = |x: Point3| {
+            inside
+                .iter()
+                .all(|(b, way)| way * b.value(x) > -2.0 * self.tol)
+                && self.beside(x, near)
+        };
         if matches!(self.course, Course::Other) {
-            // where it crosses the plane, on the edge's own side of it
-            return Ok(at.iter().skip(2).any(|u| {
-                let x = curve.point(*u);
-                // a point of the section before the foot is no farther than the foot
+            // where it crosses the plane at the middle, before the foot: a point there is no farther
+            // from the edge than the foot
+            let square = Bound::Plane(self.p, self.x.cross(self.y));
+            let Some(crossed) = self.zeros(curve, over, &square, budget, stop)? else {
+                return Ok(true);
+            };
+            let there = |u: f64| {
+                let x = curve.point(u);
                 within(x) && (x - self.p).length() <= far
+            };
+            return Ok(crossed.iter().any(|z| {
+                let (a, b) = (z.start(), z.end());
+                let mut on: Vec<f64> = at.iter().copied().filter(|u| *u > a && *u < b).collect();
+                on.extend([a, b]);
+                on.sort_by(f64::total_cmp);
+                on.iter().any(|u| there(*u))
+                    || on
+                        .windows(2)
+                        .any(|w| matches!(*w, [a, b] if there(0.5 * (a + b))))
             }));
         }
         at.sort_by(f64::total_cmp);
-        Ok(at.windows(2).any(|w| match *w {
-            [a, b] => {
-                let x = curve.point(0.5 * (a + b));
-                within(x) && self.beside(x, near)
-            }
-            _ => false,
+        Ok(at.windows(2).any(|w| {
+            let &[a, b] = w else {
+                return false;
+            };
+            let mid = 0.5 * (a + b);
+            // no number between two cuts apart in space: what lies between is not told
+            let unread = a < b
+                && !(mid > a && mid < b)
+                && (curve.point(a) - curve.point(b)).length() > self.tol;
+            unread || within(curve.point(mid))
         }))
     }
 
-    /// Whether `x` is between the edge's ends, by more than `near`.
+    /// Where `curve` over `over` meets `bound`; `None` where a search of it gives no answer.
+    fn zeros(
+        &self,
+        curve: &Curve,
+        over: Extent1d,
+        bound: &Bound,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec<Zero>>, InsertError> {
+        let Some(property) = bound.property() else {
+            return Ok(None);
+        };
+        read_off(curve.property_zeros(over, property, self.tol, budget, stop))
+    }
+
+    /// The angle of `near` at the edge, turning about the axis through `o` along `a`.
+    fn slack(&self, o: Point3, a: Vec3, near: f64) -> f64 {
+        near / a.cross(self.p - o).length()
+    }
+
+    /// Whether `x` is between the ends of an edge that turns, by `near` less two zones; `true` beside
+    /// any other, whose ends are bounds of the strip or are not read.
     fn beside(&self, x: Point3, near: f64) -> bool {
-        match self.course {
-            Course::Line(d, [lo, hi]) => {
-                let s = (x - self.p).dot(d);
-                s > lo + near && s < hi - near
-            }
-            Course::Turn(o, a, Some([lo, hi])) => {
-                let ([u, v], w) = (self.round(o, a, 0.0), x - o);
-                let s = fmath::atan2(w.dot(v), w.dot(u));
-                let slack = near / a.cross(self.p - o).length();
-                [s - 2.0 * PI, s, s + 2.0 * PI]
-                    .iter()
-                    .any(|s| *s > lo + slack && *s < hi - slack)
-            }
-            Course::Turn(_, _, None) | Course::Other => true,
-        }
+        let Course::Turn(o, a, Some([lo, hi])) = self.course else {
+            return true;
+        };
+        let ([u, v], w) = (self.round(o, a, 0.0), x - o);
+        let s = fmath::atan2(w.dot(v), w.dot(u));
+        // two zones let in at `x` itself, as at every other bound: a stretch along an end's plane
+        let slack = self.slack(o, a, near) - 2.0 * self.tol / a.cross(w).length();
+        [s - 2.0 * PI, s, s + 2.0 * PI]
+            .iter()
+            .any(|s| *s > lo + slack && *s < hi - slack)
     }
 
     /// Away from the axis, and the way of the turn, `s` round from the middle.
@@ -408,4 +477,108 @@ pub(crate) fn one_surface(
         }
         (a, b) => a == b,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::*;
+
+    /// The strip beside the edge along X from -10 to 10, on the wall `y = 0`, up to a foot at 0.95.
+    fn strip() -> (Own, [Bound; 2]) {
+        let side = |t: Vec2, m: Vec2| Piece {
+            q: Vec2::new(0.0, 0.0),
+            t,
+            m,
+            kappa: 0.0,
+            from: 0.0,
+            len: f64::INFINITY,
+        };
+        let own = Own {
+            edge: EdgeId::from_raw(0),
+            p: Point3::ORIGIN,
+            x: Vec3::Y,
+            y: Vec3::Z,
+            lines: [
+                side(Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)),
+                side(Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0)),
+            ],
+            faces: [FaceId::from_raw(0), FaceId::from_raw(1)],
+            course: Course::Line(Vec3::X, [-10.0, 10.0]),
+            tol: 1e-5,
+            scale: 1.0,
+        };
+        let bounds = [0.0, 0.95].map(|s| Bound::Plane(Point3::new(0.0, 0.0, s), Vec3::Z));
+        (own, bounds)
+    }
+
+    fn enters(from: [f64; 3], to: [f64; 3], weights: [f64; 2]) -> bool {
+        let (own, bounds) = strip();
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = NurbsCurve::new(knots, vec![from, to], Some(weights.to_vec())).unwrap();
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let (curve, mut budget) = (Curve::Nurbs(Arc::new(net)), Budget::unlimited());
+        own.enters(&curve, over, (&bounds, 0.95), &mut budget, &Stop::new())
+            .unwrap()
+    }
+
+    /// Review 1327J: a joint that leans from 0.8 up at one end of the edge to 1.2 at the other is in the
+    /// strip up to 0.95 for the first three eighths of the edge, whatever its parameter does. Weights
+    /// a million apart crowd that part into a millionth of it, and it was missed.
+    #[test]
+    fn a_joint_in_the_strip_is_found_however_its_parameter_runs() {
+        for weights in [[1.0, 1.0], [1e6, 1.0], [1.0, 1e6], [1e12, 1.0]] {
+            assert!(
+                enters([-10.0, 0.0, 0.8], [10.0, 0.0, 1.2], weights),
+                "{weights:?}"
+            );
+            assert!(
+                enters([10.0, 0.0, 1.2], [-10.0, 0.0, 0.8], weights),
+                "{weights:?}"
+            );
+            // above the foot, and past the edge's end
+            assert!(
+                !enters([-10.0, 0.0, 0.96], [10.0, 0.0, 1.2], weights),
+                "{weights:?}"
+            );
+            assert!(
+                !enters([10.0, 0.0, 0.2], [30.0, 0.0, 0.8], weights),
+                "{weights:?}"
+            );
+        }
+    }
+
+    /// The same where the edge turns: a joint square to it all along the drawn in end is possibly in the
+    /// strip whatever the last bits say, one ten zones nearer the end is not.
+    #[test]
+    fn a_joint_along_the_drawn_in_end_of_an_arc_is_not_told_out() {
+        let (mut own, _) = strip();
+        own.p = Point3::new(10.0, 0.0, 0.0);
+        let bounds = [10.0, 9.05].map(|r| Bound::Ball(Point3::ORIGIN, r, -1.0));
+        let mut found = |ends: [f64; 2], s: f64| {
+            own.course = Course::Turn(Point3::ORIGIN, Vec3::Z, Some(ends));
+            let (sn, c) = fmath::sin_cos(s);
+            let at = |r: f64| [r * c, r * sn, 0.0];
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = NurbsCurve::new(knots, vec![at(9.9), at(9.5)], None).unwrap();
+            let (curve, mut budget) = (Curve::Nurbs(Arc::new(net)), Budget::unlimited());
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            own.enters(&curve, over, (&bounds, 0.95), &mut budget, &Stop::new())
+                .unwrap()
+        };
+        let zone = 1e-5 / 10.0;
+        for k in 1..=40 {
+            let end = 0.07 * f64::from(k);
+            let ends = [-end, end];
+            for way in [-1.0, 1.0] {
+                assert!(found(ends, way * (end - 16.0 * zone)), "{end} {way}");
+                assert!(!found(ends, way * (end - 6.0 * zone)), "{end} {way}");
+            }
+        }
+    }
 }
