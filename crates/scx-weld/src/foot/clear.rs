@@ -18,20 +18,23 @@
 //!   to lie on that side.
 //!
 //! A chord that dips no deeper than the resolution's zone touches: legs of a rod's own radius
-//! are such a weld, their chord the tangent at the toe. In a quadric the chord's depth is in
-//! closed form ([`dip`]); elsewhere it is bounded by how far the other toe is under the
-//! tangent plane or outside the bore, or by how far the section can fall to the chord's line.
+//! are such a weld, their chord the tangent at the toe. In a quadric the depth is square to
+//! the surface and read in closed form, the radius taken where the chord is ([`Dip`]); on any
+//! other surface it is read in the station's plane, never less than the depth square to it.
+//! Only a point of the chord or of the section shown past the zone refuses a weld as cut; a
+//! test that shows neither leaves it open ([`BeadUnsupported::ChordNotProved`]).
 //!
-//! The check stations are read first ([`Joint::cut_at`]), which can only refuse. A bead is
-//! taken as clear on enclosures over every piece of the joint ([`Joint::clear_over`]), a
+//! The check stations are read first ([`Joint::cut_at`]), which can only refuse: on a surface
+//! that is not a plane or a quadric they screen the way the section comes to the toe. A bead
+//! is taken as clear on enclosures over every piece of the joint ([`Joint::clear_over`]), a
 //! piece not decided halved. In a shaped end's zone, whose net is sampled
-//! ([`Owed::FootRamp`](scx_num::cert::Owed)), the shrunk sections are read at the check
-//! stations only.
+//! ([`Owed::FootRamp`](scx_num::cert::Owed)), the shrunk sections are read or screened at the
+//! check stations only, nothing between them.
 
 use scx_brep::op::Cx;
 use scx_num::budget::Budget;
 use scx_num::interval::Ivl;
-use scx_num::ring::Ring;
+use scx_num::ring::{Ring, TayScalar};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -40,7 +43,7 @@ use scx_surface::Surface;
 
 use super::bound::{self, Model, Part};
 use super::proof::{LegLaw, PROOF_HALVINGS, StripCover};
-use super::{Joint, Piece, Plan, Station, normal_at};
+use super::{Joint, Piece, Plan, Station, Support, normal_at};
 use crate::error::{BeadError, BeadRefusal, BeadUnsupported};
 
 /// The most times a piece is halved for a section read in the chain's boxes, the boxes' steps
@@ -53,6 +56,10 @@ const FIT_BRACKET: f64 = 1e-7;
 /// The shares the leg found at the stations is taken down by until the bead is proved at it:
 /// the enclosures need some room at the limit.
 const FIT_SHARES: [f64; 4] = [1e-7, 1e-5, 1e-3, 1e-2];
+
+/// The steps of the search for the section's deepest point under the chord ([`Joint::dips_at`]),
+/// each leaving 0.62 of the leg's stretch it is looked for in.
+const DEEPEST_STEPS: usize = 24;
 
 /// How a support's section lies to the bead.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -95,93 +102,198 @@ enum Sees {
     Open,
 }
 
-impl Sees {
-    /// Clear where every value is above `floor`, cut where one is below it.
-    fn all_above(floor: f64, values: impl IntoIterator<Item = Ivl>) -> Self {
-        let mut all = Self::Clear;
-        for v in values {
-            if v.hi < floor {
-                return Self::Cuts;
-            }
-            if v.lo.is_nan() || v.lo <= floor {
-                all = Self::Open;
-            }
-        }
-        all
+/// A number of the closed forms: a station's, or a model over a piece.
+trait Read: Ring {
+    /// The range it stands for.
+    fn read(self) -> Ivl;
+}
+
+impl Read for f64 {
+    fn read(self) -> Ivl {
+        Ivl::from(self)
     }
 }
 
-/// Two values both above 0 exactly where `p` is inside the quadric `surface`, or outside it by
-/// at most `within`: its radius at `p` and `within`, squared, less `p`'s distance from the axis
-/// squared; and its radius there (a cone's falls below 0 past
-/// its apex). `None` for another surface.
-fn inside<T: Ring>(surface: &Surface, p: Vec3<T>, within: f64) -> Option<[T; 2]> {
-    let lifted = |v: Vec3| Vec3::new(T::lift(v.x), T::lift(v.y), T::lift(v.z));
-    let (frame, radius, slope) = match surface {
-        Surface::Sphere(s) => {
-            let (w, r) = (p - lifted(s.frame().origin().to_vec()), s.radius().mm());
-            let reach = T::lift(r + within);
-            return Some([reach * reach - w.dot(w), T::lift(r)]);
-        }
-        Surface::Cylinder(c) => (c.frame(), c.radius().mm(), 0.0),
-        Surface::Cone(c) => (c.frame(), c.radius().mm(), c.slope()),
-        _ => return None,
-    };
-    let w = p - lifted(frame.origin().to_vec());
-    let along = w.dot(lifted(frame.z().as_vec()));
-    let here = T::lift(radius) + T::lift(slope) * along;
-    let reach = here + T::lift(within);
-    Some([reach * reach - (w.dot(w) - along * along), here])
-}
-
-/// How the chord `chord` from `toe`, a point of the quadric `surface`, dips into it. Along the
-/// chord, `s` from 0 to 1, the surface's radius squared less the distance from the axis
-/// squared is `b s - a s²`: `[b, a, 4a w (2r - w) - b²]`, `r` the radius at the toe and `w` =
-/// `within`. The chord leaves the surface outwards where `b <= 0`. Else that is at most
-/// `b² / 4a`, and a depth of `w` is `r² - (r - w)²`: the chord is no deeper where the last value
-/// is above 0 and `a` is too. `None` for another surface.
-fn dip<T: Ring>(surface: &Surface, toe: Vec3<T>, chord: Vec3<T>, within: f64) -> Option<[T; 3]> {
-    let lifted = |v: Vec3| Vec3::new(T::lift(v.x), T::lift(v.y), T::lift(v.z));
-    let (frame, radius, slope, round) = match surface {
-        Surface::Sphere(s) => (s.frame(), s.radius().mm(), 0.0, true),
-        Surface::Cylinder(c) => (c.frame(), c.radius().mm(), 0.0, false),
-        Surface::Cone(c) => (c.frame(), c.radius().mm(), c.slope(), false),
-        _ => return None,
-    };
-    let w = toe - lifted(frame.origin().to_vec());
-    let axis = lifted(frame.z().as_vec());
-    let (mut across, mut square, mut here) = (w.dot(chord), chord.dot(chord), T::lift(radius));
-    if !round {
-        let (up, run) = (w.dot(axis), chord.dot(axis));
-        let grows = T::lift(slope) * run;
-        here = here + T::lift(slope) * up;
-        across = across - up * run - here * grows;
-        square = square - run * run - grows * grows;
+impl Read for Model {
+    fn read(self) -> Ivl {
+        self.range()
     }
-    let b = T::lift(-2.0) * across;
-    let room = T::lift(4.0 * within) * (T::lift(2.0) * here - T::lift(within)) * square - b * b;
-    Some([b, square, room])
 }
 
-/// The curvature at `uv` of the section of `surface` square to the unit vector `e`, positive
-/// where it bends towards the natural normal; as `Ray::over` encloses it.
+fn lifted<T: Ring>(v: Vec3) -> Vec3<T> {
+    Vec3::new(T::lift(v.x), T::lift(v.y), T::lift(v.z))
+}
+
+/// A cylinder's, a cone's or a sphere's own numbers: a point on its axis, the axis (`None`:
+/// a sphere's centre), the radius there and the cone's slope.
+fn round_of(surface: &Surface) -> Option<(Point3, Option<Vec3>, f64, f64)> {
+    let axis = |f: &scx_num::frame::Frame| Some(f.z().as_vec());
+    match surface {
+        Surface::Sphere(s) => Some((s.frame().origin(), None, s.radius().mm(), 0.0)),
+        Surface::Cylinder(c) => {
+            let f = c.frame();
+            Some((f.origin(), axis(f), c.radius().mm(), 0.0))
+        }
+        Surface::Cone(c) => {
+            let f = c.frame();
+            Some((f.origin(), axis(f), c.radius().mm(), c.slope()))
+        }
+        _ => None,
+    }
+}
+
+/// A distance `within` square to a cone of slope `slope`, measured from the axis: it is
+/// `sqrt(1 + slope²)` times as long there.
+fn across_axis(within: f64, slope: f64) -> Ivl {
+    Ivl::from(within) * (Ivl::from(1.0) + Ivl::from(slope).square()).sqrt()
+}
+
+/// Whether `p` is inside the quadric `surface`, or outside it by at most `within`, square to
+/// it. `None` for another surface.
+fn inside<T: Read>(surface: &Surface, p: Vec3<T>, within: f64) -> Option<Sees> {
+    let (origin, axis, radius, slope) = round_of(surface)?;
+    let w = p - lifted(origin.to_vec());
+    let (mut here, mut far) = (T::lift(radius), w.dot(w));
+    if let Some(axis) = axis {
+        let along = w.dot(lifted(axis));
+        here = here + T::lift(slope) * along;
+        far = far - along * along;
+    }
+    let within = across_axis(within, slope);
+    // the squared room to the surface moved out by `by`, and its radius
+    let room = |by: f64| {
+        let reach = here + T::lift(by);
+        ((reach * reach - far).read(), reach.read())
+    };
+    let ((least, _), (most, reach)) = (room(within.lo), room(within.hi));
+    Some(if least.lo >= 0.0 && here.read().lo > 0.0 {
+        Sees::Clear
+    } else if most.hi < 0.0 || reach.hi < 0.0 {
+        Sees::Cuts
+    } else {
+        Sees::Open
+    })
+}
+
+/// How a chord from a toe, a point of a convex quadric, runs beside it. `s` from 0 to 1 along
+/// the chord, the surface's radius there is `r + g s`, and its square less the distance from
+/// the axis squared is `b s - a s²`.
+#[derive(Clone, Copy)]
+struct Dip<T> {
+    b: T,
+    a: T,
+    r: T,
+    g: T,
+    slope: f64,
+}
+
+impl<T: Read> Dip<T> {
+    /// The chord `chord` from `toe` beside `surface`; `None` for another surface.
+    fn new(surface: &Surface, toe: Vec3<T>, chord: Vec3<T>) -> Option<Self> {
+        let (origin, axis, radius, slope) = round_of(surface)?;
+        let w = toe - lifted(origin.to_vec());
+        let (mut across, mut a) = (w.dot(chord), chord.dot(chord));
+        let (mut r, mut g) = (T::lift(radius), T::lift(0.0));
+        if let Some(axis) = axis {
+            let axis = lifted(axis);
+            let (up, run) = (w.dot(axis), chord.dot(axis));
+            g = T::lift(slope) * run;
+            r = r + T::lift(slope) * up;
+            across = across - up * run - r * g;
+            a = a - run * run - g * g;
+        }
+        let b = T::lift(-2.0) * across;
+        Some(Self { b, a, r, g, slope })
+    }
+
+    /// Whether the chord is nowhere deeper than `within`, square to the surface.
+    ///
+    /// With `b <= 0` it leaves on the outer side of the tangent plane at the toe, so of the
+    /// whole solid. Else, `w` being `within` from the axis, a depth of at most `w` is
+    /// `b s - a s² <= w (2 (r + g s) - w)`; where the radius is under `w` the depth is too.
+    /// That is `h = B s - a s² - q <= 0` with `B = b - 2 w g` and `q = w (2r - w)`. On
+    /// `[0, 1]` it holds where `h`'s Bézier values `-q`, `B/2 - q` and `B - a - q` are not
+    /// above 0, or where `a > 0` and the top `B² / 4a - q` is not; and nowhere else.
+    ///
+    /// The chord cuts where it is deeper at one `s` of `[0, 1]`, the same one for the whole
+    /// range the numbers stand for.
+    fn sees(self, within: f64) -> Sees {
+        let Self { b, a, r, g, slope } = self;
+        if r.read().lo <= 0.0 {
+            return Sees::Open;
+        }
+        if b.read().hi <= 0.0 {
+            return Sees::Clear;
+        }
+        let (two, within) = (T::lift(2.0), across_axis(within, slope));
+        let w = T::lift(within.lo);
+        let (rise, q) = (b - two * w * g, w * (two * r - w));
+        let not_above = |v: T| v.read().hi <= 0.0;
+        if q.read().lo >= 0.0
+            && ((not_above(rise - two * q) && not_above(rise - a - q))
+                || (a.read().lo > 0.0 && not_above(rise * rise - T::lift(4.0) * a * q)))
+        {
+            return Sees::Clear;
+        }
+        let w = T::lift(within.hi);
+        let top = 0.5 * (b - two * w * g).read().mid() / a.read().mid();
+        let s = if a.read().mid() > 0.0 && top.is_finite() {
+            T::lift(top.clamp(0.0, 1.0))
+        } else {
+            T::lift(1.0)
+        };
+        let here = r + g * s;
+        let deeper = s * (b - a * s) - w * (two * here - w);
+        if deeper.read().lo > 0.0 && (here - w).read().lo > 0.0 {
+            Sees::Cuts
+        } else {
+            Sees::Open
+        }
+    }
+}
+
+/// Whether the other toe is on the bead's side of a plane, or behind it by at most `within`:
+/// `over` its height, positive on the bead's side.
+fn over_plane(over: Ivl, within: f64) -> Sees {
+    if over.lo >= -within {
+        Sees::Clear
+    } else if over.hi < -within {
+        Sees::Cuts
+    } else {
+        Sees::Open
+    }
+}
+
+/// The height of the end of `chord`, a vector of the station's plane, over the tangent at the
+/// toe of the section by that plane. `n` is the surface's normal there and `e` the plane's, of
+/// any lengths, and `out` is `n × e`: the section's own normal is `n`'s part square to `e`, so
+/// with both of unit length it is `n · chord / |n × e|`.
+fn over_section<T: TayScalar>(n: Vec3<T>, e: Vec3<T>, out: Vec3<T>, chord: Vec3<T>) -> T {
+    n.dot(chord) * (e.dot(e) / out.dot(out)).sqrt_s()
+}
+
+/// Whether a chord whose end is `over` the tangent at the toe (below 0: under it), `square`
+/// its length squared, heads back towards the root (`back`) so little under it that it dips
+/// at most `within` into a section that bends away by at least `bend`. At the slope `θ` it
+/// dips at most `(1 - cos θ) / bend`, so `sin² θ` may be `v (2 - v)`, `v = bend within`.
+fn dips_little(over: Ivl, square: Ivl, back: bool, bend: f64, within: f64) -> bool {
+    let v = (Ivl::from(bend) * Ivl::from(within)).lo.clamp(0.0, 1.0);
+    let sine = Ivl::from(v) * (Ivl::from(2.0) - Ivl::from(v));
+    over.lo >= -within || (back && (square * Ivl::from(sine.lo) - over * over).lo > 0.0)
+}
+
+/// The curvature at `uv` of the section of `surface` by the plane square to the unit vector
+/// `e`, positive where it bends towards the natural normal; as `Ray::over` encloses it.
 fn bend_at(surface: &Surface, uv: Point2, e: Vec3) -> Option<f64> {
     let j = surface.jet::<2>(uv, [Approach::Above; 2]);
     let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
-    let n = su.cross(sv).normalized()?.as_vec();
+    let n = su.cross(sv);
     let (a, b) = (-sv.dot(e), su.dot(e));
     let form = a * a * j.get(2, 0)?.dot(n)
         + 2.0 * a * b * j.get(1, 1)?.dot(n)
         + b * b * j.get(0, 2)?.dot(n);
-    let along = su * a + sv * b;
-    Some(form / along.dot(along)).filter(|k| k.is_finite())
-}
-
-/// The sine squared of the slope under the tangent at which a chord dips `within` into a
-/// section of curvature `bend`: at the slope `θ` it is at most `(1 - cos θ) / bend` in.
-fn slope_within(bend: f64, within: f64) -> f64 {
-    let v = (bend * within).clamp(0.0, 1.0);
-    v * (2.0 - v)
+    let out = n.cross(e).length();
+    Some(form / (out * out * out)).filter(|k| k.is_finite())
 }
 
 /// The direction out of the quadric `surface` at its point `p`, not a unit vector; `None` for
@@ -231,47 +343,128 @@ impl Joint<'_> {
         ])
     }
 
-    /// The first support the chord of the station `s` enters by more than `within`. On a
-    /// surface that is not a plane or a quadric only the way the section comes to the toe is
-    /// read, so `None` is no proof there.
-    pub(super) fn cut_at(&self, s: &Station, within: f64) -> Option<usize> {
-        let seen = self.seen(s)?;
-        let [f1, f2] = s.feet;
-        let [u1, u2] = s.uv;
-        [(f1, f2, u1), (f2, f1, u2)]
-            .into_iter()
-            .zip(self.supports.iter().zip(seen))
-            .position(|((foot, other, uv), (sup, seen))| {
-                if seen.shape == Shape::Outside {
-                    return dip(sup.surface, foot.to_vec(), other - foot, within)
-                        .is_some_and(|[b, a, room]| b > 0.0 && (a <= 0.0 || room <= 0.0));
+    /// What the chord of the station `s` does by each support, `within` allowed. On a surface
+    /// that is not a plane or a quadric only the way the section comes to the toe is read:
+    /// [`Sees::Clear`] is no proof there, and a chord under it is [`Sees::Open`].
+    fn sees_at(&self, s: &Station, within: f64) -> Option<[Sees; 2]> {
+        let [seen1, seen2] = self.seen(s)?;
+        let ([s1, s2], [f1, f2], [u1, u2]) = (&self.supports, s.feet, s.uv);
+        let one = |sup: &Support<'_>, seen: Seen, foot: Point3, other: Point3, uv: Point2| {
+            let chord = other - foot;
+            match seen.shape {
+                Shape::Outside => Some(Dip::new(sup.surface, foot.to_vec(), chord)?.sees(within)),
+                Shape::Hollow => inside(sup.surface, other.to_vec(), within),
+                Shape::Flat => {
+                    let n = normal_at(sup.surface, uv)?;
+                    Some(over_plane(Ivl::from(n.dot(chord) * seen.towards), within))
                 }
-                if seen.shape == Shape::Hollow {
-                    return inside(sup.surface, other.to_vec(), within)
-                        .is_some_and(|q| q.iter().any(|&v| v <= 0.0));
+                Shape::Any => {
+                    let n = normal_at(sup.surface, uv)?;
+                    let out = n.cross(s.tangent);
+                    let over = over_section(n, s.tangent, out, chord) * seen.towards;
+                    let back = out.dot(chord) * sup.side < 0.0;
+                    let bend =
+                        bend_at(sup.surface, uv, s.tangent).map_or(0.0, |k| -k * seen.towards);
+                    let square = Ivl::from(chord.dot(chord));
+                    let little = dips_little(Ivl::from(over), square, back, bend, within);
+                    Some(if little { Sees::Clear } else { Sees::Open })
                 }
-                let Some(n) = normal_at(sup.surface, uv) else {
-                    return false;
-                };
-                if seen.shape == Shape::Flat {
-                    return n.dot(other - foot) * seen.towards <= -within;
-                }
-                // the sine of the chord's slope past the section's tangent at the toe
-                let line = (other - foot).cross(s.tangent);
-                let rootward = line * line.dot(s.root - foot).signum();
-                let out = n.cross(s.tangent) * sup.side;
-                let sine = out.dot(rootward) / (out.length() * line.length());
-                if sine <= 0.0 {
-                    return false;
-                }
-                // where the section bends away from the bead; else the chord is in for the leg
-                let bend = bend_at(sup.surface, uv, s.tangent).map_or(0.0, |k| -k * seen.towards);
-                sine * sup.leg > within && sine * sine >= slope_within(bend, within)
+            }
+        };
+        Some([one(s1, seen1, f1, f2, u1)?, one(s2, seen2, f2, f1, u2)?])
+    }
+
+    /// The first support the chord of the station `s` enters by more than `within`, shown at a
+    /// point: of the chord in a plane or a quadric, else of the section ([`Joint::dips_at`]).
+    /// `None` is no proof.
+    ///
+    /// # Errors
+    ///
+    /// Budget and stop.
+    pub(super) fn cut_at(
+        &self,
+        s: &Station,
+        within: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<usize>, BeadError> {
+        for (i, sees) in self.sees_at(s, within).into_iter().flatten().enumerate() {
+            if sees == Sees::Cuts
+                || (sees == Sees::Open && self.dips_at(i, s, within, budget, cx)?)
+            {
+                return Ok(Some(i));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether a point of support `i`'s section at the station `s`, between its root and its
+    /// toe, is found past the chord by more than `within`: the deepest is looked for by the
+    /// golden section. Its depth in the station's plane is taken times the sine between that
+    /// plane's normal and the surface's, to first order the depth square to the surface.
+    fn dips_at(
+        &self,
+        i: usize,
+        s: &Station,
+        within: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, BeadError> {
+        let (Some(sup), Some(&foot), Some(&other), Some(&uv), Some(&root_uv)) = (
+            self.supports.get(i),
+            s.feet.get(i),
+            s.feet.get(1 - i.min(1)),
+            s.uv.get(i),
+            s.root_uv.get(i),
+        ) else {
+            return Ok(false);
+        };
+        let (chord, home) = (other - foot, s.root - foot);
+        let line = chord.cross(s.tangent);
+        let Some(line) = (line * line.dot(home).signum()).normalized() else {
+            return Ok(false);
+        };
+        let line = line.as_vec();
+        // the depth at `rho` from the root; none beside the chord's ends
+        let mut depth = |rho: f64| -> Result<f64, BeadError> {
+            cx.stop.check()?;
+            let near = Some((root_uv, uv));
+            let found = self.foot(i, s.root, s.tangent, rho, near, budget, cx)?;
+            let Ok((p, at, _)) = found else {
+                return Ok(f64::NEG_INFINITY);
+            };
+            let (w, square) = (p - foot, chord.dot(chord));
+            let beside = (0.0..=square).contains(&w.dot(chord));
+            let lean = normal_at(sup.surface, at).map(|n| n.cross(s.tangent).length());
+            Ok(match lean {
+                Some(lean) if beside => -w.dot(line) * lean,
+                _ => f64::NEG_INFINITY,
             })
+        };
+        let golden = 0.5 * (scx_num::vector3d::sqrt(5.0) - 1.0);
+        let (mut lo, mut hi) = (0.0, home.length());
+        let (mut x, mut y) = (hi - golden * (hi - lo), lo + golden * (hi - lo));
+        let (mut at_x, mut at_y) = (depth(x)?, depth(y)?);
+        for _ in 0..DEEPEST_STEPS {
+            if at_x.max(at_y) > within {
+                return Ok(true);
+            }
+            // (level: towards the toe, where the section comes to the chord)
+            if at_x > at_y {
+                (hi, y, at_y) = (y, x, at_x);
+                x = hi - golden * (hi - lo);
+                at_x = depth(x)?;
+            } else {
+                (lo, x, at_x) = (x, y, at_y);
+                y = lo + golden * (hi - lo);
+                at_y = depth(y)?;
+            }
+        }
+        Ok(at_x.max(at_y) > within)
     }
 
     /// Whether the chord is clear of both supports at every parameter of `span`, at the
-    /// joint's legs.
+    /// joint's legs, `within` allowed.
     ///
     /// # Errors
     ///
@@ -279,6 +472,7 @@ impl Joint<'_> {
     pub(super) fn clear_over(
         &self,
         span: [f64; 2],
+        within: f64,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Chord, BeadError> {
@@ -300,7 +494,7 @@ impl Joint<'_> {
             let (proving, deciding) = match self.prove_part(&ends, legs) {
                 None if proving >= PROOF_HALVINGS => return Ok(Chord::NoFeet),
                 None => (proving + 1, deciding),
-                Some(part) => match self.part_clear(&part, seen, deciding, budget, cx)? {
+                Some(part) => match self.part_clear(&part, seen, (deciding, within), budget, cx)? {
                     Chord::Clear => continue,
                     Chord::Open(i, _)
                         if deciding
@@ -310,6 +504,17 @@ impl Joint<'_> {
                             } =>
                     {
                         (proving, deciding + 1)
+                    }
+                    Chord::Open(i, at) => {
+                        // not decided: cut only where a station shows it
+                        let (from, to) = part.span();
+                        let t = 0.5 * (from + to);
+                        let Ok(s) = self.try_station(t, legs, None, None, budget, cx)? else {
+                            return Ok(Chord::Open(i, at));
+                        };
+                        let cut = self.cut_at(&s, within, budget, cx)?;
+                        let cut = cut.and_then(|i| Some((i, s.feet.get(i).copied()?)));
+                        return Ok(cut.map_or(Chord::Open(i, at), |(i, at)| Chord::Cuts(i, at)));
                     }
                     decided => return Ok(decided),
                 },
@@ -324,12 +529,12 @@ impl Joint<'_> {
         Ok(Chord::Clear)
     }
 
-    /// The module's test over one part, halved `halved` times.
+    /// The module's test over one part, halved `halved` times, `within` allowed.
     fn part_clear(
         &self,
         part: &Part,
         seen: [Seen; 2],
-        halved: usize,
+        (halved, within): (usize, f64),
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Chord, BeadError> {
@@ -338,7 +543,6 @@ impl Joint<'_> {
             let at = from.first().map_or(Point3::ORIGIN, |t| t.foot);
             return Ok(Chord::Open(0, at));
         };
-        let within = cx.doc.resolution().zone().mm();
         let [(f1, n1), (f2, n2)] = feet;
         for (i, ((foot, other, n), seen)) in [(f1, f2, n1), (f2, f1, n2)]
             .into_iter()
@@ -349,30 +553,22 @@ impl Joint<'_> {
                 continue;
             };
             let sees = match seen.shape {
-                Shape::Outside => match dip(sup.surface, foot, other - foot, within) {
-                    Some(q) => {
-                        let [b, a, room] = q.map(|v: Model| v.range());
-                        if b.hi <= 0.0 || (a.lo > 0.0 && room.lo > 0.0) {
-                            Sees::Clear
-                        } else if b.lo > 0.0 && (a.hi <= 0.0 || room.hi < 0.0) {
-                            Sees::Cuts
-                        } else {
-                            Sees::Open
-                        }
-                    }
-                    None => Sees::Open,
-                },
+                Shape::Outside => {
+                    Dip::new(sup.surface, foot, other - foot).map_or(Sees::Open, |d| d.sees(within))
+                }
                 Shape::Flat => {
                     let over = n.dot(other - foot) / n.dot(n).sqrt_tm();
-                    Sees::all_above(-within, [over.range() * Ivl::from(seen.towards)])
+                    over_plane(over.range() * Ivl::from(seen.towards), within)
                 }
-                Shape::Hollow => match inside(sup.surface, other, within) {
-                    Some(q) => Sees::all_above(0.0, q.map(|v: Model| v.range())),
-                    None => Sees::Open,
-                },
+                Shape::Hollow => inside(sup.surface, other, within).unwrap_or(Sees::Open),
                 Shape::Any => {
                     let models = [root, tangent, foot, other, n];
-                    self.branch_clear(i, (part, halved), &models, seen.towards, budget, cx)?
+                    let part = (part, halved, within);
+                    if self.branch_clear(i, part, &models, seen.towards, budget, cx)? {
+                        Sees::Clear
+                    } else {
+                        Sees::Open
+                    }
                 }
             };
             match sees {
@@ -384,19 +580,19 @@ impl Joint<'_> {
         Ok(Chord::Clear)
     }
 
-    /// Whether support `i`'s section from the root to its toe is on the root's side of the
-    /// chord's line over `part`, for any surface, the leg's steps as fine as the part is
+    /// Whether support `i`'s section from the root to its toe is shown on the root's side of the
+    /// chord's line, or past it by at most `within`, over `part`, for any surface, the leg's steps as fine as the part is
     /// `halved`: `models` are the root, the joint's derivative, the toe, the other toe and the
     /// support's normal at the toe, which `towards` turns to the bead.
     fn branch_clear(
         &self,
         i: usize,
-        (part, halved): (&Part, usize),
+        (part, halved, within): (&Part, usize, f64),
         models: &[Vec3<Model>; 5],
         towards: f64,
         budget: &mut Budget,
         cx: &Cx<'_>,
-    ) -> Result<Sees, BeadError> {
+    ) -> Result<bool, BeadError> {
         let [root, tangent, foot, other, n] = *models;
         let [from, to] = &part.ends;
         let (Some(sup), Some(path), Some(a), Some(b)) = (
@@ -405,7 +601,7 @@ impl Joint<'_> {
             from.get(i),
             to.get(i),
         ) else {
-            return Ok(Sees::Open);
+            return Ok(false);
         };
         let range = |v: Vec3<Model>| Vec3::new(v.x.range(), v.y.range(), v.z.range());
         // the unit vector square to the chord in the station's plane, towards the root
@@ -417,62 +613,46 @@ impl Joint<'_> {
         } else if side.hi < 0.0 {
             range(line) * Ivl::from(-1.0)
         } else {
-            return Ok(Sees::Open);
+            return Ok(false);
         };
         let mut cover = StripCover::with_rays(halved);
         if self
             .prove_chain(i, a, b, sup.leg, path, Some(&mut cover), budget, cx)?
             .is_none()
         {
-            return Ok(Sees::Open);
+            return Ok(false);
         }
-        let within = cx.doc.resolution().zone().mm();
         let toe = range(foot - root);
         if let Some(bend) = cover.bends_away(towards) {
             // the other toe over the tangent at the toe, or so little under it that the chord
-            // dips less than `within`, by the least curvature
-            let chord = other - foot;
-            let over = (n.dot(chord) / n.dot(n).sqrt_tm()).range() * Ivl::from(towards);
-            let room =
-                chord.dot(chord).range() * Ivl::from(slope_within(bend, within)) - over * over;
-            return Ok(if over.lo >= 0.0 || room.lo > 0.0 {
-                Sees::Clear
-            } else if over.hi < 0.0 && room.hi < 0.0 {
-                Sees::Cuts
-            } else {
-                Sees::Open
-            });
+            // dips at most `within`, by the least curvature
+            let (chord, out) = (other - foot, n.cross(tangent));
+            let over = over_section(n, tangent, out, chord).range() * Ivl::from(towards);
+            let back = (out.dot(chord).range() * Ivl::from(sup.side)).hi < 0.0;
+            let square = chord.dot(chord).range();
+            return Ok(dips_little(over, square, back, bend, within));
         }
         // from the toe's box down: how far under the chord's line the section can have got,
         // each box adding its rate towards the root times its share of the leg. Once that is
         // past `within`, each box itself has to be over the line
         let mut under = Some(0.0_f64);
-        let mut sees = Sees::Clear;
-        for (k, ray) in cover.rays.iter().flatten().rev().enumerate() {
+        for ray in cover.rays.iter().flatten().rev() {
             let [r0, r1] = ray.rho;
             // the section's direction, and its rate over the line as its distance from the
             // root grows: `P' = d ρ / (w · d)`
             let forth = ray.w.dot(ray.out);
             let rate = ray.out.dot(rootward) * Ivl::new(r0, r1);
-            let (step, climbs) = (r1 - r0, forth.lo > 0.0);
-            if k == 0 && climbs && (rate / forth).lo * step > within {
-                return Ok(Sees::Cuts);
-            }
+            let step = Ivl::from(r1) - Ivl::from(r0);
             under = under
-                .filter(|_| climbs)
-                .map(|u| u + ((rate / forth).hi * step).max(0.0))
+                .filter(|_| forth.lo > 0.0)
+                .map(|u| (Ivl::from(u) + rate / forth * step).hi.max(u))
                 .filter(|&u| u <= within);
-            if under.is_some() {
-                continue;
-            }
-            match Sees::all_above(-within, [(ray.w - toe).dot(rootward)]) {
-                Sees::Clear => {}
-                // (the toe's own box reaches the line)
-                Sees::Cuts if k > 0 => return Ok(Sees::Cuts),
-                _ => sees = Sees::Open,
+            let over = (ray.w - toe).dot(rootward).lo >= -within;
+            if under.is_none() && !over {
+                return Ok(false);
             }
         }
-        Ok(sees)
+        Ok(true)
     }
 
     /// The spans of `plan` outside the shaped ends' zones `laws` ([`Joint::toe_laws`]).
@@ -495,7 +675,8 @@ impl Joint<'_> {
 
     /// Refuses a flat bead whose chord enters a support: `cut` is what the check stations
     /// found ([`Joint::cut_at`]: the support, its toe there), else the chord is proved clear
-    /// over the spans of `plan` outside the zones `laws`.
+    /// over the spans of `plan` outside the zones `laws`. A dip within the resolution's zone
+    /// touches and passes.
     ///
     /// # Errors
     ///
@@ -512,8 +693,9 @@ impl Joint<'_> {
         if let Some((i, at)) = cut {
             return Err(self.chord_cuts(i, at, plan, budget, cx)?);
         }
+        let zone = cx.doc.resolution().zone().mm();
         for span in Self::whole_spans(plan, laws) {
-            let (i, at) = match self.clear_over(span, budget, cx)? {
+            let (i, at) = match self.clear_over(span, zone, budget, cx)? {
                 Chord::Clear => continue,
                 Chord::Cuts(i, at) => return Err(self.chord_cuts(i, at, plan, budget, cx)?),
                 Chord::Open(i, at) => (i, at),
@@ -532,8 +714,8 @@ impl Joint<'_> {
         Ok(())
     }
 
-    /// The refusal of a chord that enters support `i` near its toe `at`, naming the largest
-    /// leg that clears both supports with the other kept: the leg on `i` where its section
+    /// The refusal of a chord that enters support `i` near its toe `at`, naming a leg found
+    /// that clears both supports with the other kept ([`Joint::leg_clear`]): the leg on `i` where its section
     /// curves out to the chord, the other face's where the other toe is behind a plane or
     /// outside a bore.
     fn chord_cuts(
@@ -604,9 +786,10 @@ impl Joint<'_> {
         Ok(s.ok().and_then(|s| self.seen(&s)))
     }
 
-    /// The largest leg on support `on` whose chords clear both supports at the check
-    /// stations, not even touching, taken down until the bead's feet and chord are proved at it
-    /// over every span; `None` where none is.
+    /// A leg on support `on`, no longer than its own, that serves: halved down to where the
+    /// chords pass by both supports at the check stations, then taken down until the bead's
+    /// feet and chord are proved at it over every span, with nothing allowed for a dip. `None`
+    /// where none was found so, which does not show that there is none.
     fn leg_clear(
         &self,
         on: usize,
@@ -624,7 +807,7 @@ impl Joint<'_> {
             for &t in &ts {
                 cx.stop.check()?;
                 match trial.try_station(t, trial.legs(), near.as_ref(), None, budget, cx)? {
-                    Ok(s) if trial.cut_at(&s, 0.0).is_none() => near = Some(s),
+                    Ok(s) if trial.sees_at(&s, 0.0) == Some([Sees::Clear; 2]) => near = Some(s),
                     _ => return Ok(false),
                 }
             }
@@ -655,7 +838,8 @@ impl Joint<'_> {
         Ok(None)
     }
 
-    /// Whether the feet and the chord are proved over every segment at the joint's legs.
+    /// Whether the feet and the chord are proved over every segment at the joint's legs, the
+    /// chord with nothing allowed for a dip.
     fn chord_proved(&self, budget: &mut Budget, cx: &Cx<'_>) -> Result<bool, BeadError> {
         for span in self.segments() {
             let [a, b] = span;
@@ -664,10 +848,170 @@ impl Joint<'_> {
                 Err(BeadError::Refused(_) | BeadError::Unsupported(_)) => return Ok(false),
                 Err(e) => return Err(e),
             }
-            if !matches!(self.clear_over(span, budget, cx)?, Chord::Clear) {
+            if !matches!(self.clear_over(span, 0.0, budget, cx)?, Chord::Clear) {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use std::sync::Arc;
+
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_curve::{Curve, Line};
+    use scx_num::budget::Stop;
+    use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::{Cone, Plane};
+
+    use super::super::proof::tests::{body, joint};
+    use super::*;
+
+    /// The zone the chords are allowed.
+    const W: f64 = 1e-5;
+
+    /// The cone of radius 1 at the origin, opening along z by `slope`, as a chord from the
+    /// toe (1, 0, 0) is judged by it, in numbers and in models.
+    fn by_cone(slope: f64, chord: Vec3) -> Sees {
+        let radius = Length::from_mm(1.0);
+        let turned = Cone::new(Frame::WORLD, radius, fmath::atan(slope), Sense::Forward).unwrap();
+        let surface = Surface::Cone(turned);
+        let sees = Dip::new(&surface, Vec3::X, chord).unwrap().sees(W);
+        let model = |v: Vec3| lifted::<Model>(v);
+        let models = Dip::new(&surface, model(Vec3::X), model(chord)).unwrap();
+        // (the models' rounding may leave a chord at the limit open)
+        assert!(
+            [sees, Sees::Open].contains(&models.sees(W)),
+            "{slope} {chord:?}"
+        );
+        sees
+    }
+
+    /// The deepest the chord gets under that cone, square to it, on a grid closed in on.
+    fn depth(slope: f64, c: Vec3) -> f64 {
+        let at = |s: f64| 1.0 + slope * c.z * s - fmath::hypot(1.0 + c.x * s, c.y * s);
+        let best = |points: &mut dyn Iterator<Item = f64>| {
+            points.fold(0.0, |b, s| if at(s) > at(b) { s } else { b })
+        };
+        let (mut s, mut step) = (
+            best(&mut (0..=400).map(|i| f64::from(i) / 400.0)),
+            1.0 / 400.0,
+        );
+        for _ in 0..40 {
+            s = best(
+                &mut [-1.0, -0.5, 0.0, 0.5, 1.0]
+                    .map(|k| (s + k * step).clamp(0.0, 1.0))
+                    .into_iter(),
+            );
+            step *= 0.6;
+        }
+        at(s) / (1.0 + slope * slope).sqrt()
+    }
+
+    /// A chord that runs along a cone is judged by the radius where it is, not at its toe.
+    /// Down a narrowing one it is 1.35e-5 deep half way (the zone 1e-5) where the toe's
+    /// radius would clear it; up a widening one it is 0.9e-5 deep where that would cut it.
+    #[test]
+    fn a_chord_along_a_cone_is_judged_by_the_radius_where_it_is() {
+        let down = Vec3::new(-0.60004, 0.006, -6.0);
+        let half = (0.7 - fmath::hypot(0.69998, 0.003)) / 1.01_f64.sqrt();
+        assert!((half - 1.350_392_28e-5).abs() < 1e-12);
+        assert!(depth(0.1, down) >= half);
+        assert!(by_cone(0.1, down) == Sees::Cuts);
+        let up = Vec3::new(0.6 - 2.03e-5, 0.006, 6.0);
+        let deep = depth(0.1, up);
+        assert!(0.8e-5 < deep && deep < W, "{deep}");
+        assert!(by_cone(0.1, up) == Sees::Clear);
+    }
+
+    /// Cones and chords of many slopes, both ways along them: clear exactly where the deepest
+    /// point is no deeper than the zone, else cut.
+    #[test]
+    fn chords_beside_cones_are_clear_exactly_where_they_dip_no_deeper_than_the_zone() {
+        let mut counts = [0; 2];
+        for slope in [0.01, 0.1, 0.5, 1.5] {
+            for run in [-0.95, -0.5, -0.1, -0.003, 0.003, 0.1, 0.9] {
+                for across in [3e-4, 3e-3, 0.03, 0.3, 1.5] {
+                    for under in [-1e-3, 1e-7, 1e-6, 1e-5, 3e-5, 1e-4, 1e-3, 1e-2] {
+                        let c = Vec3::new(run - under, across, run / slope);
+                        let deep = depth(slope, c);
+                        if (deep - W).abs() < 1e-6 * W {
+                            continue;
+                        }
+                        let clear = deep < W;
+                        counts[usize::from(clear)] += 1;
+                        let want = if clear { Sees::Clear } else { Sees::Cuts };
+                        assert!(by_cone(slope, c) == want, "{slope} {c:?}: {deep}");
+                    }
+                }
+            }
+        }
+        assert!(counts.iter().all(|&n| n > 200), "{counts:?}");
+    }
+
+    /// `y = -x²/2 + sqrt(6) x z` over x from 0 to 2 (along v) and z from -1 to 1 (along u).
+    fn slanting() -> Surface {
+        let k = |p: usize, a: f64, b: f64| {
+            KnotVector::new(p, [vec![a; p + 1], vec![b; p + 1]].concat()).unwrap()
+        };
+        let g = 6.0_f64.sqrt();
+        // (the corners, and at x = 1 the blossom)
+        let points = [-1.0, 1.0]
+            .iter()
+            .flat_map(|&z| [[0.0, 0.0, z], [1.0, g * z, z], [2.0, -2.0 + 2.0 * g * z, z]]);
+        let net = Net::new(2, 3, points.collect()).unwrap();
+        let image = NurbsSurface::new(k(1, -1.0, 1.0), k(2, 0.0, 2.0), net, None).unwrap();
+        Surface::Nurbs(Arc::new(image))
+    }
+
+    /// A face that leans to the station's plane: the section by z = 0 is `y = -x²/2`, and at
+    /// the toe (1, -1/2) the surface's normal is square to the plane but for a sine of 1/2.
+    /// The straight face from there to `(0, h)` is the section's tangent at `h = 1/2`; under
+    /// that by `d` it dips by `d²/2` along y. Read with the surface's normal curvature and
+    /// normal as they are, the dip would come out half as deep.
+    #[test]
+    fn a_leaning_face_is_judged_by_its_section() {
+        let face = slanting();
+        let toe = Point2::new(0.0, 1.0);
+        let n = normal_at(&face, toe).unwrap();
+        assert!((n.cross(Vec3::Z).length() - 0.5).abs() < 1e-12);
+        let bend = bend_at(&face, toe, Vec3::Z).unwrap();
+        assert!(
+            (bend + fmath::powi(2.0_f64.sqrt(), -3)).abs() < 1e-12,
+            "{bend}"
+        );
+
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::Z).unwrap());
+        let wall = Frame::new(Point3::ORIGIN, Vec3::new(-1.0, 0.0, 0.0), Vec3::Z).unwrap();
+        let wall = Surface::Plane(Plane::new(wall));
+        let doc = Document::default();
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut budget = cx.budget();
+        let cube = body(Document::default());
+        let mut j = joint(&cube, &line, &face, &wall);
+        j.supports[0].leg = 1.25_f64.sqrt();
+        let mut judge = |dip: f64| {
+            // the depth square to the chord is `d²/2` times the tangent's cosine
+            let under = (2.0 * dip * 2.0_f64.sqrt()).sqrt();
+            let j = j.with_leg(1, 0.5 - under);
+            let over = j.clear_over([-1e-4, 1e-4], W, &mut budget, &cx).unwrap();
+            let s = j.try_station(0.0, j.legs(), None, None, &mut budget, &cx);
+            let cut = j.cut_at(&s.unwrap().unwrap(), W, &mut budget, &cx).unwrap();
+            (over, cut)
+        };
+        assert!(matches!(judge(0.7e-5), (Chord::Clear, None)));
+        // not clear, nor deep enough square to the face to be shown cut
+        assert!(matches!(judge(1.5e-5), (Chord::Open(0, _), None)));
+        assert!(matches!(judge(5e-5), (Chord::Cuts(0, _), Some(0))));
     }
 }

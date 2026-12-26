@@ -1647,7 +1647,7 @@ impl Joint<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use scx_brep::op::PlainCx;
@@ -1686,7 +1686,7 @@ mod tests {
 
     /// A unit cube: the body the supports name, whose faces do not include theirs, so no
     /// toe is read off a face's trim.
-    fn body(doc: Document) -> Brep {
+    pub(in crate::foot) fn body(doc: Document) -> Brep {
         let p = |x, y| Point2::new(x, y);
         let r = [p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0)];
         let outer = (0..4)
@@ -1702,7 +1702,7 @@ mod tests {
             .body
     }
 
-    fn joint<'a>(
+    pub(in crate::foot) fn joint<'a>(
         body: &'a Brep,
         curve: &'a Curve,
         floor: &'a Surface,

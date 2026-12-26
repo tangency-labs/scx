@@ -2000,9 +2000,9 @@ impl Joint<'_> {
         // a flat face, read where the planar bead's section is not the bead's
         let flat = read && sagitta == 0.0 && self.chord_read();
         let mut cut = None;
-        let cut_at = |s: &Station| {
-            self.cut_at(s, zone)
-                .and_then(|i| Some((i, s.feet.get(i).copied()?)))
+        let cut_at = |s: &Station, budget: &mut Budget| -> Result<_, BeadError> {
+            let cut = self.cut_at(s, zone, budget, cx)?;
+            Ok(cut.and_then(|i| Some((i, s.feet.get(i).copied()?))))
         };
         let mut near: Option<Station> = None;
         for t in self.check_stations(&plan.within) {
@@ -2014,8 +2014,8 @@ impl Joint<'_> {
                     match self.try_station(t, scaled, near.as_ref(), None, budget, cx)? {
                         Ok(s) => {
                             self.toes_on_faces(&s, scaled, plan, budget, cx)?;
-                            if flat {
-                                cut = cut.or_else(|| cut_at(&s));
+                            if flat && cut.is_none() {
+                                cut = cut_at(&s, budget)?;
                             }
                             near = Some(s);
                         }
@@ -2053,8 +2053,8 @@ impl Joint<'_> {
                 }
             };
             self.toes_on_faces(&s, legs, plan, budget, cx)?;
-            if flat {
-                cut = cut.or_else(|| cut_at(&s));
+            if flat && cut.is_none() {
+                cut = cut_at(&s, budget)?;
             }
             if bound {
                 least = least.min(self.arc_bound(&s, sagitta)?);

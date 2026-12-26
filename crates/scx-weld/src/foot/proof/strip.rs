@@ -120,15 +120,18 @@ pub(in crate::foot) struct Ray {
     /// The section's direction there, away from the root along the face: the support's side
     /// times `n × e′`, `n = S_u × S_v`, not a unit vector.
     pub(in crate::foot) out: Vec3<Ivl>,
-    /// The section's curvature there, positive where it bends towards `n`.
+    /// The curvature there of the section by the station's plane (not the surface's normal
+    /// curvature along it, which is smaller by the sine between the two normals), positive
+    /// where it bends towards `n`.
     pub(in crate::foot) bend: Ivl,
 }
 
 impl Ray {
     /// The box of `sup`'s parameters `at`, whose points are `w` from the joint's at the
     /// distances `rho`, `d` the joint's derivative over the piece. With `n × d = a S_u + b
-    /// S_v`, `a = -S_v·d` and `b = S_u·d`, the curvature is the second fundamental form at
-    /// `(a, b)` over that vector's square.
+    /// S_v`, `a = -S_v·d` and `b = S_u·d`, the second derivatives at `(a, b)` along `n` are
+    /// `f`, and the section's own normal in the plane is `n`'s part square to `d`: its
+    /// curvature is `f |d| / |n × d|³`.
     pub(super) fn over(
         sup: &Support<'_>,
         at: [Ivl; 2],
@@ -147,7 +150,7 @@ impl Ray {
             rho,
             w,
             out: out * Ivl::from(sup.side),
-            bend: form / (n.dot(n).sqrt() * out.dot(out)),
+            bend: form * d.dot(d).sqrt() / (out.dot(out) * out.dot(out).sqrt()),
         })
     }
 }

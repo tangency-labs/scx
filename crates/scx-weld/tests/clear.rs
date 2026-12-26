@@ -26,8 +26,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment, Sense};
 use scx_surface::Surface;
 use scx_weld::{
-    BeadError, BeadJoint, BeadRefusal, BeadRun, BeadsError, Crown, Joint, Legs, OutsideCorner,
-    Weld, beads_with, joints_between,
+    BeadEnd, BeadError, BeadJoint, BeadRefusal, BeadRun, BeadsError, Crown, Joint, Legs,
+    OutsideCorner, Weld, beads_with, joints_between,
 };
 
 /// The plate's length along the rod.
@@ -129,15 +129,23 @@ fn joint(body: &Brep, at: f64, [seat, wall]: [f64; 2]) -> BeadJoint {
 }
 
 fn weld(parts: &[&Brep], joints: &[BeadJoint], proofs: Proofs) -> Result<Vec<Weld>, BeadsError> {
+    weld_over(parts, joints, &BeadRun::whole(), proofs)
+}
+
+fn weld_over(
+    parts: &[&Brep],
+    joints: &[BeadJoint],
+    run: &BeadRun,
+    proofs: Proofs,
+) -> Result<Vec<Weld>, BeadsError> {
     let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let whole = BeadRun::whole();
     beads_with(
         parts,
         joints,
         Crown::Flat,
-        &whole,
+        run,
         OutsideCorner::Wrap,
         &mut cx,
     )
@@ -301,5 +309,120 @@ fn a_flat_weld_in_a_bore_is_built_at_uneven_legs() {
         let got = built(weld(&[&one], &[joint(&one, -r, legs)], Proofs::Prove));
         let want = section(r, legs, 1.0);
         assert!((got - want).abs() < 1e-6 * want, "{legs:?}: {got} {want}");
+    }
+}
+
+/// The section square to a cone's line where its radius square to the surface is `big`: the
+/// cone falls `(big - sqrt(big² - (1 - k²) x²)) / (1 - k²)` below the line at `x` across, `k`
+/// the cone's slope.
+fn fall(big: f64, k: f64, x: f64) -> [f64; 2] {
+    let (m, root) = (1.0 - k * k, (big * big - (1.0 - k * k) * x * x).sqrt());
+    [(big - root) / m, x / root]
+}
+
+/// The toe `seat` from the line on that section: across, below, and the slope there.
+fn cone_toe(big: f64, k: f64, seat: f64) -> [f64; 3] {
+    let down = ((big * big + k * k * seat * seat).sqrt() - big) / (k * k);
+    let x = (seat * seat - down * down).sqrt();
+    let [at, slope] = fall(big, k, x);
+    assert!((at - down).abs() < 1e-9);
+    [x, down, slope]
+}
+
+/// A plate along a cone, its side through the axis, the cone narrowing upwards and widening:
+/// the straight face is refused where it would pass through the cone at its thin end, and
+/// builds at the leg named and just over the limit, at its section's integral.
+#[test]
+fn a_flat_weld_along_a_cone_clears_it_or_is_refused_both_ways_up() {
+    let (tall, seat) = (30.0, 5.0);
+    for (r0, r1) in [(10.0, 6.0), (6.0, 10.0)] {
+        let doc = Document::default();
+        let upright = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let radii = [mm(r0), mm(r1)];
+        let round = scx_make::cone(&upright, radii, mm(tall), &mut PlainCx::new().cx(&doc));
+        // x 1 to 30, z 5 to 25, y 0 to 1
+        let p = [[1.0, 5.0], [30.0, 5.0], [30.0, 25.0], [1.0, 25.0]];
+        let p = p.map(|[x, z]| Point2::new(x, z));
+        let sides = (0..4).map(|i| Segment::line(p[i], p[(i + 1) % 4]));
+        let slab = {
+            let region = Region::new(sides.collect(), Vec::new(), doc.resolution()).unwrap();
+            let along = Frame::new(
+                Point3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, -1.0, 0.0),
+                Vec3::X,
+            );
+            let span = Span::new(Length::ZERO, mm(1.0));
+            extrude(&region, &along.unwrap(), span, &mut PlainCx::new().cx(&doc)).unwrap()
+        };
+        let one = combined(&round.unwrap().body, &slab.body, BooleanOp::Union);
+        let edge = one.edges().find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let p = curve.point(interval.mid());
+                p.y.abs() < 1e-6 && p.x > 0.0 && p.x < 11.0 && (p.z - 15.0).abs() < 1.0
+            }
+            EdgeShape::Collapsed => false,
+        });
+        let edge = edge.unwrap().id();
+        let side = one
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .find(|f| f.uses().any(|u| u.edge().id() == edge));
+        let side = side.unwrap().id();
+        let k = (r1 - r0) / tall;
+        let lean = (1.0 + k * k).sqrt();
+        // the middle half of the joint: z from 10 to 20
+        let run = BeadRun::new(&[(0.25, 0.75)], [BeadEnd::Square; 2]).unwrap();
+        let big = |z: f64| (r0 + k * z) * lean;
+        let go = |[on, up]: [f64; 2]| {
+            let joint = BeadJoint::Edge {
+                part: 0,
+                joint: Joint {
+                    edge,
+                    legs: Legs::Distances([mm(up), mm(on)]),
+                    along: Some(side),
+                    across: None,
+                },
+            };
+            weld_over(&[&one], &[joint], &run, Proofs::Prove)
+        };
+        // the wall leg whose straight face touches at the toe, where the cone is thinnest
+        let need = |on: f64| {
+            let [x, down, slope] = cone_toe(big(10.0).min(big(20.0)), k, on);
+            x * slope - down
+        };
+        // the section by Simpson's rule, and the lengths by it again
+        let simpson = |a: f64, b: f64, f: &dyn Fn(f64) -> f64| {
+            let h = (b - a) / 200.0;
+            let weight = |i: u32| {
+                if i.is_multiple_of(200) {
+                    1.0
+                } else {
+                    2.0 + 2.0 * f64::from(i % 2)
+                }
+            };
+            (0..=200)
+                .map(|i| weight(i) * f(a + h * f64::from(i)))
+                .sum::<f64>()
+                * h
+                / 3.0
+        };
+        let want = |[on, up]: [f64; 2]| {
+            let area = |z: f64| {
+                let [x, down, _] = cone_toe(big(z), k, on);
+                // the face's line over the cone, across to the toe
+                0.5 * x * (up - down) + simpson(0.0, x, &|x| fall(big(z), k, x)[0])
+            };
+            simpson(10.0, 20.0, &area) * lean
+        };
+        let up = 0.9 * need(seat);
+        let fit = refused(&go([seat, up]));
+        assert!(need(fit) < up && need(fit * 1.001) > up, "{r0} {r1}: {fit}");
+        for legs in [[fit, up], [seat, 1.001 * need(seat)], [seat, seat]] {
+            let (got, want) = (built(go(legs)), want(legs));
+            assert!(
+                (got - want).abs() < 1e-6 * want,
+                "{r0} {r1} {legs:?}: {got} {want}"
+            );
+        }
     }
 }

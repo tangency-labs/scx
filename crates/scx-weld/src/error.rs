@@ -124,7 +124,8 @@ pub enum BeadRefusal {
         /// The joint's point where the toe is missing.
         at: Point3,
         /// A leg on that side at which its feet are found and proved over the whole bead
-        /// (the pin's `leg_fit`); `None` where no leg is, or the legs were a shaped end's.
+        /// (the pin's `leg_fit`), and a flat bead's face is proved clear; `None` where none was
+        /// found, or the legs were a shaped end's.
         fit: Option<Length>,
     },
     /// The flat face between the toes enters `cuts`, a round face the bead welds, near its
@@ -138,8 +139,9 @@ pub enum BeadRefusal {
         face: FaceId,
         /// The leg asked on it.
         leg: Length,
-        /// The leg on it, no longer than asked, at which the flat face is proved clear with
-        /// the other leg kept; `None` where none is.
+        /// A leg on it, no longer than asked, at which the feet and the flat face are proved
+        /// clear with the other leg kept: one found to serve, not the longest there is. `None`
+        /// where none was found, which does not show that there is none.
         fit: Option<Length>,
     },
     /// Along a curved joint, the toe on `face` lies past the face's trim at `at`.
@@ -378,8 +380,9 @@ pub struct JointFailure {
 
 impl BeadRefusal {
     /// The largest leg that builds on the face the refusal names ([`Self::LegPastFace`] and
-    /// [`Self::ToeOffFace`]'s room, [`Self::NoToe`]'s and [`Self::ChordCutsFace`]'s fit), or `None` for another cause or
-    /// when that size is not above `floor` (the resolution's zone): no leg builds on a face
+    /// [`Self::ToeOffFace`]'s room, [`Self::NoToe`]'s and
+    /// [`Self::ChordCutsFace`]'s fit, legs found to serve), or `None` for another cause or when
+    /// that size is not above `floor` (the resolution's zone): no leg builds on a face
     /// with no room, and a retry at a leg of 0 or NaN would be a different refusal.
     #[must_use]
     pub fn largest_leg(&self, floor: Length) -> Option<Length> {
@@ -548,7 +551,7 @@ impl fmt::Display for BeadError {
                             leg.mm(),
                             fit.mm()
                         ),
-                        None => write!(f, "no shorter leg than {} mm fits", leg.mm()),
+                        None => write!(f, "no leg shorter than {} mm was found to fit", leg.mm()),
                     }
                 }
                 BeadRefusal::NoToe { leg, at, fit, .. } => {
