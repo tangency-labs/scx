@@ -210,8 +210,6 @@ pub(super) const LN2_128_HI: f64 = f64::from_bits(0x3f762e42fef80000);
 pub(super) const LN2_128_LO: f64 = f64::from_bits(0x3d41cf79abc9e3b4);
 /// `128/ln(2)`.
 pub(super) const INV_LN2_128: f64 = f64::from_bits(0x40671547652b82fe);
-/// `ln(2)` as (high, low).
-pub(super) const LN2: (f64, f64) = (f64::from_bits(0x3fe62e42fefa39ef), f64::from_bits(0x3c7abc9e3b39803f));
 /// `ln(2)`, high part (42 bits, so `e * LN2_HI42` is exact for `|e| < 2^11`).
 pub(super) const LN2_HI42: f64 = f64::from_bits(0x3fe62e42fefa3800);
 /// `ln(2) - LN2_HI42`.

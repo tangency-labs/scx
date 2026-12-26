@@ -725,6 +725,12 @@ fn special_values() {
         ("exp2", inf, 0.0, inf),
         ("exp2", -inf, 0.0, 0.0),
         ("exp2", 1024.0, 0.0, inf),
+        // `2^-1075` is halfway from 0 to the least subnormal: the tie goes to 0, and the
+        // next double above -1075 to the subnormal
+        ("exp2", -1075.0, 0.0, 0.0),
+        ("exp2", (-1075.0f64).next_up(), 0.0, 5e-324),
+        ("exp2", mz, 0.0, 1.0),
+        ("exp2", odd_nan, 0.0, nan),
         ("ln", 0.0, 0.0, -inf),
         ("ln", mz, 0.0, -inf),
         ("ln", -1.0, 0.0, nan),
