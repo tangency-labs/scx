@@ -8550,16 +8550,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx ends one upright's round on the plane at lean 0; at lean 5, and with both uprights in one blend, it refuses the end by name. solidcore's reading is what `SurfaceExtension::Follow` asks for.
 - Row: PF9720, PF9632.
 
-### `pin-three-rounds-over-a-groove-floor-short`
-
-**The groove floor's end, the foot beside it and the upright over it, rounded together, take too much.**
-- Input: the body of `pin-upright-round-over-a-groove-floor` at lean 0; the floor's end in the disc's wall at +x, the half disc's foot along the floor and the upright at +x rounded in one blend at 1 and at 2.
-- Truth (the foot filled first, then the wall's edge rolled along ramp, floor, foot's round and upright; the flux through those rounds, outside either kernel): 4.48435 off the body with its foot filled at 1, 20.33895 at 2, good to about 1e-3.
-- solidcore (pin 0b976da3bc): 4.65557 and 22.00878, volumes 17901.687122 and 17953.589354. Its solid check passes. At 0.5 it refuses.
-- scx: 4.48477 and 20.33825, volumes 17901.857917 and 17955.259889.
-- Not looked for: the cause.
-- Row: PF9721.
-
 ### `pin-end-below-a-rising-plane`
 
 **A round over a short level side edge, a plane rising from its far end, is left up to 0.34 mm^3 too large.**
@@ -9160,7 +9150,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 - Input: the disc of radius 18 with a groove (floor of radius 5, ramp of 60 degrees) and a half disc with upright walls beside it (crates/scx-lab/cases/ramped_groove_disc.rhai, `edges` corner, `lean` 0). The floor's end on the disc's side, the half disc's foot and its upright at (18, 0, 0) are rounded 2 in one blend.
 - Truth: the foot is filled by the ball first, then the ball rolls in the solid along the disc's wall: up the upright, over the foot's round and along the floor, whose cylinder is carried on until the round dies out in the ramp. By two integrals made apart from each other and from both kernels: 17955.259885 and 17955.25918. At a radius of 1 the second gives 17901.85834.
-- solidcore (0b976da3bc, every fix on, run): 17953.589354, valid by its own check, 1.67 too little; at a radius of 1 17901.687122, 0.17 too little. Which of its faces is off was not looked into.
+- solidcore (0b976da3bc, every fix on, run): 17953.589354, valid by its own check, 1.67 too little; at a radius of 1 17901.687122, 0.17 too little. At 0.5 it refuses. Which of its faces is off was not looked into.
 - scx: 17955.259885 under Prove and 17955.259889 under Sample, and 17901.857917 at a radius of 1, no findings.
 - Row: PF9721; scx right since PF9719. Evidence: crates/scx-lab/cases/ramped_groove_disc.points `corner_straight`.
 
