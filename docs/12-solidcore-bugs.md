@@ -8916,3 +8916,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, every fix on, run): `NoRoom` at 0.5 and 5 on the whole joint and at 2 on either half.
 - scx: builds them, sampled to within the fit's 5e-6 mm over the round's area (3.1e-5 to 1.2e-4 mm3 out at 5) and proved 7e-9 mm3 out at 5.
 - Row: none (scx right; PF9555 and PF9556 are scx's own refusals of it). Evidence: crates/scx-blend/tests/smooth_point_vertex.rs.
+### `foot-round-over-a-plates-rounded-corner-refused`
+
+**A boss's foot round that runs out over a plate's side and on over the arc of its corner is refused.**
+
+- Input: a plate 63 x 24 x 10, its uprights rounded 10; a boss of radius 10 leaning in 5 degrees at x -16.5, 20 high, and a straight one of radius 7.5 at x 13.5. The first foot rounded 5, or the second 8.
+- Truth: the band cut off by the plate's walls carried up, one integral over the distance from the boss's axis: 23334.342421 and 23829.032333.
+- solidcore (0b976da3bc, every fix on, run): refuses both, `TooLarge`. While the band crosses the long sides alone it builds, and is right (3: 23147.774186).
+- scx (PF9584): builds every size tried, 2 to 6 and 4 to 10, within 1e-7, Full clean.
+- Evidence: crates/scx-blend/tests/boss_past_plate_corner.rs.

@@ -37,6 +37,7 @@ mod boss_on_rail;
 mod boss_over_rim_blend;
 mod boss_past_disc_rim;
 mod boss_past_leaning_rim;
+mod boss_past_plate_corner;
 mod boss_past_rim;
 mod boss_round_fit;
 mod boss_seam;
