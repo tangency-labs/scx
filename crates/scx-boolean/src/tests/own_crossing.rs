@@ -10,7 +10,7 @@ use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::{cone, cylinder};
-use scx_testkit::relations::walls_from_afar;
+use scx_testkit::relations::{seams_from_afar, walls_from_afar};
 
 use super::*;
 use crate::contact::{Contact, interferences};
@@ -482,6 +482,74 @@ fn a_seam_between_two_branches_is_read_wherever_the_frames_stand() {
                     for (z, want) in z.iter().zip(&want) {
                         assert!((z - want).abs() < 2e-6, "{at}: {z} for {want}");
                     }
+                }
+            }
+        }
+    }
+}
+
+/// The same two rods with their frames at home and the upright one's seam written from further and
+/// further down its own line. A place on it is told by a parameter as large as that: read where the
+/// parameters are fine enough, and not at all where they are not, whether the seam dips into the other
+/// wall or passes outside it.
+#[test]
+fn a_seam_told_by_coarse_parameters_is_not_read() {
+    let doc = Document::default();
+    let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+    let made = |o: [f64; 3], z: Vec3, x: Vec3, h: f64| {
+        let f = Frame::new(pt(o), z, x).unwrap();
+        cylinder(&f, Length::from_mm(2.0), Length::from_mm(h), &doc).unwrap()
+    };
+    let d = 2.5e-6_f64;
+    let deep = (d * (4.0 - d)).sqrt();
+    let (fine, coarse) = (
+        [5.0, 1_048_576.0],
+        [1.0, 8.0].map(|x| x * 274_877_906_944.0),
+    );
+    for (off, want) in [(d, vec![-deep, deep]), (-d, vec![])] {
+        let up = made([0.0, 0.0, -5.0], z, Vec3::new(0.0, 1.0, 0.0), 10.0);
+        let level = made([-10.0, off, 0.0], x, z, 20.0);
+        for h in fine.into_iter().chain(coarse) {
+            let a = seams_from_afar(&up.body, h - 5.0).unwrap();
+            let seam = ruling(&a, |s| matches!(s, Surface::Cylinder(_)));
+            let scx_brep::EdgeShape::Curve { curve, interval } = a.edge(seam).unwrap().shape()
+            else {
+                panic!("{h}");
+            };
+            assert_eq!([interval.min(), interval.max()], [h - 5.0, h + 5.0]);
+            for swapped in [false, true] {
+                let (ops, side) = if swapped {
+                    (
+                        Operands {
+                            a: &level.body,
+                            b: &a,
+                        },
+                        Side::B,
+                    )
+                } else {
+                    (
+                        Operands {
+                            a: &a,
+                            b: &level.body,
+                        },
+                        Side::A,
+                    )
+                };
+                let pairs = face_pairs(ops, &Stop::new()).unwrap();
+                let mut budget = Budget::unlimited();
+                let got = OwnCrossings::of(ops, &pairs, true, &mut budget, &Stop::new()).unwrap();
+                let at = format!("{off:e} {h} {swapped}");
+                let ts = got.pierced(side, seam, level.faces.wall);
+                if coarse.contains(&h) {
+                    assert_eq!(ts, None, "{at}");
+                    continue;
+                }
+                let ts = ts.unwrap_or_else(|| panic!("{at}: not read"));
+                let mut z: Vec<f64> = ts.iter().map(|&t| curve.point(t).z).collect();
+                z.sort_by(f64::total_cmp);
+                assert_eq!(z.len(), want.len(), "{at}: {z:?}");
+                for (z, want) in z.iter().zip(&want) {
+                    assert!((z - want).abs() < 1e-6, "{at}: {z} for {want}");
                 }
             }
         }

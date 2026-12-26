@@ -48,10 +48,11 @@ use scx_brep::{
     UseGeom, VertexId,
 };
 use scx_check::{Contacts, Scope};
-use scx_curve::Curve;
+use scx_curve::{Curve, Line};
 use scx_mass::{MassSpec, RelAccuracy};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -551,6 +552,54 @@ pub fn walls_from_afar(body: &Brep, by: f64) -> Result<Brep, String> {
         record.surface = wall;
         record.loops = written;
         record.made_over = None;
+    }
+    d.finish(&doc)
+        .map(|(b, _)| b)
+        .map_err(|u| format!("finish from afar: {:?}", u.cause))
+}
+
+/// `body` with every cylinder's seam at unit speed on a line that starts `by` before it, and the trims
+/// written again: the same solid, the places on its seams told by parameters from `by` up.
+///
+/// # Errors
+///
+/// A line's, a trim's fit's or the finish's refusal.
+pub fn seams_from_afar(body: &Brep, by: f64) -> Result<Brep, String> {
+    let doc = doc_of(body);
+    let mut d = body.edit();
+    let mut faces: BTreeSet<FaceId> = BTreeSet::new();
+    for e in body.edges() {
+        let EdgeShape::Curve {
+            curve: Curve::Line(l),
+            interval,
+        } = e.shape()
+        else {
+            continue;
+        };
+        let on: BTreeSet<FaceId> = e.uses().map(|u| u.face().id()).collect();
+        let wall = |&f: &FaceId| {
+            body.face(f)
+                .is_some_and(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        };
+        if on.len() != 1 || !on.iter().all(wall) {
+            continue;
+        }
+        let speed = l.direction().length();
+        let along = l.direction() / speed;
+        let line = Line::new(l.point(interval.min()) - along * by, along)
+            .map_err(|x| format!("line: {x:?}"))?;
+        let length = (interval.max() - interval.min()) * speed;
+        let interval = Extent1d::new(by, by + length).ok_or("interval")?;
+        d.edge_mut(e.id()).ok_or("edge")?.shape = EdgeShape::Curve {
+            curve: Curve::Line(line),
+            interval,
+        };
+        faces.extend(on);
+    }
+    for id in faces {
+        let face = body.face(id).ok_or("face")?;
+        let written = trims_on(&d, face, face.surface(), doc)?;
+        d.face_mut(id).ok_or("face")?.loops = written;
     }
     d.finish(&doc)
         .map(|(b, _)| b)
@@ -1132,7 +1181,7 @@ pub fn turn_at(b: &Brep, at: Point3, to: Point3, near: f64) -> Option<f64> {
             .uv_box()
             .map_or(foot, |d| foot + (d.mid() - foot) * INSIDE);
         // from the face's own side of the joint: two faces may share one net that breaks there
-        let side = |x: f64, d: scx_num::extent1d::Extent1d| {
+        let side = |x: f64, d: Extent1d| {
             if x > d.mid() {
                 Approach::Below
             } else {

@@ -77,6 +77,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Vertex, VertexId};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -1597,6 +1598,9 @@ impl<'a> Leaning<'a> {
                 } else {
                     [interval.min(), interval.max()]
                 };
+                // The line may start far off: its points, and the parameters stored on it, are then
+                // coarser than the frames.
+                let slack = slack + grain(line, [ends[0], ends[1], interval.min(), interval.max()]);
                 let height = |t: f64| {
                     off(other, other.frame().origin(), line.point(t)) - other.radius().mm()
                 };
@@ -1760,28 +1764,47 @@ impl Dip {
         (x.is_finite() && y.is_finite() && x != y).then_some([x.min(y), x.max(y)])
     }
 
-    /// [`Self::roots`] where the rounding of the frames, `slack`, moves neither by more than half of
-    /// `reach` (two readings of one crossing are then one place), or [`Met::Nowhere`] where the line's closest point is outside the cylinder by more than
-    /// it can. `None` where neither is sure.
+    /// [`Self::roots`] where rounding moves neither by more than half of `reach` (two readings of one
+    /// crossing are then one place), or [`Met::Nowhere`] where the line's closest point is outside the
+    /// cylinder by more than it can. `None` where neither is sure.
+    ///
+    /// `slack` is how far the frames' rounding and the line's own ([`grain`]) move a point of the line,
+    /// across the cylinder and along itself.
     fn resolved(&self, slack: f64, reach: f64) -> Option<Met> {
         let Self {
             a, b, c, sine, q, ..
         } = *self;
-        // of `b` over `a`, which is where the closest point is, and of the least of the form there
+        // relative, of the direction square to the cylinder's axis; `a` moves by twice as much
         let turn = 8.0 * f64::EPSILON / sine;
+        // of the closest point, and of the form there
         let off = (slack + turn * q) / sine;
         let least = c - b * b / a;
         let doubt = slack * (2.0 * q + slack) + off * (2.0 * b.abs() + a * off);
         if least > doubt {
             return Some(Met::Nowhere);
         }
-        let half = (-least / a).sqrt();
-        let moved = off + half * turn + doubt / (2.0 * a * half);
-        if least < -doubt && 2.0 * moved <= reach {
+        // The crossings stand `sqrt(w)` off the closest point. `w` less its doubt `e` has the root nearer
+        // to it, which moves by `e / (sqrt(w) + sqrt(w - e))`: more than one the other way.
+        let w = -least / a;
+        let e = (doubt + 2.0 * turn * least.abs()) / (a * (1.0 - 2.0 * turn));
+        if !(2.0 * turn < 1.0 && w > e) {
+            return None;
+        }
+        // the closest point's place, the half between the two, and the stored parameter's own
+        let moved = off + e / (w.sqrt() + (w - e).sqrt()) + slack;
+        if 2.0 * moved <= reach {
             return self.roots().map(Met::At);
         }
         None
     }
+}
+
+/// How far rounding moves a point of the line `l` worked out at one of the parameters `ts` or between
+/// them, and a point meant there by a parameter's being stored: an ulp of the largest parameter is a
+/// length on the line, however near the point itself is.
+fn grain(l: &Line, ts: [f64; 4]) -> f64 {
+    let far = ts.into_iter().fold(0.0, |m: f64, t| m.max(t.abs()));
+    gamma(8) * (size_of(&[l.origin()]) + l.direction().length() * far)
 }
 
 /// Whether the axes of `x` and `y`, not parallel, pass each other nearer than either radius.
