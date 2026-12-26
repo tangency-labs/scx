@@ -149,5 +149,9 @@ extrapolating over unsampled regions.
 
 For these two examples the existing external contract suffices. A host
 still has to keep the payload, dimensions and revision together when
-moving a design. Neither the provider nor its asset convention is a
+moving a design. The example recomputes the revision from the format
+tag, both dimensions and every payload byte. The replay regression
+swaps dimensions or changes a single bit without changing the length.
+Both return `Missing`. This 64-bit checksum detects accidental changes
+and can collide. Neither the provider nor its asset convention is a
 kernel API.

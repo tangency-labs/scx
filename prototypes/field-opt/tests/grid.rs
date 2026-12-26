@@ -209,3 +209,24 @@ fn signed_surface_probe_map_checks_flat_tool_clearance() {
     assert_eq!(eval.sample([1.5, 1.5, 0.375]), Ok(-0.125));
     assert_eq!(eval.gradient([1., 1., 0.375]), Ok([-0.3125, -0.1875, 1.]));
 }
+
+#[test]
+fn a_reopened_graph_rejects_a_swapped_grid_or_another_shape() {
+    let original = bytes(&[0.125, 0.5, 1., 0.25, 0., 0.75]);
+    let saved = Grid::from_asset(7, 3, 2, &original).unwrap();
+    let g = external_plate(7, saved.revision()).unwrap();
+    let g = Graph::from_bytes(&g.to_bytes().unwrap()).unwrap();
+    let reopened = Grid::from_asset(7, 3, 2, &original).unwrap();
+    let sample = |grid: &Grid| Evaluator::new(&g, Some(grid)).unwrap().sample([1., 1., 3.]);
+    assert_eq!(sample(&reopened), sample(&saved));
+    assert!(sample(&reopened).is_ok());
+    let mut changed = original.clone();
+    changed[0] ^= 1;
+    for other in [
+        Grid::from_asset(7, 3, 2, &changed).unwrap(),
+        Grid::from_asset(7, 2, 3, &original).unwrap(),
+    ] {
+        assert_ne!(other.revision(), saved.revision());
+        assert_eq!(sample(&other), Err(Error::Missing));
+    }
+}

@@ -80,6 +80,30 @@ fn support(lo: f64, hi: f64, n: usize) -> [usize; 2] {
 const ZERO: Interval = Interval { lo: 0., hi: 0. };
 
 impl Grid {
+    /// Derive a deterministic host revision from the sample convention,
+    /// dimensions and payload. This detects accidental file swaps. A
+    /// 64-bit checksum can collide and does not authenticate a file.
+    pub fn from_asset(id: u64, width: usize, height: usize, bytes: &[u8]) -> Result<Self, Error> {
+        let mut grid = Self::decode((id, 0), width, height, bytes)?;
+        // FNV-1a over a version tag, two little-endian u32 dimensions
+        // (decode caps both at 512), then the exact on-disk doubles.
+        let data = b"cell-centres-1mm-f64le-zero-v1"
+            .iter()
+            .copied()
+            .chain((width as u32).to_le_bytes())
+            .chain((height as u32).to_le_bytes())
+            .chain(bytes.iter().copied());
+        grid.key.1 = data.fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        });
+        Ok(grid)
+    }
+
+    /// Revision to put in the external node when exporting the field.
+    pub fn revision(&self) -> u64 {
+        self.key.1
+    }
+
     /// Import a row-major, little-endian f64 array. Its shape and key are
     /// supplied out of band. Keep the experiment small and the arithmetic
     /// far from overflow, including for signed height measurements.

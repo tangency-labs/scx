@@ -13,7 +13,7 @@ use std::{
     time::Instant,
 };
 
-const KEY: (u64, u64) = (1, 100);
+const ID: u64 = 1;
 const BYTES: usize = WIDTH * HEIGHT * 8;
 
 #[allow(
@@ -58,13 +58,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut bytes = vec![0; BYTES];
     raw.read_exact(&mut bytes)?;
 
-    let compact = external_plate(KEY.0, KEY.1)?.to_bytes()?;
+    let revision = Grid::from_asset(ID, WIDTH, HEIGHT, &bytes)?.revision();
+    let compact = external_plate(ID, revision)?.to_bytes()?;
     let original = fs::read(dir.join("density.scfg"))?;
     let hats = Graph::from_bytes(&original)?;
     fs::write(dir.join("density-grid.f64le"), bytes)?;
     fs::write(dir.join("density-external.scfg"), &compact)?;
-    let grid = Grid::decode(
-        KEY,
+    let grid = Grid::from_asset(
+        ID,
         WIDTH,
         HEIGHT,
         &fs::read(dir.join("density-grid.f64le"))?,

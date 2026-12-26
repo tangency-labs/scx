@@ -37,7 +37,10 @@ replaces two files and reopens them through the existing CPU evaluator.
 - `density-external.scfg` keeps the contour and both caps in the graph.
   Only the density sum becomes an external reference.
 - `density-grid.f64le` supplies its 114 × 84 row-major doubles. The example
-  host binds this file to asset 1, revision 100. Keep the two files together.
+  host binds asset 1 using a revision computed from the sample convention,
+  dimensions and exact bytes. It recomputes the revision on opening the
+  file, so a same-length substitution can return `Missing`. Keep both
+  files together. Regenerate older pairs that used the frame number.
   The graph carries no path, dimensions or samples. A different asset
   needs its own host binding and a changed asset needs a new revision.
 
