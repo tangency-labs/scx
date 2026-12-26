@@ -817,6 +817,11 @@ struct Side<'a> {
     s: &'a Surface,
     /// The surface's NURBS form, for the certificate's enclosures.
     n: Option<Arc<NurbsSurface<3>>>,
+    /// How far that form is at most from the surface, where it is a net's copies laid out
+    /// ([`certify::Form`]).
+    off: f64,
+    /// Whether that form's partials are the surface's past the net's own domain too.
+    exact: bool,
     e: Extent2d,
     /// Whether the extent's `u` (then `v`) edges are one curve of points: a periodic seam.
     seam: [bool; 2],
@@ -827,9 +832,12 @@ struct Side<'a> {
 
 impl<'a> Side<'a> {
     fn new(s: &'a Surface, e: &Extent2d, tol: f64) -> Self {
+        let form = certify::nurbs(s, e);
         Self {
             s,
-            n: certify::nurbs(s, e),
+            off: form.as_ref().map_or(0.0, |f| f.off),
+            exact: form.as_ref().is_none_or(|f| f.exact),
+            n: form.map(|f| f.n),
             e: *e,
             seam: [seam(s, e, 0, tol), seam(s, e, 1, tol)],
             around: OnceCell::new(),
@@ -841,9 +849,19 @@ impl<'a> Side<'a> {
     /// them: there it is the net repeated across the seam, one continuous surface whose cut is a
     /// knot line like another. `None` where there is no NURBS form, or the box passes a seam the
     /// net does not repeat across exactly ([`Self::repeated`]), or by more than the seam's period:
-    /// nothing is shown over it.
+    /// nothing is shown over it. So too past the cut of a net the extent runs across, where its
+    /// copies are laid out with a rounding ([`certify::Form::exact`]).
     fn net_over(&self, uv: [Ivl; 2]) -> Option<&NurbsSurface<3>> {
         let n = self.n.as_deref()?;
+        if let (false, Surface::Nurbs(own)) = (self.exact, self.s) {
+            let [u, v] = uv;
+            let within = |axis, t: Ivl| {
+                let (a, b) = own.knot_vector(axis).ends();
+                own.period(axis).is_none() || a <= t.lo && t.hi <= b
+            };
+            let own_copy = within(ParamAxis::U, u) && within(ParamAxis::V, v);
+            return own_copy.then_some(own.as_ref());
+        }
         let mut past = false;
         for (axis, t) in uv.into_iter().enumerate() {
             let (lo, hi) = (self.lo(axis), self.hi(axis));
@@ -2380,6 +2398,8 @@ pub(crate) fn arms_of(
     let side = |s, e: &Extent2d| Side {
         s,
         n: None,
+        off: 0.0,
+        exact: true,
         e: *e,
         seam: [seam(s, e, 0, tol), seam(s, e, 1, tol)],
         around: OnceCell::new(),
@@ -3113,7 +3133,15 @@ impl March<'_, '_> {
     /// The uv rates of the curve on each surface over the box `bx`, `(S_u, S_v)` parts of
     /// `N_A x N_B` ([`Self::leaves_within`]), and the length of that vector.
     fn rates_over(&self, bx: [[Ivl; 2]; 2]) -> Option<([[Ivl; 2]; 2], Ivl)> {
-        let first = |k: usize| certify::firsts(self.side(k).n.as_deref()?, *bx.get(k)?);
+        let first = |k: usize| {
+            let (sd, b) = (self.side(k), *bx.get(k)?);
+            let n = if sd.exact {
+                sd.n.as_deref()?
+            } else {
+                sd.net_over(b)?
+            };
+            certify::firsts(n, b)
+        };
         let ([au, av], [bu, bv]) = (first(0)?, first(1)?);
         let (na, nb) = (au.cross(av), bu.cross(bv));
         let neg = |x: Ivl| Ivl::new(-x.hi, -x.lo);

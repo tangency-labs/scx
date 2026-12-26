@@ -48,15 +48,64 @@ const MAX_DEPTH: u32 = 60;
 /// their size is a turn of the curve (`March::sided`); a smaller difference is rounding.
 const JUMP: f64 = 1e-9;
 
-/// One surface's NURBS form, for the enclosures.
-pub(super) fn nurbs(
-    s: &scx_surface::Surface,
-    e: &scx_num::extent2d::Extent2d,
-) -> Option<Arc<NurbsSurface<3>>> {
-    match s {
-        scx_surface::Surface::Nurbs(n) => Some(Arc::clone(n)),
-        _ => s.to_nurbs(e).ok().map(Arc::new),
+/// One surface's NURBS form, for the enclosures ([`nurbs`]).
+pub(super) struct Form {
+    /// The net.
+    pub n: Arc<NurbsSurface<3>>,
+    /// The most a net laid out over several copies is from the surface; 0 elsewhere.
+    pub off: f64,
+    /// Whether its partials are the surface's too: not where the copies' knots or rows are moved.
+    pub exact: bool,
+}
+
+/// The most copies of a net [`nurbs`] lays out along a direction: a face's box runs little past one
+/// turn, and the net grows with each.
+const COPIES: f64 = 16.0;
+
+/// The NURBS form of `s` over `e`.
+///
+/// A net that repeats, over an `e` past its own domain (the box of a face that runs on across the
+/// net's cut), is laid out over the copies `e` meets, the cut a knot line like another. The net
+/// itself is no form there: the enclosures continue its end piece past the domain ([`jets`]), and
+/// that is not the next copy, so no span past the cut would prove (row `PF5973`). `None` where the
+/// copies cannot be laid out: nothing is shown over them.
+// perf: the copies are laid out once a surface, only where `e` is past the domain.
+pub(super) fn nurbs(s: &scx_surface::Surface, e: &scx_num::extent2d::Extent2d) -> Option<Form> {
+    let whole = |n| Form {
+        n,
+        off: 0.0,
+        exact: true,
+    };
+    let scx_surface::Surface::Nurbs(n) = s else {
+        return s.to_nurbs(e).ok().map(Arc::new).map(whole);
+    };
+    let mut form = whole(Arc::clone(n));
+    for (axis, want) in [
+        (ParamAxis::U, e.x_interval()),
+        (ParamAxis::V, e.y_interval()),
+    ] {
+        let (a, b) = n.knot_vector(axis).ends();
+        let Some(p) = n.period(axis).filter(|p| *p > 0.0) else {
+            continue;
+        };
+        if a <= want.min() && want.max() <= b {
+            continue;
+        }
+        let first = ((want.min() - a) / p).floor();
+        let last = ((want.max() - b) / p).ceil().max(first);
+        if !(first.abs().max(last.abs()) < f64::from(i32::MAX) && last - first < COPIES) {
+            return None;
+        }
+        #[expect(clippy::cast_possible_truncation, reason = "whole and in range, above")]
+        let long = form.n.repeated(axis, first as i32..=last as i32)?;
+        let [by_u, by_v] = long.slopes;
+        form = Form {
+            n: Arc::new(long.surface),
+            off: up(form.off + long.gap),
+            exact: form.exact && [long.gap, by_u, by_v, long.twist, long.shift] == [0.0; 5],
+        };
     }
+    Some(form)
 }
 
 /// The partials of `n` to order `N` over the box `uv`: inside the domain, over it with the
@@ -1130,7 +1179,9 @@ impl March<'_, '_> {
         let mut inn = out;
         let mut on = false;
         for (k, (o, i)) in out.iter_mut().zip(inn.iter_mut()).enumerate() {
-            let scx_surface::Surface::Nurbs(n) = self.side(k).s else {
+            // Past a net's cut its form holds the lines of the next copy.
+            let (scx_surface::Surface::Nurbs(_), Some(n)) = (self.side(k).s, &self.side(k).n)
+            else {
                 continue;
             };
             for (axis, pa) in [(0, ParamAxis::U), (1, ParamAxis::V)] {
@@ -2576,6 +2627,9 @@ impl March<'_, '_> {
     /// span against each piece is bounded as above, its ends read on that piece, and the
     /// largest of these bounds holds against the surface. The route is chosen from the knot
     /// lines the box crosses, before any bound is tried.
+    ///
+    /// Where the net stands for the surface within [`Side::off`](super::Side), that is in the
+    /// bound: the Krawczyk test from it then holds the surfaces' own difference.
     fn residual(
         &mut self,
         k: usize,
@@ -2586,14 +2640,16 @@ impl March<'_, '_> {
         delta: f64,
     ) -> Option<f64> {
         let n = self.side(k).n.clone()?;
+        let off = self.side(k).off;
         let bx = box2(pc);
-        match rough_pieces(&n, bx) {
+        let found = match rough_pieces(&n, bx) {
             None => self.residual_on(k, &n, None, a, b, pc, c, delta),
             // Never empty: each axis lists the piece its range starts in.
             Some(pieces) => pieces.into_iter().try_fold(0.0_f64, |m, piece| {
                 Some(m.max(self.residual_on(k, &n, Some(piece), a, b, pc, c, delta)?))
             }),
-        }
+        };
+        found.map(|r| if off > 0.0 { up(r + off) } else { r })
     }
 
     /// [`Self::residual`] against the surface `n` (side `k`), or against its piece `piece`
@@ -2928,7 +2984,7 @@ pub(in crate::general) fn rounding_floor(
         return 0.0;
     };
     pts.iter()
-        .filter_map(|(uv, _)| point_floor([&na, &nb], *uv))
+        .filter_map(|(uv, _)| point_floor([&na.n, &nb.n], *uv))
         .fold(0.0, f64::max)
 }
 
