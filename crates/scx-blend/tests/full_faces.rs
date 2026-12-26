@@ -28,12 +28,13 @@ use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Segment, Sense};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::sc::b3::{
-    blend, block, chamfer, close, cut, cylinder, extrude_on, faces, fillet, full_clean, mm, p3,
-    plane_xz, polygon, round_ask, shells, union, vol, with_cx,
+    blend, block, chamfer, close, cut, cylinder, extrude_on, faces, fillet, frame, full_clean, mm,
+    p2, p3, plane_xz, polygon, round_ask, shells, union, vol, with_cx,
 };
 
 /// The length of every rib and groove, which run from y = 0 to y = -30.
@@ -490,6 +491,88 @@ fn a_wall_too_short_for_the_ball_is_refused() {
         };
         let ask = near.ask(&b, false);
         built(&b, &ask, 20.0, (shape.added(false), 1e-6), what);
+    }
+}
+
+/// The lower edge of a wall is a curve that only passes under the middle face, its highest point
+/// past the face's end: the wall is as short as the curve is there. A rib 40 wide, its middle face
+/// from x = 0 to 10 and its ball 20 in radius. The wall widens below that face, and its lower edge
+/// runs from x = -30 to 20
+/// - on the arc of radius 30 about (-10, -40), `40 - sqrt(800)` = 11.716 down at x = 0;
+/// - on the parabola `z = -10 - (x + 10)^2 / 60`, `35 / 3` = 11.667 down there.
+///
+/// Both go on down to more than 20 at x = 20. So too seen from the other side, where the curve is
+/// that high at the far end of the face.
+///
+/// And an arc of that radius whose highest point, 15 down, is under the face.
+#[test]
+fn a_curve_that_passes_under_the_middle_face_ends_the_wall() {
+    let left = p2(-30.0, 500.0_f64.sqrt() - 40.0);
+    let curves = [
+        (
+            "an arc",
+            Segment::arc(p2(-10.0, -40.0), left, p2(20.0, -40.0), Sense::Reversed),
+            40.0 - 800.0_f64.sqrt(),
+        ),
+        (
+            "a parabola",
+            Segment::parabola(p2(-30.0, -50.0 / 3.0), p2(-5.0, 0.0), p2(20.0, -25.0)),
+            35.0 / 3.0,
+        ),
+        (
+            "an arc highest under the face",
+            Segment::arc(
+                p2(5.0, -45.0),
+                p2(-19.0, -27.0),
+                p2(29.0, -27.0),
+                Sense::Reversed,
+            ),
+            15.0,
+        ),
+    ];
+    for (what, curve, has) in curves {
+        for mirrored in [false, true] {
+            let what = format!("{what}, mirrored {mirrored}");
+            let (a, b) = (p2(0.0, 0.0), p2(10.0, 0.0));
+            let outline = vec![
+                curve,
+                Segment::line(curve.end(), p2(30.0, -10.0)),
+                Segment::line(p2(30.0, -10.0), b),
+                Segment::line(b, a),
+                Segment::line(a, p2(-30.0, -5.0)),
+                Segment::line(p2(-30.0, -5.0), curve.start()),
+            ];
+            let on = if mirrored {
+                // seen from the other side, with x = 0 where x = 10 was
+                frame(
+                    p3(10.0, 0.0, 0.0),
+                    Vec3::new(0.0, 1.0, 0.0),
+                    Vec3::new(-1.0, 0.0, 0.0),
+                )
+            } else {
+                plane_xz()
+            };
+            let b = extrude_on(&on, outline, Vec::new(), 0.0, 40.0);
+            let far = if mirrored { 40.0 } else { -40.0 };
+            let ask = ask(
+                [0.0, far].map(|y| face_at(&b, p3(5.0, y, -5.0))),
+                face_at(&b, p3(5.0, far / 2.0, 0.0)),
+            );
+            let e = refused(&b, std::slice::from_ref(&ask));
+            let FullError::TooShort {
+                face,
+                reaches,
+                needed,
+                radius,
+            } = e
+            else {
+                panic!("{what}: {e:?}");
+            };
+            assert_eq!(face, ask.sides[0][0], "{what}");
+            close(reaches.mm(), has, 1e-6, &what);
+            close(needed.mm(), 20.0, 1e-9, &what);
+            close(radius.mm(), 20.0, 1e-9, &what);
+        }
     }
 }
 

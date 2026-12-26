@@ -43,6 +43,7 @@ use scx_brep::op::{Cx, Done, Outcome, Warning};
 use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -62,6 +63,10 @@ pub use error::FullError;
 /// to be parallel: the two rounds then meet on it as [`blend`]'s full round of a hair more or
 /// less than half the width does.
 const STRAY: f64 = 0.1;
+
+/// The share of the resolution within which a curved edge of a wall is read where it comes in under
+/// the middle face's edge ([`Under::least`]).
+const NEAR: f64 = 0.01;
 
 /// The sine of the angle up to which a wall runs on smoothly from the middle face: half a
 /// degree, the blend's tangency angle.
@@ -609,14 +614,82 @@ impl Corner {
                     first = first.min(at);
                 }
             } else {
-                for p in ends {
-                    if (from + zone..=to - zone).contains(&place(p)) {
-                        first = first.min(depth(p));
-                    }
-                }
+                let under = Under {
+                    at: self.at,
+                    along: self.along,
+                    down,
+                    stretch: [from + zone, to - zone],
+                    near: NEAR * zone,
+                };
+                first = under.least(curve, interval, first, budget, stop)?;
             }
         }
         Ok(deepest.min(first))
+    }
+}
+
+/// The part of a wall under the corner's edges: the points whose place along the corner's line lies
+/// in `stretch`.
+#[derive(Debug, Clone, Copy)]
+struct Under {
+    /// A point of the corner's line.
+    at: Point3,
+    /// The line's direction, along which a place is read.
+    along: Vec3,
+    /// The direction down the wall, along which a depth is read.
+    down: Vec3,
+    stretch: [f64; 2],
+    /// How near two places, or two depths, count as one.
+    near: f64,
+}
+
+impl Under {
+    /// The least depth of `curve` over `interval` where it comes under the corner's edges, or
+    /// `least` where that is less.
+    ///
+    /// The highest point of the whole curve does not tell it: that can lie past the edges' ends, and
+    /// the curve still pass under them. So a piece of the curve that is not all under them is halved,
+    /// until its half is, is clear of them, lies no higher than `least`, or is one point (`near`),
+    /// which is where the curve comes in under an end.
+    // perf: for a curved edge of the wall alone, two reads of a piece's outermost points, some twenty
+    // halvings at each place where the curve passes an end; closed forms on circles and ellipses
+    fn least(
+        &self,
+        curve: &Curve,
+        interval: &Extent1d,
+        mut least: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, FullError> {
+        let [from, to] = self.stretch;
+        let mut pieces = vec![[interval.min(), interval.max()]];
+        while let Some([lo, hi]) = pieces.pop() {
+            let mut span = |d: Vec3| {
+                let ends = curve
+                    .ends_along_within(lo, hi, d, budget, stop)
+                    .map_err(FullError::curve)?
+                    .unwrap_or_else(|| [curve.point(lo), curve.point(hi)]);
+                let [x, y] = ends.map(|p| (p - self.at).dot(d));
+                Ok::<_, FullError>([x.min(y), x.max(y)])
+            };
+            let [left, right] = span(self.along)?;
+            if right < from || left > to {
+                continue;
+            }
+            let [high, low] = span(self.down)?;
+            if high >= least {
+                continue;
+            }
+            let inside = left >= from && right <= to;
+            let point = right - left <= self.near && low - high <= self.near;
+            let half = 0.5 * (lo + hi);
+            if inside || point || half <= lo || half >= hi {
+                least = high;
+            } else {
+                pieces.extend([[lo, half], [half, hi]]);
+            }
+        }
+        Ok(least)
     }
 }
 
