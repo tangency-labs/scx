@@ -29,6 +29,10 @@
 //!
 //! [`SectionMotion`]: scx_surface::blend::SectionMotion
 
+mod strip;
+
+pub(crate) use strip::{Own, one_surface};
+
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::{Curve, Property, PropertyError, Zero};
@@ -168,31 +172,36 @@ struct Landing {
     on: [usize; 2],
 }
 
+/// [`Sides::landing`] on two sides' pieces, points of them told apart by `tol`.
+fn landing_on([a, b]: [&[Piece]; 2], d: f64, angle: f64, tol: f64) -> Option<Landing> {
+    let i = a.iter().position(|x| d <= x.from + x.len)?;
+    let own = a.get(i)?;
+    let p = own.point(d - own.from);
+    let [t, m] = own.directions(d - own.from);
+    let (sn, c) = fmath::sin_cos(angle);
+    let dir = m * sn - t * c;
+    let (j, [far, s]) = b
+        .iter()
+        .enumerate()
+        .filter_map(|(j, x)| Some((j, x.meets(p, dir, tol)?)))
+        .min_by(|x, y| x.1[0].total_cmp(&y.1[0]))?;
+    // the side it leaves, up to the foot
+    let crossed = a.iter().take(i + 1).any(|x| {
+        x.meets(p, dir, 16.0 * tol)
+            .is_some_and(|[l, s]| l < far - tol && x.from + s < d - tol)
+    });
+    (!crossed).then(|| Landing {
+        second: b.get(j).map_or(s, |x| x.from + s),
+        on: [i, j],
+    })
+}
+
 impl Sides {
     /// The chamfer of `d` at `angle`; `None` where its foot is past the end of its side, or its line
     /// meets nothing of the other side, or its own side first.
     fn landing(&self, d: f64, angle: f64) -> Option<Landing> {
         let [a, b] = &self.lines;
-        let i = a.iter().position(|x| d <= x.from + x.len)?;
-        let own = a.get(i)?;
-        let p = own.point(d - own.from);
-        let [t, m] = own.directions(d - own.from);
-        let (sn, c) = fmath::sin_cos(angle);
-        let dir = m * sn - t * c;
-        let (j, [far, s]) = b
-            .iter()
-            .enumerate()
-            .filter_map(|(j, x)| Some((j, x.meets(p, dir, self.tol)?)))
-            .min_by(|x, y| x.1[0].total_cmp(&y.1[0]))?;
-        // the side it leaves, up to the foot
-        let crossed = a.iter().take(i + 1).any(|x| {
-            x.meets(p, dir, 16.0 * self.tol)
-                .is_some_and(|[l, s]| l < far - self.tol && x.from + s < d - self.tol)
-        });
-        (!crossed).then(|| Landing {
-            second: b.get(j).map_or(s, |x| x.from + s),
-            on: [i, j],
-        })
+        landing_on([a, b], d, angle, self.tol)
     }
 
     /// Whether the section is the same at every station of edge `e` as far as the pieces `upto` of the
@@ -266,12 +275,18 @@ impl Sides {
     /// Whether both feet of the chamfer of `d` at `angle` stand on the edge's own faces and one pair
     /// of offsets holds it there.
     fn own(&self, d: f64, angle: f64) -> bool {
-        let bends = self
-            .lines
-            .each_ref()
-            .map(|s| s.first().map_or(0.0, Piece::bend));
-        self.landing(d, angle).is_some_and(|at| at.on == [0, 0])
-            && crate::chamfer_section::offsets_hold_angle(self.wedge, bends, d, angle)
+        self.landing(d, angle).is_some_and(|at| at.on == [0, 0]) && self.offsets_hold(d, angle)
+    }
+
+    /// Whether one pair of offsets holds that chamfer on the edge's own surfaces.
+    fn offsets_hold(&self, d: f64, angle: f64) -> bool {
+        crate::chamfer_section::offsets_hold_angle(self.wedge, self.bends(), d, angle)
+    }
+
+    /// How far the edge's own surfaces bend towards each other there.
+    fn bends(&self) -> [f64; 2] {
+        let own = |s: &Vec<Piece>| s.first().map_or(0.0, Piece::bend);
+        self.lines.each_ref().map(own)
     }
 
     /// A distance under `d` to name for the angle, 0 where none down to a millionth is found: the
@@ -603,6 +618,12 @@ pub(crate) fn past_faces(
     Ok(upto != [0, 0] && sides.steady(body, e, upto, budget, stop).map_err(halt)?)
 }
 
+/// The refusal that names the largest distance the own faces of an edge that is no line hold
+/// ([`Found::Second`]).
+fn named_of(e: EdgeId, angle: f64, d: f64, sides: &Sides) -> Option<InsertError> {
+    (!sides.straight).then(|| refusal(e, angle, sides.smaller(d, angle, false), sides.wedge))
+}
+
 /// What the chamfer of `(distance, angle)` on `along` at edge `e` comes to.
 fn read(
     body: &Brep,
@@ -621,41 +642,61 @@ fn read(
             },
         })
     };
+    // the feet on the edge's own surfaces, run on: right all along the edge where no smooth edge onto
+    // another comes between it and them, whatever is known of the section past them
+    let own = Own::read(body, e, Some(along), d, budget, stop)?;
+    let mut past = false;
+    let mut second = None;
+    if let Some(own) = &own
+        && let Some(feet) = own.feet(d, angle)
+    {
+        past = own.crossed(body, feet, budget, stop)?;
+        second = Some(feet[1]);
+    }
     let Some(sides) = section(body, e, Some(along), d, promotes, budget, stop)? else {
         // the offsets it is built by are read on the faces' circles at the edge
         let size = [d, angle];
         let fits =
             crate::chamfer_section::angle_folds(body, e, size, along, promotes, budget, stop)?;
         return match fits {
+            None if past => Err(not_held()),
             None => Ok(Found::Keep(None)),
             Some(fits) if fits > 0.0 => Err(InsertError::too_large(e, fits)),
             Some(_) => Err(not_held()),
         };
     };
-    let Some(at) = sides.landing(d, angle) else {
-        if !sides.whole || sides.lines.iter().all(|s| s.len() == 1) {
-            return Ok(Found::Keep(None));
+    let own_holds = second.is_some() && sides.offsets_hold(d, angle);
+    if !past && own_holds {
+        // on planes the offsets are the feet themselves, split or not; on a round split in two whose
+        // split runs as far as the edge does the foot is held by its two distances
+        let bent = sides.bends().iter().any(|k| *k != 0.0);
+        let beyond = sides.landing(d, angle).filter(|at| bent && at.on != [0, 0]);
+        return Ok(match beyond {
+            Some(at) if sides.whole && sides.steady(body, e, at.on, budget, stop)? => {
+                Found::Second(at.second, named_of(e, angle, d, &sides))
+            }
+            _ => Found::Keep(second),
+        });
+    }
+    match sides.landing(d, angle) {
+        // on the edge's own surfaces all along it, whose offsets do not say where
+        Some(at) if at.on == [0, 0] && second.is_some() && !past => {
+            Ok(Found::Second(at.second, named_of(e, angle, d, &sides)))
         }
-        let fits = sides.smaller(d, angle, sides.straight);
-        return Err(refusal(e, angle, fits, sides.wedge));
-    };
-    if sides.own(d, angle) {
-        return Ok(Found::Keep(Some(at.second)));
+        Some(at) if sides.whole && sides.steady(body, e, at.on, budget, stop)? => {
+            Ok(Found::Second(at.second, named_of(e, angle, d, &sides)))
+        }
+        None if sides.whole && sides.lines.iter().all(|s| s.len() == 1) => Ok(Found::Keep(None)),
+        None if sides.whole => {
+            let fits = sides.smaller(d, angle, sides.straight);
+            Err(refusal(e, angle, fits, sides.wedge))
+        }
+        // a foot past the edge's own surfaces, or none on them, and what holds it there is not known
+        _ => Err(not_held()),
     }
-    if !(sides.whole && sides.steady(body, e, at.on, budget, stop)?) {
-        // one that rolls over is refused where it would (`tangent_roll::decide`)
-        return if at.on == [0, 0] {
-            Err(not_held())
-        } else {
-            Ok(Found::Keep(None))
-        };
-    }
-    let own =
-        (!sides.straight).then(|| refusal(e, angle, sides.smaller(d, angle, false), sides.wedge));
-    Ok(Found::Second(at.second, own))
 }
 
-/// The surface of face `f`, or the analytic one it stands for where it `promotes`.
+/// The surface of face `f`, or the analytic one the whole face stands for where it `promotes`.
 pub(crate) fn surface(
     body: &Brep,
     f: FaceId,
@@ -669,7 +710,7 @@ pub(crate) fn surface(
     if promotes && let Some(acc) = scx_num::units::Accuracy::new(body.resolution().approx()) {
         // a reading refused is no analytic surface: the net itself is not exact, and the edge
         // is left as asked
-        match crate::stand_in::stands_for(&face, acc, budget, stop) {
+        match crate::stand_in::stands_for_whole(&face, acc, budget, stop) {
             Ok(found) => {
                 if let Some(s) = found.value {
                     return Ok(Some(s.surface().clone()));
@@ -846,8 +887,13 @@ impl Plane {
                     .any(|q| (*q - curve.point(zero.start())).length() <= near);
                 if end || !matches!(zero, Zero::At(_)) {
                     touched = touched.min(s - spread);
-                } else if s > near && first.is_none_or(|(l, _)| s < l) {
-                    first = Some((s, x));
+                } else if s > self.tol + spread {
+                    if first.is_none_or(|(l, _)| s < l) {
+                        first = Some((s, x));
+                    }
+                } else if s >= -self.tol - spread {
+                    // at the start: whether the section leaves there is not told
+                    touched = touched.min(s - spread);
                 }
             }
         }
@@ -1067,5 +1113,25 @@ mod tests {
             [-10.0, 5.0],
         ];
         assert!(read_at_middle(&peaked, vec![]).is_none());
+    }
+
+    /// A hole in the wall starts a few zones above the edge and ends 80 above it: its near side is
+    /// where the section leaves the wall, however near, or the section is not read; never its far one.
+    #[test]
+    fn a_hole_a_few_zones_from_the_edge_ends_the_section_at_its_near_side() {
+        let zone = Document::default().resolution().zone().mm();
+        for at in [8.0, 15.0, 17.0] {
+            let [lo, hi] = [at * zone, 80.0 * zone];
+            let corners =
+                [[-1.0, lo], [-1.0, hi], [1.0, hi], [1.0, lo]].map(|p| Point2::new(p[0], p[1]));
+            let next = corners.iter().cycle().skip(1);
+            let hole = corners.iter().zip(next).map(|(p, q)| Segment::line(*p, *q));
+            let plate = [[-10.0, 0.0], [10.0, 0.0], [10.0, 8.0], [-10.0, 8.0]];
+            let Some(sides) = read_at_middle(&plate, vec![hole.collect()]) else {
+                continue;
+            };
+            let ends = sides.lines.each_ref().map(|l| l[0].len);
+            assert!(ends.iter().any(|x| (x - lo).abs() < zone), "{at}: {ends:?}");
+        }
     }
 }

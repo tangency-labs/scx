@@ -617,3 +617,290 @@ fn an_angle_whose_offsets_fold_on_nets_is_refused() {
         assert!(blended_by(&net, edge, smaller, &settings).is_ok());
     }
 }
+
+/// What the chamfer of 1.1 at 45 degrees takes of `rounded_wall` with a wall 1 high under a round of
+/// 2 and a right cap `x = 10 - m z`: `(20 - m z) (1.1 - z - wall(z))` over the heights, by Simpson; and how far up the wall
+/// and round its other foot stands.
+fn short_cap_truth(m: f64) -> [f64; 2] {
+    let wall = |z: f64| {
+        if z <= 1.0 {
+            0.0
+        } else {
+            2.0 - (4.0 - (z - 1.0) * (z - 1.0)).sqrt()
+        }
+    };
+    let gone = |z: f64| (20.0 - m * z) * (1.1 - z - wall(z)).max(0.0);
+    let run = |a: f64, b: f64| {
+        let n = 2000;
+        let h = (b - a) / f64::from(n);
+        let at = |i: i32| gone(a + h * f64::from(i));
+        let mid = (1..n).fold(0.0, |s, i| s + at(i) * if i % 2 == 1 { 4.0 } else { 2.0 });
+        (at(0) + mid + at(n)) * h / 3.0
+    };
+    // where the line meets the round: z + wall(z) = 1.1
+    let (mut lo, mut hi) = (1.0, 1.1);
+    for _ in 0..60 {
+        let z = 0.5 * (lo + hi);
+        if z + wall(z) < 1.1 {
+            lo = z;
+        } else {
+            hi = z;
+        }
+    }
+    [
+        run(0.0, 1.0) + run(1.0, lo),
+        1.0 + 2.0 * fmath::asin(0.5 * (lo - 1.0)),
+    ]
+}
+
+/// Review 1319R: the round over a wall 1 high stops short of the edge's end by `m`, where the cap
+/// slopes. 1.1 at 45 degrees along the floor has its other foot on the round, and took 13.642789 and
+/// 13.589522 with no word for the 12.096175 and 12.054043 that are right (48.2 degrees). It is right
+/// or it is refused.
+#[test]
+fn an_angle_past_a_round_that_stops_short_of_the_cap_is_right_or_refused() {
+    assert!((short_cap_truth(0.0)[0] - 12.098_392_325).abs() < 1e-6);
+    assert!((short_cap_truth(0.2)[0] - 12.054_042_927).abs() < 1e-6);
+    for m in [0.0, 0.01, 0.2, -0.2] {
+        let body = rounded_wall(
+            &[
+                [-10.0, 0.0],
+                [10.0, 0.0],
+                [10.0 - 3.0 * m, 3.0],
+                [-10.0, 3.0],
+            ],
+            [-1.5 * m, 3.0],
+        );
+        let edge = edge_through(&body, Point3::ORIGIN);
+        let size = angled_at(&body, edge, Point3::new(0.0, 1.0, 0.0), 1.1, 45.0);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            match taken(&body, edge, size.clone(), proofs) {
+                Ok(got) => {
+                    let [truth, _] = short_cap_truth(m);
+                    assert!(
+                        (got - truth).abs() < 1e-5,
+                        "{m} {proofs:?}: {got}, not {truth}"
+                    );
+                }
+                Err(InsertError::Plan(PlanError::Read {
+                    cause:
+                        TraceError::Size {
+                            cause: SizeError::AngleNotHeld { .. },
+                            ..
+                        },
+                    ..
+                })) => assert!(m > 0.0, "{m} {proofs:?}"),
+                other => panic!("{m} {proofs:?}: {other:?}"),
+            }
+        }
+        // the two distances that chamfer is (row PF9531)
+        let Size::Chamfer(Chamfer::DistanceAngle { along, .. }) = size else {
+            panic!("{size:?}");
+        };
+        let [truth, up] = short_cap_truth(m);
+        let both = Size::Chamfer(Chamfer::Distances {
+            first: mm(1.1),
+            second: mm(up),
+            along,
+        });
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            if let Ok(got) = taken(&body, edge, both.clone(), proofs) {
+                assert!(
+                    (got - truth).abs() < 1e-5,
+                    "{m} {proofs:?}: {got}, not {truth}"
+                );
+            } else {
+                assert!(m > 0.0, "{m} {proofs:?}");
+            }
+        }
+    }
+}
+
+/// Review 1319R: a wall split at `y = 1` into two faces of one plane, under a top `z = 10 - m y`, so the
+/// split stops short of the edge's end. The plane goes on, and the chamfer with it:
+/// `d^2 (10 - m d / 3) / 2`.
+#[test]
+fn an_angle_past_a_split_in_one_plane_is_held_however_short_the_split() {
+    let q = Point2::new;
+    let block = upright_prism(vec![
+        Segment::line(q(0.0, 0.0), q(10.0, 0.0)),
+        Segment::line(q(10.0, 0.0), q(10.0, 8.0)),
+        Segment::line(q(10.0, 8.0), q(0.0, 8.0)),
+        Segment::line(q(0.0, 8.0), q(0.0, 1.0)),
+        Segment::line(q(0.0, 1.0), q(0.0, 0.0)),
+    ]);
+    let doc = Document::default();
+    for m in [0.0, 0.01, 0.2] {
+        let top = |y: f64| H - m * y;
+        let over = Region::new(
+            vec![
+                Segment::line(q(-5.0, top(-5.0)), q(20.0, top(20.0))),
+                Segment::line(q(20.0, top(20.0)), q(20.0, 30.0)),
+                Segment::line(q(20.0, 30.0), q(-5.0, 30.0)),
+                Segment::line(q(-5.0, 30.0), q(-5.0, top(-5.0))),
+            ],
+            vec![],
+            doc.resolution(),
+        )
+        .unwrap();
+        // across `y` and up `z`, along `x`
+        let frame = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+        let span = Span::new(mm(-5.0), mm(20.0));
+        let tool = extrude(&over, &frame, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let body = scx_boolean::boolean(
+            &block,
+            &tool,
+            scx_boolean::BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let edge = edge_on(&body, |p| fmath::hypot(p.x, p.y) < 1e-6);
+        for d in [1.01, 1.1, 1.5, 2.0, 2.5] {
+            let size = angled(&body, edge, [1.0, 0.0], d, 45.0);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let got = taken(&body, edge, size.clone(), proofs)
+                    .unwrap_or_else(|e| panic!("{m} {d} {proofs:?}: {e:?}"));
+                let truth = 0.5 * d * d * (H - m * d / 3.0);
+                assert!(
+                    (got - truth).abs() < 1e-6,
+                    "{m} {d} {proofs:?}: {got}, not {truth}"
+                );
+            }
+        }
+    }
+}
+
+/// A round that leans along the edge, its lower edge from 0.8 to 1.2 above it: 0.95 at 45 degrees stands
+/// on the wall at the middle and on the round at one end, where neither the distance nor the angle would
+/// be the one asked. It is refused; 0.7, on the wall all along, takes its triangle.
+#[test]
+fn an_angle_whose_foot_leaves_the_wall_part_way_along_is_refused() {
+    let top = |x: f64| 1.0 + 0.02 * x + 2.0 * 1.000_4_f64.sqrt();
+    let outline = [
+        [-10.0, 0.0],
+        [10.0, 0.0],
+        [10.0, top(10.0)],
+        [-10.0, top(-10.0)],
+    ];
+    let body = rounded_wall(&outline, [0.0, top(0.0)]);
+    let edge = edge_through(&body, Point3::ORIGIN);
+    for on in [[0.0, 1.0, 0.0], [0.0, 0.0, 0.5]] {
+        let on = Point3::new(on[0], on[1], on[2]);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let size = |d: f64| angled_at(&body, edge, on, d, 45.0);
+            let refused = taken(&body, edge, size(0.95), proofs);
+            assert!(
+                matches!(
+                    refused,
+                    Err(InsertError::Plan(PlanError::Read {
+                        cause: TraceError::Size {
+                            cause: SizeError::AngleNotHeld { .. },
+                            ..
+                        },
+                        ..
+                    }))
+                ),
+                "{on:?} {proofs:?}: {refused:?}"
+            );
+            let got = taken(&body, edge, size(0.7), proofs).unwrap();
+            assert!((got - 4.9).abs() < 1e-6, "{on:?} {proofs:?}: {got}");
+        }
+    }
+}
+
+/// A wall 1 high that ends sharp, beside a floor that turns down into a round far from the edge: 2 at
+/// 45 degrees along the floor cuts the whole wall away, on the plane through its foot.
+#[test]
+fn an_angle_over_a_low_wall_is_not_refused_for_a_round_far_along_the_floor() {
+    let q = Point2::new;
+    let body = upright_prism(vec![
+        Segment::line(q(0.0, 0.0), q(8.0, 0.0)),
+        Segment::arc(q(8.0, 2.0), q(8.0, 0.0), q(10.0, 2.0), Sense::Forward),
+        Segment::line(q(10.0, 2.0), q(10.0, 4.0)),
+        Segment::line(q(10.0, 4.0), q(4.0, 4.0)),
+        Segment::line(q(4.0, 4.0), q(4.0, 1.0)),
+        Segment::line(q(4.0, 1.0), q(0.0, 1.0)),
+        Segment::line(q(0.0, 1.0), q(0.0, 0.0)),
+    ]);
+    let edge = edge_on(&body, |p| fmath::hypot(p.x, p.y) < 1e-6);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let size = angled(&body, edge, [2.0, 0.0], 2.0, 45.0);
+        let got = taken(&body, edge, size, proofs).unwrap();
+        // the strip 1 high from 0 to between 1 and 2
+        assert!((got - 15.0).abs() < 1e-6, "{proofs:?}: {got}");
+    }
+}
+
+/// A boss of rounded section standing on a floor that leans under it by 0.2, one foot edge of its flat
+/// wall picked: the wall's smooth joints with the rounds beside it start at the edge's ends and lean
+/// into the strip under the feet. They end the pick and are no far edge of it: 0.1 at 0.65 rad adds its
+/// triangle along the edge, asked on the floor or on the wall. It was refused for them.
+#[test]
+fn an_angle_at_a_boss_s_foot_is_not_refused_for_the_joints_of_its_walls() {
+    let q = Point2::new;
+    let lean = 0.2_f64;
+    let (sn, c) = fmath::sin_cos(lean);
+    let doc = Document::default();
+    let made = |segs: Vec<Segment>, frame: &Frame, from: f64, to: f64| {
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let span = Span::new(mm(from), mm(to));
+        extrude(&region, frame, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    let square = [[-30.0, -30.0], [30.0, -30.0], [30.0, 30.0], [-30.0, 30.0]].map(|[x, y]| q(x, y));
+    let sides = square.iter().zip(square.iter().cycle().skip(1));
+    let up = Vec3::new(c, 0.0, sn);
+    let floor = Frame::new(Point3::new(20.0, 0.0, 0.0), up, Vec3::Y).unwrap();
+    let block = made(
+        sides.map(|(a, b)| Segment::line(*a, *b)).collect(),
+        &floor,
+        -30.0,
+        0.0,
+    );
+    // 5 by 8 with corners of 1.5, its flat walls at y = 2.5 and -2.5 five long
+    let arc = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| {
+        Segment::arc(q(o[0], o[1]), q(a[0], a[1]), q(b[0], b[1]), Sense::Forward)
+    };
+    let line = |a: [f64; 2], b: [f64; 2]| Segment::line(q(a[0], a[1]), q(b[0], b[1]));
+    let outline = vec![
+        arc([1.0, -2.5], [1.0, -4.0], [2.5, -2.5]),
+        line([2.5, -2.5], [2.5, 2.5]),
+        arc([1.0, 2.5], [2.5, 2.5], [1.0, 4.0]),
+        line([1.0, 4.0], [-1.0, 4.0]),
+        arc([-1.0, 2.5], [-1.0, 4.0], [-2.5, 2.5]),
+        line([-2.5, 2.5], [-2.5, -2.5]),
+        arc([-1.0, -2.5], [-2.5, -2.5], [-1.0, -4.0]),
+        line([-1.0, -4.0], [1.0, -4.0]),
+    ];
+    let boss = made(
+        outline,
+        &Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap(),
+        0.0,
+        40.0,
+    );
+    let union = scx_boolean::BooleanOp::Union;
+    let body = scx_boolean::boolean(&block, &boss, union, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let edge = edge_through(&body, Point3::new(20.0, 2.5, 0.0));
+    let truth = 0.5 * 0.1 * 0.1 * fmath::tan(0.65) * 5.0 / c;
+    for (on, d, angle) in [
+        (Point3::new(20.0, 6.0, 0.0), 0.1, 0.65_f64),
+        (
+            Point3::new(25.0, 2.5, 0.0),
+            0.1 * fmath::tan(0.65),
+            0.5 * PI - 0.65,
+        ),
+    ] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let size = angled_at(&body, edge, on, d, angle.to_degrees());
+            let got =
+                -taken(&body, edge, size, proofs).unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+            assert!((got - truth).abs() < 1e-6, "{proofs:?}: {got}, not {truth}");
+        }
+    }
+}

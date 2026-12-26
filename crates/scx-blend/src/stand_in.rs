@@ -132,6 +132,40 @@ pub(crate) fn stands_for(
     }
 }
 
+/// [`stands_for`] of the whole face: `None` too where the proof leaves out a part the face uses,
+/// past the cut of a closed net ([`Face::uv_cover`], row `PF7782`) or at a pole its scope was drawn
+/// in from.
+pub(crate) fn stands_for_whole(
+    face: &Face<'_>,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Retried<Option<StandIn>>, PlanError> {
+    let s = face.surface();
+    let mut found = stands_for(face, acc, budget, stop)?;
+    let Some(cover) = face.uv_cover() else {
+        return Ok(Retried::clean(None));
+    };
+    if found.value.is_some() && face.uv_box() != Some(cover) {
+        found = surface_stands_for(s, &cover, acc, budget, stop)?;
+    }
+    // past a bounded end there is no surface: only the loops' rounding is there
+    let dom = s.domain();
+    let ends = |lo: f64, hi: f64, d: ParamDomain| match d {
+        ParamDomain::Bounded(e) => [lo.max(e.min()), hi.min(e.max())],
+        _ => [lo, hi],
+    };
+    let ([u0, u1], [v0, v1]) = (
+        ends(cover.x_min(), cover.x_max(), dom.u),
+        ends(cover.y_min(), cover.y_max(), dom.v),
+    );
+    found.value = found.value.filter(|x| {
+        let on = x.over();
+        on.x_min() <= u0 && on.x_max() >= u1 && on.y_min() <= v0 && on.y_max() >= v1
+    });
+    Ok(found)
+}
+
 /// What `s` stands for over `over` ([`StandIn::of`]), or `None` where none is proved. A
 /// recognition refused other than by the budget or the stop (an `over` the domain does not
 /// hold, a Bernstein form that does not build) is read as no quadric, so the general round's
@@ -303,5 +337,29 @@ mod tests {
             surface_stands_for(&s, &past, acc(), &mut Budget::unlimited(), &Stop::new()).unwrap();
         assert_eq!(found.value, None);
         assert_eq!(found.retried, Some(scx_num::cert::Owed::PinRetry));
+    }
+
+    /// A face that passes the cut of its closed net stands for no plane where what lies past the cut is
+    /// bowed, though all the box cut there is flat (row `PF7782`).
+    #[test]
+    fn a_face_past_its_net_s_cut_stands_for_nothing_the_part_past_it_is_not() {
+        for base in [0.0, scx_num::fmath::powi(2.0, 34)] {
+            let whole = |bow| {
+                let (body, f) = crate::own_plane::tests::passing(
+                    [8.0; 3],
+                    scx_nurbs_surface::ParamAxis::U,
+                    base,
+                    1.0 / 128.0,
+                    bow,
+                );
+                let face = body.face(f).unwrap();
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                stands_for_whole(&face, acc(), &mut budget, &stop)
+                    .unwrap()
+                    .value
+            };
+            assert!(whole(1e-3).is_none(), "{base}");
+            assert!(whole(0.0).is_some(), "{base}");
+        }
     }
 }

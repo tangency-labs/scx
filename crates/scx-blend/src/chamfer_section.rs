@@ -1339,7 +1339,7 @@ type Bends = ([Vec3; 2], [f64; 2]);
 ///
 /// [`TraceError::NotTwoFaces`] where a face is missing, [`TraceError::NoFoot`] where its
 /// curvature does not read.
-fn bends_at(body: &Brep, e: EdgeId, r: &Reading) -> Result<Option<Bends>, TraceError> {
+pub(crate) fn bends_at(body: &Brep, e: EdgeId, r: &Reading) -> Result<Option<Bends>, TraceError> {
     let [b0, b1] = r.into;
     let towards = [unit(b1 - b0 * b0.dot(b1)), unit(b0 - b1 * b1.dot(b0))];
     let [Some(m0), Some(m1)] = towards else {

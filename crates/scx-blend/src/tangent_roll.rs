@@ -436,7 +436,7 @@ pub(crate) fn decide(
     // be, and the offsets rolled on hold neither the distance nor the angle
     if chamfer
         && matches!(size, Size::Chamfer(crate::Chamfer::DistanceAngle { .. }))
-        && !out.rolled.is_empty()
+        && !one_surface_all(body, e, &out.rolled, budget, stop)?
     {
         return Err(PlanError::Read {
             edge: e,
@@ -447,6 +447,35 @@ pub(crate) fn decide(
         });
     }
     Ok(out)
+}
+
+/// Whether every side rolled over goes on on the surface it was on: a face split in two, whose offsets
+/// hold there as before.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn one_surface_all(
+    body: &Brep,
+    e: EdgeId,
+    rolled: &[RolledOver],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let Ok((curve, [a, z])) = curve_of(body, e) else {
+        return Ok(rolled.is_empty());
+    };
+    let (p, tol) = (curve.point(0.5 * (a + z)), body.resolution().zone().mm());
+    for r in rolled {
+        let on = [r.off, r.onto];
+        match crate::angle_feet::one_surface(body, on, p, tol, budget, stop) {
+            Ok(true) => {}
+            Ok(false) => return Ok(false),
+            Err(crate::InsertError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+            Err(_) => return Err(PlanError::Stopped),
+        }
+    }
+    Ok(true)
 }
 
 /// Whether the offsets of a chamfer of `size` at the middle of `e` belong to feet nearer the edge
