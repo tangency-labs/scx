@@ -659,3 +659,174 @@ fn removed_azimuth_on_a_quarter_ball_and_a_quarter_ring() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[test]
+fn a_cylinder_tie_needs_an_exact_axis_and_a_nonshrinking_basis() -> Result<(), Error> {
+    use core::f64::consts::FRAC_1_SQRT_2;
+    use scx_num::frame::Sense;
+    let make = |a, z| {
+        let frame = Frame::from_axes(Point3::new(5.25, 11.25, -0.6), Axis::new(a, a, 0.), z)
+            .map_err(|_| Error::Invalid)?;
+        scx_surface::Cylinder::new(frame, Length::from_mm(0.5), Sense::Forward)
+            .map_err(|_| Error::Invalid)
+    };
+    let a = FRAC_1_SQRT_2;
+    let p = Point3::new(5.25, 11.734375, 0.375);
+    let w = Point3::new(5.25, 11.75, 0.375);
+    let d = 1. / 64.;
+    for z in [Axis::Z, -Axis::Z] {
+        let c = make(a, z)?;
+        assert!(support::cylinder_tie(&c, p, w, d));
+        assert!(!support::cylinder_tie(&c, p, w, d.next_up()));
+        let off = Point3::new(p.x.next_up(), p.y, p.z);
+        assert!(!support::cylinder_tie(&c, off, w, d));
+        let shifted = Point3::new(w.x, w.y, w.z.next_up());
+        assert!(!support::cylinder_tie(&c, p, shifted, d));
+        assert!(!support::cylinder_tie(&make(a.next_down(), z)?, p, w, d));
+    }
+    let tilt = Axis::new(f64::EPSILON, -f64::EPSILON, 1.);
+    assert!(!support::cylinder_tie(&make(a, tilt)?, p, w, d));
+    Ok(())
+}
+
+#[test]
+fn a_tangent_plane_and_half_cylinder_tie_on_their_shared_line() -> Result<(), Error> {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment, Sense};
+    let doc = Document::default();
+    let p = Point2::new;
+    let section = Region::new(
+        vec![
+            Segment::line(p(-2., -1.), p(0., -1.)),
+            Segment::arc(p(0., 0.), p(0., -1.), p(0., 1.), Sense::Forward),
+            Segment::line(p(0., 1.), p(-2., 1.)),
+            Segment::line(p(-2., 1.), p(-2., -1.)),
+        ],
+        Vec::new(),
+        doc.resolution(),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let span = scx_make::Span::new(Length::ZERO, Length::from_mm(2.));
+    let made = scx_make::extrude(&section, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+        .map_err(|_| Error::Defect)?;
+    let solid = BrepSolid::metered_only(made.body)?;
+    let stop = Stop::new();
+    let p = Point3::new(0., -0.875, 1.);
+    let mut work = Budget::unlimited();
+    let initial = solid.nearest(p, &mut work, &stop)?;
+    assert!(!initial.exact);
+    let wall = solid
+        .body
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .ok_or(Error::Defect)?;
+    let foot = face_uv(&solid.body, wall.id(), p, &mut work, &stop).map_err(query_error)?;
+    assert_eq!(foot.side, Some(UvSide::Near));
+    let mut work = Budget::unlimited();
+    assert_eq!(solid.query(p.to_array(), &mut work, &stop)?, -0.125);
+    assert_eq!(
+        solid.query(p.to_array(), &mut Budget::new(work.used() - 1), &stop),
+        Err(Error::Limit)
+    );
+    Ok(())
+}
+
+#[test]
+fn whole_torus_gap_includes_the_horn_pole_and_the_tube_interior() -> Result<(), Error> {
+    use scx_num::frame::Sense;
+    use scx_surface::Torus;
+    let r = Length::from_mm(2.);
+    let ring = Torus::new(Frame::WORLD, Length::from_mm(5.), r, Sense::Forward)
+        .map_err(|_| Error::Invalid)?;
+    let horn = Torus::horn(Frame::WORLD, r, Sense::Reversed).map_err(|_| Error::Invalid)?;
+    let stop = Stop::new();
+    let ask = |t, p, work: &mut Budget| support::torus(t, p, work, &stop);
+    let mut work = Budget::new(1);
+    let centre = ask(&ring, Point3::ORIGIN, &mut work)?;
+    assert_eq!(work.used(), 1);
+    assert!(centre.lo > 2. && centre.lo <= 3. && centre.hi >= 3.);
+    assert_eq!(ask(&ring, Point3::ORIGIN, &mut work), Err(Error::Limit));
+    let mut work = Budget::unlimited();
+    assert_eq!(ask(&horn, Point3::ORIGIN, &mut work)?.mig(), 0.);
+    let above = ask(&horn, Point3::new(0., 0., 10.), &mut work)?;
+    let d = hypot(2., 10.) - 2.;
+    assert!(above.lo > 6. && above.lo <= d && d <= above.hi);
+    let inside = ask(&ring, Point3::new(3., 4., 1.), &mut work)?;
+    assert!(inside.lo <= -1. && -1. <= inside.hi && inside.hi < 0.);
+    stop.set();
+    assert_eq!(ask(&ring, Point3::ORIGIN, &mut work), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn a_tilted_torus_cannot_improve_a_closer_witness() -> Result<(), Error> {
+    use scx_num::frame::Sense;
+    use scx_surface::Torus;
+    let frame = Frame::new(Point3::new(10., -6., 4.), Axis::new(0., 3., 4.), Axis::X)
+        .ok_or(Error::Invalid)?;
+    let ring = Torus::new(
+        frame,
+        Length::from_mm(41.),
+        Length::from_mm(2.),
+        Sense::Forward,
+    )
+    .map_err(|_| Error::Invalid)?;
+    // The query is 16 mm from the tilted axis and 13 mm below the
+    // equator. Its distance to the meridian is sqrt(25² + 13²) - 2.
+    let p = Point3::new(-6., -13.8, -6.4);
+    let gap = support::torus(&ring, p, &mut Budget::unlimited(), &Stop::new())?;
+    let d = hypot(25., 13.) - 2.;
+    assert!(gap.lo > 18. && gap.lo <= d && d <= gap.hi && gap.hi < 27.);
+    Ok(())
+}
+
+#[test]
+fn a_torus_foot_on_the_first_meridian_cannot_beat_a_nearer_plane() -> Result<(), Error> {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment, Sense};
+    use scx_surface::Surface;
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(10_000_000);
+    let mut cx = plain.cx(&doc);
+    let section = Segment::circle(Point2::new(5., 0.), 2., Sense::Forward);
+    let disk =
+        Region::new(vec![section], Vec::new(), doc.resolution()).map_err(|_| Error::Invalid)?;
+    let turn = scx_make::Turn::Partial {
+        from: 0.,
+        to: core::f64::consts::FRAC_PI_2,
+    };
+    let ring = scx_make::revolve(&disk, &Frame::WORLD, turn, &mut cx).map_err(|_| Error::Defect)?;
+    let frame =
+        Frame::new(Point3::new(-1.25, -0.5, -0.5), Axis::Z, Axis::X).ok_or(Error::Invalid)?;
+    let block =
+        scx_make::block(&frame, [Length::from_mm(1.); 3], &mut cx).map_err(|_| Error::Invalid)?;
+    let body = scx_boolean::boolean(
+        &ring.body,
+        &block.body,
+        scx_boolean::BooleanOp::Union,
+        &mut cx,
+    )
+    .map_err(|_| Error::Defect)?
+    .body;
+    let solid = BrepSolid::metered_only(body)?;
+    let wall = solid
+        .body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Torus(_)))
+        .ok_or(Error::Defect)?;
+    let mut work = Budget::unlimited();
+    let stop = Stop::new();
+    // The inner equator starts at (3,0,0). The box ends at x=-0.25.
+    let p = Point3::new(1., 0., 0.);
+    let foot = face_uv(&solid.body, wall.id(), p, &mut work, &stop).map_err(query_error)?;
+    assert_eq!(foot.side, Some(UvSide::Near));
+    assert!(!solid.nearest(p, &mut work, &stop)?.exact);
+    assert_eq!(solid.query(p.to_array(), &mut work, &stop)?, 1.25);
+    // Closer by only half the coincidence zone is not enough.
+    let x = 1.375 - doc.resolution().zone().mm() / 4.;
+    assert_eq!(
+        solid.query([x, 0., 0.], &mut work, &stop),
+        Err(Error::Unknown)
+    );
+    Ok(())
+}

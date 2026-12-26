@@ -19,31 +19,98 @@ fn norm([x, y, z]: [Ivl; 3]) -> Ivl {
         .sqrt_ulp()
 }
 
+fn dot([x, y, z]: [Ivl; 3], [u, v, w]: [Ivl; 3]) -> Ivl {
+    x.mul_ulp(u).add_ulp(y.mul_ulp(v)).add_ulp(z.mul_ulp(w))
+}
+
+fn cross_norm([x, y, z]: [Ivl; 3], [u, v, w]: [Ivl; 3]) -> Ivl {
+    norm([
+        y.mul_ulp(w).sub_ulp(z.mul_ulp(v)),
+        z.mul_ulp(u).sub_ulp(x.mul_ulp(w)),
+        x.mul_ulp(v).sub_ulp(y.mul_ulp(u)),
+    ])
+}
+
 // Signed distance to the supporting plane, even when the projected
 // point is too close to a trim to classify it.
 pub(super) fn plane(c: OutwardPlane, p: Point3) -> Ivl {
-    let [x, y, z] = offset(p, c.point);
     let normal = c.outward.to_point().to_array().map(Ivl::from);
-    let [u, v, w] = normal;
-    x.mul_ulp(u)
-        .add_ulp(y.mul_ulp(v))
-        .add_ulp(z.mul_ulp(w))
-        .div_ulp(norm(normal))
+    dot(offset(p, c.point), normal).div_ulp(norm(normal))
 }
 
 // For any nonzero axis a, rho = |(p - origin) x a| / |a|.
 // Every point on the trimmed wall is at least |rho - radius| away.
 pub(super) fn cylinder(c: CylinderFace, p: Point3) -> Ivl {
-    let [x, y, z] = offset(p, c.axis_point);
     let axis = c.axis.to_point().to_array().map(Ivl::from);
-    let [u, v, w] = axis;
-    let cross = [
-        y.mul_ulp(w).sub_ulp(z.mul_ulp(v)),
-        z.mul_ulp(u).sub_ulp(x.mul_ulp(w)),
-        x.mul_ulp(v).sub_ulp(y.mul_ulp(u)),
-    ];
-    let radial = norm(cross).div_ulp(norm(axis));
+    let radial = cross_norm(offset(p, c.axis_point), axis).div_ulp(norm(axis));
     radial.sub_ulp(Ivl::from(c.radius.mm()))
+}
+
+// For a ring or horn every parallel has nonnegative radius, so a
+// closest point shares the query's longitude (any one on the axis).
+// In that meridian the support is a circle centred at (major, 0).
+// Its signed gap includes the inside of the tube and the horn pole.
+pub(super) fn torus(
+    t: &scx_surface::Torus,
+    p: Point3,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<Ivl, scx_field::Error> {
+    scx_field::charge(budget, stop, 1)?;
+    let delta = offset(p, t.frame().origin());
+    let axis = t.frame().z().as_vec().to_array().map(Ivl::from);
+    let length = norm(axis);
+    let rho = cross_norm(delta, axis).div_ulp(length);
+    let height = dot(delta, axis).div_ulp(length);
+    Ok(rho
+        .sub_ulp(Ivl::from(t.major().mm()))
+        .square()
+        .add_ulp(height.square())
+        .sqrt_ulp()
+        .sub_ulp(Ivl::from(t.minor().mm())))
+}
+
+// Upper bound on the distance in the coordinates perpendicular to
+// a coordinate axis (all coordinates if the axis is zero). Keep an
+// exact difference instead of squaring a one-component displacement.
+fn one_component(p: Point3, q: Point3, axis: scx_num::vector3d::Vec3) -> Option<f64> {
+    let mut components = p
+        .to_array()
+        .into_iter()
+        .zip(q.to_array())
+        .zip(axis.to_array())
+        .filter(|&((a, b), z)| z == 0. && a != b);
+    let ((a, b), _) = components.next().unwrap_or_default();
+    let upper = Ivl::difference(a, b).mag();
+    (components.next().is_none() && upper.is_finite()).then_some(upper)
+}
+
+// A full cylinder can tie a witness on another face along a generator.
+// For an exactly coordinate-aligned axis z, x perpendicular to z and
+// y = z cross x, the transverse basis scales both directions by |x|.
+// Prove |x| >= 1 even if its rounded squared length is exactly one.
+// Then any interior point is at least radius - radial_distance from p.
+pub(super) fn cylinder_tie(c: &scx_surface::Cylinder, p: Point3, w: Point3, d: f64) -> bool {
+    use scx_num::{predicates::dot_sign, vector3d::Vec3};
+    let frame = c.frame();
+    let (x, z) = (frame.x().as_vec(), frame.z().as_vec());
+    let mut nonzero = z.to_array().into_iter().filter(|&a| a != 0.);
+    if !nonzero.next().is_some_and(|a| a.abs() == 1.) || nonzero.next().is_some() || x.dot(z) != 0.
+    {
+        return false;
+    }
+    // x + z is exact because the vectors have disjoint components.
+    if dot_sign(z.to_point(), x.to_point(), x + z).is_lt() {
+        return false;
+    }
+    let Some(radial) = one_component(p, frame.origin(), z) else {
+        return false;
+    };
+    let Some(witness) = one_component(p, w, Vec3::ZERO) else {
+        return false;
+    };
+    let gap = Ivl::difference(c.radius().mm(), radial);
+    gap.is_finite() && gap.lo >= d.max(witness)
 }
 
 // The entire supporting sphere is a superset of any trim. Preserve
