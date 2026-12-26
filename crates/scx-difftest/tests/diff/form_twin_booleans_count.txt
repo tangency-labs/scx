@@ -41,7 +41,7 @@ booleans/1984-rivet-with-flush-heads-a-hair-off-its-hole#6 held faces 4->6 edges
 booleans/2003-mirror-feature-join-flush-with-mirror-plane#6 held faces 12->15 edges 30->33
 booleans/2008-coaxial-cylinders-join-one-wall#6 held faces 3->4 edges 3->5
 booleans/20390-edge-notches-with-arcs-tangent-to-the-plates-side#11 held
-booleans/2055-countersink-holes-from-several-sketch-points#7 held (kept 1 faces)
+booleans/2055-countersink-holes-from-several-sketch-points#7 held
 booleans/2076-rectangular-pattern-of-cylinder-join#75 held
 booleans/20780-clipped-sphere-bore-opens-at-the-rim#0 held unmeasured check: 0 findings (None), 3 undecided (Some(EdgeOffFace { edge: EdgeId(0), face: FaceId(3), gap: Bracket { lower: 9.999999975529031e-6, upper: 1.0000000023490738e-5 }, allowed: Length(...
 booleans/21687-insert-intersect-chamfered-block-corner#7 refuses loose_span
@@ -73,7 +73,7 @@ booleans/3327-cut-ending-flush-with-side-wall#6 held
 booleans/3378-circular-pattern-of-join-that-merged-targets#15 held faces 23->31 edges 63->83
 booleans/3379-circular-pattern-of-thin-spoke-on-ring#15 held
 booleans/3455-join-of-64-separate-pegs#192 held
-booleans/3456-deep-cut-through-drilled-taper-leaves-base#6 held (kept 1 faces)
+booleans/3456-deep-cut-through-drilled-taper-leaves-base#6 held
 booleans/3460-cut-by-lid-with-coincident-walls-and-half-moon-tabs#13 held
 booleans/3460-cut-by-lid-with-coincident-walls-and-half-moon-tabs#6 held
 booleans/3485-boss-joined-on-rod-top-keeps-side-whole#6 held
@@ -89,7 +89,7 @@ booleans/3702-board-in-cavity-of-filleted-rim-case#7 held
 booleans/3703-two-face-extrudes-join-keep-the-step#6 held faces 6->10 edges 12->20
 booleans/3729-extrude-to-point-on-step-edge#6 held
 booleans/3850-cross-cut-touching-round-side#6 held
-booleans/3850-hole-through-wall-after-cross-cut#6 held (kept 1 faces)
+booleans/3850-hole-through-wall-after-cross-cut#6 held
 booleans/3968-hole-as-wide-as-a-cones-top#6 refuses exhausted
 booleans/4008-symmetric-revolve-cut-ends-in-side-face#6 held
 booleans/4011-mirror-of-cut-under-wall#6 held
@@ -107,7 +107,7 @@ booleans/4505-join-coil-through-cylinder-wall#6 held faces 6->13 edges 28->35 (b
 booleans/451-cut-block-crossing-hollow-sphere-tool#6 held
 booleans/451-cut-block-inside-hollow-sphere-tool#6 held
 booleans/4558-join-tool-grown-past-block#6 held
-booleans/4701-join-disc-on-tapered-ring#6 held (kept 1 faces)
+booleans/4701-join-disc-on-tapered-ring#6 held
 booleans/4825-tapered-pocket-with-small-corner-radius#6 invalid 4 findings, first SurfaceFlaw { face: FaceId(13), flaw: Crease { axis: U, knot: 0.0 }, basis: Sampled { owed: SurfaceHealth } }
 booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6 refuses nurbs
 booleans/4877-pocket-on-tab-joined-to-chamfered-disc#6 held
@@ -172,7 +172,7 @@ fillets/cov-fillet-turn-swept-pocket-sharp-corner-refused-r1#8 held
 fillets/report-chamfer-inside-corner-ending-on-coves#9 held faces 14->16 edges 36->38
 fillets/report-chamfer-slanted-side-front-upright-corner#13 held
 fillets/report-chamfer-slanted-side-into-upright-corner#13 held
-fillets/report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback#6 held (kept 1 faces)
+fillets/report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback#6 held
 fillets/report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback#6 held edges 33->36
 fillets/report-round-branch-tube-under-flange-ledge#16 held faces 7->8 edges 15->18
 fillets/report-round-branch-tube-under-flange-ledge#8 held faces 5->6 edges 6->7
@@ -269,18 +269,18 @@ ladder/10-patterns-and-mirrors/002-circular-pattern-holes#6 held
 ladder/10-patterns-and-mirrors/004-mirror-body-joined#6 held faces 8->12 edges 22->26
 ladder/10-patterns-and-mirrors/005-mirror-feature#6 held
 ladder/10-patterns-and-mirrors/006-circular-pattern-counterbores#6 held
-ladder/10-patterns-and-mirrors/008-part-vents#6 held (kept 1 faces)
+ladder/10-patterns-and-mirrors/008-part-vents#6 held
 ladder/11-cumulative-parts/001-bracket#6 held
 ladder/11-cumulative-parts/003-threaded-flange#6 held
-ladder/11-cumulative-parts/004-housing#6 held faces 86->90 edges 226->231 (kept 1 faces)
+ladder/11-cumulative-parts/004-housing#6 held edges 226->227
 plastic/cov-boss-straight-with-a-hole#6 held
 plastic/cov-boss-with-four-ribs#18 held
 plastic/cov-groove-outside-takes-the-rules-clearance#6 held
-plastic/cov-plastic-assign-rule-drafts-the-boss#6 held (kept 1 faces)
-plastic/cov-plastic-assign-rule-overrides-the-active-rule#6 held (kept 1 faces)
-plastic/cov-plastic-manage-rules-new-active-rule-sets-the-draft#6 held (kept 1 faces)
+plastic/cov-plastic-assign-rule-drafts-the-boss#6 held
+plastic/cov-plastic-assign-rule-overrides-the-active-rule#6 held
+plastic/cov-plastic-manage-rules-new-active-rule-sets-the-draft#6 held
 plastic/cov-rest-rectangular#6 held
-plastic/cov-rest-round-hollow-drafted#6 held (kept 1 faces)
+plastic/cov-rest-round-hollow-drafted#6 held
 plastic/cov-snap-fit-base-below-the-face-is-absorbed#6 held
 pt/pin_tests/pt-004a3059698190ef#0 held faces 13->15 edges 27->29
 pt/pin_tests/pt-009ebdc6b44d5bc7#0 held

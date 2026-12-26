@@ -136,7 +136,7 @@
 24691-chamfer-distance-angle-slot-rim-running-into-post-foot#5 held edges 25->27
 24691-chamfer-two-distances-slot-rim-running-into-post-foot#5 held edges 25->27
 2498-fillet-tiny-end-edges-rounded-rectangle#3 held
-25210-chamfer-ceiling-rim-of-sealed-spline-cavity#2 held unmeasured check: 0 findings (None), 1 undecided (Some(RadialOrder { edge: EdgeId(5), at: Ivl { lo: 0.23999999999999994, hi: 0.24499999999999994 }, why: Enclosure })) (kept 1 faces) (base not Ful...
+25210-chamfer-ceiling-rim-of-sealed-spline-cavity#2 held unmeasured check: 0 findings (None), 2 undecided (Some(EdgeOffFace { edge: EdgeId(6), face: FaceId(4), gap: Bracket { lower: 0.0, upper: 2.3021821071874118e-5 }, allowed: Length(1.464391137300206...
 25836-round-tangent-chain-after-a-round-across-a-split-face#1 held (base not Full-clean)
 2672-chamfer-one-pick-large-plate#3 held
 2708-fillet-curvature-continuous-angled-ends#3 held
@@ -398,7 +398,7 @@ bt/21345-fillet-roof-slopes-with-a-0-016-strip-between-them-r2#5 held
 bt/21939-fillet-socket-rim-beside-a-channel-0-55-mm-out-r0-2#7 refuses trace_tangent_end (the edge's faces meet tangentially at its end t = 4.71238898038469: the march cannot reach it)
 bt/21939-fillet-socket-rim-beside-a-channel-half-a-mm-out-r0-2#7 held faces 9->12 edges 21->30
 bt/22694-fillet-rim-of-a-cone-and-a-cylinder-on-one-axis-r1#5 held
-bt/22694-fillet-rim-of-an-oblique-cone-and-a-cylinder-leaning-2-deg-r1#5 held (kept 1 faces)
+bt/22694-fillet-rim-of-an-oblique-cone-and-a-cylinder-leaning-2-deg-r1#5 held
 bt/23551-fillet-plate-twelve-edges-at-half-thickness-r3#3 refuses blend_corner_solve
 bt/24200-fillet-boss-round-5e-5-short-of-the-floor-round-r1#7 held
 bt/24200-fillet-boss-round-overlapping-the-floor-round-by-3e-5-r1#7 invalid 1 findings, first LoopsCross { face: FaceId(10), a: EdgeId(31), b: EdgeId(37), witness: Point3 { x: -19.0, y: -0.018966515466734495, z: 3.0 }, depth: Bracket { lower: 2.6666811227997143e-5, up...
@@ -462,10 +462,10 @@ cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 held
 cov-junction-boss-tilt-00-root-round#3 held
 cov-junction-boss-tilt-40-root-round#3 held
 cov-junction-tee-equal-round#3 held
-cov-junction-tee-oblique-round#3 held (kept 1 faces)
-cov-junction-tee-oblique-unequal-round#3 held (kept 1 faces)
+cov-junction-tee-oblique-round#3 held
+cov-junction-tee-oblique-unequal-round#3 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(5), cause: Untraced { at: Point3 { x: 3.3528155484381186, y: 4.52298195161715, z: 6.59868434524367 } } }
 cov-junction-tee-offset-round#3 refuses blend_rib
-cov-junction-tee-unequal-round#3 held (kept 1 faces)
+cov-junction-tee-unequal-round#3 held
 cov-junction-wedge-030-chamfer#3 held
 cov-junction-wedge-030-round#3 held
 cov-junction-wedge-045-chamfer#3 held
@@ -730,7 +730,7 @@ pt/pt-26f68e43ac5ed316#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b
 pt/pt-273d782601099a86#0 held
 pt/pt-279bbc6fd03917da#0 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(11), cause: Unresolved { at: Point3 { x: -36.00000000000116, y: -89.99999667261002, z: 9.999974729987247 }, size: Length(5.0540025506862...
 pt/pt-27a2c0d4b7dd15a1#0 refuses blend_loop
-pt/pt-27df67a7ad206b58#0 held (kept 1 faces)
+pt/pt-27df67a7ad206b58#0 held
 pt/pt-27e0da6e3b34640f#0 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(11), cause: Unresolved { at: Point3 { x: -36.00000000000119, y: -89.99999659807476, z: 9.999974729987247 }, size: Length(5.0540025506862...
 pt/pt-281f098ab365385c#0 held
 pt/pt-2843158d623f9f68#0 held
@@ -905,7 +905,7 @@ pt/pt-4459b1ddc7769fa3#0 held
 pt/pt-447006a48c821d60#0 held
 pt/pt-44a9ac321149d726#0 differs volume 9163.917216147622 vs 9161.424882649677 (differ 2.492e0, band 6.048e-2) faces 10->15 edges 22->36
 pt/pt-44efacdd27bfd195#0 invalid 2 undecided, first SsiRefused { a: FaceId(1), b: FaceId(7), cause: Unresolved { at: Point3 { x: 9.442985222946865, y: 3.2909011045599623, z: 54.892807770776486 }, size: Length(9.29265917193333...
-pt/pt-45445d632c949c75#0 held (kept 1 faces) (base not Full-clean)
+pt/pt-45445d632c949c75#0 refuses BL16: blend_unrolled NotLine
 pt/pt-454d5501bec4b46c#0 held
 pt/pt-45c97695e8e55788#0 refuses blend_touching_faces
 pt/pt-45d7ffbb7fe661f8#0 held
@@ -933,7 +933,7 @@ pt/pt-4aec5641da24237d#0 held
 pt/pt-4af211a43be26642#0 held
 pt/pt-4affd1a303eb4e5b#0 held
 pt/pt-4b61f3313a005706#0 held
-pt/pt-4b8b030be66d393d#0 held (kept 1 faces) (base not Full-clean)
+pt/pt-4b8b030be66d393d#0 held (base not Full-clean)
 pt/pt-4c10d4637db8c89f#0 refuses BL16: blend_unrolled NotPlane
 pt/pt-4c2b9fe6eb0fbcaa#0 refuses geom_crossing
 pt/pt-4c2d3f22df3a2406#0 held faces 8->9 edges 18->20
@@ -1006,7 +1006,7 @@ pt/pt-55f0b96781d2a460#0 held
 pt/pt-55f246a9674f9af2#0 refuses blend_bands_cross
 pt/pt-564af952d1bdd72d#0 invalid 1 undecided, first SsiRefused { a: FaceId(2), b: FaceId(9), cause: Stalled { at: Point3 { x: 35.35332253912962, y: -42.13244100000148, z: 14.001499795819715 }, step: Length(6.126925762264424e-...
 pt/pt-566b230b3fb0bb76#0 held
-pt/pt-56c71368fb3c506f#0 held (kept 2 faces)
+pt/pt-56c71368fb3c506f#0 held
 pt/pt-56ea2db211a5b4de#0 held
 pt/pt-56eb6830a41015b6#0 held
 pt/pt-56f2867156202afb#0 held
@@ -1029,7 +1029,7 @@ pt/pt-599ae7d677d27933#0 held
 pt/pt-59cce8053b314a23#0 held
 pt/pt-59cd3936a63a6c29#0 held
 pt/pt-59cd4faa413f226a#0 held
-pt/pt-59fe43873425ae85#0 held (kept 1 faces) (base not Full-clean)
+pt/pt-59fe43873425ae85#0 held (base not Full-clean)
 pt/pt-5a03d5e29701a273#0 refuses BL16: blend_unrolled NotPlane
 pt/pt-5a090cbe1c6fe961#0 held
 pt/pt-5a135cbbb139caee#0 held
@@ -1048,7 +1048,7 @@ pt/pt-5b7e3d6f2676e41d#0 held
 pt/pt-5b8cc60bb7220394#0 held
 pt/pt-5b9b183d8d7394cc#0 held (base not Full-clean)
 pt/pt-5ba26bb27add99ca#0 refuses blend_flatten
-pt/pt-5ba3e9d103f3c406#0 held (kept 1 faces)
+pt/pt-5ba3e9d103f3c406#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(2), cause: Untraced { at: Point3 { x: 4.444246097675583, y: -0.025470932390353675, z: 2.290857433425517 } } }
 pt/pt-5bbcc790c6add5fb#0 held
 pt/pt-5bbe7bd622e6d005#0 held
 pt/pt-5bdfce33b0ed979e#0 refuses blend_bands_cross
@@ -1127,7 +1127,7 @@ pt/pt-65da5ac071921781#0 held
 pt/pt-65ff2ba8e5a4579f#0 held
 pt/pt-66197eecf85b9978#0 refuses blend_face_closes_to_point
 pt/pt-66300e06a28183d2#0 refuses blend_loop
-pt/pt-66cbaf1639d3bf45#0 held (kept 2 faces)
+pt/pt-66cbaf1639d3bf45#0 held
 pt/pt-66d7685b28cb15de#0 held
 pt/pt-66e5015f87adf87a#0 refuses blend_mitre
 pt/pt-6764373fd24a18a8#0 refuses NotPlanar
@@ -1159,7 +1159,7 @@ pt/pt-6ba9ba1baef58a92#0 held
 pt/pt-6bddaf1d25c55e96#0 held
 pt/pt-6c1f95225a6ddd57#0 refuses trace_tangent_end (the edge's faces meet tangentially at its end t = 3.141592653589793: the march cannot reach it)
 pt/pt-6c2f43ca0478b1af#0 held
-pt/pt-6c2faaae7cefacf8#0 held nothing to rewrite (kept 2 faces)
+pt/pt-6c2faaae7cefacf8#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(2), cause: Untraced { at: Point3 { x: 4.444248994400787, y: -0.02528017668251842, z: 2.290853926927289 } } }
 pt/pt-6c4d2a25c66ee95b#0 refuses blend_bands_cross
 pt/pt-6c560c83b33050e3#0 held
 pt/pt-6c59e27128ef5c82#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(14), cause: Untraced { at: Point3 { x: 15.959478811488795, y: 7.179487172886394, z: 6.999999997669527 } } }
@@ -1244,7 +1244,7 @@ pt/pt-77e15b8691ab2072#0 refuses blend_corner_solve
 pt/pt-78249444abec960d#0 held
 pt/pt-784441d41b74354e#0 held
 pt/pt-78923ae1080828cc#0 refuses blend_bands_cross
-pt/pt-78afc52a6ea9eac8#0 held (kept 1 faces)
+pt/pt-78afc52a6ea9eac8#0 held
 pt/pt-78b8130d114ce65f#0 held
 pt/pt-78fb8a0683da2c69#0 held
 pt/pt-7915cad4ed69a82a#0 held
@@ -1354,7 +1354,7 @@ pt/pt-8b48a432e594b060#0 held
 pt/pt-8b67c23c30d21e10#0 refuses geom_past_side_edge fits 2.0000000
 pt/pt-8bad8f9ec073381c#0 held
 pt/pt-8bdc9c8cc45379dc#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(8), cause: Unresolved { at: Point3 { x: -3.530576251063077, y: 11.991039627002824, z: 20.999985119613257 }, size: Length(8.3414501013123...
-pt/pt-8bf500d6f18466e7#0 held (kept 1 faces)
+pt/pt-8bf500d6f18466e7#0 held edges 15->17
 pt/pt-8c2a5c742f6370f4#0 held faces 10->11 edges 19->22
 pt/pt-8c31fd5aa11e3ac8#0 refuses blend_bands_cross
 pt/pt-8cace4039a399a26#0 refuses blend_rail_at_seam
@@ -1367,7 +1367,7 @@ pt/pt-8d93a82a4c1a99ea#0 held
 pt/pt-8da7d52ba470a619#0 refuses blend_corner_solve
 pt/pt-8dd1bd0e2ffe74cf#0 held
 pt/pt-8dea50fa422995ed#0 held
-pt/pt-8e59ee54fac3b9e7#0 held (kept 1 faces)
+pt/pt-8e59ee54fac3b9e7#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(2), cause: Unresolved { at: Point3 { x: 2.5563632492679957, y: 1.6518816774093747, z: 3.966899779452473 }, size: Length(9.07055296250902...
 pt/pt-8ea88a463935eb56#0 differs volume 9313.048040380356 vs 9296.076593955504 (differ 1.697e1, band 1.022e-1) edges 20->21
 pt/pt-8f24dc090a761bd9#0 refuses blend_loop
 pt/pt-8f256fb219f83d7b#0 held
@@ -1394,7 +1394,7 @@ pt/pt-9332d5e1cef00153#0 held
 pt/pt-93414cfccd70516c#0 held
 pt/pt-934c89221ac0d3a9#0 held
 pt/pt-935cc54abb8b0857#0 held
-pt/pt-93bc1bbe5cfcc755#0 held (kept 1 faces)
+pt/pt-93bc1bbe5cfcc755#0 held
 pt/pt-93c8cb20ea20bcd1#0 held
 pt/pt-93fc87e4bfd7c7e7#0 held
 pt/pt-940c46a7b9dee13d#0 refuses blend_corner_solve
@@ -1431,7 +1431,7 @@ pt/pt-99421a5bd6657148#0 held
 pt/pt-9972ef444af579b4#0 refuses blend_rails_cross
 pt/pt-9985ebf37dc3c0d7#0 refuses trace_station (along the edge: the station at t = 0.5 is not proved (no Newton root))
 pt/pt-998d3d01af131de7#0 held
-pt/pt-9997c6b98a5b2763#0 held (kept 1 faces)
+pt/pt-9997c6b98a5b2763#0 invalid 3 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.9474658007466292, y: -0.22941093417762015, z: 0.017440748571911347 } } }
 pt/pt-99ae712deb7efc3e#0 held
 pt/pt-99d6b253f4ce617c#0 held
 pt/pt-99ea0b3cd6720f2c#0 held
@@ -1718,7 +1718,7 @@ pt/pt-c5fc4cca13ea5f84#0 held
 pt/pt-c64c95fde26d3666#0 held
 pt/pt-c6f42624d71a60fb#0 held
 pt/pt-c6f8883763eb7373#0 held
-pt/pt-c716dcd61cbb66cb#0 held (kept 1 faces)
+pt/pt-c716dcd61cbb66cb#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(2), cause: Unresolved { at: Point3 { x: 4.4444407510148505, y: -2.0941143755613885e-15, z: 2.2906214026184246 }, size: Length(8.38462197...
 pt/pt-c733b4cbbd481001#0 held
 pt/pt-c74a6bf134757d2c#0 refuses blend_mitre
 pt/pt-c785bce9b2e1b811#0 differs volume 6454.764046334705 vs 6451.992422709993 (differ 2.772e0, band 4.591e-2) faces 10->15 edges 22->36
@@ -1778,7 +1778,7 @@ pt/pt-ceeceac0e51bdb66#0 refuses blend_bands_cross
 pt/pt-cf22f1d1e0285d7d#0 held faces 8->9 edges 13->15
 pt/pt-cf2e34037f42d8b6#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(9), cause: Unresolved { at: Point3 { x: 4.015121635775331, y: -1.662530730689861, z: 8.046576437357215 }, size: Length(8.031160639632162...
 pt/pt-cf40112f4980d717#0 refuses blend_bands_cross
-pt/pt-cf4c586a424c6c69#0 held (kept 2 faces)
+pt/pt-cf4c586a424c6c69#0 held
 pt/pt-cf738cf7be887bc0#0 held
 pt/pt-cf8687df426c9289#0 refuses BL16: blend_unrolled TracedWall
 pt/pt-cfb9c07afbaf53af#0 held
@@ -1927,7 +1927,7 @@ pt/pt-e8131ad4ad9e2c40#0 held
 pt/pt-e82a7dd212b1c8cb#0 held edges 40->41
 pt/pt-e85cbbb93eb427e8#0 held
 pt/pt-e8ade48b588fac0f#0 held
-pt/pt-e8ae46a488f22cc7#0 held (kept 2 faces)
+pt/pt-e8ae46a488f22cc7#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(7), cause: Unresolved { at: Point3 { x: 2.6646918343016352e-15, y: 10.312494501392333, z: 10.892770866940623 }, size: Length(8.760033411...
 pt/pt-e8f29138f8410d77#0 held
 pt/pt-e933645c2b318bc5#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Procedural { operand: 1 } }
 pt/pt-e98485a8ee468f6a#0 refuses BL16: blend_unrolled NotPlane
@@ -2076,7 +2076,7 @@ report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5 refus
 report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5 refuses blend_rails_cross
 report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5 refuses blend_rails_cross
 report-fillet-concave-arc-bar-top-into-cylinder#3 held
-report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3 held (kept 1 faces)
+report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3 held
 report-fillet-corner-after-round-running-into-cylinder#3 refuses trace_station (along the edge: the station at t = 0.7853981633974483 is not proved (no Newton root))
 report-fillet-corner-after-round-running-into-cylinder-solver-residues#3 refuses trace_station (along the edge: the station at t = 0.7853981633974483 is not proved (no Newton root))
 report-fillet-edge-tangent-at-one-end-into-cylinder#3 held
