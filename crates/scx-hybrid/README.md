@@ -396,9 +396,9 @@ cargo run -p scx-hybrid --example tool_motion -- target/flange.step
 | Target | Lateral shift | Evidence | Spans | Work units |
 | --- | ---: | --- | ---: | ---: |
 | Field | 0 mm | Separated through the 16 mm bore | 7 | 241,185 |
-| STEP | 0 mm | Separated | 7 | 17,319 |
+| STEP | 0 mm | Separated | 7 | 20,045 |
 | Field | 10 mm | Overlap of ball 0 at t = 0.5 | 1 | 24,341 |
-| STEP | 10 mm | Overlap of ball 0 at t = 0.5, no common point located | 1 | 11,045 |
+| STEP | 10 mm | Overlap of ball 0 at t = 0.5, no common point located | 1 | 11,147 |
 
 The motion tests also include a rolling offset ball. Both endpoints and
 the midpoint are clear, but at t = 0.25 a strict overlap is found. The
