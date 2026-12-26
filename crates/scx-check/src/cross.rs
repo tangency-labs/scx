@@ -3972,6 +3972,9 @@ fn pair<'n, 'b: 'n>(
             }
             // perf: charge the cell proof to the pair's existing share for
             // boundary proofs. Anything left open takes the usual ask.
+            // perf: PF10001: a pair it does not settle pays for up to `Joint`'s cap of cell pairs
+            // and is asked as before: the rounded segment's two patches at radius 0.4 take 5 to
+            // 10 times as long and stay undecided (at 0.15 and under they are settled).
             if let Some(joint) = &mut tip
                 && on_share(budget, &mut out.asked, |own| {
                     joint.clear([a, b], [ea, eb], &mut sides, allowed, own, stop)
