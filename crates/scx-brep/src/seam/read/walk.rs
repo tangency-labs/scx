@@ -235,26 +235,42 @@ impl Walk<'_> {
     /// The box is the ranges widened by twice what they themselves give. Where the bounds then read
     /// over it are less than that, no such `q` stands between the two: every one in the box is in the
     /// band. (Past the box the wall comes back near itself at another place of its chart.)
+    ///
+    /// Where that segment passes a cut of the wall its ends' step is in the sum too, and no partial:
+    /// `|C X + W Y| <= G + J`, `J` the most the wall steps there ([`SeamPiece::steps`]). The box is found
+    /// with every step the wall has, so that it holds a cut they reach, and only those in it count.
+    /// A curve read as its pcurve has that band too; one read in the chart alone has not.
     fn band(&self, [a, b]: [f64; 2], c: Ivl, w: Ivl) -> Band {
-        let gap = self.gap_over(a, b) + self.own;
+        // Sums that are 0 where every part is: a gap of nothing is no gap, however little more.
+        let gap = Ivl::from(self.gap_over(a, b)).add_ulp(Ivl::from(self.own));
         let known = self.line.loose + self.rounding();
-        if gap <= 0.0 {
-            return Band {
-                c: known,
-                w: 0.0,
-                rough: false,
-            };
+        let exact = Band {
+            c: known,
+            w: 0.0,
+            rough: false,
+        };
+        let steps = if self.chart {
+            0.0
+        } else {
+            let [u, v] = self.piece.steps();
+            Ivl::from(u).add_ulp(Ivl::from(v)).hi
+        };
+        // A step no wider than what counts as on the line is none.
+        if gap.hi <= 0.0 && steps <= self.piece.reach * FLAT {
+            return exact;
         }
-        let speed = |c: Ivl, w: Ivl| self.piece.speed(self.line.across, c, w, self.sampled);
-        let step = |least: f64| {
+        let k = self.line.across;
+        let speed = |c: Ivl, w: Ivl| self.piece.speed(k, c, w, self.sampled);
+        let far = |sum: Ivl, least: f64| {
             if least > 0.0 {
-                (Ivl::from(gap) / Ivl::from(least)).hi
+                (sum / Ivl::from(least)).hi
             } else {
                 f64::INFINITY
             }
         };
         let first = speed(c, w);
-        let (dc, dw) = (2.0 * step(first.off.lo), 2.0 * step(first.along));
+        let most = gap.add_ulp(Ivl::from(steps));
+        let (dc, dw) = (2.0 * far(most, first.off.lo), 2.0 * far(most, first.along));
         let mut out = Band {
             c: f64::INFINITY,
             w: f64::INFINITY,
@@ -264,8 +280,15 @@ impl Walk<'_> {
             return out;
         }
         let wide = |x: Ivl, by: f64| Ivl::new((x.lo - by).next_down(), (x.hi + by).next_up());
-        let held = speed(wide(c, dc), wide(w, dw));
-        let (bc, bw) = (step(held.off.lo), step(held.along));
+        let (c, w) = (wide(c, dc), wide(w, dw));
+        let sum = gap
+            .add_ulp(Ivl::from(self.piece.step(k, c)))
+            .add_ulp(Ivl::from(self.piece.step(1 - k, w)));
+        if sum.hi <= 0.0 {
+            return exact;
+        }
+        let held = speed(c, w);
+        let (bc, bw) = (far(sum, held.off.lo), far(sum, held.along));
         if bc < dc && bw < dw {
             (out.c, out.w) = (bc + known, bw);
         }
@@ -938,9 +961,14 @@ impl Walk<'_> {
         !band.is_finite() || self.half().is_some_and(|half| band >= half)
     }
 
-    /// Whether the pcurve is the curve, and the seam's its line, to a rounding ([`FLAT`]).
+    /// Whether the pcurve is the curve, and the seam's its line, to a rounding ([`FLAT`]), on a wall
+    /// whose ends meet to that.
     fn exact(&self) -> bool {
-        self.gap <= 0.0 && self.own <= self.piece.reach * FLAT && self.line.loose <= self.rounding()
+        let flat = self.piece.reach * FLAT;
+        self.gap <= 0.0
+            && self.own <= flat
+            && self.line.loose <= self.rounding()
+            && (self.chart || self.piece.steps().iter().all(|&s| s <= flat))
     }
 
     /// Half the period of `c`.
