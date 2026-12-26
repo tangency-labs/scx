@@ -259,8 +259,11 @@ the functions from before, with the same code. They take the arguments that the 
 - **The sum** is `s + c y`, exact in two parts, and small terms: `c (sin(y) - y) - s (1 - cos(y))`. Doubles are
   enough for them.
 - **The bound** is `80 2^-68` of the result. The rounding test allows `127 2^-68`.
+- **A tiny argument.** Below `2^-27` in size, also for 0, the sine is the argument and the cosine is 1. The
+  functions return them at once, as the functions from before do. The proof covers this.
 - **What the fast path leaves.** The rounding test fails for less than 1 in 100 arguments in `[-4, 4]`. A
-  result below `2^-27` also goes to the function from before, and so does an argument above 2048.
+  result below `2^-27` of another argument also goes to the function from before, and so does an argument
+  above 2048.
 - **The last phase does not change.** `accurate::sin_quadrant` takes what the two double-double phases leave:
   128 bits, and then 512. It is the same code as before.
 - **What decides at the limit.** No result is a midpoint of two doubles (§5), so some precision decides each
@@ -272,7 +275,7 @@ the functions from before, with the same code. They take the arguments that the 
   The slowest call seen, MEASURED 2026-12-26 on the vendored worst cases: 13 µs on x86-64 and 42 µs on
   wasm32, for each of the three functions, before and now.
 - **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
-  <https://github.com/mattiasgronlund/scx-profs>, tag `trig-1`. A value that the fast path returns is the
+  <https://github.com/mattiasgronlund/scx-profs>, tag `trig-2`. A value that the fast path returns is the
   double nearest to the true value. The proof covers the three functions, all that they call in `wave.rs`,
   and the table, on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A script compares the two texts.
 - **What is not proved.** The three `*_rare` functions and `accurate::sin_quadrant` as they are here (the
@@ -293,8 +296,10 @@ the sine by the pair of the cosine. `tan_rare` in `trig.rs` is the function from
   the cosine leaves of the sine, divided by the cosine. One reciprocal serves for both divisions.
 - **The bound** is `127 2^-68` of the result, which is what the rounding test allows.
 - **What the fast path leaves.** The rounding test failed for 5,915 of 750,000 random arguments in `[-4, 4]`, about
-  1 in 127. `tan_rare` also takes an argument above 2048, and one whose sine or cosine is below `2^-27`. Zero
-  and all other arguments below `2^-27` are among them. Of the 1,000 vendored worst cases, it takes 984.
+  1 in 127. `tan_rare` also takes an argument above 2048, and one whose sine or cosine is below `2^-27`. Of the
+  1,000 vendored worst cases, it takes 984.
+- **A tiny argument.** Below `2^-27` in size, also for 0, the tangent is the argument, and `tan` returns it at
+  once, as the function from before does. The proof covers this.
 - **The last phase does not change.** `accurate::tan` takes what the two double-double phases leave: 128 bits,
   and then 512. It is the same code as before.
 - **What decides at the limit.** No result is a midpoint of two doubles (§5), so some precision decides each
@@ -304,11 +309,11 @@ the sine by the pair of the cosine. `tan_rare` in `trig.rs` is the function from
 - **The time has a limit.** A call makes at most two evaluations, at 128 and at 512 bits, as before. The slowest
   call seen, MEASURED 2026-12-26 on the vendored worst cases: 27 µs on x86-64 and 88 µs on wasm32 (before:
   27 µs and 87 µs).
-- **What is proved.** The same proof repository, tag `tan-1`. A value that the fast path returns is the double
+- **What is proved.** The same proof repository, tag `tan-2`. A value that the fast path returns is the double
   nearest to the true value, on the targets where `two_prod_err` is a `mul_add`.
 - **What is not proved.** `tan_rare` and `accurate::tan` as they are here (the repository has proofs of later
   texts of them), and `two_prod_split`, which wasm32 uses. Tests cover these parts.
-- **How to run it again.** As for `sin`, in a checkout of the tag `tan-1`, with `--part tan`. This part also
+- **How to run it again.** As for `sin`, in a checkout of the tag `tan-2`, with `--part tan`. This part also
   covers `sin`, `cos` and `sin_cos`.
 - **The source.** The fast path was written for this repository. The division has the form of `dd::div`, which
   was here before. It differs in the reciprocal, and in the order of the sum of the small terms. `fast_div` of
