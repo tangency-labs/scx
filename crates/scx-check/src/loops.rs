@@ -2295,6 +2295,140 @@ fn two<'a>(
     Ok(())
 }
 
+/// The work [`loops_crossed`] gives one pair of edges: two edges that cross at an angle are told in
+/// some tens of units, and a pair not told in this many is left to the check.
+const CROSSED: u64 = 1 << 10;
+
+/// The sine of the turn between the normals on a closed face's two sides past which they are read as a sharp edge
+/// ([`chart_seam`]).
+const SHARP: f64 = 1e-3;
+
+/// Whether the edge `e` of `face` is only where the face's chart closes: used twice by it, at two places of its chart,
+/// and at no place read is the surface shown to turn there. It bounds nothing. A closed spline whose two sides
+/// meet at an angle has a real edge there, and so has a slit, both of whose sides lie at one place of the chart.
+///
+/// Only a turn is a proof, one place being enough. A face taken for smooth is left to [`check`](crate::check).
+fn chart_seam(e: scx_brep::Edge<'_>, face: Face<'_>) -> bool {
+    let EdgeShape::Curve { interval, .. } = e.shape() else {
+        return false;
+    };
+    if e.fins().len() < 2 {
+        return false;
+    }
+    let sides: Vec<&Curve2> = e
+        .uses()
+        .filter(|u| u.face().id() == face.id())
+        .filter_map(|u| match u.geom() {
+            UseGeom::Pcurve { curve, .. } => Some(curve),
+            UseGeom::Point(_) => None,
+        })
+        .collect();
+    let [one, other] = sides[..] else {
+        return false;
+    };
+    let surface = face.surface();
+    let normal = |uv, from| surface.normal(uv, [from; 2]).map(UnitVec3::as_vec);
+    [0.5, 0.25, 0.75, 0.0625, 0.9375].iter().all(|k| {
+        let t = interval.min() + k * (interval.max() - interval.min());
+        let [p, q] = [one, other].map(|c| c.point(t));
+        if p == q {
+            return false;
+        }
+        // at a side of the chart both limits are the one there is; at a knot within it the two are read apart
+        let ways = [Approach::Below, Approach::Above];
+        let turns = |a, b| match (normal(p, a), normal(q, b)) {
+            (Some(m), Some(n)) => m.cross(n).length() > SHARP || m.dot(n) < 0.,
+            _ => false,
+        };
+        !ways.iter().all(|&a| ways.iter().all(|&b| turns(a, b)))
+    })
+}
+
+/// Two edges of `face` with no vertex in common that are proved to cross or to lie along each other
+/// ([`Finding::LoopsCross`], [`Finding::EdgesOverlap`]), the lower first: its loops, or one loop and
+/// itself, bound no region of the surface, whatever its kind. `None` proves nothing. Neighbours are left
+/// to [`check`](crate::check), and so is an edge where the face's chart closes smoothly ([`chart_seam`]): it bounds
+/// nothing, so a loop across it leaves the region what it is, cut open in a bad place.
+///
+/// Every edge of the face, and every pair met on the way, one passed over too, takes a unit of `budget` and
+/// polls `stop`; a pair searched takes its search as well, [`CROSSED`] units at most, and one not told in
+/// those is left to the check.
+///
+/// # Errors
+///
+/// [`CheckError::Cancelled`] when `stop` is set, [`CheckError::Exhausted`] when `budget` runs out.
+pub fn loops_crossed(
+    body: &Brep,
+    face: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[EdgeId; 2]>, CheckError> {
+    let step = |budget: &mut Budget, work: u64| {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        (budget.charge(work)).map_err(|e| CheckError::Exhausted { limit: e.limit })
+    };
+    for _ in face.uses() {
+        step(budget, 1)?;
+    }
+    let mut read = Read::new();
+    let Ok(edges) = bounds(body, face, &mut read) else {
+        return Ok(None);
+    };
+    // in the order they come to along x, so that an edge is met only by those that begin before it ends
+    let mut order: Vec<&Bound<'_>> = edges.iter().collect();
+    order.retain(|b| !(body.edge(b.id)).is_some_and(|e| chart_seam(e, face)));
+    order.sort_by(|a, b| a.bx.x.lo.total_cmp(&b.bx.x.lo).then(a.id.cmp(&b.id)));
+    let widest = order.iter().map(|b| b.reach).fold(0., f64::max);
+    for (i, &one) in order.iter().enumerate() {
+        let past = round_up(one.bx.x.hi + round_up(one.reach + widest));
+        for &other in order.iter().skip(i + 1) {
+            step(budget, 1)?;
+            if other.bx.x.lo > past {
+                break;
+            }
+            let (a, b) = if one.id < other.id {
+                (one, other)
+            } else {
+                (other, one)
+            };
+            let allowed = round_up(a.reach + b.reach);
+            if a.ends.iter().any(|v| b.ends.contains(v))
+                || gap(&a.bx, &b.bx) > allowed
+                || nested(a.curve, b.curve)
+            {
+                continue;
+            }
+            let pair = Pair {
+                surface: face.surface(),
+                edges: &edges,
+                a,
+                b,
+                joint: [[false; 2]; 2],
+                allowed,
+                same: a.reach.max(b.reach),
+                end: allowed,
+                slack: Some(round_up(a.stated + b.stated)),
+            };
+            let mut share = Budget::new(CROSSED.min(budget.remaining()));
+            let told = match pair.overlap(&mut share, stop) {
+                Ok(Lies::Along(run)) => !run.joints,
+                Ok(_) => {
+                    let (crossings, _) = pair.search(&(a.whole(), b.whole()), &mut share);
+                    !crossings.is_empty()
+                }
+                Err(CheckError::Cancelled) => return Err(CheckError::Cancelled),
+                Err(_) => false,
+            };
+            // a share cut short by the caller's own limit ends here
+            step(budget, share.used())?;
+            if told {
+                return Ok(Some([a.id, b.id]));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Whether two circles do not meet: the points of the second are between `r2 - d` and `r2 + d`
 /// from the first's centre, `d` the centres' distance, and the first's all at `r1`. The rims of a
 /// ring 2e-5 wide at a radius of 12200 (PF7887) are parted so at once, and by no number of

@@ -61,6 +61,7 @@ use scx_local::{
     LocalCause, LocalError, LocalRefusal, MoveRefusal, Offsetting, ReplaceRefusal,
     ReplaceUnsupported, touching_loops_hold,
 };
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Sense;
@@ -115,7 +116,8 @@ impl scx_brep::op::NoSkips for Offset {
 /// used up on the way is said, once for each event (`FaceUsedUp`, row `PF7500`), and so is a
 /// face a flat one went past and left where it was (`LeftStanding`, row `PF8520`); the shells
 /// and thickens made of the same steps say nothing of either. An offset that leaves nothing is
-/// refused, read off the body it made whatever route made it (row `PF8394`).
+/// refused, read off the body it made whatever route made it (row `PF8394`), and so
+/// is one that brings two of its shells to touch where nothing joins them (row `PF9487`).
 ///
 /// # Errors
 ///
@@ -938,7 +940,7 @@ fn extended(
     body: &Brep,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     // Analytic faces read no aim and no budget (OF2's closed forms); a NURBS face's offset
@@ -985,7 +987,7 @@ fn gate_one_loops(
     body: &Brep,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let mut tried: BTreeSet<FaceId> = BTreeSet::new();
@@ -1077,7 +1079,7 @@ fn replaced_on_nets(
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
     aim: f64,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Result<Done<scx_local::Replaced>, LocalError>, OffsetError> {
     let stop = cx.stop;
@@ -1623,7 +1625,7 @@ fn resolve(
     body: &Brep,
     asks: &[(FaceId, Length)],
     refused: OffsetError,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let changes = OffsetError::changes_topology;
@@ -1657,7 +1659,7 @@ fn solid(
     body: &Brep,
     asks: &[(FaceId, Length)],
     (mut brep, changes, warnings): (Brep, Changes, Vec<scx_brep::op::Warning>),
-    budget: &scx_num::budget::Budget,
+    budget: &Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     gate(&mut brep, cx)?;
@@ -1682,7 +1684,7 @@ pub(crate) fn staged(
     asks: &[(FaceId, Length)],
     at: f64,
     between: f64,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let refuse = || {
@@ -1790,7 +1792,7 @@ fn replaced(
     body: &Brep,
     asks: &[(FaceId, Length)],
     e: LocalError,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
 ) -> OffsetError {
     let unsupported = |u| OffsetError::Unsupported(u);
     match e {
@@ -1922,7 +1924,7 @@ pub(crate) fn gate(body: &mut Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> 
 /// loops of a shell's rim are the pairs' to settle, whose refusal the shell does not answer with
 /// another construction.
 pub(crate) fn gate_moved(body: &mut Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
-    loops_hold(body, face_loops_hold, |_| Ok(()))?;
+    all_loops_hold(body, cx)?;
     pairs_asked(body, Asked::All, cx)
 }
 
@@ -1950,7 +1952,7 @@ pub(crate) fn gate_keeping_contacts(
     clear: BTreeSet<(FaceId, FaceId)>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
-    loops_hold(body, face_loops_hold, |_| Ok(()))?;
+    all_loops_hold(body, cx)?;
     let mut met = prior_pairs(body, || Ok(()))?;
     met.extend(clear);
     check_pairs(body, Asked::All, met, Some(input), cx)
@@ -1979,12 +1981,15 @@ pub(crate) fn gate_since(
     clear: &BTreeSet<(FaceId, FaceId)>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
-    for f in scx_check::faces_since(body, input) {
-        match face_loops_hold(body, f) {
-            Loops::Undecided => {}
-            read => loop_verdict(f, &read)?,
+    charged(cx, |budget, stop| {
+        for f in scx_check::faces_since(body, input) {
+            match face_loops_hold(body, f, budget, stop)? {
+                Loops::Undecided => {}
+                read => loop_verdict(f, &read)?,
+            }
         }
-    }
+        Ok(())
+    })?;
     let met = prior_pairs(body, || Ok(()))?;
     let reach = crate::polygons::reach(body);
     let pairs: BTreeSet<(FaceId, FaceId)> = since
@@ -2021,11 +2026,14 @@ pub(crate) fn pairs_cross(
         Finding::FacesCross { a, b, .. } => Some(vec![*a, *b]),
         _ => None,
     }) {
-        for f in scx_check::faces_since(body, input) {
-            if let read @ Loops::Touch(_) = face_loops_hold(body, f) {
-                loop_verdict(f, &read)?;
+        charged(cx, |budget, stop| {
+            for f in scx_check::faces_since(body, input) {
+                if let read @ Loops::Touch(_) = face_loops_hold(body, f, budget, stop)? {
+                    loop_verdict(f, &read)?;
+                }
             }
-        }
+            Ok(())
+        })?;
         return Ok(Read::Through(through));
     }
     for (a, b) in open.iter().filter_map(left_open) {
@@ -2072,7 +2080,7 @@ pub(crate) fn gate_new(
     copied: impl FnOnce(&Brep) -> BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
-    loops_hold(body, plane_loops_hold, |_| Ok(()))?;
+    loops_hold(body, |f| Ok(plane_loops_hold(body, f.id())))?;
     let copied = copied(body);
     pairs_asked(body, Asked::New(kept, &copied), cx)
 }
@@ -2105,7 +2113,7 @@ enum Asked<'a> {
 
 /// [`gate`], asking the pairs `asked` names.
 fn gated_pairs(body: &mut Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
-    loops_hold(body, plane_loops_hold, |_| Ok(()))?;
+    loops_hold(body, |f| Ok(plane_loops_hold(body, f.id())))?;
     pairs_asked(body, asked, cx)
 }
 
@@ -2114,25 +2122,29 @@ fn gated_pairs(body: &mut Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(),
 pub(crate) fn gate_in(
     body: &mut Brep,
     cx: &mut Cx<'_>,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
 ) -> Result<(), OffsetError> {
-    let mut charge = |units| {
-        if cx.stop.is_set() {
+    let stop = cx.stop;
+    let charge = |budget: &mut Budget, units| {
+        if stop.is_set() {
             return Err(OffsetError::Stopped);
         }
-        cx.scratch.note_charged(units);
         budget.charge(units).map_err(|_| OffsetError::Exhausted)
     };
-    loops_hold(body, face_loops_hold, |face| {
-        charge(1)?;
+    let before = budget.used();
+    let met = loops_hold(body, |face| {
+        charge(budget, 1)?;
         if matches!(face.surface(), Surface::Plane(_)) {
             for ring in face.loops() {
-                charge(u64::try_from(ring.uses().len()).map_err(|_| OffsetError::Exhausted)?)?;
+                let uses = u64::try_from(ring.uses().len()).map_err(|_| OffsetError::Exhausted)?;
+                charge(budget, uses)?;
             }
         }
-        Ok(())
-    })?;
-    let met = prior_pairs(body, || charge(1))?;
+        face_loops_hold(body, face.id(), budget, stop)
+    })
+    .and_then(|()| prior_pairs(body, || charge(budget, 1)));
+    cx.scratch.note_charged(budget.used() - before);
+    let met = met?;
     cx.metered(budget, |cx| check_pairs(body, Asked::All, met, None, cx))
 }
 
@@ -2140,14 +2152,30 @@ pub(crate) fn gate_in(
 /// or [`face_loops_hold`]).
 fn loops_hold(
     body: &Brep,
-    read: impl Fn(&Brep, FaceId) -> Loops,
-    mut visit: impl FnMut(Face<'_>) -> Result<(), OffsetError>,
+    mut read: impl FnMut(Face<'_>) -> Result<Loops, OffsetError>,
 ) -> Result<(), OffsetError> {
     for face in body.faces() {
-        visit(face)?;
-        loop_verdict(face.id(), &read(body, face.id()))?;
+        loop_verdict(face.id(), &read(face)?)?;
     }
     Ok(())
+}
+
+/// [`loops_hold`] by [`face_loops_hold`], one budget over all the faces.
+fn all_loops_hold(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+    charged(cx, |budget, stop| {
+        loops_hold(body, |f| face_loops_hold(body, f.id(), budget, stop))
+    })
+}
+
+/// Runs `f` on one budget of `cx`'s, the work noted whichever way it ends.
+fn charged<T>(
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Budget, &Stop) -> Result<T, OffsetError>,
+) -> Result<T, OffsetError> {
+    let mut budget = cx.budget();
+    let made = f(&mut budget, cx.stop);
+    cx.scratch.note_charged(budget.used());
+    made
 }
 
 /// The refusal of plane face `face`, its loops read as `read`: loops that touch or cross, or
@@ -2163,6 +2191,12 @@ fn loop_verdict(face: FaceId, read: &Loops) -> Result<(), OffsetError> {
             OffsetUnsupported::TopologyChanges {
                 faces: vec![face],
                 cause: None,
+            },
+        )),
+        Loops::Cross => Err(OffsetError::Unsupported(
+            OffsetUnsupported::TopologyChanges {
+                faces: vec![face],
+                cause: Some(TopologyCause::LoopCrossesItself { face }),
             },
         )),
     }
@@ -2735,20 +2769,40 @@ enum Loops {
     Touch(WallContact),
     /// They cross, or lie one within the other or outside the outline.
     Fail,
+    /// Two edges are proved to cross, or to run along one another, on a face not read in its plane.
+    Cross,
     /// The certified arithmetic cannot settle the region.
     Undecided,
 }
 
-/// [`plane_loops_hold`], and a curved face, or a plane one with another edge than a line or an
-/// arc, is asked whether a loop is proved to lie within another hole or outside the outline
-/// ([`scx_check::loops_unnested`]). Loops that cross there belong to walls that do, which the
-/// pairs find.
-fn face_loops_hold(body: &Brep, f: FaceId) -> Loops {
-    let read = body.face(f).map(|face| (face, in_plane(face).is_some()));
-    match read {
-        Some((_, true)) => plane_loops_hold(body, f),
-        Some((face, false)) if scx_check::loops_unnested(face) => Loops::Fail,
-        _ => Loops::Hold,
+/// [`plane_loops_hold`], and any other face, or a plane one with another edge than a line or an
+/// arc, is asked in space: whether a loop is proved to lie within another hole or outside the outline
+/// ([`scx_check::loops_unnested`]), or two edges to cross ([`scx_check::loops_crossed`], row `PF9715`). Walls
+/// whose loops cross need not cross themselves: a boss on a side that is cut back beside it meets the
+/// side's new edge at a point.
+// perf: PF9715: the edges of a face not read in its plane are searched in pairs where their boxes meet.
+///
+/// Those pairs take their work from `budget` and poll `stop`; one pair not told in its own share is left to the full check.
+fn face_loops_hold(
+    body: &Brep,
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Loops, OffsetError> {
+    let Some(face) = body.face(f) else {
+        return Ok(Loops::Hold);
+    };
+    if in_plane(face).is_some() {
+        return Ok(plane_loops_hold(body, f));
+    }
+    if scx_check::loops_unnested(face) {
+        return Ok(Loops::Fail);
+    }
+    match scx_check::loops_crossed(body, face, budget, stop) {
+        Ok(Some(_)) => Ok(Loops::Cross),
+        Ok(None) => Ok(Loops::Hold),
+        Err(scx_check::CheckError::Cancelled) => Err(OffsetError::Stopped),
+        Err(_) => Err(OffsetError::Exhausted),
     }
 }
 
@@ -3115,6 +3169,54 @@ mod tests {
         assert!(!ends_kept([(0.0, 0.0), (1.0, 0.0)], [0.0, 1.5]));
     }
 
+    /// Row PF9715: a caller's stop, or its budget spent on the walk over the edge pairs of a many-sided flat net, ends the gate and is
+    /// no answer about the body; the work done is noted.
+    #[test]
+    fn the_gate_of_a_many_sided_net_stops_and_runs_out() {
+        use scx_brep::Document;
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        let doc = Document::default();
+        let made = {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let corner = |i: u32| {
+                let (y, x) = scx_num::fmath::sin_cos(core::f64::consts::TAU * f64::from(i) / 40.);
+                Point2::new(9. * x, 9. * y)
+            };
+            let sides = (0..40).map(|i| Segment::Line {
+                start: corner(i),
+                end: corner((i + 1) % 40),
+            });
+            let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+            let span = scx_make::Span::new(Length::from_mm(0.), Length::from_mm(3.));
+            let world = scx_num::frame::Frame::WORLD;
+            let prism = scx_make::extrude(&region, &world, span, &mut cx).unwrap();
+            scx_bodyq::nurbs_twin(&prism.body, &[]).unwrap().body
+        };
+        let gate = |limit: u64, stop: &Stop| {
+            let settings = Settings::new()
+                .with_geometry_promotion_disabled(true)
+                .with_budget(limit);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            let done = all_loops_hold(&made, &mut cx);
+            (done, scratch.charged())
+        };
+        let (done, work) = gate(u64::MAX, &Stop::new());
+        assert_eq!(done, Ok(()));
+        // each use of an edge, and more than a pair for each side of both ends
+        assert!(work > 4 * 2 * 40 + 80, "{work}");
+        assert_eq!(gate(work, &Stop::new()), (Ok(()), work));
+        for limit in [0, 50, work / 2, work - 1] {
+            let (done, spent) = gate(limit, &Stop::new());
+            assert_eq!(done, Err(OffsetError::Exhausted), "{limit}");
+            assert!(spent > limit, "{spent} of {limit}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(gate(u64::MAX, &stop), (Err(OffsetError::Stopped), 0));
+    }
+
     /// t2 1221zzRA: walls that share an edge stay under the zone rule. Two pins of radius
     /// 0.07 overlapping by 1e-5 under a block, united at 1e-4 (their walls' touch recorded as
     /// two line edges): the crossing between their walls is not kept, wherever the witness,
@@ -3124,7 +3226,6 @@ mod tests {
     fn walls_that_share_an_edge_keep_the_zone_rule() {
         use scx_brep::Document;
         use scx_brep::op::{NoTrace, Scratch, Settings};
-        use scx_num::budget::Stop;
         use scx_num::frame::Frame;
         use scx_num::units::Resolution;
         let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-4)).unwrap());

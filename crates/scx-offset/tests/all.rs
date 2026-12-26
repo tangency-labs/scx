@@ -63,6 +63,7 @@ mod line_contact;
 mod lip_under_lean;
 mod loft_tube_offset;
 mod log_on_nets;
+mod loops_on_nets;
 mod mid_surface;
 mod moved_face_extend;
 mod moved_foot;

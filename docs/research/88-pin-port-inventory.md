@@ -171107,3 +171107,23 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+
+## PF9715 as built (12-26): the loops of a flat net are read for crossings
+
+- A side cut back past a boss on the wall beside it (block 40 x 40 x 20, boss y 15 to 25, side y = 40 in by 17) puts the wall's new edge across the boss's foot. On
+  planes the winding route builds it. On nets with promotion off the joined body passed the gate and failed the full check (`LoopsCross` twice): its volume is right where the edges are sharp,
+  and it keeps the whole round where they are not (19688.584073).
+- Cause: `join::face_loops_hold` read crossing loops in the plane's coordinates, on planes alone, and left every other face to the pairs of faces. The boss's sides and the block's new side
+  meet at one point there and cross nowhere, so no pair told.
+- Cure: `scx_check::loops_crossed` asks the full check's own question (`PF776`) of the face's edges with no vertex in common, in space, whatever the surface: proved to cross, or to
+  lie along each other (the side moved by 15, level with the boss's: `EdgesOverlap`). The move is refused, `TopologyChanges` with `LoopCrossesItself` naming the wall.
+- With promotion on nothing changes: 16 distances from 5 to 30, sharp and with a round over the boss, plain, turned, far out and on nets, both modes and both moves: no right body lost.
+- The edge where a face's chart closes smoothly is not asked: it bounds nothing. Two sides whose normals are shown to turn at one place are a real edge (a closed spline with a sharp joint) and are asked, and so is a slit, both of whose
+  sides lie at one place of the chart. A pin whose side is moved in by 0.25 or 0.29 beside a ball and a ring (`curved_corners.rs`) has the ball's edge across its own seam: its volume is right and it still
+  builds, as in the pin, but the full check finds `LoopsCross` there and nothing is said, as before this row. Turning the seam is a row of its own.
+- Not cured here: on planes the round over the boss keeps all its length past 15 (PF9399). Neighbouring edges that cross again away from their vertex are left to the full check.
+- pin (0b976da3bc, planes): 15 refused ("walls meet"), 16 and 17 right, 20 and more refused with a slab on top.
+- Every use of an edge and every pair met on the way, passed over or not, takes a unit of the gate's budget and polls the stop; a pair's own search takes at most 1024 more, and one not told in those is left to the full check. A stop ends the move as
+  `Stopped`, a spent budget as `Exhausted`. The edges are walked in order along x.
+- Tests: scx-offset `loops_on_nets.rs`, `join.rs`. sampled: none. retries: none. slow-downs: the search, on faces not read in their plane, for the edges whose boxes meet. Instructions of the move without and with it, release, nets with promotion off: this block and boss 77.9 M and 78.0 M, a plate with 30 pockets 4012 M and 4026 M.

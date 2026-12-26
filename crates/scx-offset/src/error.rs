@@ -266,7 +266,7 @@ pub enum JoinWhy {
 pub enum TopologyCause {
     /// The gap the moved faces leave does not close, and what does not follow them.
     Gap(scx_local::GapCause),
-    /// A face's loop crosses itself on its new surface (the pin's `LoopsCross`).
+    /// A face's loop crosses itself, or another of its loops, on its new surface (the pin's `LoopsCross`).
     LoopCrossesItself {
         /// The face.
         face: FaceId,
