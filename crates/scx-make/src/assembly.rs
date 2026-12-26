@@ -216,7 +216,7 @@ impl<'d> Assembly<'d> {
     /// `[0, 1]`.
     pub(crate) fn line(&mut self, a: VertexId, b: VertexId) -> Result<(EdgeId, Sense), MakeError> {
         let first = if a < b { a } else { b };
-        self.line_from(a, b, first)
+        self.line_from(a, b, first, None)
     }
 
     /// [`Self::line`] whose curve, made the first time, runs from `a` to `b` over `[0, 1]`:
@@ -227,7 +227,17 @@ impl<'d> Assembly<'d> {
         a: VertexId,
         b: VertexId,
     ) -> Result<(EdgeId, Sense), MakeError> {
-        self.line_from(a, b, a)
+        self.line_from(a, b, a, None)
+    }
+
+    /// Like [`Self::line_along`], with the displacement known in the construction frame.
+    pub(crate) fn line_by(
+        &mut self,
+        a: VertexId,
+        b: VertexId,
+        displacement: Vec3,
+    ) -> Result<(EdgeId, Sense), MakeError> {
+        self.line_from(a, b, a, Some(displacement))
     }
 
     /// The straight edge between `a` and `b`, made the first time with its curve from `start`
@@ -237,6 +247,7 @@ impl<'d> Assembly<'d> {
         a: VertexId,
         b: VertexId,
         start: VertexId,
+        displacement: Option<Vec3>,
     ) -> Result<(EdgeId, Sense), MakeError> {
         let key = if a < b { (a, b) } else { (b, a) };
         let (e, from) = if let Some(&made) = self.lines.get(&key) {
@@ -244,7 +255,16 @@ impl<'d> Assembly<'d> {
         } else {
             let end = if start == a { b } else { a };
             let (p, q) = (self.point(start)?, self.point(end)?);
-            let line = Line::new(p, q - p)?;
+            // Stay with the chord if the supplied vector would miss the stored
+            // end outside resolution, or the vertices have rounded together.
+            let chord = q - p;
+            let step = displacement
+                .filter(|&v| {
+                    let zone = self.doc.resolution().zone().mm();
+                    p != q && (v - chord).length() <= zone && (p + v).distance(q) <= zone
+                })
+                .unwrap_or(chord);
+            let line = Line::new(p, step)?;
             let e = self.edge(Curve::Line(line), unit()?, [start, end])?;
             self.lines.insert(key, (e, start));
             (e, start)

@@ -425,3 +425,40 @@ fn making_is_deterministic() {
     };
     assert_eq!(bits(&a), bits(&b));
 }
+
+/// A bevel uses the direction of the picked edge. Rounding its two ends in
+/// world coordinates must not tilt the edge out of either supporting plane.
+#[test]
+fn a_distant_rotated_block_keeps_its_edge_directions() {
+    let doc = doc();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for at in [Point3::ORIGIN, Point3::new(630000., -220500., 693000.)] {
+        let frame = Frame::new(at, Vec3::new(1., 2., 3.), Vec3::new(2., -1., 0.)).unwrap();
+        let m = block(&frame, [mm(3.25), mm(10.), mm(0.75)], cx).unwrap();
+        assert_closed_solid(&m.body, &m.faces);
+        let zone = doc.resolution().zone().mm();
+        for e in m.body.edges() {
+            let EdgeShape::Curve {
+                curve: scx_curve::Curve::Line(line),
+                interval,
+            } = e.shape()
+            else {
+                panic!("expected a line")
+            };
+            let d = line.direction();
+            for fin in e.fins() {
+                let Surface::Plane(p) = m.body.face(fin.face).unwrap().surface() else {
+                    panic!("expected a plane")
+                };
+                let n = p.frame().z().as_vec();
+                assert!(
+                    d.dot(n).abs() <= 32. * f64::EPSILON * d.length(),
+                    "{at:?} {d:?} {n:?}"
+                );
+            }
+            assert!(line.point(interval.min()).distance(e.start().point()) <= zone);
+            assert!(line.point(interval.max()).distance(e.end().point()) <= zone);
+        }
+    }
+}
