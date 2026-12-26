@@ -140,12 +140,23 @@ fn short_of_its_tube(
 ) -> Extent2d {
     let off = 4.0 * within.length().mm() / t.minor().mm();
     let (o, z, r) = (t.frame().origin(), t.frame().z().as_vec(), t.minor().mm());
-    let mut out = [to.x_min(), to.x_max(), to.y_min(), to.y_max()];
+    let mut us = [to.x_min(), to.x_max()];
+    let mut vs = [to.y_min(), to.y_max()];
     let runs = [
-        (ParamAxis::V, fb.y_interval().mid(), fb.x_interval(), 0),
-        (ParamAxis::U, fb.x_interval().mid(), fb.y_interval(), 2),
+        (
+            ParamAxis::V,
+            fb.y_interval().mid(),
+            fb.x_interval(),
+            &mut us,
+        ),
+        (
+            ParamAxis::U,
+            fb.x_interval().mid(),
+            fb.y_interval(),
+            &mut vs,
+        ),
     ];
-    for (held, at, own, first) in runs {
+    for (held, at, own, out) in runs {
         let along = match held {
             ParamAxis::U => ParamAxis::V,
             ParamAxis::V => ParamAxis::U,
@@ -182,7 +193,7 @@ fn short_of_its_tube(
             continue;
         };
         let half = 0.5 * (TAU - had).max(0.0);
-        for (side, end) in [own.min(), own.max()].into_iter().zip(&mut out[first..]) {
+        for (side, end) in [own.min(), own.max()].into_iter().zip(out) {
             let fits = |t: f64| turn(side.min(t), side.max(t)).is_some_and(|by| by <= half);
             if *end == side || fits(*end) {
                 continue;
@@ -199,7 +210,7 @@ fn short_of_its_tube(
             *end = kept;
         }
     }
-    let [u0, u1, v0, v1] = out;
+    let ([u0, u1], [v0, v1]) = (us, vs);
     Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(to)
 }
 
