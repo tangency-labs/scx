@@ -171270,27 +171270,6 @@ nothing where the edge's ends are curved (row PF9129) or where a side goes on pa
   faces says that it rolls past. New in `kept_far_edge.rs`: bitten ends, bites that turn back beside the edge under both
   promotion settings, a step before a wall, a side that goes on.
 
-## PF9844, PF7253 as built (12-26): a round that takes a post's whole top builds wherever it stands
-
-- Two causes, not one. The box's top loop over uprights of the ball's radius (PF7253) was refused by the rail's zero and the run's bound; PF7476 mended
-  both, and it builds up to 229 m out, turned too, on main. The post (PF9844, issue #654) was refused by the ball's centre: 5e-8 off, where `dome` lets a foot be 6e-9 off.
-- The centre is where the two faces' meridian lines, moved by the radius, meet. `Meridian::dir2` measured a normal along the way from the axis to the
-  foot. A ball as wide as its post touches the top at the axis, so that way was the foot's rounding: 1.5e-11 long 1e5 from the origin, and leaning along the axis by its own rounding, 1e-4 of it. The
-  plane's normal then leant by 1.4e-4, and the offset plane met the axis 5 x (1.4e-4)^2 / 2 too low.
-- Now the normal is read by its own two parts: along the axis, and the length of the rest. A normal of a surface about the axis lies in the foot's
-  half-plane, so that rest is all radial and the foot tells its sign alone. No allowance is added or widened. Same rule as the pin's `meridian_line`, which
-  gives a plane square to the axis no radial part.
-- A radius within 64 of its own roundings of the post's is that size. Past the rounding of the place main's answers stay, and the pin builds more: a post
-  at 5 +- 1e-6 anywhere, and top loops 2.9e-11 to 1e-6 under uprights of 5 at the origin (a rail under the resolution is the pole: #31946, row PF6033).
-- Two bodies main built are refused now, in Prove and in Sample alike: uprights written as nets, at the origin, turned one way, the top 2.9e-11 or 1e-9 under them. Main refuses both
-  sizes unturned. The pin builds both sizes over plain uprights; its nets were not asked. PF6033's case, and to be cured there: with the centre too low main took the pair for a still ball
-  (`still::turned`); with it right `closed::run` has a spindle and its rail fails the bound by far. The rail's ends are 4.1e-11 and 1.4e-9 apart. A cure in the analytic `rail_below_resolution` alone
-  leaves these net uprights out: both forms are to be told before the spindle is chosen, with an equal size and a rail the resolution tells as controls (review 1323G).
-- Still open (PF5112): blends wider than the uprights (0.0505 over 0.05, a chamfer of 5.5 over 5) build right 229 m out, but the full check calls the
-  corner patches' written poles nearly singular; the test for it is kept, ignored.
-- Tests: scx-blend `full_rounds_far.rs` (post, its chamfer, a hole's floor; 12 places; both modes); `sc_d4_blend.rs`, `sc_d4_shell.rs` run.
-- sampled: none. retries: none. slow-downs: none.
-
 ## PF9698 as built (12-26): a rail that crosses a round end face past the edge is ended there
 
 - A part 20 long and 10 wide, its ends arcs of 13, on a plate: the foot rounded along the straight side by a law of radius 2, 1, 2 (Bezier), rolling ball. Refused, `blend_unrolled`.
