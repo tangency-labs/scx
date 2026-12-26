@@ -108,6 +108,7 @@ mod profile;
 mod ruled;
 mod sampled;
 mod trim;
+mod tube;
 
 pub use probe::{CurveGap, CurveWitness, curve_contact};
 
@@ -2462,6 +2463,14 @@ fn search_within<'a>(
         }
         if lo <= enough {
             lo = lo.max(lower(&pa, &pb));
+            // a sphere's or ring torus's points all at its radius from a point or circle: closes in one read
+            // what cells close only one by one, such as two linked rings ([`tube`])
+            if lo < best.upper
+                && let Some(g) = heap.tubes.gap(&pa, &pb)
+            {
+                let round = ROUND * (scale(&pa.bx()) + scale(&pb.bx()));
+                lo = lo.max(g * (1.0 - ROUND) - round);
+            }
             if lo < best.upper {
                 let along = axis.gap(&pa, &pb, false).filter(|&g| g > telling);
                 lo = lo.max(along.unwrap_or(0.0));
@@ -2784,6 +2793,8 @@ struct Queue<'a> {
     queued: u64,
     /// How near the faces of the pairs come away from their edges, asked once many are made ([`NESTED_AFTER`]).
     nested: nested::Nested,
+    /// The tube bounds of the faces and edges of the pairs ([`tube`]).
+    tubes: tube::Tubes,
 }
 
 impl<'a> Queue<'a> {
@@ -2794,6 +2805,7 @@ impl<'a> Queue<'a> {
             spilled: f64::INFINITY,
             queued: 0,
             nested: nested::Nested::default(),
+            tubes: tube::Tubes::default(),
         }
     }
 
