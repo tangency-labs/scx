@@ -57,6 +57,8 @@ mod general;
 mod mesh;
 #[path = "write/notes.rs"]
 mod notes;
+#[path = "write/occurrence_styles.rs"]
+mod occurrence_styles;
 #[path = "write/pmi.rs"]
 mod pmi;
 #[path = "x/same_file.rs"]

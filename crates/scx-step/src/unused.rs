@@ -54,6 +54,7 @@ pub(crate) mod editions;
 mod kinds;
 pub(crate) mod subjects;
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use scx_num::hash::FixedState;
@@ -242,6 +243,17 @@ pub(crate) struct Taken {
     /// The mapped items that construction geometry comes by. What else they place is not used by
     /// that.
     pub mapped: BTreeSet<u64>,
+    /// Keep the presentation with the records counted as read, for the build and nets.
+    pub looks: OnceCell<(crate::presentation::Presentation, BTreeSet<u64>)>,
+}
+
+impl Taken {
+    /// Reuse the read that classified placement records, if there were any.
+    pub(crate) fn into_presentation(self, ex: &Exchange) -> crate::presentation::Presentation {
+        self.looks
+            .into_inner()
+            .map_or_else(|| crate::presentation::presentation(ex), |(look, _)| look)
+    }
 }
 
 /// The warnings of what `ex` holds unused beside `taken`: the named groups in the tables' order,
@@ -385,9 +397,16 @@ impl<'a> Kinds<'a> {
         let mut listed: HashMap<(u64, bool), Option<Group<'a>>, FixedState> =
             HashMap::with_hasher(FixedState);
         let mut properties = false;
+        let mut looks = false;
         let ex = self.ex;
         for (id, e) in ex.instances() {
             properties |= e.has("GENERAL_PROPERTY");
+            looks |= matches!(
+                e.name(),
+                "CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM"
+                    | "CONTEXT_DEPENDENT_INVISIBILITY"
+                    | "PRESENTATION_STYLE_BY_CONTEXT"
+            );
             if let Some(p) = e.record("GENERAL_PROPERTY_ASSOCIATION") {
                 let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
                 let note = at(3).and_then(|n| self.ex.get(n)).is_some_and(is_note);
@@ -441,6 +460,13 @@ impl<'a> Kinds<'a> {
         }
         let shape = |id: &u64| self.ex.get(*id).is_some_and(lists_shape);
         self.mapped.retain(|id| !own.contains(id) && shape(id));
+        if looks {
+            let (_, used) = self
+                .taken
+                .looks
+                .get_or_init(|| crate::presentation::read(ex));
+            self.read.extend(used);
+        }
         if properties {
             self.read.extend(attributes::taken(self.ex));
         }

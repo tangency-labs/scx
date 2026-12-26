@@ -1038,8 +1038,12 @@ pub fn import(
     cx: &mut Cx<'_>,
 ) -> core::result::Result<Import, StepError> {
     let Whole {
-        mut read, holding, ..
+        mut read,
+        holding,
+        taken,
+        ..
     } = read_with(ex, opts, None)?;
+    let presentation = taken.into_presentation(ex);
     let mut raised = Vec::new();
     let mut all = |bodies: &[ImportedBody]| {
         let (mut built, mut unbuilt) = (Vec::new(), Vec::new());
@@ -1069,7 +1073,7 @@ pub fn import(
     raised.sort_by_key(|r: &Raise| r.entity);
     let mut meshes = Vec::new();
     if !read.meshes.is_empty() {
-        let mut reads = Reads::new(ex, cx.doc, cx.stop);
+        let mut reads = Reads::new(ex, cx.doc, cx.stop, &presentation);
         if reads.fail(&read.meshes, &holding) {
             // What was left out for a solid or set that does not read is listed and placed too.
             read = read_with(ex, opts, Some(&mut reads))?.read;
@@ -1081,6 +1085,7 @@ pub fn import(
     read.report.warnings.extend(left_out);
     Ok(Import {
         read,
+        presentation,
         built,
         unbuilt,
         meshes,

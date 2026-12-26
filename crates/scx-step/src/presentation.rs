@@ -8,7 +8,11 @@
 //!   file gives one) or a `DRAUGHTING_PRE_DEFINED_COLOUR` (its name, the eight basic
 //!   colours, white otherwise). A curve, point, symbol, text or null style, and a surface
 //!   style's boundary, silhouette, segmentation, control-grid or parameter lines, are not
-//!   the surface's colour and are not followed. The first styled item of an item wins.
+//!   the surface's colour and are not followed. The first definition style of an item wins.
+//!   A style in the shape listing the target or in the presentation listing its styled item
+//!   is the definition's, unless that representation identifies a usage.
+//!   A context-dependent override belongs to one path through the assembly, even where
+//!   several placements share the very same styled item. See [`Presentation::occurrences`].
 //!   `SURFACE_STYLE_TRANSPARENT` gives its opacity (`1 - transparency`).
 //! - **Layers.** Each `PRESENTATION_LAYER_ASSIGNMENT`: its name, description and the items
 //!   assigned to it (a styled item stands for its item).
@@ -18,10 +22,14 @@
 //!
 //! Each search through a style list is bounded (the pin's 64 entities, 4 levels of nesting).
 
+mod occurrence;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_p21::product::representation_params;
 use scx_p21::{Exchange, Param};
+
+pub use occurrence::OccurrenceStyle;
 
 /// Most entities one style search visits.
 const MAX_STYLE_ENTITIES: usize = 64;
@@ -61,51 +69,101 @@ pub struct Layer {
 pub struct Presentation {
     /// Each styled item's surface look, by item.
     pub styles: BTreeMap<u64, Style>,
+    /// Overrides by occurrence path (outermost [`crate::Use::entity`] first), then by
+    /// target item. Removing an entry restores the definition's look.
+    pub occurrences: BTreeMap<Vec<u64>, BTreeMap<u64, OccurrenceStyle>>,
+    /// A placement look not applied, by styled item or invisibility record. Its value
+    /// is the original context path, including any unresolved relationship ids.
+    pub unresolved: BTreeMap<u64, Vec<u64>>,
     /// The layers, by entity id.
     pub layers: Vec<Layer>,
     /// The items the file marks invisible.
     pub invisible: BTreeSet<u64>,
 }
 
+impl Presentation {
+    /// The surface style on this occurrence, falling back to the shared item's.
+    #[must_use]
+    pub fn style_at(&self, path: &[u64], item: u64) -> Option<&Style> {
+        self.occurrences
+            .get(path)
+            .and_then(|items| items.get(&item))
+            .and_then(|a| a.style.as_ref())
+            .or_else(|| self.styles.get(&item))
+    }
+
+    /// A shared hide applies to every placement. A placement may also be hidden on
+    /// its own. Neither a colour nor its opacity changes either assignment.
+    #[must_use]
+    pub fn hidden_at(&self, path: &[u64], item: u64) -> bool {
+        self.invisible.contains(&item)
+            || self
+                .occurrences
+                .get(path)
+                .and_then(|items| items.get(&item))
+                .is_some_and(|a| a.hidden)
+    }
+}
+
 /// The file's styles, layers and invisible items.
 #[must_use]
 pub fn presentation(ex: &Exchange) -> Presentation {
+    read(ex).0
+}
+
+fn surface(ex: &Exchange, long: &mut Long, styles: Option<&Param>) -> Option<Style> {
+    let (colour, name) = colour(ex, long, styles)?;
+    Some(Style {
+        colour,
+        name,
+        opacity: transparency(ex, long, styles).map(|t| 1.0 - t),
+    })
+}
+
+/// The presentation and the placement records it used, for the import report and unused nets.
+pub(crate) fn read(ex: &Exchange) -> (Presentation, BTreeSet<u64>) {
+    let mut contexts = occurrence::Contexts::default();
+    let mut scoped = occurrence::Pending::default();
     let mut styled: BTreeMap<u64, u64> = BTreeMap::new();
     let mut styles: BTreeMap<u64, Style> = BTreeMap::new();
     let mut long = Long::default();
     let mut layers = Vec::new();
     let mut reps: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let mut links: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-    let mut targets: Vec<u64> = Vec::new();
+    let mut queue: Vec<u64> = Vec::new();
     // By id and not section by section: of two looks of an item the first counts.
     for (id, e) in ex.in_id_order().iter() {
         let p = e.params();
         let rf = |i: usize| p.get(i).and_then(Param::as_ref_id);
         let name = e.name();
         match name {
-            "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM" if !e.is_complex() => {
-                let Some(item) = rf(2) else { continue };
-                styled.insert(id, item);
-                if styles.contains_key(&item) {
+            "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM" | occurrence::OVERRIDE if !e.is_complex() => {
+                let target = rf(2);
+                if let Some(item) = target {
+                    styled.insert(id, item);
+                }
+                if let Some(context) = contexts.placement(ex, id, e) {
+                    scoped.styles.insert(id, context);
                     continue;
                 }
-                if let Some((colour, cname)) = colour(ex, &mut long, p.get(1)) {
-                    styles.insert(
-                        item,
-                        Style {
-                            colour,
-                            name: cname,
-                            opacity: transparency(ex, &mut long, p.get(1)).map(|t| 1.0 - t),
-                        },
-                    );
+                let Some(item) = target else { continue };
+                if let std::collections::btree_map::Entry::Vacant(slot) = styles.entry(item)
+                    && let Some(style) = surface(ex, &mut long, p.get(1))
+                {
+                    slot.insert(style);
                 }
             }
-            "PRESENTATION_LAYER_ASSIGNMENT" => layers.push((id, p.to_vec())),
-            "INVISIBILITY" => {
-                if let Some(items) = p.first().and_then(Param::as_list) {
-                    targets.extend(items.iter().filter_map(Param::as_ref_id));
-                }
+            "CONTEXT_DEPENDENT_INVISIBILITY" => scoped.visibility.push(id),
+            "PRESENTATION_LAYER_ASSIGNMENT" => {
+                let s = |i: usize| p.get(i).and_then(Param::as_str).unwrap_or("").to_owned();
+                layers.push(Layer {
+                    entity: id,
+                    name: s(0),
+                    description: s(1),
+                    items: crate::callouts::refs(p.get(2)).collect(),
+                });
             }
+            "INVISIBILITY" => queue.extend(crate::callouts::refs(p.first())),
             "SHAPE_REPRESENTATION_RELATIONSHIP" | "REPRESENTATION_RELATIONSHIP"
                 if !e.is_complex() =>
             {
@@ -125,31 +183,17 @@ pub fn presentation(ex: &Exchange) -> Presentation {
         }
     }
     let item_of = |i: u64| styled.get(&i).copied().unwrap_or(i);
-    let layers: Vec<Layer> = layers
-        .into_iter()
-        .map(|(entity, p)| {
-            let s = |i: usize| p.get(i).and_then(Param::as_str).unwrap_or("").to_owned();
-            let items = p
-                .get(2)
-                .and_then(Param::as_list)
-                .unwrap_or(&[])
-                .iter()
-                .filter_map(Param::as_ref_id)
-                .map(item_of)
-                .collect();
-            Layer {
-                entity,
-                name: s(0),
-                description: s(1),
-                items,
-            }
-        })
-        .collect();
     let by_layer: BTreeMap<u64, &Layer> = layers.iter().map(|l| (l.entity, l)).collect();
     let mut invisible = BTreeSet::new();
     let mut seen = BTreeSet::new();
-    let mut queue: Vec<u64> = targets.into_iter().map(item_of).collect();
-    while let Some(t) = queue.pop() {
+    // Keep scoped ids through invisibility, even inside a layer. Substituting
+    // their targets here would hide the shared item on every path.
+    while let Some(id) = queue.pop() {
+        let t = if scoped.styles.contains_key(&id) {
+            id
+        } else {
+            item_of(id)
+        };
         if !seen.insert(t) {
             continue;
         }
@@ -162,11 +206,19 @@ pub fn presentation(ex: &Exchange) -> Presentation {
             invisible.insert(t);
         }
     }
-    Presentation {
+    for layer in &mut layers {
+        for id in &mut layer.items {
+            *id = item_of(*id);
+        }
+    }
+    let mut out = Presentation {
         styles,
         layers,
         invisible,
-    }
+        ..Presentation::default()
+    };
+    let used = scoped.apply(ex, &mut long, &mut out);
+    (out, used)
 }
 
 /// The look of each item a `STYLED_ITEM` gives a curve style or a point style, by item: the
@@ -174,7 +226,8 @@ pub fn presentation(ex: &Exchange) -> Presentation {
 pub(crate) fn curve_styles(ex: &Exchange) -> BTreeMap<u64, Style> {
     let mut out = BTreeMap::new();
     let mut long = Long::default();
-    for (_, e) in ex.instances() {
+    let mut contexts = occurrence::Contexts::default();
+    for (id, e) in ex.instances() {
         if !matches!(e.name(), "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM") || e.is_complex() {
             continue;
         }
@@ -182,7 +235,7 @@ pub(crate) fn curve_styles(ex: &Exchange) -> BTreeMap<u64, Style> {
         let Some(item) = p.get(2).and_then(Param::as_ref_id) else {
             continue;
         };
-        if out.contains_key(&item) {
+        if out.contains_key(&item) || contexts.placement(ex, id, e).is_some() {
             continue;
         }
         // CURVE_STYLE: (name, font, width, colour); POINT_STYLE: (name, marker, size, colour).
@@ -259,7 +312,14 @@ impl Long {
             out.extend(known);
             return;
         }
-        let params = || e.records().iter().flat_map(|r| &r.params);
+        // The second argument of a context assignment names its scope, never a source
+        // of colour or opacity. Keep the same bound on shared style lists.
+        let limit = if e.name() == "PRESENTATION_STYLE_BY_CONTEXT" {
+            1
+        } else {
+            usize::MAX
+        };
+        let params = || e.records().iter().flat_map(|r| &r.params).take(limit);
         let mut left = SHORT;
         if params().all(|p| short(p, 0, &mut left)) {
             params().for_each(|p| refs(p, out, 0));

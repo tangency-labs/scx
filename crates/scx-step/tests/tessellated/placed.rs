@@ -644,3 +644,70 @@ fn a_part_of_many_bodies_used_many_times_is_walked_to_a_limit_and_says_so() {
         assert!(said.iter().any(|w| w == left), "{said:?}");
     }
 }
+
+/// The box, red in just the given context.
+fn red_in(rep: u64) -> String {
+    pair(MM, LISTS_THE_BOX)
+        + &box_of_faces(|_| [0.; 3])
+        + &styled(700, 10, "red", "1.,0.,0.").replace(
+            "PRESENTATION_STYLE_ASSIGNMENT((#702))",
+            &format!("PRESENTATION_STYLE_BY_CONTEXT((#702),#{rep})"),
+        )
+}
+
+/// Only the second use of the box is red. A layer naming that styled item
+/// names the mesh, but hiding it must leave the first use alone.
+#[test]
+fn a_layer_keeps_the_mesh_and_hides_only_its_styled_placement() {
+    let data = red_in(614) + "#810=PRESENTATION_LAYER_ASSIGNMENT('Second','',(#700));";
+    for hidden in [700, 810] {
+        let got = read(&format!("{data}#811=INVISIBILITY((#{hidden}));"));
+        let mesh = &got.meshes[0];
+        assert_eq!(mesh.layers.len(), 1);
+        assert_eq!(&*mesh.layers[0], "Second");
+        assert!(mesh.style.is_none());
+        assert!(!mesh.invisible);
+        let look = &got.presentation;
+        assert_eq!(look.layers[0].items, [10]);
+        assert!(look.unresolved.is_empty());
+        assert!(look.style_at(&[600], 10).is_none());
+        assert!(!look.hidden_at(&[600], 10));
+        assert_eq!(look.style_at(&[610], 10).unwrap().colour, [1., 0., 0.]);
+        assert!(look.hidden_at(&[610], 10));
+    }
+    // A later colour on the same path does not undo the layer's hide.
+    let blue = styled(720, 10, "blue", "0.,0.,1.").replace(
+        "STYLED_ITEM('',(#721),#10)",
+        "CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM('',(#721),#10,#700,(#613))",
+    );
+    let look = read(&(data + "#811=INVISIBILITY((#810));" + &blue)).presentation;
+    assert_eq!(look.style_at(&[610], 10).unwrap().colour, [0., 0., 1.]);
+    assert!(look.hidden_at(&[610], 10));
+    assert!(!look.hidden_at(&[600], 10));
+}
+
+/// A representation of a usage lists the very same mesh as the part's own.
+/// A second usage claiming it makes the path ambiguous, never a shared style.
+#[test]
+fn a_usage_context_wins_over_membership_even_when_ambiguous() {
+    let own = read(&red_in(90)).presentation;
+    assert!(own.unresolved.is_empty());
+    assert!(own.occurrences.is_empty());
+    assert_eq!(own.styles[&10].colour, [1., 0., 0.]);
+
+    let usage = red_in(820)
+        + "#820=TESSELLATED_SHAPE_REPRESENTATION('',(#10),#2);\
+        #821=SHAPE_DEFINITION_REPRESENTATION(#611,#820);";
+    let placed = read(&usage).presentation;
+    assert!(placed.styles.is_empty());
+    assert!(placed.style_at(&[600], 10).is_none());
+    assert_eq!(placed.style_at(&[610], 10).unwrap().colour, [1., 0., 0.]);
+
+    let ambiguous = usage + "#822=SHAPE_DEFINITION_REPRESENTATION(#601,#820);";
+    for (text, rep) in [(ambiguous, 820), (red_in(490), 490)] {
+        let look = read(&text).presentation;
+        assert_eq!(look.unresolved[&700], [rep]);
+        assert!(look.styles.is_empty());
+        assert!(look.occurrences.is_empty());
+    }
+}

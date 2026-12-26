@@ -1,0 +1,560 @@
+// Written for solidcorex. Apache-2.0.
+//! #722: a plate is blue everywhere except at one end of one path.
+
+use super::*;
+use scx_step::write::{OccurrenceStyle, StyleFault, plan};
+use scx_testkit::bodies::made::{Hole, plate};
+
+const BLUE: [f64; 3] = [0.0, 0.0, 1.0];
+const RED: [f64; 3] = [1.0, 0.0, 0.0];
+const OVERRIDE: &str = "CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM";
+
+fn pair<'a>(body: &'a Brep, blue: &'a Colour) -> [Part<'a>; 3] {
+    let child = |i, name, x| Child {
+        name,
+        ..Child::new(i, at([x, 0.0, 0.0]))
+    };
+    [
+        Part {
+            name: "Two pairs",
+            children: vec![child(1, "Left", 0.0), child(1, "Right", 200.0)],
+            ..Part::default()
+        },
+        Part {
+            name: "Pair",
+            children: vec![child(2, "A", 0.0), child(2, "B", 80.0)],
+            ..Part::default()
+        },
+        Part {
+            name: "Plate",
+            bodies: vec![Body {
+                colour: Some(blue),
+                ..Body::new("plate", body)
+            }],
+            ..Part::default()
+        },
+    ]
+}
+
+fn red(path: &[usize]) -> OccurrenceStyle {
+    OccurrenceStyle {
+        path: path.to_vec(),
+        body: 0,
+        face: None,
+        colour: Some(Colour::new(RED, 0.25, "Signal").unwrap()),
+        hidden: false,
+    }
+}
+
+fn save(parts: &[Part<'_>], root: usize, opts: &WriteOptions) -> String {
+    let file = run(|cx| write(parts, root, opts, cx)).unwrap();
+    assert!(file.omitted.is_empty(), "{:?}", file.omitted);
+    file.into_parts().0.text
+}
+
+/// Move the definition's styled item past the override, including every reference to it.
+fn base_last(text: &str, ex: &Exchange) -> String {
+    let id = |kind| ex.instances().find(|(_, e)| e.name() == kind).unwrap().0;
+    let base = id("STYLED_ITEM");
+    assert!(base < id(OVERRIDE));
+    let old = base.to_string();
+    let new = (ex.last_id().unwrap() + 1).to_string();
+    let mut fields = text.split('#');
+    let mut out = fields.next().unwrap().to_owned();
+    for field in fields {
+        let n = field.bytes().take_while(u8::is_ascii_digit).count();
+        let (number, rest) = field.split_at(n);
+        out.push('#');
+        out.push_str(if number == old { &new } else { number });
+        out.push_str(rest);
+    }
+    out
+}
+
+/// The sequence of usages of a body, from the product tree alone.
+fn path(tree: &scx_step::ProductTree, mut index: usize) -> Vec<u64> {
+    let mut ids = Vec::new();
+    while let Some(parent) = tree.instances[index].parent {
+        ids.push(tree.instances[index].by.as_ref().unwrap().entity);
+        index = parent;
+    }
+    ids.reverse();
+    ids
+}
+
+#[test]
+fn only_the_selected_b_is_red_in_either_record_order() {
+    let hole = Hole {
+        centre: [15.0, 10.0],
+        radius: 3.0,
+    };
+    let body = plate(&at([0.0; 3]), [30.0, 20.0], mm(10.0), &[hole], &doc())
+        .unwrap()
+        .body;
+    let blue = Colour::opaque(BLUE).unwrap();
+    let parts = pair(&body, &blue);
+    for (root, selected, x) in [(1, vec![1], 80.0), (0, vec![1, 1], 280.0)] {
+        let mut opts = WriteOptions::default().without_validation();
+        opts.occurrence_styles.push(red(&selected));
+        let text = save(&parts, root, &opts);
+        let (ex, imported) = read_back(&text);
+        let tree = &imported.read.products;
+        assert_eq!(imported.built.len(), 1);
+        let built = &imported.built[0];
+        let item = built.entity;
+        let (volume, area, moments) = measure(&built.body);
+        close(volume, 6000.0 - 90.0 * PI, 1e-9);
+        close(area, 2200.0 + 42.0 * PI, 1e-9);
+        for (m, centre) in moments.into_iter().zip([15.0, 10.0, 5.0]) {
+            close(m / volume, centre, 1e-9);
+        }
+        let look = presentation(&ex);
+        let reordered = parse(&base_last(&text, &ex)).unwrap().exchange;
+        assert_eq!(presentation(&reordered), look);
+        assert!(look.unresolved.is_empty());
+        assert_eq!(look.styles.len(), 1);
+        assert_eq!(look.styles[&item].colour, BLUE);
+        assert_eq!(look.occurrences.len(), 1);
+        assert_eq!(tree.placed.len(), if root == 1 { 2 } else { 4 });
+        let mut chosen = None;
+        for placement in &tree.placed {
+            assert_eq!(placement.body, item);
+            let here = path(tree, placement.instance);
+            let origin = placement.world.placed().unwrap().apply(Point3::ORIGIN);
+            let own = origin.x == x;
+            let resolved = look.style_at(&here, item).unwrap();
+            assert_eq!(resolved.colour, if own { RED } else { BLUE });
+            assert!(!look.hidden_at(&here, item));
+            if own {
+                assert!(chosen.replace(here.clone()).is_none());
+                assert_eq!(look.occurrences[&here].len(), 1);
+                assert_eq!(
+                    look.occurrences[&here][&item].style.as_ref(),
+                    Some(resolved)
+                );
+                assert_eq!(resolved.name.as_deref(), Some("Signal"));
+                assert_eq!(resolved.opacity, Some(0.25));
+            }
+        }
+        let here = chosen.unwrap();
+        let own = &look.occurrences[&here][&item];
+        let style = own.style.as_ref().unwrap();
+        let mut again = WriteOptions::default().without_validation();
+        again.occurrence_styles.push(OccurrenceStyle {
+            path: selected,
+            body: 0,
+            face: None,
+            hidden: own.hidden,
+            colour: Some(
+                Colour::new(
+                    style.colour,
+                    style.opacity.unwrap(),
+                    style.name.as_ref().unwrap(),
+                )
+                .unwrap(),
+            ),
+        });
+        let (saved, _) = read_back(&save(&parts, root, &again));
+        assert_eq!(presentation(&saved), look);
+        again.occurrence_styles.clear();
+        let (cleared, _) = read_back(&save(&parts, root, &again));
+        let inherited = presentation(&cleared);
+        assert!(inherited.occurrences.is_empty());
+        assert_eq!(inherited.style_at(&here, item).unwrap().colour, BLUE);
+    }
+}
+
+#[test]
+fn hiding_a_placement_and_making_a_face_transparent_are_independent() {
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let parts = pair(&body, &blue);
+    let face = body.faces().next().unwrap().id();
+    let mut opts = WriteOptions::default().without_validation();
+    opts.occurrence_styles = vec![
+        OccurrenceStyle {
+            hidden: true,
+            colour: None,
+            ..red(&[1])
+        },
+        OccurrenceStyle {
+            face: Some(face),
+            colour: Some(Colour::new(RED, 0.0, "").unwrap()),
+            ..red(&[1])
+        },
+    ];
+    let w = run(|cx| write(&parts, 1, &opts, cx)).unwrap();
+    assert!(w.omitted.is_empty());
+    let f = w.faces[2][0].iter().find(|(k, _)| *k == face).unwrap().1;
+    let (ex, imp) = read_back(&w.into_parts().0.text);
+    let tree = &imp.read.products;
+    let look = presentation(&ex);
+    assert!(look.unresolved.is_empty());
+    assert!(look.invisible.is_empty());
+    let item = imp.built[0].entity;
+    for placement in &tree.placed {
+        let here = path(tree, placement.instance);
+        let b = placement.world.placed().unwrap().apply(Point3::ORIGIN).x == 80.0;
+        assert_eq!(look.hidden_at(&here, item), b);
+        assert_eq!(look.style_at(&here, item).unwrap().colour, BLUE);
+        assert!(!look.hidden_at(&here, f));
+        assert_eq!(
+            look.style_at(&here, f).and_then(|s| s.opacity),
+            b.then_some(0.0)
+        );
+    }
+}
+
+#[test]
+fn a_missing_or_ambiguous_path_never_recolours_the_definition() {
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let parts = pair(&body, &blue);
+    let mut opts = WriteOptions::default().without_validation();
+    opts.occurrence_styles.push(red(&[1, 1]));
+    let text = save(&parts, 0, &opts);
+    let ex = parse(&text).unwrap().exchange;
+    let (id, e) = ex.instances().find(|(_, e)| e.name() == OVERRIDE).unwrap();
+    let steps = e.params()[4].as_list().unwrap();
+    let (a, b) = (steps[0].as_ref_id().unwrap(), steps[1].as_ref_id().unwrap());
+    // B alone is ambiguous: both copies of the pair use that very same relationship.
+    let short = text.replace(&format!("(#{a},#{b})"), &format!("(#{b})"));
+    let look = presentation(&parse(&short).unwrap().exchange);
+    assert_eq!(look.unresolved[&id], [b]);
+    assert!(look.occurrences.is_empty());
+    assert_eq!(look.styles, presentation(&ex).styles);
+
+    opts.occurrence_styles = vec![
+        red(&[1, 2]),
+        red(&[1, 1]),
+        red(&[1, 1]),
+        OccurrenceStyle {
+            body: 3,
+            ..red(&[1, 0])
+        },
+        OccurrenceStyle {
+            colour: None,
+            ..red(&[0, 0])
+        },
+    ];
+    let planned = run(|cx| plan(&parts, 0, &opts, cx)).unwrap();
+    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    assert_eq!(planned.omitted, w.omitted);
+    let causes = [
+        StyleFault::Path,
+        StyleFault::Conflict,
+        StyleFault::Conflict,
+        StyleFault::Target,
+        StyleFault::Empty,
+    ];
+    assert_eq!(w.omitted.len(), causes.len());
+    for (at, (_, o)) in w.omitted.iter().enumerate() {
+        let cause = causes[at];
+        assert_eq!(
+            *o,
+            Omitted::OccurrenceStyle {
+                at,
+                path: opts.occurrence_styles[at].path.clone(),
+                cause
+            }
+        );
+    }
+    let look = presentation(&w.into_parts().0.exchange);
+    assert!(look.occurrences.is_empty());
+    assert_eq!(look.styles.values().next().unwrap().colour, BLUE);
+    let err = run(|cx| write(&parts, 0, &opts.refusing_unwritable(), cx)).unwrap_err();
+    assert!(
+        matches!(err, WriteError::OccurrenceStyle { at: 0, path, cause: StyleFault::Path } if path == [1, 2])
+    );
+}
+
+/// A second DATA section can give the same base style different visibility in two
+/// places. A list that cannot be resolved in full must not partly hide the plate.
+#[test]
+fn an_invisibility_has_to_name_items_on_its_own_path() {
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let parts = pair(&body, &blue);
+    let opts = WriteOptions::default()
+        .without_validation()
+        .with_occurrence_styles([red(&[1])]);
+    let (mut ex, imp) = read_back(&save(&parts, 1, &opts));
+    let tree = &imp.read.products;
+    let item = imp.built[0].entity;
+    let a = path(tree, tree.placed[0].instance);
+    let b = path(tree, tree.placed[1].instance);
+    let (over, e) = ex.instances().find(|(_, e)| e.name() == OVERRIDE).unwrap();
+    let base = e.params()[3].as_ref_id().unwrap();
+    let hide = |ids: &[u64], context| {
+        Instance::simple(
+            "CONTEXT_DEPENDENT_INVISIBILITY",
+            vec![
+                Param::List(ids.iter().copied().map(Param::Ref).collect()),
+                Param::Ref(context),
+            ],
+        )
+    };
+    let id = ex.last_id().unwrap() + 1;
+    let records = vec![
+        (id, hide(&[base, over], a[0])),
+        (id + 1, hide(&[over], b[0])),
+    ];
+    ex.sections.push(scx_p21::DataSection::new(None, records).0);
+    let look = presentation(&ex);
+    assert_eq!(look.unresolved.len(), 1);
+    assert_eq!(look.unresolved[&id], a);
+    assert!(!look.hidden_at(&a, item));
+    assert!(look.hidden_at(&b, item));
+    assert_eq!(look.style_at(&b, item).unwrap().opacity, Some(0.25));
+    assert!(look.invisible.is_empty());
+}
+
+/// Each placement's x, colour and visibility, by x.
+fn looks(ex: &Exchange) -> Vec<(f64, Option<[f64; 3]>, bool)> {
+    let imp = run(|cx| import(ex, &ReadOptions::default(), cx)).unwrap();
+    let tree = &imp.read.products;
+    let look = presentation(ex);
+    let mut out: Vec<_> = tree
+        .placed
+        .iter()
+        .map(|p| {
+            let here = path(tree, p.instance);
+            let x = p.world.placed().unwrap().apply(Point3::ORIGIN).x;
+            let colour = look.style_at(&here, p.body).map(|s| s.colour);
+            (x, colour, look.hidden_at(&here, p.body))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
+/// The text with `records` first in its data section.
+fn with_records(text: &str, records: &str) -> Exchange {
+    parse(&text.replacen("DATA;", &format!("DATA;\n{records}"), 1))
+        .unwrap()
+        .exchange
+}
+
+/// The block's layer is hidden. Painting B says nothing of whether B is seen, so both
+/// placements stay hidden, as they are with nothing painted.
+#[test]
+fn painting_a_placement_of_a_hidden_part_does_not_show_it() {
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let parts = pair(&body, &blue);
+    let file = |styles: Vec<OccurrenceStyle>, hide: bool| {
+        let opts = WriteOptions::default()
+            .without_validation()
+            .with_occurrence_styles(styles);
+        let text = save(&parts, 1, &opts);
+        let ex = parse(&text).unwrap().exchange;
+        let kind = "MANIFOLD_SOLID_BREP";
+        let item = ex.instances().find(|(_, e)| e.name() == kind).unwrap().0;
+        let records = format!(
+            "#9001=PRESENTATION_LAYER_ASSIGNMENT('Hidden parts','',(#{item}));\n\
+             #9002=INVISIBILITY((#9001));\n"
+        );
+        with_records(&text, if hide { &records } else { "" })
+    };
+    // The controls: nothing painted, and B hidden by its own record alone.
+    assert_eq!(
+        looks(&file(vec![], true)),
+        [(0.0, Some(BLUE), true), (80.0, Some(BLUE), true)]
+    );
+    let own = OccurrenceStyle {
+        hidden: true,
+        ..red(&[1])
+    };
+    assert_eq!(
+        looks(&file(vec![own], false)),
+        [(0.0, Some(BLUE), false), (80.0, Some(RED), true)]
+    );
+    assert_eq!(
+        looks(&file(vec![red(&[1])], true)),
+        [(0.0, Some(BLUE), true), (80.0, Some(RED), true)]
+    );
+}
+
+/// A `PRESENTATION_STYLE_BY_CONTEXT` whose context is the representation holding the block,
+/// or the presentation listing its styled item, names no placement: it is the block's own
+/// colour. One whose context is a placement stays with that placement.
+#[test]
+fn a_style_in_the_parts_own_context_is_the_parts_own() {
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let parts = pair(&body, &blue);
+    let text = save(&parts, 1, &WriteOptions::default().without_validation());
+    let ex = parse(&text).unwrap().exchange;
+    let all = |kind: &str| -> Vec<u64> {
+        let of = ex.instances().filter(|(_, e)| e.name() == kind);
+        of.map(|(id, _)| id).collect()
+    };
+    let item = all("MANIFOLD_SOLID_BREP")[0];
+    // The control: red in the context of the second placement.
+    let b = all("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION")[1];
+    let records = format!(
+        "#9001=DRAUGHTING_PRE_DEFINED_COLOUR('red');\n\
+         #9002=FILL_AREA_STYLE_COLOUR('',#9001);\n\
+         #9003=FILL_AREA_STYLE('',(#9002));\n\
+         #9004=SURFACE_STYLE_FILL_AREA(#9003);\n\
+         #9005=SURFACE_SIDE_STYLE('',(#9004));\n\
+         #9006=SURFACE_STYLE_USAGE(.BOTH.,#9005);\n\
+         #9007=PRESENTATION_STYLE_BY_CONTEXT((#9006),#{b});\n\
+         #9008=STYLED_ITEM('',(#9007),#{item});\n"
+    );
+    assert_eq!(
+        looks(&with_records(&text, &records)),
+        [(0.0, Some(BLUE), false), (80.0, Some(RED), false)]
+    );
+    let both = vec![(0.0, Some(BLUE), false), (80.0, Some(BLUE), false)];
+    let contexts = [
+        "ADVANCED_BREP_SHAPE_REPRESENTATION",
+        "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION",
+    ];
+    let got = contexts.map(|kind| {
+        let start = text.find("PRESENTATION_STYLE_ASSIGNMENT(").unwrap();
+        let end = start + text[start..].find(");").unwrap();
+        let old = &text[start..end];
+        let context = format!(",#{}", all(kind)[0]);
+        let new = old.replace("STYLE_ASSIGNMENT", "STYLE_BY_CONTEXT") + &context;
+        looks(&parse(&text.replacen(old, &new, 1)).unwrap().exchange)
+    });
+    assert_eq!(got, [both.clone(), both]);
+}
+
+/// Even a fully transparent placement has its own visibility. The same
+/// colour with a different opacity cannot undo a hide of the base styled item.
+#[test]
+fn opacity_preserves_the_visibility_of_the_shared_styled_item() {
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let parts = pair(&body, &blue);
+    let change = OccurrenceStyle {
+        colour: Some(Colour::new(BLUE, 0.0, "").unwrap()),
+        ..red(&[1])
+    };
+    let opts = WriteOptions::default()
+        .without_validation()
+        .with_occurrence_styles([change]);
+    let text = save(&parts, 1, &opts);
+    let (ex, shown) = read_back(&text);
+    let (base, styled) = ex
+        .instances()
+        .find(|(_, e)| e.name() == "STYLED_ITEM")
+        .unwrap();
+    let item = styled.params()[2].as_ref_id().unwrap();
+    let hidden = text.replacen(
+        "DATA;",
+        &format!("DATA;\n#9001=INVISIBILITY((#{base}));"),
+        1,
+    );
+    let (ex, both) = read_back(&hidden);
+    assert_eq!(both.presentation, presentation(&ex));
+    assert_eq!(
+        shown.presentation.occurrences,
+        both.presentation.occurrences
+    );
+    assert_eq!(both.read.products.placed.len(), 2);
+    assert_eq!(both.presentation.occurrences.len(), 1);
+    for placement in &both.read.products.placed {
+        let here = path(&both.read.products, placement.instance);
+        assert!(!shown.presentation.hidden_at(&here, item));
+        assert!(both.presentation.hidden_at(&here, item));
+    }
+    let changes = both.presentation.occurrences.values().next().unwrap();
+    assert_eq!(changes[&item].style.as_ref().unwrap().opacity, Some(0.0));
+    assert!(!changes[&item].hidden);
+}
+
+#[test]
+fn a_split_export_reports_the_external_target_in_the_structure_file() {
+    use scx_step::write::{FileNames, plan_files, write_files};
+
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let parts = pair(&body, &blue);
+    let names = FileNames::of_parts("assembly.stp", &parts);
+    let opts = WriteOptions::default()
+        .without_validation()
+        .with_occurrence_styles([red(&[1])]);
+    let planned = run(|cx| plan_files(&parts, 1, &names, &opts, cx)).unwrap();
+    let files = run(|cx| write_files(&parts, 1, &names, &opts, cx)).unwrap();
+    assert_eq!(planned.structure.omitted, files.structure.omitted);
+    assert_eq!(
+        files.structure.omitted,
+        [(
+            1,
+            Omitted::OccurrenceStyle {
+                at: 0,
+                path: vec![1],
+                cause: StyleFault::Target,
+            }
+        )]
+    );
+    assert!(files.parts[0].written.omitted.is_empty());
+    let refused = opts.refusing_unwritable();
+    let err = run(|cx| write_files(&parts, 1, &names, &refused, cx)).unwrap_err();
+    assert!(matches!(err, WriteError::OccurrenceStyle {
+        at: 0, path, cause: StyleFault::Target,
+    } if path == [1]));
+}
+
+/// A part's own shape holds more than the items it lists: the faces of its solid, and what
+/// lies in a shape joined to it. A style in the context of that shape is the part's own
+/// there too, and so is one given in two contexts that are both the part's.
+#[test]
+fn a_style_in_the_parts_own_shape_reaches_its_faces_and_joined_shapes() {
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let mut parts = pair(&body, &blue);
+    parts[2].bodies[0].colour = None;
+    let text = save(&parts, 1, &WriteOptions::default().without_validation());
+    let ex = parse(&text).unwrap().exchange;
+    let first = |kind: &str| ex.instances().find(|(_, e)| e.name() == kind).unwrap().0;
+    let solid = first("MANIFOLD_SOLID_BREP");
+    let face = first("ADVANCED_FACE");
+    let shape = first("ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let units = ex.get(shape).unwrap().params()[2].as_ref_id().unwrap();
+    let placements: Vec<_> = ex
+        .instances()
+        .filter(|(_, e)| e.name() == "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION")
+        .map(|(id, _)| id)
+        .collect();
+    // #9020 joins #9021, a shape that lists nothing, to the one with the solid.
+    let look = |item: u64, contexts: &[u64]| {
+        let mut records = format!(
+            "#9001=DRAUGHTING_PRE_DEFINED_COLOUR('blue');\n\
+             #9002=FILL_AREA_STYLE_COLOUR('',#9001);\n\
+             #9003=FILL_AREA_STYLE('',(#9002));\n\
+             #9004=SURFACE_STYLE_FILL_AREA(#9003);\n\
+             #9005=SURFACE_SIDE_STYLE('',(#9004));\n\
+             #9006=SURFACE_STYLE_USAGE(.BOTH.,#9005);\n\
+             #9020=SHAPE_REPRESENTATION_RELATIONSHIP('','',#9021,#{shape});\n\
+             #9021=SHAPE_REPRESENTATION('',(),#{units});\n\
+             #9022=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#9030),#{units});\n"
+        );
+        let mut styles = Vec::new();
+        for (id, to) in (9010..).zip(contexts) {
+            records += &format!("#{id}=PRESENTATION_STYLE_BY_CONTEXT((#9006),#{to});\n");
+            styles.push(format!("#{id}"));
+        }
+        records += &format!("#9030=STYLED_ITEM('',({}),#{item});\n", styles.join(","));
+        presentation(&with_records(&text, &records))
+    };
+    // The control: a face painted in one placement is painted there alone.
+    let placed = look(face, &placements[1..]);
+    assert!(placed.styles.is_empty());
+    assert_eq!(placed.occurrences.len(), 1);
+    let on = placed.occurrences.values().next().unwrap();
+    assert_eq!(on[&face].style.as_ref().unwrap().colour, BLUE);
+
+    let own = [
+        ("a face, in the shape", face, vec![shape]),
+        ("the solid, in the joined shape", solid, vec![9021]),
+        ("the solid, in both its contexts", solid, vec![shape, 9022]),
+    ];
+    let got = own
+        .clone()
+        .map(|(what, item, to)| (what, look(item, &to).styles.get(&item).map(|s| s.colour)));
+    assert_eq!(got, own.map(|(what, ..)| (what, Some(BLUE))));
+}

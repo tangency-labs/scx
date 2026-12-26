@@ -1,6 +1,7 @@
 // Written for solidcorex.
 //! The read: units, uncertainty and the entity plan of every body, with no geometry yet.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -778,6 +779,7 @@ pub(crate) fn read_with(
         layers: without.map_or_default(|w| w.taken),
         listed,
         mapped,
+        looks: OnceCell::new(),
     };
     taken.meshes.extend(marks);
     warnings.extend(unused::warnings(ex, &taken));

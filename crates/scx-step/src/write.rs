@@ -109,7 +109,7 @@ pub use ids::{Identifier, Ids, PRACTICE, Target};
 pub use mesh::{Mesh, MeshCause, MeshFace};
 pub use nets::{KeptNets, NetPlace, NewItem, Unnamed, WrittenNet, WrittenNets};
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
-pub use style::{BadColour, Colour, style};
+pub use style::{BadColour, Colour, OccurrenceStyle, StyleFault, style};
 pub use topology::{Layout, Piece, layout, sheet};
 pub use validation::Validation;
 pub use validation::items::ItemValidation;
@@ -188,6 +188,9 @@ pub struct WriteOptions {
     /// The names the `ADVANCED_FACE`s are written with; a face given none, or an empty one,
     /// is unnamed. Where a face is named twice the last name stands.
     pub face_names: Vec<FaceName>,
+    /// Surface looks on individual paths from the root, in addition to the parts' own
+    /// colours. An invalid or conflicting assignment follows [`Self::unwritable`].
+    pub occurrence_styles: Vec<OccurrenceStyle>,
     /// The meshes the parts are written with as tessellated geometry; none by default. One of a
     /// part the root does not reach is left out with the part, whatever is in it. The points,
     /// triangles and faces of all of them have a limit together, taken in this order: a mesh of a
@@ -238,6 +241,7 @@ impl Default for WriteOptions {
             unwritable: OnUnwritable::default(),
             item_validation: ItemValidation::default(),
             face_names: Vec::new(),
+            occurrence_styles: Vec::new(),
             meshes: Vec::new(),
             ids: Ids::default(),
             drawn: Vec::new(),
@@ -283,6 +287,16 @@ impl WriteOptions {
     #[must_use]
     pub fn naming_faces(mut self, names: impl IntoIterator<Item = FaceName>) -> Self {
         self.face_names.extend(names);
+        self
+    }
+
+    /// Add looks for individual occurrences of bodies and faces.
+    #[must_use]
+    pub fn with_occurrence_styles(
+        mut self,
+        styles: impl IntoIterator<Item = OccurrenceStyle>,
+    ) -> Self {
+        self.occurrence_styles.extend(styles);
         self
     }
 
@@ -524,8 +538,8 @@ pub struct Written {
     /// ([`Omitted::Standard`]), the drawn PMI, and its validation properties:
     /// those of single records that the edition does not take ([`Omitted::Check`]), then what
     /// could not be measured, then the values of its meshes that are not known well enough. After
-    /// all parts come the layers of composite parts ([`Omitted::Composite`]), then the persistent
-    /// identifiers, in the order they were handed in ([`Omitted::Id`]), then the nets, in theirs
+    /// all parts come the occurrence styles, the layers of composite parts ([`Omitted::Composite`]),
+    /// then the persistent identifiers in input order ([`Omitted::Id`]), then the nets in theirs
     /// ([`Omitted::Net`]), and the records of those written that lost what named them
     /// ([`Omitted::Unnamed`]).
     pub omitted: Vec<(usize, Omitted)>,
@@ -572,6 +586,15 @@ pub struct Plan {
 #[non_exhaustive]
 #[allow(clippy::large_enum_variant)] // one a part or item left out, which is rare
 pub enum Omitted {
+    /// An occurrence style left out of the assembly, reported against the root part.
+    OccurrenceStyle {
+        /// Its index in [`WriteOptions::occurrence_styles`].
+        at: usize,
+        /// Child indices from the root, as handed in.
+        path: Vec<usize>,
+        /// Why the assignment could not be written.
+        cause: StyleFault,
+    },
     /// A user attribute that does not write ([`OnUnwritable::LeaveOut`]). Nothing rests on one:
     /// the others of its group keep the group.
     Attribute {
@@ -1387,7 +1410,7 @@ fn instances(
     }
     let mut anchored = nets::Entities::default();
     // What is written of each item, for what stands on it or names it.
-    let by_item = !ids.is_empty() || !nets.is_empty();
+    let by_item = !ids.is_empty() || !nets.is_empty() || !opts.occurrence_styles.is_empty();
     let uncertainty = match opts.uncertainty {
         ContextUncertainty::Resolution => zone,
         ContextUncertainty::Loosest => order
@@ -1936,6 +1959,7 @@ fn instances(
             vec![s("part"), s(""), refs(&products)],
         ))?;
     }
+    let mut relationships = BTreeMap::new();
     let mut placed = Vec::new();
     for &pi in &order {
         let Some(p) = parts.get(pi) else { continue };
@@ -2008,6 +2032,9 @@ fn instances(
                 "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION",
                 vec![r(rr), r(pds)],
             ))?;
+            if !opts.occurrence_styles.is_empty() {
+                relationships.insert((pi, k), rr);
+            }
             anchored.occurrence(pi, k, pds, rr);
             placed.push(validation::assembly::Placed {
                 parent: pi,
@@ -2050,6 +2077,18 @@ fn instances(
         }
     }
     out.attributes = attributes.counts(&mut w, &pd)?;
+    if !opts.occurrence_styles.is_empty() {
+        style::occurrences(
+            &mut w,
+            parts,
+            root,
+            opts,
+            &relationships,
+            &identified,
+            &mut styled,
+            &mut out.omitted,
+        )?;
+    }
     if !styled.is_empty() {
         w.add_distinct(Instance::simple(
             "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION",
