@@ -167319,13 +167319,14 @@ stood there, up to 4e-3 mm off either ruling at radius 4, clean at Full, without
   |---|---|---|---|
   | main (c1155d612a) | 3703 | 1085 | 8576 |
   | PR #589 as written | 6507 | 387 | 6470 |
+  | with PRs #571, #580, #581, #582, #584, #586, #587 | 6515 | 429 | 6420 |
   | now | 12885 | 249 | 230 |
 
   No body main, the PR or the base had right is lost; the PR as written lost 128 of main's. Of the 230, 222 keep one touch by the rule: 152 with rulings within 2e-5 of the midline (a round of 0.2), 70 with the wall unturned or clear of the round. The other
   8, a wall 1e-3 off, have a volume this closed form does not cover; main gives the same. Refused: 97 with the wall off the ruling, 152 whole-net bodies whose second wall stands.
-- Further: turned seams 1128 of 1128 right; a wall that crossed the round before, 336 of 368 right and 32 refused (deeper than the resolution, `EdgeVanishes`); the wall leaned along the round, 216: 96 built, 120 refused, none that was right before;
+- Further: turned seams 1128 of 1128 right; a wall that crossed the round before, 336 of 368 right and 32 refused (deeper than the resolution, `EdgeVanishes`), where the base has 128 right, all kept; the wall leaned along the round, 216: 96 built, 120 refused, none that was right before;
   the wall alone moved with `scx_local::replace_faces`, 1360: 1248 right, 80 within the resolution's zone, 32 refused. Still refused: a new wall that is itself given as a net (468).
 - Left as it is: 8 of the 96 leaned ones, turned by 1e-2 and leaned by 1e-9 per mm, fail Full; the cut is deeper than this rule reaches, and the base without PR #589 gives the same bodies.
 - pin (0b976da3bc, every fix on, 144 requests): as here with the round unscaled; with it scaled, either ruling. docs/12 `a-scaled-round-and-a-turned-wall-meet-in-either-ruling`.
-- Tests: scx-offset `rail::a_scaled_ruling_stays_on_the_tilted_lid` (the author's), `a_lid_turned_less_than_the_resolution_ends_on_the_rounds_side`; scx-local `beside::a_nets_own_normal_tells_its_crossings_apart`.
+- Tests: scx-offset `rail::a_scaled_ruling_stays_on_the_tilted_lid` (the author's), `a_lid_turned_less_than_the_resolution_ends_on_the_rounds_side`; scx-local `beside::a_nets_own_normal_tells_its_crossings_apart`, `a_net_round_left_unread_ends_the_choice` (a stop or a spent budget on the round's or the wall's inversion is passed on, never read as a crossing off the side).
 - sampled: none. retries: none. slow-downs: none known; not measured.
