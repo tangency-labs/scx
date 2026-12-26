@@ -1645,6 +1645,31 @@ mod tests {
         }
     }
 
+    /// A ring is read alike whatever the length of the line's direction (review 1322T): from the
+    /// outermost point of one of radii 7 and 3 a line that leans in by `a` goes `10 (1 - sqrt(1 - a^2))`
+    /// deep.
+    #[test]
+    fn a_rings_touch_is_the_same_at_every_length_of_the_direction() {
+        let ring = Torus::new(
+            Frame::WORLD,
+            Length::from_mm(7.0),
+            Length::from_mm(3.0),
+            Sense::Forward,
+        );
+        let (s, at) = (Surface::Torus(ring.unwrap()), Point3::new(10.0, 0.0, 0.0));
+        let a = 0.0022_f64;
+        let b = (1.0 - a * a).sqrt();
+        let deep = 10.0 * (1.0 - b);
+        for long in [fmath::powi(2.0, -20), 0.3, 1.0, 7.0, fmath::powi(2.0, 20)] {
+            for d in [long, -long] {
+                let lean = ivls((Vec3::Y * b - Vec3::X * a) * d);
+                assert!(!line_touches(&s, at, lean, 0.98 * deep), "{d}");
+                assert!(line_touches(&s, at, lean, 1.02 * deep), "{d}");
+                assert!(line_touches(&s, at, ivls(Vec3::Y * d), 1e-9), "{d}");
+            }
+        }
+    }
+
     /// A NURBS edge of degree 1 is read by its stored poles. At 2^33 its ends evaluated are
     /// rounded, and the direction between them reads 4.88e-6 and 4.99986e-6 deep for lines
     /// that go 5.1333e-6 and 5.00015e-6 in: within 5e-6 it is no touch (review of row

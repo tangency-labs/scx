@@ -803,8 +803,9 @@ fn a_lid_that_leans_along_the_round_keeps_no_middle_line() {
 }
 
 /// On a block of 1000 with a round of 200 the last bits of a stored normal are worth more than the
-/// resolution in the chord they open: 8e-15 of lean over 1000 mm. They are no lean: the lid keeps
-/// the line it touches the round in.
+/// placement allowance in the chord they open: 8e-15 of lean is 4e-12 deep at one end, and half that
+/// chord is 4e-5, twice the allowance. By convention the old touch is carried on over it: the lid
+/// keeps the line it touches the round in.
 #[test]
 fn a_long_lids_rounding_is_no_lean() {
     use scx_surface::Plane;

@@ -18,11 +18,16 @@
 //! the one line. Both are read from the surfaces' own normals at the edge, so a body held as nets
 //! is read alike.
 //!
-//! One line or two, they are held to the section over the edge's whole run and not at its middle
-//! ([`Turn::over`]): the half chord goes with the root of the depth, so a wall that touches at the
+//! One line or two, where the pair is one [`Work::turn`] takes, a cylinder and a plane, they are held to
+//! the section over the edge's whole run and not at its middle ([`Turn::over`]), within the allowance an
+//! edge is placed to, which is twice the zone two points are one in: the half chord goes with the root of the depth, so a wall that touches at the
 //! middle may be cut wide at one end and miss the round at the other. The choice is made over the
 //! run the edge's new ends are to give it, and the edge as built is held to it once more
-//! ([`Work::turned_edges_stand`]): where neither stands for the section it is refused.
+//! ([`Work::turned_edges_stand`]): where neither stands for the section it is refused. A touch that is
+//! carried on is not held so: the pair met in a touch, and has turned and leaned by no more than a
+//! touch is carried on over. For the lean that is [`SAME_DIRECTION`], a convention and no bound on
+//! the directions that can be stored: a lean of 8e-15 is told from none, and over 1000 mm at a radius
+//! of 200 it parts the rulings by twice the placement allowance; the old line is kept there.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -299,8 +304,9 @@ impl Work<'_, '_> {
 
     /// `round`, a cylinder now, and `wall`, a plane now, that met along `e`. `None` where they
     /// were tangent there and since then the place the wall touches has not moved round the
-    /// cylinder by more than the resolution, nor has the wall leaned along it so far that over
-    /// `length` its rulings part by more.
+    /// cylinder by more than the placement allowance, nor has the wall leaned along it so far that over
+    /// `length` its rulings part by more; a lean within [`SAME_DIRECTION`] carries the touch on however
+    /// far they part.
     fn turn(&self, e: EdgeId, (round, wall): (FaceId, FaceId), length: f64) -> Option<Turn> {
         let Surface::Cylinder(c) = self.surface(round)? else {
             return None;
@@ -320,8 +326,10 @@ impl Work<'_, '_> {
             let sign = |x: f64| if x < 0.0 { -1.0 } else { 1.0 };
             let before = run.dot(old) * sign(run.dot(axis)) * sign(old.dot(normal));
             let lean = (axis.dot(normal) / normal.length() - before).abs();
-            // Two stored directions tell no less than this apart: a round of 217 whose own axis was
-            // 2e-15 off its edge has not leaned, though over 1007 mm that parts the rulings.
+            // An old touch is carried on over a lean this small, by convention and not because
+            // smaller ones cannot be stored: a round of 217 whose own axis was 2e-15 off its edge
+            // keeps its touch, though over 1007 mm that parts the rulings by more than the allowance.
+            // It carries on a touch alone, never a pair that crossed or has turned past the allowance.
             lean > SAME_DIRECTION && 2.0 * r * lean * length > self.tol * self.tol
         });
         (!touched || leaned || turned > self.tol).then_some(Turn {
