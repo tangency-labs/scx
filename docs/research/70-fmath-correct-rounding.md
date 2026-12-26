@@ -240,9 +240,11 @@ square are normal numbers. A shorter side whose square underflows loses less tha
 `docs/06-licence-and-source.md` records the source.
 
 - **The bound and the test.** The root `h + l` is within `2^-65`. The test is `h + l (1 + 129 2^-18) == h`.
-  It fails for about 1 pair in 2,000. A side of 0 and a root that is a double pass it.
+  It fails for about 1 pair in 2,000. A root that is a double passes it.
+- **A side of 0.** The other side is the result at once, when it is in the range. The proof covers this.
 - **The last phase does not change.** `hypot_rare` has the text of the function before. It takes the pairs
-  that fail the test, the longer sides outside the range, the infinities and the NaNs. First it makes the
+  that fail the test, the longer sides outside the range, the infinities and the NaNs. It also takes a shorter
+  side of at most `2^-60` of the longer one, because the test would fail there. First it makes the
   double-double root of the table, and then it calls `accurate::hypot_exact`.
 - **The search always decides.** `accurate::hypot_exact` compares exact numbers (§5), so no pair is left,
   and a midpoint goes to the even double.
@@ -252,7 +254,7 @@ square are normal numbers. A shorter side whose square underflows loses less tha
   wasm32 (before: 0.7 µs and 2.2 µs). The function before had the same phases without the first root.
 - **What is proved.** A value that the fast path returns is the root rounded to nearest, ties to even. The
   proof is in Rattle (<https://github.com/anthropics/rattle>), about the text here:
-  <https://github.com/mattiasgronlund/scx-profs>, tag `hypot-1`, folder `proofs/fmath_root`. It covers
+  <https://github.com/mattiasgronlund/scx-profs>, tag `hypot-2`, folder `proofs/fmath_root`. It covers
   `diagonal` and the fast path in `hypot`, on the targets where `two_prod_err` is a `mul_add` (x86-64,
   aarch64). A script compares the two texts.
 - **What is not proved.** `hypot_rare` as it is here, with `accurate::hypot_exact` (the repository has a proof
@@ -267,9 +269,10 @@ square are normal numbers. A shorter side whose square underflows loses less tha
 - **Seen.** The function before and this one agree bit for bit on 100 million random pairs on x86-64,
   101 million on `x86-64-v3` and 52 million on `wasm32-wasip1`, and on the vendored worst cases. Of these
   1,000 worst cases, 573 leave the fast path.
-- **Time.** Sides in `[-10, 10]` take 10 ns (before: 18 ns). A pair that the test leaves pays for both roots:
-  27 ns (before: 18 ns). A longer side outside the range costs up to 3 ns more than before. For pairs of
-  random bits, a call takes 11 ns (before: 5 ns). The `hypot` row of §6 is of the function before.
+- **Time.** Sides from -10 to 10 take 11 ns (before: 19 ns), and a side of 0 takes 2 ns (before: 3 ns). A pair
+  that the test leaves pays for both roots: 29 ns (before: 19 ns). A longer side outside the range costs up to
+  3 ns more than before, and a NaN or an infinity 1 to 2 ns more. For pairs of random bits, a call takes 9 ns
+  (before: 5 ns). The `hypot` row of §6 is of the function before.
 
 **12-26: `cbrt` has a fast path of its own also.** The two `cbrt` rows of the table are now about `cbrt_rare`,
 the function before, which takes what the new fast path leaves. The new path takes a start `y` for the root
@@ -295,7 +298,7 @@ and through it from CORE-MATH; `docs/06-licence-and-source.md` records the sourc
   2026-12-26 on the vendored worst cases: 0.4 µs on x86-64 and 1.1 µs on wasm32 (before: 0.4 µs and 1.0 µs).
 - **What is proved.** A value that the fast path returns is the root rounded to nearest. The proof is in Rattle
   (<https://github.com/anthropics/rattle>), about the text here:
-  <https://github.com/mattiasgronlund/scx-profs>, tag `cbrt-1`, folder `proofs/fmath_root`. It covers
+  <https://github.com/mattiasgronlund/scx-profs>, tag `cbrt-2`, folder `proofs/fmath_root`. It covers
   `cube_start`, `cube_root` and the fast path in `cbrt`, on the targets where `two_prod_err` is a `mul_add`
   (x86-64, aarch64). A script compares the two texts.
 - **What is not proved.** `cbrt_rare` as it is here, with `accurate::cbrt_exact` (the repository has a proof of

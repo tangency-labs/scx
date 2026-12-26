@@ -2,12 +2,15 @@
 //! `cbrt` and `hypot`.
 //!
 //! `hypot` has a fast path of its own ([`diagonal`]). MEASURED 2026-12-26, off the repository:
-//! 18 ns before and 10 ns now for sides in `[-10, 10]` (wasm32: 31 ns and 15 ns), on a Ryzen 9
-//! 3900X. The slowest call seen takes 0.7 µs, as before (research note 70, section 4.5).
+//! 19 ns before and 11 ns now for sides from -10 to 10 (wasm32: 30 ns and 16 ns), on a Ryzen 9
+//! 3900X. Where the fast path gives no result, `hypot` is slower than before: 1 to 5 ns for a NaN,
+//! an infinity, two zeros, or sizes that are far apart, very large or very small, and 10 ns where
+//! the rounding test fails. The slowest call seen takes 0.7 µs, as before (research note 70,
+//! section 4.5).
 //!
-//! `cbrt` has a fast path of its own also ([`cube_root`]). Measured in the same way for
-//! `[-10, 10]`: 15 ns before and 13 ns now (wasm32: 26 ns and 17 ns). The slowest call seen takes
-//! 0.4 µs, as before (research note 70, section 4.5).
+//! `cbrt` has a fast path of its own also ([`cube_root`]). Measured in the same way, from -10 to
+//! 10: 15 ns before and 13 ns now (wasm32: 26 ns and 17 ns). The slowest call seen takes 0.4 µs,
+//! as before (research note 70, section 4.5).
 
 use super::accurate;
 use super::dd;
@@ -211,6 +214,9 @@ fn fast_cbrt(m: f64, r: i32) -> (f64, f64) {
 /// `2^-90` and `2^300`, the longer sides that [`diagonal`] takes.
 const SHORTEST: f64 = f64::from_bits(0x3a50_0000_0000_0000);
 const LONGEST: f64 = f64::from_bits(0x52b0_0000_0000_0000);
+/// `2^-60`: a shorter side of at most this part of the longer one changes nothing. [`hypot_rare`]
+/// returns the longer side for it at once.
+const SLIGHT: f64 = f64::from_bits(0x3c30_0000_0000_0000);
 /// `1 + 129 2^-18`, the margin of the rounding tests in [`cbrt`] and [`hypot`]. It is good for
 /// a relative error of `2^-65` ([`dd::rounds_to_hi`]).
 const CLEAR: f64 = f64::from_bits(0x3ff0_0204_0000_0000);
@@ -247,11 +253,16 @@ fn diagonal(long: f64, short: f64) -> (f64, f64) {
 pub(super) fn hypot(x: f64, y: f64) -> f64 {
     let (a, b) = (x.abs(), y.abs());
     let (long, short) = if a > b { (a, b) } else { (b, a) };
-    // A NaN fails the range as `long`, and the rounding test as `short`.
+    // A NaN fails the range as `long`, and the test against `SLIGHT` as `short`.
     if SHORTEST <= long && long <= LONGEST {
-        let (h, l) = diagonal(long, short);
-        if h + l * CLEAR == h {
-            return h;
+        if short == 0.0 {
+            return long;
+        }
+        if long * SLIGHT < short {
+            let (h, l) = diagonal(long, short);
+            if h + l * CLEAR == h {
+                return h;
+            }
         }
     }
     hypot_rare(a, b)
