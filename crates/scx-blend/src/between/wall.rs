@@ -10,11 +10,14 @@ use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, FaceSide, RegionId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Surface};
 
 use super::BetweenError;
+use crate::asked_rail::{ivl_cross, ivl_dot, ivl_length};
 
 /// The share of the resolution two walls' axes may stray from parallel over their height, and
 /// the faces of one side from one cylinder: below it the walls are exact at the resolution.
@@ -361,6 +364,40 @@ pub(super) fn seat(body: &Brep, walls: [&Wall<'_>; 2]) -> Result<(Seat, f64), Be
     let x = Vec3::from(x);
     let y = z.cross(x);
     Ok((Seat { origin, x, y, z }, apart))
+}
+
+/// Whether `near` is in front of the plane through the axes of two walls with these frames, the
+/// side of `z x (B - A)` with `z` the first one's axis; `None` where it is not proved to lie
+/// farther than `zone` from it.
+///
+/// Read from the stored axes and origins, before anything is normalized, every step enclosed:
+/// `(near - A) . n` against `zone |n|` for `n = z x (B - A)`. It is read from each wall, with
+/// that wall's axis and origin, and both must tell the same side: the two readings are the same
+/// two whichever wall is named first, so the answer is too, also for axes that lean by the
+/// little [`seat`] lets pass.
+pub(super) fn in_front([a, b]: [&Frame; 2], near: Point3, zone: f64) -> Option<bool> {
+    let to = |p: Point3, q: Point3| {
+        [
+            Ivl::difference(q.x, p.x),
+            Ivl::difference(q.y, p.y),
+            Ivl::difference(q.z, p.z),
+        ]
+    };
+    let from = |z: Vec3, own: Point3, other: Point3| {
+        let n = ivl_cross(&[z.x, z.y, z.z].map(Ivl::from), &to(own, other));
+        let (across, bar) = (
+            ivl_dot(&to(own, near), &n),
+            Ivl::from(zone) * ivl_length(&n),
+        );
+        (across.mig() > bar.hi).then_some(across.lo > 0.0)
+    };
+    let (za, zb) = (Vec3::from(a.z()), Vec3::from(b.z()));
+    let first = from(za, a.origin(), b.origin())?;
+    let second = from(zb, b.origin(), a.origin())?;
+    // from the second wall the first lies the other way: with axes that run alike its front is
+    // the first's back
+    let second = second != (za.dot(zb) > 0.0);
+    (first == second).then_some(first)
 }
 
 impl Strip {

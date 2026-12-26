@@ -24,12 +24,17 @@
 //! stays between them and the ball rolls through the gap ([`section::waist`]; for equal walls
 //! and equal balls up to `((D/2)^2 - R^2) / (2 R)`). Two balls of different size are judged
 //! together: a ball that would cross one of its own size can stand beside a larger one. Both
-//! refusals name a radius only where the gap was filled with it, in this body and against the
-//! other ball as asked ([`fill`]).
+//! refusals name a radius only where the gap was filled with it, in this body, after the gaps
+//! asked before it and against the other ball as asked ([`fill`]). It speaks for that gap: one
+//! asked after it was not tried.
 //!
 //! **Where it ends.** Along the axes the filling runs as far as both walls stand across the
 //! gap ([`wall::reach`]): to the face they stand on, or to the nearer of their own flat ends,
-//! whose plane it carries on. Each end must be a plane square to the axes.
+//! whose plane it carries on. Each end must be a plane square to the axes. Two tops within the
+//! document's resolution of each other are one height there: the union may put them, and the
+//! filling's end, on one plane, which moves a top by no more than the resolution and gives no
+//! warning. Tops farther apart keep their own heights, and the higher boss stands on above the
+//! filling.
 //!
 //! **What is in the way.** The filling is united with the body, and what the union did decides:
 //! it may touch the two sides and the flat faces at its two ends. Any other face it swallows,
@@ -41,15 +46,17 @@
 //! the ball rolls in.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, Outcome, Warning};
 use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, Origin};
 use scx_curve::{Curve, Line};
-use scx_make::{ExtrudeFaces, MakeError, Span, extrude};
-use scx_num::budget::{Budget, Exhausted};
+use scx_make::{ExtrudeFaces, Span, extrude};
+use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -86,7 +93,9 @@ pub struct BetweenAsk {
     pub section: Section,
     /// A point near the wanted round. Without one the ask is for every round of the gap
     /// between the sides that no other ask names by a point. The side it is on does not
-    /// depend on which wall is named first, nor on the faces a wall is divided into.
+    /// depend on which wall is named first, nor on the faces a wall is divided into. It must
+    /// lie farther than the document's resolution from the plane through both axes
+    /// ([`BetweenError::NearBoth`]).
     pub near: Option<Point3>,
 }
 
@@ -178,6 +187,9 @@ struct Gap {
 /// the round along the edge two faces share: [`blend`](crate::blend) makes that one, and sides
 /// that share an edge are refused here ([`BetweenError::SharedEdge`]).
 ///
+/// The filling ends at the lower of two tops. Tops within the document's resolution of each
+/// other may come out as one face on one plane (the module docs, "Where it ends").
+///
 /// # Errors
 ///
 /// A [`BetweenError`], `body` as it was:
@@ -198,7 +210,7 @@ pub fn blend_between(
     if body.resolution() != cx.doc.resolution() {
         return Err(BetweenError::OtherDocument);
     }
-    let gaps = gaps(body, asks)?;
+    let gaps = gaps(body, asks, cx.stop)?;
     cx.own_budget(|budget, cx| filled_all(body, &gaps, asks, budget, cx))
 }
 
@@ -294,14 +306,19 @@ fn in_asked(
     }
 }
 
-/// The asks read and grouped by the two sides they name.
-fn gaps(body: &Brep, asks: &[BetweenAsk]) -> Result<Vec<Gap>, BetweenError> {
-    if asks.is_empty() {
-        return Err(BetweenError::NoAsks);
-    }
+/// The asks read and grouped by the two sides they name, in the order the gaps are first asked.
+fn gaps<'a>(
+    body: &Brep,
+    asks: impl IntoIterator<Item = &'a BetweenAsk>,
+    stop: &Stop,
+) -> Result<Vec<Gap>, BetweenError> {
+    stop.check()?;
     let zone = body.resolution().zone().mm();
     let mut out: Vec<Gap> = Vec::new();
-    for (i, ask) in asks.iter().enumerate() {
+    // the place in `out` of the gap between two sides, the lesser side first
+    let mut places: BTreeMap<[Vec<FaceId>; 2], usize> = BTreeMap::new();
+    for (i, ask) in asks.into_iter().enumerate() {
+        stop.check()?;
         let Size::Radius(size) = ask.size else {
             return Err(BetweenError::SizeKind { ask: i });
         };
@@ -332,16 +349,24 @@ fn gaps(body: &Brep, asks: &[BetweenAsk]) -> Result<Vec<Gap>, BetweenError> {
             return Err(BetweenError::BothSides { face });
         }
         let asked = (i, ask.near);
-        match out.iter_mut().find(|g| {
-            let [c, d] = &g.sides;
-            (a, b) == (c, d) || (a, b) == (d, c)
-        }) {
-            Some(gap) => gap.asks.push(asked),
-            None => out.push(Gap {
-                sides,
-                asks: vec![asked],
-            }),
+        let pair = if a <= b { [a, b] } else { [b, a] }.map(Clone::clone);
+        match places.entry(pair) {
+            Entry::Occupied(place) => {
+                if let Some(gap) = out.get_mut(*place.get()) {
+                    gap.asks.push(asked);
+                }
+            }
+            Entry::Vacant(place) => {
+                place.insert(out.len());
+                out.push(Gap {
+                    sides,
+                    asks: vec![asked],
+                });
+            }
         }
+    }
+    if out.is_empty() {
+        return Err(BetweenError::NoAsks);
     }
     Ok(out)
 }
@@ -356,7 +381,7 @@ fn radius(asks: &[BetweenAsk], i: usize) -> f64 {
 
 /// The ask of the round in front and of the one behind.
 fn rounds_asked(
-    seat: &Seat,
+    frames: [&Frame; 2],
     gap: &[(usize, Option<Point3>)],
     asks: &[BetweenAsk],
     zone: f64,
@@ -373,11 +398,7 @@ fn rounds_asked(
         let slot = match near {
             None => &mut both,
             Some(at) => {
-                let across = (at - seat.origin).dot(seat.y);
-                if across.abs() <= zone {
-                    return Err(BetweenError::NearBoth { at });
-                }
-                if across > 0.0 {
+                if wall::in_front(frames, at, zone).ok_or(BetweenError::NearBoth { at })? {
                     &mut front
                 } else {
                     &mut behind
@@ -411,7 +432,8 @@ struct Filled {
 /// A refusal of a ball that is too small names a radius only where that radius fills the gap
 /// here: it is tried, in place of the ask's and with everything else as asked. A larger ball
 /// fills more, so the least radius the section allows is the one with the best chance; it is
-/// tried first rounded up to a short number.
+/// tried first rounded up to a short number. The trials only word the refusal: where the
+/// budget runs out in one, no other is made and the refusal names no radius.
 fn fill(
     body: &Brep,
     sides: &[Vec<FaceId>; 2],
@@ -444,8 +466,11 @@ fn fill(
         }
         match fill_as_asked(body, sides, gap, &tried, budget, cx) {
             Ok(_) => return Err(refusal.with_fit(Some(size))),
-            Err(BetweenError::Stopped) => return Err(BetweenError::Stopped),
-            Err(_) => {}
+            Err(e) => match e.kind() {
+                ErrorKind::Cancelled => return Err(BetweenError::Stopped),
+                ErrorKind::Exhausted => break,
+                _ => {}
+            },
         }
     }
     Err(refusal.with_fit(None))
@@ -471,7 +496,12 @@ fn fill_as_asked(
         return Err(BetweenError::TwoSolids);
     }
     let (seat, apart) = wall::seat(body, [&wall_a, &wall_b])?;
-    let asked = rounds_asked(&seat, gap, asks, zone)?;
+    let asked = rounds_asked(
+        [&wall_a, &wall_b].map(|w| w.cylinder.frame()),
+        gap,
+        asks,
+        zone,
+    )?;
     let radii = [&wall_a, &wall_b].map(|w| w.cylinder.radius().mm());
     let balls = balls(&Pair { radii, apart }, asked, asks, zone)?;
     let [strip_a, strip_b] = strips(radii, apart, &balls);
@@ -658,10 +688,6 @@ fn filling(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Filling, BetweenError> {
-    let make = |e: MakeError| match e {
-        MakeError::Stopped(_) => BetweenError::Stopped,
-        e => BetweenError::Make(e),
-    };
     let [front, back] = balls;
     let [fa, fb] = front.feet;
     let [ba, bb] = back.feet;
@@ -673,13 +699,13 @@ fn filling(
         arc(front.centre, fb, fa),
         arc(Point2::new(0.0, 0.0), fa, ba),
     ];
-    let region =
-        Region::new(outline, Vec::new(), cx.doc.resolution()).map_err(|e| make(e.into()))?;
+    let region = Region::new(outline, Vec::new(), cx.doc.resolution())
+        .map_err(|e| BetweenError::make(e.into()))?;
     let frame = Frame::new(seat.origin, seat.z, seat.x).ok_or(BetweenError::Definition)?;
     let span = Span::new(Length::from_mm(heights[0]), Length::from_mm(heights[1]));
     let made = cx
         .metered(budget, |cx| extrude(&region, &frame, span, cx))
-        .map_err(make)?;
+        .map_err(BetweenError::make)?;
     // an arc's radius is read back from its ends: each round takes the ball's own
     let mut draft = made.body.into_draft();
     let walls = made.faces.walls.first();
@@ -864,4 +890,88 @@ fn definition(
         Section::Circle,
     )
     .ok()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_testkit::bodies::made;
+
+    /// A prism of `n` sides.
+    fn prism(n: u32) -> Brep {
+        let doc = Document::default();
+        let at = |i: u32| {
+            let turn = core::f64::consts::TAU * f64::from(i % n) / f64::from(n);
+            Point2::new(
+                50.0 * scx_num::fmath::cos(turn),
+                50.0 * scx_num::fmath::sin(turn),
+            )
+        };
+        let sides = (0..n).map(|i| Segment::line(at(i), at(i + 1))).collect();
+        let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+        let span = made::Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+        made::extrude(&region, &Frame::WORLD, span, &doc)
+            .unwrap()
+            .body
+    }
+
+    /// Every pair of the faces of an 80-sided prism, 3321 gaps, each asked a second time with
+    /// its sides changed about.
+    fn many(body: &Brep) -> (usize, Vec<BetweenAsk>) {
+        let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        let pairs: Vec<[FaceId; 2]> = faces
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &a)| faces[i + 1..].iter().map(move |&b| [b, a]))
+            .collect();
+        let ask = |[a, b]: [FaceId; 2]| BetweenAsk {
+            sides: [vec![a], vec![b]],
+            size: Size::Radius(Length::from_mm(1.0)),
+            section: Section::Circle,
+            near: None,
+        };
+        let again = pairs.iter().map(|&[a, b]| ask([b, a]));
+        let asks = pairs.iter().map(|&p| ask(p)).chain(again).collect();
+        (pairs.len(), asks)
+    }
+
+    /// Asks for one gap are found together in either order of its sides; gaps stay in the order
+    /// they are first asked, with their sides as first named.
+    #[test]
+    fn thousands_of_gaps_keep_the_order_they_are_asked_in() {
+        let body = prism(80);
+        let (n, asks) = many(&body);
+        assert_eq!(n, 82 * 81 / 2);
+        let gaps = gaps(&body, &asks, &Stop::new()).unwrap();
+        assert_eq!(gaps.len(), n);
+        for (i, gap) in gaps.iter().enumerate() {
+            assert_eq!(gap.sides, asks[i].sides, "{i}");
+            assert_eq!(gap.asks, [(i, None), (n + i, None)], "{i}");
+        }
+    }
+
+    /// A stop set before the asks are read ends it before the first, one set while they are read
+    /// before the next.
+    #[test]
+    fn a_stop_ends_the_reading_of_the_asks() {
+        let body = prism(80);
+        let (_, asks) = many(&body);
+        for stop_at in [0, 1, 1000] {
+            let (stop, mut read) = (Stop::new(), 0);
+            if stop_at == 0 {
+                stop.set();
+            }
+            let asked = asks.iter().inspect(|_| {
+                read += 1;
+                if read == stop_at {
+                    stop.set();
+                }
+            });
+            let e = gaps(&body, asked, &stop).err();
+            assert_eq!(e, Some(BetweenError::Stopped));
+            assert_eq!(read, stop_at);
+        }
+    }
 }

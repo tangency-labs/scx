@@ -1,17 +1,18 @@
 // Written for solidcorex. Apache-2.0.
 //! The round between two boss walls (issue 610, row `PF9816`) against what stands close to it:
 //! the filling's volume over a table of radii, gaps and heights by adding up columns, features
-//! just above and just below the resolution, a wall held as a net, and a later move of the
-//! joined top.
+//! just above and just below the resolution, a wall held as a net, a later move of the joined
+//! top, points close to the plane through both axes, tops a hair apart, and the size a refusal
+//! names where a second gap is asked.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use scx_blend::{BetweenError, blend_between};
-use scx_brep::Brep;
 use scx_brep::op::Outcome;
+use scx_brep::{Brep, FaceId};
 use scx_local::Motion;
 use scx_num::math::Affine;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::between_faces::{ask, ask_near, bosses, moved, plate, run, walls};
@@ -250,4 +251,210 @@ fn the_joined_top_moves_as_one_face() {
     full_clean(&higher, "the top moved");
     let area = core::f64::consts::PI * (r[0] * r[0] + r[1] * r[1]) + by_columns(r, d, balls);
     close(vol(&higher) - vol(&body), 5.0 * area, 1e-9, "the top moved");
+}
+
+/// Both orders of the two walls, asked for a ball of 10 on the side of `near` and 8 on the
+/// other: whether the ball of 10 is on the side `front` points to, or the refusal.
+fn side_of_ten(
+    b: &Brep,
+    [one, two]: &[Vec<FaceId>; 2],
+    near: Point3,
+    front: Vec3,
+) -> [Result<bool, BetweenError>; 2] {
+    [[one, two], [two, one]].map(|sides| {
+        let sides = sides.map(Clone::clone);
+        let out = run(b, &[ask_near(sides.clone(), 10.0, near), ask(sides, 8.0)])?;
+        let ten = out.made.iter().find(|m| m.ask() == 0).unwrap();
+        let Surface::Cylinder(c) = out.body().face(ten.face()).unwrap().surface() else {
+            panic!("a round is a cylinder");
+        };
+        assert_eq!(c.radius().mm(), 10.0);
+        Ok((c.frame().origin() - p3(0.0, 0.0, 0.0)).dot(front) > 0.0)
+    })
+}
+
+/// The side a point is on is told from the stored numbers, the same whichever wall is named
+/// first: a point within the resolution of the plane through both axes, or so far out that
+/// rounding hides its side, is on neither.
+#[test]
+fn a_point_close_to_the_axes_plane_is_on_neither_side_in_both_orders() {
+    let b = union(
+        &union(&plate(), &cylinder([0.0; 3], UP, 15.0, 30.0)),
+        &cylinder([24.0, 32.0, 0.0], UP, 15.0, 30.0),
+    );
+    let sides = [walls(&b, [0.0, 0.0], 15.0), walls(&b, [24.0, 32.0], 15.0)];
+    // square to the plane, on the side of z x (B - A)
+    let front = Vec3::new(-0.8, 0.6, 0.0);
+    // the first lies 9.9999999996e-6 off the plane by its stored numbers, the second on it
+    for near in [
+        p3(13.0, 17.333_35, 10.0),
+        p3(3_000_000_000_006.0, 4_000_000_000_008.0, 10.0),
+        p3(f64::MAX, f64::MAX, 10.0),
+    ] {
+        for e in side_of_ten(&b, &sides, near, front) {
+            assert_eq!(e, Err(BetweenError::NearBoth { at: near }), "{near:?}");
+        }
+    }
+    let on = p3(12.0, 16.0, 10.0);
+    for (near, off) in [(on, 1.01e-5), (on, 1.0), (p3(3e12, 4e12, 10.0), 100.0)] {
+        for (sign, is_front) in [(1.0, true), (-1.0, false)] {
+            let near = near + front * (sign * off);
+            let got = side_of_ten(&b, &sides, near, front);
+            assert_eq!(got, [Ok(is_front), Ok(is_front)], "{near:?}");
+        }
+    }
+}
+
+/// Axes that lean by the little that passes for parallel part far above the body: a point
+/// between the planes of the two is on neither side, one past both is on its side, in both
+/// orders.
+#[test]
+fn a_hair_of_lean_does_not_let_the_order_pick_the_side() {
+    let lean = [0.0, 1e-10, 1.0];
+    let b = union(
+        &union(&plate(), &cylinder([0.0; 3], UP, 15.0, 30.0)),
+        &cylinder([40.0, 0.0, 0.0], lean, 15.0, 30.0),
+    );
+    let sides = [walls(&b, [0.0, 0.0], 15.0), walls(&b, [40.0, 0.0], 15.0)];
+    let Surface::Cylinder(c) = b.face(sides[1][0]).unwrap().surface() else {
+        panic!("a boss's wall");
+    };
+    assert!((Vec3::from(c.frame().z()).y.abs() - 1e-10).abs() < 1e-14);
+    let front = Vec3::new(0.0, 1.0, 0.0);
+    // a million up the second axis is 1e-4 in front of the first's
+    let near = |y: f64| p3(20.0, y, 1e6);
+    for e in side_of_ten(&b, &sides, near(5e-5), front) {
+        assert_eq!(e, Err(BetweenError::NearBoth { at: near(5e-5) }));
+    }
+    for (y, is_front) in [(2e-4, true), (-1e-4, false)] {
+        let got = side_of_ten(&b, &sides, near(y), front);
+        assert_eq!(got, [Ok(is_front), Ok(is_front)], "{y}");
+    }
+}
+
+/// Tops within the resolution (1e-5 mm) become one flat face, no farther than it from either;
+/// farther apart each keeps its own height, and the higher boss stands on above the filling.
+#[test]
+fn two_tops_a_hair_apart_are_one_only_within_the_resolution() {
+    let (r, d, balls) = (15.0, 40.0, [10.0, 10.0]);
+    let round = core::f64::consts::PI * r * r;
+    let section = by_columns([r, r], d, balls);
+    // the heights of the level planes above the plate, each with the farthest a corner of its
+    // face lies off it
+    let tops = |b: &Brep| {
+        let mut out: Vec<[f64; 2]> = b
+            .faces()
+            .filter_map(|f| {
+                let Surface::Plane(p) = f.surface() else {
+                    return None;
+                };
+                let (z, n) = (p.frame().origin().z, Vec3::from(p.frame().z()));
+                let off = f.uses().map(|u| (u.edge().start().point().z - z).abs());
+                (n.z.abs() == 1.0 && z > 1.0).then(|| [z, off.fold(0.0, f64::max)])
+            })
+            .collect();
+        out.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        out
+    };
+    for off in [1e-6, 5e-6, 1.1e-5, 1e-4, 1e-2] {
+        for higher_first in [true, false] {
+            let what = format!("{off} apart, the higher first: {higher_first}");
+            let (low, high) = (30.0, 30.0 + off);
+            let h = if higher_first {
+                [high, low]
+            } else {
+                [low, high]
+            };
+            let b = bosses([r, r], d, h);
+            let got = added(&b, [r, r], d, balls, &what).unwrap();
+            let sides = [walls(&b, [0.0, 0.0], r), walls(&b, [d, 0.0], r)];
+            let out = run(&b, &[ask(sides, 10.0)]).unwrap();
+            let tops = tops(out.body());
+            if off < 1e-5 {
+                assert_eq!(tops.len(), 1, "{what}: {tops:?}");
+                let [at, corner] = tops[0];
+                assert!(corner <= off + 1e-12, "{what}: {tops:?}");
+                assert!((low - 1e-12..=high + 1e-12).contains(&at), "{what}: {at}");
+                // the filling and both bosses end at that height
+                let want = at * section + round * (2.0 * at - low - high);
+                assert!((got - want).abs() < 1e-6, "{what}: {got}, not {want}");
+            } else {
+                assert_eq!(tops.len(), 2, "{what}: {tops:?}");
+                for ([at, corner], z) in tops.iter().zip([low, high]) {
+                    assert!(
+                        (at - z).abs() < 1e-12 && *corner < 1e-12,
+                        "{what}: {tops:?}"
+                    );
+                }
+                assert!((got - low * section).abs() < 1e-6, "{what}: {got}");
+                // the part above the filling is the higher boss's whole wall and top
+                let above = cut(
+                    out.body(),
+                    &block([-90.0, -90.0, -20.0], [130.0, 90.0, low]),
+                );
+                let left = vol(&above);
+                assert!((left - round * off).abs() < 1e-6, "{what}: {left}");
+            }
+        }
+    }
+}
+
+/// The size a refusal names fills its own gap: a gap asked before is filled already when it is
+/// tried, one asked after it is not looked at and can still be refused.
+#[test]
+fn a_named_size_speaks_for_its_own_gap() {
+    let post = |x: f64, y: f64, r: f64, h: f64| cylinder([x, y, 0.0], UP, r, h);
+    let row = union(
+        &bosses([15.0, 15.0], 40.0, [30.0, 30.0]),
+        &post(0.0, 40.0, 15.0, 30.0),
+    );
+    // a post in the middle of the second gap
+    let blocked = union(&row, &post(0.0, 20.0, 1.0, 12.0));
+    let gaps = |b: &Brep| {
+        let [a, c, e] = [[0.0, 0.0], [40.0, 0.0], [0.0, 40.0]].map(|p| walls(b, p, 15.0));
+        [[a.clone(), c], [e, a]]
+    };
+    let named = |b: &Brep, balls: [f64; 2], at: usize| {
+        let [first, second] = gaps(b);
+        let mut asks = [ask(first, balls[0]), ask(second, balls[1])];
+        let e = run(b, &asks).unwrap_err();
+        let BetweenError::TooSmall { ask, fits, .. } = e else {
+            panic!("{balls:?}: {e:?}");
+        };
+        assert_eq!(ask, at);
+        assert!(e.to_string().contains("fills this gap"), "{e}");
+        asks[at].size = scx_blend::Size::Radius(fits.unwrap());
+        run(b, &asks)
+    };
+    for (balls, at) in [([3.0, 10.0], 0), ([10.0, 3.0], 1)] {
+        let out = named(&row, balls, at).unwrap();
+        full_clean(out.body(), "both gaps");
+        assert_eq!(out.made.len(), 4);
+    }
+    let e = named(&blocked, [3.0, 10.0], 0).unwrap_err();
+    assert!(matches!(e, BetweenError::InTheWay { .. }), "{e:?}");
+}
+
+/// Under any budget a ball that is too small is refused as that, or as a spent budget; a size is
+/// named only where the budget lasted for its trial, and then the same one.
+#[test]
+fn a_budget_that_ends_in_a_trial_names_no_size() {
+    use scx_brep::Document;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    let b = bosses([15.0, 15.0], 40.0, [30.0, 30.0]);
+    let sides = [walls(&b, [0.0, 0.0], 15.0), walls(&b, [40.0, 0.0], 15.0)];
+    let asks = [ask(sides, 3.0)];
+    let (doc, stop) = (Document::default(), scx_num::budget::Stop::new());
+    let mut named = Vec::new();
+    for limit in (0..24).map(|i| 1_u64 << i) {
+        let (settings, mut scratch) = (Settings::new().with_budget(limit), Scratch::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        match blend_between(&b, &asks, &mut cx).unwrap_err() {
+            BetweenError::TooSmall { fits, .. } => named.push(fits.map(scx_num::units::Length::mm)),
+            e => panic!("{limit}: {e:?}"),
+        }
+    }
+    let first = named.iter().position(Option::is_some).unwrap();
+    assert!(first > 0, "{named:?}");
+    assert!(named[first..].iter().all(|r| *r == Some(5.84)), "{named:?}");
 }

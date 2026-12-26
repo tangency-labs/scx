@@ -53,7 +53,8 @@ pub enum BetweenError {
     /// The point near the wanted round is not finite.
     Near,
     /// The point near the wanted round lies on the plane through both walls' axes, as near to
-    /// the round in front as to the one behind.
+    /// the round in front as to the one behind: within the body's zone of it, or so far out
+    /// that the stored numbers do not tell the side.
     NearBoth {
         /// The point.
         at: Point3,
@@ -80,9 +81,10 @@ pub enum BetweenError {
         ask: usize,
         /// The distance the ball must reach across.
         gap: Length,
-        /// A radius for this ask that fills the gap, everything else as asked: it was tried in
-        /// this body. `None` where none was found: no size stands clear of the other round,
-        /// something is in the way, or the budget ran out first.
+        /// A radius for this ask that fills this gap, everything else as asked: it was tried in
+        /// this body, after the gaps asked before it. A gap asked after it was not tried and can
+        /// still be refused. `None` where none was found: no size stands clear of the other
+        /// round, something is in the way, or the budget ran out first.
         fits: Option<Length>,
     },
     /// The ball touches both sides and rolls straight through the gap between them: the round
@@ -92,7 +94,7 @@ pub enum BetweenError {
         asks: [usize; 2],
         /// The ask of the smaller ball, or of both.
         ask: usize,
-        /// A radius for that ask that fills the gap, everything else as asked, as
+        /// A radius for that ask that fills this gap, everything else as asked, as
         /// [`Self::TooSmall`] names one.
         fits: Option<Length>,
     },
@@ -228,11 +230,21 @@ impl BetweenError {
     }
 
     /// `e` as the refusal it is here: a spent budget and a stop are the operation's own.
-    pub(super) const fn curve(e: CurveError) -> Self {
+    pub(super) fn curve(e: CurveError) -> Self {
         match e {
             CurveError::Exhausted(x) => Self::Exhausted(x),
-            CurveError::Stopped => Self::Stopped,
+            e if e.kind() == ErrorKind::Cancelled => Self::Stopped,
             e => Self::Curve(e),
+        }
+    }
+
+    /// As [`Self::curve`], for the making of the filling: also a stop met in one of its curves
+    /// or surfaces.
+    pub(super) fn make(e: MakeError) -> Self {
+        if e.kind() == ErrorKind::Cancelled {
+            Self::Stopped
+        } else {
+            Self::Make(e)
         }
     }
 
@@ -290,7 +302,9 @@ impl fmt::Display for BetweenError {
             Self::TooSmall { gap, fits, .. } => {
                 let gap = gap.mm();
                 write!(f, "the ball does not reach across the gap of {gap} mm")?;
-                fits.map_or(Ok(()), |r| write!(f, "; a radius of {} mm builds", r.mm()))
+                fits.map_or(Ok(()), |r| {
+                    write!(f, "; a radius of {} mm fills this gap", r.mm())
+                })
             }
             Self::RollsThrough { asks, ask, fits } => {
                 write!(
@@ -300,9 +314,9 @@ impl fmt::Display for BetweenError {
                 match fits {
                     None => Ok(()),
                     Some(r) if asks[0] == asks[1] => {
-                        write!(f, "; a radius of {} mm builds", r.mm())
+                        write!(f, "; a radius of {} mm fills this gap", r.mm())
                     }
-                    Some(r) => write!(f, "; ask {ask} builds at a radius of {} mm", r.mm()),
+                    Some(r) => write!(f, "; ask {ask} fills this gap at a radius of {} mm", r.mm()),
                 }
             }
             Self::TooLarge { .. } => write!(
@@ -398,5 +412,30 @@ impl scx_brep::Located for BetweenError {
             | Self::Exhausted(_)
             | Self::Stopped => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stop stays a stop when a curve of the filling met it, and a spent budget keeps its kind.
+    #[test]
+    fn a_stop_inside_another_error_is_a_stop() {
+        let within = |e| MakeError::Defect(scx_make::Defect::Curve(e));
+        assert_eq!(
+            BetweenError::make(within(CurveError::Stopped)),
+            BetweenError::Stopped
+        );
+        assert_eq!(
+            BetweenError::make(MakeError::Stopped(Stopped)),
+            BetweenError::Stopped
+        );
+        assert_eq!(
+            BetweenError::curve(CurveError::Stopped),
+            BetweenError::Stopped
+        );
+        let spent = within(CurveError::Exhausted(Exhausted { limit: 7 }));
+        assert_eq!(BetweenError::make(spent).kind(), ErrorKind::Exhausted);
     }
 }
