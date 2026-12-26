@@ -441,10 +441,11 @@ impl scx_brep::Located for RegionError {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
-    use scx_curve::Line;
+    use scx_curve::{Circle, Line};
     use scx_num::budget::{Budget, Stop};
     use scx_num::frame::Frame;
-    use scx_surface::Plane;
+    use scx_num::units::Length;
+    use scx_surface::{Cone, Cylinder, Plane, Sphere, Torus};
 
     use super::*;
 
@@ -548,6 +549,180 @@ mod tests {
             assert_eq!(body.edges().count(), 6);
             let v = volume(&body);
             assert!((v - 1.0 / 6.0).abs() < 1e-12, "{turns:?}: {v}");
+        }
+    }
+
+    /// A sixth of the solid the profile (0, `z0`), (`x0`, `z0`), the wall, (`x1`, `z1`), (0, `z1`)
+    /// turns about z, on either side of `about` degrees; `meridian` is the wall's section at the
+    /// angle whose cosine and sine it is given, from the bottom up, over its interval.
+    fn sector(
+        wall: &Surface,
+        [x0, z0, x1, z1]: [f64; 4],
+        meridian: impl Fn(Vec3) -> (Curve, Extent1d),
+        about: f64,
+    ) -> Result<(Brep, Vec<FaceId>), RegionError> {
+        let sixth = std::f64::consts::FRAC_PI_3;
+        let start = about.to_radians() - 0.5 * sixth;
+        let dir = |a: f64| Vec3::new(scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.0);
+        let out = [dir(start), dir(start + sixth)];
+        let on = |z: f64| Point3::new(0.0, 0.0, z);
+        // the axis' ends, then the wall's corners: bottom and top at the start, then at the end
+        let p = [
+            on(z0),
+            on(z1),
+            on(z0) + out[0] * x0,
+            on(z1) + out[0] * x1,
+            on(z0) + out[1] * x0,
+            on(z1) + out[1] * x1,
+        ];
+        let edge = |curve: Curve, over: Extent1d, ends: [usize; 2]| RegionEdge {
+            curve,
+            over,
+            ends,
+            accuracy: None,
+        };
+        let line = |a: usize, b: usize| {
+            let l = Curve::Line(Line::through(p[a], p[b]).unwrap());
+            edge(l, Extent1d::new(0.0, 1.0).unwrap(), [a, b])
+        };
+        let arc = |z: f64, x: f64, ends: [usize; 2]| {
+            let at = Frame::new(on(z), Vec3::Z, out[0]).unwrap();
+            let c = Circle::new(at, Length::from_mm(x), Sense::Forward).unwrap();
+            edge(Curve::Circle(c), Extent1d::new(0.0, sixth).unwrap(), ends)
+        };
+        let up = |k: usize| {
+            let (curve, over) = meridian(out[k]);
+            edge(curve, over, [2 + 2 * k, 3 + 2 * k])
+        };
+        let edges = vec![
+            line(0, 1),
+            line(0, 2),
+            line(0, 4),
+            line(1, 3),
+            line(1, 5),
+            arc(z0, x0, [2, 4]),
+            arc(z1, x1, [3, 5]),
+            up(0),
+            up(1),
+        ];
+        let rings: [(Surface, &[(usize, bool)]); 5] = [
+            (
+                wall.clone(),
+                &[(5, true), (8, true), (6, false), (7, false)],
+            ),
+            (plane(p[0], p[2], p[4]), &[(1, true), (5, true), (2, false)]),
+            (plane(p[1], p[3], p[5]), &[(3, true), (6, true), (4, false)]),
+            (
+                plane(p[0], p[2], p[1]),
+                &[(1, true), (7, true), (3, false), (0, false)],
+            ),
+            (
+                plane(p[0], p[4], p[1]),
+                &[(2, true), (8, true), (4, false), (0, false)],
+            ),
+        ];
+        let faces = rings
+            .into_iter()
+            .map(|(surface, ring)| RegionFace {
+                surface,
+                uses: ring
+                    .iter()
+                    .map(|&(edge, forward)| RegionUse {
+                        edge,
+                        sense: if forward {
+                            Sense::Forward
+                        } else {
+                            Sense::Reversed
+                        },
+                        pcurve: None,
+                        bound: None,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let inside = on(0.5 * (z0 + z1)) + dir(about.to_radians());
+        closed_region(&p, edges, faces, inside, Document::default())
+    }
+
+    /// Row `PF9920`: a wall whose face lies over its surface's seam (its start line, at 0
+    /// degrees) closes in uv as it does elsewhere, on every surface with a turn, the ring's
+    /// both ways round at once. The volumes are a sixth of the turned solids', in closed form.
+    #[test]
+    fn a_wall_over_its_seam_closes_as_anywhere_else() {
+        use std::f64::consts::{FRAC_PI_6, PI};
+        let mm = Length::from_mm;
+        let fw = Sense::Forward;
+        // a segment from one corner to the other, and an arc about `c` out along `x`
+        let straight = |a: [f64; 2], b: [f64; 2]| {
+            move |out: Vec3| {
+                let at = |[x, z]: [f64; 2]| Point3::new(0.0, 0.0, z) + out * x;
+                (
+                    Curve::Line(Line::through(at(a), at(b)).unwrap()),
+                    Extent1d::new(0.0, 1.0).unwrap(),
+                )
+            }
+        };
+        let bowed = |c: f64, r: f64, half: f64| {
+            move |out: Vec3| {
+                // turned from `-half` up to `half` past `out`
+                let first = out * scx_num::fmath::cos(half) - Vec3::Z * scx_num::fmath::sin(half);
+                let f = Frame::new(Point3::ORIGIN + out * c, out.cross(Vec3::Z), first).unwrap();
+                (
+                    Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap()),
+                    Extent1d::new(0.0, 2.0 * half).unwrap(),
+                )
+            }
+        };
+        let cylinder = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(5.0), fw).unwrap());
+        let lean = scx_num::fmath::atan2(1.0, 2.0);
+        let cone = Surface::Cone(Cone::new(Frame::WORLD, mm(4.0), lean, fw).unwrap());
+        let sphere = Surface::Sphere(Sphere::new(Frame::WORLD, mm(5.0), fw).unwrap());
+        let torus = Surface::Torus(Torus::new(Frame::WORLD, mm(5.0), mm(2.0), fw).unwrap());
+        let (s3, s21) = (3.0_f64.sqrt(), 21.0_f64.sqrt());
+        for about in [0.0, 10.0, -29.0, 90.0, 180.0] {
+            let four = scx_num::fmath::asin(0.4);
+            let got = [
+                (
+                    "cylinder",
+                    sector(
+                        &cylinder,
+                        [5.0, -2.0, 5.0, 2.0],
+                        straight([5.0, -2.0], [5.0, 2.0]),
+                        about,
+                    ),
+                    100.0 * PI,
+                ),
+                (
+                    "cone",
+                    sector(
+                        &cone,
+                        [3.0, -2.0, 5.0, 2.0],
+                        straight([3.0, -2.0], [5.0, 2.0]),
+                        about,
+                    ),
+                    4.0 * PI * 49.0 / 3.0,
+                ),
+                (
+                    "sphere",
+                    sector(&sphere, [s21, -2.0, s21, 2.0], bowed(0.0, 5.0, four), about),
+                    PI * (100.0 - 16.0 / 3.0),
+                ),
+                (
+                    "torus",
+                    sector(
+                        &torus,
+                        [5.0 + s3, -1.0, 5.0 + s3, 1.0],
+                        bowed(5.0, 2.0, FRAC_PI_6),
+                        about,
+                    ),
+                    PI * (58.0 - 2.0 / 3.0 + 10.0 * (s3 + 2.0 * PI / 3.0)),
+                ),
+            ];
+            for (kind, got, whole) in got {
+                let (body, _) = got.unwrap_or_else(|e| panic!("{kind} at {about}: {e:?}"));
+                let v = volume(&body);
+                assert!((v - whole / 6.0).abs() < 1e-9, "{kind} at {about}: {v}");
+            }
         }
     }
 

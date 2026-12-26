@@ -22,6 +22,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_make::{Turn, revolve};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -32,7 +33,13 @@ use scx_surface::blend::Section;
 
 /// The cube less the bore of waist radius `m`, tapering `up` and `down` degrees each way, where
 /// `place` puts it.
-fn bored(doc: Document, m: f64, [up, down]: [f64; 2], place: &Frame) -> Brep {
+fn bored(doc: Document, m: f64, tapers: [f64; 2], place: &Frame) -> Brep {
+    bored_from(doc, m, tapers, 270.0, place)
+}
+
+/// [`bored`], the bore's start line (its cones' seam) at `start` degrees round from +x, 90 the
+/// cube's middle: the uprights are at 0 and 180, and 270 is in front of the cube.
+fn bored_from(doc: Document, m: f64, [up, down]: [f64; 2], start: f64, place: &Frame) -> Brep {
     let slope = |a: f64| fmath::tan(a.to_radians());
     let profile = [
         (0.0, -12.0),
@@ -51,13 +58,12 @@ fn bored(doc: Document, m: f64, [up, down]: [f64; 2], place: &Frame) -> Brep {
     let cx = &mut plain.cx(&doc);
     let at = |x, y, z| place.to_world(Point3::new(x, y, z));
     let dir = |x, y, z| place.dir_to_world(Vec3::new(x, y, z));
-    // the profile's height is the axis, its start in front of the cube
-    let turned = Frame::new(
-        at(0.0, -10.0, 0.0),
-        dir(-1.0, 0.0, 0.0),
-        dir(0.0, -1.0, 0.0),
-    )
-    .unwrap();
+    // the profile's height is the axis
+    let (c, s) = match start {
+        270.0 => (0.0, -1.0),
+        a => (fmath::cos(a.to_radians()), fmath::sin(a.to_radians())),
+    };
+    let turned = Frame::new(at(0.0, -10.0, 0.0), dir(s, -c, 0.0), dir(c, s, 0.0)).unwrap();
     let bore = revolve(&region, &turned, Turn::Full, cx).unwrap().body;
     let corner = Frame::new(
         at(-10.0, -10.0, -10.0),
@@ -176,6 +182,39 @@ fn one_side_s_two_rounds_take_half_on_a_turned_cube() {
     let truth = 6_018.698_296_5 - 0.5 * (6_018.698_296_5 - 5_994.009_816_2);
     let v = volume(&done);
     assert!((v - truth).abs() < 1e-6, "{v}, {truth}");
+}
+
+/// Row `PF9920`: the bore's start line (its cones' seam) on an upright (0, 180 degrees), in the
+/// strip its round covers on the wall (5, 175), just off it (-5) and clear of it (90). It is no
+/// end of the wall, so each round is the one it is elsewhere: two on one side take half the
+/// quadrature's, one alone what it takes with the start line in front of the cube
+/// ([`a_lone_upright_past_the_side_ends_square_at_the_waist`]).
+#[test]
+fn a_bore_s_start_line_under_a_round_changes_nothing() {
+    let doc = Document::default();
+    let whole = 6_018.698_296_5;
+    let pair = whole - 0.5 * (whole - 5_994.009_816_2);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        for start in [0.0, 5.0, -5.0, 90.0, 175.0, 180.0] {
+            let body = bored_from(doc, 7.5, [5.0; 2], start, &Frame::WORLD);
+            let e = uprights(&body, 7.5, [5.0; 2], &Frame::WORLD);
+            for (what, picks, truth) in [
+                ("right", vec![e[0], e[1]], pair),
+                ("left", vec![e[2], e[3]], pair),
+                ("upper right", vec![e[0]], 6_012.505_727),
+                ("upper left", vec![e[2]], 6_012.505_727),
+            ] {
+                let done = round(doc, &body, &picks, 2.0, &settings)
+                    .unwrap_or_else(|x| panic!("{proofs:?}, start {start}, {what}: {x}"));
+                let v = volume(&done);
+                assert!(
+                    (v - truth).abs() < 1e-5,
+                    "{proofs:?}, start {start}, {what}: {v}, {truth}"
+                );
+            }
+        }
+    }
 }
 
 /// The waist rounded after the uprights, all at radius 2, its arc picked: the creases the
