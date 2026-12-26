@@ -6712,16 +6712,6 @@ fn run<R: Reach>(
             *slot = true;
         }
     }
-    // a chamfer's first face rolled over is the one it rolled onto, as the reading's is from here
-    // (row PF9530)
-    let carried_size = match asked {
-        Size::Chamfer(c) if rolled.contains(&true) => Some(Size::Chamfer(c.with_along(|f| {
-            let over = rolled_off.iter().flatten().find(|r| r.off == f);
-            over.map_or(f, |r| r.onto)
-        }))),
-        _ => None,
-    };
-    let asked = carried_size.as_ref().unwrap_or(asked);
     let mut seeds = [Point2::ORIGIN; 2];
     let mut nears = [reading.p; 2];
     let mut supports = Vec::with_capacity(2);
@@ -7376,7 +7366,7 @@ fn run<R: Reach>(
         Size::Chamfer(_) => {
             let [r0, r1] = at.offsets;
             let measured = asked
-                .held(e.named(), reading.faces)
+                .held(e.named(), own_faces)
                 .map_err(size_err)?
                 .is_some_and(|held| {
                     let [d0, d1] = held.map(Length::mm);
