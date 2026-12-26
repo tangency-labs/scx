@@ -830,6 +830,7 @@ fn planning<'a, 'b>(
         riding: BTreeMap::new(),
         rounds: BTreeMap::new(),
         noded: Vec::new(),
+        rulings: BTreeSet::new(),
         node_runs: Vec::new(),
         held: Held::WORLD,
         open: BTreeSet::new(),

@@ -302,7 +302,7 @@ impl Work<'_, '_> {
 
 /// The middle of `edge`'s use on `face`, and the way it runs there with the face on its left, seen
 /// from the surface's front.
-fn beside(face: Face<'_>, edge: EdgeId) -> Option<(Point2, Vec2)> {
+pub(super) fn beside(face: Face<'_>, edge: EdgeId) -> Option<(Point2, Vec2)> {
     let u = face.uses().find(|u| u.edge().id() == edge)?;
     let UseGeom::Pcurve { curve, interval } = u.geom() else {
         return None;

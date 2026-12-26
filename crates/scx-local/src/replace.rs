@@ -167,6 +167,7 @@ mod socket_corner;
 mod split;
 mod step;
 mod touch;
+mod turned;
 use ends_short::OnRun;
 
 use crate::feet::Feet;
@@ -1476,6 +1477,7 @@ fn replace_core(
         riding: BTreeMap::new(),
         rounds: BTreeMap::new(),
         noded: Vec::new(),
+        rulings: BTreeSet::new(),
         node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,
     };
@@ -2502,6 +2504,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) sampled: Option<Sampled>,
     /// The sections joined through a crossing node ([`nodes::through`]).
     pub(crate) noded: Vec<Arc<NurbsCurve<3>>>,
+    /// The edges whose section is a turned wall's two rulings ([`turned`], row `PF9517`).
+    pub(crate) rulings: BTreeSet<EdgeId>,
     /// The certified runs of traced crossings beside their crossing nodes ([`NodeRun`]).
     pub(crate) node_runs: Vec<NodeRun>,
     /// The frame the heal's reach is held in ([`crate::delete::Held`], PF808).
@@ -2952,6 +2956,10 @@ type Candidate = (
     Option<(EdgeId, Extent1d)>,
     Option<HeldEdge>,
 );
+
+/// The rank of a turned wall's ruling ([`turned`]), before every other: the round's end arc meets
+/// the wall there no deeper than the resolution, which reads as one touch beside the ruling.
+const RULING: u8 = 4;
 
 /// An unchanged edge's run and its recorded accuracy, the reach within which every point of
 /// that run lies of each face the edge bounds.
@@ -4283,92 +4291,12 @@ impl Work<'_, '_> {
         };
         let section = self.section_over(e, (&sa, &ea), (&sb, &eb), Loose::Keep)?;
         if let NewCurve::Pieces(pieces, false) = &section
-            && !pieces.is_empty()
-            && pieces.iter().all(|p| matches!(p.curve, Curve::Line(_)))
-            && let Some(line) = self.carried_ruling(e, (a, &ea), (b, &eb))
+            && let Some(rulings) = self.turned_touch(e, (a, b), pieces)?
         {
-            return Ok(NewCurve::Given(Curve::Line(line)));
+            self.rulings.insert(e);
+            return Ok(NewCurve::Pieces(rulings, false));
         }
         Ok(section)
-    }
-
-    /// A plane tilting about a moved ruling cuts the cylinder twice.
-    /// The nearer line can be the other cut, and the depth rule can
-    /// even give one tangent line between them. Use the carried ruling
-    /// when it lies on the new plane too, in the old edge's direction.
-    fn carried_ruling(
-        &self,
-        e: EdgeId,
-        (a, ea): (FaceId, &Extent2d),
-        (b, eb): (FaceId, &Extent2d),
-    ) -> Option<Line> {
-        let (round, wall, new, heights) = match (self.new.get(&a)?, self.new.get(&b)?) {
-            (Surface::Cylinder(c), Surface::Plane(_)) => (a, b, c, ea.y_interval()),
-            (Surface::Plane(_), Surface::Cylinder(c)) => (b, a, c, eb.y_interval()),
-            _ => return None,
-        };
-        let Surface::Cylinder(old) = self.body.face(round)?.surface() else {
-            return None;
-        };
-        let (origin, before) = flip::plane(self.body.face(wall)?.surface())?;
-        let (point, after) = flip::plane(self.new.get(&wall)?)?;
-        let edge = self.body.edge(e)?;
-        let EdgeShape::Curve {
-            curve: Curve::Line(line),
-            ..
-        } = edge.shape()
-        else {
-            return None;
-        };
-        let from = old.frame();
-        let to = new.frame();
-        let axis = *to.z();
-        let eps = 64. * f64::EPSILON;
-        let d = (origin - from.origin()).dot(before);
-        if from.z().as_vec().dot(before).abs() > eps
-            || (d.abs() - old.radius().mm()).abs() > self.tol
-        {
-            return None;
-        }
-        let normal = before * d.signum();
-        let foot = from.origin() + normal * old.radius().mm();
-        let along = *from.z();
-        let radial = to.dir_to_world(from.dir_to_local(normal));
-        let r = new.radius().mm();
-        let at = to.origin() + radial * r;
-        let delta = at - point;
-        let zone = self.res.zone().mm();
-        if radial.cross(after).length() * r <= zone {
-            return None;
-        }
-        // Check incidence at both transported ends to roundoff.
-        // A plane built from those points can lose direction when
-        // subtracting large coordinates. Do not extrapolate this
-        // roundoff test to the much larger intersection search box.
-        let coordinates = (to.origin() - Point3::ORIGIN)
-            .length()
-            .max((point - Point3::ORIGIN).length());
-        let stored = 8. * f64::EPSILON * coordinates;
-        for vertex in [edge.start(), edge.end()] {
-            let v = vertex.point() - foot;
-            let h = v.dot(along) * (r / old.radius().mm());
-            let roundoff = stored + eps * (r + delta.length() + h.abs());
-            if v.cross(along).length() > zone
-                || roundoff >= zone
-                || (delta + axis * h).dot(after).abs() > roundoff
-            {
-                return None;
-            }
-        }
-        // Bound the actual gap over the whole working span too. Its
-        // signed value is affine, so the two extremes suffice.
-        if [heights.min(), heights.max()]
-            .into_iter()
-            .any(|h| (delta + axis * h).dot(after).abs() > zone)
-        {
-            return None;
-        }
-        Line::new(at, axis * line.direction().dot(along)).ok()
     }
 
     /// The part of `s`, face `f`'s new surface, that [`Self::edge_section`] seeks a section
@@ -5247,7 +5175,12 @@ impl Work<'_, '_> {
                         })
                     });
                     if let Some(pc) = picked.transpose()?.flatten() {
-                        cands.push((3, pc.curve.clone(), fins, None, None));
+                        let rank = if self.rulings.contains(&id) {
+                            RULING
+                        } else {
+                            3
+                        };
+                        cands.push((rank, pc.curve.clone(), fins, None, None));
                     }
                 }
                 None => {}
@@ -5276,7 +5209,7 @@ impl Work<'_, '_> {
         // lens's column loop on a NURBS column, #24625).
         if let [(r, c, around, _, _), (q, d, other, _, _)] = cands.as_slice()
             && r == q
-            && [1, 3].contains(r)
+            && [1, 3, RULING].contains(r)
             && faces.len() == 2
             && [around, other].map(Vec::len) == [2, 2]
             && faces
@@ -5289,8 +5222,10 @@ impl Work<'_, '_> {
         }
         // Of the sections, one through a crossing node first: the surfaces nearly touch there,
         // and any other section of one of them meets the other at next to no angle.
-        cands
-            .sort_by_key(|(rank, c, _, _, _)| (*rank, !self.noded.iter().any(|n| nodes::is(c, n))));
+        cands.sort_by_key(|(rank, c, _, _, _)| {
+            let noded = self.noded.iter().any(|n| nodes::is(c, n));
+            (*rank != RULING, *rank, !noded)
+        });
         // Two moved faces tangent at the vertex (a touch end of their meet): hits there are
         // told apart first by how far each lies past the faces' own domains (row PF2571).
         let touching = self.touching_at(&faces, old)?;
@@ -7925,6 +7860,7 @@ mod reach_extent_tests {
             riding: BTreeMap::new(),
             rounds: BTreeMap::new(),
             noded: Vec::new(),
+            rulings: BTreeSet::new(),
             node_runs: Vec::new(),
             held: crate::delete::Held::WORLD,
             open: BTreeSet::from([open]),
@@ -8369,6 +8305,7 @@ mod reach_extent_tests {
             riding: BTreeMap::new(),
             rounds: BTreeMap::new(),
             noded: Vec::new(),
+            rulings: BTreeSet::new(),
             node_runs: Vec::new(),
             held: crate::delete::Held::WORLD,
             open: BTreeSet::new(),
