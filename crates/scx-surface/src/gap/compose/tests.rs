@@ -1081,3 +1081,18 @@ fn a_widely_weighted_pcurve_is_bounded_with_the_searchs_help() {
         );
     }
 }
+
+#[test]
+fn only_a_point_argument_at_a_knot_selects_one_control() {
+    let knots = [1., 1., 2., 2.];
+    let pts = [[Ivl::from(2.)], [Ivl::from(6.)]];
+    let at = |x| blossom(&knots, 1, 1, &pts, &[x]).unwrap()[0];
+    assert_eq!(at(Ivl::from(1.)), pts[0][0]);
+    assert_eq!(at(Ivl::from(2.)), pts[1][0]);
+    let left = at(Ivl::new(1., 1.25));
+    let right = at(Ivl::new(1.75, 2.));
+    assert!(left.lo <= 2. && left.hi >= 3.);
+    assert!(right.lo <= 5. && right.hi >= 6.);
+    let inside = at(Ivl::from(1.125));
+    assert!(inside.lo <= 2.5 && inside.hi >= 2.5);
+}
