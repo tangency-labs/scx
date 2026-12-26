@@ -22,9 +22,12 @@
 //! - all of it past the piece's ends and out of their reach: no event;
 //! - within the reach of one point: one place, a **crossing** or, both sides one, a
 //!   **touch**;
+//! - longer, both sides one: a touch too where the gaps keep all of it within the reach of the seam,
+//!   it is beside the piece's inside and no longer than an arc keeps to its tangent ([`RUN`]). It may
+//!   miss the seam or cross it twice in there, by less than the kernel tells apart (row PF9561);
 //! - longer: a crossing only where it comes from one side and goes to the other, the pcurve's
 //!   roots there are one and the stretch is all beside the piece's inside. The curve then crosses
-//!   somewhere in it. Both sides one, no root, or two apart, or the piece's end beside it: the
+//!   somewhere in it. Else, with no root, or two apart, or the piece's end beside it: the
 //!   curve may cross once, twice or not at all, or cross the next piece. That is
 //!   [`Met::Undecided`], never an answer. (A pcurve known to be the curve has its touch.);
 //! - with the curve's end in it, or in the end's reach: the **end's own**, unless it has a root
@@ -33,7 +36,7 @@
 //! - on the line for longer than the reach: the curve runs **along** it, and what it shares with
 //!   the piece is given, every stretch, each cut at the piece's ends.
 //!
-//! So a miss, a touch and two crossings are three answers however shallow the curve, and what
+//! So a miss, a touch and two crossings are three answers down to the curve's own gap, and what
 //! is not known of the curve makes no miss.
 //!
 //! An end that comes within the reach of the seam and is not its vertex is given with its
@@ -2634,14 +2637,15 @@ mod tests {
     }
 
     /// A seam bowed off the line through its ends, `u = 1.5e-5 t (1 - t)`, crossed twice, at 0.4974 and
-    /// 0.5026, by a curve that stays on one side of that line: no miss. A curve past the whole bow is
-    /// one.
+    /// 0.5026, by a curve that stays on one side of that line: no miss, but a touch, the two being
+    /// under the reach deep (row PF9561). With four times the bow it is not decided. A curve past the
+    /// whole bow is a miss.
     #[test]
     fn a_bowed_seam_crossed_twice_is_no_miss() {
-        let bow = bernstein(|t| 1.5e-5 * t * (1.0 - t), 0.0, 1.0);
-        let (c, pc) = rail(0.0, 1.0, bow, 0.0);
-        let piece = SeamPiece::new(&wall(), &c, exact(&pc), over(0.0, 1.0), REACH);
-        let at = |least: f64| {
+        let at = |bow: f64, least: f64| {
+            let bow = bernstein(|t| bow * t * (1.0 - t), 0.0, 1.0);
+            let (c, pc) = rail(0.0, 1.0, bow, 0.0);
+            let piece = SeamPiece::new(&wall(), &c, exact(&pc), over(0.0, 1.0), REACH);
             let u = bernstein(
                 |t| least + 0.1 * (2.0 * t - 1.0) * (2.0 * t - 1.0),
                 0.0,
@@ -2649,9 +2653,12 @@ mod tests {
             );
             read(&piece, &rail(0.0, 1.0, u, 0.0), (0.0, 1.0), 0.0, [None; 2])
         };
-        let got = at(1e-6);
+        let met = proved(at(1.5e-5, 1e-6));
+        let turns: Vec<Turn> = met.events.iter().map(|e| e.turn).collect();
+        assert_eq!(turns, [Turn::Touch { side: 1.0 }], "{met:?}");
+        let got = at(6e-5, 1e-6);
         assert!(is_undecided(&got), "{got:?}");
-        assert_eq!(at(3e-5), Ok(Met::Miss));
+        assert_eq!(at(1.5e-5, 3e-5), Ok(Met::Miss));
     }
 
     /// What a pcurve does by itself comes with an answer its gap leaves open, marked, and never as
@@ -2678,6 +2685,34 @@ mod tests {
             };
             assert_eq!(n, events, "{c}");
         }
+    }
+
+    /// Row PF9561: a curve that comes down to the seam and turns back is a touch at every gap that
+    /// leaves it within the reach of the seam, its pcurve a quarter of the gap short of the line, on it
+    /// or past it; clear of the line by more, it is a miss or two crossings. In a gap past half
+    /// the reach nothing is said.
+    #[test]
+    fn a_curve_that_turns_back_at_the_seam_touches_it_whatever_its_gap() {
+        let (a, b) = (-0.01, 0.01);
+        let at = |c: f64, gap: f64| {
+            let of = |off: f64| rail(a, b, bernstein(|t| 0.5 * t * t + c + off, a, b), 0.0);
+            // the curve stands just inside the gap off its pcurve
+            let r = (of(0.9 * gap).0, of(0.0).1);
+            read(&seam(-9.0, 9.0), &r, (a, b), gap, [None; 2])
+        };
+        for gap in [1e-12, 1e-11, 2e-11, 5e-11, 1e-10, 1e-8, 1e-6, 4e-6] {
+            for c in [-0.25 * gap, 0.0, 0.25 * gap] {
+                let met = proved(at(c, gap));
+                let [e] = met.events.as_slice() else {
+                    panic!("{gap} {c}: {met:?}")
+                };
+                assert_eq!(e.turn, Turn::Touch { side: 1.0 }, "{gap} {c}");
+                assert!(e.t.abs() < 1e-8, "{gap} {c}: {}", e.t);
+            }
+            assert_eq!(at(4.0 * gap, gap), Ok(Met::Miss), "{gap}");
+            assert_eq!(proved(at(-4.0 * gap, gap)).events.len(), 2, "{gap}");
+        }
+        assert!(is_undecided(&at(0.0, 6e-6)));
     }
 
     /// A curve that leaves the seam from its end so slowly that its gap lets it cross again a

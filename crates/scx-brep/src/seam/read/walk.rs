@@ -17,8 +17,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
 use super::{
-    CLOSE, COPIES, CUTS, Contacts, EndOn, Event, FLAT, Halt, Line, MORE, OnWall, ROUGH_CUTS, STEPS,
-    SeamPiece, Stand, Turn, part, part_over, root, rounding, sign, spread, turned_back,
+    CLOSE, COPIES, CUTS, Contacts, EndOn, Event, FLAT, Halt, Line, MORE, OnWall, ROUGH_CUTS, RUN,
+    STEPS, SeamPiece, Stand, Turn, part, part_over, root, rounding, sign, spread, turned_back,
 };
 
 /// Parts a stretch is measured in.
@@ -843,10 +843,12 @@ impl Walk<'_> {
         let hits = n.hits.first().copied().zip(n.hits.last().copied());
         // On one side before and after, the curve need not come to the seam, and may cross it twice,
         // so far apart: only a pcurve that is the curve tells them from a touch.
-        if before == after && !self.one_place(a, b) && !self.exact() {
+        // Nor need they be told apart where all of it is on the seam to the tolerance.
+        let one = self.one_place(a, b) || before == after && self.touches(n) && self.inside(a, b);
+        if before == after && !one && !self.exact() {
             return Err(undecided);
         }
-        let t = if self.one_place(a, b) {
+        let t = if one {
             hits.map_or(n.low[0], |(p, q)| 0.5 * (p + q))
         } else {
             // It may meet the seam anywhere along this: one place only where the pcurve has
@@ -872,6 +874,29 @@ impl Walk<'_> {
             stand,
             turn,
         }))
+    }
+
+    /// Whether the curve over `n`, off the line on one side before and after, is a touch however it
+    /// runs in there (row PF9561): all of it is proved within the reach of the seam. The pcurve is in
+    /// the band of the line, the seam's pcurves within what they are loose of it, and the curve and
+    /// the seam each within its gap of its own. So a miss there is a touch, and two crossings are
+    /// one, the lens between them no deeper than the reach. A rail that comes down to a seam and
+    /// turns back is in the band for a stretch as long as the square root of its gap, `4e-5` for
+    /// `1e-10`, so [`Walk::one_place`] took one for a touch and the next, of a fit a little looser,
+    /// for no answer. A stretch longer than an arc keeps to its tangent ([`RUN`]) is not read so.
+    fn touches(&self, n: &Near) -> bool {
+        let [a, b] = n.over;
+        let off = n.band + self.line.loose;
+        if !off.is_finite() || spread(self.rail.curve, a, b) > RUN * self.piece.reach {
+            return false;
+        }
+        let c = Ivl::new(self.at - off, self.at + off);
+        let w = part_over(self.over(a, b), 1 - self.line.across);
+        let whole = self.piece.speed(self.line.across, c, w, self.sampled).whole;
+        let far = Ivl::from(off) * Ivl::from(whole)
+            + Ivl::from(self.gap_over(a, b))
+            + Ivl::from(self.own);
+        far.hi <= self.piece.reach
     }
 
     /// Whether a band this wide holds the line's next copy too, as at a pole.
