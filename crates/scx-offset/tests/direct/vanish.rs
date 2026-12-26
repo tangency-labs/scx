@@ -3394,3 +3394,35 @@ fn a_wall_short_of_the_end_of_a_round_keeps_its_arc() {
     assert_eq!(back.edges().len(), cut.edges().len());
     assert!((v - volume).abs() < 1e-6, "{}", v - volume);
 }
+
+/// The same wall past the junction, its new plane given by an origin 1 km off along the wall,
+/// facing out and facing in: the body of the plane given from nearby. An origin 1,000 km off
+/// leaves the corner undecided, and the move is refused.
+#[test]
+fn a_wall_given_from_far_off_passes_the_end_of_a_round() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let cut = rounded_and_bevelled_notch(cx);
+    let volume = valid(&cut, cx);
+    let wall = cut
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().x > 0.99))
+        .unwrap()
+        .id();
+    let mut to = |off: f64, z: Vec3| {
+        let at = Point3::new(11. + TOUCH + 0.03, off, 0.);
+        let plane = scx_surface::Plane::new(Frame::new(at, z, Vec3::Y).unwrap());
+        direct::replace_faces(&cut, &[(wall, Surface::Plane(plane))], cx).map(|x| {
+            let b = x.body.compact().0;
+            let v = valid(&b, cx);
+            (b.edges().len(), v)
+        })
+    };
+    for (off, z) in [(0., Vec3::X), (-1e6, Vec3::X), (1e6, -Vec3::X)] {
+        let (edges, v) = to(off, z).unwrap();
+        assert_eq!(edges, cut.edges().len());
+        assert!((v - volume - 39.732_377_35).abs() < 1e-6, "{off}: {v}");
+    }
+    assert!(to(-1e9, Vec3::X).is_err());
+}
