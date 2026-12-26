@@ -5157,7 +5157,7 @@ pub(crate) fn blend_asked(
             crate::mixed::chamfer_pair::faces_at(body, asks, size, &mut cx.budget(), cx.stop)
                 .map_err(chamfer_pair_halted)?;
         if !beside.is_empty()
-            && let Some(clean) = crate::own_splits::beside(body, asks, opts, &beside, cx)
+            && let Some(clean) = crate::own_splits::beside(body, asks, opts, &beside, cx)?
         {
             let opts = BlendOptions {
                 edge_turns: clean.turns,
