@@ -3,10 +3,13 @@
 //! point inversions. Cell bounds use only conservative geometric enclosures.
 mod index;
 mod primitive;
+mod report;
 mod support;
 use crate::kernel_error;
 use crate::{NativeSolid, finite, point};
 use primitive::Primitive;
+use report::Estimate;
+pub use report::{DistanceLimit, DistanceReport};
 use scx_bodyq::{
     BodyqError, BodyqRefusal, PointClass, classify_point, closest_to_point, cylinder_face, face_uv,
     outward_plane,
@@ -65,7 +68,8 @@ impl BrepSolid {
     }
 
     /// Accept a validated closed solid, including one read by `scx-step`.
-    /// Reject unbounded solids, sheets, wires and standalone points. Recheck
+    /// Reject unbounded solids, sheets, wires, standalone points and spline
+    /// trims that cannot be proved inside the kernel's box domain. Recheck
     /// orientation if it was skipped on import. The caller is still responsible
     /// for geometric validity, including absence of self-intersections.
     ///
@@ -91,6 +95,19 @@ impl BrepSolid {
             .into_draft()
             .finish(&doc)
             .map_err(|e| kernel_error(e.kind()))?;
+        // A spline can continue past a cut in the UV box used for
+        // Face::bounding_box. Both the kernel's closest-point logic and
+        // the snapshot's spatial bounds rely on that same enclosure.
+        // Disabling only the tree would still leave those reads exposed.
+        if body.faces().any(|f| {
+            matches!(f.surface(), scx_surface::Surface::Nurbs(_))
+                && !f
+                    .net_reach()
+                    .zip(f.uv_box())
+                    .is_some_and(|(reach, uv)| reach.is_contained_by(&uv, 0.))
+        }) {
+            return Err(Error::Unsupported);
+        }
         let bx = body.bounding_box().ok_or(Error::Unsupported)?;
         let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
@@ -143,22 +160,39 @@ impl BrepSolid {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Witness, Error> {
+        self.closest_checked(p, budget, stop).map(|(hit, _)| hit)
+    }
+
+    // Keep the face that stopped verification separate from the entity
+    // that supplied the best witness. They need not be the same.
+    fn closest_checked(
+        &self,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Witness, Option<FaceId>), Error> {
         point(p.to_array())?;
-        let hit = self.nearest(p, budget, stop)?;
+        let search = self.nearest(p, budget, stop)?;
+        let hit = search.hit;
         let distance = finite(hit.distance.mm())?;
         if !hit.point.is_finite() || distance < 0.0 {
             return Err(Error::Unknown);
         }
-        Ok(Witness {
+        let unresolved = if hit.exact
+            || self.primitive.as_ref().is_some_and(|shape| {
+                shape.matches_projection(p.to_array(), hit.point.to_array(), distance)
+            }) {
+            None
+        } else {
+            self.unresolved_face(p, &search, budget, stop)?
+        };
+        let witness = Witness {
             member: hit.member,
             point: hit.point,
             distance: hit.distance,
-            exact: hit.exact
-                || self.primitive.as_ref().is_some_and(|shape| {
-                    shape.matches_projection(p.to_array(), hit.point.to_array(), distance)
-                })
-                || self.boundary_minima_checked(p, &hit, budget, stop)?,
-        })
+            exact: unresolved.is_none(),
+        };
+        Ok((witness, unresolved))
     }
 
     // closest_to_point checked the trim edges for each visited face
@@ -166,26 +200,38 @@ impl BrepSolid {
     // competing interior minimum. On a cylinder, the axial derivative gives
     // 2(v - v_foot) for squared distance, even on the axis. If v_foot is
     // outside the entire trim window, a minimum must be on a trim edge.
-    fn boundary_minima_checked(
+    fn unresolved_face(
         &self,
         p: Point3,
-        hit: &scx_bodyq::Nearest,
+        search: &index::Search,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<FaceId>, Error> {
+        let hit = &search.hit;
         let zone = self.body.resolution().zone().mm();
-        for (i, face) in self.body.faces().enumerate() {
+        let limit = support::upper(p, hit, zone, 0.);
+        let shortlist = search.verification_faces(limit);
+        for (i, &id) in shortlist.unwrap_or(&self.faces).iter().enumerate() {
             scx_field::charge(budget, stop, 1)?;
-            let id = face.id();
             // The box includes the trimmed surface, its rim and their
             // recorded accuracies. An unrelated ambiguous inverse on a
             // strictly farther face cannot disqualify this witness.
             if hit.member != Entity::Face(id)
-                && let Some(b) = self.boxes.as_ref().and_then(|boxes| boxes.get(i))
-                && support::farther(Ivl::from(b.separation_lower(p)), p, hit, zone, 0.)
+                && let (Some(boxes), Some(limit)) = (&self.boxes, limit)
             {
-                continue;
+                // Boxes are dense in live face order. Face IDs can have
+                // gaps after edits, so never use a raw ID as a position.
+                let pos = if shortlist.is_some() {
+                    self.faces.binary_search(&id).map_err(|_| Error::Defect)?
+                } else {
+                    i
+                };
+                let gap = boxes.get(pos).ok_or(Error::Defect)?.separation_lower(p);
+                if gap.is_finite() && gap > limit {
+                    continue;
+                }
             }
+            let face = self.body.face(id).ok_or(Error::Defect)?;
             let foot = face_uv(&self.body, id, p, budget, stop).map_err(query_error)?;
             if foot.side == Some(UvSide::Inside) {
                 continue;
@@ -252,7 +298,7 @@ impl BrepSolid {
                 {
                     continue;
                 }
-                return Ok(false);
+                return Ok(Some(id));
             }
             let gap = match outward_plane(&self.body, id) {
                 Ok(_) if exterior => continue,
@@ -268,7 +314,7 @@ impl BrepSolid {
                     match cylinder_face(&self.body, id) {
                         Ok(cylinder) => support::cylinder(cylinder, p),
                         Err(BodyqError::Refused(BodyqRefusal::WrongSurface { .. })) => {
-                            return Ok(false);
+                            return Ok(Some(id));
                         }
                         Err(e) => return Err(query_error(e)),
                     }
@@ -286,14 +332,14 @@ impl BrepSolid {
                 }
             }
             if !exterior {
-                return Ok(false);
+                return Ok(Some(id));
             }
             let uv = face.uv_box().ok_or(Error::Unknown)?;
             if !(foot.uv.y < uv.min().y - zone || foot.uv.y > uv.max().y + zone) {
-                return Ok(false);
+                return Ok(Some(id));
             }
         }
-        Ok(true)
+        Ok(None)
     }
 
     /// Signed distance in the body's local frame. An uncertain nearest
@@ -314,6 +360,13 @@ impl BrepSolid {
     /// Signed point estimate with a shared budget. Upper estimates and the
     /// kernel's nonzero coincidence band never determine a signed result.
     pub fn query(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<f64, Error> {
+        match self.estimate(p, budget, stop)? {
+            Estimate::Value(d) => Ok(d),
+            Estimate::Undecided(_) => Err(Error::Unknown),
+        }
+    }
+
+    fn estimate(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Estimate, Error> {
         // Skip global inversion only when native supports give an analytic
         // distance and the entire point interval clears the coincidence band.
         if let Some(shape) = &self.primitive {
@@ -322,23 +375,26 @@ impl BrepSolid {
             let range = shape.bounds(Aabb { min: p, max: p })?;
             let zone = self.body.resolution().zone().mm();
             if range.lo > zone || range.hi < -zone {
-                return shape.sample(p);
+                return shape.sample(p).map(Estimate::Value);
             }
         }
         let point = Point3::from(p);
-        let hit = self.closest_with(point, budget, stop)?;
-        let d = hit.distance.mm();
-        if !hit.exact {
-            return Err(Error::Unknown);
+        let (hit, unresolved) = self.closest_checked(point, budget, stop)?;
+        if let Some(face) = unresolved {
+            return Ok(Estimate::Undecided(DistanceLimit::Nearest { face }));
         }
+        let d = hit.distance.mm();
         scx_field::charge(budget, stop, 1)?;
         match classify_point(&self.body, point, budget, stop).map_err(query_error)? {
-            PointClass::On(_) if d == 0.0 => Ok(0.0),
+            PointClass::On(_) if d == 0.0 => Ok(Estimate::Value(0.0)),
+            PointClass::On(member) => Ok(Estimate::Undecided(DistanceLimit::Sign {
+                member: Some(member),
+            })),
             PointClass::In(r) if d > 0.0 => {
                 let region = self.body.region(r).ok_or(Error::Defect)?;
-                Ok(if region.is_solid() { -d } else { d })
+                Ok(Estimate::Value(if region.is_solid() { -d } else { d }))
             }
-            _ => Err(Error::Unknown),
+            _ => Ok(Estimate::Undecided(DistanceLimit::Sign { member: None })),
         }
     }
 }

@@ -1,8 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! End-to-end distance regression for a STEP solid with rational caps.
 use scx_brep::{Document, op::PlainCx};
-use scx_hybrid::native::BrepSolid;
-use scx_num::budget::{Budget, Stop};
+use scx_hybrid::native::{BrepSolid, DistanceLimit, DistanceReport};
+use scx_num::{
+    budget::{Budget, Stop},
+    vector3d::Point3,
+};
 
 fn explain(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
@@ -85,6 +88,24 @@ fn near_cap_foot_does_not_hide_the_closer_inside_wall() -> Result<(), String> {
         solid.query(almost_on, &mut Budget::new(50_000), &stop),
         Err(scx_field::Error::Unknown)
     );
+    let report = solid
+        .distance_report_at(Point3::from(almost_on), &mut Budget::new(50_000), &stop)
+        .map_err(explain)?;
+    let DistanceReport::Undecided {
+        limit:
+            DistanceLimit::Sign {
+                member: Some(scx_brep::Entity::Face(face)),
+            },
+        range,
+    } = report
+    else {
+        return Err(format!("expected a wall coincidence, got {report:?}"));
+    };
+    assert!(scx_bodyq::outward_plane(solid.body(), face).is_ok());
+    // The y=1 wall is one representable step outside this point.
+    let distance = 1. - almost_on[1];
+    assert!(range.lo <= distance && distance <= range.hi);
+    assert!(range.lo < 0. && range.hi > 0.);
     Ok(())
 }
 

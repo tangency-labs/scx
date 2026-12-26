@@ -17,7 +17,19 @@ inversion when the box's lower distance strictly exceeds the witness
 upper bound plus the coincidence zone. Each box already includes the
 trimmed face and its accuracy-expanded rim. This cannot dismiss the
 witness's own face. Ties and missing boxes take the existing checks.
-The second pass charges a unit per face even when it avoids inversion.
+When this larger radius fits the final tree cutoff, verification reuses
+the first pass's candidates in face ID order. Otherwise it scans the full
+list. It charges one unit per face visited even when it avoids inversion.
+
+The kernel builds its face and body boxes over each face's UV box.
+For a spline, registration requires `Face::net_reach` to prove that
+the entire trim fits that box. A missing proof or a possible continuation
+past a clipped end returns `Error::Unsupported` before exposing any
+spatial bounds. An outward rounding at a knot is harmless when the
+stored trim data prove that the face stops at the knot.
+Even [passing every face to the kernel](../../docs/research/113-field-body-round-trip.md#why-retaining-an-overrun-face-does-not-suffice)
+can miss the nearest point on a continuation and report a farther wall
+as exact.
 
 The STEP reader belongs higher in the workspace layers. Resolve assembly placement and units before querying. The adapter rechecks orientation when the source skipped it and rejects sheets, wires, unbounded bodies and faces that do not separate solid from void. The caller must establish geometric validity including absence of self-intersections.
 
@@ -30,6 +42,58 @@ The STEP reader belongs higher in the workspace layers. Resolve assembly placeme
 - Axis-aligned blocks, capped cylinders and whole spheres with verified support and topology use resolution-padded analytic ranges. Other bodies use the accuracy-expanded B-rep box independently of point queries. Each supporting halfspace bounds signed distance below. The farthest box separation bounds it above. Directed interval arithmetic permits exterior pruning even if inversion fails. Bounds can straddle zero throughout a cavity or the interior. No numerical closest point is used as a certificate.
 
 Positive clearance expands the keep-out. `Registry::inside_keepout` uses only conservative intervals. Contact or overlapping error bands produce `Unknown`. Positive values at a few sample points cannot establish global clearance.
+
+## Undecided distances
+
+Use `BrepSolid::distance_report_at(point, &mut budget, &stop)` for a point in
+the stored body's local frame. `DistanceReport::Value` is the same numerical
+estimate as `distance_at`. An `Undecided` report retains a closed interval
+of signed distances in mm and the reason the scalar query stopped.
+
+- `DistanceLimit::Nearest` names the first face whose interior could still
+  compete with the witness. A separate region test can still settle the sign. This face
+  can differ from the one returned by `closest_with`.
+- `DistanceLimit::Sign` means the numerical minimum was available but the
+  region test could not settle its sign. A coincident face, edge or vertex
+  is named when available.
+- `DistanceLimit::Numerical` covers a numerical failure without a limiting
+  entity, such as a distance beyond binary64 range.
+
+The range starts with the point enclosure used by `distance_range_with`.
+For general solids each stored face box contains some boundary point.
+Its farthest radius bounds the magnitude above. On an unresolved face,
+each accuracy-expanded rim vertex box supplies another upper bound.
+Every boundary point belongs to some face box, so the minimum of their
+lower separations can raise an already nonnegative lower bound. Radii
+round outwards and separations round down. If the enclosure overflows,
+a separating body-box plane can still give a lower bound. An unbounded
+endpoint is infinite. The numerical witness never sets an endpoint.
+
+For a ball of radius r centered at the query, `range.lo > r` proves strict
+separation from this stored solid. An interval spanning zero leaves the
+sign unsettled. The bounds cover the validated SCX body in its local frame.
+They exclude differences from the original STEP file, including surface
+recognition deviations, and any uncertainty in placement. IDs refer to
+the snapshot and are independent of STEP entity numbers.
+
+A decided report costs the same as the point query. An undecided one adds
+one enclosure. On general bodies with face boxes, each box costs one more
+unit, as does each rim use of a face named by `Nearest`. When the nearest
+point is unresolved and both signs remain possible, the report spends
+one more unit plus a kernel region classification. A definite region
+cuts the range at zero. A coincidence, unsupported classification or
+numerical uncertainty leaves both signs possible. A sign failure already
+tried classification and is never retried.
+
+Use `distance_bounds_at(point, &mut budget, &stop)` for the bounds alone,
+even at a point where the scalar query would succeed. It skips nearest
+selection, uses the same enclosure and region test, and has no limiting
+face whose rim could further tighten the interval. Cancellation,
+exhaustion and hard failures discard the report. The
+[plate regression](src/native/tests/indexed.rs) puts a probe 1 mm above a
+cap beside one of 64 bores. The scalar query stops after 232 units. In 371
+units total the report identifies the cap and encloses the distance within
+[0.999989, 1.000011] mm. Inside the body box the interval can be much wider.
 
 ## Shared work and cancellation
 
