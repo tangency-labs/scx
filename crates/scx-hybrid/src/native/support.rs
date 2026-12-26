@@ -102,6 +102,49 @@ pub(super) fn cylinder(c: CylinderFace, p: Point3) -> Ivl {
     radial.sub_ulp(Ivl::from(c.radius.mm()))
 }
 
+// Upper bound on the distance in the coordinates perpendicular to
+// a coordinate axis (all coordinates if the axis is zero). Keep an
+// exact difference instead of squaring a one-component displacement.
+fn one_component(p: Point3, q: Point3, axis: scx_num::vector3d::Vec3) -> Option<f64> {
+    let mut components = p
+        .to_array()
+        .into_iter()
+        .zip(q.to_array())
+        .zip(axis.to_array())
+        .filter(|&((a, b), z)| z == 0. && a != b);
+    let ((a, b), _) = components.next().unwrap_or_default();
+    let upper = Ivl::difference(a, b).mag();
+    (components.next().is_none() && upper.is_finite()).then_some(upper)
+}
+
+// A full cylinder can tie a witness on another face along a generator.
+// For an exactly coordinate-aligned axis z, x perpendicular to z and
+// y = z cross x, the transverse basis scales both directions by |x|.
+// Prove |x| >= 1 even if its rounded squared length is exactly one.
+// Then any interior point is at least radius - radial_distance from p.
+pub(super) fn cylinder_tie(c: &scx_surface::Cylinder, p: Point3, w: Point3, d: f64) -> bool {
+    use scx_num::{predicates::dot_sign, vector3d::Vec3};
+    let frame = c.frame();
+    let (x, z) = (frame.x().as_vec(), frame.z().as_vec());
+    let mut nonzero = z.to_array().into_iter().filter(|&a| a != 0.);
+    if !nonzero.next().is_some_and(|a| a.abs() == 1.) || nonzero.next().is_some() || x.dot(z) != 0.
+    {
+        return false;
+    }
+    // x + z is exact because the vectors have disjoint components.
+    if dot_sign(z.to_point(), x.to_point(), x + z).is_lt() {
+        return false;
+    }
+    let Some(radial) = one_component(p, frame.origin(), z) else {
+        return false;
+    };
+    let Some(witness) = one_component(p, w, Vec3::ZERO) else {
+        return false;
+    };
+    let gap = Ivl::difference(c.radius().mm(), radial);
+    gap.is_finite() && gap.lo >= d.max(witness)
+}
+
 // The entire supporting sphere is a superset of any trim. Preserve
 // exact coordinate-axis distances, including the centre and both poles.
 pub(super) fn sphere(s: &scx_surface::Sphere, p: Point3) -> Ivl {

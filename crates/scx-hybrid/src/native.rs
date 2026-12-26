@@ -256,6 +256,14 @@ impl BrepSolid {
             {
                 continue;
             }
+            if foot.side == Some(UvSide::Near)
+                && hit.member != Entity::Face(id)
+                && let scx_surface::Surface::Cylinder(c) = face.surface()
+                && face.rim_accuracy().is_none()
+                && support::cylinder_tie(c, p, hit.point, hit.distance.mm())
+            {
+                continue;
+            }
             if let scx_surface::Surface::Sphere(s) = face.surface() {
                 let gap = support::sphere(s, p);
                 // The trim edges have already been searched. If even

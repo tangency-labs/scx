@@ -768,3 +768,74 @@ fn removed_azimuth_on_a_quarter_ball_and_a_quarter_ring() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[test]
+fn a_cylinder_tie_needs_an_exact_axis_and_a_nonshrinking_basis() -> Result<(), Error> {
+    use core::f64::consts::FRAC_1_SQRT_2;
+    use scx_num::frame::Sense;
+    let make = |a, z| {
+        let frame = Frame::from_axes(Point3::new(5.25, 11.25, -0.6), Axis::new(a, a, 0.), z)
+            .map_err(|_| Error::Invalid)?;
+        scx_surface::Cylinder::new(frame, Length::from_mm(0.5), Sense::Forward)
+            .map_err(|_| Error::Invalid)
+    };
+    let a = FRAC_1_SQRT_2;
+    let p = Point3::new(5.25, 11.734375, 0.375);
+    let w = Point3::new(5.25, 11.75, 0.375);
+    let d = 1. / 64.;
+    for z in [Axis::Z, -Axis::Z] {
+        let c = make(a, z)?;
+        assert!(support::cylinder_tie(&c, p, w, d));
+        assert!(!support::cylinder_tie(&c, p, w, d.next_up()));
+        let off = Point3::new(p.x.next_up(), p.y, p.z);
+        assert!(!support::cylinder_tie(&c, off, w, d));
+        let shifted = Point3::new(w.x, w.y, w.z.next_up());
+        assert!(!support::cylinder_tie(&c, p, shifted, d));
+        assert!(!support::cylinder_tie(&make(a.next_down(), z)?, p, w, d));
+    }
+    let tilt = Axis::new(f64::EPSILON, -f64::EPSILON, 1.);
+    assert!(!support::cylinder_tie(&make(a, tilt)?, p, w, d));
+    Ok(())
+}
+
+#[test]
+fn a_tangent_plane_and_half_cylinder_tie_on_their_shared_line() -> Result<(), Error> {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment, Sense};
+    let doc = Document::default();
+    let p = Point2::new;
+    let section = Region::new(
+        vec![
+            Segment::line(p(-2., -1.), p(0., -1.)),
+            Segment::arc(p(0., 0.), p(0., -1.), p(0., 1.), Sense::Forward),
+            Segment::line(p(0., 1.), p(-2., 1.)),
+            Segment::line(p(-2., 1.), p(-2., -1.)),
+        ],
+        Vec::new(),
+        doc.resolution(),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let span = scx_make::Span::new(Length::ZERO, Length::from_mm(2.));
+    let made = scx_make::extrude(&section, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+        .map_err(|_| Error::Defect)?;
+    let solid = BrepSolid::metered_only(made.body)?;
+    let stop = Stop::new();
+    let p = Point3::new(0., -0.875, 1.);
+    let mut work = Budget::unlimited();
+    let initial = solid.nearest(p, &mut work, &stop)?;
+    assert!(!initial.exact);
+    let wall = solid
+        .body
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .ok_or(Error::Defect)?;
+    let foot = face_uv(&solid.body, wall.id(), p, &mut work, &stop).map_err(query_error)?;
+    assert_eq!(foot.side, Some(UvSide::Near));
+    let mut work = Budget::unlimited();
+    assert_eq!(solid.query(p.to_array(), &mut work, &stop)?, -0.125);
+    assert_eq!(
+        solid.query(p.to_array(), &mut Budget::new(work.used() - 1), &stop),
+        Err(Error::Limit)
+    );
+    Ok(())
+}
