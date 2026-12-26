@@ -5672,28 +5672,24 @@ fn at_rim(
             {
                 continue;
             }
-            match face_hits((curve, interval), f, piece.resolution(), budget, cx)? {
-                Some(hits) => {
-                    for t in hits {
-                        cuts.push(t);
-                        // a touch inside the face, or where the rim goes through it
-                        match placed(piece, curve.point(t), support, budget, cx)? {
-                            Some(PointClass::On(Entity::Face(h))) => {
-                                got.unsure
-                                    .extend(piece.face(h).into_iter().flat_map(solids));
-                            }
-                            // an edge or a corner there is met above
-                            Some(_) => {}
-                            None => got.unread = true,
-                        }
-                    }
-                }
+            let Some(hits) = face_hits((curve, interval), f, piece.resolution(), budget, cx)?
+            else {
                 // no hits are told where the rim lies on the surface of a net: that is no doubt
-                None => {
-                    let reach = near(acc(g), f.accuracy().unwrap_or(Accuracy::ZERO));
-                    if !lies_on((curve, interval), f, reach, budget, cx)? {
-                        got.unread = true;
+                let reach = near(acc(g), f.accuracy().unwrap_or(Accuracy::ZERO));
+                got.unread |= !lies_on((curve, interval), f, reach, budget, cx)?;
+                continue;
+            };
+            for t in hits {
+                cuts.push(t);
+                // a touch inside the face, or where the rim goes through it: an edge or a corner there is
+                // met above
+                match placed(piece, curve.point(t), support, budget, cx)? {
+                    Some(PointClass::On(Entity::Face(h))) => {
+                        got.unsure
+                            .extend(piece.face(h).into_iter().flat_map(solids));
                     }
+                    Some(_) => {}
+                    None => got.unread = true,
                 }
             }
         }
