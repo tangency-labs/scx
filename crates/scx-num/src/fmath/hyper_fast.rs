@@ -13,8 +13,9 @@
 //! Speed, before and after. MEASURED 2026-12-26, off the repository, on a Ryzen 9 3900X, one core
 //! pinned, random inputs in `[-10, 10]`: `sinh` 38 ns and 22 ns, `cosh` 34 ns and 20 ns,
 //! `sinh_cosh` 47 ns and 27 ns, `tanh` 42 ns and 22 ns, `exp_m1` 27 ns and 16 ns (wasm32: 46 ns and
-//! 29 ns, 42 ns and 29 ns, 54 ns and 32 ns, 48 ns and 31 ns, 29 ns and 24 ns). `cosh` below `2^-54`
-//! in size, also 0, takes 19 ns (before: 2 ns), because it goes through the fast path first.
+//! 29 ns, 42 ns and 29 ns, 54 ns and 32 ns, 48 ns and 31 ns, 29 ns and 24 ns). `cosh` returns 1
+//! at once for an argument below `2^-27` in size, also 0. This takes 2 to 3 ns, as before, and the
+//! proof covers it.
 //!
 //! The slowest call seen, for `sinh_cosh`: 22 µs, as before. For the other four: 11 µs, as before.
 
@@ -30,6 +31,8 @@ const TWO: f64 = 2.0;
 /// `1 + 129 2^-14`: the factor of the low part in the rounding tests. It allows an error of
 /// `127 2^-68` of the result.
 const CLEAR: f64 = f64::from_bits(0x3ff0_2040_0000_0000);
+/// `2^-27`: the hyperbolic cosine of an argument below it in size rounds to 1.
+const TINY: f64 = 7.450_580_596_923_828e-9;
 /// Below `1/32` the differences lose too many digits.
 const SMALLEST: f64 = 0.03125;
 /// The largest argument of the exponential.
@@ -83,6 +86,9 @@ pub(super) fn sinh(x: f64) -> f64 {
 #[inline]
 pub(super) fn cosh(x: f64) -> f64 {
     let a = x.abs();
+    if a < TINY {
+        return ONE;
+    }
     if a <= LARGEST
         && let Some((h, l, e)) = fast_exp(a, ZERO)
         && e < FEW
