@@ -454,7 +454,7 @@ cov-fillet-section-curvature-box-edge-r3#3 held
 cov-fillet-section-curvature-pipe-on-plate-r2#3 refuses blend_unbounded
 cov-fillet-section-round-box-edge-r3#3 held
 cov-fillet-section-round-pipe-on-plate-r2#3 held
-cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 held (kept 1 faces)
+cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(5), cause: Unresolved { at: Point3 { x: 8.705777860539488, y: 5.846769809260435, z: 19.12629819901902 }, size: Length(7.673330491897445e...
 cov-fillet-turn-mitre-boss-base-r1#12 held
 cov-fillet-turn-mitre-pocket-floor-corners-r1#12 held
 cov-fillet-turn-swept-boss-base-r1#12 held
