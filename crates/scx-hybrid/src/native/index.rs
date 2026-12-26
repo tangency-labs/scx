@@ -39,6 +39,43 @@ impl FaceIndex {
         Some(Self(BoxTree::new(boxes)))
     }
 
+    // A skipped node lies farther away than an already visited face
+    // box's farthest corner. It cannot improve either endpoint. Only
+    // leaves need a radius; computing the norm on every node can cost
+    // more than the original scan on a drilled plate.
+    pub(super) fn magnitude(
+        &self,
+        boxes: &[Extent3d],
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(f64, f64), Error> {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::INFINITY;
+        let walk = self.0.visit_pruned(
+            &mut hi,
+            |a, b| a.separation_lower(p) > b.separation_lower(p),
+            |upper, b| {
+                if let Err(e) = scx_field::charge(budget, stop, 1) {
+                    return Break(e);
+                }
+                Continue(b.separation_lower(p) <= *upper)
+            },
+            |upper, i| {
+                let Some(b) = boxes.get(i) else {
+                    return Break(Error::Defect);
+                };
+                lo = lo.min(b.separation_lower(p));
+                *upper = upper.min(b.radius_upper(p));
+                Continue(())
+            },
+        );
+        match walk {
+            Break(e) => Err(e),
+            Continue(()) => Ok((lo, hi)),
+        }
+    }
+
     fn candidates(
         &self,
         ids: &[FaceId],

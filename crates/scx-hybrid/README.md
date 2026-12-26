@@ -77,8 +77,8 @@ recognition deviations, and any uncertainty in placement. IDs refer to
 the snapshot and are independent of STEP entity numbers.
 
 A decided report costs the same as the point query. An undecided one adds
-one enclosure. On general bodies with face boxes, each box costs one more
-unit, as does each rim use of a face named by `Nearest`. When the nearest
+one enclosure. On general bodies with face boxes, each visited box (including
+tree nodes) costs one more unit, as does each rim use of a face named by `Nearest`. When the nearest
 point is unresolved and both signs remain possible, the report spends
 one more unit plus a kernel region classification. A definite region
 cuts the range at zero. A coincidence, unsupported classification or
@@ -91,9 +91,17 @@ selection, uses the same enclosure and region test, and has no limiting
 face whose rim could further tighten the interval. Cancellation,
 exhaustion and hard failures discard the report. The
 [plate regression](src/native/tests/indexed.rs) puts a probe 1 mm above a
-cap beside one of 64 bores. The scalar query stops after 232 units. In 371
+cap beside one of 64 bores. The scalar query stops after 232 units. In 346
 units total the report identifies the cap and encloses the distance within
 [0.999989, 1.000011] mm. Inside the body box the interval can be much wider.
+
+For point bounds on 64 or more faces, try the existing face index.
+A skipped subtree must be strictly farther than the farthest corner of
+an already visited face box. Its faces cannot lower either endpoint.
+Below 64 faces a linear scan avoids the extra internal visits.
+When boxes overlap, a tree can still cost more than a scan.
+The [indexed test](src/native/tests/indexed.rs) compares all endpoints
+with and without the index on plates with 16 through 1,024 bores.
 
 ## Shared work and cancellation
 

@@ -55,7 +55,8 @@ impl BrepSolid {
     ///
     /// Uses the same work as the scalar query on success. Uncertainty adds
     /// one enclosure and, for general solids with face boxes, one unit per
-    /// box and one per vertex use on an unresolved competing face.
+    /// visited tree node or face box and one per vertex use on an
+    /// unresolved competing face.
     /// When a nearest competitor still leaves both signs possible, add
     /// one unit and the classification work described in [`Self::distance_bounds_at`].
     /// Cancellation and exhaustion discard the report.
@@ -82,8 +83,9 @@ impl BrepSolid {
     /// a numerical minimum. Uses the stored solid, excluding any discrepancy
     /// from STEP recognition and assembly placement.
     ///
-    /// Charge one unit for the enclosure and one per face box on a general
-    /// body. If the bounds still straddle zero, charge one more unit plus
+    /// Charge one unit for the enclosure and one per visited tree node or
+    /// face box on a general body. If the bounds still straddle zero,
+    /// charge one more unit plus
     /// the kernel's point classification. Only a definite region cuts the
     /// interval. A point in the coincidence band may retain both signs.
     /// The diagnostic report can additionally use the limiting face's rim
@@ -136,13 +138,23 @@ impl BrepSolid {
             // Every boundary point belongs to some box, so the minimum gap
             // bounds the magnitude from below. Only use it with known sign.
             let mut upper = (-range.lo).max(range.hi);
-            lower = f64::INFINITY;
-            for b in boxes {
-                scx_field::charge(budget, stop, 1)?;
-                let gap = b.separation_lower(p);
-                lower = lower.min(gap);
-                if gap < upper {
-                    upper = upper.min(b.radius_upper(p));
+            // The tree adds internal node visits. Use the cheaper linear
+            // path for small bodies, even if the inversion uses an index.
+            if boxes.len() >= 64
+                && let Some(index) = &self.index
+            {
+                let (lo, hi) = index.magnitude(boxes, p, budget, stop)?;
+                lower = lo;
+                upper = upper.min(hi);
+            } else {
+                lower = f64::INFINITY;
+                for b in boxes {
+                    scx_field::charge(budget, stop, 1)?;
+                    let gap = b.separation_lower(p);
+                    lower = lower.min(gap);
+                    if gap < upper {
+                        upper = upper.min(b.radius_upper(p));
+                    }
                 }
             }
             // A stored rim vertex also belongs to the boundary. Its

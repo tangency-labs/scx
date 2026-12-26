@@ -4,12 +4,17 @@ use scx_num::{frame::Sense, vector2d::Point2};
 use scx_planar::{Region, Segment};
 
 fn plate() -> Result<scx_make::Made<scx_make::ExtrudeFaces>, Error> {
+    plate_of_side(64)
+}
+
+fn plate_of_side(side: i32) -> Result<scx_make::Made<scx_make::ExtrudeFaces>, Error> {
+    let span = f64::from(side);
     let doc = Document::default();
     let p = Point2::new;
-    let (a, b, c, d) = (p(0., 0.), p(64., 0.), p(64., 64.), p(0., 64.));
+    let (a, b, c, d) = (p(0., 0.), p(span, 0.), p(span, span), p(0., span));
     let mut holes = Vec::new();
-    for x in (4..64).step_by(8) {
-        for y in (4..64).step_by(8) {
+    for x in (4..side).step_by(8) {
+        for y in (4..side).step_by(8) {
             let center = p(f64::from(x), f64::from(y));
             holes.push(vec![Segment::circle(center, 1., Sense::Reversed)]);
         }
@@ -353,10 +358,9 @@ fn unresolved_plate_rim_still_has_positive_clearance() -> Result<(), Error> {
         "{range:?}"
     );
     let uses = solid.body().face(cap).ok_or(Error::Defect)?.uses().count();
-    assert_eq!(
-        budget.used(),
-        scalar.used() + 1 + (solid.faces.len() + uses) as u64
-    );
+    let mut bounds = Budget::unlimited();
+    solid.distance_bounds_at(p, &mut bounds, &stop)?;
+    assert_eq!(budget.used(), scalar.used() + bounds.used() + uses as u64);
     let run = |units| solid.distance_report_at(p, &mut Budget::new(units), &stop);
     assert_eq!(run(budget.used()), Ok(report));
     for units in scalar.used()..budget.used() {
@@ -389,7 +393,14 @@ fn point_bounds_use_the_region_even_when_outer_planes_allow_both_signs() -> Resu
         assert_eq!(run(work.used()), Ok(bounds));
         assert_eq!(run(work.used() - 1), Err(Error::Limit));
         if z == 3.5 {
-            assert!(work.used() > 1 + src.faces.len() as u64);
+            let mut boxes = Budget::unlimited();
+            src.index.as_ref().ok_or(Error::Defect)?.magnitude(
+                src.boxes.as_deref().ok_or(Error::Defect)?,
+                p,
+                &mut boxes,
+                &stop,
+            )?;
+            assert!(work.used() > 1 + boxes.used());
         }
     }
     let mut work = Budget::unlimited();
@@ -402,5 +413,38 @@ fn point_bounds_use_the_region_even_when_outer_planes_allow_both_signs() -> Resu
         src.distance_bounds_at(Point3::new(4., 4., 3.5), &mut work, &stop),
         Err(Error::Cancelled)
     );
+    Ok(())
+}
+
+#[test]
+fn indexed_bounds_agree_with_a_full_scan() -> Result<(), Error> {
+    for side in [32, 64, 128, 256] {
+        let mut src = BrepSolid::metered_only(plate_of_side(side)?.body)?;
+        let stop = Stop::new();
+        let mut indexed = Budget::unlimited();
+        let mut brute = Budget::unlimited();
+        for i in 0..512 {
+            let p = Point3::new(
+                f64::from(i * 17 % (side + 17)) - 8.,
+                f64::from(i * 31 % (side + 15)) - 7.,
+                f64::from(i * 11 % 25) - 8.,
+            );
+            let fast = src.distance_bounds_at(p, &mut indexed, &stop)?;
+            let tree = src.index.take().ok_or(Error::Defect)?;
+            let full = src.distance_bounds_at(p, &mut brute, &stop)?;
+            src.index = Some(tree);
+            assert_eq!(fast, full, "{p:?}");
+        }
+        eprintln!(
+            "bounds side {side} indexed {} scan {}",
+            indexed.used(),
+            brute.used()
+        );
+        if side == 32 {
+            assert_eq!(indexed.used(), brute.used());
+        } else {
+            assert!(indexed.used() < brute.used());
+        }
+    }
     Ok(())
 }
