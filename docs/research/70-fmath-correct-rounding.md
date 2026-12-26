@@ -145,8 +145,9 @@ the three functions as they were. They take over where the rounding test of the 
   less than `2^-98`, so the same test holds. An exact result, such as `log2(8)`, passes the test.
 - **Next to 1** the test fails more frequently: `1 + d` with a small `d` has a logarithm near a tie, because `d`
   has few bits.
-- **The other functions do not change.** `ln_1p`, `log` to any base, `powf`, `ln_gamma` and the inverse
-  hyperbolic functions still use `split`, through `ln_dd` and its relatives.
+- **The other functions do not change.** `ln_1p`, `log` to any base, `ln_gamma` and the inverse
+  hyperbolic functions still use `split`, through `ln_dd` and its relatives. So does the slow path of `powf`,
+  whose fast path uses `fast_ln` (§4.6).
 - **The last phase does not change.** `accurate::ln`, `accurate::log2` and `accurate::log10` take what the
   double-double phase leaves: 128 bits, and then 512. It is the same code as before.
 - **What decides at the end of the ladder.** For `ln` and `log2`, V. Lefèvre and J.-M. Muller (the paper of §4.1,
@@ -292,6 +293,56 @@ and roots that fail the test go out of line. So `hypot` got cheaper.
 
   Checked against `mp::pow` on 4,000 inputs with `x` within `2^-20` of 1 and `|y|` up to
   `2^56`: 0 mismatches (a scratch test, not committed).
+- **12-26: `powf` has a fast path of its own**, `fast_power` in `pow.rs`. The function before is now its slow
+  path, `powf_rare`, and the text above on `powf` is about that.
+  - **The method** is `e^(y ln x)` from the fast paths of `ln` and `exp`. `fast_ln` gives `ln x` as `h + l`,
+    within `2^-66` relative. The exponent is the double `z = y h`, with a low part from the error of that
+    product and `y l`. So its error is at most `|z| (2^-66 + 2^-90)`. `fast_exp` takes both parts.
+  - **The test grows with `|z|`.** The error of the result is below `3 2^-69 + 129 2^-73 |z|` relative. So the
+    factor of the low part in the test is `1 + 2^-12 + 1.25 2^-12 |z|`, and not a constant as for `ln`.
+  - **The limits.** `x` is a normal number above 0, and `|z|` is from `2^-60` to 700. There the result is a
+    normal number, so the product with `2^e` is exact. For `x = 1` or `y = 0`, `z` is 0, which is outside. The
+    fast path reads no sign: each negative `x` goes to `powf_rare`.
+  - **The test leaves** about `2^-12 + 1.25 2^-12 |z|` of the calls. For `x` in `[0, 10]` and `y` in `[-10, 10]`
+    that is 1 call in 390 (seen: 10,287 of 4 million). By the formula, it is 1 in 6 for `|z|` near 700.
+  - **The slow path does not change.** `powf_rare` has the special values, the double-double of before with
+    its test, and then `accurate::pow`: the check for exact powers, 192 bits, and then 512.
+  - **What decides at the limit of the ladder.** The check of §5 finds each power that is a double or a
+    midpoint before the ladder starts, and rounds it exactly. Any other power is not a midpoint, so a
+    sufficient precision decides it. But no published search that we know covers all pairs of doubles, so we
+    have no proof that 512 bits are always sufficient. The 512-bit phase resolves `2^-453`. If it did not
+    decide, `ziv_on` would return its 512-bit value rounded. That is one of the two doubles beside the true
+    value, the same on every platform. No input known ends there. The function before had the same limit.
+  - **The time has a limit.** A call makes at most the fast path, the double-double of `powf_rare`, the check
+    for exact powers, and two evaluations, at 192 and at 512 bits. The function before had the same limit,
+    without the fast path. The slowest call seen on the vendored worst cases, MEASURED
+    2026-12-26: 32 µs on x86-64 and 107 µs on wasm32, before and now.
+  - **The vendored worst cases.** Of the 1,000 cases, 370 are in the range of the fast path, and its test leaves
+    157 of those. 570 others have `|y ln x|` above 746, so the result is infinite or 0. With `powf_rare`,
+    175 cases go to `accurate::pow`. The exact check decides 10 of them, all midpoints. 192 bits decide 153,
+    and 512 bits decide 12.
+  - **Cost.** The docs of `pow.rs` give the time of a call before and after. Where the fast path gives nothing, a
+    call takes both paths and is slower than before. The `powf` row of §6 is of the function before.
+  - **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
+    <https://github.com/mattiasgronlund/scx-profs>, tag `powf-1`. It covers `fast_power` and `powf` with the
+    functions that they use, `fast_ln` and `fast_exp`: a value that the fast path returns is `x^y` rounded to
+    nearest. This holds on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A script
+    compares the two texts.
+  - **What is not proved.** `powf_rare` and `accurate::pow` as they are here (the repository has proofs of later
+    texts of them), and the product without an FMA, `two_prod_split`, which wasm32 uses. Tests cover
+    these parts. The proof of the later text has a weaker bound for `ln_dd`: `2^-72.76` absolute, not `2^-73.5`.
+    With that bound, the first test of `powf_rare` has no proof where its radius is from about `2^-56.3` to
+    `2^-56`. That is for `|y|` from about `2^16.2` to `2^16.5`. The code there is that of before, and no wrong result is known.
+  - **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part powf --scx SCX`
+    compares the texts; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
+    Rattle, and its `README.md` says how to build it.
+  - **The source.** The estimate has the form of `pow_t` and `fast_pow_near` in Fushimi
+    (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `src/dyadic/pow.rs`). Fushimi has another
+    logarithm there, `ln_acc`, a test with a constant bound of `2^-67`, and a path for results near the ends
+    of the exponent range, where we use `powf_rare`. `docs/06-licence-and-source.md` records the source.
+  - **Seen.** The function before and this one agree bit for bit on 100 million random inputs on x86-64, 101 million
+    on `x86-64-v3` and 52 million on `wasm32-wasip1`, and on the vendored worst cases. The tests also compare
+    them, and `accurate::pow`, at the limits and for exact powers and midpoints.
 - **The accurate ladder for `pow`.** It starts at 192 bits (`big::ziv_on(&[3, 8], C + 12, ...)`).
   At 128 bits the ball of `C + 12` is `2^-69`, wider than the fast radius, so it could never
   decide a case the fast test had failed, and every fallback paid for both levels. Starting at

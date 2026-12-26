@@ -174,7 +174,7 @@ const NINTH: f64 = f64::from_bits(0x3fbc_71c7_1c71_c71c);
 /// `r = m c - 1` and `|r| < 0.0053`. No step needs a fused multiply-add: `m` splits into 24
 /// places and a rest, so both products with `c` are exact, and so is the half square of `a`.
 #[inline]
-fn fast_ln(bits: u64) -> (f64, f64) {
+pub(super) fn fast_ln(bits: u64) -> (f64, f64) {
     let shifted = bits.wrapping_add(TO_FIRST);
     let k = f64::from((shifted >> 52) as u32) - BIAS;
     let m = f64::from_bits((shifted & 0x000f_ffff_ffff_ffff) + FIRST);

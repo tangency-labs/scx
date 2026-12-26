@@ -95,7 +95,7 @@ const SUB_FAR: f64 = 16_385.0 / 147_573_952_589_676_412_928.0;
 /// `z = k ln(2)/4096 + r` with `k = 4096 e + 64 j + i` and `|r| < 2^-13`, so
 /// `e^z = 2^e 2^(j/64) 2^(i/4096) e^r`.
 #[inline]
-fn fast_exp(zh: f64, zl: f64) -> Option<(f64, f64, i32)> {
+pub(super) fn fast_exp(zh: f64, zl: f64) -> Option<(f64, f64, i32)> {
     if !(-707.0..=709.0).contains(&zh) {
         return None;
     }
