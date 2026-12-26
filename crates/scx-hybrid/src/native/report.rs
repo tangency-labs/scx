@@ -133,7 +133,7 @@ pub(super) enum Estimate {
 }
 
 impl BrepSolid {
-    fn require_report_domains(
+    pub(super) fn require_report_domains(
         &self,
         p: Point3,
         budget: &mut Budget,
