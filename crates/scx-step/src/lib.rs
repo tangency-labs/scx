@@ -116,6 +116,7 @@ mod read;
 mod report;
 mod shapes;
 mod skeleton;
+mod solids;
 pub mod tessellated;
 mod turned;
 pub mod units;
@@ -131,8 +132,8 @@ pub use curves::{
 };
 pub use error::StepError;
 pub use import::{
-    Apart, AsSurfaces, BuildError, Built, Curveless, GeomCause, Import, Note, Recognition, Unbuilt,
-    Waits,
+    Apart, AreaFault, AsSurfaces, BuildError, Built, Curveless, DirectrixFault, GeomCause, Import,
+    Note, Recognition, TreeFault, Unbuilt, Waits,
 };
 pub use products::{
     BodiesCut, DanglingItem, Instance, LackingShape, LackingUses, LeftOutUse, MAX_PLACED,
@@ -144,6 +145,7 @@ pub use report::{
 };
 pub use shapes::PartShape;
 pub use skeleton::{FacePlan, ShellPlan, ShellRole};
+pub use solids::{MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_TREE_WORK};
 pub use tessellated::{ImportedMesh, ListedMesh, PlacedMesh};
 pub use units::{MissingUnits, Resolved, Uncertainty};
 pub use unused::MAX_UNUSED;

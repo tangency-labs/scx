@@ -1,0 +1,375 @@
+// Written for solidcorex. Apache-2.0.
+//! The solids a file gives by their construction alone, not by their faces: the primitives of
+//! ISO 10303-42 (`BLOCK`, `SPHERE`, ...), the areas and faces swept along a line or round an
+//! axis (`EXTRUDED_AREA_SOLID`, ...), the discs and rings swept along a curve (`SWEPT_DISK_SOLID`),
+//! the solids of trees (`CSG_SOLID`): one primitive, or what operations (`BOOLEAN_RESULT`) make of
+//! solids of any kind and of half spaces, and the copies of solids (`SOLID_REPLICA`).
+//!
+//! In a `CSG_SHAPE_REPRESENTATION` the schema has a primitive stand only as the tree of a
+//! `CSG_SOLID`. The body is the `CSG_SOLID`, which has the name and the colour, and a fault is that
+//! of the node of the tree that has it. [`tree`] has the nodes in order, and the operations.
+//!
+//! `scx-make` makes each of the others, so what is here only says how the sizes and the placement
+//! of the file are those of its constructors, [`area`] says what region is swept, and [`disc`] what
+//! a disc is swept along. The read
+//! decides what the data alone does ([`plan()`]): a body with a fault there is
+//! [`Skipped`](crate::Skipped) with it. The build ([`build()`]) makes the body, in the document's
+//! resolution, and a body it cannot make is [`Unbuilt`](crate::Unbuilt).
+//!
+//! Such a body has no shell, face, edge or vertex of its own in the file: [`ImportedBody::shells`]
+//! is empty, and so are the entities of its [`Built`](crate::Built), also where its tree has solids
+//! by faces.
+
+mod area;
+mod disc;
+mod tree;
+
+use std::f64::consts::TAU;
+
+use scx_brep::Brep;
+use scx_brep::op::Cx;
+use scx_make::{
+    MakeError, Orientation, Path, PathFrame, Piece, Shape, Span, Turn, block, cone, cylinder,
+    extrude_arcs_joined, revolve_arcs_joined, sphere, sweep_joined, torus, wedge,
+};
+use scx_num::budget::Budget;
+use scx_num::error::ErrorKind;
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_p21::error::{EntityCause, InvalidValue};
+use scx_p21::part42::geom::{Axis1, Placement, Solid};
+use scx_p21::part42::read::Reader;
+use scx_p21::product::{BodyKind, body_kind};
+use scx_p21::{Exchange, P21Error};
+use scx_planar::CurveRegion;
+
+use crate::assemble::Assembled;
+use crate::curves::near;
+use crate::geom::{default_ref, frame};
+use crate::import::{BuildError, Note};
+use crate::units::Resolved;
+use crate::{ImportedBody, ShellPlan, SolidOrSheet};
+use area::Area;
+use disc::Disc;
+use tree::Count;
+pub(crate) use tree::{ByFaces, Met};
+pub use tree::{MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_TREE_WORK};
+
+/// What a body is planned as: what it is, and its shells.
+type Planned = (SolidOrSheet, Vec<ShellPlan>);
+
+/// Whether the body `#id` is given by its construction.
+pub(crate) fn is_constructed(ex: &Exchange, id: u64) -> bool {
+    let kind = ex.get(id).and_then(|e| body_kind(e.name()));
+    kind.is_some_and(BodyKind::is_constructed)
+}
+
+/// Whether the body `#id` is a tree with an operation in it.
+pub(crate) fn has_operation(ex: &Exchange, id: u64) -> bool {
+    let root = ex.get(id).filter(|e| e.name() == "CSG_SOLID");
+    let root = root.and_then(|e| e.params().get(1)?.as_ref_id());
+    let root = root.and_then(|root| ex.get(root));
+    root.is_some_and(|e| e.name() == "BOOLEAN_RESULT")
+}
+
+/// A solid as `scx-make` is asked for it.
+#[derive(Clone, Debug, PartialEq)]
+enum Plan {
+    /// A primitive.
+    Primitive(Primitive),
+    /// The area moved so far.
+    Extruded(Area, Vec3),
+    /// The area turned about the y axis of its frame, by an angle; and that as the file gives it
+    /// ([`Solid::Revolved`]).
+    Revolved(Area, f64, f64),
+    /// The disc or ring swept along its curve.
+    Swept(Disc),
+}
+
+/// A primitive as its constructor takes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Primitive {
+    /// The box from the frame's origin.
+    Block(Frame, [f64; 3]),
+    /// The cylinder of a radius from the frame's origin up to a height.
+    Cylinder(Frame, f64, f64),
+    /// The cone of a radius at the frame's origin and one at a height.
+    Cone(Frame, [f64; 2], f64),
+    /// The ball of a radius about the frame's origin.
+    Sphere(Frame, f64),
+    /// The ring of a major and a minor radius about the frame's z axis.
+    Torus(Frame, [f64; 2]),
+    /// The box from the frame's origin that is so long in x at the end of its y.
+    Wedge(Frame, [f64; 3], f64),
+}
+
+/// `solid`, the entity `#id`, as `scx-make` is asked for it: in millimetres, and its placement made
+/// a frame.
+///
+/// # Errors
+///
+/// What the data has wrong, at the entity that has it: the causes of the area ([`area::read`]), a
+/// placement whose directions make no frame, an area that is moved along its plane or turned about
+/// an axis outside it, those of the curve of a disc ([`disc::read`]), and that of `count`.
+fn planned(
+    ex: &Exchange,
+    id: u64,
+    solid: &Solid,
+    reader: &mut Reader,
+    context: &Resolved,
+    count: &mut Count<'_>,
+) -> Result<Plan, P21Error> {
+    let invalid = |why| P21Error::entity(id, EntityCause::Invalid(why));
+    let placed = |p: Option<Frame>| p.ok_or_else(|| invalid(InvalidValue::SolidPlacement));
+    let at = |p: &Placement| placed(frame(p));
+    let about = |a: Axis1| {
+        placed(frame(&Placement {
+            origin: a.origin,
+            axis: a.direction,
+            ref_direction: None,
+        }))
+    };
+    let primitive = match *solid {
+        Solid::Block { position, size } => Primitive::Block(at(&position)?, size),
+        Solid::Cylinder {
+            position,
+            height,
+            radius,
+        } => Primitive::Cylinder(about(position)?, radius, height),
+        Solid::Cone {
+            position,
+            height,
+            radius,
+            semi_angle,
+        } => {
+            // It widens against the axis, from its narrow end at the location: up the frame of
+            // the axis turned.
+            let f = about(position)?;
+            let down = -f.z().as_vec();
+            let down = placed(Frame::new(f.origin(), down, default_ref(down)))?;
+            let base = radius + height * fmath::tan(semi_angle);
+            Primitive::Cone(down, [radius, base], height)
+        }
+        Solid::Sphere {
+            radius,
+            centre: [x, y, z],
+        } => {
+            let centre = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X);
+            Primitive::Sphere(placed(centre)?, radius)
+        }
+        Solid::Torus {
+            position,
+            major_radius,
+            minor_radius,
+        } => Primitive::Torus(about(position)?, [major_radius, minor_radius]),
+        Solid::Wedge {
+            position,
+            size,
+            ltx,
+        } => Primitive::Wedge(at(&position)?, size, ltx),
+        Solid::Extruded {
+            swept,
+            direction,
+            depth,
+        } => {
+            let area = area::read(ex, swept, reader, count).map_err(|e| e.within(id))?;
+            let by = area.moved(direction, depth);
+            let by = by.ok_or_else(|| invalid(InvalidValue::SolidDirection))?;
+            return Ok(Plan::Extruded(area, by));
+        }
+        Solid::Revolved {
+            swept,
+            axis,
+            angle,
+            written,
+        } => {
+            let area = area::read(ex, swept, reader, count).map_err(|e| e.within(id))?;
+            let about = area.about(&axis, near(context));
+            let area = about.ok_or_else(|| invalid(InvalidValue::SolidAxis))?;
+            return Ok(Plan::Revolved(area, angle, written));
+        }
+        Solid::SweptDisk {
+            directrix,
+            radius,
+            inner_radius,
+            span,
+        } => {
+            let disc = disc::read(ex, directrix, span, (radius, inner_radius), count);
+            return Ok(Plan::Swept(disc.map_err(|e| e.within(id))?));
+        }
+        _ => {
+            let why = EntityCause::WrongType {
+                expected: "a solid this crate builds",
+                found: ex.get(id).map_or("", |e| e.name()).to_owned(),
+            };
+            return Err(P21Error::entity(id, why));
+        }
+    };
+    Ok(Plan::Primitive(primitive))
+}
+
+/// What the solid `#id` is planned as where [`tree::read()`] reads it: a solid of no shells, as the
+/// build reads it again; and whether a swept disc stands in it. `met` has the nodes of the file's
+/// trees read before.
+///
+/// # Errors
+///
+/// As [`tree::read()`].
+pub(crate) fn plan(
+    ex: &Exchange,
+    id: u64,
+    context: &Resolved,
+    met: &mut Met,
+) -> Result<(Planned, bool), P21Error> {
+    let tree = tree::read(ex, id, context, met)?;
+    Ok(((SolidOrSheet::Solid, Vec::new()), tree.has_disc()))
+}
+
+/// The body of `body`, a solid given by its construction, on what is left of `work`, and what of
+/// it is not as the file has it. `by_faces` builds the solids by their faces in its tree.
+///
+/// # Errors
+///
+/// [`BuildError::Malformed`] as [`tree::read()`], and the errors of [`tree::build()`].
+pub(crate) fn build(
+    ex: &Exchange,
+    body: &ImportedBody,
+    by_faces: ByFaces,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+) -> Result<(Brep, Assembled), BuildError> {
+    let tree = tree::read(ex, body.entity, &body.context, &mut Met::default())?;
+    tree::build(ex, body, tree, by_faces, cx, work)
+}
+
+/// The body of `plan`, the solid `#node`, on what is left of `work`, and what of it is not as the
+/// file has it.
+///
+/// # Errors
+///
+/// [`BuildError::Malformed`] for an axis that leaves the plane along an area as large as the one it
+/// turns ([`Area::off_plane`]); the faults of the curves round a swept area and of that
+/// ([`Area::region`]), and of the curve of a disc ([`Disc::path`]); and [`BuildError::Solid`] with
+/// the constructor's refusal: a size within the document's resolution, an area on both sides of the
+/// axis it turns about, a disc that reaches past the centre of an arc it is swept along.
+fn made(
+    ex: &Exchange,
+    node: u64,
+    plan: Plan,
+    context: &Resolved,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+) -> Result<(Brep, Vec<Note>), BuildError> {
+    let mut notes = Vec::new();
+    let made = match plan {
+        Plan::Primitive(of) => cx.metered(work, |cx| primitive(of, cx)),
+        Plan::Extruded(area, by) => {
+            let region = area.region(ex, context, cx, work)?;
+            cx.metered(work, |cx| extruded(&region, &area.frame, by, cx))
+        }
+        Plan::Revolved(area, angle, written) => {
+            let region = area.region(ex, context, cx, work)?;
+            let reach = Area::reach(&region, cx.stop, work)?;
+            let off = area.off_plane(reach);
+            if off.is_nan() || off > near(context) {
+                let why = EntityCause::Invalid(InvalidValue::SolidAxis);
+                return Err(P21Error::entity(node, why).into());
+            }
+            // What cannot move a point by more than the zone is no difference in the document.
+            let (solid, zone) = (node, cx.doc.resolution().zone().mm());
+            // At half a turn a point is twice as far from its place as the axis was from its own.
+            let by = 2.0 * off;
+            if by > zone {
+                notes.push(Note::AxisIntoPlane { solid, by });
+            }
+            let slit = (angle - written).abs();
+            let by = if slit > 0.0 { slit * reach.radius } else { 0.0 };
+            if by > zone {
+                notes.push(Note::TurnClosed { solid, written, by });
+            }
+            cx.metered(work, |cx| revolved(&region, &area.frame, angle, cx))
+        }
+        Plan::Swept(disc) => {
+            let (path, by) = disc.path(ex, node, context, cx, work)?;
+            if by > cx.doc.resolution().zone().mm() {
+                notes.push(Note::DirectrixMoved { solid: node, by });
+            }
+            cx.metered(work, |cx| disc.swept(&path, cx))
+        }
+    };
+    made.map(|made| (made, notes)).map_err(|cause| {
+        if cause.kind() == ErrorKind::Cancelled {
+            return BuildError::Cancelled;
+        }
+        BuildError::Solid {
+            entity: node,
+            cause: Box::new(cause),
+        }
+    })
+}
+
+/// The region of the plane of `frame` moved by `by`.
+fn extruded(
+    region: &CurveRegion,
+    frame: &Frame,
+    by: Vec3,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, MakeError> {
+    let (region, joins) = (&region.region, &region.joins);
+    let z = frame.z().as_vec();
+    let height = by.dot(z);
+    // Square to the plane, but for the rounding of the two directions.
+    if (by - z * height).length() <= cx.doc.resolution().zone().mm() {
+        let [low, high] = [height.min(0.0), height.max(0.0)].map(Length::from_mm);
+        return Ok(extrude_arcs_joined(region, joins, frame, Span::new(low, high), cx)?.body);
+    }
+    let from = frame.origin();
+    let along = Piece::Line {
+        from,
+        to: from + by,
+    };
+    let path = Path::new(&[along], cx.doc.resolution())?;
+    let kept = PathFrame::Shaped(Shape {
+        orientation: Orientation::Parallel {
+            least_crossing: 0.0,
+        },
+        ..Shape::PLAIN
+    });
+    Ok(sweep_joined(region, joins, frame, &path, &kept, cx)?.body)
+}
+
+/// The region of the plane of `frame` turned by `angle` about its y axis.
+fn revolved(
+    region: &CurveRegion,
+    frame: &Frame,
+    angle: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, MakeError> {
+    let turn = if angle < TAU {
+        Turn::Partial {
+            from: 0.0,
+            to: angle,
+        }
+    } else {
+        Turn::Full
+    };
+    Ok(revolve_arcs_joined(&region.region, &region.joins, frame, turn, cx)?.body)
+}
+
+fn primitive(plan: Primitive, cx: &mut Cx<'_>) -> Result<Brep, MakeError> {
+    let mm = Length::from_mm;
+    Ok(match plan {
+        Primitive::Block(at, size) => block(&at, size.map(mm), cx)?.body,
+        Primitive::Cylinder(at, radius, height) => cylinder(&at, mm(radius), mm(height), cx)?.body,
+        Primitive::Cone(at, radii, height) => cone(&at, radii.map(mm), mm(height), cx)?.body,
+        Primitive::Sphere(at, radius) => sphere(&at, mm(radius), cx)?.body,
+        Primitive::Torus(at, [major, minor]) => torus(&at, mm(major), mm(minor), cx)?.body,
+        Primitive::Wedge(at, size, ltx) => {
+            let top = [mm(0.0), mm(ltx)];
+            let along = [mm(0.0), mm(size[2])];
+            wedge(&at, size.map(mm), top, along, cx)?.body
+        }
+    })
+}

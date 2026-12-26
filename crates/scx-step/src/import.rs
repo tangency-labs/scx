@@ -6,15 +6,19 @@ use core::fmt;
 use scx_brep::op::Outcome;
 use std::borrow::Cow;
 
+use scx_boolean::BooleanError;
 use scx_brep::{
-    Brep, Changes, EdgeId, FaceId, FinishCause, FitCause, PcurveWriteError, TableFull, VertexId,
+    Brep, Changes, EdgeId, FaceId, FinishCause, FitCause, PcurveWriteError, TableFull,
+    TransformError, VertexId,
 };
 use scx_check::{CheckError, Findings};
 use scx_curve::CurveError;
+use scx_make::MakeError;
 use scx_mass::MassError;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_p21::P21Error;
+use scx_planar::CurveRegionsError;
 use scx_ssi::SsiError;
 use scx_stitch::{StitchError, StitchReport};
 use scx_surface::{Bracket, GapError, OffsetError, Short, Surface, SurfaceError};
@@ -247,6 +251,35 @@ pub enum BuildError {
         /// Why.
         cause: MassError,
     },
+    /// A solid the file gives by its construction (a `BLOCK`, ...) that its constructor does
+    /// not make.
+    Solid {
+        /// The solid.
+        entity: u64,
+        /// Why.
+        cause: Box<MakeError>,
+    },
+    /// The area a solid of the file is swept from (an `EXTRUDED_AREA_SOLID`, ...) is none.
+    Area {
+        /// The `CURVE_BOUNDED_SURFACE` or the face.
+        entity: u64,
+        /// Why.
+        cause: AreaFault,
+    },
+    /// No disc is swept along the curve that a solid of the file (`SWEPT_DISK_SOLID`) names.
+    Directrix {
+        /// The curve, or the one of those it is made of that has the fault.
+        entity: u64,
+        /// Why.
+        cause: DirectrixFault,
+    },
+    /// A node of the tree of a solid (`CSG_SOLID`) that no body is made of.
+    Tree {
+        /// The node: an operation, or a solid by faces it is done on.
+        entity: u64,
+        /// Why.
+        cause: TreeFault,
+    },
     /// The import check failed to run.
     Check(CheckError),
     /// The body has more entities than a table holds.
@@ -260,6 +293,11 @@ pub enum BuildError {
 }
 
 impl BuildError {
+    /// [`Self::Tree`] at the node `#entity`.
+    pub(crate) const fn tree(entity: u64, cause: TreeFault) -> Self {
+        Self::Tree { entity, cause }
+    }
+
     /// The class of the error (01 §5).
     #[must_use]
     pub fn kind(&self) -> ErrorKind {
@@ -293,6 +331,10 @@ impl BuildError {
             Self::Pcurve { cause, .. } => cause.kind(),
             Self::Unfitted { cause, .. } => cause.kind(),
             Self::Mass { cause, .. } => cause.kind(),
+            Self::Solid { cause, .. } => cause.kind(),
+            Self::Area { cause, .. } => cause.kind(),
+            Self::Directrix { cause, .. } => cause.kind(),
+            Self::Tree { cause, .. } => cause.kind(),
             Self::Check(e) => e.kind(),
             Self::TableFull(e) => e.kind(),
             Self::Stitch(e) => e.kind(),
@@ -322,6 +364,10 @@ impl BuildError {
             Self::Folded { .. } => "step_folded_faces",
             Self::Unfinished(c) => c.name(),
             Self::Mass { cause, .. } => cause.name(),
+            Self::Solid { cause, .. } => cause.name(),
+            Self::Area { cause, .. } => cause.name(),
+            Self::Directrix { cause, .. } => cause.name(),
+            Self::Tree { cause, .. } => cause.name(),
             Self::Check(e) => e.name(),
             Self::TableFull(e) => e.name(),
             Self::Stitch(e) => e.name(),
@@ -402,6 +448,10 @@ impl fmt::Display for BuildError {
             ),
             Self::Unfinished(c) => write!(f, "the body is not valid: {c}"),
             Self::Mass { shell, cause } => write!(f, "shell #{shell}: {cause}"),
+            Self::Solid { entity, cause } => write!(f, "solid #{entity}: {cause}"),
+            Self::Area { entity, cause } => write!(f, "area #{entity}: {cause}"),
+            Self::Directrix { entity, cause } => write!(f, "curve #{entity}: {cause}"),
+            Self::Tree { entity, cause } => write!(f, "tree node #{entity}: {cause}"),
             Self::Check(e) => write!(f, "{e}"),
             Self::TableFull(e) => write!(f, "{e}"),
             Self::Cancelled => f.write_str("STEP import cancelled"),
@@ -418,6 +468,179 @@ impl From<TableFull> for BuildError {
         Self::TableFull(e)
     }
 }
+
+/// Why the curves round an area are the bounds of none ([`BuildError::Area`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum AreaFault {
+    /// They bound no region of its plane: the piece named is one of those the curves are made
+    /// into, counted from 0 in the file's order.
+    Curves(CurveRegionsError),
+    /// They bound this many regions apart. An area is connected.
+    Parts(usize),
+}
+
+impl AreaFault {
+    /// The class of the error (01 §5).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Curves(e) => e.kind(),
+            Self::Parts(_) => ErrorKind::Refused,
+        }
+    }
+
+    /// The cause's stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Curves(e) => e.name(),
+            Self::Parts(_) => "step_area_parts",
+        }
+    }
+}
+
+impl fmt::Display for AreaFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Curves(e) => write!(f, "{e}"),
+            Self::Parts(n) => write!(f, "its boundaries bound {n} areas apart"),
+        }
+    }
+}
+
+impl std::error::Error for AreaFault {}
+
+/// Why no disc is swept along a curve ([`BuildError::Directrix`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum DirectrixFault {
+    /// It is neither made of lines and circular arcs nor a spline that is such an arc; or the disc
+    /// is swept along a part of such a spline, whose parameter does not run evenly.
+    Kind,
+    /// It has a corner where this curve of it starts: its direction turns there by this angle, in
+    /// radians.
+    Corner(f64),
+    /// The disc reaches past the centre of this arc of it, of this radius (mm), or up to it in half
+    /// a turn or more: the solid would meet itself there.
+    Tight(f64),
+    /// The parameters that the disc is swept between are not all on it, or are more than a whole
+    /// turn of a circle apart.
+    Outside,
+}
+
+impl DirectrixFault {
+    /// The class of the error (01 §5).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Kind => ErrorKind::Unsupported,
+            Self::Corner(_) | Self::Tight(_) | Self::Outside => ErrorKind::Refused,
+        }
+    }
+
+    /// The cause's stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Kind => "step_directrix_kind",
+            Self::Corner(_) => "step_directrix_corner",
+            Self::Tight(_) => "step_directrix_tight",
+            Self::Outside => "step_directrix_outside",
+        }
+    }
+}
+
+impl fmt::Display for DirectrixFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Kind => f.write_str("a disc is swept along lines and circular arcs only"),
+            Self::Corner(angle) => write!(
+                f,
+                "a disc is not swept round a corner, and it turns by {angle} rad there"
+            ),
+            Self::Tight(radius) => {
+                write!(
+                    f,
+                    "the disc reaches the centre of an arc of radius {radius} mm"
+                )
+            }
+            Self::Outside => f.write_str("the disc is swept past its end"),
+        }
+    }
+}
+
+impl std::error::Error for DirectrixFault {}
+
+/// Why no body is made of a node of a tree ([`BuildError::Tree`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum TreeFault {
+    /// The operation (`BOOLEAN_RESULT`), or the cut of a `BOXED_HALF_SPACE`, is refused or not
+    /// done, or no work is left for a copy. What its cause names is of the bodies it is done on, not
+    /// of the file.
+    Boolean(Box<BooleanError>),
+    /// The solid by faces is not built.
+    Operand(Box<BuildError>),
+    /// The solid by faces is built, with this many findings of the import check: no operation is
+    /// done on a body that is not sound.
+    Unsound(usize),
+    /// The operation has a half space where that leaves what has no end: in a union, or without a
+    /// solid that it is cut from.
+    Unbounded,
+    /// The copy (`SOLID_REPLICA`) cannot be moved to its place.
+    Copy(TransformError),
+    /// The copy is no valid body there.
+    Unfinished(FinishCause),
+    /// The whole tree leaves nothing: a solid less itself, or two apart from each other
+    /// intersected.
+    Empty,
+}
+
+impl TreeFault {
+    /// The class of the error (01 §5).
+    #[must_use]
+    pub fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Boolean(e) => e.kind(),
+            Self::Operand(e) => e.kind(),
+            Self::Copy(e) => e.kind(),
+            Self::Unfinished(_) | Self::Unsound(_) | Self::Unbounded | Self::Empty => {
+                ErrorKind::Refused
+            }
+        }
+    }
+
+    /// The cause's stable name.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Boolean(e) => e.name(),
+            Self::Operand(e) => e.name(),
+            Self::Copy(e) => e.name(),
+            Self::Unfinished(e) => e.name(),
+            Self::Unsound(_) => "step_tree_unsound",
+            Self::Unbounded => "step_tree_unbounded",
+            Self::Empty => "step_tree_empty",
+        }
+    }
+}
+
+impl fmt::Display for TreeFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Boolean(e) => write!(f, "{e}"),
+            Self::Operand(e) => write!(f, "{e}"),
+            Self::Copy(e) => write!(f, "the copy cannot be moved: {e}"),
+            Self::Unfinished(e) => write!(f, "the copy is not valid: {e}"),
+            Self::Unsound(n) => write!(f, "the body of its faces has {n} findings"),
+            Self::Unbounded => f.write_str("a half space leaves what has no end"),
+            Self::Empty => f.write_str("nothing is left of the solid"),
+        }
+    }
+}
+
+impl std::error::Error for TreeFault {}
 
 impl From<P21Error> for BuildError {
     fn from(e: P21Error) -> Self {
@@ -787,6 +1010,45 @@ pub enum Note {
         /// The accuracy its gap recorded, mm.
         accuracy: f64,
     },
+    /// The axis a solid of revolution (a `REVOLVED_AREA_SOLID`, ...) turns its area about is a
+    /// little off the area's plane, as rounded coordinates put it: it was moved into the plane.
+    /// Said where that can move a point of the solid by more than the document's zone.
+    AxisIntoPlane {
+        /// The solid.
+        solid: u64,
+        /// The most a point of the solid is moved by it, mm.
+        by: f64,
+    },
+    /// The angle of a solid of revolution is a little off a whole turn, as a rounded degree puts
+    /// it: the solid is the whole turn, with no slit. Said where the slit, or the overlap, would
+    /// be wider than the document's zone.
+    TurnClosed {
+        /// The solid.
+        solid: u64,
+        /// The angle the file gives, in radians.
+        written: f64,
+        /// The widest that slit would be, mm.
+        by: f64,
+    },
+    /// The import check left something of a solid by its faces undecided that an operation or a copy
+    /// was done on: it is not known to be sound, nor is what was made of it. For a body of its own
+    /// that is in [`Built::findings`].
+    OperandUndecided {
+        /// The solid by faces.
+        solid: u64,
+        /// How many checks were left so.
+        checks: usize,
+    },
+    /// What a disc (`SWEPT_DISK_SOLID`) is swept along is a little off what it can be, as rounded
+    /// numbers put it, and is moved there: a parameter to the end of the curve, or to where the
+    /// circle is whole; and what follows a joint to go on where, and the way, what is before it ends.
+    /// Said where that is farther than the document's zone.
+    DirectrixMoved {
+        /// The solid.
+        solid: u64,
+        /// No point of the solid is moved by more, mm.
+        by: f64,
+    },
     /// The face is narrower than the document's zone (a sliver, the pin's `slivers`): it is
     /// left out, its short edges' vertices made one and each pair of its long edges, certified
     /// within the zone of each other, made one edge, so the faces either side of it meet.
@@ -1132,6 +1394,18 @@ impl scx_brep::Located for Apart {
     }
 }
 
+impl scx_brep::Located for TreeFault {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Boolean(c0) => c0.loci(),
+            Self::Operand(c0) => c0.loci(),
+            Self::Copy(c0) => c0.loci(),
+            Self::Unfinished(c0) => c0.loci(),
+            Self::Unsound(..) | Self::Unbounded | Self::Empty => Vec::new(),
+        }
+    }
+}
+
 impl scx_brep::Located for BuildError {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
@@ -1140,6 +1414,7 @@ impl scx_brep::Located for BuildError {
             Self::Unfinished(c0) => c0.loci(),
             Self::Stitch(c0) => c0.loci(),
             Self::Mass { cause, .. } => cause.loci(),
+            Self::Tree { cause, .. } => cause.loci(),
             Self::Pending { .. }
             | Self::Malformed(..)
             | Self::Geometry { .. }
@@ -1153,6 +1428,9 @@ impl scx_brep::Located for BuildError {
             | Self::Flat { .. }
             | Self::EitherHalf { .. }
             | Self::Folded { .. }
+            | Self::Solid { .. }
+            | Self::Area { .. }
+            | Self::Directrix { .. }
             | Self::Check(..)
             | Self::TableFull(..)
             | Self::Exhausted(..)

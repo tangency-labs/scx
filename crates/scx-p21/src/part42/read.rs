@@ -78,6 +78,8 @@ use crate::error::{Counted, EntityCause, InvalidValue, Limit, P21Error, Unsuppor
 use crate::exchange::{Exchange, Instance, Param};
 use crate::units::Units;
 
+mod solid;
+
 /// A result whose error is a [`P21Error`].
 type Result<T> = core::result::Result<T, P21Error>;
 

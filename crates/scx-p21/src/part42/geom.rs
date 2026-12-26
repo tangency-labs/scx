@@ -466,3 +466,167 @@ pub enum Surface {
         transformation: Operator,
     },
 }
+
+/// A solid that a file gives by its construction, not by its faces: a primitive of ISO 10303-42,
+/// a plane area swept along a line or round an axis, or the solid of a tree.
+///
+/// Sizes are above zero and in millimetres, angles in radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Solid {
+    /// `BLOCK`: a corner at the location of `position`, the sides along its axes, in their
+    /// directions.
+    Block {
+        /// `position`.
+        position: Placement,
+        /// `x`, `y` and `z`.
+        size: [f64; 3],
+    },
+    /// `RIGHT_CIRCULAR_CYLINDER`: from the disc about the location of `position` along its axis.
+    Cylinder {
+        /// `position`.
+        position: Axis1,
+        /// `height`.
+        height: f64,
+        /// `radius`.
+        radius: f64,
+    },
+    /// `RIGHT_CIRCULAR_CONE`: the end of `radius` (zero: the apex) is at the location of
+    /// `position`, and the cone widens from there *against* its axis, to the base.
+    Cone {
+        /// `position`.
+        position: Axis1,
+        /// `height`, from the one end to the other.
+        height: f64,
+        /// `radius`, that of the narrow end: zero or above.
+        radius: f64,
+        /// `semi_angle`, between the axis and the wall: from zero (with a radius) to below π/2.
+        semi_angle: f64,
+    },
+    /// `SPHERE`.
+    Sphere {
+        /// `radius`.
+        radius: f64,
+        /// `centre`.
+        centre: P3,
+    },
+    /// `TORUS`: about the axis of `position`, the centre of its tube in the plane square to that
+    /// through the location.
+    Torus {
+        /// `position`.
+        position: Axis1,
+        /// `major_radius`, above the other.
+        major_radius: f64,
+        /// `minor_radius`, that of the tube.
+        minor_radius: f64,
+    },
+    /// `RIGHT_ANGULAR_WEDGE`: the [`Solid::Block`] of the same sizes, cut by a plane along z so
+    /// that it is `ltx` long in x at y = `y`, from x = 0.
+    Wedge {
+        /// `position`.
+        position: Placement,
+        /// `x`, `y` and `z`.
+        size: [f64; 3],
+        /// `ltx`: from zero to below `x`.
+        ltx: f64,
+    },
+    /// `EXTRUDED_AREA_SOLID` and `EXTRUDED_FACE_SOLID`: a plane area swept along a line.
+    Extruded {
+        /// The area.
+        swept: Swept,
+        /// `extruded_direction` as written (not normalised).
+        direction: P3,
+        /// `depth`: how far the area is moved, along that direction and not square to its plane.
+        depth: f64,
+    },
+    /// `REVOLVED_AREA_SOLID` and `REVOLVED_FACE_SOLID`: a plane area turned about an axis in its
+    /// plane.
+    Revolved {
+        /// The area.
+        swept: Swept,
+        /// `axis`: the area turns right-handed about its direction.
+        axis: Axis1,
+        /// `angle`: from above zero to 2π, exactly that for the whole turn.
+        angle: f64,
+        /// `angle` as the file gives it: a hair from 2π where its rounded degree makes it so and
+        /// the whole turn is read, else the same.
+        written: f64,
+    },
+    /// `SWEPT_DISK_SOLID`: a disc, or a ring, moved along a curve that its centre is on and that it
+    /// is square to.
+    SweptDisk {
+        /// `directrix`, the curve (entity id).
+        directrix: u64,
+        /// `radius`.
+        radius: f64,
+        /// `inner_radius`, below the other, of a ring.
+        inner_radius: Option<f64>,
+        /// `start_param` and `end_param`, the one below the other: the parameters of the directrix
+        /// that the centre is moved between, as the file writes them. On a conic they are angles in
+        /// the unit of the file.
+        span: [f64; 2],
+    },
+    /// `CSG_SOLID`: what the root of a tree is.
+    Csg {
+        /// `tree_root_expression` (entity id): a primitive, one of the above or one that is not
+        /// read, or a `BOOLEAN_RESULT`.
+        root: u64,
+    },
+    /// `SOLID_REPLICA`: a copy of a solid, moved, turned, mirrored or scaled. It may be of another
+    /// copy.
+    Replica {
+        /// `parent_solid` (entity id).
+        parent: u64,
+        /// `transformation`.
+        transformation: Operator,
+    },
+    /// `HALF_SPACE_SOLID`: all that is on one side of a surface. No body by itself, only an operand;
+    /// but in a box, a `BOXED_HALF_SPACE`, it ends.
+    HalfSpace {
+        /// `base_surface` (entity id).
+        base: u64,
+        /// `agreement_flag`: whether the surface's normal points away from the half space.
+        agreement: bool,
+        /// `enclosure`, of a `BOXED_HALF_SPACE`.
+        enclosure: Option<BoxDomain>,
+    },
+    /// `BOOLEAN_RESULT`: what two operands (entity ids) give, each a solid of any kind, another
+    /// `BOOLEAN_RESULT` or a half space.
+    Boolean {
+        /// `operator`.
+        operator: SolidOperator,
+        /// `first_operand`.
+        first: u64,
+        /// `second_operand`.
+        second: u64,
+    },
+}
+
+/// `BOX_DOMAIN`: a box along the axes of the representation it stands in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxDomain {
+    /// `corner`: its least x, y and z.
+    pub corner: P3,
+    /// `xlength`, `ylength` and `zlength`.
+    pub size: P3,
+}
+
+/// The `boolean_operator` of a `BOOLEAN_RESULT`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SolidOperator {
+    /// `.UNION.`: what is in either operand.
+    Union,
+    /// `.INTERSECTION.`: what is in both.
+    Intersection,
+    /// `.DIFFERENCE.`: what is in the first and not in the second.
+    Difference,
+}
+
+/// What a solid is swept from (entity ids).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Swept {
+    /// The `CURVE_BOUNDED_SURFACE` that a `SWEPT_AREA_SOLID` names.
+    Area(u64),
+    /// The `FACE_SURFACE` that a `SWEPT_FACE_SOLID` names.
+    Face(u64),
+}

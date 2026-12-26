@@ -16,7 +16,7 @@ use scx_p21::product::Operator;
 
 use super::swept::{vector_mm, wound};
 use super::trims::runs_as_made;
-use super::{NotMade, curve, curve_err, edge_curve, point};
+use super::{NotMade, curve, curve_err, edge_curve, point, vec};
 use crate::import::GeomCause;
 
 /// A piece of a curve, run from the start of its range to the end.
@@ -366,6 +366,11 @@ fn piece(curve: Curve, lo: f64, hi: f64) -> Result<CurvePiece, NotMade> {
         Some(range) if lo < hi => Ok(CurvePiece { curve, range }),
         _ => Err(NotMade::Bad(GeomCause::Unbounded)),
     }
+}
+
+/// How much of the parameter of a `LINE` along `vector` one of that of the line made of it is.
+pub(crate) fn along_line(vector: &geom::Vector) -> Option<f64> {
+    Some(vec(vector.orientation).length() / vector_mm(vector)?.length())
 }
 
 /// The piece of the edge on `c` between the points of its vertices, `up` its `same_sense`,

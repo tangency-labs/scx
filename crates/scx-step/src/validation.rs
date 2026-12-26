@@ -47,7 +47,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath::{cbrt, powi};
 use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
-use scx_p21::product::representation_params;
+use scx_p21::product::{BodyKind, body_kind, representation_params};
 use scx_p21::units::{UnitKind, length_mm, listed};
 
 use crate::units::scaled;
@@ -78,7 +78,8 @@ pub(crate) use numbers::{Gathered, Numbers, Says, decomposition};
 /// The name every geometric validation property carries.
 const NAME: &str = "geometric validation property";
 
-/// The items a file lists as solids; every other body item (a surface model, a shell of one, a
+/// The items a file lists as solids, beside those it gives by their construction
+/// ([`BodyKind::is_constructed`]); every other body item (a surface model, a shell of one, a
 /// tessellated shell) is a sheet, whose figures are the independent surface's (the pin's
 /// `SOLID_ITEMS`).
 const SOLID_ITEMS: [&str; 4] = [
@@ -679,9 +680,10 @@ impl Sum {
 /// Whether body item `#item` is a solid; every other is a sheet.
 fn solid(ex: &Exchange, item: u64) -> bool {
     ex.get(item).is_some_and(|e| {
-        e.records()
-            .iter()
-            .any(|r| SOLID_ITEMS.contains(&r.name.as_str()))
+        e.records().iter().any(|r| {
+            SOLID_ITEMS.contains(&r.name.as_str())
+                || body_kind(&r.name).is_some_and(BodyKind::is_constructed)
+        })
     })
 }
 
