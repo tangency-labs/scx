@@ -158,10 +158,22 @@ pub(super) fn slide(
     chamfers: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    let [id, rest @ ..] = ids else {
-        return Ok(None);
-    };
-    let Some(f) = b.face(*id) else {
+    // A picked toroidal rim can share a translation with its cap. Let
+    // the caps prove which rounds they carry before checking the pick.
+    // Seeding the moving set with a rim would skip its recognition.
+    // A normal offset of the torus is not a translation.
+    let rigid = ids.len() > 1
+        && chamfers.is_empty()
+        && matches!(request, Request::Motion(Motion::Translate(_)));
+    let caps = ids.iter().filter(|&&id| {
+        !rigid
+            || !matches!(
+                b.face(id).map(scx_brep::Face::surface),
+                Some(Surface::Torus(_))
+            )
+    });
+    let mut rest = caps.clone();
+    let Some(f) = rest.next().and_then(|&id| b.face(id)) else {
         return Ok(None);
     };
     let Surface::Plane(p) = f.surface() else {
@@ -188,14 +200,12 @@ pub(super) fn slide(
     }
     // A group of parallel caps can share one translation and a single
     // collision proof. Mixed directions need the general local operator.
-    if rest
-        .iter()
-        .any(|&other| b.face(other).and_then(outward) != Some(n))
-    {
+    if rest.any(|&other| b.face(other).and_then(outward) != Some(n)) {
         return Ok(None);
     }
-    let mut moving = ids.iter().copied().collect::<BTreeSet<_>>();
-    for id in ids {
+    let mut moving = caps.clone().copied().collect::<BTreeSet<_>>();
+    let named = moving.len() != ids.len();
+    for id in caps {
         let Some(f) = b.face(*id) else {
             return Ok(None);
         };
@@ -237,6 +247,9 @@ pub(super) fn slide(
                 moving.insert(member);
             }
         }
+    }
+    if named && !ids.iter().all(|id| moving.contains(id)) {
+        return Ok(None);
     }
     if moving.len() == 1 && matches!(request, Request::Supports(_)) {
         return Ok(None);
