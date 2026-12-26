@@ -17,7 +17,9 @@ inversion when the box's lower distance strictly exceeds the witness
 upper bound plus the coincidence zone. Each box already includes the
 trimmed face and its accuracy-expanded rim. This cannot dismiss the
 witness's own face. Ties and missing boxes take the existing checks.
-The second pass charges a unit per face even when it avoids inversion.
+When this larger radius fits the final tree cutoff, verification reuses
+the first pass's candidates in face ID order. Otherwise it scans the full
+list. It charges one unit per face visited even when it avoids inversion.
 
 The STEP reader belongs higher in the workspace layers. Resolve assembly placement and units before querying. The adapter rechecks orientation when the source skipped it and rejects sheets, wires, unbounded bodies and faces that do not separate solid from void. The caller must establish geometric validity including absence of self-intersections.
 
