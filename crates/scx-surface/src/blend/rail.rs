@@ -2679,6 +2679,7 @@ impl Blend {
             .enumerate()
             .filter_map(|(i, n)| n.filter(|&(_, crease)| crease).map(|(k, _)| (i, k)))
             .collect();
+        let speed = self.spine().jet::<1>(t, side).d[0].length();
         let rate = |x: [f64; 4], pieces: [Approach; 4]| -> Option<ReadRate> {
             let (_, columns) = station::linearised(self, t, x, pieces, side)?;
             let ft = station::drift(self, t, x, pieces, side)?;
@@ -2688,12 +2689,17 @@ impl Blend {
                     -row.iter().zip(&ft).map(|(a, b)| a * b).sum::<f64>()
                 })
             });
-            let mut terms = ft.map(f64::abs);
-            for (column, d) in columns.iter().zip(dx) {
-                for (m, c) in terms.iter_mut().zip(column) {
-                    *m += (c * d).abs();
-                }
-            }
+            // each entry's rounding is its evaluation's, which an entry that is zero keeps: a
+            // centre's row carries its column's length, the plane's row that times the spine's
+            // speed. Feet running along the line (row PF9706) have a rate of zero there, summed
+            // from entries that are each zero to that rounding
+            let off_plane = |c: &[f64; 4]| Vec3::new(c[0], c[1], c[2]).length();
+            let moved = columns
+                .iter()
+                .zip(dx)
+                .map(|(c, d)| off_plane(c) * d.abs())
+                .fold(off_plane(&ft), |sum, m| sum + m);
+            let terms = [moved, moved, moved, ft[3].abs() + speed * moved];
             let rounding = inv.map(|row| {
                 RATE_ROUNDING
                     * row
