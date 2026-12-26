@@ -9027,3 +9027,21 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (0b976da3bc, every fix on, run): the other way about at both slopes, and its check finds nothing. Of 144 requests on this block and a notch, those with the round unscaled are right; at 1.001, 1.004 and 1.1 it takes either ruling, in some requests one at each end; at 0.999 most are refused, `Status(1001)`.
 - scx (PF9517): right in all of these, Full clean. Main before it took a line midway between the two.
 - Row: none (scx right). Evidence: crates/scx-offset/tests/rail.rs.
+
+### `bevel-back-off-a-bore-refused`
+
+**solidcore refuses to move a bevel back off a through bore it had cut, and to close it on any bore.**
+- Input: a block 10 x 10 x 4 with a bore of radius 1 along z at (8.9, 5), so 0.1 of stock beside the top edge over x = 10; that edge chamfered by 0.25; the bevel moved outward to the widths 0.1 (contact), 0.099, 0.05, 0 and past the edge. The bore through, or blind 2 deep.
+- Truth: the bored block less 5 w^2 for a width w up to 0.1.
+- solidcore (pin 0b976da3bc, every fix on, run): through bore, refused at all five, `Status(1043)` at contact and `Status(1001)` after. Blind bore: right at 0.099 and 0.05, refused at contact, at 0 and past the edge ("loop gap larger than tolerance"). Without a bore it is right down to 0.
+- scx builds them all, in one step or stopping at the contact.
+- Row: PF9573. Evidence: crates/scx-offset/tests/direct/vanish.rs.
+
+### `bevel-moved-out-between-two-bores-stands-over-the-top`
+
+**A bevel moved out between two bores that overlap lifts the web between them above the top face.**
+- Input: the block 10 x 10 x 4 with bores of radius 1 at (8.9, 5) and (8.9, 5.5); the top edge over x = 10 chamfered by 0.25; the bevel moved outward to the width 0.13, 0.11 or 0.105.
+- Truth: from the width 0.1318 down the tip of the web between the bores reaches the top, and the top has an island there: ten faces.
+- solidcore (pin 0b976da3bc, every fix on, run): nine faces. The web's tip runs on up to the bevel's plane, 0.022 over the top at 0.11. Too much by 7.0e-9, 1.48e-5 and 2.86e-5 mm3, which is the tip's volume over the top; every check passes.
+- scx gives the same body, Full clean, without a warning. A chamfer made at those widths is right in scx, with the ten faces.
+- Row: PF9669. Seen on PR #595. Evidence: the volumes above, by an integral over the web.
