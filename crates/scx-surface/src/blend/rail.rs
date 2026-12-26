@@ -3030,7 +3030,9 @@ impl Blend {
     /// ([`Blend::feet_from`]), with no proof: the knot of the pin's sampled trace as its
     /// `blend::fillet_solver` solves it, for the trace the caller samples (row PF3872). The
     /// feet are the same values as [`Blend::station_from`]'s from the same seed, wherever that
-    /// one answers; [`Blend::knot_station`] proves them where a station is needed.
+    /// one answers and Newton's first stop lies in the box proved there (where it does not, the
+    /// station's Newton runs on to the root); [`Blend::knot_station`] proves them where a
+    /// station is needed.
     ///
     /// # Errors
     ///
@@ -3230,8 +3232,9 @@ impl Blend {
     }
 
     /// The proved station of the knot `k`: its own, or for a knot solved by Newton alone
-    /// ([`Blend::rail_knot_sampled_from`]) [`Blend::station_from`] from the same seed, so the
-    /// same values, bit for bit, the proof added.
+    /// ([`Blend::rail_knot_sampled_from`]) [`Blend::station_from`] from the same seed: the
+    /// same values, bit for bit, the proof added, except where Newton stopped outside the box
+    /// proved there and the station ran on to the same root.
     ///
     /// # Errors
     ///

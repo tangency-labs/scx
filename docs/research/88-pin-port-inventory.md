@@ -171107,3 +171107,13 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+## PF10069 as built (12-26): a station's feet lie in the box it proves
+
+- **Before:** a blend station's Newton stops at the first step that is not shorter than the one before. From rails with the feet's heights right and their angles a little off, the second step moves the heights back as far as the first moved them off, so it stopped there: two cones and a ball of 50 gave feet 3.1e-3 mm off. `bound` said so, but the feet lay outside the station's own `proved` box (issue #718).
+- **Now** (`station::proved_from`, #725): where the feet lie outside the box, Newton runs on from them until its residual no longer falls, at most 40 steps, and the station is read and proved again there. It is taken where its bound is smaller and its box lies in the region the first proof has only one root in, so it is the same root. Otherwise the first station stays.
+- **Against main**, 400,000 stations drawn over planes, cylinders, cones (feet down to 1e-7 of the way from the apex), spheres, tori (balls down to 1e-7 of the tube's radius) and nets (feet on and beside knot lines), balls from 0.03 to 316 mm, starts from 1e-6 to 0.6 of the ball off: 1,084 stations had feet outside their box. 1,081 of them run on, each to a smaller bound; 3 stay, coarse and with a bound that says so. The other 363,291 are the same to the bit, and the same 34,110 are refused.
+- Not done: the stations without a proof (`feet_from`, `feet_on_side`) stop as before and return what is left as `residual`.
+- solidcore's station (`gn_solve_station`) is sampled, and settles on a residual within a tolerance and a small step, so it has no such stop.
+- Test: `station::tests::a_station_runs_on_to_the_feet_it_proves`.
+- sampled: none. retries: none; the second proof is of a point nearer the same root, after a proof that held. slow-downs: 0.4 % more instructions over 200,000 of those stations, all of it in the comparison and the stations proved twice.
