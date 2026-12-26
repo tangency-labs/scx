@@ -38,7 +38,7 @@ use scx_surface::Surface;
 use super::{Plan, Primitive};
 use crate::assemble::Assembled;
 use crate::geom::{Recognize, surface};
-use crate::import::{BuildError, Built, TreeFault};
+use crate::import::{BuildError, Built, Note, TreeFault};
 use crate::products;
 use crate::units::Resolved;
 use crate::{ClosedModels, ImportedBody, ShellPlan, SolidOrSheet, skeleton};
@@ -52,7 +52,8 @@ pub const MAX_TREE_DEPTH: usize = 1_000;
 /// budget leaves as much. 5,000 holes drilled one after another take half of it.
 pub const MAX_TREE_WORK: u64 = 200_000_000;
 /// Most nodes of a file's trees that are read again for a further tree, after the first read of
-/// each, with the faces of those given by faces.
+/// each; with the faces of a shell and the curves and edges round an area that are listed again for
+/// a further solid, of the same tree too.
 const MAX_AGAIN: usize = 1_000_000;
 
 /// The nodes of a tree, each after those it is made of: the last is the solid.
@@ -110,21 +111,35 @@ impl What {
 #[derive(Default)]
 pub(crate) struct Met {
     nodes: BTreeSet<u64>,
+    /// The shells and the areas that solids were made of.
+    lists: BTreeSet<u64>,
     again: usize,
 }
 
 impl Met {
-    /// Counts the node `#id` of the solid `#of`, before it is read: whether it was read before.
-    fn count(&mut self, id: u64, of: u64) -> Result<bool, P21Error> {
-        if self.nodes.insert(id) {
-            return Ok(false);
+    /// Counts the node `#id` of the solid `#of`, before it is read.
+    fn count(&mut self, id: u64, of: u64) -> Result<(), P21Error> {
+        let first = self.nodes.insert(id);
+        self.add(usize::from(!first), of)
+    }
+
+    /// Counts the shell or the area `#id`, which a node of the solid `#of` holds `length` entries of.
+    fn hold(&mut self, id: u64, length: usize, of: u64) -> Result<(), P21Error> {
+        let first = self.lists.insert(id);
+        self.add(if first { 0 } else { length }, of)
+    }
+
+    /// Counts what was read `again` for the solid `#of`.
+    fn add(&mut self, again: usize, of: u64) -> Result<(), P21Error> {
+        if again == 0 {
+            return Ok(());
         }
-        self.again = self.again.saturating_add(1);
+        self.again = self.again.saturating_add(again);
         if self.again > MAX_AGAIN {
             let limit = MAX_AGAIN;
             return Err(Limit::TooManyInstances { id: of, limit }.into());
         }
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -199,11 +214,10 @@ fn nodes(ex: &Exchange, id: u64, context: &Resolved, met: &mut Met) -> Result<Tr
             }
             None => placed.insert(node, None),
         };
-        let again = met.count(node, id)?;
+        met.count(node, id)?;
         let made = if let Some(shells) = shells(ex, node)? {
-            if again {
-                let faces = shells.iter().map(|s| s.faces.len()).sum::<usize>();
-                met.again = met.again.saturating_add(faces);
+            for shell in &shells {
+                met.hold(shell.entity, shell.faces.len(), id)?;
             }
             What::Shells(shells)
         } else {
@@ -239,7 +253,13 @@ fn nodes(ex: &Exchange, id: u64, context: &Resolved, met: &mut Met) -> Result<Tr
                     steps.extend([Step::Read(second), Step::Read(first)]);
                     continue;
                 }
-                solid => What::Solid(super::planned(ex, node, &solid, &mut reader, context)?),
+                solid => {
+                    let plan = super::planned(ex, node, &solid, &mut reader, context)?;
+                    if let Plan::Extruded(area, _) | Plan::Revolved(area, ..) = &plan {
+                        met.hold(area.entity, area.listed(), id)?;
+                    }
+                    What::Solid(plan)
+                }
             }
         };
         let place = tree.add(node, made);
@@ -513,6 +533,7 @@ pub(super) fn build(
 }
 
 /// The body of `solid`, one by its faces, which an operation can only be done on where it is sound.
+/// Where the check does not know, it is done and [`Note::OperandUndecided`] says so.
 fn faces(
     ex: &Exchange,
     solid: &ImportedBody,
@@ -532,6 +553,11 @@ fn faces(
     parts.recognized.extend(built.recognized);
     parts.raised.extend(built.raised);
     parts.notes.extend(built.notes);
+    let checks = built.findings.undecided.len();
+    if checks > 0 {
+        let solid = solid.entity;
+        parts.notes.push(Note::OperandUndecided { solid, checks });
+    }
     Ok(built.body)
 }
 
@@ -701,10 +727,45 @@ fn of_boolean(node: u64, cause: BooleanError) -> BuildError {
 #[cfg(test)]
 mod tests {
     use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_check::Undecided;
     use scx_num::budget::Stop;
 
     use super::super::primitive;
     use super::*;
+    use crate::write::{Body, WriteOptions, write_bodies};
+
+    /// What the check of a solid by its faces leaves undecided is said of what is made of that. The
+    /// solid is sound here, and the build that is handed in leaves one check open.
+    #[test]
+    fn an_operand_left_undecided_is_said() {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let at = Primitive::Block(Frame::WORLD, [1.0, 2.0, 3.0]);
+        let block = primitive(at, &mut cx).unwrap();
+        let listed = [Body::new("block", &block)];
+        let file = write_bodies("part", &listed, &WriteOptions::default(), &mut cx).unwrap();
+        let ex = scx_p21::parse(&file.into_parts().0.text).unwrap().exchange;
+        let read = crate::read(&ex, &crate::ReadOptions::default()).unwrap();
+        let solid = &read.bodies[0];
+        let sound: ByFaces = |ex, body, cx, _| crate::build(ex, body, cx);
+        let open: ByFaces = |ex, body, cx, _| {
+            let mut built = crate::build(ex, body, cx)?;
+            let edge = built.body.edges().next().unwrap().id();
+            let left = Undecided::NotFinite { edge, face: None };
+            built.findings.undecided.push(left);
+            Ok(built)
+        };
+        let mut notes = |by_faces| {
+            let mut parts = Assembled::default();
+            let work = &mut Budget::unlimited();
+            faces(&ex, solid, by_faces, &mut parts, &mut cx, work).unwrap();
+            parts.notes
+        };
+        assert_eq!(notes(sound), []);
+        let (solid, checks) = (solid.entity, 1);
+        assert_eq!(notes(open), [Note::OperandUndecided { solid, checks }]);
+    }
 
     /// The operations of a tree end at their own limit too, whatever the build's budget is, and
     /// what they do counts for both.

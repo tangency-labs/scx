@@ -195,6 +195,11 @@ fn too_many(id: u64, what: Counted, count: usize, limit: usize) -> P21Error {
 }
 
 impl Area {
+    /// How many curves and edges are listed to bound it.
+    pub(super) const fn listed(&self) -> usize {
+        self.bounds.len()
+    }
+
     /// How far `depth` along `direction` moves the area. `None` where that is along its plane, or
     /// the direction has no length.
     pub(super) fn moved(&self, direction: [f64; 3], depth: f64) -> Option<Vec3> {
@@ -277,9 +282,11 @@ impl Area {
     ) -> Result<CurveRegion, BuildError> {
         let pieces = curves::pieces(ex, context, &self.bounds, cx, work)?;
         let zone = cx.doc.resolution().zone().mm();
-        // As the regions join them: in whatever order they stand. No more loops than pieces.
-        if pieces.len() > MAX_LOOPS {
-            let loops = curves::loops(&pieces, zone);
+        // As the regions join them: in whatever order they stand, each from knot to knot. No more
+        // loops than those.
+        let parts: Vec<_> = pieces.iter().flat_map(curves::between_knots).collect();
+        if parts.len() > MAX_LOOPS {
+            let loops = curves::loops(&parts, zone);
             if loops > MAX_LOOPS {
                 return Err(too_many(self.entity, Counted::Bounds, loops, MAX_LOOPS).into());
             }

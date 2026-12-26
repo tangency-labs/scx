@@ -79,6 +79,26 @@ fn what_a_skipped_tree_is_done_on() {
     }
 }
 
+/// So is one that is written as a complex instance, whose first record is of no body, and what that
+/// is made of.
+#[test]
+fn a_skipped_tree_is_done_on_a_complex_instance() {
+    let records = "#41=CSG_SOLID('',#42);
+#42=BOOLEAN_RESULT('',.DIFFERENCE.,#44,#51);
+#44=(GEOMETRIC_REPRESENTATION_ITEM()MANIFOLD_SOLID_BREP(#201)REPRESENTATION_ITEM('')SOLID_MODEL());
+#51=ELLIPSOID('',#30,5.,5.,5.);\n";
+    let by_faces = faceted("MANIFOLD_SOLID_BREP", 200, PLAIN, [0.0; 3], [1.0, 2.0, 3.0]);
+    let by_faces = by_faces.replace("#200=MANIFOLD_SOLID_BREP('',#201);", "");
+    let good = format!("#40={BLOCK};\n");
+    let records = format!("{}{records}{by_faces}{good}", PLAIN.records());
+    let got = read(&part(Unit::Mm, "#40,#41", &records));
+    let built: Vec<_> = got.built.iter().map(|b| b.entity).collect();
+    assert_eq!(built, [40]);
+    let skipped: Vec<_> = got.read.skipped.iter().map(|s| s.entity).collect();
+    assert_eq!(skipped, [41]);
+    assert_eq!(unused(&got.read.report), []);
+}
+
 /// A half space is no body, and neither is what an operation gives: one that a file lists by itself
 /// is in the report, for all that it is made of.
 #[test]

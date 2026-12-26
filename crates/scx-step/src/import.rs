@@ -959,6 +959,15 @@ pub enum Note {
         /// The widest that slit would be, mm.
         by: f64,
     },
+    /// The import check left something of a solid by its faces undecided that an operation or a copy
+    /// was done on: it is not known to be sound, nor is what was made of it. For a body of its own
+    /// that is in [`Built::findings`].
+    OperandUndecided {
+        /// The solid by faces.
+        solid: u64,
+        /// How many checks were left so.
+        checks: usize,
+    },
     /// The face is narrower than the document's zone (a sliver, the pin's `slivers`): it is
     /// left out, its short edges' vertices made one and each pair of its long edges, certified
     /// within the zone of each other, made one edge, so the faces either side of it meet.

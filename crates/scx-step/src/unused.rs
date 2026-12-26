@@ -638,7 +638,8 @@ impl<'a> Kinds<'a> {
             OPERATIONS.into_iter().find_map(|k| e.record(k))
         });
         let by_faces = |id: &u64| {
-            let kind = ex.get(*id).and_then(|e| body_kind(e.name()));
+            let mut names = ex.get(*id).into_iter().flat_map(Instance::records);
+            let kind = names.find_map(|r| body_kind(&r.name));
             kind.is_some_and(|k| !k.is_constructed())
         };
         let operands = nodes.flatten().filter_map(Param::as_ref_id);
