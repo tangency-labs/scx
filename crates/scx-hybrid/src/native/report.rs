@@ -5,13 +5,15 @@ use super::{
     Aabb, BrepSolid, Budget, Entity, Error, FaceId, Interval, Length, NativeSolid, Point3, Stop,
 };
 
-use scx_brep::{Face, UseGeom};
-use scx_num::domain::{ParamDomain, UvDomain};
+use scx_brep::{EdgeShape, Face, UseGeom};
+use scx_curve::Curve2;
+use scx_num::{
+    domain::{ParamDomain, UvDomain},
+    extent2d::Extent2d,
+};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
-// UseGeom::stays compares both ends of an angle line exactly at arc
-// breaks, including a meridian at either pole of the sphere.
 fn contained(trim: &UseGeom, domain: UvDomain) -> bool {
     [(ParamAxis::U, domain.u), (ParamAxis::V, domain.v)]
         .into_iter()
@@ -25,16 +27,67 @@ fn contained(trim: &UseGeom, domain: UvDomain) -> bool {
         })
 }
 
+// A tilted sphere can carry a collapsed pole just beyond its chart.
+// Do not let a lone seam crossing the pole establish that convention.
+// Require the collapsed edge itself at a constant latitude beyond the
+// same pole, and prove the image of the entire extra strip fits inside
+// the unpadded surface box at every longitude.
+fn covered_pole(face: Face<'_>, end: f64, above: bool) -> bool {
+    let mut extra = 0_f64;
+    let mut collapsed = false;
+    for u in face.uses() {
+        let trim = u.geom();
+        if trim.overrun(ParamAxis::V, end, above, 0.).is_some() {
+            continue;
+        }
+        // Limit the search to a rounding-scale strip. The size of an
+        // overrun alone is never a proof of containment.
+        let Some(bound) = trim.overrun(ParamAxis::V, end, above, 8. * f64::EPSILON) else {
+            return false;
+        };
+        extra = extra.max(bound);
+        if matches!(u.edge().shape(), EdgeShape::Collapsed)
+            && let UseGeom::Pcurve {
+                curve: Curve2::Line(line),
+                ..
+            } = trim
+            && line.direction().y == 0.
+            && (if above {
+                line.origin().y < end
+            } else {
+                line.origin().y > end
+            })
+        {
+            collapsed = true;
+        }
+    }
+    if extra == 0. {
+        return true;
+    }
+    let (lo, hi) = if above {
+        (-extra, 0.)
+    } else {
+        (1., (1. + extra).next_up())
+    };
+    collapsed
+        && Extent2d::from_bounds(0., lo, 1., hi)
+            .and_then(|uv| face.surface().box_over(uv))
+            .zip(face.surface_box())
+            .is_some_and(|(band, original)| band.is_contained_by(&original, 0.))
+}
+
 // A trim may cross a bounded end between the samples used by finish.
 // The clipped UV box then misses part of the face. Neither a nearest
 // point nor the sign from region classification is reliable there.
 pub(super) fn covers_trim(face: Face<'_>) -> bool {
-    let support = face.surface();
-    if !matches!(support, Surface::Procedural(_) | Surface::Sphere(_)) {
-        return true;
+    match face.surface() {
+        Surface::Sphere(_) => covered_pole(face, 0., true) && covered_pole(face, 1., false),
+        Surface::Procedural(_) => {
+            let domain = face.surface().domain();
+            face.uses().all(|u| contained(u.geom(), domain))
+        }
+        _ => true,
     }
-    let domain = support.domain();
-    face.uses().all(|u| contained(u.geom(), domain))
 }
 
 /// What prevented a numerical signed distance in this snapshot.
@@ -249,15 +302,11 @@ impl BrepSolid {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_curve::{AngleAxis, AngleLine2, Curve2, arcs::Arcs};
+    use scx_curve::{AngleAxis, AngleLine2, arcs::Arcs};
     use scx_num::{extent1d::Extent1d, frame::Sense, math::HALF_PI};
 
     #[test]
     fn angular_rounding_must_not_hide_pole_overrun() -> Result<(), Error> {
-        let domain = UvDomain::new(
-            ParamDomain::periodic(1., 0.).ok_or(Error::Invalid)?,
-            ParamDomain::Bounded(Extent1d::new(0., 1.).ok_or(Error::Invalid)?),
-        );
         let step = f64::EPSILON / 4.;
         for sense in [Sense::Forward, Sense::Reversed] {
             let pole = sense.sign() * HALF_PI;
@@ -269,7 +318,8 @@ mod tests {
                     curve: Curve2::AngleLine(line),
                     interval: Extent1d::new(-1., end).ok_or(Error::Invalid)?,
                 };
-                Ok(contained(&trim, domain))
+                Ok(trim.overrun(ParamAxis::V, 0., true, 0.).is_some()
+                    && trim.overrun(ParamAxis::V, 1., false, 0.).is_some())
             };
             assert!(!inside(step)?);
             assert!(inside(-step)?);
