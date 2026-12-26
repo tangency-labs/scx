@@ -5154,12 +5154,31 @@ impl Work<'_, '_> {
             } else {
                 return None;
             };
-            let side = Self::arc_direction(arc, v, axis)?;
-            if normal.dot(side).abs() > SAME_DIRECTION {
-                return None;
-            }
+            let way = *axis.cross(normal).normalized()?;
+            let side = self.rail_side(arc, v, old.frame().origin(), axis, way)?;
             Some((rail.id(), at, side))
         })
+    }
+
+    /// Orient the analytic tangent at a ruling. The parameter of the
+    /// trimmed arc carries the rounding of the end point divided by the
+    /// radius. Use it only for the sense of travel. Test the end against
+    /// the radial plane of the ruling in model units, like the wall gap.
+    fn rail_side(
+        &self,
+        arc: scx_brep::Edge<'_>,
+        v: VertexId,
+        center: Point3,
+        axis: Vec3,
+        way: Vec3,
+    ) -> Option<Vec3> {
+        let point = self.body.vertex(v)?.point();
+        if (point - center).dot(way).abs() > self.tol {
+            return None;
+        }
+        let tangent = Self::arc_direction(arc, v, axis)?;
+        let along = tangent.dot(way);
+        (along.abs() > SQUARE).then_some(if along > 0.0 { way } else { -way })
     }
 
     /// A replacement cylinder cut by a leaning wall at a fixed end. The wall used
@@ -5175,7 +5194,7 @@ impl Work<'_, '_> {
             else {
                 return None;
             };
-            let (_, before) = flip::plane(self.body.face(wall)?.surface())?;
+            let (origin, before) = flip::plane(self.body.face(wall)?.surface())?;
             let (_, after) = flip::plane(self.new.get(&wall)?)?;
             let axis = new.frame().z().as_vec();
             if axis.cross(old.frame().z().as_vec()).length() > SAME_DIRECTION
@@ -5184,21 +5203,19 @@ impl Work<'_, '_> {
                 return None;
             }
             let way = *axis.cross(after).normalized()?;
-            if way.dot(before).abs() > SAME_DIRECTION {
+            let height = (old.frame().origin() - origin).dot(before).abs();
+            if axis.dot(before).abs() > SAME_DIRECTION
+                || way.dot(before).abs() > SAME_DIRECTION
+                || (height - old.radius().mm()).abs() > self.tol
+            {
                 return None;
             }
             let arc = vx.edges().find(|e| {
                 e.fins().any(|f| f.face == round)
                     && e.fins().any(|f| !self.new.contains_key(&f.face))
             })?;
-            let tangent = Self::arc_direction(arc, v, axis)?;
-            if tangent.cross(way).length() > SAME_DIRECTION {
-                return None;
-            }
-            Some((
-                new.frame().origin(),
-                if tangent.dot(way) > 0.0 { way } else { -way },
-            ))
+            let side = self.rail_side(arc, v, old.frame().origin(), axis, way)?;
+            Some((new.frame().origin(), side))
         })
     }
 
