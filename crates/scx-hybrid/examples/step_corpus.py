@@ -32,14 +32,32 @@ def files(path):
 
 
 def parse(text, count, *, partial=False):
-    header, *lines = text.splitlines()
+    lines = iter(text.splitlines())
+    notes, raised = [], []
+    for header in lines:
+        if header.startswith("note\t"):
+            _, body, note = header.split("\t", 2)
+            notes.append(dict(body=int(body), note=note))
+        elif header.startswith("raised\t"):
+            _, body, entity, gap, before, after = header.split("\t")
+            raised.append(dict(body=int(body), entity=int(entity), gap=gap,
+                               before_mm=float(before), after_mm=float(after)))
+        else:
+            break
+    else:
+        raise ValueError("missing worker status")
     status, ns, detail = header.split("\t", 2)
+    row = dict(status=status, prepare_ns=int(ns), notes=notes, raised=raised)
+    lines = list(lines)
     if status == "reject" and not lines:
-        return dict(status=status, prepare_ns=int(ns), reason=detail)
-    if status != "ready" or (not partial and len(lines) != 2 * count):
+        return dict(row, reason=detail)
+    if status != "ready" or (not partial and len(lines) < 2 * count):
         raise ValueError(f"unexpected header or row count {header!r}, {len(lines)}")
+    faces, placement = detail.split("\t")
+    if placement not in ("identity", "body_local"):
+        raise ValueError(f"unexpected placement {placement}")
     queries = []
-    for line in lines:
+    for line in lines[:2 * count]:
         group, x, y, z, result, work, elapsed = line.split("\t")
         point = [float(x), float(y), float(z)]
         if not all(map(math.isfinite, point)):
@@ -54,7 +72,16 @@ def parse(text, count, *, partial=False):
                 raise ValueError("nonfinite distance")
             query.update(status="answer", mm=distance)
         queries.append(query)
-    return dict(status=status, prepare_ns=int(ns), faces=int(detail), queries=queries)
+    unresolved = [q for q in queries if q["status"] == "Unknown"]
+    diagnoses = lines[2 * count:]
+    if len(diagnoses) > len(unresolved) or (not partial and len(diagnoses) < len(unresolved)):
+        raise ValueError("mismatched diagnosis count")
+    for query, diagnosis in zip(unresolved, diagnoses):
+        tag, why, work = diagnosis.split("\t")
+        if tag != "diagnosis":
+            raise ValueError(f"unexpected diagnosis {tag!r}")
+        query.update(unknown_reason=why, diagnostic_work=int(work))
+    return dict(row, faces=int(faces), placement=placement, queries=queries)
 
 
 def interrupted(status, output, count, **details):
@@ -104,7 +131,9 @@ def main():
     except (ValueError, OSError) as error:
         parser.error(str(error))
 
-    statuses, queries = Counter(), Counter()
+    statuses, queries, reasons = Counter(), Counter(), Counter()
+    placements = Counter()
+    groups = {}
     times = []
     for path in paths:
         row = measure(path, args)
@@ -112,10 +141,20 @@ def main():
                    timeout_s=args.timeout)
         print(json.dumps(row, allow_nan=False), flush=True)
         statuses[row["status"]] += 1
+        if row["status"] == "ready":
+            placement = row["placement"]
+            placements[placement] += 1
+            groups.setdefault(placement, Counter()).update(q["status"] for q in row["queries"])
         for query in row.get("queries", []):
             queries[query["status"]] += 1
             times.append(query["ns"])
+            if "unknown_reason" in query:
+                reasons[query["unknown_reason"]] += 1
     print(f"{len(paths)} files {dict(statuses)}, queries {dict(queries)}", file=sys.stderr)
+    for placement, total in placements.items():
+        print(f"{placement} {total} ready, queries {dict(groups[placement])}", file=sys.stderr)
+    if reasons:
+        print(f"Unknown diagnostics {dict(reasons)}", file=sys.stderr)
     if times:
         times.sort()
         p95 = times[math.ceil(0.95 * len(times)) - 1]
