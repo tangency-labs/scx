@@ -3246,3 +3246,96 @@ fn a_far_arc_in_the_wall_of_a_recess_is_not_taken_for_its_notch() {
         body = done.body;
     }
 }
+
+/// The round on a spherical notch meets the bevel on the wall. Only
+/// one end reaches the top here. The section on the wall is a closed
+/// oval, but only the piece ending at the tangency belongs to the part.
+#[test]
+fn a_wall_passes_the_end_of_a_round_against_a_bevel() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let b = scx_make::block(&frame(-11., -11.5, -9.5), [mm(22.), mm(23.), mm(19.)], cx)
+        .unwrap()
+        .body;
+    let ball = scx_make::sphere(&frame(6., 5., 8.), mm(7.), cx)
+        .unwrap()
+        .body;
+    let stock = scx_boolean::boolean(&b, &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let mut blend = |b: &Brep, top: bool, size, section| {
+        let e = b
+            .edges()
+            .find(|e| {
+                [e.start(), e.end()].iter().all(|v| {
+                    let p = v.point();
+                    if top {
+                        (p.z - 9.5).abs() < 1e-8
+                    } else {
+                        (p.x - 11.).abs() < 1e-8
+                    }
+                }) && e
+                    .fins()
+                    .any(|fin| matches!(b.face(fin.face).unwrap().surface(), Surface::Sphere(_)))
+            })
+            .unwrap();
+        let ask = BlendAsk {
+            edges: vec![e.id()],
+            size,
+            section,
+        };
+        scx_blend::blend(b, &[ask], cx)
+            .unwrap()
+            .done
+            .body
+            .compact()
+            .0
+    };
+    let round = blend(&stock, true, Size::Radius(mm(0.15)), Section::Circle);
+    let cut = blend(
+        &round,
+        false,
+        Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.15))),
+        Section::Chord,
+    );
+    // The cone at the height of the top cuts the round's tangent circle here.
+    let touch = 0.07411318140480175;
+    let mut shift = |b: &Brep, by: f64| {
+        let f = b
+            .faces()
+            .find(|f| matches!(f.surface(),Surface::Plane(p) if p.frame().z().x>0.99))
+            .unwrap();
+        let out = direct::move_faces(b, &[f.id()], Motion::Offset(mm(by)), cx).unwrap();
+        no_tool(&out.changes);
+        let b = out.body.compact().0;
+        let volume = valid(&b, cx);
+        (b, volume)
+    };
+    let (at, meet) = shift(&cut, touch);
+    assert_eq!(at.edges().len() + 1, cut.edges().len());
+    let (after, high) = shift(&at, 0.03);
+    let (before, low) = shift(&at, -touch);
+    let (past, through) = shift(&cut, touch + 0.03);
+    let (back, original) = shift(&after, -touch - 0.03);
+    let (again, second) = shift(&past, -0.03);
+    let volume = valid(&cut, cx);
+    // Integrate slices normal to X. From 23 by 19 subtract the cone
+    // disk below the lid and the additional strip cut by the inner
+    // quarter of the torus on the rounded side.
+    assert!((meet - volume - 28.29231958).abs() < 1e-5);
+    assert!((high - volume - 39.73237735).abs() < 1e-5);
+    for (expected, got, want, v) in [
+        (&cut, &before, volume, low),
+        (&cut, &back, volume, original),
+        (&after, &past, high, through),
+        (&at, &again, meet, second),
+    ] {
+        assert_eq!(expected.edges().len(), got.edges().len());
+        assert_eq!(expected.faces().len(), got.faces().len());
+        assert!((want - v).abs() < 1e-5, "{want} {v}");
+        for p in expected.vertices() {
+            assert!(got.vertices().any(|q| q.point().distance(p.point()) < 2e-5));
+        }
+    }
+}
