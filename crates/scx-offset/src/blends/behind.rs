@@ -17,7 +17,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use super::{AskSize, Carried, Moves, Route, analytic};
+use super::{AskSize, Carried, Moves, Route, analytic, spent};
+use crate::error::OffsetError;
 use crate::margin::outward_sign;
 use crate::thin::outward_plane;
 
@@ -31,13 +32,17 @@ const PARALLEL: f64 = 1e-12;
 /// Read for cylinder rounds between planes. A round behind stands on every face the carried one
 /// ends on, rolls on neither of its supports, runs along it on a convex edge, and is clean (one
 /// that is not stays where it is, as the pin leaves it).
+///
+/// # Errors
+///
+/// A read that ran out of budget or was stopped ([`spent`]): it says nothing of the round.
 pub(super) fn passed(
     body: &Brep,
     carried: &[Carried],
     asked: &BTreeMap<FaceId, Length>,
     open: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
-) -> Vec<Carried> {
+) -> Result<Vec<Carried>, OffsetError> {
     let mut out: Vec<Carried> = Vec::new();
     for c in carried
         .iter()
@@ -74,7 +79,11 @@ pub(super) fn passed(
                 cx,
             );
             // (a face the read refuses, or one of a chain, is no clean round alone)
-            if let Ok(Some((supports, size @ AskSize::Radius(_), Section::Circle))) = read
+            let read = match read {
+                Err(e) if spent(&e) => return Err(e),
+                read => read.ok().flatten(),
+            };
+            if let Some((supports, size @ AskSize::Radius(_), Section::Circle)) = read
                 && linked.is_empty()
             {
                 out.push(Carried {
@@ -90,7 +99,7 @@ pub(super) fn passed(
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// A point of the line two planes meet in, and its direction.

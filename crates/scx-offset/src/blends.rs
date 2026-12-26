@@ -72,6 +72,7 @@ use scx_curve::Curve;
 use scx_local::blend::{Identified, NotAFillet, Recognised, RoundKind};
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal, Offsetting};
 use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Length;
@@ -514,11 +515,7 @@ fn found(
     for c in &mut out {
         c.linked |= together.contains(&c.face);
     }
-    for c in out.iter().filter(|c| c.picked) {
-        if !ball_goes_along(body, c, &asked, &out) {
-            return Err(unsupported(c.face, BlendWhy::Ball));
-        }
-    }
+    balls_go_along(body, &asked, &mut out)?;
     Ok(out)
 }
 
@@ -539,32 +536,73 @@ fn rounds_at<'a>(
         .filter(move |c| c.face != f && beside.contains(&c.face))
 }
 
-/// Whether the picked `c`, if a ball, is there again at its own new radius: every round that ends
-/// on it goes back at that radius. Equal distances don't say so: a round moved with both its
-/// faces grows where the others shrink. Decided from the radii the rounds are made again at.
-fn ball_goes_along(
+/// How far apart two radii may be and still be one size: the rounding of the sums they come from,
+/// against the largest number in them.
+const ONE_SIZE: f64 = 64.0 * f64::EPSILON;
+
+/// The size a constant round is made again at; `None` where it isn't, or has no one radius.
+fn made_at(c: &Carried) -> Option<Length> {
+    match (&c.route, &c.size) {
+        (Route::Exact(Some(r)), _) | (Route::Reblend, AskSize::Radius(r)) => Some(*r),
+        _ => None,
+    }
+}
+
+/// Every picked ball of `carried` is there again at its own new radius, or the move is refused:
+/// the blend makes a ball only of rounds asked at one size, so all that end on it must go back at
+/// the ball's. Equal distances don't say so (a round moved with both its faces grows where the
+/// others shrink), and rounds within the zone of one another make none.
+///
+/// Radii one size but for the rounding of their sums (3.3 - 2.2 is not 1.1) are meant alike
+/// ([`ONE_SIZE`]). The rounds of the chain that are the ball's size so far are all given it
+/// exactly, so [`rebuild`], which groups its asks by exact size, puts them in one.
+fn balls_go_along(
     body: &Brep,
-    c: &Carried,
     asked: &BTreeMap<FaceId, Length>,
-    carried: &[Carried],
-) -> bool {
-    let Some(face) = body.face(c.face) else {
-        return true;
-    };
-    let (Surface::Sphere(s), Some(d)) = (face.surface(), asked.get(&c.face)) else {
-        return true;
-    };
-    // it goes the way its rounds do: smaller where its normals point away from its centre
-    let out = s.sense().sign() * crate::margin::outward_sign(face);
-    let radius = s.radius().mm() - out * d.mm();
-    let zone = body.resolution().zone().mm();
-    radius > zone
-        && rounds_at(body, c.face, carried).all(|o| match (&o.route, &o.size) {
-            (Route::Exact(Some(r)), _) | (Route::Reblend, AskSize::Radius(r)) => {
-                (r.mm() - radius).abs() <= zone
+    carried: &mut [Carried],
+) -> Result<(), OffsetError> {
+    // each picked ball, its new radius and the rounding of that
+    let mut balls: Vec<(FaceId, Length, f64)> = Vec::new();
+    for c in carried.iter().filter(|c| c.picked) {
+        if let Some(face) = body.face(c.face)
+            && let (Surface::Sphere(s), Some(d)) = (face.surface(), asked.get(&c.face))
+        {
+            // it goes the way its rounds do: smaller where its normals point away from its centre
+            let out = s.sense().sign() * crate::margin::outward_sign(face);
+            let (r, d) = (s.radius().mm(), out * d.mm());
+            let grain = ONE_SIZE * r.max(d.abs());
+            balls.push((c.face, Length::from_mm(r - d), grain));
+        }
+    }
+    for &(_, radius, grain) in &balls {
+        let near = |r: Length| (r.mm() - radius.mm()).abs() <= grain;
+        for c in carried.iter_mut().filter(|c| c.linked) {
+            if made_at(c).is_some_and(near) {
+                match &mut c.route {
+                    Route::Exact(r) => *r = Some(radius),
+                    _ => c.size = AskSize::Radius(radius),
+                }
             }
-            _ => false,
-        })
+        }
+    }
+    let zone = body.resolution().zone().mm();
+    for &(ball, radius, grain) in &balls {
+        let mut sizes = rounds_at(body, ball, carried).map(made_at);
+        let first = sizes.next().flatten();
+        // (a neighbour of its own size within rounding may have been given last)
+        let one = first.is_some_and(|r| (r.mm() - radius.mm()).abs() <= grain)
+            && sizes.all(|r| r == first);
+        if radius.mm() <= zone || !one {
+            return Err(unsupported(ball, BlendWhy::Ball));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `e` says only that the work ran out or was stopped, and nothing of the geometry: a read
+/// that ends so is passed up, never taken for a face that is no round.
+const fn spent(e: &OffsetError) -> bool {
+    matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
 }
 
 /// The asked face `f` as a picked round (the pin's `OffsetFacesExecutive::picked_rounds`,
@@ -592,7 +630,8 @@ fn ball_goes_along(
 /// round, as the pin moves such a face as a face: one `identify` or the read refuses (the
 /// pin's `recognised(..).ok()`, a classification, not a retry), a chord or smooth section, a
 /// NURBS round, and a round asked with both its faces (moved as a face about its own axis)
-/// or with a face at another distance.
+/// or with a face at another distance. A read that ran out of budget or was stopped says nothing
+/// of the face and is passed up ([`spent`]).
 ///
 /// **Cost.** Only an asked cylinder, torus or stored blend is read: `identify`'s tangency
 /// proofs, two rail normals and the offset's side. A cylinder or torus asked with every face
@@ -664,8 +703,10 @@ fn picked(
         _ => return Ok(None),
     };
     // (a face the read refuses is not proven a round: it is read by the routes)
-    let Ok(Some((supports, AskSize::Radius(r), Section::Circle))) = read else {
-        return Ok(None);
+    let (supports, r) = match read {
+        Ok(Some((supports, AskSize::Radius(r), Section::Circle))) => (supports, r),
+        Err(e) if spent(&e) => return Err(e),
+        _ => return Ok(None),
     };
     let at = |g: FaceId| asked.get(&g).map(|e| e.mm());
     let [a1, a2] = supports.map(at);
@@ -673,13 +714,15 @@ fn picked(
         return Ok(None);
     }
     // The pin's `at_an_angle`, as `sampled` reads it.
-    let (Ok(n1), Ok(n2)) = (
-        rail_normal(body, f, supports[0], cx),
-        rail_normal(body, f, supports[1], cx),
-    ) else {
-        return Ok(None);
-    };
-    if !at_an_angle([n1, n2]) {
+    let mut normals = [Vec3::ZERO; 2];
+    for (n, &g) in normals.iter_mut().zip(&supports) {
+        *n = match rail_normal(body, f, g, cx) {
+            Ok(n) => n,
+            Err(e) if spent(&e) => return Err(e),
+            Err(_) => return Ok(None),
+        };
+    }
+    if !at_an_angle(normals) {
         return Ok(None);
     }
     let along = offsets_by(body, &[(f, d)], cx.stop, |_, along| Ok(along))
@@ -1656,7 +1699,8 @@ fn analytic(
 /// asked rounds and those on an asked face are in `on` from the start, so a round added later
 /// never changes the answer.
 ///
-/// **Cost.** One step for each edge use of the chain's faces, charged, and one look at each ball.
+/// **Cost.** One step for each edge use of the chain's faces and one for each round that ends on
+/// a ball a round reached, each charged as it is taken, the stop polled with it.
 ///
 /// # Errors
 ///
@@ -1669,12 +1713,12 @@ fn with_whole_balls(
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
     let mut budget = cx.budget();
-    let mut step = |cx: &mut Cx<'_>, work: u64| {
+    let mut step = |cx: &mut Cx<'_>| {
         if cx.stop.is_set() {
             return Err(OffsetError::Stopped);
         }
-        budget.charge(work).map_err(|_| OffsetError::Exhausted)?;
-        cx.scratch.note_charged(work);
+        budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
+        cx.scratch.note_charged(1);
         Ok(())
     };
     let chain: BTreeSet<FaceId> = members.iter().copied().collect();
@@ -1685,11 +1729,11 @@ fn with_whole_balls(
     let mut rolls: BTreeSet<FaceId> = BTreeSet::new();
     for &g in members {
         let Some(face) = body.face(g) else { continue };
-        step(cx, face.uses().count() as u64)?;
         if matches!(face.surface(), Surface::Sphere(_)) {
             balls.insert(g);
         }
         for u in face.uses() {
+            step(cx)?;
             let along = rules(face.surface(), u.edge().shape());
             for n in u.edge().fins().map(|n| n.face).filter(|&n| n != g) {
                 if chain.contains(&n) {
@@ -1708,15 +1752,18 @@ fn with_whole_balls(
             if !balls.contains(ball) || !seen.insert(*ball) {
                 continue;
             }
-            let at: Vec<FaceId> = ends
-                .get(ball)
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|n| !balls.contains(n))
-                .collect();
-            step(cx, at.len() as u64)?;
-            let (gone, stay): (Vec<_>, Vec<_>) = at.into_iter().partition(|n| on.contains(n));
+            let (mut gone, mut stay) = (Vec::new(), Vec::new());
+            for &n in ends.get(ball).into_iter().flatten() {
+                if !balls.contains(&n) {
+                    step(cx)?;
+                    if on.contains(&n) {
+                        &mut gone
+                    } else {
+                        &mut stay
+                    }
+                    .push(n);
+                }
+            }
             let kept = stay.len() <= 1
                 && gone.iter().all(|n| !asked.contains_key(n))
                 && gone.iter().any(|n| rolls.contains(n));
@@ -1929,7 +1976,11 @@ pub(crate) fn rail_normal(
     let surface = face.surface();
     let foot = surface
         .invert(p, None, None, &mut cx.budget(), cx.stop)
-        .map_err(|_| no_section())?;
+        .map_err(|e| match e.kind() {
+            ErrorKind::Exhausted => OffsetError::Exhausted,
+            ErrorKind::Cancelled => OffsetError::Stopped,
+            _ => no_section(),
+        })?;
     surface
         .normal(foot.foot().at, [Approach::Above; 2])
         .map(scx_num::math::UnitVec3::as_vec)
@@ -2268,7 +2319,7 @@ fn carried_offset(
 ) -> Result<Option<Gated>, OffsetError> {
     let asked: BTreeMap<FaceId, Length> = asks.iter().copied().collect();
     let open = opened(offsetting);
-    let last = behind::passed(body, &carried, &asked, open, cx);
+    let last = behind::passed(body, &carried, &asked, open, cx)?;
     if last.is_empty() {
         return carried_through(body, asks, carried, offsetting, prepare, cx);
     }
@@ -4107,5 +4158,195 @@ mod pf8767 {
         assert_eq!(left(1.0, 1.4, 1.4), 0.0);
         // 1.25 times the double nearest 1.1 is 2^-53 over 1.375, which it rounds to
         assert_eq!(left(1.1, 1.25, 1.375), f64::EPSILON / 2.0);
+    }
+}
+
+#[cfg(test)]
+mod pf9762 {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings};
+    use scx_num::budget::Stop;
+    use scx_num::frame::Frame;
+
+    use super::*;
+
+    /// The block from `at` of `size`.
+    fn block(at: [f64; 3], size: [f64; 3]) -> Brep {
+        let f = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
+        let doc = Document::default();
+        scx_make::block(&f, size.map(Length::from_mm), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    /// `body` with the edges through `at` (their middles and radii) rounded.
+    fn rounded(body: &Brep, at: &[([f64; 3], f64)]) -> Brep {
+        let edge = |[x, y, z]: [f64; 3]| {
+            let on = |e: &scx_brep::Edge<'_>| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    (curve.point(interval.mid()) - Point3::new(x, y, z)).length() < 1e-9
+                }
+                EdgeShape::Collapsed => false,
+            };
+            body.edges().find(on).unwrap().id()
+        };
+        let asks: Vec<BlendAsk> = at
+            .iter()
+            .map(|&(q, r)| BlendAsk {
+                edges: vec![edge(q)],
+                size: AskSize::Radius(Length::from_mm(r)),
+                section: Section::Circle,
+            })
+            .collect();
+        let doc = Document::default();
+        let done = scx_blend::blend(body, &asks, &mut PlainCx::new().cx(&doc));
+        done.unwrap().done.body
+    }
+
+    /// `f` with a context whose stop is `stop`.
+    fn with_stop<R>(stop: &Stop, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+        let (doc, settings, mut scratch) = (Document::default(), Settings::new(), Scratch::new());
+        f(&mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace))
+    }
+
+    /// Two balls at the ends of one round, each with two rounds of its own: each ball is found
+    /// again on the body as it stands. The end is a veto alone: where the shared round's ends are
+    /// read the other way round neither ball is named, where they are not read the balls' own
+    /// rounds still tell them apart, and with the shared round alone an end that is read decides
+    /// between the two balls and one that is not leaves both unnamed. (The delete refuses all five
+    /// rounds, `NeighbourCount`, so no whole move reaches this.)
+    #[test]
+    fn a_ball_is_told_from_the_one_at_its_rounds_other_end() {
+        let body = rounded(
+            &block([0.0; 3], [40.0, 30.0, 20.0]),
+            &[
+                ([20.0, 0.0, 20.0], 3.0),
+                ([40.0, 15.0, 20.0], 3.0),
+                ([40.0, 0.0, 10.0], 3.0),
+                ([0.0, 15.0, 20.0], 3.0),
+                ([0.0, 0.0, 10.0], 3.0),
+            ],
+        );
+        let of = |is: fn(&Surface) -> bool| -> Vec<FaceId> {
+            let on = body.faces().filter(|f| is(f.surface()));
+            on.map(|f| f.id()).collect()
+        };
+        let balls = of(|s| matches!(s, Surface::Sphere(_)));
+        let rounds = of(|s| matches!(s, Surface::Cylinder(_)));
+        assert_eq!((balls.len(), rounds.len()), (2, 5));
+        let by = |f: &FaceId| (*f, Length::from_mm(1.0));
+        let asks: Vec<_> = rounds.iter().chain(&balls).map(by).collect();
+        let carried = with_stop(&Stop::new(), |cx| {
+            let with = (Picks::Read, &BTreeSet::new());
+            found(&body, &asks, Moves::Offset, with, cx)
+        })
+        .unwrap();
+        assert_eq!(carried.len(), 7);
+        let shared = |c: &Carried| {
+            let mut at = balls.iter();
+            at.all(|&b| {
+                rounds_at(&body, b, std::slice::from_ref(c))
+                    .next()
+                    .is_some()
+            })
+        };
+        let [s0, s1] = carried.iter().find(|c| shared(c)).unwrap().supports;
+        let new: Vec<(FaceId, Vec<FaceId>)> = balls.iter().map(|&b| (b, Vec::new())).collect();
+        let again = |carried: &[Carried], now: &dyn Fn(FaceId) -> Vec<FaceId>| {
+            let made: Vec<(FaceId, &Carried)> = carried
+                .iter()
+                .filter(|c| rounds.contains(&c.face))
+                .map(|c| (c.face, c))
+                .collect();
+            balls_again((&body, &body), carried, &new, &made, now)
+                .into_iter()
+                .map(|(g, c)| (c.face, g))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let own: BTreeMap<FaceId, FaceId> = balls.iter().map(|&b| (b, b)).collect();
+        let none = BTreeMap::new();
+        let (same, unread) = (|f| vec![f], |_| Vec::new());
+        let turned = |f| {
+            vec![if f == s0 {
+                s1
+            } else if f == s1 {
+                s0
+            } else {
+                f
+            }]
+        };
+        assert_eq!(again(&carried, &same), own);
+        assert_eq!(again(&carried, &turned), none);
+        assert_eq!(again(&carried, &unread), own);
+        let alone: Vec<Carried> = carried
+            .iter()
+            .filter(|c| balls.contains(&c.face) || shared(c))
+            .cloned()
+            .collect();
+        assert_eq!(alone.len(), 3);
+        assert_eq!(again(&alone, &same), own);
+        assert_eq!(again(&alone, &unread), none);
+    }
+
+    /// A read of a round that was stopped is passed up, by a pick and by the read of the rounds
+    /// behind a carried one: neither takes the round for a face that is none. A sheet 2 thick,
+    /// bent, its inside round 2 and the outside one 4: the inner wall moved 1.5 into the sheet
+    /// takes the sharp corner past the outside round.
+    #[test]
+    fn a_stopped_read_is_no_answer() {
+        let doc = Document::default();
+        let cx = &mut PlainCx::new();
+        let sheet = boolean(
+            &block([0.0; 3], [20.0, 30.0, 20.0]),
+            &block([2.0, -1.0, 2.0], [19.0, 32.0, 19.0]),
+            BooleanOp::Subtract,
+            &mut cx.cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let body = rounded(&sheet, &[([2.0, 15.0, 2.0], 2.0), ([0.0, 15.0, 0.0], 4.0)]);
+        let round = |r: f64| {
+            let is = |s: &Surface| matches!(s, Surface::Cylinder(c) if c.radius().mm() == r);
+            body.faces().find(|f| is(f.surface())).unwrap().id()
+        };
+        let wall = body
+            .faces()
+            .find(|f| {
+                let b = f.bounding_box().unwrap();
+                matches!(f.surface(), Surface::Plane(_))
+                    && (b.min().x - 2.0).abs() < 1e-3
+                    && (b.max().x - 2.0).abs() < 1e-3
+            })
+            .unwrap()
+            .id();
+        let (stop, stopped) = (Stop::new(), Stop::new());
+        stopped.set();
+        let asks = [(wall, Length::from_mm(-1.5))];
+        let asked: BTreeMap<FaceId, Length> = asks.into_iter().collect();
+        let open = BTreeSet::new();
+        let carried = with_stop(&stop, |cx| {
+            found(&body, &asks, Moves::Offset, (Picks::Read, &open), cx)
+        })
+        .unwrap();
+        let behind = |stop: &Stop| {
+            with_stop(stop, |cx| {
+                behind::passed(&body, &carried, &asked, &open, cx)
+            })
+        };
+        let faces = |c: Vec<Carried>| c.iter().map(|c| c.face).collect::<Vec<_>>();
+        assert_eq!(faces(behind(&stop).unwrap()), [round(4.0)]);
+        assert_eq!(behind(&stopped).unwrap_err().kind(), ErrorKind::Cancelled);
+
+        let alone = BTreeMap::from([(round(4.0), Length::from_mm(1.0))]);
+        let pick = |stop: &Stop| {
+            with_stop(stop, |cx| {
+                picked(&body, round(4.0), &alone, &mut BTreeSet::new(), cx)
+            })
+        };
+        assert!(pick(&stop).unwrap().is_some());
+        assert_eq!(pick(&stopped).unwrap_err().kind(), ErrorKind::Cancelled);
     }
 }

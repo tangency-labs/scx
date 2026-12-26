@@ -20,7 +20,7 @@ use core::f64::consts::PI;
 use std::collections::BTreeSet;
 
 use scx_blend::{BlendAsk, Size as AskSize, blend};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{Cx, Done, NoTrace, NotHonoured, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -483,5 +483,156 @@ fn a_picked_ball_that_cannot_go_along_is_refused() {
             "{with:?} d {d}: {:?}",
             got.map(|m| m.report.warnings)
         );
+    }
+}
+
+/// The block with the three rounds of a ball corner at 3, its rounds and its ball.
+fn ball_corner() -> (Brep, Vec<FaceId>, FaceId) {
+    let b = sized(&[
+        ([20.0, 0.0, 20.0], 3.0),
+        ([40.0, 15.0, 20.0], 3.0),
+        ([40.0, 0.0, 10.0], 3.0),
+    ]);
+    let (rounds, ball) = (cylinders(&b), balls(&b)[0].1);
+    (b, rounds, ball)
+}
+
+/// The volume of [`ball_corner`] at the radius `r`.
+fn ball_corner_form(r: f64) -> f64 {
+    24000.0 - spandrel(r) * (90.0 - 3.0 * r) - (1.0 - PI / 6.0) * r * r * r
+}
+
+fn refused_ball(got: &Result<Done<scx_offset::Offset>, OffsetError>, ball: FaceId) -> bool {
+    matches!(
+        got,
+        Err(OffsetError::Unsupported(OffsetUnsupported::Blend { face, why: BlendWhy::Ball }))
+            if *face == ball
+    )
+}
+
+/// A picked ball needs its rounds at one size, its own. A hair of difference, far under the
+/// resolution, makes no ball, so it is refused, by the rounds or by the ball itself; without the
+/// ball the same asks build, as they stand. Sizes meant alike that differ by the rounding of their
+/// sums are one: 3.3 - 2.2 beside 1.1, or a radius read back from its face less the one wanted.
+#[test]
+fn a_picked_ball_needs_its_rounds_at_one_size() {
+    let (b, rounds, ball) = ball_corner();
+    let by = |b: &Brep, faces: &[FaceId], ds: &[f64]| {
+        let asks: Vec<_> = faces
+            .iter()
+            .copied()
+            .zip(ds.iter().map(|&d| Length::from_mm(d)));
+        let asks: Vec<_> = asks.collect();
+        with_cx(|cx| offset_faces(b, &asks, Join::Extend, cx))
+    };
+    let with_ball: Vec<FaceId> = rounds.iter().copied().chain([ball]).collect();
+    for e in [1e-3, 1e-6, 1e-7, 1e-9, 1e-12] {
+        for ds in [
+            [1.0 - e, 1.0 + e, 1.0, 1.0],
+            [1.0, 1.0, 1.0 + e, 1.0],
+            [1.0, 1.0, 1.0, 1.0 - e],
+        ] {
+            let got = by(&b, &with_ball, &ds);
+            assert!(
+                refused_ball(&got, ball),
+                "{ds:?}: {:?}",
+                got.map(|m| m.report.warnings)
+            );
+        }
+        by(&b, &rounds, &[1.0 - e, 1.0 + e, 1.0]).unwrap();
+    }
+    // the ball made again on `m`, every round there at its very size
+    let one_size = |m: &Done<scx_offset::Offset>, old: FaceId, r: f64| {
+        let report = with_cx(|cx| scx_check::check(&m.body, cx, Scope::Full).unwrap());
+        assert!(report.is_clean(), "{report:?}");
+        let now = balls(&m.body);
+        assert_eq!(now.len(), 1);
+        assert_eq!(m.changes.faces.kept(old), [now[0].1]);
+        let size = |f: FaceId| match m.body.face(f).unwrap().surface() {
+            Surface::Sphere(s) => s.radius().mm(),
+            Surface::Cylinder(c) => c.radius().mm(),
+            _ => f64::NAN,
+        };
+        let s = size(now[0].1);
+        assert!((s - r).abs() < 1e-14);
+        assert!(cylinders(&m.body).into_iter().all(|f| size(f) == s));
+        close(vol(&m.body), ball_corner_form(r), "one size");
+        assert_eq!(m.body.faces().count(), 10);
+    };
+    let (sum, up) = (3.3 - 2.2, f64::from_bits(1.1_f64.to_bits() + 1));
+    assert!(sum != 1.1 && 3.0 - sum != 3.0 - 1.1);
+    for ds in [
+        [1.1, sum, 1.1, 1.1],
+        [sum, 1.1, up, 1.1],
+        [1.1, 1.1, 1.1, sum],
+    ] {
+        one_size(&by(&b, &with_ball, &ds).unwrap(), ball, 1.9);
+    }
+    // the body of radius 1.9 taken on to 0.7, each face by its own radius less 0.7
+    let first = by(&b, &with_ball, &[1.1, sum, 1.1, 1.1]).unwrap();
+    let (rounds, ball) = (cylinders(&first.body), balls(&first.body)[0].1);
+    let ds = [1.9 - 0.7, 1.2, 1.1 + 0.1, 1.9 - 0.7];
+    assert!(ds[0] != ds[1]);
+    let faces: Vec<FaceId> = rounds.into_iter().chain([ball]).collect();
+    one_size(&by(&first.body, &faces, &ds).unwrap(), ball, 0.7);
+}
+
+/// Where the rounds leave too little: at 2.99994 the ball of 6e-5 is made and found again; at
+/// 2.999944 the rounds are over the resolution but too narrow to build, so the picked ball is
+/// refused, and without it each round is said to have gone.
+#[test]
+fn a_picked_ball_at_the_least_round() {
+    let (b, rounds, ball) = ball_corner();
+    let by = |with: &[FaceId], d: f64| {
+        let faces = rounds.iter().chain(with);
+        let asks: Vec<_> = faces.map(|&f| (f, Length::from_mm(d))).collect();
+        with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx))
+    };
+    let made = by(&[ball], 2.99994).unwrap();
+    let now = balls(&made.body);
+    assert_eq!(now.len(), 1);
+    assert_eq!(made.changes.faces.kept(ball), [now[0].1]);
+    assert!(made.report.warnings.is_empty());
+
+    assert!(refused_ball(&by(&[ball], 2.999944), ball));
+    let sharp = by(&[], 2.999944).unwrap();
+    let gone = |w: &&scx_brep::op::Warning| {
+        matches!(
+            w.kind,
+            WarningKind::PickNotHonoured {
+                why: NotHonoured::RoundCollapses,
+                ..
+            }
+        )
+    };
+    assert_eq!(sharp.report.warnings.iter().filter(gone).count(), 3);
+    assert_eq!(sharp.body.faces().count(), 6);
+}
+
+/// A budget that runs out while the rounds of a corner are gathered is said so, at any step of it:
+/// the rounds are not then moved as faces, which would refuse with a cause of its own.
+#[test]
+fn a_spent_walk_is_passed_up() {
+    let (b, rounds, ball) = ball_corner();
+    let asks: Vec<_> = rounds.iter().map(|&f| (f, Length::from_mm(1.0))).collect();
+    let picks: Vec<_> = asks
+        .iter()
+        .copied()
+        .chain([(ball, Length::from_mm(1.0))])
+        .collect();
+    for budget in [0, 1, 15, 16, 17] {
+        for asks in [&asks, &picks] {
+            let doc = Document::default();
+            let settings = Settings::new().with_budget(budget);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = offset_faces(&b, asks, Join::Extend, cx);
+            assert!(
+                matches!(got, Err(OffsetError::Exhausted)),
+                "{budget}: {:?}",
+                got.map(|m| m.report.warnings)
+            );
+            assert_eq!(scratch.overruns(), 1, "{budget}");
+        }
     }
 }
