@@ -3246,3 +3246,89 @@ fn a_far_arc_in_the_wall_of_a_recess_is_not_taken_for_its_notch() {
         body = done.body;
     }
 }
+
+/// Moving the walls can separate the openings of a stationary recess.
+/// A third mouth on X can leave the top in two pieces before the move.
+#[test]
+fn walls_pass_a_stationary_recess_at_a_ridge() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for (dims, centre, r, travel) in [
+        ([20., 20., 20.], frame(0., 7., 6.), 5.5, 1.),
+        ([23., 23.5, 18.], frame(6., 5., 8.), 7., 0.2),
+        ([23., 23.5, 18.], frame(6., 5., 8.), 7., 0.4),
+    ] {
+        let ball = scx_make::sphere(&centre, mm(r), cx).unwrap().body;
+        // Scaling the cut also scales the recorded reach of its straight trims.
+        for k in [1., 2.] {
+            for group in 0..3 {
+                let fresh = |y: f64, cx: &mut Cx<'_>| {
+                    let x = if group > 0 { y } else { 0. };
+                    let [w, h, l] = dims;
+                    let block = scx_make::block(
+                        &frame(-0.5 * w - x, -0.5 * h, -0.5 * l),
+                        [w + x, h + y, l].map(mm),
+                        cx,
+                    )
+                    .unwrap()
+                    .body;
+                    let made =
+                        scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+                            .unwrap()
+                            .body
+                            .compact()
+                            .0;
+                    if k == 1. {
+                        return made;
+                    }
+                    let mut draft = made.edit();
+                    draft
+                        .transform(&Affine::uniform_scaling(Point3::ORIGIN, k).unwrap(), &doc)
+                        .unwrap();
+                    draft.finish(&doc).unwrap().0
+                };
+                let mut b = fresh(0., cx);
+                for (by, at) in [(travel, travel), (-travel, 0.)] {
+                    let id = |n| {
+                        b.faces()
+                        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n) > 0.99))
+                        .unwrap()
+                        .id()
+                    };
+                    let mut ids = vec![id(Vec3::Y)];
+                    if group > 0 {
+                        ids.push(id(-Vec3::X));
+                    }
+                    if group == 2 {
+                        ids.reverse();
+                    }
+                    let made =
+                        direct::move_faces(&b, &ids, Motion::Offset(mm(k * by)), cx).unwrap();
+                    no_tool(&made.changes);
+                    for i in ids {
+                        assert_eq!(made.changes.faces.kept(i).len(), 1);
+                    }
+                    let sphere = b
+                        .faces()
+                        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+                        .unwrap()
+                        .id();
+                    let kept = made.changes.faces.kept(sphere);
+                    assert_eq!(kept.len(), 1);
+                    assert!(
+                        matches!(made.body.face(kept[0]).unwrap().surface(),Surface::Sphere(s) if s.frame().origin() == Point3::ORIGIN + (centre.origin()-Point3::ORIGIN)*k && s.radius() == mm(k*r))
+                    );
+                    b = made.body.compact().0;
+                    let want = fresh(at, cx);
+                    assert!((valid(&b, cx) - valid(&want, cx)).abs() < 1e-6);
+                    assert_eq!(b.faces().len(), want.faces().len());
+                    assert_eq!(b.edges().len(), want.edges().len());
+                    for p in want.vertices() {
+                        assert!(b.vertices().any(|q| q.point().distance(p.point()) < 1e-6));
+                    }
+                }
+            }
+        }
+    }
+}
