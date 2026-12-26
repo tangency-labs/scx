@@ -168539,10 +168539,11 @@ A block 60 x 20 x 20 less a cylinder of 20 tangent to its bottom, the bottom edg
   face has on the rail's support (`ends_on_cylinder`), and the other rail leaves onto the end face itself. Without the second the rail on the deep wall was ended on the arc while the other
   had run past it onto the plane, and the round that is refused there by name was built.
 - The far end (reviews 1319M, 1320X). `crosses_once` gives the parameters that hold the crossing, narrowed on proved sides only. All of the rail over them, with its error, must be proved behind
-  the plane through the edge's far end square to it, the end and the direction enclosed from the stored curve. What the cylinder's curve on the support has there runs back along the edge
-  and on past the blend's own end, so the crossing is on the edge or on the end face carried on at this vertex. Where that is not proved the leave stays an overflow.
+  the plane through the edge's far end square to it, the end and the direction enclosed from the stored curve. Where that is not proved the leave stays an overflow.
+- The way round (review 1322D). It must also be within half a turn about the cylinder's axis from the far end, the way back along the edge: a plane square to an ellipse need not pass through its
+  centre, and on one of semi-axes 13 and 5 a crossing 120 degrees ahead was behind it. So the crossing is on the edge, or on the end face carried on at this vertex.
 - The other ruling (review 1320X). A plane support along the axis cuts the cylinder twice, so all of the edge and all of the rail there must be on one side of the plane through the axis square
-  to the support. The same is asked of any support whose normal is within a cosine of 0.1 of square to the axis, where the section is an ellipse ten or more times as long as wide.
+  to the support. The same is asked of any support whose normal is within a cosine of 0.1 of square to the axis, in place of the half turn, where the section is an ellipse ten or more times as long as wide.
 - Asked on plane supports alone, of an edge of any kind, since the section is the plane's however the edge is written. On any other support a second curve near the edge is not told from the
   edge's own, and the overflow stays.
 - Such a leave is kept in `Plan::beyond` as a net's is: it runs out only where the crease trim's reading refuses it (`runs_out_first`), so a blend the trim builds keeps its route.
@@ -168550,5 +168551,6 @@ A block 60 x 20 x 20 less a cylinder of 20 tangent to its bottom, the bottom edg
   the first three laws on the boss; now 24 right, the 18 to the last digit printed. 2 1 2 by balls: 4465.425028 and 2758.543197, the integrals of the balls' envelope.
 - Not changed: an end face that is a cone, a ball or a torus, which the rail is not proved against; the leave stays an overflow there.
 - Tests: scx-blend `rolled_sections`, `end_sheet`'s own (once, in and out again, passing by, short of it, no further past it than the rail is known; past the far end of a line, near the
-  origin and 2^30 out, and of an arc of 100 degrees; a far end 3 * 2^37 from its line's origin; the other of two rulings 0.04 apart).
+  origin and 2^30 out, and of an arc of 100 degrees; a far end 3 * 2^37 from its line's origin; the other of two rulings 0.04 apart; ahead on
+  an oblique ellipse).
 - sampled: none new. retries: none. slow-downs: none; at such a leave one walk of the rail.

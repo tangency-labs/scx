@@ -653,7 +653,7 @@ pub(crate) fn crosses_once(
 pub(crate) type OwnEdge<'a> = (&'a Curve, Extent1d, bool);
 
 /// How square to a cylinder's axis a plane is, as the cosine between its normal and the axis, whose
-/// section [`ends_on_cylinder`] takes for one curve all round. A plane less square cuts two rulings,
+/// section [`ends_on_cylinder`] measures by the turn about the axis. A plane less square cuts two rulings,
 /// or an ellipse ten or more times as long as wide, and there only the edge's own side counts.
 const ROUND: f64 = 0.1;
 
@@ -662,15 +662,17 @@ const ROUND: f64 = 0.1;
 /// own edge on the support, where another face goes on from the cylinder and ends the rail.
 ///
 /// Asked on a plane support alone: there the edge is a stretch of the plane's section of the
-/// cylinder, however it is written, and the crossing lies on that section too. Two things are proved
+/// cylinder, however it is written, and the crossing lies on that section too. This is proved
 /// of all of the rail over the parameters that hold the crossing, with what it is known to:
 ///
 /// - It is behind the plane through the edge's far end square to the edge there, the end and the
-///   direction enclosed from the stored curve. What the section has there runs back from the far end
-///   along the edge and on past the blend's end; nothing that goes on from the far end is there.
-/// - It is on the edge's side of the plane through the axis square to the support, and so is all of
-///   the edge, unless the support is as square to the axis as [`ROUND`]. That plane parts the two
-///   rulings of a support along the axis, and the two long sides of an ellipse.
+///   direction enclosed from the stored curve.
+/// - Where the support is as square to the axis as [`ROUND`], it is within half a turn about the axis
+///   from the far end, the way back along the edge. The first does not say so: the plane square to
+///   an ellipse need not pass through its centre, and leaves some of what is ahead behind it.
+/// - On any other support it is on the edge's side of the plane through the axis square to the
+///   support, and so is all of the edge. That plane parts the two rulings of a support along the
+///   axis, and the two long sides of an ellipse.
 ///
 /// So the crossing is on the edge, or on the cylinder carried on at the blend's own end. `false`
 /// where that is not proved, and on every other support, on which a cylinder may have a second curve
@@ -711,10 +713,15 @@ pub(crate) fn ends_on_cylinder(
     }
     let (axis, normal) = (ivl(c.frame().z().into()), ivl(on.frame().z().into()));
     let square = axis.dot(normal);
+    let o = ivl(c.frame().origin() - Point3::ORIGIN);
     if square.lo > ROUND || square.hi < -ROUND {
-        return Ok(true);
+        // the way round the axis at the far end: what is within half a turn that way is ahead
+        let round = axis.cross(end.point.to_vec() - o);
+        let on = sided(round.dot(if far_up { end.d[0] } else { -end.d[0] }));
+        let at = sided(reach(p - end.point.to_vec(), round));
+        return Ok(on.is_some() && at == on.map(|x| !x));
     }
-    let (o, across) = (ivl(c.frame().origin() - Point3::ORIGIN), axis.cross(normal));
+    let across = axis.cross(normal);
     let edge = curve.enclose_over(over.min(), over.max()).to_vec();
     let of = sided(reach(edge - o, across));
     Ok(of.is_some() && of == sided(reach(p - o, across)))
@@ -918,7 +925,7 @@ mod tests {
     use scx_surface::{Plane, Surface};
 
     use super::{Sheet, SheetExit, crosses_once, first_exit};
-    use scx_curve::{Circle, Curve, Line};
+    use scx_curve::{Circle, Curve, Ellipse, Line};
     use scx_num::extent1d::Extent1d;
 
     /// Where everything is moved by `by`.
@@ -1134,6 +1141,42 @@ mod tests {
         };
         assert!([-79.0, -10.0, 50.0, 99.0].into_iter().all(ends));
         assert!(![101.0, 180.0, 230.0, 260.0].into_iter().any(ends));
+    }
+
+    /// Row `PF9698` (review 1322D): a plane oblique to the axis cuts an ellipse of semi-axes 13 and 5,
+    /// `(13 cos t, 5 sin t)`, and the edge runs on it from -90 degrees to its far end at -30. At 90,
+    /// 120 degrees ahead, and at 67.38 the rail is behind the plane square to the edge at that end,
+    /// but past the end. On the edge, and round past the blend's end, it is not. The same with the
+    /// ellipse, and with the axis, the other way round.
+    #[test]
+    fn a_rail_ahead_on_an_oblique_ellipse_is_not_ended_there() {
+        let flat = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let [long, short] = [13.0, 5.0].map(Length::from_mm);
+        for lean in [1.0, -1.0] {
+            let lean = Vec3::new(12.0, 0.0, 5.0) * lean;
+            let axis = Frame::new(Point3::ORIGIN, lean, Vec3::Y).unwrap();
+            for up in [true, false] {
+                let sense = if up { Sense::Forward } else { Sense::Reversed };
+                let edge = Curve::Ellipse(Ellipse::new(flat, long, short, sense).unwrap());
+                let over = if up { [-90.0, -30.0] } else { [30.0, 90.0] };
+                let over = over.map(f64::to_radians);
+                let over = Extent1d::new(over[0], over[1]).unwrap();
+                let ends = |degrees: f64| {
+                    let (y, x) = scx_num::fmath::sin_cos(degrees.to_radians());
+                    let rail = [0.6, 1.4].map(|k| [13.0 * k * x, 5.0 * k * y]);
+                    ended(flat, rail, axis, (&edge, over, up))
+                };
+                for (degrees, back) in [
+                    (90.0, false),
+                    (67.38, false),
+                    (-20.0, false),
+                    (-60.0, true),
+                    (-120.0, true),
+                ] {
+                    assert_eq!(ends(degrees), back, "{degrees} {up} {lean:?}");
+                }
+            }
+        }
     }
 
     /// Row `PF7438`: a rail along `z = 0.1 - 0.2 x` meets the bowed end `z = 0.1 x^2` at
