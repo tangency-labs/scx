@@ -585,3 +585,83 @@ fn a_rail_just_past_the_resolution_is_an_arc_at_any_distance_from_the_origin() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// The end of an inside round where a boss meets the floor. In the
+/// end plane one straight side runs on from the arc and one doubles
+/// back. The wall rail passes the arc's middle as the setback grows.
+/// A previously cut piece of the boss must not reappear at that point.
+#[test]
+fn a_chamfer_on_a_sloping_end_keeps_cutting_as_its_rail_passes_the_middle() {
+    use scx_bodyq::{PointClass, classify_point};
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::RegionId;
+
+    with_cx(|cx| {
+        let p = Point3::new;
+        let origin = Frame::new(p(0., -10., -10.), Vec3::Z, Vec3::X).unwrap();
+        let base = scx_make::block(&origin, [10., 10., 20.].map(mm), cx)
+            .unwrap()
+            .body;
+        let r = 0.35;
+        for slope in [0., -0.0015, 0.0015] {
+            let corners = [0., 12.]
+                .into_iter()
+                .flat_map(|z| {
+                    let x = 2. + slope * z;
+                    [p(x, -5., z), p(12., -5., z), p(12., 5., z), p(x, 5., z)]
+                })
+                .collect::<Vec<_>>();
+            let faces = [
+                vec![3, 2, 1, 0],
+                vec![4, 5, 6, 7],
+                vec![0, 1, 5, 4],
+                vec![1, 2, 6, 5],
+                vec![2, 3, 7, 6],
+                vec![3, 0, 4, 7],
+            ];
+            let boss = scx_make::polyhedron(&corners, &faces, cx).unwrap().body;
+            let stock = boolean(&base, &boss, BooleanOp::Union, cx).unwrap().body;
+            let root = edges_where(&stock, |q| q.distance(p(6., 0., 0.)) < 1e-7);
+            assert_eq!(root.len(), 1);
+            let round = BlendAsk {
+                edges: root,
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            let part = blend(&stock, &[round], cx).unwrap().done.body.compact().0;
+            let arc = edges_where(&part, |q| {
+                (q.x - 2. - slope * q.z).abs() < 1e-7 && q.y > 0. && q.y < r && q.z > -r && q.z < 0.
+            });
+            assert_eq!(arc.len(), 1);
+            let before = vol(&part);
+            let mut previous = 0.;
+            // Inside the boss near the upright end, beyond the corner
+            // of the round. The end cut reaches here before the switch.
+            let probe = p(2.03 + slope * 0.03, 0.45, 0.03);
+            let locate = |b: &Brep| {
+                classify_point(b, probe, &mut Budget::unlimited(), &Stop::new()).unwrap()
+            };
+            assert!(matches!(locate(&part), PointClass::In(i) if i != RegionId::OUTSIDE));
+            for d in [0.14, 0.145, 0.2, 0.6] {
+                let bevel = BlendAsk {
+                    edges: arc.clone(),
+                    size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                    section: Section::Chord,
+                };
+                let out = blend(&part, &[bevel], cx).unwrap().done.body;
+                let check = scx_check::check(&out, cx, Scope::Full).unwrap();
+                assert!(check.is_clean() && check.class == Class::Solid);
+                scx_check::contract(&out, cx, Contacts::Manifold).unwrap();
+                assert_eq!(locate(&out), PointClass::In(RegionId::OUTSIDE));
+                let cut = before - vol(&out);
+                assert!(cut > previous, "{slope} {d}: {cut} after {previous}");
+                if slope == 0. {
+                    // Integrate a quarter annulus with radius growing from r to r+d.
+                    let exact = PI * 0.25 * d * d * (r + d / 3.);
+                    assert!((cut - exact).abs() < 1e-8);
+                }
+                previous = cut;
+            }
+        }
+    });
+}
