@@ -137,11 +137,18 @@ fn an_open_conic_can_keep_the_farther_minimum_on_the_edge() {
         let body = wire(&curve, over, &doc()).unwrap();
         let id = body.edges().next().unwrap().id();
         let stop = Stop::new();
-        let hit = edge_closest_point(&body, id, p, &mut Budget::new(2), &stop).unwrap();
+        let mut work = b();
+        let hit = edge_closest_point(&body, id, p, &mut work, &stop).unwrap();
+        let cost = work.used();
+        assert!(cost > 1);
+        assert_eq!(
+            edge_distance(&body, id, p, &mut Budget::new(cost), &stop).unwrap(),
+            hit.distance
+        );
         assert!(near(hit.parameter, parameter), "{hit:?}");
         assert!(near(hit.distance.mm(), curve.point(parameter).distance(p)));
         assert!(matches!(
-            edge_distance(&body, id, p, &mut Budget::new(1), &stop),
+            edge_distance(&body, id, p, &mut Budget::new(cost - 1), &stop),
             Err(BodyqError::Exhausted { .. })
         ));
         stop.set();
@@ -769,4 +776,75 @@ fn a_faces_trims_are_bezier_spans_on_their_edges() {
     // A collapsed edge's use is its point: one span of no length.
     let spans = trim_segments(&UseGeom::Point(Point2::new(0.25, 0.5))).unwrap();
     assert_eq!(spans, vec![(vec![([0.25, 0.5], 1.0); 2], 0.0)]);
+}
+
+#[test]
+fn open_conic_edges_match_independently_isolated_stationary_points() {
+    use scx_curve::{Curve, Hyperbola, Parabola};
+    use scx_num::{extent1d::Extent1d, frame::Sense};
+    use scx_testkit::{analytic, bodies::made::wire};
+    let f = Frame::WORLD;
+    let stop = Stop::new();
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let frame = analytic::Frame {
+            origin: [0.; 3],
+            x: [1., 0., 0.],
+            y: [0., sense.sign(), 0.],
+            z: [0., 0., 1.],
+        };
+        for (a, y) in [(1., 1.), (0.25, 3.), (8., 0.5)] {
+            let parabola = Curve::Parabola(Parabola::new(f, mm(a), sense).unwrap());
+            let hyperbola = Curve::Hyperbola(Hyperbola::new(f, mm(a), mm(y), sense).unwrap());
+            let kp = analytic::Parabola { frame, focal: a };
+            let kh = analytic::Hyperbola {
+                frame,
+                semi_x: a,
+                semi_y: y,
+            };
+            for (x, v) in [
+                (3.25, -0.25),
+                (3.125, -0.375),
+                (2., 0.),
+                (12., 0.),
+                (13., 1e-8),
+                (80., 0.25),
+                (-3., 1.),
+                (5., -4.),
+            ] {
+                let p = pt(x, v, 0.75);
+                for (c, roots) in [
+                    (&parabola, kp.stationary(p.to_array())),
+                    (&hyperbola, kh.stationary(p.to_array())),
+                ] {
+                    let roots = roots.unwrap();
+                    for (lo, hi) in [
+                        (0.75, 1.25),
+                        (0.6, 0.8),
+                        (-1.25, -0.75),
+                        (-0.8, -0.6),
+                        (-7., 0.),
+                        (0., 7.),
+                        (-4., 4.),
+                    ] {
+                        let over = Extent1d::new(lo, hi).unwrap();
+                        let body = wire(c, over, &doc()).unwrap();
+                        let id = body.edges().next().unwrap().id();
+                        let dist = |t| c.point(t).distance(p);
+                        let want = roots
+                            .iter()
+                            .map(|r| r.hi)
+                            .filter(|t| (lo..=hi).contains(t))
+                            .map(dist)
+                            .fold(dist(lo).min(dist(hi)), f64::min);
+                        let got = edge_closest_point(&body, id, p, &mut b(), &stop).unwrap();
+                        assert!(over.contains_value(got.parameter, 0.));
+                        assert!(
+                            (got.distance.mm() - want).abs() < 1e-11,
+                            "{got:?} {want} {p:?} {c:?} {over:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

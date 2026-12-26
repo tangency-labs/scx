@@ -160,7 +160,8 @@ pub(crate) fn rim_reach(
 
 /// The edge's foot of `p` inside its interval: its parameter, point and distance; `None`
 /// for a collapsed edge or a foot outside the interval (the nearest point is then an end).
-/// One unit of work, another for a second conic projection, and for a
+/// One unit of work, another for a second ellipse projection, the
+/// point solver's work for an outside foot on an open conic, and for a
 /// NURBS edge one more for each span the interval meets plus
 /// the search's own.
 pub(crate) fn edge_foot(
@@ -191,34 +192,66 @@ pub(crate) fn curve_foot(
 ) -> Result<Option<(f64, Point3, f64)>, BodyqError> {
     // A NURBS edge's foot is a certified search charged to `budget` (RY4) for each piece it
     // takes, after it has enclosed every span the interval meets: those are charged here,
-    // one unit each. A conic can need a second bounded projection.
+    // one unit each. A trimmed conic can need a second projection.
     let spans = match curve {
         Curve::Nurbs(n) => spans_meeting(n, interval),
         _ => 0,
     };
     budget.charge(1 + spans)?;
-    let foot = curve
+    let error = |e| match e {
+        CurveError::Exhausted(x) => BodyqError::of_budget(x),
+        CurveError::Stopped => BodyqError::Cancelled,
+        _ => unread,
+    };
+    let inv = curve
         .invert_within(p, Some(interval), budget, stop)
-        .and_then(|inv| {
-            if inv.is_inside() {
-                return Ok(Some(inv.into_foot()));
+        .map_err(error)?;
+    if inv.is_inside() {
+        let f = inv.into_foot();
+        return Ok(Some((f.at, f.point, f.distance)));
+    }
+    let at = match curve {
+        Curve::Ellipse(_) => {
+            curve
+                .foot_within_metered(interval, p, inv, budget, stop)
+                .map_err(error)?
+                .at
+        }
+        Curve::Parabola(_) | Curve::Hyperbola(_) if interval.min() < interval.max() => {
+            use scx_curve::{PointQuery, PropertyError, Zero};
+            // The unrestricted minimum is on the removed branch of
+            // the trim. The other local minimum can beat both ends.
+            // Use the same scale as scx-make's loft side projection.
+            let size = [p, curve.point(interval.min()), curve.point(interval.max())]
+                .into_iter()
+                .map(|q| q.to_vec().length())
+                .fold(1., f64::max);
+            let near = curve
+                .point_solve(
+                    *interval,
+                    PointQuery::Nearest(p),
+                    1e-12 * size,
+                    budget,
+                    stop,
+                )
+                .map_err(|e| match e {
+                    PropertyError::Exhausted(x) => BodyqError::of_budget(x),
+                    PropertyError::Stopped => BodyqError::Cancelled,
+                    _ => unread,
+                })?;
+            match near.first().map(|a| a.at) {
+                Some(Zero::At(t) | Zero::Near(t)) => t,
+                Some(Zero::Along(span)) => span.mid(),
+                None => return Err(unread),
             }
-            if !matches!(
-                curve,
-                Curve::Ellipse(_) | Curve::Parabola(_) | Curve::Hyperbola(_)
-            ) {
-                return Ok(None);
-            }
-            let f = curve.foot_within_metered(interval, p, inv, budget, stop)?;
-            // Callers consider the stored end vertices separately.
-            Ok((interval.min() < f.at && f.at < interval.max()).then_some(f))
-        })
-        .map_err(|e| match e {
-            CurveError::Exhausted(x) => BodyqError::of_budget(x),
-            CurveError::Stopped => BodyqError::Cancelled,
-            _ => unread,
-        })?;
-    Ok(foot.map(|f| (f.at, f.point, f.distance)))
+        }
+        _ => return Ok(None),
+    };
+    // Callers compare the stored vertices separately.
+    Ok((interval.min() < at && at < interval.max()).then(|| {
+        let q = curve.point(at);
+        (at, q, q.distance(p))
+    }))
 }
 
 /// Where the ray `p + t d`, `t` in `[0, len]`, is inside `b`: `[t_in, t_out]`, or `None`
