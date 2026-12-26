@@ -15,6 +15,8 @@ use crate::{
     BodyqError,
     reach::{finite, finite_point},
 };
+mod distance;
+pub use distance::{TrimmedSplineDistance, trimmed_spline_distance};
 #[cfg(test)]
 mod tests;
 
@@ -44,108 +46,138 @@ pub fn excludes_interior_minimum(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BodyqError> {
-    stop.check()?;
-    budget.charge(1)?;
-    finite_point(p)?;
-    let limit = finite(through.mm())?;
-    let mut uses = 0;
-    for _ in face.uses() {
+    let Some((mut visit, cover)) = Search::begin(face, p, through, budget, stop)? else {
+        return Ok(false);
+    };
+    if let Surface::Sphere(s) = visit.surface {
+        if cover.min().y < 0. || cover.max().y > 1. || cover.min().x < -1. || cover.max().x > 2. {
+            return Ok(false);
+        }
+        return Ok(missing_pole(s, p, cover) || visit.check(cover, 0)?);
+    }
+    let Some(grid) = visit.grid(cover)? else {
+        return Ok(false);
+    };
+    for cell in grid.cells() {
+        let Some(cell) = cell else {
+            return Ok(false);
+        };
+        if !visit.check(cell, 0)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+struct Grid([Vec<f64>; 2]);
+
+impl Grid {
+    fn cells(&self) -> impl Iterator<Item = Option<Extent2d>> {
+        let [u, v] = &self.0;
+        u.iter().zip(u.iter().skip(1)).flat_map(move |(&x0, &x1)| {
+            v.iter()
+                .zip(v.iter().skip(1))
+                .map(move |(&y0, &y1)| Extent2d::from_bounds(x0, y0, x1, y1))
+        })
+    }
+}
+
+impl<'a> Search<'a> {
+    fn begin(
+        face: Face<'a>,
+        p: Point3,
+        through: Length,
+        budget: &'a mut Budget,
+        stop: &'a Stop,
+    ) -> Result<Option<(Self, Extent2d)>, BodyqError> {
         stop.check()?;
         budget.charge(1)?;
-        uses += 1;
-    }
-    if limit < 0. || uses == 0 {
-        return Ok(false);
-    }
-    // A finished trim may run beyond an open end within its recorded
-    // accuracy. The natural knot spans do not cover that continuation.
-    let cover = match face.surface() {
-        Surface::Nurbs(_) => face.net_reach(),
-        _ => face.uv_cover(),
-    };
-    let Some(cover) = cover else {
-        return Ok(false);
-    };
-    let surface = face.surface();
-    let mut visit = Search {
-        surface,
-        sides: face.cell_sides(),
-        p: Vec3::from(p.to_array().map(Ivl::from)),
-        limit,
-        uses,
-        left: MAX_CELLS,
-        creases: [Vec::new(), Vec::new()],
-        piece_work: 1,
-        budget,
-        stop,
-    };
-    match surface {
-        Surface::Sphere(s) => {
-            if cover.min().y < 0. || cover.max().y > 1. || cover.min().x < -1. || cover.max().x > 2.
-            {
-                return Ok(false);
-            }
-            Ok(missing_pole(s, p, cover) || visit.check(cover, 0)?)
+        finite_point(p)?;
+        let limit = finite(through.mm())?;
+        let mut uses = 0;
+        for _ in face.uses() {
+            stop.check()?;
+            budget.charge(1)?;
+            uses += 1;
         }
-        Surface::Nurbs(n) => {
-            // Copies from periodic charts may carry their parent's
-            // formula. Rounded knot positions need not be exact
-            // joins of the two polynomials read on that formula.
-            if !core::ptr::eq(n.formula(), n.as_ref()) || !cover.is_contained_by(&n.domain(), 0.) {
-                return Ok(false);
-            }
-            // Multiplicity p retains C0, sufficient for the one-sided
-            // test below. At p + 1 even the values can differ.
-            let mut axes = [Vec::new(), Vec::new()];
-            let mut controls = 1_u64;
-            for ((axis, breaks), creases) in
-                [U, V].into_iter().zip(&mut axes).zip(&mut visit.creases)
+        if limit < 0. || uses == 0 {
+            return Ok(None);
+        }
+        // A finished trim may run beyond an open end within its recorded
+        // accuracy. The natural knot spans do not cover that continuation.
+        let cover = match face.surface() {
+            Surface::Nurbs(_) => face.net_reach(),
+            _ => face.uv_cover(),
+        };
+        let Some(cover) = cover else {
+            return Ok(None);
+        };
+        let surface = face.surface();
+        let visit = Self {
+            surface,
+            sides: face.cell_sides(),
+            p: Vec3::from(p.to_array().map(Ivl::from)),
+            limit,
+            uses,
+            left: MAX_CELLS,
+            creases: [Vec::new(), Vec::new()],
+            piece_work: 1,
+            budget,
+            stop,
+        };
+
+        Ok(Some((visit, cover)))
+    }
+
+    fn grid(&mut self, cover: Extent2d) -> Result<Option<Grid>, BodyqError> {
+        let Surface::Nurbs(n) = self.surface else {
+            return Ok(None);
+        };
+        // Copies from periodic charts may carry their parent's
+        // formula. Rounded knot positions need not be exact
+        // joins of the two polynomials read on that formula.
+        if !core::ptr::eq(n.formula(), n.as_ref()) || !cover.is_contained_by(&n.domain(), 0.) {
+            return Ok(None);
+        }
+        // Multiplicity p retains C0, sufficient for the one-sided
+        // test below. At p + 1 even the values can differ.
+        let mut axes = [Vec::new(), Vec::new()];
+        let mut controls = 1_u64;
+        for ((axis, breaks), creases) in [U, V].into_iter().zip(&mut axes).zip(&mut self.creases) {
+            let kv = n.knot_vector(axis);
+            // Stay within the degree-seven stack tables for
+            // interval partials (scx-nurbs-surface::enclose).
+            if n.period(axis).is_some()
+                || !kv.is_clamped()
+                || kv.degree() > 7
+                || kv.knots().len() > MAX_CELLS
             {
-                let kv = n.knot_vector(axis);
-                if n.period(axis).is_some()
-                    || !kv.is_clamped()
-                    // Stay within the degree-seven stack tables for
-                    // interval partials (scx-nurbs-surface::enclose).
-                    || kv.degree() > 7
-                    || kv.knots().len() > MAX_CELLS
-                {
-                    return Ok(false);
-                }
-                controls *= (kv.degree() + 1) as u64;
-                for (t, mult) in kv.breakpoints() {
-                    visit.stop.check()?;
-                    visit.budget.charge(1)?;
-                    if t > kv.domain().min() && t < kv.domain().max() {
-                        if mult > kv.degree() {
-                            return Ok(false);
-                        }
-                        if mult == kv.degree() {
-                            creases.push(t);
-                        }
+                return Ok(None);
+            }
+            controls *= (kv.degree() + 1) as u64;
+            for (t, mult) in kv.breakpoints() {
+                self.stop.check()?;
+                self.budget.charge(1)?;
+                if t > kv.domain().min() && t < kv.domain().max() {
+                    if mult > kv.degree() {
+                        return Ok(None);
                     }
-                    breaks.push(t);
-                }
-            }
-            // Account for the pair products in the tight Bernstein
-            // enclosure in units of a bicubic piece (16 controls).
-            visit.piece_work = (controls * controls).div_ceil(16 * 16);
-            let [u, v] = axes;
-            if u.len() < 2 || v.len() < 2 || (u.len() - 1) * (v.len() - 1) > MAX_CELLS {
-                return Ok(false);
-            }
-            for (&x0, &x1) in u.iter().zip(u.iter().skip(1)) {
-                for (&y0, &y1) in v.iter().zip(v.iter().skip(1)) {
-                    let Some(cell) = Extent2d::from_bounds(x0, y0, x1, y1) else {
-                        return Ok(false);
-                    };
-                    if !visit.check(cell, 0)? {
-                        return Ok(false);
+                    if mult == kv.degree() {
+                        creases.push(t);
                     }
                 }
+                breaks.push(t);
             }
-            Ok(true)
         }
-        _ => Ok(false),
+        // Account for the pair products in the tight Bernstein
+        // enclosure in units of a bicubic piece (16 controls).
+        self.piece_work = (controls * controls).div_ceil(16 * 16);
+        let [u, v] = axes;
+        if u.len() < 2 || v.len() < 2 || (u.len() - 1) * (v.len() - 1) > MAX_CELLS {
+            return Ok(None);
+        }
+
+        Ok(Some(Grid([u, v])))
     }
 }
 
@@ -234,22 +266,29 @@ impl Search<'_> {
         if depth == MAX_DEPTH {
             return Ok(false);
         }
-        let lo = cell.min();
-        let mid = cell.mid();
-        let hi = cell.max();
-        if !(lo.x < mid.x && mid.x < hi.x && lo.y < mid.y && mid.y < hi.y) {
+        let Some(children) = quarters(cell) else {
             return Ok(false);
-        }
-        for (x0, x1) in [(lo.x, mid.x), (mid.x, hi.x)] {
-            for (y0, y1) in [(lo.y, mid.y), (mid.y, hi.y)] {
-                let Some(child) = Extent2d::from_bounds(x0, y0, x1, y1) else {
-                    return Ok(false);
-                };
-                if !self.check(child, depth + 1)? {
-                    return Ok(false);
-                }
+        };
+        for child in children {
+            if !self.check(child, depth + 1)? {
+                return Ok(false);
             }
         }
         Ok(true)
     }
+}
+
+fn quarters(cell: Extent2d) -> Option<[Extent2d; 4]> {
+    let lo = cell.min();
+    let mid = cell.mid();
+    let hi = cell.max();
+    if !(lo.x < mid.x && mid.x < hi.x && lo.y < mid.y && mid.y < hi.y) {
+        return None;
+    }
+    Some([
+        Extent2d::from_bounds(lo.x, lo.y, mid.x, mid.y)?,
+        Extent2d::from_bounds(lo.x, mid.y, mid.x, hi.y)?,
+        Extent2d::from_bounds(mid.x, lo.y, hi.x, mid.y)?,
+        Extent2d::from_bounds(mid.x, mid.y, hi.x, hi.y)?,
+    ])
 }

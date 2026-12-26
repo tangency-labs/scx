@@ -319,7 +319,7 @@ pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
 pub use shell_side::{Outside, ShellSide, outside_of_shell, shell_box, shell_side};
 pub use side::{Along, Sides, side_at_touch, sides_along};
 pub use spacing::{MAX_ITEMS, Pattern, PitchCircle, Spacing, spacing};
-pub use stationary::excludes_interior_minimum;
+pub use stationary::{TrimmedSplineDistance, excludes_interior_minimum, trimmed_spline_distance};
 pub use still::{Standing, Step, Stored, descendants, still_names};
 pub use straight::{
     FaceRun, Straight, StraightBy, StraightCandidates, edge_inward, face_run, face_straying,

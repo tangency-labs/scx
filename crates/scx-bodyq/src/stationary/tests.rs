@@ -64,6 +64,18 @@ fn a_trim_past_an_open_end_needs_more_than_the_natural_spans() {
     assert_eq!(face.contains_uv(uv), Some(UvSide::Inside));
     let p = face.surface().point(uv);
     assert!(
+        trimmed_spline_distance(
+            face,
+            p,
+            Length::from_mm(0.5),
+            Length::from_mm(1e-6),
+            &mut Budget::unlimited(),
+            &Stop::new()
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(
         !excludes_interior_minimum(
             face,
             p,
@@ -247,8 +259,7 @@ fn a_rational_corner_requires_all_four_incident_spans() {
     prove_cut(&s, Point3::new(0.5, 0.5, -0.125), 0.25);
 }
 
-#[test]
-fn seventh_degree_rational_patch_with_a_retained_or_removed_foot() {
+fn seventh_degree() -> NurbsSurface<3> {
     let u = KnotVector::new(7, [vec![0.; 8], vec![1.; 8]].concat()).unwrap();
     let v = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
     // A symmetric net. At (1/2,1/2) the paired u,v
@@ -262,13 +273,18 @@ fn seventh_degree_rational_patch_with_a_retained_or_removed_foot() {
             weights.push(if middle { 1.5 } else { 1. });
         }
     }
-    let s = NurbsSurface::new(
+    NurbsSurface::new(
         u,
         v,
         Net::new(8, 3, points).unwrap(),
         Some(Net::new(8, 3, weights).unwrap()),
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn seventh_degree_rational_patch_with_a_retained_or_removed_foot() {
+    let s = seventh_degree();
     // The two raised controls have product-basis mass
     // 2 * 35/128 * 1/2 = 35/128. Thus z = (3*35)/(256+35).
     prove_cut(&s, Point3::new(0.5, 0.5, 105. / 291.), 1. / 64.);
@@ -282,4 +298,133 @@ fn adjacent_knots_are_enclosed_without_passing_a_second_line() {
     assert_eq!(across(lo, hi, &lines), (lo.next_down(), hi.next_up(), 3));
     assert_eq!(across(-0., lo, &[0.]), (0_f64.next_down(), lo, 2));
     assert_eq!(across(lo, hi, &[]), (lo, hi, 1));
+}
+
+fn bracket(body: &Brep, p: Point3, cap: f64, tol: f64) -> TrimmedSplineDistance {
+    trimmed_spline_distance(
+        body.faces().next().unwrap(),
+        p,
+        Length::from_mm(cap),
+        Length::from_mm(tol),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap()
+}
+
+#[test]
+fn the_closer_untrimmed_foot_yields_to_a_retained_local_minimum() {
+    // z=(2x-1)^2. With F the squared distance and F* at (7/8,1/2),
+    // F-F* = (y-1/2)^2 + (8x-7)^2(16x-3)(16x-1)/1024.
+    // At (1/8,1/2) this is negative. It can be negative only for
+    // 1/16<x<3/16, where the polynomial term is >= -49/1024.
+    // The hole removes that entire interval for |y-1/2|<1/4,
+    // so the unique surviving minimum is (7/8,1/2), off the rim.
+    let s = trough(false);
+    let p = Point3::new(61. / 128., 0.5, 89. / 128.);
+    let expected = 17. * 10_f64.sqrt() / 128.;
+    let tol = 1e-8;
+    let full = bracket(&sheet(&s, None), p, 0.5, tol);
+    assert!(full.distance.upper() < expected);
+    assert!(full.witness.unwrap().x < 0.25);
+
+    let cut = sheet(&s, Extent2d::from_bounds(1. / 32., 0.25, 0.25, 0.75));
+    let face = cut.faces().next().unwrap();
+    let stop = Stop::new();
+    let ask = |work: &mut Budget| {
+        trimmed_spline_distance(
+            face,
+            p,
+            Length::from_mm(0.5),
+            Length::from_mm(tol),
+            work,
+            &stop,
+        )
+    };
+    let mut work = Budget::unlimited();
+    let result = ask(&mut work).unwrap().unwrap();
+    let uv = result.witness.unwrap();
+    assert!(uv.x > 0.75);
+    assert_eq!(face.contains_uv(uv), Some(UvSide::Inside));
+    let d = result.distance;
+    assert!(d.lower() <= expected && expected <= d.upper());
+    assert!(d.width() <= tol);
+    assert_eq!(ask(&mut Budget::new(work.used())).unwrap(), Some(result));
+    assert!(matches!(
+        ask(&mut Budget::new(work.used() - 1)),
+        Err(BodyqError::Exhausted { .. })
+    ));
+    stop.set();
+    assert!(matches!(
+        ask(&mut Budget::unlimited()),
+        Err(BodyqError::Cancelled)
+    ));
+
+    // A cap below the surviving minimum must not acquire a witness
+    // from a midpoint or the closer foot in the hole.
+    let small = bracket(&cut, p, 0.4, tol);
+    assert_eq!(small.witness, None);
+    assert_eq!(small.distance.lower(), 0.4);
+    assert_eq!(small.distance.upper(), 0.4);
+}
+
+#[test]
+fn brackets_a_retained_crease_and_preserves_an_unresolved_lower_bound() {
+    let full = sheet(&trough(true), None);
+    let p = Point3::new(0.5, 0.5, -0.125);
+    for tol in [1e-7, 1e-30] {
+        let result = bracket(&full, p, 0.5, tol);
+        let d = result.distance;
+        assert!(d.lower() <= 0.125 && 0.125 <= d.upper());
+        assert!(result.witness.is_some());
+        if tol == 1e-7 {
+            assert!(d.width() <= tol);
+        } else {
+            assert!(d.width() > tol);
+        }
+    }
+}
+
+#[test]
+fn minimum_on_a_hole_is_approached_from_the_retained_side() {
+    let k = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+    let ps = vec![[0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 1., 0.]];
+    let s = NurbsSurface::new(k.clone(), k, Net::new(2, 2, ps).unwrap(), None).unwrap();
+    let body = sheet(&s, Extent2d::from_bounds(0.375, 0.375, 0.625, 0.625));
+    let p = Point3::new(0.5, 0.5, 0.125);
+    let expected = 2_f64.sqrt() / 8.;
+    let result = bracket(&body, p, 0.5, 1e-4);
+    let d = result.distance;
+    assert!(d.lower() <= expected && expected <= d.upper());
+    assert!(d.width() <= 1e-4);
+    assert_eq!(
+        body.faces()
+            .next()
+            .unwrap()
+            .contains_uv(result.witness.unwrap()),
+        Some(UvSide::Inside)
+    );
+}
+
+#[test]
+fn the_degree_seven_peak_is_retained_only_on_the_uncut_patch() {
+    // The two raised basis functions sum to
+    // a = 35 (u(1-u))^3 2v(1-v). Their height is 3a/(2+a).
+    // The unique maximum is 105/291 at u=v=1/2. Outside the
+    // hole a is at most 15/16 of its maximum, putting the
+    // entire retained surface more than 9/64 below p.
+    let s = seventh_degree();
+    let p = Point3::new(0.5, 0.5, 0.5);
+    let expected = 0.5 - 105. / 291.;
+    let full = bracket(&sheet(&s, None), p, 0.25, 1e-7);
+    assert!(full.distance.lower() <= expected && expected <= full.distance.upper());
+    assert!(full.distance.width() <= 1e-7);
+    assert!(full.witness.is_some());
+    let cut = sheet(&s, Extent2d::from_bounds(0.375, 0.375, 0.625, 0.625));
+    let cap = 9. / 64.;
+    let result = bracket(&cut, p, cap, 1e-7);
+    assert_eq!(result.witness, None);
+    assert_eq!(result.distance.lower(), cap);
+    assert_eq!(result.distance.upper(), cap);
 }

@@ -315,3 +315,67 @@ used the minimum over the faces for magnitude and solid classification
 for sign. All signs agreed. The largest signed-distance difference was
 below 3.80e−15 mm for the 375 saddle additions and 5.96e−13 mm for the
 18 AP203 additions. These samples give no general accuracy guarantee.
+
+## A distance bracket on one trimmed spline
+
+`scx_bodyq::trimmed_spline_distance` takes one finished face, a point, a
+cap and a tolerance. If D is the minimum over the image of the closed UV
+trim, the bracket encloses min(cap, D). A caller with a proven upper
+distance to the rim image can use it as the cap to bracket D. Otherwise
+an unchanged cap need not be attained. An improved upper bound comes
+with a UV proved inside the trim. The pcurve image and the separate 3D
+edges can disagree within the model's recorded accuracy. Sign and any
+allowance for edge accuracy remain separate calculations. The scalar field adapter does
+not consume this bracket.
+
+Start with every knot span pair. Discard cells proved outside the trim
+and cells whose lower bound meets or exceeds the incumbent. Order the
+rest by lower bound, breaking ties in visit order. For squared distance
+F = ‖S − p‖², a box B with midpoint m has two enclosures.
+
+- Evaluate F on the interval point enclosure S(B).
+- Evaluate F(m) + ∇F(B) · (B − m) in outward intervals. The segment from
+  m to each UV stays in one closed span. The mean-value bound needs
+  continuity at the ends and the derivative inside this span. It tightens
+  quadratically near a smooth stationary point.
+
+Take the greater distance lower bound. Midpoints and local projections
+from the first two levels may improve the incumbent after checking trim
+membership and enclosing the point evaluation. If the midpoint is closer
+but rejected, probe one cell across each side for a retained witness.
+Otherwise the queue can spend its entire budget approaching a hole from
+the discarded side while ignoring a nearby retained point. All these
+probes affect only the upper bound.
+
+Every unvisited candidate remains covered by a queued cell. On a stalled
+split, at depth 32 or with fewer than four visits left of 8192, retain
+the least queued lower bound capped at the incumbent. The interval may
+then exceed the requested tolerance. Caller cancellation and budget
+exhaustion propagate as errors.
+
+For S = (x, y, (2x − 1)²) on the unit square and p = (61/128, 1/2, 89/128)
+write F* for F at (7/8, 1/2). Then
+
+    F − F* = (y − 1/2)² + (8x − 7)²(16x − 3)(16x − 1)/1024.
+
+The second term can be negative only on 1/16 < x < 3/16 and is at least
+−49/1024 there. Removing the open rectangle (1/32, 1/4) × (1/4, 3/4)
+therefore leaves the unique minimum at (7/8, 1/2). The untrimmed foot at
+x ≈ 0.119862 is gone. With cap 0.5 mm and tolerance 1e−8 mm the test used
+7328 units and returned a bracket within [0.41998999229, 0.41999000175]
+mm containing 17√10/128. With cap 0.4 mm it returned [0.4, 0.4] and no
+witness. A separate test puts the minimum on a hole rim.
+
+On the AP203 moon_buggy input above, take each NURBS face's UV cover
+centre followed by the first 127 Halton pairs (bases 2, 3) in the cover.
+Keep the first eight UVs classified inside with a unit normal available,
+taking the span above a knot. Offset each surface point ±0.01 mm along
+that normal. With cap 1 mm, tolerance 1e−6 mm and a million units per
+query, 176 of 240 probes on 15 faces returned a retained witness within
+the requested width. Of those, 144 involved full-multiplicity rational
+knots. The remaining 64 probes on four faces including the degree (7, 2)
+face were unsupported. The median and maximum work over the 176 answers
+were 2078 and 4794 units. The nearest distance to the entire independently
+imported skin in Open CASCADE lay in each returned bracket and differed
+from 0.01 mm by less than 5.60e−13 mm. The whole-skin comparison checks
+consistency. On other inputs another face may be nearer.
