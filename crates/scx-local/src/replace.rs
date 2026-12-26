@@ -3188,8 +3188,12 @@ impl Work<'_, '_> {
             return Ok(None);
         }
         let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let EdgeShape::Curve { curve, .. } = edge.shape() else {
+            return Ok(None);
+        };
         let [a, b] = edge.ends();
-        if self.carries_vertex(a)? && self.carries_vertex(b)? {
+        // a straight edge goes on as the net does
+        if curve.as_line().is_some() || self.carries_vertex(a)? && self.carries_vertex(b)? {
             return Ok(None);
         }
         for fin in edge.fins() {
