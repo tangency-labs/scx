@@ -24,6 +24,7 @@ use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_num::{budget::Budget, extent3d::Extent3d, units::Length};
 use scx_planar::{CurveRegion, Region};
+use std::collections::BTreeMap;
 
 pub(super) fn neighbours(face: Face<'_>) -> BTreeSet<FaceId> {
     face.uses()
@@ -103,6 +104,7 @@ pub(super) fn passed(b: &Brep, ends: &[(FaceId, f64)], made: &Done<Moved>) -> Ve
         })
         .collect();
     let (mut level, mut other) = (Vec::new(), Vec::new());
+    let mut ups = BTreeMap::new();
     for &w in &made.changes.faces.removed {
         if ends.iter().any(|&(id, _)| id == w) || !made.changes.faces.kept(w).is_empty() {
             continue;
@@ -163,7 +165,29 @@ pub(super) fn passed(b: &Brep, ends: &[(FaceId, f64)], made: &Done<Moved>) -> Ve
             met: across.map_or_else(Vec::new, |f| vec![*id, f]),
             asked: None,
         };
+        ups.insert(w, *up);
         if told { &mut level } else { &mut other }.push((used, *far));
+    }
+    // A wall that ends at a round which goes too: the body closes over it where it closes over the
+    // round, at the round's level on the wall (row `PF9309`).
+    let closed: BTreeMap<FaceId, UsedUp> = level
+        .iter()
+        .chain(&other)
+        .map(|(u, _)| (u.face, u.clone()))
+        .collect();
+    for (used, _) in level.iter_mut().chain(&mut other) {
+        let next = used.met.get(1).and_then(|f| closed.get(f));
+        let (Some(next), Some(&up)) = (next, ups.get(&used.face)) else {
+            continue;
+        };
+        if next.met.get(1).is_none_or(|f| closed.contains_key(f)) {
+            continue;
+        }
+        let point = |[x, y, z]: [Mm; 3]| Point3::new(x.mm(), y.mm(), z.mm());
+        let from = point(used.at);
+        let at = from + up * (point(next.at) - from).dot(up);
+        used.at = [at.x, at.y, at.z].map(Mm::new);
+        used.met.clone_from(&next.met);
     }
     let mut out = Closure::events(b, level, zone);
     out.extend(
@@ -875,6 +899,8 @@ pub(super) fn move_end(
         .unwrap_or(travel);
     let mut made = advance(b, (id, &own_faces(b, end)), rise, cx, &mut budget)?;
     made.report.closed = passed(b, &[(id, rise)], &made);
-    cx.metered(&mut budget, |cx| crate::join::gate_moved(&made.body, cx))?;
+    cx.metered(&mut budget, |cx| {
+        crate::join::gate_moved(&mut made.body, cx)
+    })?;
     Ok(Some(made))
 }

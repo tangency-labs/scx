@@ -1,5 +1,17 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc
+
+point final
+  note The full acid test, all 6 stages: holes, draft, the outline's rounds, the pocket and the shell, two solids (the outer wall and the pocket's lining). Derived volume 288338.055, allowance 0.55.
+  mode sample
+  param lean 18_deg
+  param nurbs off
+  param pocket yes
+  param rounds yes
+  param seams outside
+  param wall 2.0
+  pin {"area":290199.2360826853,"edges":118,"faces":46,"outcome":"valid","rank":4,"vertices":78,"volume":288338.0502076789}
+  expect match
 
 point rounds
   note The smallest body scx refused before PF7688: rounds along a rim the holes break through. Derived volume 202861.602, allowance 0.5 (the points where the rounds meet are left out).
@@ -26,20 +38,8 @@ point rounds_nurbs
   expect match
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 
-point rounds_pocket
-  note The acid test's stage 6: the same with the pocket, two solids (outer wall and the pocket's lining). Derived volume 288338.055, allowance 0.55.
-  mode sample
-  param lean 18_deg
-  param nurbs off
-  param pocket yes
-  param rounds yes
-  param seams outside
-  param wall 2.0
-  pin {"area":290199.2360826853,"edges":118,"faces":46,"outcome":"valid","rank":4,"vertices":78,"volume":288338.0502076789}
-  expect match
-
-point rounds_pocket_nurbs
-  note NURBS twin of rounds_pocket. With nurbs on: Both kernels build it. Of the body with nurbs off: The acid test's stage 6: the same with the pocket, two solids (outer wall and the pocket's lining). Derived volume 288338.055, allowance 0.55.
+point final_nurbs
+  note NURBS twin of final. With nurbs on: Both kernels build it. Of the body with nurbs off: The full acid test, all 6 stages. Derived volume 288338.055, allowance 0.55.
   mode sample
   param lean 18_deg
   param nurbs on
@@ -127,7 +127,7 @@ point holes_nurbs
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 
 point rounds_seam_inside
-  note The round alone, no shell, with one hole's seam facing the axis, so that hole's arc of the rim is two edges that meet at a smooth vertex. The round takes the whole outline on both kernels. The volume is not derived.
+  note The round alone, no shell, with one hole's seam facing the axis, so that hole's arc of the rim is two edges that meet at a smooth vertex. 27 faces are right, 15 of the body and 12 of the round; scx builds them, under Prove too (PF9139); the pin has 28, one arc's round parted at the hole's seam (docs/12 seam-split-blend-face). The volume is not derived.
   mode sample
   param lean 18_deg
   param nurbs off
@@ -139,7 +139,7 @@ point rounds_seam_inside
   expect match
 
 point rounds_seam_inside_nurbs
-  note NURBS twin of rounds_seam_inside. With nurbs on: scx builds the round with 32 faces for the pin's 28, the volume the same. Of the body with nurbs off: The round alone, no shell, with one hole's seam facing the axis, so that hole's arc of the rim is two edges that meet at a smooth vertex. The round takes the whole outline on both kernels. The volume is not derived.
+  note NURBS twin of rounds_seam_inside. With nurbs on: scx builds the 27 faces that are right, no round parted at a seam (PF6007), for the pin's 28, the volume the same. Under Prove it still has 32, each of the five arcs parted, one pair undecided (PF9138).
   mode sample
   param lean 18_deg
   param nurbs on
@@ -149,5 +149,4 @@ point rounds_seam_inside_nurbs
   param wall 0.0
   pin {"area":133451.90947831946,"edges":76,"faces":28,"outcome":"valid","rank":4,"vertices":50,"volume":3061171.1701659}
   expect match
-  twin scx PF6007 patches right=analytic
   equivalence required the exact NURBS twin is the same solid, so the same round must give the same body on both

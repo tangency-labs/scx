@@ -286,8 +286,6 @@ point seam_in_turn_round_nurbs
   param w 2.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect truth 4193.7294817081 tol 0.00001 bug sphere-box-capped-foot-round-refused
-  twin scx PF6548 faces:6/7 right=analytic
-  equivalence required the operation stays on the inputs' trims, so the NURBS twin is the same solid with the same faces to pick; on the nets the box's top and the ring over the rounds, on one plane, stay two faces
 
 point face_mid_prove
   note The default under Prove: every bound proved, the same answer as Sample. The pin's 13 faces: the seam's extra round face (docs/12 pin-sphere-seam-adds-a-blend-face, PF6153; truth 10 faces).

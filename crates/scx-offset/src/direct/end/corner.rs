@@ -1271,7 +1271,9 @@ pub(in crate::direct) fn leaves(
             let left = segment(&made.body, &own, &plan, high, side.1).ok_or_else(refused)?;
             made = without(made, lift, left, cx)?;
         }
-        cx.metered(&mut budget, |cx| crate::join::gate_moved(&made.body, cx))?;
+        cx.metered(&mut budget, |cx| {
+            crate::join::gate_moved(&mut made.body, cx)
+        })?;
         made.report = Report {
             work: budget.used(),
             ..made.report

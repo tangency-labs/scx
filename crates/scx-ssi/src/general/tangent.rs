@@ -48,7 +48,7 @@ use std::sync::Arc;
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -80,7 +80,7 @@ pub(super) struct Run {
 }
 
 /// Where `s[0]` over `e[0]` meets `s[1]` over `e[1]`, from the tangent curve pass first (module
-/// docs). `None` where this gives no answer. Either order of the operands gives the same bits.
+/// docs), asked under `proofs`. `None` where this gives no answer. Either order of the operands gives the same bits.
 ///
 /// # Errors
 ///
@@ -90,6 +90,7 @@ pub(super) fn trace(
     [ae, be]: [&Extent2d; 2],
     acc: [Accuracy; 2],
     res: Resolution,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Traced, Owed)>, SsiError> {
@@ -100,7 +101,7 @@ pub(super) fn trace(
     } else {
         ([a, b], [ae, be], acc)
     };
-    match answer(s, e, acc, res, swap, budget, stop) {
+    match answer(s, e, acc, res, (swap, proofs), budget, stop) {
         Ok(t) => Ok(Some((t, Owed::TangentTrace))),
         Err(Cut::Undecided) => Ok(None),
         Err(Cut::End(e)) => Err(e),
@@ -121,7 +122,7 @@ fn answer(
     e: [&Extent2d; 2],
     acc: [Accuracy; 2],
     res: Resolution,
-    swap: bool,
+    (swap, proofs): (bool, Proofs),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, Cut> {
@@ -270,7 +271,7 @@ fn answer(
         &[],
         None,
         None,
-        Rule::CERTIFIED,
+        Rule::CERTIFIED.under(proofs),
         budget,
         stop,
     )
@@ -857,6 +858,7 @@ fn branch(
         walls: None,
         read: None,
         displaced: false,
+        at_cut: false,
         stretch: None,
     };
     let b = hermite_branch(&pts, ends, r.closed, certificate, swap).map_err(cut)?;

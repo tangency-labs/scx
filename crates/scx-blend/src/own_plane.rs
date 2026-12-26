@@ -494,10 +494,10 @@ pub(crate) mod tests {
         (d.finish(&doc).unwrap().0, id)
     }
 
-    /// A face that passes the cut of a closed net by less than the bar the uv box takes for a
-    /// rounding there, 0.017 on a net of period 1 with its knots from `2^34`, is read past the
-    /// cut all the same (t2 1246D: it was proved on its plane by the flat end before the cut).
-    /// One whose trims end on the cut is not read past it.
+    /// A face that passes the cut of a closed net by a 128th of its period is read past the cut,
+    /// with the knots from `2^34` too, and its uv box holds that strip there as well (t2 1246D: it
+    /// was proved on its plane by the flat end before the cut; row PF9314: the box took the strip
+    /// for a rounding). One whose trims end on the cut is not read past it.
     #[test]
     fn a_bow_a_little_past_the_cut_is_seen_however_far_the_knots_are() {
         let far = scx_num::fmath::powi(2.0, 34);
@@ -520,7 +520,7 @@ pub(crate) mod tests {
                 let on = |own| matches!(own, OwnPlane::On { .. });
                 let (own, cut, cover) = read(past, 1e-3);
                 assert!(!on(own), "{what}: {own:?}");
-                assert_eq!(cut == base + 1.0, base != 0.0, "{what}: the uv box's end");
+                assert!(cut >= base + 1.0 + past, "{what}: the uv box's end, {cut}");
                 assert!(cover.1 >= base + 1.0 + past, "{what}: {cover:?}");
                 assert!(cover.0 <= base + 0.75, "{what}: {cover:?}");
                 let (own, _, _) = read(past, 0.0);

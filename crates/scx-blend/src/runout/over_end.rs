@@ -616,7 +616,7 @@ pub(crate) fn takes_away(
         .supports()
         .each_ref()
         .map(|s| s.surface().point(s.rail().point(t)));
-    match crate::plan::convex_along(body, run.sole(), (a - b).length(), budget, stop) {
+    match crate::plan::convex_along(body, run.lead(), (a - b).length(), budget, stop) {
         Ok(convex) => Ok(convex),
         Err(crate::PlanError::Exhausted(x)) => Err(Missed::Exhausted(x)),
         Err(crate::PlanError::Stopped) => Err(Missed::Stopped),

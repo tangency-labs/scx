@@ -441,6 +441,38 @@ fn a_corner_a_bevel_ends_off_says_how_far() {
     assert!(far > zone, "{far}");
 }
 
+/// Row `PF7141`: a slit turned by 0.01 degrees, a little under the wrap and past it, under Prove. The
+/// chamfer of one wall's rim bends over two small turns of it when it is asked alone; made for the
+/// union it keeps an edge at each, as the two bevels cross within 2e-3 of the slit's plane, and over
+/// one face of the whole turn the crossing is refused where both bevels begin (row `PF6109`).
+/// Face by face the crossing certifies; the check leaves one pair of faces open at 0.99 and two at 1.01,
+/// at that same place.
+///
+/// Truth: `union_truth.py` at 400 2000, within 3e-4 of 200 1000.
+#[test]
+fn a_barely_turned_slits_bevels_are_united_face_by_face() {
+    for (share, want, open) in [(0.99, 69_020.260_401, 1), (1.01, 69_017.558_354, 2)] {
+        let s = share * 16.15 * fmath::tan(f64::to_radians(5.0));
+        let body = grooved_turned(true, 6.15, 5.0, 0.01, Proofs::Prove);
+        let (out, _) = chamfer_under(&body, &rims(&body), s, Proofs::Prove).unwrap();
+        of_volume("turned 0.01", &out, 5.0, s, want);
+        let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
+        assert_eq!(report.class, scx_check::Class::Solid);
+        assert!(report.list.is_empty(), "{:?}", report.list);
+        // what no proof decides yet: a bevel with the other, where the two begin in the tube's plane
+        let begins = |u: &scx_check::Undecided| {
+            matches!(u, scx_check::Undecided::SsiRefused { cause: SsiError::Stalled { at, .. }, .. }
+                if at.x.abs() < 0.01 && at.z.abs() < 0.1 && (at.y - 9.12).abs() < 0.05)
+        };
+        assert_eq!(report.undecided.len(), open, "{:?}", report.undecided);
+        assert!(
+            report.undecided.iter().all(begins),
+            "{:?}",
+            report.undecided
+        );
+    }
+}
+
 /// The torus's own seams stay where they are (the seam ruling of 12-22). Each wall's cut goes right
 /// through the tube, so its part has no use for the circle round the tube at the back of the
 /// ring, which no cut comes near; the two united had a piece of a bevel's rail (s 0.3) or a loop

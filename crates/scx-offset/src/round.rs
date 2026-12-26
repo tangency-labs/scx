@@ -101,7 +101,7 @@ pub(crate) fn round(
     tubes_regular(body, &tubes, cx)?;
     let tubes: Vec<(EdgeId, f64)> = tubes.iter().map(|&(e, r, _)| (e, r)).collect();
     if tubes.is_empty() {
-        gate_as(&ext.body, offsetting, cx)?;
+        gate_as(&mut ext.body, offsetting, cx)?;
         return Ok(ext);
     }
     // The extended join keeps the faces' topology (a change of it is refused above), but it
@@ -175,8 +175,8 @@ pub(crate) fn round(
             }
             e => OffsetError::Round(e),
         })?;
-    let done = blended.done;
-    gate_as(&done.body, offsetting, cx)?;
+    let mut done = blended.done;
+    gate_as(&mut done.body, offsetting, cx)?;
     Ok(ext.then(done.kind()))
 }
 

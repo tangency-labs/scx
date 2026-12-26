@@ -110,10 +110,11 @@ fn f20(b: &Brep) -> Brep {
 /// (docs/12 `closed-chamfer-varying-wedge-undersized`).
 const TRUTH_F20_VOLUME: f64 = 106_438.755_095;
 
-/// F20's faces, edges and vertices past the body before it: the pin's (6, 13, 7) and the
+/// F20's faces, edges and vertices past the body before it: the pin's (6, 13, 7), the
 /// split of the link on F6 at its two spine joints (row PF6113), two faces, six edges and four
-/// vertices.
-const F20_COUNTS: (usize, usize, usize) = (8, 19, 11);
+/// vertices, less the pin's split where the hole wall's own seam ends on the rim (row PF9123), a
+/// face, two edges and a vertex.
+const F20_COUNTS: (usize, usize, usize) = (7, 17, 10);
 
 /// Rows PF4066 and PF4306: the three links of the closed equal chamfer each take their own
 /// wedge, so their setbacks are held stationwise (the pin's #30839, `offsets_vary`). The

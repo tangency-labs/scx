@@ -1,5 +1,19 @@
 points 1
-pin d917cbe37f
+pin 0b976da3bc
+
+point final
+  note The full acid test, all 7 stages, with the M6x1 thread in the bore. Derived volume 22421, allowance 1. Measured failure at stage 6, the closed shell of 1.2: both kernels refuse it, with the thread alone too. The groove grown by the wall is wider than the pitch of 1. Stages 1 to 5 build on both.
+  row PF9743
+  mode sample
+  param drilled yes
+  param notch 1e-5
+  param nurbs off
+  param rounds yes
+  param threaded yes
+  param wall 1.2
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":35,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":35,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
 
 point drilled
   note The acid test's stage 4 without its thread: pads, a bore and eight more, two of them through a pad's edge. Derived volume 143330.577.
@@ -8,6 +22,7 @@ point drilled
   param notch 0.0
   param nurbs off
   param rounds no
+  param threaded no
   param wall 0.0
   pin {"area":19083.69039568915,"edges":123,"faces":56,"outcome":"valid","rank":4,"vertices":82,"volume":143330.57702504884}
   expect match
@@ -20,6 +35,7 @@ point drilled_shell
   param notch 0.0
   param nurbs off
   param rounds no
+  param threaded no
   param wall 1.2
   pin {"area":null,"kind":"pin","name":"OffsetRefused","node":31,"outcome":"OffsetRefused","rank":0,"volume":null}
   expect ahead
@@ -32,6 +48,7 @@ point drilled_shell_part
   param notch 0.0
   param nurbs off
   param rounds no
+  param threaded no
   param wall 0.5
   pin {"area":null,"kind":"pin","name":"OffsetRefused","node":31,"outcome":"OffsetRefused","rank":0,"volume":null}
   expect ahead
@@ -43,6 +60,7 @@ point pads_shell_rounds
   param notch 0.0
   param nurbs off
   param rounds yes
+  param threaded no
   param wall 1.2
   pin {"area":34515.12989309771,"edges":176,"faces":76,"outcome":"valid","rank":4,"vertices":116,"volume":20723.329806607733}
   expect match
@@ -54,6 +72,7 @@ point notch_1e_5
   param notch 1e-5
   param nurbs off
   param rounds no
+  param threaded no
   param wall 0.0
   pin {"area":19090.539692860693,"edges":128,"faces":58,"outcome":"valid","rank":4,"vertices":85,"volume":143316.4398581077}
   expect match
@@ -66,6 +85,7 @@ point slot_shell
   param notch 0.0
   param nurbs off
   param rounds no
+  param threaded no
   param wall 1.2
   pin {"area":null,"kind":"pin","name":"OffsetRefused","node":19,"outcome":"OffsetRefused","rank":0,"volume":null}
   expect known

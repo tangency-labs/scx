@@ -404,8 +404,9 @@ const DIFFERS: [(&str, &str); 58] = [
 /// `pt-a02defbcc61e60d8#0` (the pin's
 /// `a_seam_piece_joined_beside_an_overflowing_corner_drops_the_asked_edges`, row `PF2798`,
 /// `bug:overflowed-round-drops-an-asked-edge`): the 20 mm cube's corner R21 on x with R5 on
-/// the y and z uprights, beside a notched boss rounded 0.3. The pin drops both uprights; the
-/// truth carries them, the intersection of the single rounds: the R21's 6107.529369550 less
+/// the y and z uprights, beside a notched boss rounded 0.3. The pin dropped both uprights
+/// until e5dbdcde30, which builds the truth. It carries them, the intersection of the single
+/// rounds: the R21's 6107.529369550 less
 /// twice `int xb(z) (sqrt(441 - (21 - z)^2) - 1) dz` (scx-blend's `consumed.rs` `carried`,
 /// Simpson at 4e5 steps), 6053.122711734, plus what the boss adds with its rounds on the
 /// plain cube by the pin's own build, 149.545854747 (the two blends are disjoint, as the pin
@@ -4825,8 +4826,8 @@ const DIMPLE_R4_BOUND: f64 = 1.5e-3;
 /// spine. Insert turns the wall's rail uses that take that edge's place the other way, so the
 /// pin's three faces are one (21 faces, not the 23 of a face per link). The held chamfer (row
 /// PF1992, rulings D59, D70 = B) turns at the chain's two joints, by 7.2e-5 and 1.52e-4 radians at
-/// its feet on the groove and on the slope, more than one face may hold: two more faces, until
-/// row PF7141 fits such a joint smooth. The turns are of the feet alone, each 0.4 along its face
+/// its feet on the groove and on the slope, too much for one face to bend over no tighter than its
+/// edge does (row PF7141): two more faces. The turns are of the feet alone, each 0.4 along its face
 /// in the plane square to the edge, by an integrator with no kernel. The volume is that
 /// chamfer's: the sharp body's 4962.012995573 less 0.273478137, integrated with no kernel to 1e-7
 /// on the body's own groove (radius 2.99997123, axis 2.499976 over the slope).

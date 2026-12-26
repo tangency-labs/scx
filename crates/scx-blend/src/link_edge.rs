@@ -7,7 +7,7 @@
 //! takes it by [`LinkEdge::single`], which refuses a pair with [`TraceError::SeveralEdges`]:
 //! read as its first edge alone, a pair would be trimmed short, not refused.
 //!
-//! No chain joins its links yet, so every link is one edge.
+//! [`crate::Chain::over_the_edge`] is the one maker of a pair.
 
 use core::f64::consts::TAU;
 

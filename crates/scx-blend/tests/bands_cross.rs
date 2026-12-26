@@ -19,11 +19,12 @@ use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, Size, TurnChoice, blend, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -297,7 +298,7 @@ fn rounds_overlap(d: f64) -> f64 {
 /// the holes (rule B, docs/12 `equal-crossing-rounds-built-a-and-b`; the pin refuses them, and
 /// so did scx where the walk along the crease ended right beside the walls' seams, or a rail's
 /// touch on the other round's side was dropped by rounding, as at 9.38 and 8.49, row PF7507).
-/// Chamfers that overlap are refused.
+/// At 9.99 the crease lies 6e-6 under the top. Chamfers that overlap are refused.
 #[test]
 fn rounds_of_two_hole_rims_cross_in_a_crease_and_chamfers_are_refused() {
     for d in [12.0, 10.1] {
@@ -316,7 +317,7 @@ fn rounds_of_two_hole_rims_cross_in_a_crease_and_chamfers_are_refused() {
         &both(p, &Ask::Chamfer(2.0)),
         1e-9,
     );
-    for d in [9.985, 9.5, 9.38, 9.0, 8.49, 8.1] {
+    for d in [9.99, 9.985, 9.5, 9.38, 9.0, 8.49, 8.1] {
         let (b, p) = two_holes(d);
         let out = run(&b, &both(p, &Ask::Round(2.0))).unwrap_or_else(|e| panic!("{d}: {e}"));
         let want = 2.0 * rim_round(3.0, 2.0) - rounds_overlap(d);
@@ -326,6 +327,53 @@ fn rounds_of_two_hole_rims_cross_in_a_crease_and_chamfers_are_refused() {
     }
     let (b, p) = two_holes(9.5);
     too_large("chamfers 9.5 apart", &b, &both(p, &Ask::Chamfer(2.0)), 1.75);
+}
+
+/// What the rounds of `r` on two rims of radius 3, `d` apart, both take: at the depth
+/// `r (1 - cos t)` each takes the disc of radius `3 + r (1 - sin t)`, and two of them share a
+/// lens. `t` runs to where they part, as `e (1 - w^2)`, which leaves no root at that end.
+fn shared_by_rims(d: f64, r: f64) -> f64 {
+    let e = fmath::asin((3.0 + r - 0.5 * d) / r);
+    let lens = |rho: f64| {
+        let half = (0.5 * d / rho).min(1.0);
+        2.0 * rho * rho * (fmath::acos(half) - half * (1.0 - half * half).sqrt())
+    };
+    let at = |w: f64| {
+        let t = e * (1.0 - w * w);
+        lens(3.0 + r - r * fmath::sin(t)) * r * fmath::sin(t) * 2.0 * w * e
+    };
+    simpson(at, 0.0, 1.0)
+}
+
+/// Rounds of two hole rims 9.5 apart either side of 1.75, where their bands touch. Past it the
+/// bands cross on the top, each tangent to it there, and trim each other along a ridge under it:
+/// one solid, clean in both modes, that has lost what each round takes, the part both take once.
+/// The pin refuses these, and they were refused here while the two tori were (row `PF7255`).
+#[test]
+fn rounds_of_two_hole_rims_that_overlap_trim_each_other() {
+    let (b, p) = two_holes(9.5);
+    let whole = 6000.0 - 180.0 * PI;
+    for r in [1.7, 1.8, 2.0, 2.5] {
+        let both_take = if r > 1.75 {
+            shared_by_rims(9.5, r)
+        } else {
+            0.0
+        };
+        let truth = whole - 2.0 * rim_round(3.0, r) + both_take;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let case = format!("round {r} {proofs:?}");
+            let (doc, stop) = (Document::default(), Stop::new());
+            let (settings, mut scratch) = (Settings::new().with_proofs(proofs), Scratch::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = blend(&b, &asks(&b, &both(p, &Ask::Round(r))), &mut cx);
+            let out = made.unwrap_or_else(|e| panic!("{case}: {e}")).done.body;
+            let v = vol(&out);
+            assert!((v - truth).abs() < 1e-6, "{case}: {v}, not {truth}");
+            // the block's six, two holes and two bands
+            assert_eq!(out.faces().count(), 10, "{case}");
+            sound(&case, &out);
+        }
+    }
 }
 
 /// The foot of a boss and an edge of the face it stands on: the bands touch at `3 + 2 + 2`

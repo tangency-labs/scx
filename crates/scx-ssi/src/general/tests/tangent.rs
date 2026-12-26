@@ -6,7 +6,7 @@
 //! where it touches; the tracer's contact, probe (in both modes) and tangents.
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -94,6 +94,7 @@ fn a_trough_on_a_floor_is_one_tangent_curve() {
                 [&pair[0].1, &pair[1].1],
                 ACC,
                 res(),
+                Proofs::Prove,
                 &mut Budget::unlimited(),
                 &stop,
             )

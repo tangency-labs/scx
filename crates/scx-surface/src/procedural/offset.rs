@@ -103,16 +103,17 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{
-    About, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, PoleFactor, Regularity,
+    About, Boundary, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, PoleFactor, Regularity,
+    SideOrigin, SmoothPole,
 };
 
-use super::ProceduralError;
 use super::base::{
     Depth, Top, base_eval, breaks, check_nesting, flipped, mapped_estimate, mapped_net, negated,
     placed, through_flip,
 };
 use super::dual::D1;
 use super::series::{self, Ser, SeriesPoint};
+use super::{Definition, ProceduralError};
 use crate::Surface;
 use crate::approximate::{
     ApproximateError, Approximation, BoxJet, Ended, KeepCell, NetBound, NetCells, SurfaceAim,
@@ -151,7 +152,7 @@ pub struct Offset {
     bound: f64,
     proof: OffsetProof,
     /// The base's smooth poles, each with its factor ([`PoleFactor`]).
-    poles: Arc<[PoleFactor]>,
+    poles: Poles,
 }
 
 /// What a record states of an [`Offset`] beside its base, distance and net
@@ -203,6 +204,24 @@ pub enum Fold {
     /// Both factors `1 - k d` are proved positive over the box.
     Clear,
     /// The check stopped at [`MAX_FOLD_PIECES`] with the piece around `at` undecided.
+    Undecided {
+        /// The middle of the first undecided piece, in the base's uv.
+        at: Point2,
+    },
+}
+
+/// What [`Offset::fold_proof`] proved of the offset's fold: unlike [`Offset::fold_on`], which
+/// refuses where a middle is not shown clear, each of the first two answers is a proof.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FoldProof {
+    /// Both factors `1 - k d` are proved positive over the face's part of the box.
+    Clear,
+    /// One of the factors is proved zero or below at `at`, a point of the face.
+    Folds {
+        /// The point, in the base's uv.
+        at: Point2,
+    },
+    /// Neither, when the search stopped at [`MAX_FOLD_PIECES`] with the piece around `at` open.
     Undecided {
         /// The middle of the first undecided piece, in the base's uv.
         at: Point2,
@@ -444,26 +463,49 @@ impl Offset {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Fold, ProceduralError> {
-        let d = distance.mm();
-        if !d.is_finite() {
-            return Err(ProceduralError::NotFinite);
-        }
-        let (lo, hi) = (regular.min(), regular.max());
-        let finite = [lo.x, lo.y, hi.x, hi.y].iter().all(|x| x.is_finite());
-        if !(finite && lo.x < hi.x && lo.y < hi.y) {
-            return Err(ProceduralError::Fit(ApproximateError::Domain));
-        }
-        let base = opened(base.clone(), &regular);
-        let poles = poles_of(&base);
+        let (base, poles, d) = fold_asked(base, distance, regular)?;
         fold(
             &base,
-            &poles,
+            &poles.factors,
             d,
             (regular, region),
             MAX_FOLD_PIECES,
             budget,
             stop,
         )
+    }
+
+    /// [`Offset::fold_on`] for a caller that refuses only what is proved to fold and owes the
+    /// rest (row PF9117). `fold_on` refuses at a middle whose factors are not shown positive, and
+    /// a distance a rounding short of the least radius is such a middle though nothing folds.
+    /// Here a middle whose enclosure holds zero says nothing: its piece is split on, to the cap.
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::NotFinite`], [`ProceduralError::NoNormal`], and the budget and stop as
+    /// [`ProceduralError::Fit`]; never [`ProceduralError::SelfIntersecting`].
+    pub fn fold_proof(
+        base: &Surface,
+        distance: Length,
+        (regular, region): (Extent2d, &dyn FaceRegion),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<FoldProof, ProceduralError> {
+        let (base, poles, d) = fold_asked(base, distance, regular)?;
+        let walked = walk(
+            &base,
+            &poles.factors,
+            d,
+            (regular, region),
+            (MAX_FOLD_PIECES, Middle::Proved),
+            budget,
+            stop,
+        )?;
+        Ok(match walked {
+            Walked::Clear => FoldProof::Clear,
+            Walked::Undecided { at } => FoldProof::Undecided { at },
+            Walked::Folds { at, .. } => FoldProof::Folds { at },
+        })
     }
 
     /// [`Offset::new`] (fitted over `over`, proved regular over `regular`, within it) with
@@ -498,8 +540,8 @@ impl Offset {
         if over == regular || net_of(&base).is_none() {
             return Ok(());
         }
-        let poles = poles_of(&base);
-        defined_past(&base, &poles, over, regular, budget, stop)
+        let poles = poles_of(&base, &over)?;
+        defined_past(&base, &poles.factors, over, regular, budget, stop)
     }
 
     /// Whether the net [`Offset::new`] fits to an offset of `base` is only continuous, its
@@ -554,7 +596,7 @@ impl Offset {
         let net = net_of(&base)
             .cloned()
             .ok_or(ProceduralError::Fit(ApproximateError::Domain))?;
-        let poles = poles_of(&base);
+        let poles = poles_of(&base, &over)?;
         Ok(Self {
             base,
             distance: d,
@@ -601,20 +643,28 @@ impl Offset {
         }
         let base = opened(base, &over);
         let seams = smooth_seams(&base, &over, d, aim)?;
-        let poles = poles_of(&base);
-        let fold = fold(&base, &poles, d, (regular, region), cap, budget, stop)?;
+        let poles = poles_of(&base, &over)?;
+        let fold = fold(
+            &base,
+            &poles.factors,
+            d,
+            (regular, region),
+            cap,
+            budget,
+            stop,
+        )?;
         // perf: one normal-cone pass over the fit box past the face (PF3139), at most +0.03%
         // on the margin cases measured under Prove (docs/research/88, "PF3139 as built"),
         // under Defer too since PF3365 ("PF3365 as built").
         if over != regular && net_of(&base).is_some() {
-            defined_past(&base, &poles, over, regular, budget, stop)?;
+            defined_past(&base, &poles.factors, over, regular, budget, stop)?;
         }
         let def = Def {
             base: &base,
             distance: d,
             place: &Affine::IDENTITY,
             flip: [false, false],
-            poles: &poles,
+            poles: &poles.factors,
         };
         let source = Source {
             seams,
@@ -626,7 +676,7 @@ impl Offset {
         };
         let (fit, aim) = fit_within(&source, aimed, coarsest, proofs, budget, stop)
             .map_err(ProceduralError::Fit)?;
-        let bound = fit.bound.value();
+        let mut bound = fit.bound.value();
         if !bound.is_finite() {
             // A cell with no finite enclosure is the definition's, not the fit's: named as
             // the cell where the offset is not proved defined (PF2625).
@@ -639,6 +689,18 @@ impl Offset {
             });
         }
         let proof = OffsetProof::of(fit.ended, fold, proofs);
+        // the definition is one point along a pole's side, and so is its net, written as that point: a
+        // fit's own ends there are apart by its roundings (row `PF9135`)
+        let mut net = fit.surface;
+        if let Some((written, moved)) =
+            net.with_sides_written(moved_poles(&poles.factors, d, &net.domain()))
+        {
+            let grown = scx_num::interval::round_up(bound + moved);
+            // a fit within its aim stays so
+            if grown <= aim || bound > aim {
+                (net, bound) = (written, grown);
+            }
+        }
         Ok(Self {
             base,
             distance: d,
@@ -648,7 +710,7 @@ impl Offset {
             regular,
             on_region: !region.is_whole(),
             aim,
-            net: Arc::new(fit.surface),
+            net: Arc::new(net),
             bound,
             proof,
             poles,
@@ -745,10 +807,10 @@ impl Offset {
             }
         }
         let base = opened(base, &over);
-        let poles = poles_of(&base);
+        let poles = poles_of(&base, &over)?;
         let fold = fold(
             &base,
-            &poles,
+            &poles.factors,
             d,
             (over, &WholeBox),
             MAX_FOLD_PIECES,
@@ -760,7 +822,7 @@ impl Offset {
             distance: d,
             place: &place,
             flip: [false, false],
-            poles: &poles,
+            poles: &poles.factors,
         };
         let net = net.opened([true, true]);
         if deferred {
@@ -889,6 +951,18 @@ impl Offset {
         self.bound
     }
 
+    /// What the definition itself rests on without proof: [`Owed::LegacyPole`] where the base has a pole
+    /// in the box only by estimate (row `PF7215`), or is an offset that rests on one. The net's bound
+    /// ([`Self::bound`], [`Self::proof`]) is its distance from the surface so defined, and says nothing
+    /// of this.
+    #[must_use]
+    pub fn rests_on(&self) -> Option<Owed> {
+        if self.poles.estimated {
+            return Some(Owed::LegacyPole);
+        }
+        self.base.rests_on()
+    }
+
     /// What was proved when the offset was made.
     #[must_use]
     pub const fn proof(&self) -> OffsetProof {
@@ -899,7 +973,7 @@ impl Offset {
     /// definition cut at its base's breaks (the fit's own enclosures, through the base's
     /// partials, [`crate::approximate::jet_of`]); `None` where a part is not enclosed.
     pub(crate) fn defining_jet(&self, uv: Extent2d) -> Option<crate::patch::Jet> {
-        crate::approximate::jet_of(&Source::new(self.def(), uv).ok()?, uv)
+        crate::approximate::jet_of(&Source::enclosing(self.def(), uv)?, uv)
     }
 
     /// Whether its first partials are proved continuous inside its domain, wherever its normal
@@ -936,10 +1010,20 @@ impl Offset {
     /// not hold.
     pub(crate) fn jet_beside(&self, uv: Extent2d) -> Option<crate::patch::Jet> {
         net_of(&self.base)?;
-        let src = Source::new(self.def(), self.over).ok()?;
         let (lo, hi) = (uv.min(), uv.max());
-        let on = |axis, a: f64, b: f64| a == b && src.breaks(axis).contains(&a);
-        if on(ParamAxis::U, lo.x, hi.x) || on(ParamAxis::V, lo.y, hi.y) {
+        let [fu, fv] = self.flip;
+        // Read over the two floats beside `a`: no other break lies between them.
+        let on = |axis, along: Extent1d, a: f64, b: f64, flip| -> Option<bool> {
+            if a != b || a <= along.min() || a >= along.max() {
+                return Some(false);
+            }
+            let about = Extent1d::new(a.next_down(), a.next_up())?;
+            let at = through_flip(about, flip, |o| breaks(&self.base, axis, o))?;
+            Some(at.contains(&a))
+        };
+        if on(ParamAxis::U, self.over.x_interval(), lo.x, hi.x, fu)?
+            || on(ParamAxis::V, self.over.y_interval(), lo.y, hi.y, fv)?
+        {
             return None;
         }
         self.defining_jet(uv)
@@ -953,7 +1037,7 @@ impl Offset {
     /// without them its range stops at the net's bound and every cell near the extreme is
     /// halved to the depth cap (PF5291).
     pub(crate) fn slopes_over(&self, uv: Extent2d) -> Option<(Vec3<Ivl>, Vec3<Ivl>)> {
-        let src = Source::new(self.def(), uv).ok()?;
+        let src = Source::enclosing(self.def(), uv)?;
         let cuts = |axis: ParamAxis, lo: f64, hi: f64| {
             let mut c = vec![lo];
             c.extend(
@@ -1029,7 +1113,7 @@ impl Offset {
             distance: self.distance,
             place: &self.place,
             flip: self.flip,
-            poles: &self.poles,
+            poles: &self.poles.factors,
         }
     }
 
@@ -1212,7 +1296,7 @@ impl Offset {
         if !proved
             && !unfolded(
                 &self.base,
-                &self.poles,
+                &self.poles.factors,
                 self.distance,
                 over,
                 own(&self.over)?,
@@ -1608,11 +1692,185 @@ struct Def<'a> {
     poles: &'a [PoleFactor],
 }
 
-/// The smooth poles of a base whose points are a net ([`PoleFactor`]).
-fn poles_of(base: &Surface) -> Arc<[PoleFactor]> {
-    net_of(base)
-        .map_or_else(Vec::new, NurbsSurface::pole_factors)
-        .into()
+/// The smooth poles of an offset's base ([`poles_of`]).
+#[derive(Debug, Clone, PartialEq)]
+struct Poles {
+    /// Each pole's factor, an estimated one's among them.
+    factors: Arc<[PoleFactor]>,
+    /// Whether the band of one read by estimate meets the box ([`SmoothPole::Estimated`]): what is
+    /// read of the offset there owes [`Owed::LegacyPole`].
+    estimated: bool,
+}
+
+/// The net the poles of a base are read on, and its smooth poles as they are known: for the offset
+/// ([`poles_of`]) and for what an offset would rest on ([`has_estimated_pole`]) alike. `None` for a base
+/// that is no net.
+fn smooth_poles_of(base: &Surface) -> Option<(&NurbsSurface<3>, Vec<SmoothPole>)> {
+    let net = net_of(base)?;
+    Some((net, net.smooth_poles()))
+}
+
+/// Whether an offset of `base` over a box that reaches it reads a pole by estimate
+/// ([`SmoothPole::Estimated`]), which only a side marked [`SideOrigin::Older`] has.
+pub(crate) fn has_estimated_pole(base: &Surface) -> bool {
+    net_of(base).is_some_and(|n| n.side_origins().contains(&SideOrigin::Older))
+        && smooth_poles_of(base)
+            .is_some_and(|(_, poles)| poles.iter().any(|p| matches!(p, SmoothPole::Estimated(_))))
+}
+
+/// The smooth poles of a base whose points are a net ([`smooth_poles_of`]), for the offset over `over`.
+///
+/// # Errors
+///
+/// [`ProceduralError::PoleUnstated`] where `over` reaches a side that is one point only to rounding
+/// and nothing says whether it is a point (row `PF7215`): the pole's normal and the short edge's own
+/// can be any angle apart.
+fn poles_of(base: &Surface, over: &Extent2d) -> Result<Poles, ProceduralError> {
+    let (mut factors, mut estimated) = (Vec::new(), false);
+    let Some((net, poles)) = smooth_poles_of(base) else {
+        return Ok(Poles {
+            factors: factors.into(),
+            estimated,
+        });
+    };
+    let have = net.domain();
+    for pole in poles {
+        match pole {
+            SmoothPole::Known(p) => factors.push(p),
+            SmoothPole::Estimated(p) => {
+                let (lo, hi) = match p.across() {
+                    ParamAxis::U => (over.x_min(), over.x_max()),
+                    ParamAxis::V => (over.y_min(), over.y_max()),
+                };
+                let (a, b) = p.band();
+                estimated |= lo <= b && a <= hi;
+                factors.push(p);
+            }
+            SmoothPole::Unstated(side) => {
+                let reached = match side {
+                    Boundary::UMin => over.x_min() <= have.x_min(),
+                    Boundary::UMax => over.x_max() >= have.x_max(),
+                    Boundary::VMin => over.y_min() <= have.y_min(),
+                    Boundary::VMax => over.y_max() >= have.y_max(),
+                };
+                if reached {
+                    return Err(ProceduralError::PoleUnstated { side });
+                }
+            }
+        }
+    }
+    Ok(Poles {
+        factors: factors.into(),
+        estimated,
+    })
+}
+
+/// The point each side of a net over `over` is, by [`Boundary::ALL`]'s order, where the base's side there
+/// is one of `poles`: the pole moved by `d` along its normal.
+fn moved_poles(poles: &[PoleFactor], d: f64, over: &Extent2d) -> [Option<[f64; 3]>; 4] {
+    Boundary::ALL.map(|side| {
+        let (across, at) = match side {
+            Boundary::UMin => (ParamAxis::U, over.x_min()),
+            Boundary::UMax => (ParamAxis::U, over.x_max()),
+            Boundary::VMin => (ParamAxis::V, over.y_min()),
+            Boundary::VMax => (ParamAxis::V, over.y_max()),
+        };
+        let pole = poles
+            .iter()
+            .find(|p| p.across() == across && p.end() == at)?;
+        let ([_, _, n], [x, y, z]) = (pole.frame(), pole.apex());
+        Some([x + d * n[0], y + d * n[1], z + d * n[2]])
+    })
+}
+
+/// [`Surface::pole_normal`].
+pub(crate) fn pole_normal(s: &Surface, uv: Point2) -> Result<Option<UnitVec3>, ProceduralError> {
+    if let Surface::Procedural(p) = s
+        && let Definition::Offset(o) = p.definition()
+    {
+        // the base's, turned where the offset is run the other way along one direction, and placed
+        let [fu, fv] = o.flip;
+        let at = Point2::new(if fu { -uv.x } else { uv.x }, if fv { -uv.y } else { uv.y });
+        let Some(n) = pole_normal(&o.base, at)? else {
+            return Ok(None);
+        };
+        let e = n.as_vec().any_perp().as_vec();
+        let f = n.as_vec().cross(e);
+        let turned = o.place.apply_vec(e).cross(o.place.apply_vec(f));
+        return Ok(if fu == fv { turned } else { -turned }.normalized());
+    }
+    let Some((net, poles)) = smooth_poles_of(s) else {
+        return Ok(None);
+    };
+    let have = net.domain();
+    let on = |side: Boundary| match side {
+        Boundary::UMin => uv.x <= have.x_min(),
+        Boundary::UMax => uv.x >= have.x_max(),
+        Boundary::VMin => uv.y <= have.y_min(),
+        Boundary::VMax => uv.y >= have.y_max(),
+    };
+    for pole in poles {
+        match pole {
+            SmoothPole::Known(p) | SmoothPole::Estimated(p) => {
+                if on(side_of(&p)) {
+                    let [_, _, n] = p.frame();
+                    return Ok(Vec3::from_array(n).normalized());
+                }
+            }
+            SmoothPole::Unstated(side) => {
+                if on(side) {
+                    return Err(ProceduralError::PoleUnstated { side });
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The side of its net a pole is.
+fn side_of(pole: &PoleFactor) -> Boundary {
+    let (lo, _) = pole.band();
+    match (pole.across(), pole.end() <= lo) {
+        (ParamAxis::U, true) => Boundary::UMin,
+        (ParamAxis::U, false) => Boundary::UMax,
+        (ParamAxis::V, true) => Boundary::VMin,
+        (ParamAxis::V, false) => Boundary::VMax,
+    }
+}
+
+/// [`Surface::is_smooth_pole`].
+pub(crate) fn is_smooth_pole(s: &Surface, side: Boundary) -> Result<bool, ProceduralError> {
+    if let Surface::Procedural(p) = s
+        && let Definition::Offset(o) = p.definition()
+    {
+        // the base's side, the other one where the offset is run the other way across it
+        let [fu, fv] = o.flip;
+        return is_smooth_pole(
+            &o.base,
+            match side {
+                Boundary::UMin if fu => Boundary::UMax,
+                Boundary::UMax if fu => Boundary::UMin,
+                Boundary::VMin if fv => Boundary::VMax,
+                Boundary::VMax if fv => Boundary::VMin,
+                side => side,
+            },
+        );
+    }
+    let Some((_, poles)) = smooth_poles_of(s) else {
+        return Ok(false);
+    };
+    for pole in poles {
+        match pole {
+            SmoothPole::Known(p) | SmoothPole::Estimated(p) if side_of(&p) == side => {
+                return Ok(true);
+            }
+            SmoothPole::Unstated(at) if at == side => {
+                return Err(ProceduralError::PoleUnstated { side });
+            }
+            _ => {}
+        }
+    }
+    Ok(false)
 }
 
 /// The one pole whose band holds the box `uv` of the base's uv, if one does.
@@ -1997,17 +2255,35 @@ fn defined_past(
     }
 }
 
+/// What the fold checks of [`Offset`] ask with: `base` [`opened`] over `regular`, its poles and
+/// the distance in mm.
+///
+/// # Errors
+///
+/// [`ProceduralError::NotFinite`] for the distance, [`ApproximateError::Domain`] for a box that
+/// is empty or not finite.
+fn fold_asked(
+    base: &Surface,
+    distance: Length,
+    regular: Extent2d,
+) -> Result<(Surface, Poles, f64), ProceduralError> {
+    let d = distance.mm();
+    if !d.is_finite() {
+        return Err(ProceduralError::NotFinite);
+    }
+    let (lo, hi) = (regular.min(), regular.max());
+    let finite = [lo.x, lo.y, hi.x, hi.y].iter().all(|x| x.is_finite());
+    if !(finite && lo.x < hi.x && lo.y < hi.y) {
+        return Err(ProceduralError::Fit(ApproximateError::Domain));
+    }
+    let base = opened(base.clone(), &regular);
+    let poles = poles_of(&base, &regular)?;
+    Ok((base, poles, d))
+}
+
 /// The fold check over `over` (module docs): [`Fold::Clear`], [`Fold::Undecided`] past
 /// `cap` pieces ([`MAX_FOLD_PIECES`] from [`Offset::new`]), or
-/// [`ProceduralError::SelfIntersecting`].
-///
-/// Over the face's part of the box only (`region`, the pin's `certify_regular_on`, #20961):
-/// a piece is placed against the face only once it is neither cleared nor proved to fold at
-/// its middle, so a face whose offset clears asks the region nothing; a piece proved off the
-/// face is left out, a fold counts only at a middle proved on the face (its piece on the face
-/// whole, or [`FaceRegion::contains`]), and a piece the region cannot place is split as any
-/// undecided piece, so an unknown region only makes the test as strict as over the whole box.
-/// The corners' normals are read only at the corners of pieces not proved off the face.
+/// [`ProceduralError::SelfIntersecting`] at a middle not shown clear ([`Middle::Doubted`]).
 fn fold(
     base: &Surface,
     poles: &[PoleFactor],
@@ -2017,6 +2293,63 @@ fn fold(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Fold, ProceduralError> {
+    let asked = (cap, Middle::Doubted);
+    match walk(base, poles, d, (over, region), asked, budget, stop)? {
+        Walked::Clear => Ok(Fold::Clear),
+        Walked::Undecided { at } => Ok(Fold::Undecided { at }),
+        Walked::Folds { at, cuts: [cu, cv] } => {
+            // The refusal names the point whose radius it names (the pin's #33871): the
+            // fold's own point can bend far less tightly than the wall it names.
+            let (radius, named) = largest_wall(base, poles, d, (&cu, &cv), region, [at.x, at.y]);
+            Err(ProceduralError::SelfIntersecting {
+                at: if radius.is_finite() { named } else { at },
+                radius,
+                owed: Some(Owed::FoldWall),
+            })
+        }
+    }
+}
+
+/// Which middles of [`walk`]'s pieces end it as a fold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Middle {
+    /// One not shown clear: a factor's enclosure there reaches zero.
+    Doubted,
+    /// One proved to fold: a factor's enclosure there lies at zero or below whole.
+    Proved,
+}
+
+/// [`walk`]'s answer.
+enum Walked {
+    Clear,
+    Undecided {
+        at: Point2,
+    },
+    /// The middle that ended the walk, by its [`Middle`], and the box's cuts along u and v.
+    Folds {
+        at: Point2,
+        cuts: [Vec<f64>; 2],
+    },
+}
+
+/// The walk of the fold check over `over`, to `cap` pieces or a middle that `ends` it.
+///
+/// Over the face's part of the box only (`region`, the pin's `certify_regular_on`, #20961):
+/// a piece is placed against the face only once it is neither cleared nor proved to fold at
+/// its middle, so a face whose offset clears asks the region nothing; a piece proved off the
+/// face is left out, a fold counts only at a middle proved on the face (its piece on the face
+/// whole, or [`FaceRegion::contains`]), and a piece the region cannot place is split as any
+/// undecided piece, so an unknown region only makes the test as strict as over the whole box.
+/// The corners' normals are read only at the corners of pieces not proved off the face.
+fn walk(
+    base: &Surface,
+    poles: &[PoleFactor],
+    d: f64,
+    (over, region): (Extent2d, &dyn FaceRegion),
+    (cap, ends): (usize, Middle),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Walked, ProceduralError> {
     let cuts = |axis, lo: f64, hi: f64, ext| {
         let mut c = vec![lo];
         c.extend(breaks(base, axis, ext).ok_or(ProceduralError::Unbounded { cell: over })?);
@@ -2024,7 +2357,7 @@ fn fold(
         Ok::<_, ProceduralError>(c)
     };
     if clear_by_polynomial(base, d, over)? {
-        return Ok(Fold::Clear);
+        return Ok(Walked::Clear);
     }
     let (lo, hi) = (over.min(), over.max());
     let cu = cuts(ParamAxis::U, lo.x, hi.x, over.x_interval())?;
@@ -2108,26 +2441,27 @@ fn fold(
         }
         if at.w2.lo > 0.0 && !(at.phi.lo > 0.0 && at.psi.lo > 0.0) {
             let mid = Point2::new(um, vm);
-            match place() {
+            // `Phi` is the factors' product and `Psi` their sum, each times a positive form: one
+            // of the two at zero or below puts a factor there.
+            let folds = ends == Middle::Doubted || at.phi.hi <= 0.0 || at.psi.hi <= 0.0;
+            let on_face = match place() {
                 Place::Outside => continue,
-                Place::Inside => {}
-                Place::Unknown if region.contains(mid) => {}
-                // A fold off the face says nothing of the face's offset: split on.
-                Place::Unknown => {
-                    if split(&mut queue, [u0, u1, v0, v1], false, pieces, cap) {
-                        continue;
-                    }
-                    return Ok(Fold::Undecided { at: mid });
-                }
+                Place::Inside => true,
+                Place::Unknown => folds && region.contains(mid),
+            };
+            if folds && on_face {
+                return Ok(Walked::Folds {
+                    at: mid,
+                    cuts: [cu, cv],
+                });
             }
-            // The refusal names the point whose radius it names (the pin's #33871): the
-            // fold's own point can bend far less tightly than the wall it names.
-            let (radius, named) = largest_wall(base, poles, d, (&cu, &cv), region, [um, vm]);
-            return Err(ProceduralError::SelfIntersecting {
-                at: if radius.is_finite() { named } else { mid },
-                radius,
-                owed: Some(Owed::FoldWall),
-            });
+            // A fold off the face says nothing of the face's offset, a middle in doubt nothing of
+            // the piece's: split on.
+            let inside = placed == Some(Place::Inside);
+            if split(&mut queue, [u0, u1, v0, v1], inside, pieces, cap) {
+                continue;
+            }
+            return Ok(Walked::Undecided { at: mid });
         }
         if !region.is_whole() && place() == Place::Outside {
             continue;
@@ -2150,9 +2484,9 @@ fn fold(
                     .map_err(ProceduralError::Net)?
                     == Regularity::Regular
             {
-                return Ok(Fold::Clear);
+                return Ok(Walked::Clear);
             }
-            return Ok(Fold::Undecided {
+            return Ok(Walked::Undecided {
                 at: Point2::new(um, vm),
             });
         }
@@ -2164,7 +2498,7 @@ fn fold(
             usize::MAX,
         );
     }
-    Ok(Fold::Clear)
+    Ok(Walked::Clear)
 }
 
 /// The fold check's quantities at the middle of a piece between the base's breaks, and whether
@@ -2699,12 +3033,18 @@ impl<'a> Source<'a> {
     /// [`ApproximateError::Domain`] where the breaks there cannot be told.
     fn new(def: Def<'a>, over: Extent2d) -> Result<Self, ApproximateError> {
         let cuts = |axis, along, flip| {
-            let all = (
+            let mut kinks = None;
+            // perf: both lists from one reading of the net's steps
+            let joints = through_flip(along, flip, |o| {
+                let (joints, at) = joints(def.base, axis, o)?;
+                kinks = Some(at);
+                Some(joints)
+            })?;
+            Some((
                 through_flip(along, flip, |o| breaks(def.base, axis, o))?,
-                through_flip(along, flip, |o| Some(joints(def.base, axis, o)?.0))?,
-                through_flip(along, flip, |o| Some(joints(def.base, axis, o)?.1))?,
-            );
-            Some(all)
+                joints,
+                through_flip(along, flip, |_| kinks)?,
+            ))
         };
         let [fu, fv] = def.flip;
         let (bu, ju, ku) =
@@ -2717,6 +3057,28 @@ impl<'a> Source<'a> {
             breaks: [bu, bv],
             joints: [ju, jv],
             kinks: [ku, kv],
+            seams: [false; 2],
+            patches: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// The definition over `over` to be enclosed on, not fitted: the base's breaks alone, which
+    /// are all [`crate::approximate::jet_of`] reads. `None` where they cannot be told.
+    // perf: telling which breaks are joints and kinks reads the net's steps across every one
+    // of them, which cost hundreds of times the enclosure they were not used for (row PF9436).
+    fn enclosing(def: Def<'a>, over: Extent2d) -> Option<Self> {
+        let [fu, fv] = def.flip;
+        let cuts = |axis, along, flip| through_flip(along, flip, |o| breaks(def.base, axis, o));
+        let breaks = [
+            cuts(ParamAxis::U, over.x_interval(), fu)?,
+            cuts(ParamAxis::V, over.y_interval(), fv)?,
+        ];
+        Some(Self {
+            def,
+            over,
+            breaks,
+            joints: [Vec::new(), Vec::new()],
+            kinks: [Vec::new(), Vec::new()],
             seams: [false; 2],
             patches: std::sync::OnceLock::new(),
         })

@@ -68,11 +68,13 @@ pub(super) enum Off {
 
 /// The pcurve on `side`'s face of the edge `edge`, `curve` over `over`, in the edge's
 /// parameter, `ends` its points at the edge's two ends; with its certified distance from the
-/// edge (millimetres).
+/// edge (millimetres). A search the budget ended before that distance was known to be within
+/// `within` or past it is [`Off::Exhausted`].
 pub(super) fn pcurve_on(
     (edge, curve, over): (EdgeId, &Curve, Extent1d),
     side: &SheetSide<'_>,
     ends: [Point2; 2],
+    within: f64,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
@@ -95,11 +97,10 @@ pub(super) fn pcurve_on(
         );
         return match gap {
             Ok(g) => Ok((pc, g.upper())),
-            // A search the cap or precision ended still leaves a certified bracket.
-            Err(GapError::Undecided {
-                reached,
-                why: Short::Exhausted(_) | Short::Precision,
-            }) if reached.upper().is_finite() => Ok((pc, reached.upper())),
+            // A search the budget or precision ended still leaves a certified bracket.
+            Err(GapError::Undecided { reached, why }) if super::serves(&reached, why, within) => {
+                Ok((pc, reached.upper()))
+            }
             Err(_) if stop.is_set() => Err(Off::Stopped),
             Err(GapError::Undecided {
                 why: Short::Exhausted(_),

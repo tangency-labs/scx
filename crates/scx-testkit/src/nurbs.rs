@@ -116,6 +116,29 @@ fn rat(x: f64) -> Result<Rat, Error> {
     Rat::from_f64(x).ok_or(Error::NonFinite)
 }
 
+/// The homogeneous points of plain data as a NURBS library stores them, `w P` and `w`.
+fn stored<const D: usize>(weighted: &[[f64; D]], weights: &[f64]) -> Result<Vec<Row>, Error> {
+    if weights.len() != weighted.len() {
+        return Err(Error::WeightCount {
+            expected: weighted.len(),
+            found: weights.len(),
+        });
+    }
+    weighted
+        .iter()
+        .zip(weights)
+        .map(|(p, &w)| {
+            let w = rat(w)?;
+            if w.is_zero() {
+                return Err(Error::ZeroWeight);
+            }
+            let mut row = p.iter().map(|&x| rat(x)).collect::<Result<Row, _>>()?;
+            row.push(w);
+            Ok(row)
+        })
+        .collect()
+}
+
 /// The homogeneous points of plain data.
 fn homogeneous<const D: usize>(
     points: &[[f64; D]],
@@ -517,6 +540,20 @@ impl<const D: usize> Curve<D> {
         })
     }
 
+    /// The curve whose homogeneous control points are `(weighted[k], weights[k])`, each double
+    /// taken exactly: the stored curve itself, as [`Surface::from_homogeneous`].
+    pub fn from_homogeneous(
+        degree: usize,
+        knots: &[f64],
+        weighted: &[[f64; D]],
+        weights: &[f64],
+    ) -> Result<Curve<D>, Error> {
+        Ok(Curve {
+            knots: Knots::new(degree, knots, weighted.len())?,
+            points: stored(weighted, weights)?,
+        })
+    }
+
     /// The degree.
     pub fn degree(&self) -> usize {
         self.knots.degree
@@ -850,25 +887,7 @@ impl<const D: usize> Surface<D> {
         weighted: &[[f64; D]],
         weights: &[f64],
     ) -> Result<Surface<D>, Error> {
-        if weights.len() != weighted.len() {
-            return Err(Error::WeightCount {
-                expected: weighted.len(),
-                found: weights.len(),
-            });
-        }
-        let points = weighted
-            .iter()
-            .zip(weights)
-            .map(|(p, &w)| {
-                let w = rat(w)?;
-                if w.is_zero() {
-                    return Err(Error::ZeroWeight);
-                }
-                let mut row = p.iter().map(|&x| rat(x)).collect::<Result<Row, _>>()?;
-                row.push(w);
-                Ok(row)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let points = stored(weighted, weights)?;
         let count = |knots: &[f64], p: usize| knots.len().saturating_sub(p + 1);
         let (nu, nv) = (count(knots_u, degrees.0), count(knots_v, degrees.1));
         if nu * nv != points.len() {

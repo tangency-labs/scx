@@ -88,15 +88,21 @@
 //! r sin(psi) c + L b` from the foot on `a`, and the larger's equation gives `L = (k s r
 //! sin(psi) +- |s| y) / s^2` with `y^2 = R^2 - (R - r + gap + r cos psi)^2`. Moving the smaller
 //! by `gap` along `n` puts the pair on the class, whose `y_0^2` (the same at `gap = 0`) is never
-//! negative. Where both are real at one `psi` they differ by `|gap|` across and by at most
-//! `sqrt(|y^2 - y_0^2|) / |s| <= sqrt((2 R + |gap|) |gap|) / |s|` along `b`. Where the section
-//! has no point at `psi` (`r (1 - cos psi) < gap`), `y_0` is within that same root, and the
-//! section's point at the end of that range (`y = 0`) lies within `r psi <= pi sqrt(r gap /
-//! 2) <= sqrt(5 r gap)` along the circle (`1 - cos psi >= 2 psi^2 / pi^2`), and its `L` within
-//! `|k| / |s|` of that more (the `sin(psi)` term); a negative gap is the same with the two
-//! swapped. So the curve stands within `near = |gap| + sqrt((2 R + |gap|) |gap|) / |s| +
-//! sqrt(5 r |gap|) (1 + |k| / |s|)` of the section (at square axes `s = 1`, `k = 0`). Each curve
-//! states it, as the torus's near planes do; the node stays an answer point.
+//! negative. Write `g = gap`, `v = r (1 - cos psi)`, `z = r sin psi`. Where both sections are
+//! real at one angle, match the same sign of the root. The squared displacement is
+//! `g^2 + (y - y_0)^2 / s^2 <= 2 R |g| / s^2`: the two arguments of `R^2 - x^2` are in
+//! `[-R, R]` and differ by `g`, so the squared roots differ by at most `(2 R - |g|) |g|`.
+//!
+//! Only for `g > 0` and `v < g` is an angle missing (`|g|` is far below `r` and `R - r`: the
+//! bound is within a [`SMALL`]th of both). Match the tee there to the end at `v = g` on the
+//! same side of the circle, where `y = 0`. Across `n` the difference is `v`, and
+//! `y_0^2 = 2 R v - v^2`. Since `z^2 = v (2 r - v)` increases up to `v = r`,
+//! `dz^2 <= 2 r (g - v)`. The other two directions give `dz^2 + (k dz +- y_0)^2 / s^2 =
+//! (dz^2 + y_0^2 +- 2 k dz y_0) / s^2`. With `v = g t` the squared displacement is at most
+//! `2 g / s^2` times `r (1 - t) + R t + 2 |k| sqrt(r R t (1 - t))`, whose largest value over `t`
+//! in `[0, 1]` is the larger eigenvalue of `[[r, k sqrt(r R)], [k sqrt(r R), R]]`. That is at
+//! least `R`, so one bound holds at every angle and in both directions, the node included:
+//! `near^2 = |g| (R + r + sqrt((R - r)^2 + 4 k^2 r R)) / s^2`. At square axes it is `2 R |g|`.
 //!
 //! **Clipped and oriented.** Each lobe is cut where it crosses a side of either extent (the
 //! roots of a quartic in Bernstein form per piece, [`bernstein_roots`]), and the spans whose
@@ -125,7 +131,7 @@ use super::{Intersection, IntersectionCurve};
 /// A vector of intervals.
 type V = [Ivl; 3];
 
-/// The coefficients of `1, cos(phi), sin(phi), cos(2 phi), sin(2 phi)` in a lobe's
+/// The coefficients of `sin^2(phi), cos(phi), sin(phi), cos^2(phi), sin(2 phi)` in a lobe's
 /// homogeneous point `(N, W)`.
 struct Trig {
     n: [V; 5],
@@ -170,10 +176,11 @@ fn answer(
         let at = |c: &NurbsCurve<3>, t| c.derivs::<2>(t, Approach::Above).ok();
         let [p, d] = at(&forward, 0.0)?;
         let backwards = clip.backwards(Point3::from(p), Vec3::from(d));
-        let curve = if backwards {
-            lobe(trig, second, true, tol)?.0
+        // Run backwards the lobe is made anew from its other end, with a bound of its own.
+        let (curve, off) = if backwards {
+            lobe(trig, second, true, tol)?
         } else {
-            forward
+            (forward, off)
         };
         // An exact pair's rounding is not stated, as no closed form's is.
         let near = if near > 0.0 { near + off } else { 0.0 };
@@ -244,25 +251,25 @@ fn spans(
     Some(kept)
 }
 
-/// The powers of `t` in `(1 + t^2)^2` times each of [`Trig`]'s functions of `phi`
-/// (`cos(phi) = (1 - t^2) / (1 + t^2)`, `sin(phi) = 2 t / (1 + t^2)`).
-const POWERS: [[f64; 5]; 5] = [
-    [1.0, 0.0, 2.0, 0.0, 1.0],
-    [1.0, 0.0, 0.0, 0.0, -1.0],
-    [0.0, 2.0, 0.0, 2.0, 0.0],
-    [1.0, 0.0, -6.0, 0.0, 1.0],
-    [0.0, 4.0, 0.0, -4.0, 0.0],
+/// Quartic Bernstein controls on `[0, 1]` of each [`Trig`] basis function times
+/// `(1+t^2)^2`, scaled by six. Substituting `t = tan(phi/2)` gives, in order,
+/// `4t^2, 1-t^4, 2t(1+t^2), (1-t^2)^2, 4t(1-t^2)`. A power `t^j` contributes
+/// `C(i,j)/C(4,j)` to control i. The first two controls of `sin^2(phi)` and the last two of
+/// `cos^2(phi)` vanish exactly, so an end where one of them is 0 takes nothing from the other's
+/// coefficient, however large: a weight `A cos^2(phi) + B sin^2(phi)` is never a difference.
+/// Forming the ends by cancellation of large interval coefficients can lose the entire rounding
+/// budget for nearly equal cylinders, or for a ring torus with a small hole.
+const CONTROLS: [[f64; 5]; 5] = [
+    [0., 0., 4., 12., 24.],
+    [6., 6., 6., 6., 0.],
+    [0., 3., 6., 12., 24.],
+    [6., 6., 4., 0., 0.],
+    [0., 6., 12., 12., 0.],
 ];
 
-/// `C(i, j) / C(4, j)`, the Bernstein coefficient's share of each power on `[0, 1]`.
-const SHARE: [[f64; 5]; 5] = [
-    [1.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 1.0, 0.0, 0.0, 0.0],
-    [1.0, 2.0, 1.0, 0.0, 0.0],
-    [1.0, 3.0, 3.0, 1.0, 0.0],
-    [1.0, 4.0, 6.0, 4.0, 1.0],
-];
-const BINOMIAL: [f64; 5] = [1.0, 4.0, 6.0, 4.0, 1.0];
+/// The most a lobe's weight at its middle and at its ends may differ by, as a factor, before its
+/// halves are reparametrised ([`lobe`]).
+const EVEN: f64 = 32.0;
 
 /// The lobe through `psi` in `[-pi/2, pi/2]` (`phi = psi`, or `psi + pi` for the
 /// `second`), run backwards (`psi` to `-psi`) when `flip`: a NURBS of degree four on
@@ -281,34 +288,18 @@ fn lobe(trig: &Trig, second: bool, flip: bool, tol: f64) -> Option<(NurbsCurve<3
         }
         s
     };
-    // Homogeneous power coefficients `[x, y, z, w]` of `t^j`.
-    let zero = Ivl::from(0.0);
-    let mut power = [[zero; 4]; 5];
-    for (k, row) in POWERS.iter().enumerate() {
-        let s = sign(k);
-        let n = trig.n.get(k)?;
-        let w = trig.w.get(k)?;
-        let [nx, ny, nz] = *n;
-        let coef = [nx, ny, nz, *w].map(|c| c.times_point(s));
-        for (j, &m) in row.iter().enumerate() {
-            if m != 0.0 {
-                let slot = power.get_mut(j)?;
-                for (x, c) in slot.iter_mut().zip(coef) {
-                    *x = *x + c.times_point(m);
-                }
-            }
-        }
-    }
     let bernstein = |odd: f64| -> Option<[[Ivl; 4]; 5]> {
-        let mut b = [[zero; 4]; 5];
-        for (i, row) in SHARE.iter().enumerate() {
-            for (j, &m) in row.iter().enumerate().take(i + 1) {
-                let scale = Ivl::from(m * if j % 2 == 1 { odd } else { 1.0 })
-                    / Ivl::from(*BINOMIAL.get(j)?);
-                let pj = power.get(j)?;
-                let slot = b.get_mut(i)?;
-                for (x, &c) in slot.iter_mut().zip(pj) {
-                    *x = *x + c * scale;
+        let mut b = [[Ivl::from(0.0); 4]; 5];
+        for (k, row) in CONTROLS.iter().enumerate() {
+            let s = sign(k) * if k == 2 || k == 4 { odd } else { 1.0 };
+            let &[nx, ny, nz] = trig.n.get(k)?;
+            let coef = [nx, ny, nz, *trig.w.get(k)?];
+            for (slot, &m) in b.iter_mut().zip(row) {
+                if m != 0.0 {
+                    let factor = Ivl::from(m * s) / Ivl::from(6.);
+                    for (x, c) in slot.iter_mut().zip(coef) {
+                        *x = *x + c * factor;
+                    }
                 }
             }
         }
@@ -320,6 +311,26 @@ fn lobe(trig: &Trig, second: bool, flip: bool, tol: f64) -> Option<(NurbsCurve<3
     let above = bernstein(1.0)?;
     let mut homogeneous: Vec<[Ivl; 4]> =
         below.iter().chain(above.iter().skip(1)).copied().collect();
+    // A thin crescent's weights run from its ends' to the middle's by `R / d`, and the parameter
+    // bunches where they are small, so whatever encloses the curve over a part of it reads
+    // thousands. Both halves are reparametrised alike (`w_(4+j)` and `w_(4-j)` times `rho^j`, the
+    // same curve) until the two weights are of one size; `rho` a power of two rounds nothing.
+    // perf: a Boolean of rods 4 and 3.99 took a second for 40 ms.
+    if let (Some(end), Some(middle)) = (homogeneous.first(), homogeneous.get(4)) {
+        let (mut q, mut rho) = (middle[3].mid() / end[3].mid(), 1.0);
+        while q.is_finite() && q > EVEN {
+            (q, rho) = (q / 16.0, rho * 2.0);
+        }
+        while q > 0.0 && q < 1.0 / EVEN {
+            (q, rho) = (q * 16.0, rho * 0.5);
+        }
+        if rho != 1.0 {
+            for (i, h) in homogeneous.iter_mut().enumerate() {
+                let f = (0..i.abs_diff(4)).fold(1.0, |f, _| f * rho);
+                *h = h.map(|c| Ivl::new(c.lo * f, c.hi * f));
+            }
+        }
+    }
     // Both ends are the node. Where the weight has no `sin(phi)` term it is even in the angle
     // there, so the two ends carry one exact weight. The oblique tee's do not: its second
     // piece is reparametrised (`w_(4+j)` times `rho^j`, the same curve, the knot at 0 being of
@@ -432,14 +443,14 @@ fn sphere_cylinder(s: &Revolution, big: f64, c: &Revolution, r: f64) -> Option<(
     let zero = [Ivl::from(0.0); 3];
     // x - p = -r (1 + cos 2phi) u - r sin 2phi y - 2 r sqrt(d / r) cos phi z.
     let n = [
-        sub(p, scale(u, ri)),
+        p,
         neg(scale(zh, two * ri * root)),
         zero,
-        neg(scale(u, ri)),
+        sub(p, scale(u, two * ri)),
         neg(scale(y, ri)),
     ];
     let o = Ivl::from(0.0);
-    let w = [Ivl::from(1.0), o, o, o, o];
+    let w = [Ivl::from(1.0), o, o, Ivl::from(1.0), o];
     Some((Trig { n, w }, p))
 }
 
@@ -494,20 +505,18 @@ pub(super) fn torus_plane(
     };
     let x = unit(cross(zv, nv));
     let z = cross(nv, x);
-    // N = D p + 2 d sqrt(R r) cos phi x + r sqrt(R d) sin 2phi z, D = (d + R)/2 + (d - R)/2
-    // cos 2phi.
-    let half = Ivl::from(0.5);
-    let (d0, d2) = ((d + bi) * half, (d - bi) * half);
+    // N = D p + 2 d sqrt(R r) cos phi x + r sqrt(R d) sin 2phi z,
+    // D = d cos^2 phi + R sin^2 phi.
     let (none, zero) = ([Ivl::from(0.0); 3], Ivl::from(0.0));
     let trig = Trig {
         n: [
-            scale(p, d0),
+            scale(p, bi),
             scale(x, two * d * (bi * ri).sqrt()),
             none,
-            scale(p, d2),
+            scale(p, d),
             scale(z, ri * (bi * d).sqrt()),
         ],
-        w: [d0, zero, zero, d2, zero],
+        w: [bi, zero, zero, d, zero],
     };
     // The curve meets the meridian circles' angle `psi` at the height `r sin psi`, and where
     // `x^2 = (R + r cos psi)^2 - d^2`: of the two, the one it crosses rather than grazes.
@@ -635,6 +644,13 @@ fn crossing_cylinders(
         Some(t) => (t, 0.0),
         None => near_tee(axes, big, r, tol)?,
     };
+    let (trig, p) = crossing_form(axes, big, r, &triple);
+    Some(answer(&trig, p, clip, &[], near, tol).map_or(Closed::General, Closed::Solved))
+}
+
+/// The lobes' form and the node of the tee of radii `big` and `r` on `axes`, `triple` the sign of
+/// its side (module docs).
+fn crossing_form(axes: [(Point3, Vec3); 2], big: f64, r: f64, triple: &Expansion) -> (Trig, V) {
     let [(oa, za), (ob, zb)] = axes;
     let one = Ivl::from(1.0);
     let unit = |v: V| scale(v, one / dot(v, v).sqrt());
@@ -659,36 +675,30 @@ fn crossing_cylinders(
     let au2 = rrs / (e * g);
     let aw2 = rrs / (g * g);
     let (au, aw) = (au2.sqrt(), aw2.sqrt());
-    let half = Ivl::from(0.5);
     let two = Ivl::from(2.0);
-    // W = u^2 + w^2, over `1, cos, sin, cos 2phi, sin 2phi`.
+    // W = u^2 + w^2, over `sin^2, cos, sin, cos^2, sin 2phi`.
     let z = Ivl::from(0.0);
-    let w = [
-        (au2 + aw2) * half + w0 * w0,
-        z,
-        two * w0 * aw,
-        (au2 - aw2) * half,
-        z,
-    ];
+    let w02 = w0.square();
+    let w = [aw2 + w02, z, two * w0 * aw, au2 + w02, z];
     // N = W p - 2 r u (b + u n + w c).
     let neg = |v: V| v.map(|x| x.times_point(-1.0));
-    let ru2 = ri * au2;
+    let ru2 = two * ri * au2;
     let n_ = [
-        sub(scale(p, w[0]), scale(n, ru2)),
+        scale(p, w[0]),
         neg(scale(add(bh, scale(c, w0)), two * ri * au)),
         scale(p, w[2]),
         sub(scale(p, w[3]), scale(n, ru2)),
         neg(scale(c, ri * au * aw)),
     ];
-    let trig = Trig { n: n_, w };
-    Some(answer(&trig, p, clip, &[], near, tol).map_or(Closed::General, Closed::Solved))
+    (Trig { n: n_, w }, p)
 }
 
 /// Two cylinders whose axes cross `R - r + gap` apart, `gap` not zero (the tee on the input
 /// doubles is [`tee`]'s): the tee's curve, made with the smaller cylinder moved by `gap`
 /// along the common perpendicular, stands within `near` of the section (module docs,
-/// "Cylinders near the tee"). `Some((triple, near))` where `near`, rounded up, is within the
-/// tolerance and a [`SMALL`]th of `r` and `R - r`; `None` otherwise (the general path's).
+/// "Cylinders near the tee"). `Some((triple, near))` where a coarser bound, which chooses the
+/// path, and `near`, both rounded up, are within the tolerance and a [`SMALL`]th of `r` and
+/// `R - r`; `None` otherwise (the general path's).
 fn near_tee(axes: [(Point3, Vec3); 2], big: f64, r: f64, tol: f64) -> Option<(Expansion, f64)> {
     let inner = big - r;
     if inner <= 0.0 {
@@ -712,7 +722,13 @@ fn near_tee(axes: [(Point3, Vec3); 2], big: f64, r: f64, tol: f64) -> Option<(Ex
     let (av, bv, wv) = (ivv(za), ivv(zb), sub(ivp(ob), ivp(oa)));
     let cr = cross(av, bv);
     let cr2 = dot(cr, cr);
-    let dist = Ivl::from(dot(wv, cr).mag()) / cr2.sqrt();
+    // Which pairs this closed form takes is asked with a coarser bound than the one stated
+    // below, on purpose: the opening plus the way round the missing arc, both at their
+    // largest. Asked with the stated bound, more pairs would come here, and each would get a
+    // node where the general path resolves two branches that pass each other; faces that
+    // build on those branches were lost so (nearly equal rods, PR #622).
+    let projection = dot(wv, cr);
+    let dist = Ivl::from(projection.mag()) / cr2.sqrt();
     let (bi, ri) = (Ivl::from(big), Ivl::from(r));
     let gap = Ivl::from((dist - bi + ri).mag());
     // `|s|` and `|k|`: the sine and cosine of the axes' angle.
@@ -720,11 +736,22 @@ fn near_tee(axes: [(Point3, Vec3); 2], big: f64, r: f64, tol: f64) -> Option<(Ex
     let sn = Ivl::from((cr2 / ab2).sqrt().mig());
     let cs = Ivl::from((dot(av, bv) / ab2.sqrt()).mag());
     let two = Ivl::from(2.0);
-    let near = (gap
+    let screen = (gap
         + ((two * bi + gap) * gap).sqrt() / sn
         + (Ivl::from(5.0) * ri * gap).sqrt() * (Ivl::from(1.0) + cs / sn))
         .hi;
-    (near.is_finite() && near <= tol && near * SMALL <= inner.min(r)).then_some((triple, near))
+    let fits = |d: f64| d.is_finite() && d <= tol && d * SMALL <= inner.min(r);
+    if !fits(screen) {
+        return None;
+    }
+    // How far the section may stand off, stated. The distance may be below `R - r`, where the
+    // projection's lower end gives the larger gap, so both ends are kept.
+    let dist = Ivl::from(projection.mig()).hull(Ivl::from(projection.mag())) / cr2.sqrt();
+    let gap = Ivl::from((dist - bi + ri).mag());
+    let four = Ivl::from(4.0);
+    let spread = ((bi - ri) * (bi - ri) + four * cs * cs * bi * ri).sqrt();
+    let near = ((gap * (bi + ri + spread)).sqrt() / sn).hi;
+    fits(near).then_some((triple, near))
 }
 
 pub(super) fn dot_e(a: &[Expansion; 3], b: &[Expansion; 3]) -> Expansion {

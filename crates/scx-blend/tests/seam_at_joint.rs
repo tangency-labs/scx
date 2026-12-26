@@ -3,7 +3,9 @@
 //! Row `PF2742`: a closed NURBS support's own cut meeting a chain at a joint is unrolled for a
 //! link only where the cut leans back along that link, so its rail meets the cut before the
 //! joint. A cut square to the chain at the joint is met by the rails at the joint's own
-//! section, and the support keeps its own surface (review btg-review-2's drum and roof).
+//! section, and the support keeps its own surface (review btg-review-2's drum and roof). A chamfer
+//! whose two pieces run on across the cut is joined there afterwards, over the unrolled side
+//! (rows PF7705 and PF9123).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -218,6 +220,11 @@ fn a_rim_chamfer_joined_on_its_sides_cut_keeps_the_side_whole() {
 /// A cylinder of radius 5 to z 12 under a ridge roof falling 0.6 each way from z 8 over
 /// y = 0, its side a NURBS face whose cut runs down from the ridge (seam at 90 degrees).
 fn roof() -> Brep {
+    nurbs_side(&plain_roof())
+}
+
+/// The roof with the cylinder itself for its side.
+fn plain_roof() -> Brep {
     let mut b = cyl(Point3::ORIGIN, 5.0, 12.0, 90.0);
     for sign in [1.0, -1.0] {
         let n = Vec3::new(0.0, sign * 0.6, 1.0)
@@ -229,7 +236,7 @@ fn roof() -> Brep {
         let f = Frame::new(o, n, Vec3::X).unwrap();
         b = subtract(&b, &block_at(&f, [40.0, 40.0, 20.0]));
     }
-    nurbs_side(&b)
+    b
 }
 
 /// The roof's rim, both links.
@@ -255,27 +262,35 @@ fn a_rim_round_under_a_ridge_on_the_sides_cut_is_never_built_undecided() {
     }
 }
 
-/// The roof's rim chamfer of 1 builds Full-clean with no rail traced across the side's cut
-/// (no `TraceAtSeam` record): the side keeps its own surface, as on main.
+/// The roof's rim chamfer of 1 goes on as one face past the side's cut under Prove too (row
+/// PF9123): 6 faces, Full clean, the volume of the roof whose side is the cylinder itself. Its
+/// rails are traced over the side unrolled across the cut, and it says so (`TraceAtSeam`) beside
+/// the `ChamferAlong` it owes with or without the cut.
 #[test]
-fn a_rim_chamfer_under_a_ridge_traces_on_the_side_itself() {
-    let body = roof();
+fn a_rim_chamfer_under_a_ridge_goes_on_past_the_sides_cut() {
     let size = Size::Chamfer(Chamfer::Equal(mm(1.0)));
-    let made = blended(&body, roof_rim(&body), size, Section::Chord).unwrap();
-    let b = &made.done.body;
+    let made = |body: &Brep| {
+        blended(body, roof_rim(body), size.clone(), Section::Chord)
+            .unwrap()
+            .done
+            .body
+    };
+    let b = &made(&roof());
     assert!(full_clean(b));
+    assert_eq!(b.faces().count(), 6);
     let kinds: Vec<String> = sampled_warnings(b)
         .into_iter()
         .map(|w| format!("{:?}", w.kind))
         .collect();
-    assert!(
-        !kinds.iter().any(|k| k.contains("TraceAtSeam")),
-        "{kinds:?}"
-    );
+    for owed in ["TraceAtSeam", "ChamferAlong"] {
+        assert!(kinds.iter().any(|k| k.contains(owed)), "{owed}: {kinds:?}");
+    }
+    let (net, plain) = (vol(b), vol(&made(&plain_roof())));
+    assert!((net - plain).abs() < 5e-5, "{net} vs {plain}");
 }
 
-/// The same under Sample (row PF7705): the chamfer beside the cut is one face past it, 6 for the
-/// proved body's 7, and the solid is the same.
+/// The same under Sample (row PF7705): the chamfer beside the cut is one face past it, 6 as for the
+/// proved body, and the solid is the same.
 #[test]
 fn a_sampled_rim_chamfer_goes_on_past_the_sides_cut() {
     let body = roof();
@@ -297,7 +312,7 @@ fn a_sampled_rim_chamfer_goes_on_past_the_sides_cut() {
     };
     let proved = of(scx_num::cert::Proofs::Prove);
     let sampled = of(scx_num::cert::Proofs::Sample);
-    assert_eq!((proved.faces().count(), sampled.faces().count()), (7, 6));
+    assert_eq!((proved.faces().count(), sampled.faces().count()), (6, 6));
     assert!(full_clean(&sampled));
     assert!((vol(&proved) - vol(&sampled)).abs() < 5e-5);
 }

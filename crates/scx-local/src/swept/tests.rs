@@ -3,7 +3,8 @@
 //! may be none or a whole zone ([`super::space`]).
 
 use super::*;
-use scx_brep::op::PlainCx;
+use scx_brep::op::{NoTrace, PlainCx, Proofs, Scratch, Settings};
+use scx_num::frame::Sense;
 use scx_planar::Segment;
 
 /// A tilt, 2^-51, that is parallel to rounding.
@@ -124,4 +125,150 @@ fn a_space_its_walls_carry_past_a_web_is_made_to_the_plane_asked_for() {
             assert!(work >= 2 * once, "{work} of {once}");
         }
     }
+}
+
+/// A bar whose section is the square of side 10 with one end a half circle, tangent to its two
+/// sides: the outline, about the middle of the square.
+fn round_ended(res: scx_num::units::Resolution) -> Region {
+    let p = Point2::new;
+    let sides = vec![
+        Segment::line(p(-5.0, -5.0), p(5.0, -5.0)),
+        Segment::arc(p(5.0, 0.0), p(5.0, -5.0), p(5.0, 5.0), Sense::Forward),
+        Segment::line(p(5.0, 5.0), p(-5.0, 5.0)),
+        Segment::line(p(-5.0, 5.0), p(-5.0, -5.0)),
+    ];
+    Region::new(sides, vec![], res).unwrap()
+}
+
+/// The edges of `body` the plane `at` may cross, with whether each is a rail and what that owes.
+fn read(body: &Brep, at: &Plane, cx: &mut Cx<'_>) -> Vec<(EdgeId, bool, Vec<Owed>)> {
+    let edges: Vec<_> = body.edges().map(scx_brep::Edge::id).collect();
+    edges
+        .into_iter()
+        .filter_map(|e| {
+            let mark = cx.scratch.owed_mark();
+            if !crosses(body, e, at, cx).unwrap() {
+                assert!(cx.scratch.take_owed(mark).is_empty());
+                return None;
+            }
+            let rail = is_rail(body, e, cx).unwrap();
+            let owed = cx.scratch.take_owed(mark).iter().map(|o| o.owed).collect();
+            Some((e, rail, owed))
+        })
+        .collect()
+}
+
+fn level(z: f64) -> Plane {
+    let at = Point3::new(0.0, 0.0, z);
+    Plane::new(Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap())
+}
+
+/// A round-ended bar twisted by half a radian: its walls are sweeps, whose normals no proof reads.
+/// Of its four long edges the half circle's two are rails and the square's two corners are not;
+/// each answer is read at stations and owed, in both modes.
+#[test]
+fn a_rail_between_swept_walls_is_read_at_stations_and_owed() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let doc = scx_brep::Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let line = scx_make::Piece::Line {
+            from: Point3::ORIGIN,
+            to: Point3::new(0.0, 0.0, 12.0),
+        };
+        let path = scx_make::Path::new(&[line], doc.resolution()).unwrap();
+        let shape = scx_make::Shape {
+            twist: 0.5,
+            ..scx_make::Shape::PLAIN
+        };
+        let body = scx_make::sweep(
+            &round_ended(doc.resolution()),
+            &Frame::WORLD,
+            &path,
+            &scx_make::PathFrame::Shaped(shape),
+            cx,
+        )
+        .unwrap()
+        .body;
+        let got = read(&body, &level(6.0), cx);
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert_eq!(got.iter().filter(|x| x.1).count(), 2, "{got:?}");
+        assert!(got.iter().all(|x| x.2 == [Owed::TangentSampled]), "{got:?}");
+    }
+}
+
+/// The same section turned about an axis 10 off its flat end: the half circle's two rails are circles between a
+/// torus and a plane or a cylinder. A plane through the axis crosses every circle, and all of it
+/// is proved: nothing is owed. A plane that only touches the rails'
+/// sides, or lies past them, crosses neither.
+#[test]
+fn a_circle_rail_is_proved_and_owes_nothing() {
+    let doc = scx_brep::Document::default();
+    let mut own = PlainCx::new();
+    let cx = &mut own.cx(&doc);
+    let p = Point2::new;
+    let outline = vec![
+        Segment::line(p(10.0, -5.0), p(20.0, -5.0)),
+        Segment::arc(p(20.0, 0.0), p(20.0, -5.0), p(20.0, 5.0), Sense::Forward),
+        Segment::line(p(20.0, 5.0), p(10.0, 5.0)),
+        Segment::line(p(10.0, 5.0), p(10.0, -5.0)),
+    ];
+    let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+    let body = scx_make::revolve(&region, &Frame::WORLD, scx_make::Turn::Full, cx)
+        .unwrap()
+        .body;
+    let got = read(&body, &level(0.0), cx);
+    let round = |e: EdgeId| match body.edge(e).unwrap().shape() {
+        EdgeShape::Curve {
+            curve: scx_curve::Curve::Circle(c),
+            ..
+        } => Some(c.radius().mm()),
+        _ => None,
+    };
+    let mut rings: Vec<_> = got
+        .iter()
+        .filter_map(|x| Some((round(x.0)?, x.1)))
+        .collect();
+    rings.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(
+        rings,
+        [(10.0, false), (10.0, false), (20.0, true), (20.0, true)]
+    );
+    assert!(got.iter().all(|x| x.2.is_empty()), "{got:?}");
+    let zone = doc.resolution().zone().mm();
+    let crossed = |z: f64, cx: &mut Cx<'_>| {
+        let got = read(&body, &level(z), cx);
+        got.iter().filter(|x| round(x.0).is_some()).count()
+    };
+    assert_eq!(crossed(20.0 - 2.0 * zone, cx), 2);
+    assert_eq!(crossed(20.0, cx), 0);
+    assert_eq!(crossed(26.0, cx), 0);
+}
+
+/// A plane whose origin is 2^43 along it from an edge 8e-5 long that it cuts in half square on
+/// (review 1291R): in ordinary doubles both ends' heights, 2.8e-5 either way, are lost.
+#[test]
+fn an_edge_far_from_a_planes_origin_is_not_said_to_miss_it() {
+    let doc = scx_brep::Document::default();
+    let mut own = PlainCx::new();
+    let cx = &mut own.cx(&doc);
+    let side = 8e-5;
+    let corner = Point3::new(-0.5 * side, 0.0, 0.0);
+    let at = Frame::new(corner, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let body = scx_make::block(&at, [side, 1.0, 1.0].map(Length::from_mm), cx)
+        .unwrap()
+        .body;
+    let far = 8_796_093_022_208.0;
+    let to = Frame::new(
+        Point3::new(far, -far, 0.0),
+        Vec3::new(1.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    let to = Plane::new(to.unwrap());
+    let short = body.edges().find(|e| {
+        let [a, b] = [e.start().point(), e.end().point()];
+        a.y == 0.0 && b.y == 0.0 && a.z == 0.0 && b.z == 0.0
+    });
+    assert!(crosses(&body, short.unwrap().id(), &to, cx).unwrap());
 }

@@ -40,7 +40,7 @@ use crate::analytic::{self, Intersection, Overlap};
 use crate::general::implicit::Implicit;
 use crate::general::net::Net;
 use crate::general::pieces::{CellStore, kept_onto_knots, onto_knots};
-use crate::general::{NodeKind, OnSurface, SharedRegion, Traced, intersect};
+use crate::general::{NodeKind, OnSurface, SharedRegion, Traced, intersect, intersect_sampled};
 
 /// The accuracy the traces run at: coarse, so a debug run stays quick.
 const ACC: f64 = 1e-6;
@@ -1638,10 +1638,10 @@ fn a_curved_patch_that_overlaps_shares_the_region_in_both_faces() {
 }
 
 /// The same patch clear of the extent by 0.3, where the hull of its control points still
-/// reaches into it: no side's samples lie inside the other extent, so nothing is claimed and
-/// the pair keeps its refusal (as before PF686).
+/// reaches into it: the two share no point, and that is the answer. The patch lies in the
+/// plane, its bulged side's zeros all off the extent: refused for them until row `PF7444`.
 #[test]
-fn a_curved_patch_clear_of_an_extent_its_hull_reaches_is_still_refused() {
+fn a_curved_patch_clear_of_an_extent_its_hull_reaches_shares_nothing() {
     let bulged = in_plane(
         &[
             [[-0.5, 1.0], [-0.5, 2.0]],
@@ -1655,8 +1655,9 @@ fn a_curved_patch_clear_of_an_extent_its_hull_reaches_is_still_refused() {
         [plane.clone(), bulged.clone()],
         [bulged.clone(), plane.clone()],
     ] {
-        let r = trace(&pair, &mut Budget::unlimited());
-        assert!(matches!(r, Err(SsiError::Unresolved { .. })), "{r:?}");
+        let t = trace(&pair, &mut Budget::unlimited()).unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
+        assert!(t.coincident.is_empty(), "{t:?}");
     }
 }
 
@@ -1699,6 +1700,77 @@ fn a_curve_along_the_rim_is_answered_as_the_edge() {
     let inside = [(wall(1e-3), we), nurbs(&flat([0.0; 3]), be)];
     let t = trace(&inside, &mut Budget::unlimited()).unwrap();
     assert_eq!(t.branches.len(), 1, "{t:?}");
+}
+
+/// Row `PF7444`: a NURBS patch leaves a cylinder of radius 10 inward from its own edge
+/// `u = 0`, which stands on the cylinder at the angle 0.15 but for a third of [`ACC`] at its
+/// middle, as a fitted rail does between two of its nodes: its field within the coincidence, and
+/// too far off over the slope there to be answered as the edge. A face of the cylinder that starts at 0.2, some half a millimetre
+/// from that edge, stands at least 0.05 over the patch and meets nothing, though their boxes
+/// overlap and the patch's plane cuts the face past the patch's far side, at 0.51: the pair was
+/// refused for the edge. A face that holds the edge is answered with
+/// curves on it (row `PF7189`) or refused: splitting past a rim off the other face must not lose one that is on it.
+#[test]
+fn a_rim_off_the_other_face_does_not_refuse_the_pair() {
+    let (c, s) = (fmath::cos(0.15), fmath::sin(0.15));
+    // the middle quartic Bernstein term alone, `6 t^2 (1 - t)^2`: 3/8 of this at its middle
+    let off = [0.0, 0.0, 0.9 * ACC, 0.0, 0.0];
+    let on = |k: usize| 20.0 * f64::from(u8::try_from(k).unwrap()) / 4.0;
+    let edge = (0..5).map(|k| {
+        let r = 10.0 - off[k];
+        [r * c, r * s, on(k)]
+    });
+    let far = (0..5).map(|k| [8.85, 4.53, on(k)]);
+    let n = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(4, [[0.0; 5], [1.0; 5]].concat()).unwrap(),
+        PointNet::new(2, 5, edge.chain(far).collect()).unwrap(),
+        None,
+    )
+    .unwrap();
+    let patch = (Surface::Nurbs(Arc::new(n)), rect(0.0, 0.0, 1.0, 1.0));
+    let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let tube = Surface::Cylinder(Cylinder::new(f, mm(10.0), Sense::Forward).unwrap());
+    let face = |u0: f64, u1: f64| (tube.clone(), rect(10.0 * u0, -1.0, 10.0 * u1, 21.0));
+    for pair in [
+        [face(0.2, 0.9), patch.clone()],
+        [patch.clone(), face(0.2, 0.9)],
+    ] {
+        let t = trace(&pair, &mut Budget::unlimited()).unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
+        assert!(t.coincident.is_empty(), "{t:?}");
+    }
+    // the edge on the face: answered or refused, whichever surface is first and in both modes
+    for pair in [[face(0.1, 0.9), patch.clone()], [patch, face(0.1, 0.9)]] {
+        let r = trace(&pair, &mut Budget::unlimited());
+        // the curves answered cover the edge's two ends alone, 1.25 of its 20 each, with the split
+        // and without it: what is asked here is that the edge is not lost
+        match &r {
+            Ok(t) => {
+                for z in [0.0, 20.0] {
+                    let end = Point3::new(10.0 * c, 10.0 * s, z);
+                    let there = t.branches.iter().any(|b| {
+                        let k = b.curve.knots();
+                        [(k[0], Approach::Above), (k[k.len() - 1], Approach::Below)]
+                            .into_iter()
+                            .any(|(u, side)| {
+                                (p3(b.curve.point(u, side).unwrap()) - end).length() < 100.0 * ACC
+                            })
+                    });
+                    assert!(there, "no curve ends at the edge's end {z}: {t:?}");
+                }
+            }
+            Err(e) => assert!(matches!(e, SsiError::Unresolved { .. }), "{e:?}"),
+        }
+        let [(a, ae), (b, be)] = &pair;
+        let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+        let r = intersect_sampled(a, ae, b, be, acc(), res(), zone(), budget, &stop);
+        // the sampled readings may follow the edge, never answer that nothing is there
+        assert!(
+            r.as_ref().map_or(true, |(t, _)| !t.branches.is_empty()),
+            "{r:?}"
+        );
+    }
 }
 
 /// A wall through the corner `(0, 0)` of a NURBS plane at a small angle to its edge

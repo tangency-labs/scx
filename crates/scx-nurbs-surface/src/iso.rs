@@ -142,7 +142,7 @@ impl<const D: usize> NurbsSurface<D> {
     /// (take [`NurbsSurface::iso`]); the splits' own errors ([`NurbsSurfaceError::Edit`]),
     /// such as an unclamped end, as they come.
     pub fn restrict(&self, uv: &Extent2d) -> Result<Self> {
-        self.restrict_with(uv, Self::split)
+        self.restrict_with(uv, Self::split_rounded)
     }
 
     /// [`NurbsSurface::restrict`] inserting the cuts with the direct factors, each line cut as
@@ -160,8 +160,25 @@ impl<const D: usize> NurbsSurface<D> {
         self.restrict_with(uv, Self::split_direct)
     }
 
-    /// [`NurbsSurface::restrict`] cutting with `split`.
+    /// [`NurbsSurface::restrict`] with a side of one point left as the cuts' rounding has it
+    /// ([`NurbsSurface::split_rounded`]).
+    pub(crate) fn restrict_rounded(&self, uv: &Extent2d) -> Result<Self> {
+        self.cut_with(uv, Self::split_rounded)
+    }
+
+    /// [`NurbsSurface::restrict`] cutting with `split`, which reads each line alone. The poles are written
+    /// once, on the finished piece ([`NurbsSurface::with_poles_of`]): written between two cuts, a pole's
+    /// number would go into the next one's line across it, and the piece beside it have another.
     fn restrict_with(
+        &self,
+        uv: &Extent2d,
+        split: impl Fn(&Self, ParamAxis, f64) -> Result<(Self, Self)>,
+    ) -> Result<Self> {
+        Ok(self.cut_with(uv, split)?.with_poles_of(self))
+    }
+
+    /// This surface cut with `split` at each end of `uv` inside its domain.
+    fn cut_with(
         &self,
         uv: &Extent2d,
         split: impl Fn(&Self, ParamAxis, f64) -> Result<(Self, Self)>,

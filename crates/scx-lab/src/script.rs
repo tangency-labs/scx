@@ -26,6 +26,10 @@
 //!   edges, radius)`, a curvature-continuous one (PF7661), with `round`'s options but a law;
 //! - `turned(shape, point, axis, deg)`, a copy of a shape turned about the line through `point`
 //!   along `axis`, right-handed ([`crate::revolved::Turned`], PF7134);
+//! - `mirrored(shape, point, normal)`, `moved(shape, [x, y, z])` and `scaled(shape, point,
+//!   factor)`, copies of a shape; `screw(frame, profile, pitch, turns)`, a profile as `revolved`
+//!   takes it, rising `pitch` a turn; `bodies([a, b, ...])`, several shapes as one result, nothing
+//!   joined, each checked by itself ([`crate::moved`], PF9590);
 //! - `push(shape, faces, d)` and `offset_faces(shape, faces, d)`, the faces `face(primitive, name)`
 //!   names, or an array of them, moved `d` along their outward normals (into the material where
 //!   negative) by the direct move or the face offset ([`crate::push`], PF7643);
@@ -1230,6 +1234,76 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             Ok(st.push(node))
         },
     );
+    let s = Rc::clone(state);
+    let placed = move |body: Shape, how: crate::moved::How| -> Fallible<Shape> {
+        let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+        let body = st.known(body)?;
+        Ok(st.push(Node::Moved(crate::moved::Moved { body, how })))
+    };
+    let place = placed.clone();
+    e.register_fn(
+        "mirrored",
+        move |body: Shape, point: Array, normal: Array| -> Fallible<Shape> {
+            let how = crate::moved::How::Mirrored {
+                point: vec3(&point, "mirrored point")?,
+                normal: vec3(&normal, "mirrored normal")?,
+            };
+            place(body, how)
+        },
+    );
+    let place = placed.clone();
+    e.register_fn("moved", move |body: Shape, by: Array| -> Fallible<Shape> {
+        let by = vec3(&by, "moved by")?;
+        place(body, crate::moved::How::Shifted { by })
+    });
+    e.register_fn(
+        "scaled",
+        move |body: Shape, point: Array, factor: Dynamic| -> Fallible<Shape> {
+            let point = vec3(&point, "scaled point")?;
+            let factor = finite(num(&factor, "scaled factor")?, "scaled factor")?;
+            if factor <= 0.0 {
+                return fail("scaled: the factor is above 0".to_string());
+            }
+            placed(body, crate::moved::How::Scaled { point, factor })
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn(
+        "screw",
+        move |at: Place,
+              profile: crate::taper::Profile,
+              pitch: Dynamic,
+              turns: Dynamic|
+              -> Fallible<Shape> {
+            let node = Node::Threaded(crate::moved::Threaded {
+                section: crate::revolved::Revolved { at, profile },
+                pitch: finite(num(&pitch, "screw pitch")?, "screw pitch")?,
+                turns: finite(num(&turns, "screw turns")?, "screw turns")?,
+            });
+            Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn("bodies", move |all: Array| -> Fallible<Shape> {
+        let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut parts = Vec::with_capacity(all.len());
+        for shape in all {
+            let Some(shape) = shape.try_cast::<Shape>() else {
+                return fail("bodies: a list of shapes".to_string());
+            };
+            let node = st.known(shape)?;
+            if parts.contains(&node) || st.case.parts(node).is_some() {
+                return fail(format!(
+                    "bodies: shape {node} twice, or itself several bodies"
+                ));
+            }
+            parts.push(node);
+        }
+        if parts.len() < 2 {
+            return fail("bodies: two shapes or more".to_string());
+        }
+        Ok(st.push(Node::Bodies(parts)))
+    });
     for way in [crate::push::Way::Push, crate::push::Way::Offset] {
         let s = Rc::clone(state);
         e.register_fn(

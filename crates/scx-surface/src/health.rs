@@ -929,6 +929,8 @@ fn certify_monotone(s: &NurbsSurface<3>, net: &[Vec<Point3>]) -> bool {
 mod base;
 #[path = "health/crossing.rs"]
 mod crossing;
+#[path = "health/pole.rs"]
+mod pole;
 #[path = "health/procedural.rs"]
 mod procedural;
 #[path = "health/seam.rs"]

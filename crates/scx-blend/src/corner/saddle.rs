@@ -778,7 +778,7 @@ fn groups(body: &Brep, plan: &Plan, bend: Bend) -> Vec<Vec<EdgeId>> {
         .chains()
         .iter()
         .filter(|c| c.bend() == bend)
-        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::sole));
+        .flat_map(|c| c.chain().links().iter().flat_map(|l| l.pieces().iter()));
     for e in edges {
         let mut ends: Vec<VertexId> = body.edge(e).map_or_else(Vec::new, |x| x.ends().to_vec());
         let mut group = vec![e];
@@ -1008,11 +1008,12 @@ pub(crate) fn saddle(
         }
     }
     // every other asked edge goes second: none left means one pass
-    if !plan
-        .chains()
-        .iter()
-        .any(|c| c.chain().links().iter().any(|l| !first.contains(&l.sole())))
-    {
+    if !plan.chains().iter().any(|c| {
+        c.chain()
+            .links()
+            .iter()
+            .any(|l| l.pieces().iter().any(|e| !first.contains(&e)))
+    }) {
         return Ok(None);
     }
     Ok(Some(Saddle {

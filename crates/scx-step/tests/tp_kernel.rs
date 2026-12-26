@@ -1714,6 +1714,53 @@ fn a_shell_folded_onto_itself_leaves_the_sign_undecided_in_little_work() {
     undecided_in_little_work(&bowed_sheets(1e-5), &bowed_sheets(0.0), 1);
 }
 
+/// Row PF9165: under Sample too that shell is refused by name, its sign undecided, where it came in
+/// as a solid of no volume with nothing found; so are two flat nets on each other. The same two sheets
+/// stood apart are built with their volume, `2 h (10 / 3)^2`, thinner than the resolution or not, the
+/// file's shell facing in or out, and a solid 0.01 mm thick at its middle is as good as any.
+#[test]
+fn two_sheets_on_each_other_are_no_solid_under_sample() {
+    use scx_num::cert::Proofs;
+    let under = |text: &str, proofs| {
+        let ex = parse(text).unwrap().exchange;
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        import(&ex, &ReadOptions::default(), &mut cx).unwrap()
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let got = under(&bowed_sheets(0.0), proofs);
+        assert!(got.built.is_empty(), "{proofs:?}");
+        assert!(
+            matches!(
+                &got.unbuilt[..],
+                [scx_step::Unbuilt {
+                    why: BuildError::Mass {
+                        cause: MassError::Unsupported(MassUnsupported::SignUndecided { .. }),
+                        ..
+                    },
+                    ..
+                }]
+            ),
+            "{proofs:?}: {:?}",
+            got.unbuilt
+        );
+        for h in [2e-6, 1e-5, 5e-3, -2e-6, -1e-5, -5e-3] {
+            let got = under(&bowed_sheets(h), proofs);
+            assert!(got.unbuilt.is_empty(), "{h} {proofs:?}: {:?}", got.unbuilt);
+            let (v, got) = (
+                2.0 * h.abs() * (SQUARE / 3.0) * (SQUARE / 3.0),
+                vol(&got.built[0]),
+            );
+            assert!(
+                (got - v).abs() <= 1e-6 * v,
+                "{h} {proofs:?}: {got} against {v}"
+            );
+        }
+    }
+}
+
 /// Two bowed sheets over one square of side [`SQUARE`], `2 h` apart at their middle control point: the
 /// torus file's header, product and representation, its two faces replaced by them.
 fn bowed_sheets(h: f64) -> String {

@@ -367,6 +367,10 @@ impl<S: Trig, const W: usize> Ring for Ser<S, W> {
 
 /// The value's range is the constant term's (module docs).
 impl<S: Trig, const W: usize> Ranged for Ser<S, W> {
+    fn constant_in(x: scx_num::interval::Ivl) -> Option<Self> {
+        S::constant_in(x).map(Self::constant)
+    }
+
     fn ends(self) -> (f64, f64) {
         self.value().ends()
     }

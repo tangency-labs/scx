@@ -28,6 +28,8 @@
 //! - a curve's direction where it has no speed at an end, `D = C' / |t - t0|`, read from the
 //!   end span's control points with no cancellation ([`NurbsCurve::lead`]), and whether its
 //!   curvature there is finite ([`NurbsCurve::end_turn`]);
+//! - a curve run by the square of its parameter from an end, as the curve of half the degree it
+//!   runs along ([`NurbsCurve::run_by_square`]);
 //! - [`CompatibleCurves`]: curves of one knot vector (a surface's net lines, skinning
 //!   sections), with the curve edits applied to all of them at once, bit for bit.
 //!
@@ -90,6 +92,7 @@ mod runs;
 mod shape;
 pub mod short_runs;
 pub mod span_tree;
+mod squared;
 pub mod step;
 mod trim;
 pub mod weight_zeros;

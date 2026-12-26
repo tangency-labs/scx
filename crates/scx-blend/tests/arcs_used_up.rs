@@ -1403,49 +1403,59 @@ fn blends_on_nets_meet_as_on_the_ball_they_are_where_promoted() {
     }
 }
 
-/// Where the rounds of two circles only just cross, the lens between them no deeper than two zones,
-/// they are refused by name before anything is cut, on the ball and planes and on nets read as
-/// them, in both modes (row PF7547): 1.792 to 1.8 gave a body that is not a manifold. The depth is
-/// the closed form's: 2e-5 is reached at 1.801208, and the refusal ends there.
+/// Just past the size where the rounds of a centred ball's circles begin to cross, the lens between
+/// them thinner than two zones, each two mirror each other and meet in the plane between them (row
+/// PF8508; refused by name before, PF7547). R 13.75 is the reported part, 1.0 the
+/// reported size, 0.95 one just past its crossing at 0.9467. Truth: as [`all_six`]'s.
 #[test]
-fn rounds_that_only_just_cross_are_refused_by_name() {
-    let b = capped(13.4, [0.0; 3]);
-    let edges = all_of(&b);
-    let nets = nets_of(&b);
-    let at = |s: f64, proofs: Proofs, net: bool, on: bool| {
-        promoting(
-            if net { &nets } else { &b },
-            round(edges.clone(), s),
-            proofs,
-            on,
-        )
-    };
-    let shallow = |got: &Result<Blended, InsertError>| match got {
-        Err(InsertError::Unrolled {
-            why: RollWhy::LensUnresolved { edge, other },
-            ..
-        }) => {
-            assert!(edge != other && edges.contains(edge) && edges.contains(other));
-            true
-        }
-        _ => false,
-    };
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        for net in [false, true] {
-            for s in [1.7917, 1.792, 1.7925, 1.795, 1.7975, 1.7984, 1.8, 1.8012] {
-                let got = at(s, proofs, net, true);
-                assert!(
-                    shallow(&got),
-                    "{s} {proofs:?} nets {net}: {:?}",
-                    got.map(|g| listed(&g.done.body))
-                );
+fn rounds_of_a_centred_ball_meet_in_sharp_lines_however_little_they_cross() {
+    for (r, s, truth, net) in [
+        (13.75, 0.95, 7_569.190_975_449, false),
+        (13.75, 1.0, 7_568.444_171_811, false),
+        (13.4, 1.795, 7_384.290_119_958, true),
+    ] {
+        let b = capped(r, [0.0; 3]);
+        let edges = all_of(&b);
+        let nets = nets_of(&b);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            for part in [Some(&b), net.then_some(&nets)].into_iter().flatten() {
+                let what = format!("R {r} s {s} {proofs:?}");
+                let got = promoting(part, round(edges.clone(), s), proofs, true)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                crossed(&got, truth, 8, &edges, &what);
             }
         }
     }
-    let past = at(1.801_22, Proofs::Sample, false, true);
-    assert!(!shallow(&past), "past two zones it is not this one");
+}
+
+/// About a ball off the cube's centre the rounds of two rims at different distances do not mirror
+/// each other, and their sharp line is not made where they only just cross, the lens no deeper
+/// than two zones: they are refused by name before anything is cut, on the ball and planes and on
+/// nets read as them, in both modes (row PF7547; the line is owed, PF7980). With the ball 0.1
+/// towards one face its rounds meet the four beside it at 1.621476; the depth is the closed form's,
+/// 6e-6 and 1.53e-5 at these two sizes.
+#[test]
+fn rounds_of_an_off_centre_ball_that_only_just_cross_are_refused_by_name() {
+    let b = capped(13.4, [0.1, 0.0, 0.0]);
+    let edges = all_of(&b);
+    let nets = nets_of(&b);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for part in [&b, &nets] {
+            for s in [1.6265, 1.6295] {
+                let got = promoting(part, round(edges.clone(), s), proofs, true);
+                let Err(InsertError::Unrolled {
+                    why: RollWhy::LensUnresolved { edge, other },
+                    ..
+                }) = &got
+                else {
+                    panic!("{s} {proofs:?}: {:?}", got.map(|g| listed(&g.done.body)));
+                };
+                assert!(edge != other && edges.contains(edge) && edges.contains(other));
+            }
+        }
+    }
     // nets not read as the ball have no such lens: the ordinary route says what fits
-    let net = at(1.795, Proofs::Sample, true, false);
+    let net = promoting(&nets, round(edges, 1.6265), Proofs::Sample, false);
     assert!(
         matches!(net, Err(InsertError::TooLarge { .. })),
         "{:?}",
@@ -1478,35 +1488,51 @@ fn rounds_that_just_meet_or_stand_a_hair_apart_are_built() {
     }
 }
 
-/// Past meeting by a lens thinner than the rounding of the ball's points (1.1e-14 at 1e-7 past
-/// it) two rounds are not refused as a lens: the crossing is asked for, and a body made is sound.
-/// The next sizes up are refused by name (row PF7547).
+/// Where the rims pass each other on the ball by no more than a zone the blends of two circles just
+/// meet, and the body is built so, a ring's on each circle; by an edge's width they are refused by
+/// name, never with a defect; past that they meet in sharp lines (row PF8508). `past` is how much
+/// larger the blend is than the size at which they meet. A chamfer `s` leaves the ball `s / R`
+/// from its circle, so two rims pass by `2 past`; two rounds' by 0.45, 2 and 6 zones here.
 #[test]
-fn rounds_past_meeting_by_less_than_rounding_are_no_lens() {
+fn blends_whose_rims_pass_by_an_edges_width_are_refused_by_name() {
     let half = std::f64::consts::FRAC_1_SQRT_2;
-    let mut made = 0;
-    for r in [12.6, 13.4, 14.0] {
-        let b = capped(r, [0.0; 3]);
-        let edges = all_of(&b);
-        let meet = (10.0 - r * half) / (1.0 - half);
-        for (past, lens) in [(1e-13, false), (1e-7, false), (1e-5, true)] {
-            let what = format!("R {r}, {past:e} past meeting");
-            let got = built(&b, &[round(edges.clone(), meet + past)], Proofs::Prove);
-            let refused = matches!(
-                &got,
-                Err(InsertError::Unrolled {
-                    why: RollWhy::LensUnresolved { .. },
-                    ..
-                })
+    let r = 13.75_f64;
+    let b = capped(r, [0.0; 3]);
+    let edges = all_of(&b);
+    let rounds = (10.0 - r * half) / (1.0 - half);
+    let chamfers = r * (std::f64::consts::FRAC_PI_4 - fmath::acos(10.0 / r));
+    for (ask, meet, refused, truth, sizes) in [
+        (
+            round as Ask,
+            rounds,
+            2.2e-5,
+            ringed(r, rounds),
+            [5e-6, 7e-5],
+        ),
+        (chamfer as Ask, chamfers, 1e-5, 7_556.130_875, [3e-6, 2e-5]),
+    ] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let got = built(&b, &[ask(edges.clone(), meet + refused)], proofs);
+            assert!(
+                matches!(
+                    &got,
+                    Err(InsertError::Unrolled {
+                        why: RollWhy::LensUnresolved { .. },
+                        ..
+                    })
+                ),
+                "{refused:e} past meeting: {:?}",
+                got.map(|g| listed(&g.done.body))
             );
-            assert_eq!(refused, lens, "{what}");
-            if let Ok(got) = got {
-                holds(&got, ringed(r, meet), 1e-4, &edges, &what);
-                made += 1;
+            for past in sizes {
+                let what = format!("{past:e} past meeting {proofs:?}");
+                let got = built(&b, &[ask(edges.clone(), meet + past)], proofs)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                // the volume falls by 14 a millimetre for the rounds and 100 for the chamfers
+                holds(&got, truth, 3e-3, &edges, &what);
             }
         }
     }
-    assert!(made >= 3, "{made} made");
 }
 
 /// The volume of the cube of half side 10 and the ball of radius `r` in common, below the touch,

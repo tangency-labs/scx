@@ -1,5 +1,17 @@
 points 1
-pin d917cbe37f
+pin 0b976da3bc
+
+point final
+  note The full acid test, all 6 stages. Derived volume 591.735. Measured failure at stage 4, the chamfer of 2e-5: both kernels refuse it. Stage 5, the round of 2.5e-5, fails too when asked alone (PF7696, point round_2_5e_5).
+  row PF7695
+  mode sample
+  param chamfer 2e-5
+  param nurbs off
+  param tiny 2.5e-5
+  param wall 0.4
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"trace_size","node":3,"outcome":"trace_size","rank":0,"volume":null}
 
 point shell
   note The acid test's stage 6 without stages 4 and 5: the rounded box a metre out, shelled 0.4. Derived volume 591.735.

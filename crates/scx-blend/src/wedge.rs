@@ -23,6 +23,7 @@ use scx_brep::record::UseGeom;
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -959,7 +960,95 @@ pub(crate) fn keeps_side(
     sides.keep_side(e, curve, (ends, zone), budget, stop)
 }
 
+/// Whether the two faces of the edges `[a, b]`, which a seam parts at the vertex `a` ends and `b`
+/// starts at, are proved to cross at both ends of each, by more than the angle of a smooth joint
+/// ([`PARALLEL_ANGLE_RAD`]), and with one side on both edges beside that vertex (row `PF7118`). A
+/// round or a chamfer over the two as one edge is then no blend that closes to a point at an end
+/// or at the seam, and the proofs of side [`keeps_side`] makes on each edge by itself are of one
+/// side: it lets the sign change only within the body's zone of a vertex, and the side read here
+/// holds from the vertex to a point farther off than that. `false` where any of it is not proved.
+///
+/// The two edges run along one curve and list the same faces in the same order, each used the
+/// same way ([`crate::link_edge::LinkEdge::of`]), so the two signs are of one product.
+///
+/// # Errors
+///
+/// As [`Sides::of`], but for an edge without two pcurve uses; the budget's (one unit per
+/// enclosure) and a stop.
+pub(crate) fn crosses_through(
+    body: &Brep,
+    [a, b]: [EdgeId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let zone = body.resolution().zone().mm();
+    let mut side = [None; 2];
+    for ((e, at_end), side) in [(a, true), (b, false)].into_iter().zip(&mut side) {
+        let sides = match Sides::of(body, e) {
+            Err(TraceError::WedgeUnbounded { .. }) => return Ok(false),
+            sides => sides?,
+        };
+        budget.charge(2)?;
+        if !sides.t.iter().all(|t| sides.crosses_at(*t)) {
+            return Ok(false);
+        }
+        let (curve, _) = curve_of(body, e)?;
+        let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+        let joint = if at_end { edge.end() } else { edge.start() };
+        *side = sides.side_beside(curve, at_end, (joint.point(), zone), budget, stop)?;
+    }
+    let [a, b] = side;
+    Ok(a.is_some() && a == b)
+}
+
 impl Sides<'_> {
+    /// Whether the faces are proved to cross at the edge's parameter `t` by more than
+    /// [`PARALLEL_ANGLE_RAD`]. Neither tangent faces nor a cusp's do.
+    fn crosses_at(&self, t: f64) -> bool {
+        self.normals_over(t, t).is_some_and(|[n0, n1]| {
+            let least = round_up(PARALLEL_ANGLE_RAD * (length(n0) * length(n1)).hi);
+            length(n0.cross(n1)).lo > least
+        })
+    }
+
+    /// The side the wedge is proved to have from the edge's last parameter (`at_end`), else its
+    /// first, to a point of it farther than `zone` (mm) from `vertex`, the vertex there: the
+    /// longest of the edge's halves toward that end whose one enclosure settles it. `None` where
+    /// none so long does.
+    fn side_beside(
+        &self,
+        curve: &Curve,
+        at_end: bool,
+        (vertex, zone): (Point3, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<bool>, TraceError> {
+        let [mut a, mut z] = self.t;
+        loop {
+            stop.check()?;
+            budget.charge(1)?;
+            let inner = if at_end { a } else { z };
+            let p = curve
+                .jet_over::<Ivl, 0>(Ivl::from(inner), Approach::Above)
+                .point;
+            let clear = length(p - lift_point(vertex)).lo > zone;
+            let tangent = curve.enclose_jet_over(a, z).d[0];
+            let side = (self.normals_over(a, z)).and_then(|[n0, n1]| wedge_sign(n0, n1, tangent));
+            if side.is_some() || !clear {
+                return Ok(side.filter(|_| clear));
+            }
+            let m = 0.5 * (a + z);
+            if !(a < m && m < z) {
+                return Ok(None);
+            }
+            if at_end {
+                a = m;
+            } else {
+                z = m;
+            }
+        }
+    }
+
     /// [`keeps_side`] of the edge `e` on `curve`, from the first of its vertices to the second, in
     /// a body whose points closer than `zone` (mm) are one.
     fn keep_side(
@@ -1196,7 +1285,7 @@ struct Begins {
 
 impl PastEnd {
     /// The wedge at the edge's end at `joint`, to be followed over the spine beyond it (`after`
-    /// its greater end), along a run whose feet are `feet`. `starts` are in the edge's uses'
+    /// its greater end; the edge's own parameter there is the second of `e`), along a run whose feet are `feet`. `starts` are in the edge's uses'
     /// order, or swapped where `swapped`.
     ///
     /// # Errors
@@ -1206,7 +1295,7 @@ impl PastEnd {
     /// budget's.
     pub(crate) fn new(
         body: &Brep,
-        e: EdgeId,
+        (e, own_t): (EdgeId, f64),
         spine: &Spine,
         (joint, after): (f64, bool),
         (starts, swapped): ([Start; 2], bool),
@@ -1223,7 +1312,7 @@ impl PastEnd {
         let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
         let near = accuracy(body, edge);
         budget.charge(3)?;
-        let own = sides.normals_over(joint, joint).ok_or_else(at)?;
+        let own = sides.normals_over(own_t, own_t).ok_or_else(at)?;
         // the edge's own tangent there, from its own side: the spine may only be tangent to it
         let (from, on) = if after {
             (Approach::Below, Approach::Above)
@@ -1243,7 +1332,7 @@ impl PastEnd {
             };
             let uv = match start.led {
                 Some(uv) => Point2::new(Ivl::from(uv.x), Ivl::from(uv.y)),
-                None => pcurve.point_over(Ivl::from(joint)),
+                None => pcurve.point_over(Ivl::from(own_t)),
             };
             let begins = start
                 .begins(here.point, here.d[0], k, [joint; 2], feet)
@@ -2363,7 +2452,7 @@ mod tests {
                 Some(Vec3::new(c.x, c.y, c.z) + lift(off))
             };
             let starts = (starts, swapped);
-            let mut past = PastEnd::new(&b, e.id(), &spine, at, starts, &feet, budget)?;
+            let mut past = PastEnd::new(&b, (e.id(), at.0), &spine, at, starts, &feet, budget)?;
             let mut near = joint;
             lengths.iter().try_for_each(|l| {
                 let to = joint + out * l / speed;

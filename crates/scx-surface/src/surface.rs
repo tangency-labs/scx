@@ -49,7 +49,7 @@ use crate::invert::Inversion;
 use crate::nurbs_invert;
 use crate::procedural::{TurnAt, WallLine};
 use crate::to_nurbs::{ABOUT, Enclosed, restrict, restrict_about};
-use crate::{Cone, Cylinder, Plane, Procedural, Sphere, Torus};
+use crate::{Cone, Cylinder, Definition, Plane, Procedural, Sphere, Torus};
 use crate::{cone, sphere, torus};
 
 /// A surface in space: one of the kinds.
@@ -300,6 +300,17 @@ pub(crate) fn nurbs_normal(
     su.cross(sv).normalized()
 }
 
+/// The principal curvatures about the unit normal `n`, the larger first, from the first and
+/// second partials; `None` where they are degenerate or not finite.
+fn principal_pair([su, sv]: [Vec3; 2], [suu, suv, svv]: [Vec3; 3], n: Vec3) -> Option<[f64; 2]> {
+    let (mean, gap) = principal_mean_and_gap(
+        [su.dot(su), su.dot(sv), sv.dot(sv)],
+        [suu.dot(n), suv.dot(n), svv.dot(n)],
+    )?;
+    let k = [mean + gap, mean - gap];
+    k.iter().all(|k| k.is_finite()).then_some(k)
+}
+
 /// The mean of the principal curvatures and half the gap between them, from the first
 /// fundamental form `[E, F, G]` and the second `[L, M, N]`: the eigenvalues of the shape operator
 /// `I^-1 II`, their half gap read off its entries, not as `sqrt(H^2 - K)`, which cancels to
@@ -391,7 +402,7 @@ impl Surface {
             Self::Cone(k) => [Some(k.pole()), None],
             Self::Torus(k) => [k.pole(), None],
             Self::Procedural(p) => match p.definition() {
-                crate::Definition::Revolution(r) => {
+                Definition::Revolution(r) => {
                     let poles = r.poles();
                     [poles.first().copied(), poles.get(1).copied()]
                 }
@@ -471,11 +482,11 @@ impl Surface {
             return false;
         };
         match p.definition() {
-            crate::Definition::Extrusion(_) | crate::Definition::DraftWall(_) => true,
-            crate::Definition::Revolution(r) => {
+            Definition::Extrusion(_) | Definition::DraftWall(_) => true,
+            Definition::Revolution(r) => {
                 matches!(r.generator(), crate::Generator::Line { .. })
             }
-            crate::Definition::Sweep(s) => {
+            Definition::Sweep(s) => {
                 matches!(s.generator(), crate::Generator::Line { .. })
                     && match s.motion() {
                         crate::Motion::Path(_) => true,
@@ -552,7 +563,7 @@ impl Surface {
     #[must_use]
     pub fn curvature_jet(&self, uv: Point2, side: [Approach; 2]) -> SurfaceJet<Vec3, 2> {
         if let Self::Procedural(p) = self
-            && let crate::Definition::Blend(b) = p.definition()
+            && let Definition::Blend(b) = p.definition()
         {
             return b
                 .definition_jet(uv, side)
@@ -581,18 +592,52 @@ impl Surface {
         // a blend's definition's normal, on the net's side: within the net's bound of its
         // normal, but the tangential parts of the second partials read a tilted normal's error
         let n = match self {
-            Self::Procedural(p) if matches!(p.definition(), crate::Definition::Blend(_)) => {
+            Self::Procedural(p) if matches!(p.definition(), Definition::Blend(_)) => {
                 let own = su.cross(sv).normalized()?.as_vec();
                 if own.dot(n) < 0.0 { -own } else { own }
             }
             _ => n,
         };
-        let (mean, gap) = principal_mean_and_gap(
-            [su.dot(su), su.dot(sv), sv.dot(sv)],
-            [suu.dot(n), suv.dot(n), svv.dot(n)],
-        )?;
-        let k = [mean + gap, mean - gap];
-        k.iter().all(|k| k.is_finite()).then_some(k)
+        principal_pair([su, sv], [suu, suv, svv], n)
+    }
+
+    /// The principal curvatures of the surface as it is drawn, as
+    /// [`Surface::principal_curvatures`] gives them: a blend face's are its net's
+    /// ([`Surface::jet`]), not its definition's. For what is itself read off the net, its points
+    /// and normals, as an offset of it is.
+    ///
+    /// With them, an **estimate** of how far a blend's net bends from its definition there, 0 for
+    /// every other surface. It is no bound: a net states how far it stands from its definition
+    /// ([`BlendSurface::bound`]), which bounds no curvature. It is `32 bound / h^2`, `h` the
+    /// shorter way across the net's span at `uv`: a cubic that meets a curve's ends and tangents
+    /// over a length `h` stands off it by at most `h^4 M / 384` and off its second derivative by
+    /// at most `h^2 M / 12`, `M` the fourth derivative's size. Infinite where the net's bound is.
+    ///
+    /// [`BlendSurface::bound`]: crate::BlendSurface::bound
+    #[must_use]
+    pub fn drawn_curvatures(&self, uv: Point2, side: [Approach; 2]) -> Option<([f64; 2], f64)> {
+        use scx_nurbs_surface::ParamAxis;
+        let n = self.normal(uv, side)?.as_vec();
+        let jet = self.jet::<2>(uv, side);
+        let first = [jet.get(1, 0)?, jet.get(0, 1)?];
+        let second = [jet.get(2, 0)?, jet.get(1, 1)?, jet.get(0, 2)?];
+        let k = principal_pair(first, second, n)?;
+        let Self::Procedural(p) = self else {
+            return Some((k, 0.0));
+        };
+        let Definition::Blend(b) = p.definition() else {
+            return Some((k, 0.0));
+        };
+        let across = |axis: ParamAxis, t: f64, side: Approach, rate: Vec3| {
+            let on = b.net().row_span(axis, t, side)?;
+            let knots = b.net().knots(axis);
+            Some((knots.get(on.span + 1)? - knots.get(on.span)?) * rate.length())
+        };
+        let [su, sv] = first;
+        let h =
+            across(ParamAxis::U, uv.x, side[0], su)?.min(across(ParamAxis::V, uv.y, side[1], sv)?);
+        let off = 32.0 * b.bound() / (h * h);
+        Some((k, if off.is_nan() { f64::INFINITY } else { off }))
     }
 
     /// The normal curvature at `uv` along the tangent direction `d` (a vector in the
@@ -825,11 +870,72 @@ impl Surface {
         }
     }
 
+    /// What the surface's definition rests on without proof ([`Procedural::rests_on`]).
+    #[must_use]
+    pub fn rests_on(&self) -> Option<scx_num::cert::Owed> {
+        match self {
+            Self::Procedural(p) => p.rests_on(),
+            _ => None,
+        }
+    }
+
+    /// The unit normal's limit at a smooth pole, on the side of [`Surface::normal`]'s beside it, for a
+    /// `uv` on a side of a net's domain that is one point; `None` on any other side, at a cone's apex,
+    /// and on a surface that is neither a net, a placed blend nor an offset of one. There
+    /// [`Surface::normal`] has no normal to give, or reads one off the roundings of the side's points.
+    ///
+    /// What is read off a pole known only by estimate rests on [`Self::offset_rests_on`].
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::PoleUnstated`](crate::ProceduralError::PoleUnstated) where the side is one
+    /// point to rounding and nothing says whether it is a point.
+    pub fn pole_normal(&self, uv: Point2) -> Result<Option<UnitVec3>, crate::ProceduralError> {
+        crate::procedural::offset::pole_normal(self, uv)
+    }
+
+    /// Whether a whole side of the domain is a smooth pole: one where [`Self::pole_normal`] has a limit.
+    /// Asked of the side itself, so no parameter on it has to be told from its corners.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::pole_normal`].
+    pub fn is_smooth_pole(&self, side: Boundary) -> Result<bool, crate::ProceduralError> {
+        crate::procedural::offset::is_smooth_pole(self, side)
+    }
+
+    /// What an offset of the surface may rest on without proof: what it rests on itself, or
+    /// `Owed::LegacyPole` where the net an offset reads the surface's poles on, its own or a blend's
+    /// placed one, has a smooth pole by estimate alone ([`scx_nurbs_surface::SmoothPole::Estimated`],
+    /// row `PF7215`). A blend whose offset is the blend of its supports' offsets rests on theirs.
+    ///
+    /// Asked of the surface offset, not of the result: an offset replaced by a surface fitted to it, or
+    /// tried and dropped, leaves none to ask [`Self::rests_on`] of.
+    #[must_use]
+    pub fn offset_rests_on(&self) -> Option<scx_num::cert::Owed> {
+        if let Some(owed) = self.rests_on() {
+            return Some(owed);
+        }
+        if crate::procedural::offset::has_estimated_pole(self) {
+            return Some(scx_num::cert::Owed::LegacyPole);
+        }
+        let Self::Procedural(p) = self else {
+            return None;
+        };
+        match p.definition() {
+            Definition::Blend(b) => {
+                (b.base().blend().supports().iter()).find_map(|s| s.surface().offset_rests_on())
+            }
+            _ => None,
+        }
+    }
+
     /// Whether every point of the surface is proved farther than `d` from `p`, without looking
     /// for the nearest: for a caller that needs the foot only where it is within `d`. On a
     /// NURBS surface the certified search of [`Self::invert`] bounded by `d`; on a procedural
     /// one its net's, `d` widened by the net's certified distance from the surface. `false`
-    /// proves nothing: on every other kind the foot is a closed form and costs no more.
+    /// proves nothing: on every other kind the foot is a closed form and costs no more. Of the
+    /// surface as defined: whether that rests on an estimate is [`Self::rests_on`].
     ///
     /// # Errors
     ///

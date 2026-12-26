@@ -97,6 +97,7 @@ pub mod t_rig;
 pub mod t_rng;
 pub mod t_round_ends_on_ball;
 pub mod t_rounded_pole_boolean;
+pub mod t_rounded_pole_offset;
 pub mod t_sc_calls;
 pub mod t_seam;
 pub mod t_sheet;

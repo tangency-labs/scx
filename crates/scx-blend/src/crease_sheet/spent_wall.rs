@@ -196,7 +196,11 @@ pub(super) fn reaches_floor(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<[FaceId; 2]>, InsertError> {
-    let chain: Vec<EdgeId> = trace.runs().iter().map(crate::trace::Run::sole).collect();
+    let chain: Vec<EdgeId> = trace
+        .runs()
+        .iter()
+        .flat_map(|r| r.pieces().iter())
+        .collect();
     let zone = cx.doc.resolution().zone().mm();
     let reaches = |at: &WallOver| {
         trace.runs().iter().all(|r| {

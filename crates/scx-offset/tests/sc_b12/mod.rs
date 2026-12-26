@@ -506,5 +506,6 @@ mod barrel;
 mod blocks;
 mod history;
 mod sheets;
+mod spline_turn;
 mod split_round;
 mod surface_offset;

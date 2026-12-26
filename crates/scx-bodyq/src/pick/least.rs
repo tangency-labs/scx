@@ -346,9 +346,10 @@ struct Search<'a> {
     /// The ends of the stretch.
     ends: [f64; 2],
     zone: f64,
-    /// How far at most the curve as stored, which a place is read from, lies from the curve of
-    /// its control points, which the slopes and the pieces' jets are of
-    /// ([`scx_nurbs::NurbsCurve::numerators_off`]); zero but for a rational curve.
+    /// How far at most the curve as stored lies from the curve of its control points
+    /// ([`scx_nurbs::NurbsCurve::numerators_off`]); zero but for a rational curve. The slopes and
+    /// the pieces' jets were of the latter before PF9132. They are of the stored curve now, and
+    /// this only widens their bounds.
     off: f64,
     /// The place met whose distance has the least upper end.
     top: Met,

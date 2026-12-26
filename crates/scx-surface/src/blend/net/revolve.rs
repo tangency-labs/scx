@@ -23,11 +23,18 @@
 //! homogeneous form), so the net has the Hermite net's form: degree 3 in `u` with interior
 //! knots of multiplicity 3, one row per control point, and every reader of its rows reads it.
 //!
+//! **An end a hair past a quarter** (row `PF9133`) opens no span of its own where the arc before
+//! it, run on to it, stays the circle to a rounding of the angle ([`Arcs::bezier_past`],
+//! [`ABOUT`]). The rows of a span `1e-13` rad long are `1e-12` mm apart, a few roundings of their
+//! coordinates, so its tangent is that rounding: it turned at the quarter by degrees, and the
+//! check read a crease ([`crate::health`], test 4) on a patch whose points are the circle's.
+//!
 //! **Its certificate.** The net is the revolved section in the reals, so a span's bound is
 //! its control data's rounding alone: each stored homogeneous coordinate is the exact one's
 //! within `gamma(n)` of the sum of its terms' magnitudes, `n` the operations that made it
 //! (the section's apex, the arc's control value, the turn, the weight's product, the
-//! elevation), and with `dX`, `dw` those bounds, `R` the control points' reach from the origin
+//! elevation; a run-on arc's angle, off by at most what [`Arcs::bezier_past`] gives, moves the
+//! point by that times its distance from the axis besides), and with `dX`, `dw` those bounds, `R` the control points' reach from the origin
 //! and `w~` the least weight, the net is within `(max dX + R max dw) / w~` of the exact
 //! revolution at every `(u, v)` of the span (the Hermite certificate's step 5). The
 //! revolution is the blend's surface to the rounding [`super::super::exact`] classes it at.
@@ -42,6 +49,7 @@ use scx_num::vector3d::Point3;
 
 use super::{Blend, BlendNet, Hom, How, Laid, Layout, NetError, NetFit, SpanProof, WIDE};
 use crate::blend::exact::{Conic, Revolved, revolved};
+use crate::to_nurbs::ABOUT;
 
 /// How a net's `u` runs along its blend's spine (module docs, "The leader map").
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,6 +81,17 @@ impl Leader {
     }
 }
 
+/// Whose revolution net is built ([`Blend::revolved_by`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Writer {
+    /// Today's, the one every new net is.
+    Now,
+    /// The one before row `PF9133`, for reading its records only: an end past a quarter by more
+    /// than the rounding [`Arcs::bezier`] allows had a span of its own, and what an end within
+    /// that rounding runs on by was not counted in the bound.
+    SpanPastQuarter,
+}
+
 /// The operations a stored homogeneous coordinate is the exact one's rounding by (module
 /// docs, "Its certificate"): the section's apex (6), the arc's control value (4), the turn
 /// (4), the weight's product (1) and the elevation (3).
@@ -100,6 +119,21 @@ impl Blend {
         along: Extent1d,
         tolerance: f64,
     ) -> Result<Option<BlendNet>, NetError> {
+        self.revolved_by(along, tolerance, Writer::Now)
+    }
+
+    /// The revolution net as `writer` builds it: [`Blend::to_nurbs_revolved`]'s, or for a record
+    /// alone an older one's, by its own arcs and its own certificate.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Blend::to_nurbs_revolved`], against that writer's bound.
+    pub(super) fn revolved_by(
+        &self,
+        along: Extent1d,
+        tolerance: f64,
+        writer: Writer,
+    ) -> Result<Option<BlendNet>, NetError> {
         super::check(along, tolerance, NetFit::Exact)?;
         let Some((rev, layout, section)) = self.revolution(along) else {
             return Ok(None);
@@ -107,7 +141,14 @@ impl Blend {
         let arcs = Arcs::turn(TAU);
         let leader = Leader::Arcs(arcs);
         let (u0, u1) = (leader.u(along.min()), leader.u(along.max()));
-        let (knots, ctrl) = arcs.bezier(u0, u1);
+        let (knots, ctrl, off) = match writer {
+            Writer::Now => arcs.bezier_past(u0, u1, ABOUT),
+            Writer::SpanPastQuarter => {
+                let (knots, ctrl) = arcs.bezier(u0, u1);
+                (knots, ctrl, 0.0)
+            }
+        };
+        let slid = off * (section.iter()).fold(0.0_f64, |m, (q, _)| m.max(q.x.abs()));
         // `lo` three times, each break twice, `hi` three times: the spans' ends in order
         let mut ends: Vec<f64> = knots.iter().copied().skip(2).step_by(2).collect();
         ends.dedup();
@@ -118,7 +159,8 @@ impl Blend {
                 return Err(NetError::Refused);
             };
             let arc = [c0, c1, c2];
-            let (rows, bound) = span_rows(&rev, &section, arc);
+            let (rows, rounded) = span_rows(&rev, &section, arc);
+            let bound = rounded + slid;
             if !(bound <= tolerance) {
                 return Err(NetError::Refused);
             }
@@ -136,6 +178,7 @@ impl Blend {
             &done,
             How::Certified,
             leader,
+            super::FRESH,
         )
         .map(Some)
     }

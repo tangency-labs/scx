@@ -15,8 +15,10 @@ use scx_check::{Class, Scope};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::sc::{block, cut, extrude_xy, line, mm, union, vol, with_cx};
@@ -48,12 +50,35 @@ fn is(case: &str, b: &Brep, r: f64, want: f64, faces: usize) {
             vol(out)
         );
         assert_eq!(out.faces().count(), faces, "{case}");
+        if faces <= 3 {
+            every_edge_named(case, &all(b), &done);
+        }
         let report = with_cx(|cx| scx_check::check(out, cx, Scope::Full).unwrap());
         assert!(
             report.is_clean() && report.class == Class::Solid,
             "{case}: {report:?}"
         );
     }
+}
+
+/// Every edge of `edges` has its round named, by a face of the body on the round's own surface, once
+/// a face, under its own place in the one ask (row `PF9473`: an application that reads no made face
+/// takes the blend for one that did nothing).
+fn every_edge_named(case: &str, edges: &[EdgeId], done: &Blended) {
+    for (i, e) in edges.iter().enumerate() {
+        let mine: Vec<_> = done.made.iter().filter(|m| m.edge() == *e).collect();
+        assert!(!mine.is_empty(), "{case}: {e:?} has no face");
+        for m in mine {
+            assert_eq!((m.ask(), m.chain()), (0, i), "{case}");
+            let face = done.done.body.face(m.face()).unwrap();
+            let round = m.blend().exact().unwrap().surface();
+            assert_eq!(&round, face.surface(), "{case}: {e:?}");
+        }
+    }
+    assert!(
+        done.made.iter().all(|m| edges.contains(&m.edge())),
+        "{case}"
+    );
 }
 
 fn ball(r: f64) -> f64 {
@@ -135,6 +160,131 @@ fn the_ball_and_the_capsule_say_what_they_came_from() {
         got.sort_unstable();
         assert_eq!(got, from, "{size:?}");
     }
+}
+
+/// The height of the centre of the ball on `face`, `None` for the barrel.
+fn height(done: &Blended, face: scx_brep::FaceId) -> Option<f64> {
+    match done.done.body.face(face).unwrap().surface() {
+        Surface::Sphere(s) => Some(s.frame().origin().z),
+        Surface::Cylinder(_) => None,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn same(x: Option<f64>, y: Option<f64>) -> bool {
+    match (x, y) {
+        (Some(x), Some(y)) => (x - y).abs() < 1e-6,
+        (x, y) => x.is_none() && y.is_none(),
+    }
+}
+
+/// Each edge of a capsule's part and the face its round is, by hand: the barrel along a side, the ball
+/// of its own end beside a cap, however near the other end the edge's corners are (t2, 1312P). `on`
+/// gives the height of the ball's centre for an edge from its two ends, `None` for the barrel.
+fn edges_go_to(case: &str, b: &Brep, done: &Blended, on: &dyn Fn(Point3, Point3) -> Option<f64>) {
+    for made in &done.made {
+        let e = b.edge(made.edge()).unwrap();
+        let (p, q) = (e.start().point(), e.end().point());
+        let (got, on) = (height(done, made.face()), on(p, q));
+        assert!(same(got, on), "{case}: {p:?} {q:?}: {got:?} for {on:?}");
+    }
+}
+
+/// The faces come from the same as [`edges_go_to`] has it: the barrel from its edges, a ball from its
+/// end's corners.
+fn faces_come_from(
+    case: &str,
+    b: &Brep,
+    done: &Blended,
+    on: &dyn Fn(Point3, Point3) -> Option<f64>,
+) {
+    for (face, from) in &done.done.changes.faces.created {
+        for o in from {
+            let ends = match *o {
+                Origin::Edge(e) => {
+                    let e = b.edge(e).unwrap();
+                    on(e.start().point(), e.end().point())
+                }
+                // the corners of a cap are the ends of its own edges
+                Origin::Vertex(v) => b
+                    .edges()
+                    .filter(|e| [e.start().id(), e.end().id()].contains(&v))
+                    .find_map(|e| on(e.start().point(), e.end().point())),
+                ref other => panic!("{case}: {other:?}"),
+            };
+            assert!(same(height(done, *face), ends), "{case}: {o:?}");
+        }
+    }
+}
+
+/// A square bar under a top that leans 1 in 1 both ways, its lowest corner's upright 8 long, below
+/// the lower centre: that upright is the barrel's, and the top's edges there the upper ball's. And
+/// its mirror, upside down.
+#[test]
+fn an_edge_of_a_leaning_capsule_goes_to_the_round_that_touches_its_faces() {
+    let plan = [[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
+    let top = 28.0 - 10.0 * 3.0_f64.sqrt();
+    let want = 4000.0 / 3.0 * PI + 100.0 * PI * (top - 10.0);
+    for sign in [1.0, -1.0] {
+        let low = plan.map(|[x, y]| Point3::new(x, y, 0.0));
+        let high = plan.map(|[x, y]| Point3::new(x, y, sign * (28.0 + x + y)));
+        let points = [low, high].concat();
+        let mut rings = vec![vec![0, 3, 2, 1], vec![4, 5, 6, 7]];
+        rings.extend((0..4).map(|k| vec![k, (k + 1) % 4, 4 + (k + 1) % 4, 4 + k]));
+        if sign < 0.0 {
+            for r in &mut rings {
+                r.reverse();
+            }
+        }
+        let rings: Vec<&[usize]> = rings.iter().map(Vec::as_slice).collect();
+        let b = with_cx(|cx| scx_make::polyhedron(&points, &rings, cx).unwrap().body);
+        let case = format!("leaning {sign}");
+        is(&case, &b, 10.0, want, 3);
+        let done = round(&b, all(&b), 10.0, Proofs::Sample).unwrap();
+        let on = |p: Point3, q: Point3| {
+            let at = |v: Point3| v.z.abs() < 1e-9;
+            match (at(p), at(q)) {
+                (true, true) => Some(sign * 10.0),
+                (false, false) => Some(sign * top),
+                _ => None,
+            }
+        };
+        edges_go_to(&case, &b, &done, &on);
+        faces_come_from(&case, &b, &done, &on);
+    }
+}
+
+/// A triangular bar whose corners are cut flat clear of the inscribed circle: the ball touches three
+/// of its six sides. The flats go whole, and say so; of the two edges a flat's sides stand for one is
+/// named, and each named goes where it does without the flats.
+#[test]
+fn an_edge_of_a_flat_the_ball_misses_goes_where_the_corner_s_would() {
+    let h = 3.0_f64.sqrt();
+    // the triangle about the circle of 10, its corners at 20, cut square at 15
+    let ring: Vec<[f64; 2]> = [90.0_f64, 210.0, 330.0]
+        .iter()
+        .flat_map(|a| {
+            let (s, c) = (fmath::sin(a.to_radians()), fmath::cos(a.to_radians()));
+            [-5.0 / h, 5.0 / h].map(|w| [15.0 * c - w * s, 15.0 * s + w * c])
+        })
+        .collect();
+    let n = ring.len();
+    let points: Vec<Point3> = [0.0, 40.0]
+        .iter()
+        .flat_map(|&z| ring.iter().map(move |q| Point3::new(q[0], q[1], z)))
+        .collect();
+    let mut rings: Vec<Vec<usize>> = vec![(0..n).rev().collect(), (n..2 * n).collect()];
+    rings.extend((0..n).map(|k| vec![k, (k + 1) % n, n + (k + 1) % n, n + k]));
+    let rings: Vec<&[usize]> = rings.iter().map(Vec::as_slice).collect();
+    let b = with_cx(|cx| scx_make::polyhedron(&points, &rings, cx).unwrap().body);
+    let want = 4000.0 / 3.0 * PI + 2000.0 * PI;
+    let done = round(&b, all(&b), 10.0, Proofs::Sample).unwrap();
+    let off = (vol(&done.done.body) - want).abs();
+    assert!(off < 1e-6 && done.done.body.faces().count() == 3, "{off}");
+    assert_eq!((features_gone(&done), done.made.len()), (3, 9));
+    edges_go_to("cut corners", &b, &done, &|p, q| {
+        ((p.z - q.z).abs() < 1e-9).then_some(if p.z < 20.0 { 10.0 } else { 30.0 })
+    });
 }
 
 /// Past half the side no ball of the size is in the cube: refused, naming the size that gives the

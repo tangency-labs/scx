@@ -12,6 +12,11 @@ owes the pair as a whole, on no edge's record. A crossing found refuses in every
 here: a pair it cuts short ends the edit as exhausted, and more work asks it again. The pin's
 `refuse_unsound` passes such a body on its sampled reading of the same pairs; Prove is pending and
 returns the same body with the same warning.
+The gate of every other offset, shell and thickened sheet (row PF8936, `scx_offset`'s
+`join::check_pairs`, in every mode) owes it for a pair of the result's faces whose intersection the
+intersector refused, or that leaves a shared edge with bends that tie: the body stands and says so
+(before, it stood and said nothing). There a pair the search itself leaves open is still refused
+(`offset_faces_undecided`), as is a crossing found.
 A groove's chamfer (row PF7435, `scx_blend`'s `groove_tip::host`, in every mode) owes it for a torus
 slit whose walls' bisector does not mirror the torus: its two chamfered parts are united and no pair of
 the result is asked. The search leaves the torus against a bevel open on many such slits.

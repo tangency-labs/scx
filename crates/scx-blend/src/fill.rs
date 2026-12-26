@@ -459,7 +459,7 @@ impl From<PatchError> for FillError {
 /// The hole at `corner` under `opts` ([`setback_hole`]) filled G1 to its rounds and faces
 /// (module docs), in `body`'s resolution: at a corner of three or more circular rounds between
 /// planes, each spring a parabola, the graph fill (`planar_fill/graph.rs`, the pin's
-/// `graph_g1`); else the n-sided patch. Each degree tried and each certificate piece is one
+/// `graph_g1`); else the n-sided patch. Each solve and each certificate piece is one
 /// unit of `budget` and polls `stop`.
 ///
 /// # Errors

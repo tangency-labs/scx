@@ -398,6 +398,12 @@ pub enum Node {
     Pushed(crate::push::Pushed),
     /// A copy of a shape turned about a line ([`crate::revolved::Turned`], PF7134).
     Turned(crate::revolved::Turned),
+    /// A copy of a shape mirrored, moved or scaled ([`crate::moved::Moved`], PF9590).
+    Moved(crate::moved::Moved),
+    /// A profile swept along a screw ([`crate::moved::Threaded`], PF9590).
+    Threaded(crate::moved::Threaded),
+    /// Several shapes as one result, each a body of its own ([`crate::moved::bodies`], PF9590).
+    Bodies(Vec<usize>),
     /// An open sheet, a path pulled straight sideways ([`crate::sheet`], PF6665).
     Sheet(crate::sheet::Sheet),
     /// A sheet cut where a tool sheet crosses it, the regions picked kept
@@ -840,6 +846,7 @@ impl Case {
                     | Node::Railed(_)
                     | Node::Swept(_)
                     | Node::Revolved(_)
+                    | Node::Threaded(_)
                     | Node::Sheet(_),
                 ) => {
                     out.insert(n);
@@ -850,6 +857,8 @@ impl Case {
                 }
                 Some(Node::Blend { body, .. }) => todo.push(*body),
                 Some(Node::Turned(t)) => todo.push(t.body),
+                Some(Node::Moved(m)) => todo.push(m.body),
+                Some(Node::Bodies(all)) => todo.extend(all),
                 Some(Node::Shell(s)) => todo.push(s.body),
                 Some(Node::Draft(d)) => todo.push(d.body),
                 Some(Node::Pushed(p)) => todo.push(p.body),
@@ -904,6 +913,22 @@ impl Case {
         self.show.or_else(|| self.nodes.len().checked_sub(1))
     }
 
+    /// The shapes the shown result holds side by side, each to be checked by itself; `None` where
+    /// it is one shape.
+    #[must_use]
+    pub fn side_by_side(&self) -> Option<&[usize]> {
+        self.shown().and_then(|n| self.parts(n))
+    }
+
+    /// The shapes of the result at `node`, where it is [`Node::Bodies`].
+    #[must_use]
+    pub fn parts(&self, node: usize) -> Option<&[usize]> {
+        match self.nodes.get(node) {
+            Some(Node::Bodies(all)) => Some(all),
+            _ => None,
+        }
+    }
+
     /// Whether the case runs with the NURBS switch on ([`NURBS`]).
     #[must_use]
     pub fn nurbs(&self) -> bool {
@@ -912,7 +937,7 @@ impl Case {
 
     /// The node whose inputs the NURBS switch converts and those inputs, once each in order:
     /// the shown shape and its operands (a Boolean's, a trim's or a split's two, a blend's, a shell's, a draft's or a push's body). `None` for a
-    /// primitive or a turned copy shown, or no shape: there is no final operation to run on NURBS inputs.
+    /// primitive, a placed copy or several bodies shown, or no shape: there is no final operation to run on NURBS inputs.
     #[must_use]
     pub fn final_operation(&self) -> Option<(usize, Vec<usize>)> {
         let n = self.shown()?;
@@ -939,6 +964,9 @@ impl Case {
             | Node::Swept(_)
             | Node::Revolved(_)
             | Node::Turned(_)
+            | Node::Moved(_)
+            | Node::Threaded(_)
+            | Node::Bodies(_)
             | Node::Sheet(_) => {
                 return None;
             }

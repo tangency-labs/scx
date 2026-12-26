@@ -31,8 +31,8 @@
 //! negative, `C = w^3 (l, m, n) + |k| o J` where `k < 0` and `(l, m, n)` where not. Every sign
 //! is decided outside its own rounding ([`certified_sign`]). Then each net never turns back
 //! and each patch is proved inside every face (exactly, as `containment_curved`; the pin's
-//! control point test `net_contained` is weaker). The degrees run up from 3; the least
-//! certified is taken, none to 9: [`PlanarFillRefusal::NotCertified`].
+//! control point test `net_contained` is weaker). The degree is 9 at every corner, as
+//! between planes; not certified there: [`PlanarFillRefusal::NotCertified`].
 //!
 //! **The rounds' jets** come in closed form from the round itself (`curved_rounds` in
 //! [`crate::fill`]), not from its NURBS as the pin's `round_jets` takes them.
@@ -66,10 +66,11 @@ use crate::fill::{FillError, defect};
 use crate::planar_fill::certify::fundamentals;
 use crate::setback::spring_on::{CurvedFace, SpringFace, spring_halves};
 
-/// The degrees of `F`'s height tried, least first.
-const DEGREES: core::ops::RangeInclusive<usize> = 3..=9;
-/// The greatest.
-const TOP: usize = 9;
+/// The degree of `F`'s height, at every corner (module docs).
+// perf: beside a cylinder a corner builds 4 to 5 times slower than at the least certified degree
+// (83 to 120 ms before, 417 to 602 now, PF8801): the programme's rows and the certificate's halvings
+// grow with the degree. The jump between degrees is what that buys off.
+const DEGREE: usize = 9;
 /// The programme's tolerance (the pin's).
 const QP_TOL: f64 = 1.0e-13;
 /// The least degree of a setback patch along its side (the pin's).
@@ -217,12 +218,12 @@ struct Ring {
     scaled: Vec<P2>,
 }
 
-/// The curved fill of `input` (module docs). Each degree tried is one unit of `work`.
+/// The curved fill of `input` (module docs). The solve is one unit of `work`.
 ///
 /// # Errors
 ///
 /// [`FillError::Planar`] where the corner has no such fill (its rounds of both convexities,
-/// a round off its faces, its base points together, a fold, none certified up to degree 9);
+/// a round off its faces, its base points together, a fold, or it is not certified);
 /// [`FillError::Curved`] for a round or a spring the fill cannot take; a defect for fewer
 /// than three rounds or tables that do not match.
 #[allow(clippy::too_many_lines)] // the pin's one function, in its order
@@ -453,58 +454,54 @@ pub(crate) fn curved_fill(
         *ks.get_mut(n + m).ok_or(defect("a k"))? = kq;
     }
 
-    for d in DEGREES {
-        work.unit()?;
-        let Some((patches, unknowns, eq)) = patches(&ring, &frame, d)? else {
-            continue;
-        };
-        let (a, b) = eq;
-        let size = b.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
-        let a = Matrix::from_row_major(b.len(), unknowns, a)
-            .map_err(|_| defect("the fill's conditions"))?;
-        let Some(AffineSolutions { origin, directions }) =
-            affine_solutions(&a, &b, 1.0e-9 * (1.0 + size))
-        else {
-            continue;
-        };
-        if directions.is_empty() {
-            continue;
-        }
-        let (gm, g) = energy(&patches, e, unknowns, &origin, &directions)?;
-        let mut curv = Vec::with_capacity(patches.len());
-        for (patch, &kp) in patches.iter().zip(&ks) {
-            curv.push(ruled(patch, e, kp, strict)?);
-        }
-        let rows = SectorRows::new(
-            &patches,
-            &curv,
-            &kernel,
-            &origin,
-            &directions,
-            strict.factor,
-        )?;
-        let solve = dual_qp(&gm, &g, &rows, QP_TOL).map_err(|_| defect("the fill's programme"))?;
-        let t = match solve.outcome {
-            QpOutcome::Solved(t) => t,
-            QpOutcome::Infeasible { proven: true } if d == TOP => break,
-            _ => continue,
-        };
-        let mut y = origin.clone();
-        for (dir, &tf) in directions.iter().zip(&t) {
-            for (yu, z) in y.iter_mut().zip(dir) {
-                *yu += z * tf;
-            }
-        }
-        let nets = patches
-            .iter()
-            .map(|p| p.net(&y, e))
-            .collect::<Result<Vec<_>, _>>()?;
-        if !certified(&nets, &faces, &ks, e, convex > 0, strict, work)? {
-            continue;
-        }
-        return finish(nets, o, d);
+    let not_certified = || Err(FillError::Planar(PlanarFillRefusal::NotCertified));
+    work.unit()?;
+    let Some((patches, unknowns, eq)) = patches(&ring, &frame, DEGREE)? else {
+        return not_certified();
+    };
+    let (a, b) = eq;
+    let size = b.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let a = Matrix::from_row_major(b.len(), unknowns, a)
+        .map_err(|_| defect("the fill's conditions"))?;
+    let Some(AffineSolutions { origin, directions }) =
+        affine_solutions(&a, &b, 1.0e-9 * (1.0 + size))
+    else {
+        return not_certified();
+    };
+    if directions.is_empty() {
+        return not_certified();
     }
-    Err(FillError::Planar(PlanarFillRefusal::NotCertified))
+    let (gm, g) = energy(&patches, e, unknowns, &origin, &directions)?;
+    let mut curv = Vec::with_capacity(patches.len());
+    for (patch, &kp) in patches.iter().zip(&ks) {
+        curv.push(ruled(patch, e, kp, strict)?);
+    }
+    let rows = SectorRows::new(
+        &patches,
+        &curv,
+        &kernel,
+        &origin,
+        &directions,
+        strict.factor,
+    )?;
+    let solve = dual_qp(&gm, &g, &rows, QP_TOL).map_err(|_| defect("the fill's programme"))?;
+    let QpOutcome::Solved(t) = solve.outcome else {
+        return not_certified();
+    };
+    let mut y = origin.clone();
+    for (dir, &tf) in directions.iter().zip(&t) {
+        for (yu, z) in y.iter_mut().zip(dir) {
+            *yu += z * tf;
+        }
+    }
+    let nets = patches
+        .iter()
+        .map(|p| p.net(&y, e))
+        .collect::<Result<Vec<_>, _>>()?;
+    if !certified(&nets, &faces, &ks, e, convex > 0, strict, work)? {
+        return not_certified();
+    }
+    finish(nets, o, DEGREE)
 }
 
 /// Each patch's singular direction: none for a setback patch; for interior part `q` the

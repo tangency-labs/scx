@@ -4028,6 +4028,27 @@ fn all_into_walls(
     if !judged.iter().filter(|r| !stood.contains(&r.pick)).all(made) {
         return Ok(None);
     }
+    // another solid in a column is cut out with the wall and joined back with it, made anew: set
+    // aside instead (row PF9243)
+    let boxes: Vec<Option<Extent3d>> = columns
+        .iter()
+        .flat_map(|c| {
+            [
+                (&c.outer, [-c.above, c.below]),
+                (&c.below_outline, [0.0, c.below]),
+            ]
+            .map(|(outline, span)| {
+                let at = Boxed::of_outline(&c.frame, outline, span)?;
+                Extent3d::hull(at.corners())
+            })
+        })
+        .collect();
+    let set_aside = crate::set_aside::around(body, &picked, &boxes, false, cx, |part, cx| {
+        all_into_walls(part, asks, opts, (route, at_end), stand, cx)
+    })?;
+    if let Some(made) = set_aside {
+        return Ok(made);
+    }
     // the standing picks' blend, by every route a blend of its own takes (a low step's top
     // chamfer reaches the slab before it and stops on that), and what is left to blend into the
     // walls on it

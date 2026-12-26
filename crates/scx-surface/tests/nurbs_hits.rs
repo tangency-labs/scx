@@ -28,6 +28,9 @@
 //!   of all the way round, a bore's circle a ball's rim up to the tolerance (PF8360);
 //! - a line ending a rounding short of a patch meets it at its end, the hit's `uv` the end's
 //!   own foot, whichever end it is and however steeply it leaves (PF6533);
+//! - a line crossing a rational wall at a grazing angle a million away from the origin crosses
+//!   it at the two places the ellipse's equation gives (PF8543);
+//! - a ball that far away is met at its poles and across its seam as one at home (PF8543);
 //! - the budget and the stop end the search with their errors; a search that finishes gives
 //!   the same bits under any budget (a NURBS curve: `nurbs_curve_hits.rs`).
 
@@ -3514,6 +3517,133 @@ fn a_line_past_the_side_of_a_creased_face_leaves_it_at_the_crease() {
             let (lo, hi) = (y[0].min(y[1]), y[0].max(y[1]));
             assert!(lo == -1.0, "{say}: from {lo}");
             assert!(hi.abs() <= 10.0 * TOL, "{say}: to {hi}");
+        }
+    }
+}
+
+/// Row `PF8543`: an ellipse's wall (2.5 by 2, 7 tall) turned and set down at (630000, -220500,
+/// 693000), and a line across its foot 0.01 inside its end, 6 long, square to its long axis. It
+/// was left undecided: the wall's stored points are rounded at the size of their coordinates,
+/// and so were the sums over them. By the ellipse, at 2.49 of 2.5 its half width is
+/// `2 sqrt(1 - 0.996^2)`.
+#[test]
+fn a_far_line_grazing_a_rational_wall_crosses_it_where_the_ellipse_does() {
+    let turn =
+        scx_num::math::Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.45).unwrap();
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let half = [
+        ([19.5, 10.], 1.),
+        ([19.5, 8.], w),
+        ([22., 8.], 1.),
+        ([24.5, 8.], w),
+        ([24.5, 10.], 1.),
+    ];
+    let other = half.map(|([x, y], w)| ([44. - x, 20. - y], w));
+    let half_width = 2. * (1. - 0.996_f64 * 0.996).sqrt();
+    let nets = [
+        (half, (3. - half_width) / 6.),
+        (other, (3. + half_width) / 6.),
+        (
+            other.map(|([x, y], w)| ([44. - x, y], w)),
+            (3. + half_width) / 6.,
+        ),
+    ];
+    let at = |[x, y, z]: [f64; 3], k: f64| {
+        turn.apply(Point3::new(x, y, z)) + Vec3::new(630_000., -220_500., 693_000.) * k
+    };
+    // the wall set down at `k` of the way out
+    let wall = |net: [([f64; 2], f64); 5], k: f64| {
+        let points = net
+            .iter()
+            .flat_map(|&([x, y], _)| [-1., 6.].map(|z| at([x, y, z], k).to_array()))
+            .collect();
+        let weights = net.iter().flat_map(|&(_, w)| [w; 2]).collect();
+        NurbsSurface::new(
+            KnotVector::new(2, vec![0., 0., 0., 1., 1., 2., 2., 2.]).unwrap(),
+            KnotVector::new(1, vec![-1., -1., 6., 6.]).unwrap(),
+            Net::new(5, 2, points).unwrap(),
+            Some(Net::new(5, 2, weights).unwrap()),
+        )
+        .unwrap()
+    };
+    // the last place enclosed as stored, and the first enclosed about a point of its own
+    let (mut near, mut far) = (0., 1.);
+    while far - near > 1e-6 {
+        let k = 0.5 * (near + far);
+        if wall(half, k).far_out() {
+            far = k;
+        } else {
+            near = k;
+        }
+    }
+    assert!((0.02..0.5).contains(&near), "{near}");
+    let under = (0..32).map(|i| near * f64::from(i) / 31.);
+    for k in under.chain([far, 2. * far, 1., 8.]) {
+        let (a, b) = (at([19.51, 7., 0.], k), at([19.51, 13., 0.], k));
+        let line = Line::new(a, b - a).unwrap();
+        for (net, want) in nets {
+            // the net's `v` is its height, so the foot of the wall lies at 0
+            let got = intersect_curve(
+                &Curve::Line(line),
+                &Extent1d::new(0., 1.).unwrap(),
+                &Surface::Nurbs(wall(net, k).into()),
+                &Extent2d::from_bounds(0., 0., 2., 5.).unwrap(),
+                Resolution::new(Length::from_mm(1e-5)).unwrap(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            let Ok(
+                [
+                    CurveSurfaceHit::Point {
+                        t,
+                        contact: Contact::Crossing,
+                        ..
+                    },
+                ],
+            ) = got.as_deref()
+            else {
+                panic!("{k}: {got:?}")
+            };
+            // the coordinates round by 1e-10 (1e-9 at 8), and the wall leaves the line by 1 in
+            // 18 there
+            assert!((t - want).abs() < 1e-9 * k.max(1.), "{k}: {t} {want}");
+        }
+    }
+}
+
+/// Row `PF8543`, the control: a ball far from the origin is met as one at home, through a pole
+/// (whose stored numerators round apart there) and beside it, and across its seam by a box that
+/// runs from below the domain's start.
+#[test]
+fn a_far_ball_is_met_at_its_poles_and_across_its_seam() {
+    let c = Point3::new(630_000.3, -220_500.7, 693_000.1);
+    let (s, se) = sphere(c, 1.0);
+    let ce = Extent1d::new(-3.0, 3.0).unwrap();
+    let Surface::Nurbs(n) = &s else { panic!() };
+    let n = NurbsSurface::clone(n).with_periods();
+    let period = n.period(scx_nurbs_surface::ParamAxis::U).unwrap();
+    let s = Surface::Nurbs(n.into());
+    let (lo, hi) = (se.min(), se.max());
+    let past = Extent2d::from_bounds(-0.3 * period, lo.y, 0.7 * period, hi.y).unwrap();
+    for (from, d) in [
+        ([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]),
+        ([0.0, 0.0, 1.0], [0.3, 0.1, 1.0]),
+        ([0.0, 0.0, 1.0], [-1.0, 0.0, 0.5]),
+        ([1e-3, 3e-4, 0.0], [0.0, 0.0, 1.0]),
+        ([0.1, 0.03, 0.0], [0.0, 0.0, 1.0]),
+        ([0.0, 0.2, 0.1], [1.0, 0.0, 0.0]),
+        ([0.0, -0.2, 0.1], [1.0, 0.0, 0.0]),
+        ([0.0, 0.0, 0.1], [1.0, 0.0, 0.0]),
+    ] {
+        let o = [c.x + from[0], c.y + from[1], c.z + from[2]];
+        for se in [&se, &past] {
+            let got = points(&hits(&line(o, d), &ce, &s, se).unwrap());
+            let want = roots(from, d, Point3::ORIGIN, 1.0).unwrap();
+            assert_eq!(got.len(), 2, "{from:?} {d:?}: {got:?}");
+            for ((t, _, contact), w) in got.iter().zip(want) {
+                assert_eq!(*contact, Contact::Crossing, "{from:?} {d:?}");
+                assert!((t - w).abs() <= 4.0 * TOL, "{from:?} {d:?}: {t} {w}");
+            }
         }
     }
 }

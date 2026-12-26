@@ -847,6 +847,17 @@ fn build(
             body.transform(&m).map_err(|e| pin_error(i, &e))?;
             Ok(body)
         }
+        Some(Node::Moved(m)) => {
+            let body = get(m.body)?;
+            let m = crate::moved::matrix(m).ok_or_else(|| lab_refusal(i, "lab_move_degenerate"))?;
+            body.transform(&m).map_err(|e| pin_error(i, &e))?;
+            Ok(body)
+        }
+        Some(Node::Threaded(t)) => primitive(i, &IDENTITY, Names::None, || crate::moved::screw(t)),
+        Some(Node::Bodies(all)) => {
+            let parts = all.iter().map(|&j| get(j)).collect::<Result<Vec<_>, _>>()?;
+            crate::moved::bodies(&parts).map_err(|e| pin_error(i, &e))
+        }
         Some(Node::Pushed(p)) => {
             let m = get(p.body)?;
             pushed(case, i, p, &m)?;
@@ -1289,6 +1300,8 @@ fn needed(case: &Case) -> BTreeSet<usize> {
             }
             Some(Node::Blend { body, .. }) => todo.push(*body),
             Some(Node::Turned(t)) => todo.push(t.body),
+            Some(Node::Moved(m)) => todo.push(m.body),
+            Some(Node::Bodies(all)) => todo.extend(all),
             Some(Node::Raised(r)) => todo.push(r.body),
             Some(Node::Shell(s)) => todo.push(s.body),
             Some(Node::Draft(d)) => todo.push(d.body),
@@ -1448,15 +1461,37 @@ fn run_certifying(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
     out.unchecked = body.unchecked_faces().unwrap_or_default();
     let at = clock();
     let mut report = String::new();
-    match body.check(CheckLevel::All) {
-        Ok(r) => {
-            out.validity = Some(Validity {
-                failures: r.failures,
-                tests: r.failed_tests(),
-            });
-            report = r.text;
+    // bodies side by side are checked one by one, as on scx; the lines the check names are then
+    // a part's own and are left out
+    let parts: Vec<&Body> = case.side_by_side().map_or_else(
+        || vec![body],
+        |all| {
+            all.iter()
+                .filter_map(|&j| built.get(j)?.as_ref()?.as_ref().ok())
+                .collect()
+        },
+    );
+    let mut validity = Validity {
+        failures: 0,
+        tests: Vec::new(),
+    };
+    for part in &parts {
+        match part.check(CheckLevel::All) {
+            Ok(r) => {
+                validity.failures += r.failures;
+                validity.tests.extend(r.failed_tests());
+                if parts.len() == 1 {
+                    report = r.text;
+                }
+            }
+            Err(e) => {
+                out.check_error
+                    .get_or_insert_with(|| variant_name(&format!("{e:?}")));
+            }
         }
-        Err(e) => out.check_error = Some(variant_name(&format!("{e:?}"))),
+    }
+    if out.check_error.is_none() {
+        out.validity = Some(validity);
     }
     out.timing.check = clock() - at;
     let at = clock();

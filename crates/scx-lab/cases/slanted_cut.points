@@ -578,7 +578,7 @@ point flat_left_rim_round_4_5_nurbs
   equivalence required the two hold the same faces, so the blend is one solid
 
 point flat_left_low_round_1
-  note The rim's and the crease's bands cross where both touch the slanted face, on the border of both. Volume by an integral apart from either kernel: 17956.928138, the same to 1e-7 on twice the stations; the body is 7.66e-5 less, its edges' two images up to 3.4e-6 apart, within what they record. Under Prove it is still refused (PF7255).
+  note The rim's and the crease's bands cross where both touch the slanted face, on the border of both. Volume by an integral apart from either kernel: 17956.928138, the same to 1e-7 on twice the stations; the body is 7.66e-5 less, its edges' two images up to 3.4e-6 apart, within what they record.
   mode sample
   param angle 20.0
   param blend round

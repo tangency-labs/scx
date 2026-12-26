@@ -35,6 +35,7 @@ use crate::extent2d::Extent2d;
 use crate::extent3d::Extent3d;
 use crate::interval::Ivl;
 use crate::math::Point3;
+use crate::vector2d::Point2;
 
 /// How far a model reaches: a finite, positive length that a working range must cover.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
@@ -316,17 +317,20 @@ impl ParamDomain {
     /// The range `[lo, hi]` of a direction that has a cut (a closed net's, at `base`), without
     /// what its ends pass the cut by only a rounding: a range that is an enclosure of one
     /// ending at the cut is grown past it, and read over it would take in the spans beyond.
-    /// A range that runs on past the cut, and any range of a direction with no period, is as
-    /// given.
+    /// A range that runs on past the cut by more than that rounding ([`cut_rounding`]), and any
+    /// range of a direction with no period, is as given.
     #[must_use]
     pub fn up_to_cut(&self, lo: f64, hi: f64) -> (f64, f64) {
         let Self::Periodic { period, base } = *self else {
             return (lo, hi);
         };
         let end = base + period;
-        let near = EPS_REL * (base.abs().max(end.abs()) + period);
         let at = |cut: f64, past: f64, x: f64| {
-            if 0.0 < past && past <= near { cut } else { x }
+            if 0.0 < past && past <= cut_rounding(period, cut) {
+                cut
+            } else {
+                x
+            }
         };
         (at(base, base - lo, lo), at(end, hi - end, hi))
     }
@@ -359,6 +363,16 @@ impl ParamDomain {
         };
         Extent1d::from_ordered(min, max)
     }
+}
+
+/// How far past a closed direction's cut at `at` an end that is on it may stand by rounding: a
+/// share of the turn no length is told by, and a few roundings of the parameter itself.
+///
+/// Row PF9314: a share of where the cut lies is no rounding where the knots start far out: with
+/// `period` 4 from `2^30` it took off 1e-3, a strip of the surface and the crossings on it.
+#[must_use]
+pub fn cut_rounding(period: f64, at: f64) -> f64 {
+    EPS_REL * period + 4.0 * f64::EPSILON * at.abs()
 }
 
 /// `x - k·period`, exact when the product and difference are (a range ending on a knot then
@@ -400,6 +414,16 @@ impl UvDomain {
     #[must_use]
     pub fn working(&self, u: Clamp, v: Clamp) -> Extent2d {
         Extent2d::from_intervals(self.u.working(u), self.v.working(v))
+    }
+
+    /// `uv` held in the domain's bounded ends.
+    #[must_use]
+    pub fn held(&self, uv: Point2) -> Point2 {
+        let hold = |d: &ParamDomain, x: f64| match d {
+            ParamDomain::Bounded(e) => x.clamp(e.min(), e.max()),
+            _ => x,
+        };
+        Point2::new(hold(&self.u, uv.x), hold(&self.v, uv.y))
     }
 }
 
@@ -558,6 +582,16 @@ mod tests {
         assert_eq!(d.up_to_cut(2.5, 3.5), (2.5, 3.5));
         let open = ParamDomain::Bounded(Extent1d::new(1.0, 3.0).unwrap());
         assert_eq!(open.up_to_cut(0.5, 3.5), (0.5, 3.5));
+        // Row PF9314: far out, a strip many roundings wide is no rounding.
+        let b = 1_073_741_824.0;
+        let far = ParamDomain::periodic(4.0, b).unwrap();
+        let (lo, hi) = (b - 1.0 / 2048.0, b + 4.0 + 1.0 / 2048.0);
+        assert_eq!(far.up_to_cut(lo, b + 1.0), (lo, b + 1.0));
+        assert_eq!(far.up_to_cut(b + 3.0, hi), (b + 3.0, hi));
+        assert_eq!(
+            far.up_to_cut(b.next_down(), (b + 4.0).next_up()),
+            (b, b + 4.0)
+        );
     }
 
     #[test]

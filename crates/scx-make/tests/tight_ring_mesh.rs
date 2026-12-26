@@ -141,15 +141,20 @@ fn triangles(what: &str, body: &Brep, angle: Option<f64>, display: bool) -> usiz
     count
 }
 
-/// The proved meshes that take twice the triangles or more on the torus at one of [`HOLES`] than at the
+/// The meshes that take twice the triangles or more on the torus at one of [`HOLES`] than at the
 /// one before it.
 fn past(what: &str, with_hole: &dyn Fn(f64) -> Brep) -> Vec<String> {
     let mut bad = Vec::new();
     for angle in [None, Some(0.35)] {
-        let count = |h: f64| triangles(&format!("{what}, hole {h}"), &with_hole(h), angle, false);
-        let counts = HOLES.map(count);
-        if counts.windows(2).any(|w| w[1] >= 2 * w[0]) {
-            bad.push(format!("{what}, angle {angle:?}: {counts:?}"));
+        for display in [false, true] {
+            let count =
+                |h: f64| triangles(&format!("{what}, hole {h}"), &with_hole(h), angle, display);
+            let counts = HOLES.map(count);
+            if counts.windows(2).any(|w| w[1] >= 2 * w[0]) {
+                bad.push(format!(
+                    "{what}, angle {angle:?}, display {display}: {counts:?}"
+                ));
+            }
         }
     }
     bad

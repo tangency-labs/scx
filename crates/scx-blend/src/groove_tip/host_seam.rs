@@ -21,7 +21,7 @@ use core::f64::consts::TAU;
 use std::collections::BTreeSet;
 
 use scx_boolean::{BooleanError, BooleanRefusal, Cut, CutRefusal, NoItems, imprint_curves};
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Report, carried};
 use scx_brep::{
     Brep, Edge, EdgeId, EdgeShape, FaceId, FitCause, Merge, Origin, Origins, PcurveWriteError,
     VertexId,
@@ -35,7 +35,6 @@ use scx_num::vector3d::Point3;
 use scx_surface::{Surface, Torus};
 
 use super::GrooveTipError;
-use super::host::carried;
 
 /// A seam of the part's host: its edge, and the curve over the stretch it has there.
 struct Seam {

@@ -1155,6 +1155,16 @@ impl Rules for FieldRules<'_> {
         Ok(self.crossing(bbox, budget, stop)?.is_some())
     }
 
+    /// The edge is off the field side's face ([`FieldRules::zone_apart`]).
+    fn edge_apart(
+        &self,
+        edge: &Extent2d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Halt<SsiError>> {
+        self.zone_apart(*edge, budget, stop).map_err(Halt::Rule)
+    }
+
     /// The field over the square's own net about its middle ([`Implicit::field_about`]):
     /// the same surfaces' field, its rounding of the square's size. The net is the
     /// surface's over the square, within its own `delta` of it, as a piece's is; its exact
@@ -3667,6 +3677,7 @@ fn runs_from(
             placed.push(first);
         }
     }
+    reach_poles(out.fs, out.fe, out.bar.min(out.tol), &mut placed);
     if !closed {
         ends_at_poles(out.fs, out.fe, out.bar, &mut placed);
     }
@@ -4187,15 +4198,49 @@ fn pole_v(pole: &Pole, near: f64, period: Option<f64>, fe: &Extent2d) -> Option<
         .min_by(|a, b| (a - near).abs().total_cmp(&(b - near).abs()))
 }
 
+/// Widens the bound of each vertex whose foot is a pole of the field side to the foot's distance.
+/// There every `u` names one point, so the foot's `u` is only what the search fell on, and whether
+/// the chord is cut at the pole is read off the bound ([`ends_at_poles`], [`pole_on`]). A run along
+/// a net's side is bounded across that side alone, by nothing where the side is a ruling, though
+/// it ends `4e-13` past the apex: it kept a `u` a quarter turn off, and its image was then as far
+/// off as the ruling is long (row PF9329).
+///
+/// A foot is the pole where its `v` is, within the rounding of `v` itself: that has no part of
+/// where the surface stands in the world. A foot told from the pole, however near, keeps its bound
+/// and its own `u`, for a wider one would cut its ruling where it does not end. So does one whose
+/// distance, its rounding included, is past `tol`: `2^34` away the rounding of a place alone is
+/// `3e-5`, and no such place is shown to be at the pole.
+fn reach_poles(fs: &Surface, fe: &Extent2d, tol: f64, vs: &mut [Placed]) {
+    let poles = field_poles(fs);
+    if poles.is_empty() {
+        return;
+    }
+    let [_, pv] = periods(fs, fe, tol);
+    for v in vs {
+        let at_pole = |pole: &Pole| {
+            let off = v.q.y - pole.v;
+            let off = pv.map_or(off, |p| off - p * (off / p).round());
+            off.abs() <= up(gamma(16) * v.q.y.abs().max(pole.v.abs()).max(1.0))
+        };
+        if poles.iter().any(at_pole) {
+            let off = foot_off(fs, v.q, v.p);
+            if off <= tol {
+                v.err = v.err.max(off);
+            }
+        }
+    }
+}
+
 /// Gives the end vertices of an open chain that lie on a pole of the field side within their
 /// bounds the `u` of the nearest vertex off it, at the pole's `v` ([`pole_v`]; row PF8326). Every
 /// `u` is the pole's, and the foot search returns the one its rounding falls on: a section that
 /// ended on a ball's pole there turned `0.015` of a period over its last chord, `3e-5` off the
 /// ball. The residual covers the foot so given. An end is left as it is where the extent holds no
-/// copy of the pole, and where its foot is more than an eighth of a period off: that is
-/// [`seam_cut`]'s, which cuts the branch at the pole and names the node the proof reads. A vertex
-/// where the chain runs on through a pole keeps its foot's `u`: the branch is cut there, each side
-/// with its own.
+/// copy of the pole, where the pole is past its bound and only the rounding of its place, more than
+/// `bar` with its distance, would reach it (row PF9329), and where its foot is more than an eighth
+/// of a period off: that is [`seam_cut`]'s, which cuts the branch at the pole and names the node the
+/// proof reads. A vertex where the chain runs on through a pole keeps its foot's `u`: the branch is
+/// cut there, each side with its own.
 fn ends_at_poles(fs: &Surface, fe: &Extent2d, bar: f64, vs: &mut [Placed]) {
     let poles = field_poles(fs);
     if poles.is_empty() {
@@ -4203,9 +4248,10 @@ fn ends_at_poles(fs: &Surface, fe: &Extent2d, bar: f64, vs: &mut [Placed]) {
     }
     let on = |v: &Placed| {
         let rounding = gamma(16) * v.p.max_dimension().max(1.0);
-        poles
-            .iter()
-            .find(|pole| up((v.p - pole.point).length()) <= up(v.err + rounding))
+        poles.iter().find(|pole| {
+            let off = up((v.p - pole.point).length());
+            off <= v.err || off <= up(v.err + rounding) && up(off + rounding) <= bar
+        })
     };
     let [pu, pv] = periods(fs, fe, bar);
     let settle = |v: &mut Placed, u: f64| {
@@ -5584,6 +5630,7 @@ fn branch(
             walls: None,
             read: None,
             displaced: false,
+            at_cut: false,
             stretch: None,
         },
     }))

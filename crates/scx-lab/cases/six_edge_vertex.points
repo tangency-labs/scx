@@ -30,8 +30,6 @@ point unblended_nurbs
   param taper_wing_y 0.0
   pin {"area":1800.0000000000002,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":17,"volume":4000.0}
   expect match
-  twin scx PF6548 faces:12/14 right=undecided
-  equivalence required the union of the same blocks, so the NURBS twin is the same solid with the same faces to pick; equal merged patch counts, different raw face counts, the twin two more (PF6548; with geometry promotion disabled a Boolean leaves the edge between two flat nets, research 112, not checked to be the cause)
 
 point all_rounded
   note All six edges at the vertex rounded 3: the pin builds 4000.000000 (the closed form); scx builds 4000.000000 too, the convex N x N corner and its six-sided patch (row PF5933).

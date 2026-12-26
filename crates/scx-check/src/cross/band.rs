@@ -1479,7 +1479,18 @@ pub(super) fn banded(
         let closed = l.edge.ends()[0] == l.edge.ends()[1];
         let mut finer = Finer::of(share);
         let band = band_of(
-            body, faces, surfaces, bounds, l, allowed, kept, &mut links, &mut finer, budget, stop,
+            &mut out.corner_reads,
+            body,
+            faces,
+            surfaces,
+            bounds,
+            l,
+            allowed,
+            kept,
+            &mut links,
+            &mut finer,
+            budget,
+            stop,
         );
         out.short |= finer.short;
         if let Some(b) = band {
@@ -1511,6 +1522,7 @@ pub(super) fn banded(
         {
             let mut finer = Finer::of(share);
             let band = band_of(
+                &mut out.corner_reads,
                 body,
                 faces,
                 surfaces,
@@ -1533,6 +1545,7 @@ pub(super) fn banded(
 /// The bands [`banded`] proves, and how far each laid edge's trims lie from it.
 #[derive(Default)]
 pub(super) struct Banded {
+    pub(super) corner_reads: super::corner::KeptCorners,
     /// Each banded edge's two strips.
     pub(super) bands: Vec<(EdgeId, [Strip; 2])>,
     /// Each laid edge's two trims' distances from it, the faces' in order, whether its band
@@ -1941,6 +1954,7 @@ fn laid_along<'a>(
 /// The bands of the sides `laid` along a shared edge, proved (module doc); `None` where no
 /// count of pieces proves them.
 fn band_of(
+    corner_reads: &mut super::corner::KeptCorners,
     body: &Brep,
     faces: [Face<'_>; 2],
     surfaces: [&Surface; 2],
@@ -2395,7 +2409,19 @@ fn band_of(
                 let mut trims = Trims::default();
                 trims.lay(edge.id(), [sides[0].acc, sides[1].acc]);
                 let ball = super::corner::local(
-                    body, faces, surfaces, bounds, v, 0.0, allowed, 0.0, want, &trims, budget, stop,
+                    corner_reads,
+                    body,
+                    faces,
+                    surfaces,
+                    bounds,
+                    v,
+                    0.0,
+                    allowed,
+                    0.0,
+                    want,
+                    &trims,
+                    budget,
+                    stop,
                 );
                 matches!(ball, super::corner::Local::Ball { r, .. } if r >= run)
             };
@@ -2556,7 +2582,7 @@ fn first_held<B>(
     mut graded: Graded,
     finer: &mut Finer,
     budget: &mut Budget,
-    held: impl Fn(&B, usize, &mut Budget) -> bool,
+    mut held: impl FnMut(&B, usize, &mut Budget) -> bool,
     most: impl Fn(usize, usize) -> u32,
     mut cut: impl FnMut(&Graded, &mut Budget) -> Option<B>,
 ) -> Option<B> {
@@ -4642,6 +4668,7 @@ mod tests {
                 sides,
             };
             let got = band_of(
+                &mut crate::cross::corner::KeptCorners::default(),
                 &body,
                 faces,
                 [&surfaces[0], &surfaces[1]],

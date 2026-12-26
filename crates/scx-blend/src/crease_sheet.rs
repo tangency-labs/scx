@@ -53,7 +53,10 @@
 //! coincidence (row PF2662: by its box, so it meets the kept sheet only at its section), and
 //! the lamina is closed by the flat face from that
 //! section to the vertex (`section_end_face`; [`Inside::sewn_into`]). Any other end with no
-//! one end face, or a curved one, refuses the sheet, as the crease trim refuses it.
+//! one end face refuses the sheet, as the crease trim refuses it. A curved end face that
+//! continues as itself (a cylinder, cone, sphere or torus) cuts it by its surface run on, as
+//! the pin's does ([`CurvedEnd`], row `PF9048`), and so does one stored as a net, by the net
+//! run on (row `PF9218`; the pin refuses it); any other curved one refuses it.
 //!
 //! **Where the kept boundary lies** ([`Inside::on`], step 4's input): an edge a wall's cut
 //! made lies on that wall (the split's lineage, `Origin::Operand(1, Face(g))`); an edge an
@@ -62,21 +65,26 @@
 //! a rail, on whichever of its piece's two supports holds its middle within the piece's
 //! bound and the tolerance (both or neither refuses).
 //!
-//! **Refused** (`None`): more than one chain, no trace, a link with no run, a swap whose seam
+//! **Several chains** are taken only as a closed ring on one net, whose corners are solved first
+//! and whose sheet is one lamina with them ([`ring`], row `PF7501`).
+//!
+//! **Refused** (`None`): any other plan of more than one chain, no trace, a link with no run, a swap whose seam
 //! section does not solve, a net not certified within the tolerance, a shared section not
 //! proved within the tolerance of the later piece, a face at a section end's vertex not
 //! proved past the section, and a sheet the draft does not finish.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_bodyq::PointClass;
 use scx_boolean::{BooleanError, Cut as BoolCut, Tool, imprint_curves, split_faces};
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins, UvSide, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Merge, Operand, Origin, Origins, UvSide,
+    VertexId,
 };
 use scx_curve::{Curve, Curve2, Line2};
-use scx_num::budget::{Budget, Exhausted};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -87,6 +95,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_stitch::{StitchError, Want};
 use scx_surface::blend::{Blend, NetFit};
+use scx_surface::extend_by_margin;
 use scx_surface::{Definition, Procedural};
 use scx_surface::{Surface, SurfaceError};
 
@@ -105,6 +114,10 @@ use spent_wall::{FloorFoot, SpentWall};
 /// first stations).
 const START: usize = 16;
 
+mod ring;
+
+pub(crate) use ring::{net_ring, ring_trim};
+
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 /// One face of a [`CreaseSheet`]: the piece of a run between support swaps it is made on.
@@ -115,7 +128,24 @@ pub struct SheetFace {
     faces: [FaceId; 2],
     over: [f64; 2],
     bound: f64,
-    owed: Option<Owed>,
+    /// What the net rests on where it is not certified.
+    basis: Option<Basis>,
+    /// The plan's chain and the ask it is of.
+    chain: usize,
+    ask: usize,
+    /// Set for a piece of no round ([`Step`]).
+    step: Option<Step>,
+}
+
+/// A face of a [`ring`]'s sheet that is a wall of the body run on past its edge `side`, up to a
+/// round's cut by it: merged into `wall` once the sheet is sewn in.
+#[derive(Debug, Clone)]
+struct Step {
+    wall: FaceId,
+    side: EdgeId,
+    /// The rail that runs on over the step from the wall, and its pcurve on the wall's surface:
+    /// one curve over both, cut at `side` for the sheet.
+    rail: (Curve, Curve2),
 }
 
 impl SheetFace {
@@ -153,8 +183,8 @@ impl SheetFace {
     /// The proof the face's net owes where it is the blend's sampled net (row `PF5366`);
     /// `None` for a certified net.
     #[must_use]
-    pub const fn owed(&self) -> Option<Owed> {
-        self.owed
+    pub fn owed(&self) -> Option<Owed> {
+        self.basis.and_then(|b| b.owed())
     }
 }
 
@@ -169,10 +199,14 @@ pub struct CreaseSheet {
     /// pin bounds a chain's open ends by their end faces' surfaces continued, or a section
     /// end by its section through the vertex).
     ends: Vec<(EndBy, Cut)>,
+    /// The curved end faces that bound the chain's ends, each once ([`CurvedEnd`]).
+    curved: Vec<CurvedEnd>,
+    /// A face of the sheet and the uv of a point inside it, in the chain's middle: what the
+    /// curved ends leave of the sheet is what hangs together with it ([`CreaseSheet::cut_off`]).
+    /// `None` for a closed chain, which has no ends.
+    middle: Option<(FaceId, Point2)>,
     /// Each face's blend, as [`Self::faces`].
     blends: Vec<Blend>,
-    /// The ask the chain is of.
-    ask: usize,
     /// The wall the chain takes whole, out of the body the sheet is cut by and sewn into
     /// (row `PF5548`).
     spent: Option<SpentWall>,
@@ -195,6 +229,56 @@ enum EndBy {
     /// `fillet_cliff_overflow::section_end`): the sheet is cut there and closed by the flat
     /// face from its section to the vertex (`section_end_face`).
     Section(VertexId),
+}
+
+/// A curved end face that bounds a chain's sheet by its surface run on (row `PF9048`; the pin's
+/// `bound_open_fillet_ends`: an end face that is not planar but continues as itself, a cylinder,
+/// cone, sphere or torus, cuts the round by its surface continued). One face may bound both ends
+/// (a bore's rim that breaks out twice through one rounded corner).
+///
+/// A face stored as a net is cut by as the net it is, whatever shape it holds (row `PF9218`,
+/// beyond the pin, which refuses it): its own end pieces run on past the face by the
+/// farthest the sheet's sections at the chain's ends stand from their vertices
+/// ([`extend_by_margin`]). The run-on only parts the sheet: an
+/// edge it makes past the face itself refuses the trim ([`Lies::Past`]).
+#[derive(Debug, Clone)]
+struct CurvedEnd {
+    face: FaceId,
+    surface: Surface,
+}
+
+impl CurvedEnd {
+    /// The curved end face at the chain's end `v`, run on by `reach` where it is a net. `None`
+    /// where there is no one end face, or its surface does not continue as itself.
+    fn at(body: &Brep, v: VertexId, chain_faces: &[FaceId], reach: f64) -> Option<Self> {
+        let face = crate::crease_trim::end_face(body, v, chain_faces)?;
+        let f = body.face(face)?;
+        let surface = match f.surface() {
+            own @ (Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::Sphere(_)
+            | Surface::Torus(_)) => own.clone(),
+            net @ Surface::Nurbs(_) => extend_by_margin(net, f.uv_box()?, reach).0,
+            _ => return None,
+        };
+        Some(Self { face, surface })
+    }
+
+    /// Whether `p` is within `reach` of the surface.
+    fn holds(
+        &self,
+        p: Point3,
+        reach: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        match self.surface.invert(p, None, None, budget, cx.stop) {
+            Ok(inv) => Ok((self.surface.point(inv.foot().at) - p).length() <= reach),
+            Err(SurfaceError::Exhausted(x)) => Err(x.into()),
+            Err(SurfaceError::Stopped) => Err(InsertError::Stopped),
+            Err(_) => Ok(false),
+        }
+    }
 }
 
 impl CreaseSheet {
@@ -326,6 +410,11 @@ impl CreaseSheet {
         &self.body
     }
 
+    /// Its faces of a round: all but a ring's steps.
+    fn rounds(&self) -> impl Iterator<Item = &SheetFace> {
+        self.faces.iter().filter(|s| s.step.is_none())
+    }
+
     /// Its faces in chain order.
     #[must_use]
     pub fn faces(&self) -> &[SheetFace] {
@@ -417,6 +506,7 @@ impl CreaseSheet {
                 }
             }
         }
+        ends.extend(self.curved.iter().map(|c| c.surface.clone()));
         let mut tools: Vec<Tool<'_>> = Vec::with_capacity(ends.len() + 1);
         if let Some(facing) = walls.faces().next() {
             tools.push(Tool::Sheet {
@@ -442,6 +532,9 @@ impl CreaseSheet {
         // each piece kept where its inner point is in the body's material; one on its
         // boundary is not decided (the pin refuses it, `PieceOnBoundaryAwayFromCreases`)
         let mut budget = cx.budget();
+        let Some(past) = self.cut_off(&pieces, &changes, first_end, cx.stop)? else {
+            return Ok(None);
+        };
         let mut gone = Vec::new();
         for f in pieces.faces() {
             cx.stop.check()?;
@@ -454,6 +547,10 @@ impl CreaseSheet {
                 .iter()
                 .any(|(_, c)| (p - c.at).dot(c.normal) < 0.0)
             {
+                gone.push(f.id());
+                continue;
+            }
+            if past.contains(&f.id()) {
                 gone.push(f.id());
                 continue;
             }
@@ -511,6 +608,90 @@ impl CreaseSheet {
         Ok(Some(Inside { body: kept, of, on }))
     }
 
+    /// The pieces of the split sheet the curved ends cut off: those that do not hang together
+    /// with the chain's middle except across a curved end's cut (the pin's
+    /// `cut_fillet_at_open_end` keeps the piece that holds the middle of the filleted edge).
+    /// `None` where the middle's piece is not told: no piece is found to hold it, or several may
+    /// (it is on a cut, [`UvSide::Near`]) and an end's cut parts them.
+    ///
+    /// # Errors
+    ///
+    /// A stop.
+    fn cut_off(
+        &self,
+        pieces: &Brep,
+        changes: &Changes,
+        first_end: usize,
+        stop: &Stop,
+    ) -> Result<Option<Vec<FaceId>>, InsertError> {
+        if self.curved.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let Some((face, at)) = self.middle else {
+            return Ok(None);
+        };
+        let split = changes.faces.split_of(face);
+        let of = split.map_or_else(|| core::slice::from_ref(&face), |s| s.pieces.as_slice());
+        let sides: Vec<(FaceId, Option<UvSide>)> = of
+            .iter()
+            .map(|&f| {
+                stop.check()?;
+                Ok((f, pieces.face(f).and_then(|x| x.contains_uv(at))))
+            })
+            .collect::<Result<_, InsertError>>()?;
+        // the piece proved to hold the middle, else every one not proved clear of it
+        let inside = sides.iter().find(|(_, s)| *s == Some(UvSide::Inside));
+        let may: Vec<FaceId> = match inside {
+            Some(&(f, _)) => vec![f],
+            None if sides.iter().any(|(_, s)| *s == Some(UvSide::Near)) => (sides.iter())
+                .filter(|(_, s)| *s != Some(UvSide::Outside))
+                .map(|&(f, _)| f)
+                .collect(),
+            None => return Ok(None),
+        };
+        let Some(&first) = may.first() else {
+            return Ok(None);
+        };
+        let first_curved = first_end + self.ends.len();
+        let by_end = |o: &Origin| match *o {
+            Origin::Operand(op, _) if op.raw() as usize >= first_curved => true,
+            // the end face among the walls: the same cut
+            Origin::Operand(op, Entity::Face(g)) => {
+                first_end > 1 && op.raw() == 1 && self.curved.iter().any(|c| c.face == g)
+            }
+            _ => false,
+        };
+        // the pieces beside each across an edge no end cut
+        let mut beside: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+        for e in pieces.edges() {
+            stop.check()?;
+            let from = changes.edges.origins(e.id());
+            if from.is_some_and(|os| os.iter().any(by_end)) {
+                continue;
+            }
+            let at_e: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+            for &f in &at_e {
+                let others = at_e.iter().copied().filter(|&g| g != f);
+                beside.entry(f).or_default().extend(others);
+            }
+        }
+        let mut on = BTreeSet::from([first]);
+        let mut front = vec![first];
+        while let Some(f) = front.pop() {
+            stop.check()?;
+            for &g in beside.get(&f).into_iter().flatten() {
+                if on.insert(g) {
+                    front.push(g);
+                }
+            }
+        }
+        if !may.iter().all(|f| on.contains(f)) {
+            return Ok(None);
+        }
+        let all = pieces.faces().map(scx_brep::Face::id);
+        Ok(Some(all.filter(|f| !on.contains(f)).collect()))
+    }
+
     /// Each free edge of the kept lamina `kept` with the faces of the body (`faces`, by id
     /// and surface) it lies on (step 4's "the target faces it lies on", known here without
     /// the pin's `edge_on_surface` scans): an edge the split made lies on the wall face that
@@ -551,11 +732,12 @@ impl CreaseSheet {
                 };
                 if op == walls && first_end > 1 {
                     cut.push(g);
-                } else if let Some(&(by, _)) = (op.raw() as usize)
-                    .checked_sub(first_end)
-                    .and_then(|k| self.ends.get(k))
-                {
-                    end = Some(by);
+                } else if let Some(k) = (op.raw() as usize).checked_sub(first_end) {
+                    let curved = || self.curved.get(k.checked_sub(self.ends.len())?);
+                    end = match self.ends.get(k) {
+                        Some(&(by, _)) => Some(by),
+                        None => curved().map(|c| EndBy::Face(c.face)).or(end),
+                    };
                 }
             }
             // a wall's cut lies on that face, an end plane's alone past its face (where the
@@ -583,6 +765,11 @@ impl CreaseSheet {
             else {
                 return Ok(None);
             };
+            // a step's own side is the body's edge it runs on past (row PF7501)
+            if let Some(step) = &sf.step {
+                on.push((e.id(), Lies::Along(step.side)));
+                continue;
+            }
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 return Ok(None);
             };
@@ -644,6 +831,15 @@ impl CreaseSheet {
                             EndBy::Section(_) => None,
                         }),
                 );
+                for c in &self.curved {
+                    let mut on_it = true;
+                    for q in at {
+                        on_it &= c.holds(q, reach, budget, cx)?;
+                    }
+                    if on_it {
+                        held.push(c.face);
+                    }
+                }
             }
             let [one] = held.as_slice() else {
                 return Ok(None);
@@ -671,6 +867,15 @@ pub struct Inside {
     on: Vec<(EdgeId, Lies)>,
 }
 
+/// The body with a sheet's pieces sewn in ([`Inside::sewn_into`]).
+pub(crate) struct Sewn {
+    body: Brep,
+    changes: Changes,
+    /// Each piece of a step ([`SheetFace::step`]), by the face it is in `body`, with its wall in
+    /// the body before.
+    steps: Vec<(FaceId, FaceId)>,
+}
+
 /// Where a free edge of the kept lamina lies on the body ([`Inside::on`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lies {
@@ -685,6 +890,10 @@ pub enum Lies {
     /// On the chain's section through this end vertex, in the material: the sheet's end at
     /// a section end ([`EndBy::Section`]), closed by the flat face from it to the vertex.
     Section(VertexId),
+    /// Along this edge of the body, on the edge's own curve: the side of a wall run on past the
+    /// edge (row `PF7501`). It is that stretch of the edge, not imprinted, and the take-off
+    /// stops at it.
+    Along(EdgeId),
 }
 
 impl Inside {
@@ -726,8 +935,8 @@ impl Inside {
         sheet: &CreaseSheet,
         body: &Brep,
         cx: &mut Cx<'_>,
-    ) -> Result<Option<(Brep, Changes)>, InsertError> {
-        let mut chain: Vec<EdgeId> = sheet.faces.iter().map(SheetFace::edge).collect();
+    ) -> Result<Option<Sewn>, InsertError> {
+        let mut chain: Vec<EdgeId> = sheet.rounds().map(SheetFace::edge).collect();
         chain.dedup();
         let Some(cut) = sheet.sectioned(body, cx)? else {
             return Ok(None);
@@ -776,17 +985,37 @@ impl Inside {
         };
         // the stitch as an edit of the imprinted body: the lamina's pieces (operand 1) made
         // along their links' edges, the rest of it new; what the take-off removed, removed
-        let piece_edge = |f: FaceId| {
+        // (a step's along its wall)
+        let piece_of = |f: FaceId| {
             self.of
                 .iter()
                 .find(|&&(p, _)| p == f)
                 .and_then(|&(_, i)| sheet.faces.get(i))
-                .map(SheetFace::edge)
+                .map(|s| {
+                    s.step
+                        .as_ref()
+                        .map_or(Origin::Edge(s.edge), |t| Origin::Face(t.wall))
+                })
         };
         let mut stitched = done.changes;
+        // each step's pieces, by the face each is now: every one of them, or no trim
+        let mut steps = Vec::new();
+        for &(p, i) in &self.of {
+            let Some(step) = sheet.faces.get(i).and_then(|s| s.step.as_ref()) else {
+                continue;
+            };
+            let piece = Origin::Operand(Operand::from_raw(1), Entity::Face(p));
+            let mut now = (stitched.faces.created.iter())
+                .filter(|(_, os)| os.iter().any(|o| *o == piece))
+                .map(|(f, _)| *f);
+            let (Some(f), None) = (now.next(), now.next()) else {
+                return Ok(None);
+            };
+            steps.push((f, step.wall));
+        }
         let map = |o: &Origin| match *o {
             Origin::Operand(op, Entity::Face(f)) if op == Operand::from_raw(1) => {
-                piece_edge(f).map_or(Origin::Free, Origin::Edge)
+                piece_of(f).unwrap_or(Origin::Free)
             }
             Origin::Operand(..) => Origin::Free,
             o => o,
@@ -834,7 +1063,11 @@ impl Inside {
         stitched.edges.removed.sort_unstable();
         stitched.vertices.removed.sort_unstable();
         let changes = imprint.changes.then(stitched, result, |o| o);
-        Ok(Some((done.body, changes)))
+        Ok(Some(Sewn {
+            body: done.body,
+            changes,
+            steps,
+        }))
     }
 
     /// Step 4: `body` with each free edge of the lamina imprinted on the faces it lies on,
@@ -852,7 +1085,7 @@ impl Inside {
         let body = &cut.body;
         let mut by_face: Vec<(FaceId, Vec<BoolCut>)> = Vec::new();
         for (e, lies) in &self.on {
-            if matches!(lies, Lies::Section(_)) {
+            if matches!(lies, Lies::Section(_) | Lies::Along(_)) {
                 continue;
             }
             let Lies::On(faces) = lies else {
@@ -914,6 +1147,16 @@ impl Inside {
         let mut changes: Option<Changes> = Some(cut.changes.clone());
         let mut edges: Vec<EdgeId> = cut.edges.clone();
         let mut chain = chain.to_vec();
+        // the body's edges a step's side runs along, each with the pieces it is cut into
+        let mut sides: Vec<(EdgeId, Vec<EdgeId>)> = Vec::new();
+        for (_, lies) in &self.on {
+            if let Lies::Along(e) = *lies
+                && !sides.iter().any(|s| s.0 == e)
+            {
+                let split = cut.changes.edges.split_of(e);
+                sides.push((e, split.map_or_else(|| vec![e], |s| s.pieces.clone())));
+            }
+        }
         for (f, cuts) in by_face {
             cx.stop.check()?;
             let done = match imprint_curves(&out, f, &cuts, cx) {
@@ -934,6 +1177,9 @@ impl Inside {
             };
             edges = pieces(edges);
             chain = pieces(chain);
+            for (_, at) in &mut sides {
+                *at = pieces(core::mem::take(at));
+            }
             edges.extend(
                 ch.edges
                     .created
@@ -949,6 +1195,31 @@ impl Inside {
                 None => done.changes,
             });
             out = done.body;
+        }
+        // the take-off stops at each step's side: the stretch of the edge between the two
+        // rails imprinted on its faces, by the parameter the two share
+        for (e, lies) in &self.on {
+            let Lies::Along(side) = lies else {
+                continue;
+            };
+            let over = self.body.edge(*e).map(|x| x.shape().clone());
+            let Some(EdgeShape::Curve { interval: over, .. }) = over else {
+                return Ok(None);
+            };
+            let of = sides.iter().find(|s| s.0 == *side);
+            let within = of.into_iter().flat_map(|s| &s.1).filter(|p| {
+                out.edge(**p).is_some_and(|x| match x.shape() {
+                    EdgeShape::Curve { interval, .. } => {
+                        over.min() < interval.mid() && interval.mid() < over.max()
+                    }
+                    EdgeShape::Collapsed => false,
+                })
+            });
+            let before = edges.len();
+            edges.extend(within.copied());
+            if edges.len() == before {
+                return Ok(None);
+            }
         }
         Ok(Some(Imprint {
             body: out,
@@ -1069,11 +1340,10 @@ impl Inside {
     /// keeps one.
     #[must_use]
     pub fn bare_edge(&self, sheet: &CreaseSheet) -> Option<EdgeId> {
-        sheet.faces.iter().map(SheetFace::edge).find(|&e| {
-            !self
-                .of
-                .iter()
-                .any(|&(_, i)| sheet.faces.get(i).is_some_and(|f| f.edge == e))
+        sheet.rounds().map(SheetFace::edge).find(|&e| {
+            !self.of.iter().any(|&(_, i)| {
+                (sheet.faces.get(i)).is_some_and(|f| f.edge == e && f.step.is_none())
+            })
         })
     }
 }
@@ -1276,7 +1546,8 @@ pub(crate) fn wall_taken_whole(
     trimmed_in(body, &sheet, cx)?.map(Some).ok_or(refused)
 }
 
-/// `body` with `sheet`'s pieces in its material sewn in; `None` where a step is refused.
+/// `body` with `sheet`'s pieces in its material sewn in, a ring's steps merged into their walls
+/// ([`steps_merged`]); `None` where a step is refused.
 fn trimmed_in(
     body: &Brep,
     sheet: &CreaseSheet,
@@ -1288,7 +1559,10 @@ fn trimmed_in(
     if inside.bare_edge(sheet).is_some() {
         return Ok(None);
     }
-    let Some((done, changes)) = inside.sewn_into(sheet, body, cx)? else {
+    let Some(sewn) = inside.sewn_into(sheet, body, cx)? else {
+        return Ok(None);
+    };
+    let Some((done, changes)) = steps_merged(sewn, sheet, cx)? else {
         return Ok(None);
     };
     let mut made = Vec::new();
@@ -1300,7 +1574,8 @@ fn trimmed_in(
             continue;
         };
         // the piece's blend: the first sheet face of that edge whose piece it is
-        let Some(i) = sheet.faces.iter().position(|s| s.edge == edge) else {
+        let of = |s: &SheetFace| s.edge == edge && s.step.is_none();
+        let Some((i, s)) = sheet.faces.iter().enumerate().find(|(_, s)| of(s)) else {
             continue;
         };
         let Some(blend) = sheet.blends.get(i) else {
@@ -1309,8 +1584,8 @@ fn trimmed_in(
         made.push(MadeFace {
             face: *f,
             edge,
-            chain: 0,
-            ask: sheet.ask,
+            chain: s.chain,
+            ask: s.ask,
             blend: MadeBlend::Rolled(blend.clone()),
         });
     }
@@ -1343,6 +1618,152 @@ fn folded(body: &Brep, f: FaceId) -> bool {
         }
         _ => false,
     }
+}
+
+/// `done` with each step of `sheet` merged into its wall: the two are one surface, the wall's as
+/// it was run on for the step, so nothing is moved or proved. `None` unless every piece of a step
+/// ends in one face with its own wall ([`with_their_walls`]).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn steps_merged(
+    sewn: Sewn,
+    sheet: &CreaseSheet,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Brep, Changes)>, InsertError> {
+    let Sewn {
+        body,
+        changes,
+        steps,
+    } = sewn;
+    if steps.is_empty() {
+        return Ok(Some((body, changes)));
+    }
+    // each step's piece with what is left of its wall itself, which the imprint may have made anew
+    let of_wall = |w: FaceId| -> Vec<FaceId> {
+        let split = changes.faces.split_of(w);
+        (changes.faces.created.iter())
+            .filter(|(_, os)| os.iter().any(|o| *o == Origin::Face(w)))
+            .map(|(f, _)| *f)
+            .chain(split.map_or_else(|| vec![w], |s| s.pieces.clone()))
+            .filter(|f| body.face(*f).is_some() && !steps.iter().any(|(s, _)| s == f))
+            .collect()
+    };
+    let steps: Vec<(FaceId, Vec<FaceId>)> = steps.iter().map(|&(f, w)| (f, of_wall(w))).collect();
+    let mut faces: Vec<FaceId> = (steps.iter())
+        .flat_map(|(f, wall)| wall.iter().copied().chain([*f]))
+        .collect();
+    faces.sort_unstable();
+    faces.dedup();
+    let merged = match scx_stitch::merge_faces(&body, &faces, cx) {
+        Ok(m) => m.done,
+        Err(StitchError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
+        Err(StitchError::Cancelled) => return Err(InsertError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    if !with_their_walls(&steps, &merged.changes.faces.merged) {
+        return Ok(None);
+    }
+    let changes = changes.then(merged.changes, &merged.body, |o| o);
+    let Some((body, joined)) = rails_joined(&merged.body, sheet, &faces, cx)? else {
+        return Ok(None);
+    };
+    let changes = changes.then(joined, &body, |o| o);
+    Ok(Some((body, changes)))
+}
+
+/// Whether every step's piece is one face with some of its own wall after the merges `merged`:
+/// `steps` holds each piece with the faces of its wall. By which face took in which, not by how
+/// many are left: two pieces of a wall joined elsewhere say nothing of a step left alone.
+fn with_their_walls(steps: &[(FaceId, Vec<FaceId>)], merged: &[Merge<FaceId>]) -> bool {
+    let now = |f: FaceId| {
+        (merged.iter())
+            .find(|m| m.absorbed.contains(&f))
+            .map_or(f, |m| m.survivor)
+    };
+    (steps.iter()).all(|(piece, wall)| wall.iter().any(|&w| now(w) == now(*piece)))
+}
+
+/// `body` with each rail that ran on over a step ([`Step::rail`]) one edge again, where the edge
+/// it was cut at is gone with the merge into the walls `walls`: every piece of it takes the
+/// rail's own pcurve on the wall, its gap proved within the tolerance, and the pieces, now one
+/// curve in space and on both faces, are joined ([`scx_brep::Draft::join_edges_at`]). A vertex
+/// another edge ends at stays. `None` where a gap is not proved.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn rails_joined(
+    body: &Brep,
+    sheet: &CreaseSheet,
+    walls: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Brep, Changes)>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let mut budget = cx.budget();
+    let mut draft = body.edit();
+    let mut ends: Vec<VertexId> = Vec::new();
+    for &f in walls {
+        let Some(wall) = body.face(f) else {
+            continue;
+        };
+        let surface = wall.surface();
+        for (l, lp) in wall.record().loops.iter().enumerate() {
+            for (k, u) in lp.uses.iter().enumerate() {
+                let Some(edge) = body.edge(u.edge) else {
+                    return Ok(None);
+                };
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    continue;
+                };
+                let of = (sheet.faces.iter())
+                    .filter_map(|s| s.step.as_ref())
+                    .find(|s| s.rail.0 == *curve);
+                let Some(Step { rail: (_, pc), .. }) = of else {
+                    continue;
+                };
+                let on = [(surface, pc)];
+                let bound = match crate::geom::on_surfaces(
+                    &on,
+                    curve,
+                    *interval,
+                    tol,
+                    &mut budget,
+                    cx.stop,
+                ) {
+                    Ok(Some(b)) => b,
+                    Err(GeomError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                    Err(GeomError::Stopped) => return Err(InsertError::Stopped),
+                    Ok(None) | Err(_) => return Ok(None),
+                };
+                let to = draft
+                    .face_mut(f)
+                    .and_then(|r| r.loops.get_mut(l)?.uses.get_mut(k));
+                let Some(to) = to else {
+                    return Ok(None);
+                };
+                to.geom = scx_brep::UseGeom::Pcurve {
+                    curve: pc.clone(),
+                    interval: *interval,
+                };
+                to.bound = Some(bound);
+                ends.extend(edge.ends());
+            }
+        }
+    }
+    ends.sort_unstable();
+    let between = ends
+        .windows(2)
+        .filter(|w| matches!(w, [a, b] if a == b))
+        .filter_map(|w| w.first().copied());
+    for v in between {
+        if body.vertex(v).is_some_and(|x| x.edges().count() == 2) {
+            // refused, the draft stands with the rail in two pieces, as sound
+            let _kept = draft.join_edges_at(v, &BTreeSet::new(), cx.doc);
+        }
+    }
+    Ok(draft.finish(cx.doc).ok())
 }
 
 /// `body` with each of the trim's faces `made` on its blend over the part of the section its
@@ -1421,22 +1842,21 @@ fn recorded_sampled(
     gap: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, InsertError> {
-    let mut owed = None;
+    let mut rests = None;
     let mut far = 0.0_f64;
     for s in sheet
-        .faces
-        .iter()
+        .rounds()
         .filter(|s| made.iter().any(|m| m.edge == s.edge))
     {
-        if let Some(o) = s.owed {
-            owed = Some(o);
+        if let Some(b) = s.basis {
+            rests = Some(b);
             far = far.max(s.bound + gap);
         }
     }
-    let Some(owed) = owed else {
+    let Some(basis) = rests else {
         return Ok(Some(body));
     };
-    record_sampled(&body, Basis::Sampled { owed }, far, made, cx)
+    record_sampled(&body, basis, far, made, cx)
 }
 
 /// `body` with every edge of the faces `made` recorded `basis`, at the larger of the edge's own
@@ -1656,7 +2076,11 @@ fn may_leave_smoothly(
     if run.past() == [false; 2] {
         return Ok(false);
     }
-    let rim = body.edge(run.sole()).map(scx_brep::Edge::shape);
+    // no sheet is made over a pair a seam parts ([`sheet_of`])
+    let Some(edge) = run.pieces().single() else {
+        return Ok(true);
+    };
+    let rim = body.edge(edge).map(scx_brep::Edge::shape);
     let Some(EdgeShape::Curve {
         curve: rim,
         interval: over,
@@ -1664,7 +2088,7 @@ fn may_leave_smoothly(
     else {
         return Ok(true);
     };
-    let Some(reach) = reach_of_feet(body, run.sole(), these, budget, cx)? else {
+    let Some(reach) = reach_of_feet(body, edge, these, budget, cx)? else {
         return Ok(true);
     };
     let in_chain = |g: FaceId| trace.runs().iter().any(|r| r.faces().contains(&g));
@@ -1774,6 +2198,10 @@ pub(crate) fn sheet_of(
     let Some(trace) = planned.trace() else {
         return Ok(None);
     };
+    // each link's one edge, where its sections and end planes are read (row PF7118)
+    if planned.chain().one_edge_each().is_err() {
+        return Ok(None);
+    }
     // each run's pieces, in chain order
     let mut placed: Vec<Placed> = Vec::new();
     for link in planned.chain().links() {
@@ -1799,7 +2227,7 @@ pub(crate) fn sheet_of(
         let mut these = Vec::with_capacity(pieces.len());
         let zone = cx.doc.resolution().zone().mm();
         let Some(EdgeShape::Curve { curve: spine, .. }) =
-            body.edge(run.sole()).map(scx_brep::Edge::shape)
+            body.edge(run.lead()).map(scx_brep::Edge::shape)
         else {
             return Ok(None);
         };
@@ -1814,7 +2242,7 @@ pub(crate) fn sheet_of(
             if near(b) && near(0.5 * (a + b)) {
                 continue;
             }
-            let Some(one) = place(&p, run.sole(), link.is_forward(), tol, budget, cx)? else {
+            let Some(one) = place(&p, run.lead(), link.is_forward(), tol, budget, cx)? else {
                 return Ok(None);
             };
             these.push(one);
@@ -1846,10 +2274,29 @@ pub(crate) fn sheet_of(
     } else {
         placed = placed.into_iter().map(|p| p.forward(None, tol)).collect();
     }
+    // the sheet's sections at the chain's two ends, and its middle
+    let section = |p: &Placed, end: usize| {
+        let [a, b] = p.across(end);
+        let u = p.u.get(end).copied().unwrap_or(f64::NAN);
+        [a, b].map(|v| p.surface.point(Point2::new(u, v)))
+    };
+    let (Some(p0), Some(p1), Some(pm)) =
+        (placed.first(), placed.last(), placed.get(placed.len() / 2))
+    else {
+        return Ok(None);
+    };
+    let reaches = [section(p0, 0), section(p1, 1)];
+    let [v0, v1] = [0, 1].map(|end| {
+        let [a, b] = pm.across(end);
+        f64::midpoint(a, b)
+    });
+    let mid_uv = Point2::new(f64::midpoint(pm.u[0], pm.u[1]), f64::midpoint(v0, v1));
     let Some(mut sheet) = written(placed, planned.bend(), closed, tol, budget, cx)? else {
         return Ok(None);
     };
-    sheet.ask = planned.ask();
+    for s in &mut sheet.faces {
+        s.ask = planned.ask();
+    }
     sheet.spent = spent;
     if closed {
         if sheet.spent.is_none() {
@@ -1864,7 +2311,7 @@ pub(crate) fn sheet_of(
         return Ok(None);
     };
     let end_of = |l: &crate::chain::Link, start: bool| {
-        body.edge(l.sole()).map(|x| {
+        body.edge(l.lead()).map(|x| {
             let [a, b] = x.ends();
             if start == l.is_forward() { a } else { b }
         })
@@ -1874,7 +2321,7 @@ pub(crate) fn sheet_of(
     };
     let mut chain_faces: Vec<FaceId> = Vec::new();
     for l in links {
-        if let Some(x) = body.edge(l.sole()) {
+        if let Some(x) = body.edge(l.lead()) {
             chain_faces.extend(x.fins().map(|f| f.face));
         }
     }
@@ -1882,6 +2329,7 @@ pub(crate) fn sheet_of(
         chain_faces.extend(r.faces());
     }
     let middle = sheet.faces.len() / 2;
+    sheet.middle = sheet.faces.get(middle).map(|f| (f.face, mid_uv));
     let Some(keep) = sheet
         .faces
         .get(middle)
@@ -1890,22 +2338,35 @@ pub(crate) fn sheet_of(
     else {
         return Ok(None);
     };
+    // one length for both ends: one face may bound the two
+    let reach = [v0, v1]
+        .into_iter()
+        .zip(reaches)
+        .filter_map(|(v, at)| Some((body.vertex(v)?.point(), at)))
+        .flat_map(|(o, at)| at.map(|q| (q - o).length()))
+        .fold(0.0, f64::max);
     for (v, link) in [(v0, first), (v1, last)] {
         // where the chain's edge runs on tangentially into an edge not asked, the pin's
         // section end (WR-674): cut by the section through the vertex, square to the edge
         if let Some(crate::CornerKind::End(crate::EndKind::AtSmooth { .. })) =
             plan.corner(v).map(crate::Corner::kind)
         {
-            let Some(cut) = section_at(body, link.sole(), v, keep) else {
+            let Some(cut) = section_at(body, link.lead(), v, keep) else {
                 return Ok(None);
             };
             sheet.ends.push((EndBy::Section(v), cut));
             continue;
         }
-        let Some((g, cut)) = crate::crease_trim::end_face_plane(body, v, &chain_faces, keep) else {
+        if let Some((g, cut)) = crate::crease_trim::end_face_plane(body, v, &chain_faces, keep) {
+            sheet.ends.push((EndBy::Face(g), cut));
+            continue;
+        }
+        let Some(end) = CurvedEnd::at(body, v, &chain_faces, reach) else {
             return Ok(None);
         };
-        sheet.ends.push((EndBy::Face(g), cut));
+        if sheet.curved.iter().all(|c| c.face != end.face) {
+            sheet.curved.push(end);
+        }
     }
     Ok(Some(sheet))
 }
@@ -2305,7 +2766,10 @@ fn written(
             faces,
             over,
             bound,
-            owed,
+            basis: owed.map(|owed| Basis::Sampled { owed }),
+            chain: 0,
+            ask: 0,
+            step: None,
         })
         .collect();
     Ok(Some(CreaseSheet {
@@ -2313,8 +2777,9 @@ fn written(
         faces,
         bend,
         ends: Vec::new(),
+        curved: Vec::new(),
+        middle: None,
         blends,
-        ask: 0,
         spent: None,
         filled: None,
         stops,
@@ -2385,6 +2850,30 @@ mod tests {
     use super::*;
     use scx_num::vector3d::Vec3;
 
+    /// Row `PF7501`: a step is merged only where it is one face with its own wall. Two pieces of
+    /// the wall joined elsewhere, or a step joined to another's wall, are one face less too, and
+    /// leave a step on its own.
+    #[test]
+    fn a_step_is_merged_only_with_its_own_wall() {
+        let [wall, rest, step, other, next] = [1, 2, 3, 4, 5].map(FaceId::from_raw);
+        let steps = [(step, vec![wall, rest]), (next, vec![other])];
+        let took = |survivor: FaceId, absorbed: &[FaceId]| Merge {
+            survivor,
+            absorbed: absorbed.to_vec(),
+            taken: Vec::new(),
+        };
+        let both = [took(wall, &[step]), took(other, &[next])];
+        assert!(with_their_walls(&steps, &both));
+        // the step's piece stays and takes its wall in; both pieces of the wall
+        let turned = [took(step, &[wall, rest]), took(other, &[next])];
+        assert!(with_their_walls(&steps, &turned));
+        let elsewhere = [took(wall, &[rest]), took(other, &[next])];
+        assert!(!with_their_walls(&steps, &elsewhere));
+        let crossed = [took(other, &[step]), took(wall, &[next])];
+        assert!(!with_their_walls(&steps, &crossed));
+        assert!(!with_their_walls(&steps, &[]));
+    }
+
     /// Row PF2662: a face at a section end's vertex is held out of the walls only where its
     /// box proves it lies past the section (on the side whose pieces are dropped), within its
     /// coincidence. At a cube's corner: every face lies past a plane through the corner whose
@@ -2394,7 +2883,6 @@ mod tests {
     #[test]
     fn a_face_at_a_section_end_is_held_only_where_its_box_lies_past_the_section() {
         use scx_brep::op::{NoTrace, Scratch, Settings};
-        use scx_num::budget::Stop;
         let doc = scx_brep::Document::default();
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -2450,15 +2938,19 @@ mod tests {
             faces: [FaceId::from_raw(20), FaceId::from_raw(21)],
             over: [0.0, 1.0],
             bound: 0.0,
-            owed: None,
+            basis: None,
+            chain: 0,
+            ask: 0,
+            step: None,
         };
         let sheet = CreaseSheet {
             body: empty.clone(),
             faces: vec![face(0, e0), face(1, e1), face(2, e1)],
             bend: Bend::Convex,
             ends: Vec::new(),
+            curved: Vec::new(),
+            middle: None,
             blends: Vec::new(),
-            ask: 0,
             spent: None,
             filled: None,
             stops: false,
@@ -2473,6 +2965,83 @@ mod tests {
         assert_eq!(inside(vec![(f(0), 0)]).bare_edge(&sheet), Some(e1));
         assert_eq!(inside(vec![(f(9), 2)]).bare_edge(&sheet), Some(e0));
         assert_eq!(inside(vec![(f(0), 0), (f(9), 2)]).bare_edge(&sheet), None);
+    }
+
+    /// Row PF9218: a sheet of one square face, split in two by a cylinder through the uv the
+    /// chain's middle is told by, or beside it. On the cut neither piece is told to hold the
+    /// middle: where the cut is a curved end's nothing is said, where it is a wall's the pieces
+    /// hang together and none is cut off. Beside it the other piece is the end's. The order the
+    /// split lists its pieces in says nothing in any of them.
+    #[test]
+    fn a_middle_on_an_end_cut_is_not_told_whatever_the_order_of_the_pieces() {
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        let doc = scx_brep::Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let block = scx_make::block(&Frame::WORLD, [Length::from_mm(2.0); 3], &mut cx)
+            .unwrap()
+            .body;
+        let height = |f: &scx_brep::Face<'_>| f.inner_point().map_or(f64::NAN, |p| p.z);
+        let top = block
+            .faces()
+            .max_by(|a, b| height(a).total_cmp(&height(b)))
+            .unwrap()
+            .id();
+        let others: Vec<FaceId> = (block.faces().map(scx_brep::Face::id))
+            .filter(|&f| f != top)
+            .collect();
+        let body = block.without_faces(&others, &doc).unwrap();
+        let middle = body.face(top).unwrap().inner_point().unwrap();
+        let on = body.face(top).unwrap().surface().clone();
+        let uv = |p: Point3| {
+            let inv = on.invert(p, None, None, &mut Budget::new(1 << 20), &stop);
+            inv.unwrap().foot().at
+        };
+        // the cylinder's wall crosses the face at the middle's x, bowed along y
+        let axis = Frame::new(
+            middle - Vec3::new(5.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let wall = Surface::Cylinder(
+            scx_surface::Cylinder::new(axis, Length::from_mm(5.0), Sense::Forward).unwrap(),
+        );
+        let done = split_faces(&body, &[top], &[Tool::Surface(&wall)], &mut cx).unwrap();
+        assert_eq!(done.body.faces().count(), 2);
+        let sheet = |at: Point2| CreaseSheet {
+            body: body.clone(),
+            faces: Vec::new(),
+            bend: Bend::Convex,
+            ends: Vec::new(),
+            curved: vec![CurvedEnd {
+                face: FaceId::from_raw(900),
+                surface: wall.clone(),
+            }],
+            middle: Some((top, at)),
+            blends: Vec::new(),
+            spent: None,
+            filled: None,
+            stops: false,
+        };
+        let mut turned = done.changes.clone();
+        for s in &mut turned.faces.split {
+            s.pieces.reverse();
+        }
+        let x_of = |f: FaceId| done.body.face(f).unwrap().inner_point().unwrap().x;
+        let beside = uv(middle + Vec3::new(0.5, 0.0, 0.0));
+        for changes in [&done.changes, &turned] {
+            // the one tool is operand 1: an end's where the ends begin there, else the walls'
+            let cut = |at: Point2, first_end: usize| {
+                (sheet(at).cut_off(&done.body, changes, first_end, &stop)).unwrap()
+            };
+            assert_eq!(cut(uv(middle), 1), None);
+            assert_eq!(cut(uv(middle), 2), Some(Vec::new()));
+            assert_eq!(cut(beside, 2), Some(Vec::new()));
+            let off = cut(beside, 1).unwrap();
+            assert_eq!(off.len(), 1);
+            assert!(off.iter().all(|&f| x_of(f) < middle.x));
+        }
     }
 
     #[test]

@@ -66,20 +66,11 @@ fn nothing_left(a: &Brep, b: &Brep, op: BooleanOp) -> Done<NoItems> {
 
 /// `a op b`, held to the contract.
 fn run(a: &Brep, b: &Brep, op: BooleanOp) -> Done<NoItems> {
-    held(a, b, op, Contacts::Refused)
-}
-
-/// [`run`], where the result may touch itself along a line.
-fn run_touching(a: &Brep, b: &Brep, op: BooleanOp) -> Done<NoItems> {
-    held(a, b, op, Contacts::Radial)
-}
-
-fn held(a: &Brep, b: &Brep, op: BooleanOp, contacts: Contacts) -> Done<NoItems> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
-    scx_check::contract(&done.body, &mut cx, contacts)
+    scx_check::contract(&done.body, &mut cx, Contacts::Refused)
         .unwrap_or_else(|e| panic!("{op:?}: contract {e:?}"));
     done
 }
@@ -605,7 +596,10 @@ fn a_mouth_between_leaning_ends_is_bounded_with_them() {
             .sum();
         let slab = boxed([-5.0, -6.0, -20.0], [25.0, 12.0, 30.0]);
         let bored = run(&slab, &hole, BooleanOp::Subtract).body;
-        // An intersection keeps the rod's touch line and records the web over all of the top.
+        let pi = std::f64::consts::PI;
+        let truth = 10.0 * high * (long + lean * high) - pi * r * r * (long + 2.0 * lean * (r + g));
+        // An intersection records the web over all of the top, and then the rod's touch line, which it
+        // opens too: the material is joined under the hole (row PF8542).
         let top = long * long * zone / gone;
         for (what, a, b, op, most) in [
             ("cut", &block, &hole, BooleanOp::Subtract, 2.0),
@@ -619,9 +613,30 @@ fn a_mouth_between_leaning_ends_is_bounded_with_them() {
             ("rod first", &bored, &block, BooleanOp::Intersect, 5.0 * top),
         ] {
             let tag = format!("lean {lean} {what}");
-            let done = run_touching(a, b, op);
-            covers(&done, Removal::Opened, gone, most, &tag);
-            assert_eq!(debt(&done), Some(Owed::FilmLocal), "{tag}");
+            let done = run(a, b, op);
+            assert!(done.body.edges().all(|e| e.fins().len() == 2), "{tag}");
+            let all = done.body.removed();
+            let web = all[0];
+            assert_eq!(
+                (web.how, web.owed),
+                (Removal::Opened, Some(Owed::FilmLocal))
+            );
+            assert!(
+                web.bound >= gone && web.bound <= gone * most,
+                "{tag}: {web:?} for {gone}"
+            );
+            if op == BooleanOp::Intersect {
+                covers_after(&done, &[web], Removal::Opened, gone, 3.1, &tag);
+                assert_eq!(debt(&done), None, "{tag}");
+            } else {
+                assert_eq!(all.len(), 1, "{tag}");
+            }
+            // what the last record says was taken holds what was
+            let taken = truth - volume(&done.body);
+            assert!(
+                taken > 0.5 * gone && taken <= all[all.len() - 1].bound,
+                "{tag}: {taken} of {all:?}"
+            );
             let film = Basis::Sampled {
                 owed: Owed::FilmLocal,
             };

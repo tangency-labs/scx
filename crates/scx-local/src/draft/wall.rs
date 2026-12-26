@@ -419,6 +419,7 @@ fn wall_error(e: ProceduralError, face: FaceId) -> LocalError {
         ProceduralError::SelfIntersecting { .. } => DraftRefusal::WallFolds { face }.into(),
         ProceduralError::DraftRow(_)
         | ProceduralError::NoNormal { .. }
+        | ProceduralError::PoleUnstated { .. }
         | ProceduralError::TooFine { .. }
         | ProceduralError::NotWithin { .. }
         | ProceduralError::Fit(_) => match e.kind() {

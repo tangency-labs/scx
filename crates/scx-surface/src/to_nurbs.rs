@@ -452,6 +452,12 @@ pub(crate) fn restrict(
     n: &NurbsSurface<3>,
     over: &Extent2d,
 ) -> Result<NurbsSurface<3>, SurfaceError> {
+    // the poles are written once, on the finished piece
+    Ok(restrict_rounded(n, over)?.with_poles_of(n))
+}
+
+/// [`restrict`] with a side of one point left as the cuts' rounding has it, a rounding or so apart.
+fn restrict_rounded(n: &NurbsSurface<3>, over: &Extent2d) -> Result<NurbsSurface<3>, SurfaceError> {
     if let Some(piece) = across(n, over) {
         return Ok(piece);
     }
@@ -491,10 +497,10 @@ pub(crate) fn restrict(
     for (axis, want, have) in axes {
         let (lo, hi) = (want.min(), want.max());
         if lo > have.min() {
-            s = Cow::Owned(s.split(axis, lo).map_err(SurfaceError::Nurbs)?.1);
+            s = Cow::Owned(s.split_rounded(axis, lo).map_err(SurfaceError::Nurbs)?.1);
         }
         if hi < have.max() {
-            s = Cow::Owned(s.split(axis, hi).map_err(SurfaceError::Nurbs)?.0);
+            s = Cow::Owned(s.split_rounded(axis, hi).map_err(SurfaceError::Nurbs)?.0);
         }
     }
     Ok(s.into_owned())
@@ -543,7 +549,7 @@ fn across(n: &NurbsSurface<3>, over: &Extent2d) -> Option<NurbsSurface<3>> {
     let (Some(lo), Some(hi)) = (side(want.min(), e), side(e, want.max())) else {
         return None;
     };
-    let (Ok(first), Ok(second)) = (restrict(n, &lo), restrict(n, &hi)) else {
+    let (Ok(first), Ok(second)) = (restrict_rounded(n, &lo), restrict_rounded(n, &hi)) else {
         return None;
     };
     // The pin's G0 closure (`closure::join`, `EFF_ZERO (1 + |P|max)`): the gap within which
@@ -657,7 +663,7 @@ fn turned(n: &NurbsSurface<3>, over: &Extent2d) -> Result<Option<NurbsSurface<3>
     }
     let (bu, iu) = su.unwrap_or((0.0, wu));
     let (bv, iv) = sv.unwrap_or((0.0, wv));
-    let piece = restrict(n, &Extent2d::from_intervals(iu, iv))?;
+    let piece = restrict_rounded(n, &Extent2d::from_intervals(iu, iv))?;
     let moved = |axis: ParamAxis, by: f64, want: Extent1d, got: Extent1d| {
         let kv = piece.knot_vector(axis);
         let knots = kv
@@ -678,8 +684,8 @@ fn turned(n: &NurbsSurface<3>, over: &Extent2d) -> Result<Option<NurbsSurface<3>
     };
     let u = moved(ParamAxis::U, bu, wu, iu)?;
     let v = moved(ParamAxis::V, bv, wv, iv)?;
-    let weights = piece.weights().cloned();
-    NurbsSurface::new(u, v, piece.points().clone(), weights)
+    let (weights, sides) = (piece.weights().cloned(), *piece.side_origins());
+    NurbsSurface::remade(u, v, piece.points().clone(), weights, sides)
         .map(Some)
         .map_err(SurfaceError::Nurbs)
 }
