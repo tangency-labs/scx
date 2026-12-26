@@ -54,10 +54,26 @@ trimmed face and its accuracy-expanded rim. This cannot dismiss the
 witness's own face. Ties and missing boxes take the existing checks.
 The second pass charges a unit per face even when it avoids inversion.
 
+For a cylinder, a sphere between its poles, one cone nappe or a ring
+torus, a strictly exterior projection leaves no interior point closer
+than the searched rim. At positive radius the nearest angle is the
+query's azimuth, with every angle tied on the axis. The remaining
+meridian is a line, ray, semicircle or circle. Its local minima form a
+connected set of global minima. If a tied minimum survives inside the
+trim, the set crosses the rim on its way to the removed projection.
+The snapshot checks each sphere and cone's trim curves against its poles
+in full face order. An inconclusive check disables this argument for that
+face alone. Horn tori and projections in the coincidence band do not
+qualify.
+
+This relies on `scx-bodyq` comparing vertices and searching the trimmed
+edges, including secondary minima on conic arcs. `scx-brep` rejects a
+NURBS edge extending past its knot domain when it finishes the body.
+
 The STEP reader belongs higher in the workspace layers. Resolve assembly placement and units before querying. The adapter rechecks orientation when the source skipped it and rejects sheets, wires, unbounded bodies and faces that do not separate solid from void. The caller must establish geometric validity including absence of self-intersections.
 
 - `body()` retains the original B-rep topology. `closest()` reports a boundary witness and its entity. An inexact witness gives an upper estimate only. Multiple points can minimise distance, so a selected witness does not guarantee a unique gradient.
-- `signed_distance()` requires a global numerical minimum and an unambiguous region. A point in the coincidence band with nonzero distance returns `Unknown`. For a capped cylinder, a surface foot beyond the wall's full axial extent excludes any interior wall minimum. The already searched trim edges suffice there.
+- `signed_distance()` requires a global numerical minimum and an unambiguous region. A point in the coincidence band with nonzero distance returns `Unknown`.
 - A competing plane or cylinder can also be excluded when a lower bound on distance to its entire support strictly exceeds the upper distance to the selected witness plus the coincidence zone and the competitor’s recorded rim accuracy. SCX intervals enclose both distances. This handles a half cylinder’s flat seat, including probes on the axis where the end-cap feet lie on their diameter trims. The selected face cannot exclude itself. Unresolved competitors still yield `Unknown`, and the kernel must still resolve the sign.
 - An exact one-face sphere with a seam and two collapsed poles uses the field sphere for samples, gradients and cell bounds. Its centre has a distance but no unique gradient. On a trimmed spherical face, the distance to the full sphere is a lower bound for any interior minimum. Once the edges have been searched, this bound can exclude a closer interior point. It never introduces a witness on a removed cap.
 - A circular rim with the exact centre and radius of its spherical support can reach the global sphere minimum. The query checks coplanarity and encloses the radial angle strictly inside the actual arc before relying on its already tested foot. This check accepts signed coordinate frames only. It does not extend the arc or assume that the rest of the sphere belongs to the face. See [the meridian example](../../docs/research/113-field-body-round-trip.md#spherical-meridians).
