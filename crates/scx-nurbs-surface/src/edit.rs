@@ -26,7 +26,7 @@ use scx_num::certified::gamma;
 use scx_num::eft::less_product;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::interval::{Ivl, norm3_upper, round_up};
+use scx_num::interval::{Ivl, norm3_upper, round_down, round_up};
 use scx_num::math::Affine;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, Coarse, CompatibleCurves, KnotVector, NurbsError, less_point};
@@ -342,6 +342,114 @@ impl<const D: usize> NurbsSurface<D> {
         let (s, b) = self.extended_bounded(to)?;
         let within = s.moved_by(b);
         Ok((s, within))
+    }
+
+    /// [`Self::extended_within`] at the parameters of the box `used` alone (row PF9615): how far
+    /// this surface continued to `to` is there from its exact continuation. A box that lies on
+    /// the domain in one direction owes nothing for how far the net was run on along it.
+    ///
+    /// **The bound.** An end whose knots are clamped keeps its points bit for bit, and is
+    /// continued by one Bezier piece of degree `p` that starts on the last of them. So on that
+    /// piece only the other control points are off, and at the share `s` of its length their
+    /// basis functions add up to `1 - (1 - s)^p <= p s`. With `f = min(1, p s)` at the farthest
+    /// `used` goes past an end along each direction, and [`Self::extended_bounded`]'s bounds
+    /// `U`, `V` and `B` of the continuation along u alone, along v alone and along both, the
+    /// homogeneous points are off by at most `f_u U + f_v V + f_u f_v B`: a point of the net
+    /// moved along one direction only is the same point in the continuation along that one.
+    /// [`Self::extended_within`]'s own bound stands where it is less, where an end is not clamped
+    /// or where `used` runs past `to`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::extended`].
+    pub fn extended_within_over(&self, to: Extent2d, used: Extent2d) -> Result<Option<f64>> {
+        let (s, both) = self.extended_bounded(to)?;
+        let whole = |s: &Self| Ok(s.moved_by(both));
+        let d = self.domain();
+        let sides = [
+            (
+                ParamAxis::U,
+                d.x_interval(),
+                to.x_interval(),
+                used.x_interval(),
+            ),
+            (
+                ParamAxis::V,
+                d.y_interval(),
+                to.y_interval(),
+                used.y_interval(),
+            ),
+        ];
+        let mut shares = [0.0_f64; 2];
+        for (share, (axis, have, want, on)) in shares.iter_mut().zip(sides) {
+            if (want.min() < have.min() || want.max() > have.max())
+                && !self.knot_vector(axis).is_clamped()
+            {
+                return whole(&s);
+            }
+            for (goes_past, past, held, run) in [
+                (
+                    on.min() < have.min(),
+                    have.min() - on.min(),
+                    want.min() <= on.min(),
+                    have.min() - want.min(),
+                ),
+                (
+                    on.max() > have.max(),
+                    on.max() - have.max(),
+                    on.max() <= want.max(),
+                    want.max() - have.max(),
+                ),
+            ] {
+                if !goes_past {
+                    continue;
+                }
+                if !held {
+                    return whole(&s);
+                }
+                #[allow(clippy::cast_precision_loss)] // a small degree
+                let p = self.degree(axis) as f64;
+                let run = round_down(run);
+                // a length that is not finite, or is lost in its own rounding, has the whole share
+                let part = if run.is_finite() && run > 0.0 {
+                    round_up(p * round_up(round_up(past) / run))
+                } else {
+                    1.0
+                };
+                *share = share.max(part.min(1.0));
+            }
+        }
+        let [fu, fv] = shares;
+        // each step outward, so that no term above zero is lost to underflow; zero of zero alone
+        let times = |a: f64, b: f64| {
+            if a == 0.0 || b == 0.0 {
+                0.0
+            } else {
+                round_up(a * b)
+            }
+        };
+        let plus = |a: f64, b: f64| {
+            if a == 0.0 || b == 0.0 {
+                a.max(b)
+            } else {
+                round_up(a + b)
+            }
+        };
+        // the continuation along one direction, where the box is past the domain along it
+        let alone = |share: f64, along: Extent2d| -> Result<f64> {
+            Ok(if share > 0.0 {
+                times(share, self.extended_bounded(along)?.1)
+            } else {
+                0.0
+            })
+        };
+        let along_u = Extent2d::from_intervals(to.x_interval(), d.y_interval());
+        let along_v = Extent2d::from_intervals(d.x_interval(), to.y_interval());
+        let off = plus(
+            plus(alone(fu, along_u)?, alone(fv, along_v)?),
+            times(times(fu, fv), both),
+        );
+        Ok(s.moved_by(off.min(both)))
     }
 
     /// How far this surface is, at most, from one on its knots each of whose control coordinates
@@ -2224,6 +2332,41 @@ mod tests {
         assert!(knots.span_count() <= 12);
     }
 
+    /// Row PF9615: the bound over a part so short beside the continuation that its share of it is
+    /// under the normal range stays above zero and holds; it is zero over the domain alone. The
+    /// net is `x = 2^500 u / (3 2^78)`, run on to `u = -2^80`: its new control point is
+    /// `-4 2^500 / 3`, no double, so the two part by its rounding times the share, 3.74069e-191
+    /// at `u = -2^-1000`.
+    #[test]
+    fn the_bound_over_a_tiny_part_of_a_continuation_is_not_lost_to_underflow() {
+        let two = |e: i32| f64::from_bits(u64::try_from(1023 + e).unwrap() << 52);
+        let line = |to: f64| KnotVector::new(1, vec![0.0, 0.0, to, to]).unwrap();
+        let far = 3.0 * two(78);
+        let n = NurbsSurface::<3>::new(
+            line(far),
+            line(1.0),
+            Net::new(
+                2,
+                2,
+                vec![
+                    [0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [two(500), 0.0, 0.0],
+                    [two(500), 1.0, 0.0],
+                ],
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let to = Extent2d::from_bounds(-two(80), 0.0, far, 1.0).unwrap();
+        let used = Extent2d::from_bounds(-two(-1000), 0.0, 0.0, 1.0).unwrap();
+        let over = n.extended_within_over(to, used).unwrap().unwrap();
+        let whole = n.extended_within(to).unwrap().1.unwrap();
+        assert!(over >= 3.7407e-191 && over < whole, "{over:e} {whole:e}");
+        assert_eq!(n.extended_within_over(to, n.domain()).unwrap(), Some(0.0));
+    }
+
     /// Row PF1999: an oblique extrusion of a rational cubic, continued past its domain both
     /// ways, stays two rulings across, an extrusion within rounding, and is the polynomial
     /// continuation's surface: the same points over the grown domain.
@@ -2280,6 +2423,7 @@ mod tests {
         let by = by.unwrap();
         assert_eq!(one, exact);
         assert!((by - 8.506e-10).abs() < 1e-13, "{by}");
+        let (by_one, d_old) = (by, n.domain());
         let more = Extent2d::from_bounds(-0.5, -1.2, 1.5, 2.0).unwrap();
         let (wide, by_wide) = n.extended_within(more).unwrap();
         let by_wide = by_wide.unwrap();
@@ -2296,6 +2440,36 @@ mod tests {
                 assert!(gap <= by + by_wide, "{uv:?}: {gap}");
             }
         }
+        // over a part of the boxes (row PF9615) the bound is the smaller the less of the
+        // continuation the part reaches into, still no less than what the two differ by there
+        let part = |by: f64| {
+            let (u, v) = (d_old.x_interval(), d_old.y_interval());
+            Extent2d::from_bounds(u.min() - by, v.min(), u.max() + by, v.max() + by).unwrap()
+        };
+        let over = |box_: Extent2d, by: f64| n.extended_within_over(box_, part(by)).unwrap();
+        for by in [0.0, 1e-9, 1e-3, 0.1, 0.25] {
+            let bounds = [over(to, by).unwrap(), over(more, by).unwrap()];
+            if by <= 1e-3 {
+                assert!(bounds[0] < 1e-2 * by_one && bounds[1] < 1e-2 * by_wide);
+            }
+            let on = part(by);
+            for i in 0..=12 {
+                for j in 0..=12 {
+                    let uv = [
+                        on.x_min() + (on.x_max() - on.x_min()) * f64::from(i) / 12.0,
+                        on.y_min() + (on.y_max() - on.y_min()) * f64::from(j) / 12.0,
+                    ];
+                    let a = one.point(uv, [Approach::Above; 2]).unwrap();
+                    let b = wide.point(uv, [Approach::Above; 2]).unwrap();
+                    let gap = Point3::from(a).distance(Point3::from(b));
+                    // the two evaluations' own rounding beside the bounds
+                    assert!(gap <= bounds[0] + bounds[1] + 1e-13, "{by} {uv:?}: {gap:e}");
+                }
+            }
+        }
+        assert_eq!(over(to, 0.0), Some(0.0));
+        // a part past the box is not held by it: the whole bound
+        assert_eq!(over(to, 5.0), Some(by_one));
         // inside its own span the ruled direction is not continued
         let inside = Extent2d::from_bounds(-0.3, 0.2, 1.25, 0.6).unwrap();
         let (kept, _) = n.extended_ruled_bounded(inside).unwrap();

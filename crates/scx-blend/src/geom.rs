@@ -701,13 +701,22 @@ pub(crate) struct Grown {
 impl Grown {
     /// How far the surface the rib was made on is, at most, from the one the face takes on,
     /// `own` continued to `to`: what the rib's bounds do not hold; infinite where a net's
-    /// continuation has no bound. A procedural surface's carries none and adds none: a rib on
-    /// one is marched, its accuracy sampled and owed.
-    pub(crate) fn owed(&self, own: &Surface, to: Extent2d) -> f64 {
+    /// continuation has no bound. With `used`, the box the rib runs in, it is read there and not
+    /// over the two boxes: a net run on far past a short last span is off by its rounding at its
+    /// far side, and by next to none of it where the rib is (row PF9615). A procedural surface's
+    /// carries none and adds none: a rib on one is marched, its accuracy sampled and owed.
+    pub(crate) fn owed(&self, own: &Surface, to: Extent2d, used: Option<Extent2d>) -> f64 {
         if matches!(own, Surface::Procedural(_)) {
             return 0.0;
         }
-        let from = |b: Extent2d| Self::from_own(own, b);
+        // over the part alone only where the face is not run on along a ruling as itself: that net
+        // is off its own by rounding on the old domain too, and has the whole box's bound alone
+        let from = |b: Extent2d| match (used, own) {
+            (Some(used), Surface::Nurbs(n)) if n.ruling_pairs().is_none() => {
+                scx_surface::extended_within_over(own, b, used).unwrap_or(f64::INFINITY)
+            }
+            _ => Self::from_own(own, b),
+        };
         if self.on_own {
             from(to)
         } else if self.over == to {
@@ -17643,18 +17652,22 @@ mod tests {
             for (over, at) in ribs {
                 assert!(holds(to, at), "{at:?}");
                 let made = scx_surface::extend_ruling(&own, over).unwrap().0;
-                let owed = Grown {
+                let grown = Grown {
                     over,
                     on_own: false,
                     run_on: false,
-                }
-                .owed(&own, to);
+                };
+                let owed = grown.owed(&own, to, None);
                 // the two continuations' own bounds, neither of them 0 or missing
                 let parts = [over, to].map(|b| scx_surface::extended_within(&own, b).unwrap());
                 assert!(parts.iter().all(|&p| p > 0.0), "{parts:?}");
                 assert_eq!(owed, round_up(parts[0] + parts[1]));
                 let gap = made.point(at).distance(installed.point(at));
                 assert!(gap <= owed, "{at:?}: {gap:e} over {owed:e}");
+                // over the cut alone it owes less, and holds the gap there (row PF9615)
+                let there = Extent2d::from_bounds(at.x, at.y, at.x, at.y).unwrap();
+                let less = grown.owed(&own, to, Some(there));
+                assert!(gap <= less && less < owed, "{gap:e} {less:e} {owed:e}");
                 assert_eq!(grown_box(over, had), None);
             }
         }

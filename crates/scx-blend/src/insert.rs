@@ -20920,7 +20920,7 @@ struct Insert<'a> {
     /// Each rib whose end face was grown for it, with that face (row PF6348): once every
     /// growth is known its bounds take the rest of its distance from the face's surface
     /// ([`Insert::charge_grown`]).
-    grown_ribs: Vec<(EdgeId, FaceId, crate::geom::Grown)>,
+    grown_ribs: Vec<(EdgeId, FaceId, crate::geom::Grown, Extent2d)>,
     /// Each rib cut on an end face grown past its box, for [`Self::one_sheets`].
     on_grown: Vec<OnGrown>,
     /// Row `PF7421`: the edges whose use on the end face was fitted on its grown surface
@@ -29623,7 +29623,6 @@ impl Insert<'_> {
             // an analytic surface is its own continuation
             return Ok(());
         }
-        self.grown_ribs.push((id, face, made));
         let used = rib
             .on_face()
             .and_then(|c| {
@@ -29631,6 +29630,7 @@ impl Insert<'_> {
                 Extent2d::from_bounds(b.x.lo, b.y.lo, b.x.hi, b.y.hi)
             })
             .ok_or(InsertError::Loop { face })?;
+        self.grown_ribs.push((id, face, made, used));
         self.on_grown.push(OnGrown {
             chain,
             face,
@@ -29693,18 +29693,28 @@ impl Insert<'_> {
     /// Adds to the bounds of each rib whose end face was grown what they do not hold yet of
     /// its distance from the surface the face ended up on ([`crate::geom::Grown::owed`], row
     /// PF6348): the edge's recorded accuracy and its uses' bounds. A traced cut is accepted
-    /// within the approximation tolerance of both surfaces; one past it so is refused.
+    /// within the approximation tolerance of both surfaces; one past it so is refused. The bound
+    /// is that of the whole box, and that of the part the rib runs in where the whole box's
+    /// would take a traced cut past the tolerance (row PF9615).
     fn charge_grown(&mut self) -> Result<(), InsertError> {
         self.charge_kept()?;
-        for (id, face, made) in core::mem::take(&mut self.grown_ribs) {
+        for (id, face, made, used) in core::mem::take(&mut self.grown_ribs) {
             let Some((_, own, to)) = self.grown.iter().find(|g| g.0 == face) else {
                 continue;
             };
-            let more = made.owed(own, *to);
+            let mut more = made.owed(own, *to, None);
             if more == 0.0 {
                 continue;
             }
             let unbounded = InsertError::Unbounded { edge: id, face };
+            let approx = self.res.approx().mm();
+            let holds = |more: f64| {
+                let had = self.draft.edge(id).and_then(scx_brep::Edge::accuracy);
+                had.is_none_or(|r| further(r, more).is_some_and(|r| r.acc.length().mm() <= approx))
+            };
+            if self.stood.iter().any(|s| s.0 == id) && !holds(more) {
+                more = made.owed(own, *to, Some(used));
+            }
             let mut traced = false;
             for (_, off) in self.stood.iter_mut().filter(|s| s.0 == id) {
                 traced = true;
@@ -29719,7 +29729,7 @@ impl Insert<'_> {
             let made = edge.accuracy.clone();
             if let Some(rec) = made.as_ref() {
                 let rec = further(rec, more).ok_or_else(|| unbounded.clone())?;
-                if traced && rec.acc.length().mm() > self.res.approx().mm() {
+                if traced && rec.acc.length().mm() > approx {
                     return Err(unbounded);
                 }
                 edge.accuracy = Some(rec);
@@ -35377,7 +35387,8 @@ impl Insert<'_> {
     /// `face`; an outer loop and a hole stay one face. Each loop's turn is proved
     /// ([`LoopRecord::is_outer`]); where it does not show, or the face has other loops to share
     /// out between two pieces, the face is left as it is and refused
-    /// ([`Insert::lies_on_itself`]). The pin cuts the body with the fillet B-rep
+    /// ([`Insert::lies_on_itself`]). Two loops that touch are made one first
+    /// ([`Insert::join_loops`]). The pin cuts the body with the fillet B-rep
     /// (`merge_fillet`), whose regions part the face the same way: every piece, so a new
     /// piece is parted on its own bridges too (row `PF4761`: a tube's top consumed by its
     /// outer and inner rims, swept at its inner corners, is four corner pieces joined by
@@ -35398,6 +35409,81 @@ impl Insert<'_> {
         Ok(())
     }
 
+    /// Row `PF9615`: the loops of `face` that touch along a run, made one: a rail in a hole that
+    /// lies on the face's outer edge (a round round a shelf as wide as the wall above it is high)
+    /// or in the next hole. Nothing of the face is left between the two there, so the two uses
+    /// leave their loops, which go on into each other at the run's ends, and their edges become
+    /// one between the faces beyond. A second run between the same two loops is then a bridge of
+    /// the one loop, which [`Insert::part_one`] parts the face on.
+    fn join_loops(
+        &mut self,
+        face: FaceId,
+        beside: &mut Vec<FaceId>,
+        new_edges: &mut Vec<EdgeId>,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        while let Some(([l, k], [m, j], pair)) = self.loops_touching(face, new_edges, budget)? {
+            budget.charge(1)?;
+            let bad = InsertError::Loop { face };
+            self.draft
+                .edit_face(face, |rec| {
+                    let hole = rec.loops.remove(m);
+                    let round = hole.uses.iter().skip(j + 1);
+                    let round = round.chain(hole.uses.iter().take(j)).cloned();
+                    let into = rec.loops.get_mut(l)?;
+                    into.uses.splice(k..=k, round);
+                    Some(())
+                })
+                .flatten()
+                .ok_or(bad)?;
+            self.one_edge(face, pair, beside, new_edges, budget)?;
+        }
+        Ok(())
+    }
+
+    /// The first two uses of two loops of `face` that run back along each other
+    /// ([`Insert::join_loops`]): each one's loop and place in it, the earlier loop's first, and
+    /// their edges.
+    #[allow(clippy::type_complexity)]
+    fn loops_touching(
+        &self,
+        face: FaceId,
+        new_edges: &[EdgeId],
+        budget: &mut Budget,
+    ) -> Result<Option<([usize; 2], [usize; 2], [EdgeId; 2])>, InsertError> {
+        let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
+            return Ok(None);
+        };
+        if rec.loops.len() < 2 {
+            return Ok(None);
+        }
+        // the uses by their ends, turned round: only those that run back along a use are compared
+        let mut back: BTreeMap<[VertexId; 2], Vec<([usize; 2], EdgeId)>> = BTreeMap::new();
+        let mut uses = Vec::new();
+        for (l, (of, ends)) in rec.loops.iter().zip(self.use_ends(rec)).enumerate() {
+            for (k, (u, ends)) in of.uses.iter().zip(ends).enumerate() {
+                spend(budget, self.stop)?;
+                if let Some([s, t]) = ends.filter(|[s, t]| s != t) {
+                    uses.push(([l, k], [s, t], u.edge));
+                    back.entry([t, s]).or_default().push(([l, k], u.edge));
+                }
+            }
+        }
+        for (at, ends, p) in uses {
+            for &(other, q) in back.get(&ends).into_iter().flatten() {
+                spend(budget, self.stop)?;
+                if at[0] < other[0]
+                    && p != q
+                    && self.coincident_within([p, q], self.join, budget)? == Some(true)
+                    && !self.pair_stands(face, [p, q], new_edges, budget)?
+                {
+                    return Ok(Some((at, other, [p, q])));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// [`Insert::part`] on one face: its bridges in turn, each new piece pushed on `open` and
     /// `parted`.
     fn part_one(
@@ -35409,6 +35495,7 @@ impl Insert<'_> {
         parted: &mut Vec<FaceId>,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
+        self.join_loops(face, beside, new_edges, budget)?;
         while let Some(bridge) = self.bridge(face, new_edges, budget)? {
             budget.charge(1)?;
             let bad = InsertError::Loop { face };
@@ -35513,8 +35600,8 @@ impl Insert<'_> {
     /// Refuses ([`InsertError::Strip`]) a support two of whose edges still lie on each other
     /// where rails run together (`along` in `knots`, row `PF833`): its two sides of the stretch
     /// have nothing between them. What is left after the folds ([`Insert::unfold`]) and the
-    /// partings ([`Insert::part`]): two neighbours that turn back where no edge collapsed, a
-    /// pair in two loops, or a parting whose loops' turns do not show. The pieces the
+    /// partings ([`Insert::part`]): two neighbours that turn back where no edge collapsed, or a
+    /// parting whose loops' turns do not show. The pieces the
     /// partings made (`parted`) are read too.
     fn lies_on_itself(
         &self,

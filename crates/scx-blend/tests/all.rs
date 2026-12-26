@@ -606,6 +606,7 @@ mod split_rim;
 mod split_seam;
 mod split_slant_rim;
 mod spring_on_face;
+mod stacked_splines;
 mod stepped_arc_roll_over;
 mod stepped_chamfers;
 mod still_ball;

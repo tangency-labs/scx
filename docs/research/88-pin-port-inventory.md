@@ -171136,3 +171136,34 @@ Outside PR #676 (voki6): the gap proof of a polynomial spline trim beside a toru
 Compared, with the move and without, over 4200 random trims about a ring at seven places: no answer lost, none dearer, no two brackets apart. Up to 2000 mm out the two settle the same trims; at 1e5 and at 6.9e5 mm out the move settles 666 of the 669 trims (of 1800) that ran out before.
 
 Left as it was: a rational curve (its stored numerators `w P` do not move exactly), an axis with an inexact difference, the other surface kinds, and `curve_surface_end_gaps`.
+
+## PF9615 as built (2026-12-26): the rounds between spline shelves and the spline column they stand out of
+
+- Two closed splines that cross, each drawn up: a column 20 high a level and a shelf from 5 to 15 of it, one level or up to three stacked. The edges where a shelf's flats meet the
+  column's wall are rounded, two a level. The shelves are 10 apart, so rounds of 5 above and below a gap touch. The pin builds every size to 5 and refuses more (`TooLarge`, 4.999).
+  scx refused the body as an application draws it (the shelf's part outside the column alone) for most picks from r 0.5 or 1 on, and from r 4 on for all but one edge at 5 in Prove. Of 214 lines measured on
+  1fd30f20f3 and with the cure, 127 are newly right, 31 right in both, 56 refused in both (44 of them past 5, 12 `geom_rib_trace` below), none lost, none wrong.
+- Three causes, each in the construction or its written bound, none a proof that Sample could go without:
+  1. **`blend_unbounded`: a bound too wide.** The shelf's wall is a net that is not closed; the round's cut runs past its end, so it is continued by far more than its own
+     length. Two cuts made on two such continuations were charged the rounding of both over the whole boxes (2.4e-6 at r 2, 3.3e-6 at r 4), past the approximation
+     tolerance. `NurbsSurface::extended_within_over` bounds it over the box the cut runs in: at a clamped end the only points that are off have basis functions that add up to at
+     most `p s` at the share `s` of the continuation. Every step rounds outward: a share under the normal range is not lost, zero is only the domain itself. `Grown::owed` asks that, and only where the whole box's bound would take a
+     traced cut past the tolerance: asked for every cut, it left one pair of a coil's chamfered groove undecided in Prove (`coil_groove_tip_chamfer` at 0.3, a cell of 6.7e-6), which the
+     wider record covers.
+  2. **`blend_strip`: two loops of the wall that touch.** At 5 the rail lies on the column's rim, and the rail is in a hole of the wall, the rim in its outer loop. `Insert::part`
+     parted a face only on two uses of one loop. `Insert::join_loops` first makes two loops that run back along each other one loop, their two edges one edge.
+     The uses are looked up by their ends turned round, each use and each pair compared charged once.
+  3. **`trace_undecided`: a crossing not read on a closed net.** At 5 the rail also runs onto the smooth line between two levels, the end of the column's closed net. The trace has that
+     net unrolled into three copies, and `leave::iso` read an edge as an iso line only on the face's own net. It now reads one that goes round the net on the copies too: across the
+     direction it was unrolled in they have the face's own parameters.
+- Measured at r 0.5, 1, 2, 4, 4.9 and 5, one, two and three levels, one edge, the two of a level or of a gap, and all: in the application's form, the column's seam at a crossing
+  or away from it, every one builds in both modes,
+  check clean, the volume within 2.2e-4 of the sum of the rounds. The three levels with all six at 5: 70703.301557 in Prove, 70703.301473 in Sample, 70703.301558 by the integral
+  (the pin 70703.293436). What one round adds is the integral over the shelf outside the column of `r - sqrt(2 r d - d^2)`, `d` the distance to the column's wall, worked out apart from the kernel.
+- Past 5 all are refused, as on the pin; the pin names the largest size, scx `blend_unrolled` (one side of a gap) or `trace_end_ball` (both sides). Not cured here.
+- **Not cured: both outlines whole, joined by the union, in Prove**: `geom_rib_trace`, the round's cut by the shelf's wall not certified, at every size. Sample builds them all. A
+  proof alone is missing.
+- **Not cured: the column too cut along the shelf's outline and joined again**, three levels at 5: `blend_via_setback` or `blend_corner`; one level builds in Sample. The pin refused that body where asked, at 2 and 5.
+- Tests: scx-blend `stacked_splines.rs`; `edit.rs` and `geom.rs` hold the narrower bound against the distance of two continuations. sampled: none new. retries: none.
+- slow-downs: `extended_within_over` builds up to three continuations for one bound, once a cut on a net run on past its end (`perf:` there); a closed net is unrolled again for an
+  edge on it that no other reading has a line for (`perf:` in `leave/iso.rs`). Neither is measured.
