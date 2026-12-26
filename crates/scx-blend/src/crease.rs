@@ -4774,6 +4774,9 @@ fn section(
                             at
                         }
                     }
+                    Err(e) if crate::carry_on::stops(e.kind()) => {
+                        return Err(crate::carry_on::stopped(e.kind(), cx));
+                    }
                     Err(_) => return Ok(Err(RollWhy::Section)),
                 }
             }

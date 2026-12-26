@@ -206,8 +206,12 @@ pub(crate) fn crease_trim(
         return Ok(None);
     };
     budget.charge(1)?;
-    let Ok(w) = boolean(&lofted.body, &slab, BooleanOp::Intersect, cx) else {
-        return Ok(None);
+    let w = match boolean(&lofted.body, &slab, BooleanOp::Intersect, cx) {
+        Ok(w) => w,
+        Err(e) if crate::carry_on::stops(e.kind()) => {
+            return Err(crate::carry_on::stopped(e.kind(), cx));
+        }
+        Err(_) => return Ok(None),
     };
     let w = w.body;
     let probe = middle;
@@ -233,8 +237,12 @@ pub(crate) fn crease_trim(
     };
     budget.charge(1)?;
     cx.stop.check()?;
-    let Ok(done) = crate::set_aside::cut(body, first.lead(), &w, cx) else {
-        return Ok(None);
+    let done = match crate::set_aside::cut(body, first.lead(), &w, cx) {
+        Ok(done) => done,
+        Err(e) if crate::carry_on::stops(e.kind()) => {
+            return Err(crate::carry_on::stopped(e.kind(), cx));
+        }
+        Err(_) => return Ok(None),
     };
     let done = done.ok_or_else(|| InsertError::InTheWay { edge: first.lead() })?;
     let (changes, rounds) = own(done.changes, &[(round, first.lead())]);
@@ -1077,8 +1085,12 @@ fn lofted(
     }
     cx.stop.check()?;
     budget.charge(1)?;
-    let Ok(lofted) = loft(&sections, &Loft::new().with_corners(corners.to_vec()), cx) else {
-        return Ok(None);
+    let lofted = match loft(&sections, &Loft::new().with_corners(corners.to_vec()), cx) {
+        Ok(lofted) => lofted,
+        Err(e) if crate::carry_on::stops(e.kind()) => {
+            return Err(crate::carry_on::stopped(e.kind(), cx));
+        }
+        Err(_) => return Ok(None),
     };
     Ok(Some((lofted, all, middle)))
 }

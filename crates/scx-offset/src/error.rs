@@ -995,6 +995,16 @@ impl OffsetError {
             && matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
     }
 
+    /// The offset's error where a step's error of `kind` is a stop or a spent budget; `None` for a
+    /// refusal or a defect of the step, which its caller reads.
+    pub(crate) const fn of_spent(kind: ErrorKind) -> Option<Self> {
+        match kind {
+            ErrorKind::Cancelled => Some(Self::Stopped),
+            ErrorKind::Exhausted => Some(Self::Exhausted),
+            _ => None,
+        }
+    }
+
     /// Whether this is a change of topology the join cannot follow: the routes that take
     /// another way past one ([`OffsetUnsupported::TopologyChanges`], or walls that touch)
     /// read it so.

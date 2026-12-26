@@ -466,8 +466,9 @@ pub(crate) fn by_section(
     let [piece] = pieces.as_slice() else {
         return Ok(None);
     };
-    let Ok(turned) = revolve(piece, &fr, Turn::Full, cx) else {
-        return Ok(None);
+    let turned = match revolve(piece, &fr, Turn::Full, cx) {
+        Ok(turned) => turned,
+        Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
     };
     // Each wall's lineage, by the segment it turns.
     let y = fr.y().as_vec();
@@ -542,8 +543,9 @@ fn by_prism_section(
         return Ok(None);
     };
     let span = Span::new(Length::from_mm(lo2), Length::from_mm(hi2));
-    let Ok(prism_made) = extrude(piece, &fr, span, cx) else {
-        return Ok(None);
+    let prism_made = match extrude(piece, &fr, span, cx) {
+        Ok(prism_made) => prism_made,
+        Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
     };
     // Each wall's lineage by the side it lies on; the caps by height.
     let (x, y, z) = (fr.x().as_vec(), fr.y().as_vec(), fr.z().as_vec());
@@ -818,8 +820,9 @@ fn section_regions(
     let Some(cut_frame) = Frame::new(at, z, x) else {
         return Ok(None);
     };
-    let Ok(cut) = section(body, &Surface::Plane(Plane::new(cut_frame)), cx) else {
-        return Ok(None);
+    let cut = match section(body, &Surface::Plane(Plane::new(cut_frame)), cx) {
+        Ok(cut) => cut,
+        Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
     };
     let report = cut.report;
     let mut regions = Vec::new();
