@@ -6380,7 +6380,7 @@ mod tests {
         let below = split_box([0.0, 10.0], [0.0, 4.0], [-1.0, 0.0], at);
         let top = below
             .faces()
-            .find(|f| f.bounding_box().unwrap().min.z > -0.5)
+            .find(|f| f.bounding_box().unwrap().min().z > -0.5)
             .unwrap()
             .id();
         let walls: Vec<_> = below
@@ -6404,7 +6404,7 @@ mod tests {
     fn solid_at(piece: &Brep, x: f64) -> scx_brep::RegionId {
         let holds = |f: &scx_brep::Face<'_>| {
             let b = f.bounding_box().unwrap();
-            b.min.x < x && x < b.max.x
+            b.min().x < x && x < b.max().x
         };
         piece
             .faces()
