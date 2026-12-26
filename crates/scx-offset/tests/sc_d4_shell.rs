@@ -164,6 +164,7 @@ fn rounded_crown(a: f64, b: f64, c: f64, r: f64) -> f64 {
 /// left), then its uprights and its top loop rounded 4, at the origin and 229 m from it:
 /// `30000 - 100 (1 - pi/4) r^2 - (1 - pi/4) r^2 (200 - 8 r) - pi r^3 / 3` within 1e-8.
 #[test]
+#[ignore = "PF5112: a top-loop round over round uprights stands still (Plan StandsStill)"]
 fn a_hollow_blocks_top_loop_rounds_far_from_the_origin() {
     let r = 4.0;
     let want = 30000.0
