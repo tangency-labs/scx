@@ -658,9 +658,8 @@ pub(crate) type OwnEdge<'a> = (&'a Curve, Extent1d, bool);
 ///
 /// The crossing lies on the curve that edge is a stretch of: on a plane the section of the cylinder,
 /// however the edge is written, and on any other support the edge's own line, circle or ellipse. All
-/// of the rail, with what it is known to, over the
-/// parameters that hold the crossing is proved behind the section of the edge at its far end, square
-/// to it there. Behind it a line has the ray, and a circle or an ellipse the arc, that runs back from
+/// of the rail, with what it is known to, over the parameters that hold the crossing is proved behind
+/// the section of the edge at its far end, square to it there. Behind it a line has the ray, and a circle or an ellipse the arc, that runs back from
 /// the far end along the edge and on past the blend's end, and nothing that goes on from the far end:
 /// so the crossing is on the edge, or on the cylinder carried on at the blend's own end. `false` where
 /// that is not proved: the parameters reach over the far end, the crossing is more than that arc back,
@@ -1073,7 +1072,7 @@ mod tests {
             Curve::Circle(Circle::new(flat, Length::from_mm(5.0), Sense::Forward).unwrap());
         let arc = Extent1d::new(0.0, 100.0_f64.to_radians()).unwrap();
         let ends = |degrees: f64| {
-            let (y, x) = degrees.to_radians().sin_cos();
+            let (y, x) = fmath::sin_cos(degrees.to_radians());
             let rail = [[3.0 * x, 3.0 * y], [7.0 * x, 7.0 * y]];
             ended(flat, rail, flat, (&circle, arc, true))
         };

@@ -168206,11 +168206,17 @@ A flat moved or replaced together with one round of an open run (the lid or a si
   off it at both, by halving: every piece on one side, or its distance from the axis changing one way. The leave's whole window is past the crossing, and a contact is no such leave.
   Then the end is the nearest crossing whichever way it is read, and `runout::crossing` finds it as before.
 - Two more conditions, from `side_edges`' tips too thin to cut (an arc 2.9925 long that a plane goes on from, rounded 3; row PF7049). The crossing is not past the far end of the edge the end
-  face has on the rail's support, and the other rail leaves onto the end face itself. Without the second the rail on the deep wall was ended on the arc while the other had run past it onto
-  the plane, and the round that is refused there by name was built.
+  face has on the rail's support (`ends_on_cylinder`), and the other rail leaves onto the end face itself. Without the second the rail on the deep wall was ended on the arc while the other
+  had run past it onto the plane, and the round that is refused there by name was built.
+- The far end (review 1319M). `crosses_once` gives the parameters that hold the crossing, narrowed on proved sides only. All of the rail over them, with its error, must be proved behind the
+  section of the edge at its far end, square to it there. What the cylinder's curve on the support has behind that section runs back along the edge and on past the blend's own end, so the
+  crossing is on the edge or on the end face carried on at this vertex. Where the parameters reach over the far end, or the crossing is further back than that, the leave stays an overflow.
+- On a plane support the curve is the plane's section of the cylinder, so an edge of any kind is taken, a spline too. On any other support the edge must be a line, a circle or an ellipse;
+  a spline edge there keeps the overflow.
 - Such a leave is kept in `Plan::beyond` as a net's is: it runs out only where the crease trim's reading refuses it (`runs_out_first`), so a blend the trim builds keeps its route.
 - Measured, six laws (2 1 2, 2 1.5 1, 1 1.5 2, 1 2 1, 0.6 1.2 0.4, 1.6 all along) by both kinds of round on the boss and in the pocket, 24 blends in Prove: before, 18 right and 6 refused,
   the first three laws on the boss; now 24 right, the 18 to the last digit printed. 2 1 2 by balls: 4465.425028 and 2758.543197, the integrals of the balls' envelope.
 - Not changed: an end face that is a cone, a ball or a torus, which the rail is not proved against; the leave stays an overflow there.
-- Tests: scx-blend `rolled_sections`, `end_sheet`'s own (once, in and out again, passing by, short of it, no further past it than the rail is known).
+- Tests: scx-blend `rolled_sections`, `end_sheet`'s own (once, in and out again, passing by, short of it, no further past it than the rail is known; past the far end of a line, near the
+  origin and 2^30 out, and of an arc of 100 degrees).
 - sampled: none new. retries: none. slow-downs: none; at such a leave one walk of the rail.
