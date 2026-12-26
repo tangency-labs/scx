@@ -6,6 +6,8 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_num::fmath::{asinh, cos, hypot, sin};
 
+use scx_step::Note;
+
 use super::*;
 
 /// The records of an area or a face drawn in the x, y plane of a [`Place`], from #100 on.
@@ -578,4 +580,69 @@ fn a_turn_in_degrees() {
         375.0 * PI,
         "a quarter",
     );
+}
+
+/// The ring 5 to 10 about y, `angle` round it, its axis' location `off` above the plane and its
+/// direction leaning out of that by the sine `lean`.
+fn beside_the_axis(off: f64, lean: f64, angle: f64) -> scx_step::Built {
+    let mut d = Draft::new(PLAIN);
+    let of = d.rectangle(5.0, [5.0, 20.0]);
+    let text = format!(
+        "{}{}#900=CARTESIAN_POINT('',(0.,0.,{off:?}));
+#901=DIRECTION('',(0.,1.,{lean:?}));
+#902=AXIS1_PLACEMENT('',#900,#901);
+#40={REVOLVED}('{NAME}',#{of},#902,{angle:?});",
+        PLAIN.records(),
+        d.text
+    );
+    let mut got = read(&part(Unit::Mm, "#40", &text));
+    assert!(got.unbuilt.is_empty(), "{:?}", got.unbuilt);
+    assert!(got.read.skipped.is_empty(), "{:?}", got.read.skipped);
+    got.built.remove(0)
+}
+
+/// An axis moved into the plane, and an angle made a whole turn, are said where they move the
+/// solid by more than the document tells apart, with how far; a smaller one is not.
+#[test]
+fn what_is_corrected_is_said() {
+    // The corner farthest from the axis' location is at (10, 20).
+    let reach = 500.0f64.sqrt();
+    for (off, lean, by) in [
+        (0.0, 0.0, None),
+        (1e-6, 0.0, None),
+        (5e-4, 0.0, Some(1e-3)),
+        (-5e-4, 0.0, Some(1e-3)),
+        (0.0, 5e-7, Some(2.0 * 5e-7 * reach)),
+        (5e-4, 5e-7, Some(1e-3 + 2.0 * 5e-7 * reach)),
+    ] {
+        let b = beside_the_axis(off, lean, FRAC_PI_2);
+        near(measure(&b.body).volume, 375.0 * PI, 375.0 * PI, "a quarter");
+        match (by, &b.notes[..]) {
+            (None, []) => {}
+            (Some(want), [Note::AxisIntoPlane { solid: 40, by }]) => {
+                near(*by, want, 1e-3, "moved by");
+            }
+            (_, notes) => panic!("{off}, {lean}: {notes:?}"),
+        }
+    }
+    for (short, said) in [(0.0, false), (1e-7, false), (5e-6, true), (-5e-6, true)] {
+        let b = beside_the_axis(0.0, 0.0, TAU - short);
+        near(measure(&b.body).volume, 1500.0 * PI, 1500.0 * PI, "whole");
+        assert_eq!(b.body.faces().count(), 4);
+        match &b.notes[..] {
+            [] => assert!(!said, "{short}"),
+            [
+                Note::TurnClosed {
+                    solid: 40,
+                    written,
+                    by,
+                },
+            ] => {
+                assert!(said, "{short}");
+                assert_eq!(*written, TAU - short);
+                near(*by, 10.0 * short.abs(), 1e-4, "slit");
+            }
+            notes => panic!("{short}: {notes:?}"),
+        }
+    }
 }

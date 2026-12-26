@@ -2056,16 +2056,17 @@ fn solid_sweeps() {
         };
         let turned =
             |angle: f64, units| solid(&format!("REVOLVED_{kind}_SOLID('',#7,#5,{angle:?})"), units);
-        for (angle, units, want) in [
-            (90.0, INCH_DEG, 90.0 * DEG),
-            (360.0, INCH_DEG, TAU),
-            (360.0, short, TAU),
-            (359.0, INCH_DEG, 359.0 * DEG),
+        for (angle, units, want, written) in [
+            (90.0, INCH_DEG, 90.0 * DEG, 90.0 * DEG),
+            (360.0, INCH_DEG, TAU, 360.0 * DEG),
+            (360.0, short, TAU, 360.0 * short.ang),
+            (359.0, INCH_DEG, 359.0 * DEG, 359.0 * DEG),
         ] {
             let want = Solid::Revolved {
                 swept,
                 axis,
                 angle: want,
+                written,
             };
             assert_eq!(turned(angle, units).unwrap(), want, "{angle}");
         }

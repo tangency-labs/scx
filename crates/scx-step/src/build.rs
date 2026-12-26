@@ -111,8 +111,12 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
 /// [`build`] on `work`.
 fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget) -> Result<Built> {
     if solids::is_constructed(ex, body.entity) {
-        let made = solids::build(ex, body, cx, work)?;
-        return finished(body, made, Assembled::default(), None, cx, work);
+        let (made, notes) = solids::build(ex, body, cx, work)?;
+        let parts = Assembled {
+            notes,
+            ..Assembled::default()
+        };
+        return finished(body, made, parts, None, cx, work);
     }
     uses::bounded(ex, body.entity, faces_of(body))?;
     if let Some(keep) = exterior_facets(ex, body, *cx.doc) {

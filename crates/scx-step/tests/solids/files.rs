@@ -101,6 +101,38 @@ fn a_mapped_item_places_it() {
     assert_eq!(at, [0.0, 10.0]);
 }
 
+/// A mirrored copy is the same body placed by a map that turns its sides over: the wedge's centre
+/// is on the other side of x = 0.
+#[test]
+fn a_mirrored_copy() {
+    let records = format!(
+        "{}#40=RIGHT_ANGULAR_WEDGE('',#30,10.,20.,30.,4.);
+#41=SHAPE_REPRESENTATION('',(#40),#14);
+#42=REPRESENTATION_MAP(#30,#41);
+#43=MAPPED_ITEM('',#42,#44);
+#44=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',#45,#46,#32,1.,#33);
+#45=DIRECTION('',(-1.,0.,0.));
+#46=DIRECTION('',(0.,1.,0.));",
+        PLAIN.records()
+    );
+    let got = read(&part(Unit::Mm, "#43", &records));
+    let ([b], [p]) = (&got.built[..], &got.read.products.placed[..]) else {
+        panic!("{:?}, {:?}", got.unbuilt, got.read.products.placed);
+    };
+    // The mean width at y: 10 - 6 y / 20. Its square's half over the volume is the centre in x.
+    let area = 140.0;
+    let x = (10.0 * 10.0 + 10.0 * 4.0 + 4.0 * 4.0) * 20.0 / 6.0 / area;
+    let y = 20.0 * 20.0 * (10.0 + 2.0 * 4.0) / 6.0 / area;
+    let own = measure(&b.body).centroid().unwrap();
+    let at = p.world.placed().unwrap().apply(own);
+    for (got, want) in [(own.x, x), (own.y, y), (own.z, 15.0)] {
+        near(got, want, 100.0, "its own");
+    }
+    for (got, want) in [(at.x, -x), (at.y, y), (at.z, 15.0)] {
+        near(got, want, 100.0, "mirrored");
+    }
+}
+
 /// The volume a file states of a part is compared with that of its solids, these among them.
 #[test]
 fn a_stated_volume_is_compared() {

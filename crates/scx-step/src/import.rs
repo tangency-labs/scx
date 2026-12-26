@@ -852,6 +852,26 @@ pub enum Note {
         /// The accuracy its gap recorded, mm.
         accuracy: f64,
     },
+    /// The axis a solid of revolution (a `REVOLVED_AREA_SOLID`, ...) turns its area about is a
+    /// little off the area's plane, as rounded coordinates put it: it was moved into the plane.
+    /// Said where that can move a point of the solid by more than the document's zone.
+    AxisIntoPlane {
+        /// The solid.
+        solid: u64,
+        /// The most a point of the solid is moved by it, mm.
+        by: f64,
+    },
+    /// The angle of a solid of revolution is a little off a whole turn, as a rounded degree puts
+    /// it: the solid is the whole turn, with no slit. Said where the slit, or the overlap, would
+    /// be wider than the document's zone.
+    TurnClosed {
+        /// The solid.
+        solid: u64,
+        /// The angle the file gives, in radians.
+        written: f64,
+        /// The widest that slit would be, mm.
+        by: f64,
+    },
     /// The face is narrower than the document's zone (a sliver, the pin's `slivers`): it is
     /// left out, its short edges' vertices made one and each pair of its long edges, certified
     /// within the zone of each other, made one edge, so the faces either side of it meet.

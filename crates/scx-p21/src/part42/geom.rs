@@ -548,6 +548,9 @@ pub enum Solid {
         axis: Axis1,
         /// `angle`: from above zero to 2π, exactly that for the whole turn.
         angle: f64,
+        /// `angle` as the file gives it: a hair from 2π where its rounded degree makes it so and
+        /// the whole turn is read, else the same.
+        written: f64,
     },
 }
 

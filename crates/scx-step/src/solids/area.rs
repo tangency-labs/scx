@@ -34,7 +34,7 @@ pub(crate) const MAX_LOOPS: usize = 2_000;
 const ALONG: f64 = 1e-9;
 
 /// The sine of the greatest angle between an axis and the plane it lies in: one of the file's
-/// rounded directions. How large the area may be for its angle is [`Area::holds_axis`]'s to say.
+/// rounded directions. How large the area may be for its angle is [`Area::off_plane`]'s to say.
 const LEANING: f64 = 1e-6;
 
 /// An area as the file gives it.
@@ -50,6 +50,15 @@ pub(crate) struct Area {
     /// the axis's point was (mm), and the sine of the angle between the two. Both zero for an area
     /// that is not turned.
     off: [f64; 2],
+}
+
+/// How far an area reaches from the axis it is turned about.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Reach {
+    /// From the axis (mm), at least as far as any point of it.
+    pub radius: f64,
+    /// From the axis's point (mm), as well.
+    pub far: f64,
 }
 
 /// The area `swept`, its plane a frame.
@@ -189,8 +198,8 @@ impl Area {
 
     /// The area in the frame whose y axis is `axis`, moved into the area's plane: its point no
     /// farther than `near` (mm), and leaning no more than a rounded direction. `None` for one
-    /// farther off. Whether it was moved no farther all along the area is
-    /// [`holds_axis`](Self::holds_axis)'s to say.
+    /// farther off. How far it was moved all along the area is [`off_plane`](Self::off_plane)'s to
+    /// say.
     pub(super) fn about(self, axis: &Axis1, near: f64) -> Option<Self> {
         let n = self.frame.z().as_vec();
         let along = axis
@@ -208,19 +217,37 @@ impl Area {
         Some(Self { frame, off, ..self })
     }
 
-    /// Whether the axis the area is turned about was within `near` (mm) of its plane as far from the
-    /// axis's point as `region`, the area's, reaches. No point of the solid is then farther than
-    /// twice `near` from where the axis as the file writes it has it.
-    pub(super) fn holds_axis(&self, region: &CurveRegion, near: f64) -> bool {
-        let [off, lean] = self.off;
-        let reach = |s: &Segment| {
-            let of = s.bounds()?;
-            let (a, b) = (of.min(), of.max());
-            Some(hypot(a.x.abs().max(b.x.abs()), a.y.abs().max(b.y.abs())))
+    /// How far `region`, the area's, reaches from the axis it is turned about: past any where that
+    /// is not known.
+    pub(super) fn reach(region: &CurveRegion) -> Reach {
+        let none = Reach {
+            radius: 0.0,
+            far: 0.0,
         };
-        let mut segments = region.region.outer().segments().iter();
-        // A reach that is not known is past any.
-        segments.all(|s| reach(s).is_some_and(|r| off + lean * r <= near))
+        let segments = region.region.outer().segments().iter();
+        segments.map(Segment::bounds).fold(none, |most, of| {
+            let (x, y) = of.map_or((f64::INFINITY, f64::INFINITY), |of| {
+                let (a, b) = (of.min(), of.max());
+                (a.x.abs().max(b.x.abs()), a.y.abs().max(b.y.abs()))
+            });
+            Reach {
+                radius: most.radius.max(x),
+                far: most.far.max(hypot(x, y)),
+            }
+        })
+    }
+
+    /// How far (mm) the axis was from the area's plane, at most, as far out as the area reaches. No
+    /// point of the solid is farther than twice that from where the axis as the file writes it has
+    /// it.
+    pub(super) fn off_plane(&self, reach: Reach) -> f64 {
+        let [off, lean] = self.off;
+        // An axis in the plane is in it however far the area reaches.
+        if lean > 0.0 {
+            off + lean * reach.far
+        } else {
+            off
+        }
     }
 
     /// The region of the area's plane, on what is left of `work`.

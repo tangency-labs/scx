@@ -37,7 +37,7 @@ use scx_planar::CurveRegion;
 
 use crate::curves::near;
 use crate::geom::{default_ref, frame};
-use crate::import::BuildError;
+use crate::import::{BuildError, Note};
 use crate::units::Resolved;
 use crate::{ImportedBody, ShellPlan, SolidOrSheet};
 use area::Area;
@@ -55,8 +55,9 @@ enum Plan {
     Primitive(Primitive),
     /// The area moved so far.
     Extruded(Area, Vec3),
-    /// The area turned by an angle about the y axis of its frame.
-    Revolved(Area, f64),
+    /// The area turned about the y axis of its frame, by an angle; and that as the file gives it
+    /// ([`Solid::Revolved`]).
+    Revolved(Area, f64, f64),
 }
 
 /// A primitive as its constructor takes it.
@@ -144,11 +145,16 @@ fn read(ex: &Exchange, id: u64, context: &Resolved) -> Result<Plan, P21Error> {
             let by = by.ok_or_else(|| invalid(InvalidValue::SolidDirection))?;
             return Ok(Plan::Extruded(area, by));
         }
-        Solid::Revolved { swept, axis, angle } => {
+        Solid::Revolved {
+            swept,
+            axis,
+            angle,
+            written,
+        } => {
             let area = area::read(ex, swept, &mut reader).map_err(|e| e.within(id))?;
             let about = area.about(&axis, near(context));
             let area = about.ok_or_else(|| invalid(InvalidValue::SolidAxis))?;
-            return Ok(Plan::Revolved(area, angle));
+            return Ok(Plan::Revolved(area, angle, written));
         }
         _ => {
             let why = EntityCause::WrongType {
@@ -175,12 +181,13 @@ pub(crate) fn plan(
     read(ex, id, context).map(|_| (SolidOrSheet::Solid, Vec::new()))
 }
 
-/// The body of `body`, a solid given by its construction, on what is left of `work`.
+/// The body of `body`, a solid given by its construction, on what is left of `work`, and what of
+/// it is not as the file has it.
 ///
 /// # Errors
 ///
 /// [`BuildError::Malformed`] as [`read()`], and for an axis that leaves the plane along an area as
-/// large as the one it turns ([`Area::holds_axis`]); the faults of the curves round a swept area and
+/// large as the one it turns ([`Area::off_plane`]); the faults of the curves round a swept area and
 /// of that ([`Area::region`]); and [`BuildError::Solid`] with the constructor's refusal: a size within
 /// the document's resolution, an area on both sides of the axis it turns about.
 pub(crate) fn build(
@@ -188,25 +195,39 @@ pub(crate) fn build(
     body: &ImportedBody,
     cx: &mut Cx<'_>,
     work: &mut Budget,
-) -> Result<Brep, BuildError> {
+) -> Result<(Brep, Vec<Note>), BuildError> {
     let plan = read(ex, body.entity, &body.context)?;
-    let context = &body.context;
+    let (context, mut notes) = (&body.context, Vec::new());
     let made = match plan {
         Plan::Primitive(of) => cx.metered(work, |cx| primitive(of, cx)),
         Plan::Extruded(area, by) => {
             let region = area.region(ex, context, cx, work)?;
             cx.metered(work, |cx| extruded(&region, &area.frame, by, cx))
         }
-        Plan::Revolved(area, angle) => {
+        Plan::Revolved(area, angle, written) => {
             let region = area.region(ex, context, cx, work)?;
-            if !area.holds_axis(&region, near(context)) {
+            let reach = Area::reach(&region);
+            let off = area.off_plane(reach);
+            if off.is_nan() || off > near(context) {
                 let why = EntityCause::Invalid(InvalidValue::SolidAxis);
                 return Err(P21Error::entity(body.entity, why).into());
+            }
+            // What cannot move a point by more than the zone is no difference in the document.
+            let (solid, zone) = (body.entity, cx.doc.resolution().zone().mm());
+            // At half a turn a point is twice as far from its place as the axis was from its own.
+            let by = 2.0 * off;
+            if by > zone {
+                notes.push(Note::AxisIntoPlane { solid, by });
+            }
+            let slit = (angle - written).abs();
+            let by = if slit > 0.0 { slit * reach.radius } else { 0.0 };
+            if by > zone {
+                notes.push(Note::TurnClosed { solid, written, by });
             }
             cx.metered(work, |cx| revolved(&region, &area.frame, angle, cx))
         }
     };
-    made.map_err(|cause| {
+    made.map(|made| (made, notes)).map_err(|cause| {
         if cause.kind() == ErrorKind::Cancelled {
             return BuildError::Cancelled;
         }

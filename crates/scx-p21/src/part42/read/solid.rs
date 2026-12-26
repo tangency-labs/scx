@@ -103,15 +103,15 @@ impl Reader<'_> {
             }),
             // (name, swept_area or swept_face, axis, angle)
             name @ ("REVOLVED_AREA_SOLID" | "REVOLVED_FACE_SOLID") => {
-                let mut angle = self.angle(f, 3)?;
-                if (angle - TAU).abs() <= WHOLE_TURN {
-                    angle = TAU;
-                }
+                let written = self.angle(f, 3)?;
+                let whole = (written - TAU).abs() <= WHOLE_TURN;
+                let angle = if whole { TAU } else { written };
                 if !(angle > 0.0 && angle <= TAU) {
                     return invalid(id, InvalidValue::SolidTurn);
                 }
                 Ok(Solid::Revolved {
                     angle,
+                    written,
                     axis: self.axis1(f.reference(2)?).map_err(|e| e.within(id))?,
                     swept: swept(name, f.reference(1)?),
                 })
