@@ -1694,6 +1694,36 @@ fn section_controls(
 
 // ------------------------------------------------------------------- the series solve
 
+/// The direction of a cylinder's normal at the foot. The u partial
+/// is a positive multiple of c Y - s X, and the v partial is Z, with
+/// the cylinder sense included. Cancel the positive speed before
+/// normalising, retaining the actual rounded frame in the cross.
+struct CylinderSeries {
+    c: Ser,
+    s: Ser,
+    a: Vec3<Ivl>,
+    b: Vec3<Ivl>,
+    nn: Ser,
+}
+
+fn cylinder_series(k: &crate::Cylinder, home: Home, u: Ser) -> CylinderSeries {
+    let arc = k.arcs();
+    let piece = arc.piece(home.at.x, Approach::Above);
+    let (c, s) = arc.cos_sin(u, piece);
+    let (cm, sm) = arc.cos_sin(Ivl::from(u.value().mid()), piece);
+    let f = k.axes();
+    let [x, y, z] = [f.x, f.y, f.z].map(|a| a.map(Ivl::from));
+    let (a, b) = (y.cross(z), z.cross(x));
+    let (one, two) = (Ivl::from(1.0), Ivl::from(2.0));
+    // The arc rotates a fixed pair by a unit pair. Its squared
+    // length is constant. Only the frame errors vary with angle.
+    let nn = Ser::constant(cm.sqr() + sm.sqr())
+        + Ser::constant(a.dot(a) - one) * c * c
+        + Ser::constant(b.dot(b) - one) * s * s
+        + Ser::constant(two * a.dot(b)) * c * s;
+    CylinderSeries { c, s, a, b, nn }
+}
+
 /// Point and signed unit normal on a support, as series at the foot's `u`, `v`.
 /// The box must stay in the home piece, also on a corrected wall.
 fn foot_series(s: &super::Support, home: Home, u: Ser, v: Ser) -> Option<(Vec3<Ser>, Vec3<Ser>)> {
@@ -1724,7 +1754,13 @@ fn foot_series(s: &super::Support, home: Home, u: Ser, v: Ser) -> Option<(Vec3<S
                 normal.map(|d| Ser::constant(d).to_order(order)),
             ));
         }
-        Surface::Cylinder(k) => k.eval(du, dv, near).to_array(),
+        Surface::Cylinder(k) => {
+            let CylinderSeries { c, s, a, b, nn } = cylinder_series(k, home, u);
+            let p = k.axes().at_in((c, s), Ser::lift(k.radius().mm()), v);
+            let n = a.map(Ser::constant) * c + b.map(Ser::constant) * s;
+            let normal = n * (Ser::lift(sign) / nn.sqrt());
+            return Some((p.to_vec(), normal.map(|d| d.to_order(v.order()))));
+        }
         Surface::Cone(k) => k.eval(du, dv, near).to_array(),
         Surface::Sphere(k) => k.eval(du, dv, near).to_array(),
         Surface::Torus(k) => k.eval(du, dv, near).to_array(),
@@ -1866,18 +1902,9 @@ fn offset_series(s: &super::Support, home: Home, u: Ser, v: Ser, r: Ser) -> Opti
     if sign * k.sense().sign() >= 0.0 {
         return None;
     }
-    let arc = k.arcs();
-    let piece = arc.piece(home.at.x, Approach::Above);
-    let (c, s) = arc.cos_sin(u, piece);
-    let (cm, sm) = arc.cos_sin(Ivl::from(u.value().mid()), piece);
+    let CylinderSeries { c, s, a, b, nn } = cylinder_series(k, home, u);
     let f = k.axes();
     let [x, y, z] = [f.x, f.y, f.z].map(|a| a.map(Ivl::from));
-    let (a, b) = (y.cross(z), z.cross(x));
-    let (one, two) = (Ivl::from(1.0), Ivl::from(2.0));
-    let nn = Ser::constant(cm.sqr() + sm.sqr())
-        + Ser::constant(a.dot(a) - one) * c * c
-        + Ser::constant(b.dot(b) - one) * s * s
-        + Ser::constant(two * a.dot(b)) * c * s;
     let along = Ser::lift(sign) * r / nn.sqrt();
     let radius = Ser::lift(k.radius().mm());
     let axis = |of: Vec3<Ivl>, n: Vec3<Ivl>| {

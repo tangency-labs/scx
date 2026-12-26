@@ -58,6 +58,56 @@ fn edge_rail() -> Curve2 {
 }
 
 #[test]
+fn cylinder_foot_normals_follow_the_angle_at_every_order() {
+    use super::{Home, K, Ser, foot_series};
+
+    for z in [Vec3::new(0., 0., 1.), Vec3::new(2., -3., 4.)] {
+        let frame = frame(Point3::new(5., -3., 7.), z);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let cylinder = Cylinder::new(frame, mm(2.), sense).unwrap();
+            for side in [Side::Front, Side::Back] {
+                let support =
+                    Support::new(Arc::new(Surface::Cylinder(cylinder)), side, edge_rail());
+                for t in [-1.5, 0.5, 4., 7., 11.] {
+                    let home = Home {
+                        at: Point2::new(t, 0.),
+                        sides: ABOVE,
+                        on_line: [false; 2],
+                    };
+                    let mut co = [Ivl::from(0.); K];
+                    co[0] = Ivl::new(t - 0.001, t + 0.001);
+                    co[1] = Ivl::from(1.);
+                    let u = Ser::of(co);
+                    for order in 1..=K {
+                        let v = Ser::of([Ivl::new(-1., 1.); K]).to_order(order);
+                        let (p, m) = foot_series(&support, home, u, v).unwrap();
+                        assert_eq!(p, cylinder.eval(u, v, home.at).to_vec());
+                        for at in [co[0].lo, t, co[0].hi] {
+                            let arc = cylinder.arcs().trig::<K>(at, Approach::Above);
+                            let mut fact = 1.;
+                            for j in 0..order {
+                                let (c, s) = arc.nth(j);
+                                let radial = frame.x().as_vec() * c + frame.y().as_vec() * s;
+                                let want = radial * (sense.sign() * side.sign() / fact);
+                                for (x, y) in m.to_array().into_iter().zip(want.to_array()) {
+                                    assert_eq!(x.order(), order);
+                                    let range = x.at(j);
+                                    assert!(
+                                        range.is_finite() && range.lo <= y && y <= range.hi,
+                                        "{sense:?} {side:?} {t} {at} {j}: {range:?} vs {y}"
+                                    );
+                                }
+                                fact *= (j + 1) as f64;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_plane_foot_has_a_constant_signed_normal_at_every_order() {
     use super::{Home, K, Ser, foot_series};
 
