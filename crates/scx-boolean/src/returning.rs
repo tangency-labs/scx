@@ -19,14 +19,15 @@
 use scx_brep::{Edge, EdgeShape, Face};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Resolution;
 use scx_num::vector3d::Point3;
-use scx_surface::{Contact, CurveSurfaceHit, GapError, Short, Surface};
+use scx_surface::{Aim, Contact, CurveSurfaceHit, GapError, Short, Surface, point_curve_gap};
 
 use crate::error::BooleanError;
 use crate::faceface::{held_by_ends, stays_within, top_speed};
-use crate::geom::{Operands, Side, edge_foot};
+use crate::geom::{Operands, Side, recorded};
 
 /// The place on the edge, its parameter and its point, and whether it is a crossing.
 type Place = (f64, Point3, bool);
@@ -37,9 +38,9 @@ type Place = (f64, Point3, bool);
 ///
 /// # Errors
 ///
-/// [`BooleanError::Cancelled`], and as [`edge_foot`].
+/// [`BooleanError::Cancelled`] and [`BooleanError::Exhausted`] from the searches.
 // perf: nothing without a touch at an end and a crossing of a NURBS edge; with two crossings one gap
-// search, and one foot on each edge of the face whose box comes near.
+// search, and one distance from each edge of the face whose box comes near.
 pub(crate) fn one_touch(
     ops: Operands<'_>,
     ed: Edge<'_>,
@@ -104,7 +105,7 @@ pub(crate) fn one_touch(
 ///
 /// # Errors
 ///
-/// [`BooleanError::Cancelled`].
+/// [`BooleanError::Cancelled`] and [`BooleanError::Exhausted`] from the search.
 // perf: nothing without a touch at an end of a NURBS edge; there one gap search per crossing of the run,
 // and one more past it.
 pub(crate) fn past_touch(
@@ -161,8 +162,32 @@ pub(crate) fn past_touch(
     Ok(hits)
 }
 
-/// Whether `curve` over `run` is proved within `reach` of `surface`. A search left open is no proof: the
-/// crossings it was asked for stand.
+/// A gap search that ended without its bracket: the caller's stop and budget end the operation; any
+/// other end is no proof either way.
+///
+/// # Errors
+///
+/// [`BooleanError::Cancelled`] and [`BooleanError::Exhausted`].
+pub(crate) const fn unproved(e: &GapError) -> Result<(), BooleanError> {
+    match *e {
+        GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        } => Err(BooleanError::Cancelled),
+        GapError::Undecided {
+            why: Short::Exhausted(x),
+            ..
+        } => Err(BooleanError::of_budget(x)),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `curve` over `run` is proved within `reach` of `surface`. A search the working precision
+/// leaves open is no proof: the crossings it was asked for stand.
+///
+/// # Errors
+///
+/// As [`unproved`].
 fn proved(
     curve: &Curve,
     run: Extent1d,
@@ -172,17 +197,18 @@ fn proved(
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
     match stays_within(curve, &run, surface, reach, budget, stop) {
-        Err(GapError::Undecided {
-            why: Short::Stopped,
-            ..
-        }) => Err(BooleanError::Cancelled),
-        within => Ok(within.is_ok_and(|w| w)),
+        Ok(within) => Ok(within),
+        Err(e) => unproved(&e).map(|()| false),
     }
 }
 
 /// Whether `curve` over `run`, whose end `p` is on the face `fc` or on its rim, is proved within `reach`
-/// of its surface with no edge or vertex of the face within `reach` of the run, seams aside: the ball
-/// about `p` that holds the run, wider by the reach, holds none.
+/// of its surface and the face's rim, seams aside, proved clear of it ([`clear_of`]): the ball about `p`
+/// that holds the run, wider by the reach, holds none.
+///
+/// # Errors
+///
+/// As [`unproved`].
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn lies_on(
     ops: Operands<'_>,
@@ -201,21 +227,54 @@ fn lies_on(
     let id = fc.id();
     for u in fc.uses() {
         let rim = u.edge();
-        if rim.fins().filter(|f| f.face == id).count() >= 2 {
-            continue;
-        }
-        let ends = rim.ends().into_iter();
-        if ends
-            .filter_map(|v| ops.of(side).vertex(v))
-            .any(|v| v.point().distance(p) <= ball)
-        {
-            return Ok(false);
-        }
-        let near = rim.bounding_box().is_none_or(|b| b.contains_point(p, ball));
-        if near && edge_foot(rim, side, p, ball, budget, stop)?.is_some_and(|f| f.distance <= ball)
+        if rim.fins().filter(|f| f.face == id).count() < 2
+            && !clear_of(ops, side, rim, (p, ball), budget, stop)?
         {
             return Ok(false);
         }
     }
     proved(curve, run, fc.surface(), reach, budget, stop)
 }
+
+/// Whether the edge `rim` of `side` and its end vertices are proved farther than `ball` from `p`, each
+/// past its own record: the box of the edge apart from the ball, else the least distance of the curve
+/// over its trim, its ends included. The curve's end is asked apart from its vertex, as the two may stand
+/// a record apart. A distance left open is not clear.
+///
+/// # Errors
+///
+/// As [`unproved`].
+// perf: two distances, and for an edge whose box comes near one search
+fn clear_of(
+    ops: Operands<'_>,
+    side: Side,
+    rim: Edge<'_>,
+    (p, ball): (Point3, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let slack = |r: Option<&Recorded>| recorded(r).map_or(0.0, |a| a.length().mm());
+    for v in rim.ends() {
+        let far = |v: scx_brep::Vertex<'_>| v.point().distance(p) > ball + slack(v.accuracy());
+        if !ops.of(side).vertex(v).is_some_and(far) {
+            return Ok(false);
+        }
+    }
+    let EdgeShape::Curve { curve, interval } = rim.shape() else {
+        return Ok(true);
+    };
+    if rim
+        .bounding_box()
+        .is_some_and(|b| !b.contains_point(p, ball))
+    {
+        return Ok(true);
+    }
+    let within = ball + slack(rim.accuracy());
+    match point_curve_gap(p, curve, interval, Aim::near(within), budget, stop) {
+        Ok(gap) => Ok(gap.exceeds(within) == Some(true)),
+        Err(e) => unproved(&e).map(|()| false),
+    }
+}
+
+#[cfg(test)]
+mod tests;

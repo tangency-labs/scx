@@ -12492,9 +12492,9 @@ fn crosses_between(crossings: &[Point3], [p, q]: [Point3; 2], ops: Operands<'_>)
 ///
 /// # Errors
 ///
-/// [`BooleanError::Cancelled`].
+/// As [`unproved`](crate::returning::unproved).
 // perf: one curve-curve gap search per such section, only for a window on the face's boundary
-fn section_follows(
+pub(crate) fn section_follows(
     own: &[Section],
     ends: [usize; 2],
     curve: &Curve,
@@ -12504,15 +12504,12 @@ fn section_follows(
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
     for s in own.iter().filter(|s| between(s, ends)) {
-        let aim = Aim::Against(reach);
+        let aim = Aim::near(reach);
         match scx_surface::curve_curve_gap(&s.curve, &s.t, curve, &over, aim, budget, stop) {
             Ok(gap) if gap.exceeds(reach) == Some(false) => return Ok(true),
-            Err(GapError::Undecided {
-                why: Short::Stopped,
-                ..
-            }) => return Err(BooleanError::Cancelled),
             // not proved to follow it: the section stands as it was traced
-            _ => {}
+            Ok(_) => {}
+            Err(e) => crate::returning::unproved(&e)?,
         }
     }
     Ok(false)
