@@ -1929,17 +1929,42 @@ pub struct Translated {
 ///
 /// # Errors
 ///
-/// [`IgesError::Exchange`] when the writer refuses an instance; a malformed or over-limit
-/// assembly structure (before any geometry is read); otherwise the first entity skipped, or
-/// [`IgesError::NoGeometry`], when nothing reads.
+/// [`IgesError::UnresolvedUnit`] when the file gives no known scale (retry with
+/// [`to_step_with_scale`]); [`IgesError::Exchange`] when the writer refuses an instance; a
+/// malformed or over-limit assembly structure (before any geometry is read); otherwise the
+/// first entity skipped, or [`IgesError::NoGeometry`], when nothing reads.
 pub fn to_step(f: &File) -> Result<Translated, IgesError> {
-    let tol = (f.global.resolution * f.global.unit_mm)
-        .clamp(1e-6, 0.05)
-        .max(1e-5);
+    convert(f, None)
+}
+
+/// Like [`to_step`], supplying millimetres per model unit when the file's scale is unknown.
+/// A recognised unit takes precedence. The file stays in its original units.
+///
+/// # Errors
+///
+/// [`IgesError::InvalidUnitScale`] for a non-positive or non-finite scale. Otherwise as
+/// [`to_step`], except that the supplied scale resolves [`IgesError::UnresolvedUnit`].
+pub fn to_step_with_scale(f: &File, mm_per_unit: f64) -> Result<Translated, IgesError> {
+    if !mm_per_unit.is_finite() || mm_per_unit <= 0.0 {
+        return Err(IgesError::InvalidUnitScale);
+    }
+    convert(f, Some(mm_per_unit))
+}
+
+fn convert(f: &File, fallback: Option<f64>) -> Result<Translated, IgesError> {
+    let unit = f
+        .global
+        .unit_mm()
+        .or(fallback)
+        .ok_or_else(|| IgesError::UnresolvedUnit {
+            flag: f.global.unit_flag.clone(),
+            name: f.global.unit_name.clone(),
+        })?;
+    let tol = (f.global.resolution * unit).clamp(1e-6, 0.05).max(1e-5);
     let tol = if tol.is_finite() { tol } else { 1e-5 };
     let mut t = Tr {
         f,
-        unit: f.global.unit_mm,
+        unit,
         tol,
         skipped: Vec::new(),
         surf_cache: BTreeMap::new(),

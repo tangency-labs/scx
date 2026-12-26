@@ -15,8 +15,11 @@
 //!   [`scx_step::ClosedModels`] says) keep their topology;
 //!   trimmed surfaces (144, 143, bare 128) are sewn into shells.
 //!
-//! Every malformed input is a typed [`IgesError`] naming its directory entry or line; nothing
-//! panics on bad input, and the output depends on nothing but the input.
+//! [`read`] keeps the units flag and name. If [`to_step`] cannot resolve them, retry with
+//! [`to_step_with_scale`] and a known number of millimetres per unit.
+//!
+//! A malformed input gives a typed [`IgesError`] naming the fields, directory entry or line
+//! at fault. Nothing panics on bad input, and the output depends on nothing but the input.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
@@ -28,5 +31,5 @@ mod write;
 
 pub use error::{IgesError, Malformed};
 pub use file::{Entity, File, Global, MAX_IGES_BYTES, read};
-pub use to_step::{MAX_TRIM_GAP, Translated, import, to_step};
+pub use to_step::{MAX_TRIM_GAP, Translated, import, to_step, to_step_with_scale};
 pub use write::{Body, WriteOptions, Written, write_bodies};

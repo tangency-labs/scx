@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! Why a file is not read or a body not written: one typed cause, each naming its line or
-//! directory entry.
+//! Why a file is not read or a body not written: one typed cause naming the fields, line or
+//! directory entry at fault.
 
 use std::fmt;
 
@@ -119,6 +119,15 @@ pub enum IgesError {
         /// What is wrong.
         what: Malformed,
     },
+    /// The global section gives no usable scale for lengths or resolution.
+    UnresolvedUnit {
+        /// The units flag (field 14), kept as text even if it is not a number.
+        flag: String,
+        /// The decoded units name (field 15).
+        name: String,
+    },
+    /// The caller's scale in millimetres per unit is not finite and positive.
+    InvalidUnitScale,
     /// An entity's data is malformed.
     Entity {
         /// Its directory entry's sequence number (odd, from 1).
@@ -154,9 +163,12 @@ impl IgesError {
     #[must_use]
     pub fn kind(&self) -> ErrorKind {
         match self {
-            Self::Nothing | Self::Line { .. } | Self::Entity { .. } | Self::NoGeometry => {
-                ErrorKind::Refused
-            }
+            Self::Nothing
+            | Self::Line { .. }
+            | Self::UnresolvedUnit { .. }
+            | Self::InvalidUnitScale
+            | Self::Entity { .. }
+            | Self::NoGeometry => ErrorKind::Refused,
             Self::Body { cause, .. } => cause.kind(),
             Self::Unsupported { .. } => ErrorKind::Unsupported,
             Self::TooLarge { .. } | Self::Limit { .. } => ErrorKind::Exhausted,
@@ -173,6 +185,8 @@ impl IgesError {
             Self::Body { cause, .. } => cause.name(),
             Self::TooLarge { .. } => "iges_too_large",
             Self::Line { what, .. } | Self::Entity { what, .. } => what.name(),
+            Self::UnresolvedUnit { .. } => "iges_unresolved_unit",
+            Self::InvalidUnitScale => "iges_invalid_unit_scale",
             Self::Unsupported { .. } => "iges_unsupported",
             Self::Limit { .. } => "iges_limit",
             Self::NoGeometry => "iges_no_geometry",
@@ -196,6 +210,15 @@ impl fmt::Display for IgesError {
                 write!(f, "the file is {bytes} bytes, over the {limit}-byte limit")
             }
             Self::Line { line, what } => write!(f, "line {line}: {}", what.describe()),
+            Self::UnresolvedUnit { flag, name } => write!(
+                f,
+                "cannot resolve IGES length unit '{}' with flag '{}'",
+                name.escape_default(),
+                flag.escape_default()
+            ),
+            Self::InvalidUnitScale => {
+                f.write_str("millimetres per unit must be finite and positive")
+            }
             Self::Entity { de, typ, what } => {
                 write!(f, "entity {typ} at D{de}: {}", what.describe())
             }
@@ -240,6 +263,8 @@ impl scx_brep::Located for IgesError {
             Self::Nothing
             | Self::TooLarge { .. }
             | Self::Line { .. }
+            | Self::UnresolvedUnit { .. }
+            | Self::InvalidUnitScale
             | Self::Entity { .. }
             | Self::Unsupported { .. }
             | Self::Limit { .. }
