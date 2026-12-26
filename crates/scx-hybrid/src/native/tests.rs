@@ -908,3 +908,57 @@ fn a_torus_foot_on_the_first_meridian_cannot_beat_a_nearer_plane() -> Result<(),
     );
     Ok(())
 }
+
+#[test]
+fn a_conical_seam_cannot_hide_the_nearer_cap() -> Result<(), Error> {
+    use scx_surface::Surface;
+    let doc = Document::default();
+    let made = scx_make::cone(
+        &Frame::WORLD,
+        [Length::from_mm(4.), Length::from_mm(3.)],
+        Length::from_mm(5.),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let solid = BrepSolid::metered_only(made.body)?;
+    let wall = solid
+        .body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cone(_)))
+        .ok_or(Error::Defect)?;
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let p = Point3::new(0., 0., 2.);
+    let foot = face_uv(&solid.body, wall.id(), p, &mut work, &stop).map_err(query_error)?;
+    assert_eq!(foot.side, Some(UvSide::Near));
+    let mut used = Budget::unlimited();
+    assert_eq!(solid.query(p.to_array(), &mut used, &stop)?, -2.);
+    let run = |n| solid.query(p.to_array(), &mut Budget::new(n), &stop);
+    assert_eq!(run(used.used()), Ok(-2.));
+    assert_eq!(run(used.used() - 1), Err(Error::Limit));
+    stop.set();
+    assert_eq!(run(used.used()), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn the_cone_bound_includes_the_opposite_nappe() -> Result<(), Error> {
+    use scx_num::frame::Sense;
+    for sign in [-1., 1.] {
+        let c = scx_surface::Cone::new(
+            Frame::WORLD,
+            Length::from_mm(3.),
+            sign * core::f64::consts::FRAC_PI_4,
+            Sense::Reversed,
+        )
+        .map_err(|_| Error::Invalid)?;
+        let ask = |p| support::cone(&c, p, &mut Budget::unlimited(), &Stop::new());
+        let gap = ask(Point3::new(0., 0., -sign))?;
+        assert!(gap.mig() <= 4. / hypot(1., c.slope()));
+        assert!(gap.mig() > 2.82);
+        let reflected = Point3::new(2., 0., 5. / c.slope());
+        assert!(ask(reflected)?.mig() < 1e-13);
+        assert!(ask(c.pole().point)?.mig() < 1e-13);
+    }
+    Ok(())
+}
