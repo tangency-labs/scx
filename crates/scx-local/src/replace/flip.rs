@@ -224,11 +224,25 @@ fn two_ovals(ring: &Torus, wall: Stored, tol: f64) -> bool {
     near.hi < reach.lo
 }
 
-/// The lid, square to the ring's axis, touches the ring along a circle: its height over the
-/// ring's centre is the tube's radius, to `tol` over the whole enclosure.
+/// The lid, square to the ring's axis, touches the ring along a circle: the whole upper or the
+/// whole lower circle `O +- r z + R e` of the ring lies within `tol` of it.
+///
+/// Along the lid's unit normal `m` a point of that circle stands off by the circle's centre's
+/// own distance and `R (e . m)`, which over the turn of `e` reaches `R |z x m|`: a lean too small
+/// to see at the centre counts by the ring's radius.
 fn rests(ring: &Torus, lid: Stored, tol: f64) -> bool {
+    let (Some(z), Some(m)) = (
+        ring.frame().z().map(Ivl::from).unit(),
+        lid.1.map(Ivl::from).unit(),
+    ) else {
+        return false;
+    };
     let h = stands(ring.frame().origin(), lid);
-    (Ivl::new(h.mig(), h.mag()) - Ivl::from(ring.minor().mm())).mag() <= tol
+    let lean = Ivl::from(ring.major().mm()) * z.cross(m).norm();
+    let rise = Ivl::from(ring.minor().mm()) * z.dot(m);
+    [h + rise, h - rise]
+        .iter()
+        .any(|centre| (Ivl::from(centre.mag()) + lean).hi <= tol)
 }
 
 /// How far `x` lies to one side of the plane through the ring's axis and the wall's normal,
@@ -1034,5 +1048,38 @@ mod tests {
         let n = Vec3::new(0.0, 0.6, 0.8);
         let far = (Point3::new(0.0, -4e15, 3e15), n);
         assert!(!rests(&ring, far, 2e-5));
+    }
+
+    /// A lid through the top of a ring of 2^31 that leans by 2^-46 stands 3.05e-5 off the circle
+    /// where it should rest, on one side out and on the other in: seen from the ring's centre it
+    /// is right. The parallel lid rests, on the upper circle and on the lower one.
+    #[test]
+    fn a_lean_of_the_lid_counts_by_the_rings_radius() {
+        let major = 2_147_483_648.0;
+        let ring = |major: f64| {
+            let (r, t) = (Length::from_mm(major), Length::from_mm(1.0));
+            Torus::new(Frame::WORLD, r, t, Sense::Forward).unwrap()
+        };
+        let lean = 1.0 / 70_368_744_177_664.0;
+        for top in [1.0, -1.0] {
+            let at = Point3::new(0.0, 0.0, top);
+            for y in [lean, -lean] {
+                let lid = (at, Vec3::new(0.0, y, 1.0));
+                let off = stands(Point3::new(0.0, major, top), lid);
+                assert!(off.mig() > 3.0e-5 && off.mag() < 3.1e-5, "{off:?}");
+                assert!(!rests(&ring(major), lid, 2e-5));
+                // The same lean across a ring of 10 is nothing.
+                assert!(rests(&ring(10.0), lid, 2e-5));
+            }
+            for z in [Vec3::Z, -Vec3::Z] {
+                assert!(rests(&ring(major), (at, z), 2e-5));
+            }
+        }
+        // Through the ring's centre plane it rests on neither.
+        assert!(!rests(
+            &ring(10.0),
+            (Point3::new(0.0, 0.0, 0.0), Vec3::Z),
+            2e-5
+        ));
     }
 }
