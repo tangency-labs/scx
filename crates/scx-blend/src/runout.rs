@@ -2368,6 +2368,8 @@ fn carried_on(face: scx_brep::Face<'_>) -> Option<(Surface, Extent2d)> {
         x.max() + x.length(),
         y.max() + y.length(),
     )?;
+    // a net's pole is not passed (row PF9540)
+    let to = scx_surface::short_of_poles(fs, to);
     let e = scx_surface::extend(fs, to).ok()?;
     Some((e.surface, to))
 }

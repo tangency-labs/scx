@@ -9,6 +9,7 @@ use scx_p21::exchange::{Instance, Param, Record as P21Record};
 
 use super::check::fit_class;
 use super::{E, Out, PmiCause, R, WriteError, affected, logical, r, real, refs, s};
+use crate::nets::PmiEntity;
 use crate::pmi::{
     AngleSide, Bound, Dimension, DimensionModifier, Format, Formats, Limits, MAX_NOTES, MAX_TEXT,
     Measured, On, Qualifier, Range, Record, Size, Unit,
@@ -304,6 +305,7 @@ impl Out<'_, '_, '_> {
         debug_assert_eq!(feature, me);
         self.usages(rec, feature, items)?;
         let datum = self.datum_of(letters, feature)?;
+        self.done.others.push((rec, PmiEntity::Datum, datum));
         self.element(rec, datum, items, None)?;
         Ok(feature)
     }

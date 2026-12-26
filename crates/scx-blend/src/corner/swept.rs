@@ -738,6 +738,10 @@ fn mitred_past(
     // other end (the round running on away from the mitre) none
     let (q, m) = match inversion {
         Inversion::Inside(_) => (foot.point, square(foot.at)? * flip.signum()),
+        // an elliptic edge's other nearest point, on the edge where its ellipse's is not
+        Inversion::Outside(_) if interval.min() < foot.at && foot.at < interval.max() => {
+            (foot.point, square(foot.at)? * flip.signum())
+        }
         Inversion::Outside(_) if foot.at == at_far => (z, mo),
         Inversion::Outside(_) => return (foot.distance <= wo).then_some(length),
     };

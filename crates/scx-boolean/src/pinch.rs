@@ -436,8 +436,14 @@ pub(crate) fn nest(
 /// negative or when its box falls short of a vertex of the set (see [`settle`]). Passes
 /// repeat while they sign something, one charge of the faces and edges each. A shell is left
 /// to be measured when it bounds no volume on its own faces (each face on both its sides:
-/// laminas), when it is one of a mirrored pair (its partner then settles nothing), or when
-/// its set settles nothing.
+/// laminas), when it is one of a mirrored pair (its partner then settles nothing), when
+/// its set settles nothing, or when its set meets itself along an edge.
+///
+/// The last (PF9299): "exactly one" holds of shells whose fins lie round such an edge as the
+/// solids do. Where a film thinner than the resolution joins two parts, its two rims are one
+/// edge, and the faces leave it in the order the film gives them. The outside then has a shell
+/// round each part, touching the others along that edge alone, and all of them are negative:
+/// the rule took the smaller ones for cavities, and the body came out inside out.
 fn by_component(
     body: &Brep,
     pending: &[ShellId],
@@ -459,9 +465,22 @@ fn by_component(
             }
         }
     }
+    let meets_itself: BTreeSet<FaceId> = body
+        .edges()
+        .filter(|e| e.fins().len() > 2)
+        .filter_map(|e| Some(find(&root, e.fins().next()?.face)))
+        .collect();
     let paired: BTreeSet<ShellId> = mirror.iter().flat_map(|(&v, &m)| [v, m]).collect();
     let slack = body.resolution().xsect().mm();
-    let mut rest: Vec<ShellId> = pending.to_vec();
+    // perf: a shell of such a set is measured (its volume's sign enclosed) where the rule read
+    // it off the others for nothing. Only results that meet themselves along an edge pay, and
+    // only for a shell no supporting plane signs.
+    let (measured, mut rest): (Vec<ShellId>, Vec<ShellId>) =
+        pending.iter().copied().partition(|&p| {
+            body.shell(p)
+                .and_then(|s| s.faces().next())
+                .is_some_and(|(f, _)| meets_itself.contains(&find(&root, f.id())))
+        });
     loop {
         budget.charge(body.faces().len() as u64 + body.edges().len() as u64)?;
         let before = rest.len();
@@ -479,6 +498,7 @@ fn by_component(
             break;
         }
     }
+    rest.extend(measured);
     Ok(rest)
 }
 

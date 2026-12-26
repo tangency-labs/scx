@@ -471,7 +471,7 @@ fn the_chain_s_sheet_is_one_lamina_of_a_piece_per_pair_of_supports() {
         scx_blend::crease_sheet(
             &b,
             &[ask],
-            scx_blend::SurfaceExtension::default(),
+            scx_blend::Reads::from(Proofs::Prove),
             tol,
             &mut Budget::unlimited(),
             cx,
@@ -556,7 +556,7 @@ fn the_chain_s_sheet_keeps_its_pieces_inside_the_part() {
         let sheet = scx_blend::crease_sheet(
             &b,
             &[ask],
-            scx_blend::SurfaceExtension::default(),
+            scx_blend::Reads::from(Proofs::Prove),
             tol,
             &mut Budget::unlimited(),
             cx,
@@ -628,7 +628,7 @@ fn the_kept_sheet_s_free_edges_lie_on_the_faces_named() {
         let sheet = scx_blend::crease_sheet(
             &b,
             &[ask],
-            scx_blend::SurfaceExtension::default(),
+            scx_blend::Reads::from(Proofs::Prove),
             tol,
             &mut Budget::unlimited(),
             cx,

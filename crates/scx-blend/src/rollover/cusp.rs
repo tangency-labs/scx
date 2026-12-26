@@ -277,6 +277,8 @@ pub(crate) fn roll(
     // each remnant keeps the turn rules of the B2 it is left of; the run-on arcs no remnant
     // owns take the blend's turn (the pin's `remnant_turns`, #25510)
     let mut rules: Vec<EdgeTurn> = Vec::new();
+    // and what closes its ends (row PF9455)
+    let mut now: Vec<(EdgeId, EdgeId)> = Vec::new();
     for &e in chain.iter().filter(|e| remnants.contains(e)) {
         let origins = first.done.changes.edges.origins(e);
         let of = |b: EdgeId| {
@@ -284,6 +286,12 @@ pub(crate) fn roll(
                 || origins
                     .is_some_and(|o| o.iter().any(|x| matches!(x, Origin::Edge(y) if *y == b)))
         };
+        now.extend(
+            concave
+                .iter()
+                .filter(|&&b| b != e && of(b))
+                .map(|&b| (e, b)),
+        );
         rules.extend(
             opts.edge_turns
                 .iter()
@@ -298,6 +306,7 @@ pub(crate) fn roll(
     };
     let then = BlendOptions {
         edge_turns: rules,
+        edge_extensions: opts.extensions_on(body, at, now),
         ..opts.clone()
     };
     let second = match crate::insert::blend_as(at, core::slice::from_ref(&ask), &then, cx) {

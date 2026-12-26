@@ -1430,6 +1430,8 @@ pub(crate) fn finding_key(f: &Finding) -> (u8, Entity, Option<Entity>, u8, u64) 
     match f {
         Finding::VertexNotManifold { vertex, .. } => (0, Entity::Vertex(*vertex), None, 0, 0),
         Finding::NotSolid { shell } => (1, Entity::Shell(*shell), None, 0, 0),
+        Finding::InsideOut { shell, .. } => (29, Entity::Shell(*shell), None, 0, 0),
+        Finding::ShellMisplaced { shell } => (30, Entity::Shell(*shell), None, 0, 0),
         Finding::EdgeOffFace { edge, face, .. } => {
             (2, Entity::Edge(*edge), Some(Entity::Face(*face)), 0, 0)
         }
@@ -1570,6 +1572,8 @@ pub(crate) fn undecided_key(u: &Undecided) -> (u8, Entity, Option<Entity>, u8, u
         }
         Undecided::FaceFolds { face } => (26, Entity::Face(*face), None, 0, 0),
         Undecided::CurveShape { edge, .. } => (24, Entity::Edge(*edge), None, 0, 0),
+        Undecided::InsideOut { shell, .. } => (29, Entity::Shell(*shell), None, 0, 0),
+        Undecided::ShellMisplaced { shell, .. } => (30, Entity::Shell(*shell), None, 0, 0),
     }
 }
 

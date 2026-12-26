@@ -1465,15 +1465,15 @@ pub(crate) fn ledge_end(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Opt
 /// Whether the blend of `e` ends flat on a level end face (row `PF6133`) and on any other carried on:
 /// a round under [`crate::SurfaceExtension::FollowUnlessLevel`], and a chamfer under every choice,
 /// which is a round's (Brett D120).
-fn carries_on(plan: &Plan, e: EdgeId) -> bool {
-    plan.chamfered(e) || plan.extension() == crate::SurfaceExtension::FollowUnlessLevel
+fn carries_on(plan: &Plan, e: EdgeId, v: VertexId) -> bool {
+    plan.chamfered(e) || plan.extension(e, v) == Some(crate::SurfaceExtension::FollowUnlessLevel)
 }
 
 /// Whether a round of `plan` asked to follow ends on `f`, carried on, at a plain end:
 /// not one whose level ledge ends the round (row `PF9502`).
 pub(crate) fn followed(body: &Brep, plan: &Plan, f: FaceId) -> bool {
     plan.corners().iter().any(|c| {
-        matches!(c.blended(), &[e] if plan.follows(e)
+        matches!(c.blended(), &[e] if plan.follows(e, c.vertex())
             && !matches!(plan.ledge(c.vertex(), e), Ledge::On(..))
             && ledge_end(body, plan, c.vertex(), e) == Some(f))
     })
@@ -1563,13 +1563,13 @@ pub(crate) fn ledges(
             continue;
         };
         // the caller's pick (row PF6136, Brett D120): the face itself carried on, whatever its slope
-        let follows = plan.follows(e);
-        if follows && !carries_on(plan, e) && c.others().len() <= 2 {
+        let follows = plan.follows(e, c.vertex());
+        if follows && !carries_on(plan, e, c.vertex()) && c.others().len() <= 2 {
             continue;
         }
         let mut class = tangent_class(body, plan, c.vertex(), e, c.others(), budget, stop)?;
         // (row PF9502) one that ends flat where the face is level has read that class already
-        if follows && !carries_on(plan, e) && class != Ledge::Not {
+        if follows && !carries_on(plan, e, c.vertex()) && class != Ledge::Not {
             class = Ledge::Follows;
         }
         if class != Ledge::Not {
@@ -1638,7 +1638,7 @@ fn tangent_class(
     // `F` carried on, as solidcore's; where a support is split at the vertex that is said
     // ([`Ledge::Follows`]), so that no flat cap closes the crowded end in its place (row PF7884)
     let chamfer = plan.chamfered(e);
-    let carried = carries_on(plan, e);
+    let carried = carries_on(plan, e, v);
     let is_level = |y: EdgeId| {
         body.edge(y).is_some_and(|g| {
             matches!(g.shape(), EdgeShape::Curve { .. })
@@ -1744,7 +1744,7 @@ fn class_along(
 ) -> Result<Ledge, SurfaceError> {
     let End { face: end, out } = at;
     let tol = body.resolution().approx().mm();
-    let carried = carries_on(plan, e);
+    let carried = carries_on(plan, e, v);
     let (Some(face), Some(vertex)) = (body.face(end), body.vertex(v)) else {
         return Ok(Ledge::Not);
     };

@@ -1607,3 +1607,85 @@ fn a_leaning_window_s_side_carries_its_plane_on_past_the_plate() {
         }
     }
 }
+
+/// What a chamfer of 12 and one of 6 take beside a shelf on `z = 0.6 x - 2 y`, on its side of a block `high` up and
+/// ended by the wall x = `to` where that leaves any of it.
+fn beside_shelf_up_to(high: f64, to: f64) -> [f64; 2] {
+    let under = behind(
+        Point3::ORIGIN,
+        Vec3::new(-0.6, 2.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.6),
+    );
+    let ledge = cut(&block([-30.0, -5.0, 0.0], [to + 30.0, 5.0, high]), &under);
+    let body = union(&block([-30.0, 0.0, 0.0], [90.0, 30.0, high]), &ledge);
+    let edge = [edge_at(&body, [58.0, 0.0, 0.0])];
+    [12.0, 6.0].map(|d| {
+        let what = format!("{high} high, shelf to {to}, by {d}");
+        let out = chamfer(&body, &edge, d).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        sound(&what, &out);
+        vol(&body) - vol(&out)
+    })
+}
+
+/// Row `PF9696`: the shelf's foot runs out at the block's top, 20 up at x = 33.3, with no wall facing along the
+/// edge there. The shelf's plane closes the blend, up to x = 40 at the size 12: 2880 and 1440. A stop
+/// at the foot's end would take 2888.8889 and 1440.1958.
+#[test]
+fn a_shelf_that_runs_out_at_the_part_s_top_carries_its_plane_on() {
+    let planes = shelved(0.6, 2.0, 40.0, 1.0);
+    let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+    for (on, body) in [("planes", &planes), ("nets", &nets)] {
+        let edge = [edge_at(body, [58.0, 0.0, 0.0])];
+        for (kind, got, want) in [
+            ("chamfer", chamfer(body, &edge, 12.0), 2880.0),
+            ("round", round(body, &edge, 12.0), 1440.0),
+        ] {
+            let out = got.unwrap_or_else(|e| panic!("{kind} on {on}: {e:?}"));
+            sound(kind, &out);
+            let got = vol(body) - vol(&out);
+            assert!(
+                (got - want).abs() < 1e-3,
+                "{kind} on {on}: takes {got}, not {want}"
+            );
+        }
+    }
+}
+
+/// Row `PF9696`: why no foot's end stops a blend by itself. A side turned from the edge by 0.18 whose foot runs
+/// straight up ends a chamfer of 5 on its plane, a plain mitre; leaned by 0.01 over the 20 of the block it takes all but
+/// the same, where a stop at the foot's end would take 749.875.
+#[test]
+fn a_slight_lean_leaves_a_mitre_a_mitre() {
+    for lean in [0.0, 0.01] {
+        let body = bent(0.18, lean);
+        let out = chamfer(&body, &[edge_at(&body, [50.0, 0.0, 0.0])], 5.0).unwrap();
+        sound("leaned", &out);
+        // the triangle over the stations off the plane, whose mean is at its centroid
+        let centroid = 5.0 / 3.0;
+        let want = 12.5 * (60.0 - centroid / 0.18 - lean * centroid / 20.0);
+        let got = vol(&body) - vol(&out);
+        assert!(
+            (got - want).abs() < 1e-6,
+            "lean {lean}: takes {got}, not {want}"
+        );
+    }
+}
+
+/// Row `PF9696`: either side of where the wall that ends the shelf is gone. In a block 14 high the foot runs out at x =
+/// 23.3333. A shelf to `to` short of that has a wall there, whose plane carried on cuts the section, though
+/// the wall starts above it: a chamfer of 12 takes `(24 - 0.6 to)^3 / 7.2` more than the shelf's plane alone, 2880.
+/// Past it no wall is left and nothing is taken more, a step of 138.88889. A chamfer of 6 leaves the plane at x = 20 and
+/// meets neither.
+#[test]
+fn a_shelf_s_end_wall_counts_down_to_its_last_sliver() {
+    for (to, ends) in [(23.1, true), (23.3, true), (23.4, false), (28.0, false)] {
+        let past = 24.0 - 0.6 * to;
+        let more = if ends { past * past * past / 7.2 } else { 0.0 };
+        let [deep, shallow] = beside_shelf_up_to(14.0, to);
+        assert!(
+            (deep - 2880.0 - more).abs() < 1e-6,
+            "to {to}: {deep}, {more} more"
+        );
+        assert!((shallow - 900.0).abs() < 1e-6, "to {to}, by 6: {shallow}");
+    }
+}

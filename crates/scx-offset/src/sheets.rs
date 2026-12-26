@@ -299,9 +299,9 @@ impl fmt::Display for OffsetSheetsError {
                          ({ended})"
                     ),
                     Rail::Fit(e) => write!(f, "an edge of a face: its image's fit: {e}"),
-                    Rail::OnNet => f.write_str(
-                        "an edge of a face: its image on the offset net has no certified fit",
-                    ),
+                    Rail::OnNet => {
+                        f.write_str("an edge of a face: its image on the offset net is not fitted")
+                    }
                 },
             },
             Self::Pcurves { .. } => {

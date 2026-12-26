@@ -67,6 +67,7 @@ mod swept;
 use core::cmp::Ordering;
 use core::f64::consts::{FRAC_PI_2, TAU};
 use core::fmt;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
@@ -683,6 +684,116 @@ pub struct BlendOptions {
     /// the wall: what closes the round's end behind it (row `PF6136`, Brett D120 12-23). One
     /// value per blend call, for its rounds alone: a chamfer's body is the same under either.
     pub surface_extension: SurfaceExtension,
+    /// The choice of single edges (row `PF9455`): a round of a listed edge ends as listed, any other
+    /// as [`BlendOptions::surface_extension`]. For a blend that makes rounds of earlier operations
+    /// again with a new one: each keeps the choice it was made with. Refused before anything is
+    /// built ([`crate::InsertError::EndPick`]): an edge listed twice (but once for each of its two
+    /// ends), one not in the body, and one no ask blends.
+    pub edge_extensions: Vec<EdgeExtension>,
+}
+
+/// The [`SurfaceExtension`] of one asked edge ([`BlendOptions::edge_extensions`], row `PF9455`). A
+/// chamfer does not read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EdgeExtension {
+    /// The asked edge.
+    pub edge: EdgeId,
+    /// What closes its round's end.
+    pub extension: SurfaceExtension,
+    /// The end it holds at; `None`: both ends. A blend that joins two asked edges into one lists
+    /// the joined edge so, each end as the edge it was the end of.
+    pub vertex: Option<VertexId>,
+}
+
+impl EdgeExtension {
+    /// `extension` at both ends of `edge`.
+    #[must_use]
+    pub const fn new(edge: EdgeId, extension: SurfaceExtension) -> Self {
+        Self {
+            edge,
+            extension,
+            vertex: None,
+        }
+    }
+}
+
+/// The choice for the end of `edge` at `v`: `all` where nothing is listed, else what is listed for it.
+/// `None` where others are listed and this one is not: a pass that gave the edge a new name did not
+/// carry its choice, and there is no telling which it was.
+pub(crate) fn extension_at(
+    all: SurfaceExtension,
+    listed: &[EdgeExtension],
+    edge: EdgeId,
+    v: VertexId,
+) -> Option<SurfaceExtension> {
+    if listed.is_empty() {
+        return Some(all);
+    }
+    listed
+        .iter()
+        .find(|x| x.edge == edge && x.vertex.is_none_or(|w| w == v))
+        .map(|x| x.extension)
+}
+
+/// The entries of `edge`, its ends with the choice of each: one for both where they agree, none for an
+/// end without one.
+fn both_ends(
+    edge: EdgeId,
+    ends: [(VertexId, Option<SurfaceExtension>); 2],
+) -> impl Iterator<Item = EdgeExtension> {
+    let [(_, a), (_, b)] = ends;
+    let one = |vertex, x: Option<SurfaceExtension>| {
+        x.map(|extension| EdgeExtension {
+            edge,
+            extension,
+            vertex,
+        })
+    };
+    let each = if a == b {
+        [one(None, a), None]
+    } else {
+        ends.map(|(v, x)| one(Some(v), x))
+    };
+    each.into_iter().flatten()
+}
+
+/// Why an entry of [`BlendOptions::edge_extensions`] is refused
+/// ([`InsertError::EndPick`](crate::InsertError::EndPick), row `PF9455`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EndPickWhy {
+    /// The edge, or the one end of it, is listed twice.
+    Twice,
+    /// The edge is not in the body.
+    NoEdge,
+    /// No ask blends the edge.
+    NotBlended,
+    /// The vertex listed is no end of the edge.
+    NotItsEnd,
+}
+
+impl EndPickWhy {
+    /// The stable code.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Twice => "blend_end_pick_twice",
+            Self::NoEdge => "blend_end_pick_no_edge",
+            Self::NotBlended => "blend_end_pick_not_blended",
+            Self::NotItsEnd => "blend_end_pick_not_its_end",
+        }
+    }
+}
+
+impl fmt::Display for EndPickWhy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Twice => "the edge is listed twice",
+            Self::NoEdge => "the edge is not in the body",
+            Self::NotBlended => "the edge is not blended here",
+            Self::NotItsEnd => "the vertex is no end of the edge",
+        })
+    }
 }
 
 /// The constructions of the patch between two rounds that bend opposite ways and one sharp
@@ -949,11 +1060,185 @@ pub enum Order2Fill {
 
 impl BlendOptions {
     /// What a plan of this blend is read under.
-    pub(crate) const fn reads(&self, proofs: Proofs) -> crate::plan::Reads {
+    pub(crate) const fn reads(&self, proofs: Proofs) -> crate::plan::Reads<'_> {
         crate::plan::Reads {
             proofs,
             extension: self.surface_extension,
+            listed: self.edge_extensions.as_slice(),
         }
+    }
+
+    /// These options with [`BlendOptions::edge_extensions`] resolved on the body as given: empty
+    /// where every round of `asks` ends by one choice, which is then the blend's, so such a call is
+    /// the same blend however it is written; else an entry for every end of every round. `None`
+    /// where nothing is listed.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::EndPick`](crate::InsertError::EndPick).
+    pub(crate) fn ends_resolved(
+        &self,
+        body: &Brep,
+        asks: &[BlendAsk],
+    ) -> Result<Option<Self>, crate::InsertError> {
+        let listed = &self.edge_extensions;
+        if listed.is_empty() {
+            return Ok(None);
+        }
+        let asked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| &a.edges).copied().collect();
+        let mut of: BTreeMap<EdgeId, Vec<EdgeExtension>> = BTreeMap::new();
+        for x in listed {
+            let edge = x.edge;
+            let refuse = |why| Err(crate::InsertError::EndPick { edge, why });
+            let Some(at) = body.edge(edge) else {
+                return refuse(EndPickWhy::NoEdge);
+            };
+            if !asked.contains(&edge) {
+                return refuse(EndPickWhy::NotBlended);
+            }
+            if x.vertex.is_some_and(|v| !at.ends().contains(&v)) {
+                return refuse(EndPickWhy::NotItsEnd);
+            }
+            // two at most: a third is an end listed twice
+            let own = of.entry(edge).or_default();
+            if own
+                .iter()
+                .any(|y| y.vertex.is_none() || x.vertex.is_none() || y.vertex == x.vertex)
+            {
+                return refuse(EndPickWhy::Twice);
+            }
+            own.push(*x);
+        }
+        let mut full: Vec<EdgeExtension> = Vec::new();
+        let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
+        let rounds = asks.iter().filter(|a| a.section != Section::Chord);
+        for &edge in rounds.flat_map(|a| &a.edges) {
+            if !seen.insert(edge) {
+                continue;
+            }
+            let own = |v: VertexId| {
+                let mut own = of.get(&edge).into_iter().flatten();
+                own.find(|x| x.vertex.is_none_or(|w| w == v))
+                    .map_or(self.surface_extension, |x| x.extension)
+            };
+            // an edge not in the body is the plan's to refuse
+            let Some(at) = body.edge(edge) else { continue };
+            full.extend(both_ends(
+                edge,
+                [at.start().id(), at.end().id()].map(|v| (v, Some(own(v)))),
+            ));
+        }
+        let mut out = self.clone();
+        let one = full.first().map_or(self.surface_extension, |x| x.extension);
+        if full.iter().all(|x| x.extension == one) {
+            out.surface_extension = one;
+            full.clear();
+        }
+        out.edge_extensions = full;
+        Ok(Some(out))
+    }
+
+    /// [`BlendOptions::edge_extensions`] on `at`, which a pass made of `body`: for each new edge of
+    /// `now`, given with an edge of `body` it is a piece of, that edge's choice; every other entry as
+    /// it is. A choice of one end goes to the end of the old edge's pieces that is nearest to it; where
+    /// both ends' go to one, they must agree.
+    ///
+    /// An edge can be a piece of several (a remnant two rounds left between them), or keep its id and
+    /// be a piece of another as well. An end of it that is where an old edge ended takes the choice
+    /// of that end; any other takes the one all its old edges give. Where they give more than one, or
+    /// one of them gives none, the end has no entry, and is refused by name if a round ends by it
+    /// ([`PlanError::EndChoice`](crate::PlanError::EndChoice)). The order of `now` decides nothing.
+    pub(crate) fn extensions_on(
+        &self,
+        body: &Brep,
+        at: &Brep,
+        now: impl IntoIterator<Item = (EdgeId, EdgeId)>,
+    ) -> Vec<EdgeExtension> {
+        if self.edge_extensions.is_empty() {
+            return Vec::new();
+        }
+        let mut of: BTreeMap<EdgeId, Vec<EdgeExtension>> = BTreeMap::new();
+        for x in &self.edge_extensions {
+            of.entry(x.edge).or_default().push(*x);
+        }
+        let choice = |old: EdgeId, v: VertexId| {
+            of.get(&old)
+                .and_then(|own| extension_at(self.surface_extension, own, old, v))
+        };
+        let ends = |body: &Brep, e: EdgeId| {
+            let ends = body.edge(e).map(|x| [x.start(), x.end()]);
+            ends.map(|x| x.map(|v| (v.id(), v.point())))
+        };
+        // each piece's old edges, and each old edge's pieces
+        let mut olds: BTreeMap<EdgeId, BTreeSet<EdgeId>> = BTreeMap::new();
+        let mut pieces: BTreeMap<EdgeId, BTreeSet<EdgeId>> = BTreeMap::new();
+        for (piece, old) in now {
+            // a listed edge that is still there is a piece of itself
+            let kept = [piece, old]
+                .into_iter()
+                .filter(|e| of.contains_key(e) && at.edge(*e).is_some());
+            for (piece, old) in kept.map(|e| (e, e)).chain([(piece, old)]) {
+                olds.entry(piece).or_default().insert(old);
+                pieces.entry(old).or_default().insert(piece);
+            }
+        }
+        let tol = at.resolution().approx().mm();
+        // the ends that the choices of an old edge's single ends go to, and the choice of all that go
+        // there: none where they differ or one is not told
+        let mut nearest: BTreeMap<(EdgeId, EdgeId, VertexId), Option<SurfaceExtension>> =
+            BTreeMap::new();
+        for (&old, pieces) in &pieces {
+            for (v, from) in ends(body, old).into_iter().flatten() {
+                let all = pieces.iter().flat_map(|&p| {
+                    let ends = ends(at, p).into_iter().flatten();
+                    ends.map(move |(w, q)| (p, w, (q - from).length()))
+                });
+                let all: Vec<(EdgeId, VertexId, f64)> = all.collect();
+                let least = all.iter().map(|x| x.2).fold(f64::INFINITY, f64::min);
+                let own = choice(old, v);
+                // to each of several as near, so that their order decides nothing
+                for &(p, w, _) in all.iter().filter(|x| x.2 <= least + tol) {
+                    let told = nearest.entry((old, p, w)).or_insert(own);
+                    if *told != own {
+                        *told = None;
+                    }
+                }
+            }
+        }
+        let mut out: Vec<EdgeExtension> = (self.edge_extensions.iter())
+            .filter(|x| !olds.contains_key(&x.edge))
+            .copied()
+            .collect();
+        for (&piece, olds) in &olds {
+            let Some(own) = ends(at, piece) else { continue };
+            out.extend(both_ends(
+                piece,
+                own.map(|(w, q)| {
+                    let (mut here, mut all) = (Vec::new(), Vec::new());
+                    for &old in olds {
+                        let was = ends(body, old);
+                        let on = was.into_iter().flatten();
+                        let on = on.filter(|x| (x.1 - q).length() <= tol);
+                        here.extend(on.map(|x| choice(old, x.0)));
+                        all.push(match was.map(|x| x.map(|x| choice(old, x.0))) {
+                            Some([a, b]) if a == b => a,
+                            _ => nearest.get(&(old, piece, w)).copied().flatten(),
+                        });
+                    }
+                    let told = if here.is_empty() { all } else { here };
+                    let one = told.first().copied().flatten();
+                    (w, one.filter(|_| told.iter().all(|x| *x == one)))
+                }),
+            ));
+        }
+        if out.is_empty() {
+            // no end is told: still a list, or each would take the whole call's choice
+            out.push(EdgeExtension::new(
+                EdgeId::from_raw(u32::MAX),
+                self.surface_extension,
+            ));
+        }
+        out
     }
 
     /// The corner style at `v` (row `PF5508`): the [`BlendOptions::corner_at`] there, else
@@ -11835,5 +12120,206 @@ pub(crate) mod missed_side_halts {
         stop.set();
         let got = missed_side_cap(&b, &plan, v, e, &mut Budget::unlimited(), &stop);
         assert!(matches!(got, Err(Halt::Stopped)), "{got:?}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod renamed_ends {
+    use SurfaceExtension::{Follow, Tangent};
+    use scx_brep::Document;
+    use scx_num::units::Length;
+    use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+    use super::*;
+
+    /// A box 10 by 6 by 4, from `x`.
+    fn boxed(x: f64) -> Brep {
+        let doc = Document::default();
+        let at =
+            [[x, 0.0], [x + 10.0, 0.0], [x + 10.0, 6.0], [x, 6.0]].map(|q| Point2::new(q[0], q[1]));
+        let segs = (0..4)
+            .map(|i| Segment::line(at[i], at[(i + 1) % 4]))
+            .collect();
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(4.0));
+        let made = made::extrude(&region, &Frame::WORLD, span, &doc);
+        made.unwrap().body
+    }
+
+    fn edge(body: &Brep, a: [f64; 3], b: [f64; 3]) -> EdgeId {
+        let is = |p: Point3, q: [f64; 3]| (p - Point3::new(q[0], q[1], q[2])).length() < 1e-9;
+        body.edges()
+            .find(|e| {
+                let [s, t] = [e.start().point(), e.end().point()];
+                (is(s, a) && is(t, b)) || (is(s, b) && is(t, a))
+            })
+            .unwrap()
+            .id()
+    }
+
+    fn upright(body: &Brep, x: f64, y: f64) -> EdgeId {
+        edge(body, [x, y, 0.0], [x, y, 4.0])
+    }
+
+    /// What the list gives the two ends of `piece` of `at`, by height, then by `x`, under the choices
+    /// `listed` of edges of `body`; the same for either order of `now`.
+    fn given(
+        (body, at): (&Brep, &Brep),
+        listed: &[(EdgeId, SurfaceExtension)],
+        now: &[(EdgeId, EdgeId)],
+        piece: EdgeId,
+    ) -> [Option<SurfaceExtension>; 2] {
+        let opts = BlendOptions {
+            surface_extension: SurfaceExtension::FollowUnlessLevel,
+            edge_extensions: (listed.iter())
+                .map(|&(e, x)| EdgeExtension::new(e, x))
+                .collect(),
+            ..BlendOptions::default()
+        };
+        let one = opts.extensions_on(body, at, now.iter().copied());
+        let other = opts.extensions_on(body, at, now.iter().rev().copied());
+        assert_eq!(one, other);
+        assert!(!one.is_empty());
+        let e = at.edge(piece).unwrap();
+        let mut ends = [e.start(), e.end()].map(|v| (v.point().z, v.point().x, v.id()));
+        ends.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        ends.map(|x| extension_at(opts.surface_extension, &one, piece, x.2))
+    }
+
+    /// A piece of two edges of different choices, neither ending where it does, has no choice of its own;
+    /// of two that agree it has theirs.
+    #[test]
+    fn a_piece_of_two_edges_takes_no_choice_they_differ_on() {
+        let b = boxed(0.0);
+        let [p, q, piece] = [(0.0, 0.0), (10.0, 0.0), (10.0, 6.0)].map(|(x, y)| upright(&b, x, y));
+        let now = [(piece, p), (piece, q)];
+        let both = |x, y| given((&b, &b), &[(p, x), (q, y)], &now, piece);
+        assert_eq!(both(Tangent, Follow), [None, None]);
+        assert_eq!(both(Follow, Tangent), [None, None]);
+        assert_eq!(both(Follow, Follow), [Some(Follow), Some(Follow)]);
+    }
+
+    /// An end of the piece where one of them ended is that end, whatever the other chose.
+    #[test]
+    fn a_piece_takes_the_choice_of_the_edge_that_ended_there() {
+        let b = boxed(0.0);
+        let [p, q] = [0.0, 10.0].map(|x| upright(&b, x, 0.0));
+        let piece = edge(&b, [0.0; 3], [10.0, 0.0, 0.0]);
+        let listed = [(p, Tangent), (q, Follow)];
+        let got = given((&b, &b), &listed, &[(piece, p), (piece, q)], piece);
+        assert_eq!(got, [Some(Tangent), Some(Follow)]);
+    }
+
+    /// An edge that keeps its id, and is a piece of another too, keeps its own choice.
+    #[test]
+    fn an_edge_still_there_keeps_its_choice() {
+        let b = boxed(0.0);
+        let [p, q] = [0.0, 10.0].map(|x| upright(&b, x, 0.0));
+        let got = given((&b, &b), &[(p, Tangent), (q, Follow)], &[(p, q)], p);
+        assert_eq!(got, [Some(Tangent), Some(Tangent)]);
+    }
+
+    /// No end told: the list still is one, so none takes the whole call's choice.
+    #[test]
+    fn a_list_that_tells_no_end_is_not_empty() {
+        let (b, at) = (boxed(0.0), boxed(1.0));
+        let [p, q] = [0.0, 10.0].map(|x| upright(&b, x, 0.0));
+        let listed = [(p, Tangent), (q, Follow)];
+        let got = given((&b, &at), &listed, &[(p, q), (q, p)], p);
+        assert_eq!(got, [None, None]);
+    }
+
+    /// A sector of radius 10 and height 4, its arc from `from` to `to` degrees.
+    fn sector(from: f64, to: f64) -> Brep {
+        let doc = Document::default();
+        let at = |deg: f64| {
+            let (sin, cos) = fmath::sincosd(deg);
+            Point2::new(10.0 * cos, 10.0 * sin)
+        };
+        let o = Point2::new(0.0, 0.0);
+        let segs = vec![
+            Segment::line(o, at(from)),
+            Segment::arc(o, at(from), at(to), Sense::Forward),
+            Segment::line(at(to), o),
+        ];
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(4.0));
+        let made = made::extrude(&region, &Frame::WORLD, span, &doc);
+        made.unwrap().body
+    }
+
+    /// The bottom arc of a [`sector`], and its ends by their angle from 0 degrees, the least first.
+    fn arc(body: &Brep) -> (EdgeId, [VertexId; 2]) {
+        let e = body
+            .edges()
+            .find(|e| {
+                let round = matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(_),
+                        ..
+                    }
+                );
+                round
+                    && [e.start(), e.end()]
+                        .iter()
+                        .all(|v| v.point().z.abs() < 1e-9)
+            })
+            .unwrap();
+        let mut ends = [e.start(), e.end()];
+        // a sector starts or ends beside 0 degrees and keeps to one side of it there
+        if ends[1].point().x > ends[0].point().x {
+            ends.reverse();
+        }
+        (e.id(), ends.map(scx_brep::Vertex::id))
+    }
+
+    /// Both ends of an arc can be nearest to one end of the piece left of it: that end has no choice
+    /// where theirs differ or one is not known, whichever is stored first.
+    #[test]
+    fn one_end_nearest_to_both_of_an_arc_takes_no_choice_they_differ_on() {
+        let mut first = Vec::new();
+        for side in [1.0, -1.0] {
+            let turned = |a: f64, b: f64| {
+                if side > 0.0 {
+                    sector(a, b)
+                } else {
+                    sector(-b, -a)
+                }
+            };
+            let body = turned(0.0, 300.0);
+            let (old, [near, far]) = arc(&body);
+            first.push(body.edge(old).unwrap().start().id() == near);
+            let given = |at: &Brep, listed: &[(VertexId, SurfaceExtension)]| {
+                let opts = BlendOptions {
+                    edge_extensions: (listed.iter())
+                        .map(|&(v, extension)| EdgeExtension {
+                            edge: old,
+                            extension,
+                            vertex: Some(v),
+                        })
+                        .collect(),
+                    ..BlendOptions::default()
+                };
+                let (piece, ends) = arc(at);
+                let list = opts.extensions_on(&body, at, [(piece, old)]);
+                assert!(!list.is_empty());
+                ends.map(|v| extension_at(opts.surface_extension, &list, piece, v))
+            };
+            let short = turned(5.0, 20.0);
+            for (x, y) in [(Tangent, Follow), (Follow, Tangent)] {
+                assert_eq!(given(&short, &[(near, x), (far, y)]), [None, None]);
+                assert_eq!(given(&short, &[(near, x)]), [None, None]);
+                assert_eq!(given(&short, &[(far, x)]), [None, None]);
+                assert_eq!(given(&short, &[(near, x), (far, x)]), [Some(x), Some(x)]);
+                // a piece that keeps both ends apart, and one that starts where the arc did
+                let long = turned(5.0, 295.0);
+                assert_eq!(given(&long, &[(near, x), (far, y)]), [Some(x), Some(y)]);
+                let kept = turned(0.0, 20.0);
+                assert_eq!(given(&kept, &[(near, x), (far, y)]), [Some(x), None]);
+            }
+        }
+        assert_ne!(first[0], first[1], "both storage orders");
     }
 }

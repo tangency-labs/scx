@@ -322,7 +322,7 @@ pub use section_nearest::{
     SectionNearest, SurfacePair, faces_nearest_in_section, nearest_in_plane,
 };
 pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
-pub use shell_side::{Outside, ShellSide, outside_of_shell, shell_box, shell_side};
+pub use shell_side::{Outside, ShellSide, beyond_shell, outside_of_shell, shell_box, shell_side};
 pub use side::{Along, Sides, side_at_touch, sides_along};
 pub use spacing::{MAX_ITEMS, Pattern, PitchCircle, Spacing, spacing};
 pub use still::{Standing, Step, Stored, descendants, still_names};

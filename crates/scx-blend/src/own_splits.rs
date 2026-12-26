@@ -86,7 +86,7 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
 
-use crate::corner::{BlendOptions, EdgeTurn, SetBack};
+use crate::corner::{BlendOptions, EdgeExtension, EdgeTurn, SetBack};
 use crate::plan::BlendAsk;
 use crate::{Chamfer, InsertError, Size};
 
@@ -106,6 +106,9 @@ pub(crate) struct Clean {
     /// The turn rules on it ([`BlendOptions::edge_turns`]): a joined edge's ends each keep
     /// the rule of the asked edge they were the end of ([`ends_keep_their_rules`]).
     pub turns: Vec<EdgeTurn>,
+    /// What closes the ends of single rounds ([`BlendOptions::edge_extensions`]), carried as the turn
+    /// rules are.
+    pub extensions: Vec<EdgeExtension>,
     /// Whether the asks are of one size and section, or no edge went into another.
     one_size: bool,
     /// The joins made, in order: the edge left and the one that went into it.
@@ -217,7 +220,7 @@ pub(crate) fn out(
             })
             .collect();
         if held.is_empty() {
-            return joined(draft, asks, &opts.edge_turns, (&at, true), cx).filter(|c| c.one_size);
+            return joined(draft, asks, opts, (&at, true), cx).filter(|c| c.one_size);
         }
         for v in held {
             at.remove(&v);
@@ -317,7 +320,7 @@ pub(crate) fn at_far_edges(
         .collect();
     let free = free_at(body, &splits, &at);
     Ok(without(body, &free, &covers, cx)
-        .and_then(|draft| joined(draft, asks, &opts.edge_turns, (&at, false), cx))
+        .and_then(|draft| joined(draft, asks, opts, (&at, false), cx))
         .filter(|c| c.body.edges().len() < body.edges().len())
         .map(|mut c| {
             // a chamfer's first face, where it went into another
@@ -793,14 +796,15 @@ fn free_at(
 fn joined(
     mut draft: Draft,
     asks: &[BlendAsk],
-    turns: &[EdgeTurn],
+    opts: &BlendOptions,
     (at, hold): (&BTreeSet<VertexId>, bool),
     cx: &Cx<'_>,
 ) -> Option<Clean> {
     let none = BTreeSet::new();
     let mut gone: BTreeSet<EdgeId> = BTreeSet::new();
     let mut joins = Vec::new();
-    let mut turns = turns.to_vec();
+    let mut turns = opts.edge_turns.clone();
+    let mut extensions = opts.edge_extensions.clone();
     let held = if hold {
         circles_held(&draft, at)
     } else {
@@ -842,6 +846,13 @@ fn joined(
                 (j.absorbed, end(j.absorbed)),
                 v,
             );
+            let [s, a] = [j.survivor, j.absorbed].map(|e| (e, end(e)));
+            extensions = (extensions.into_iter())
+                .filter_map(|x| {
+                    let (edge, vertex) = kept_end((x.edge, x.vertex), s, a, v)?;
+                    Some(EdgeExtension { edge, vertex, ..x })
+                })
+                .collect();
         }
     }
     let one_size = gone.is_empty()
@@ -875,6 +886,7 @@ fn joined(
         asks: left,
         places,
         turns,
+        extensions,
         one_size,
         joins,
     })
@@ -892,7 +904,7 @@ fn joined(
 pub(crate) fn beside(
     body: &Brep,
     asks: &[BlendAsk],
-    turns: &[EdgeTurn],
+    opts: &BlendOptions,
     beside: &[FaceId],
     cx: &Cx<'_>,
 ) -> Option<Clean> {
@@ -975,7 +987,7 @@ pub(crate) fn beside(
         .filter(|e| !splits.contains(e))
         .collect();
     draft.merge_faces(&kept, cx.doc).ok()?;
-    let c = joined(draft, asks, turns, (&at, true), cx)?;
+    let c = joined(draft, asks, opts, (&at, true), cx)?;
     (c.body.edges().len() < before && c.asks.len() == asks.len()).then_some(c)
 }
 
@@ -1060,30 +1072,33 @@ fn circles_held(draft: &Draft, at: &BTreeSet<VertexId>) -> BTreeSet<VertexId> {
 /// far end. Rules of other edges are kept as they are.
 fn ends_keep_their_rules(
     turns: &[EdgeTurn],
+    survivor: (EdgeId, Option<VertexId>),
+    absorbed: (EdgeId, Option<VertexId>),
+    v: VertexId,
+) -> Vec<EdgeTurn> {
+    let kept = |&t: &EdgeTurn| {
+        let (edge, vertex) = kept_end((t.edge, t.vertex), survivor, absorbed, v)?;
+        Some(EdgeTurn { edge, vertex, ..t })
+    };
+    turns.iter().filter_map(kept).collect()
+}
+
+/// The edge and end that a rule of `edge` at `vertex` holds at once `absorbed` is joined onto
+/// `survivor` at `v` ([`ends_keep_their_rules`]); `None` for one at `v` itself.
+fn kept_end(
+    (edge, vertex): (EdgeId, Option<VertexId>),
     (survivor, s): (EdgeId, Option<VertexId>),
     (absorbed, a): (EdgeId, Option<VertexId>),
     v: VertexId,
-) -> Vec<EdgeTurn> {
-    turns
-        .iter()
-        .filter_map(|&t| {
-            let far = if t.edge == survivor {
-                s
-            } else if t.edge == absorbed {
-                a
-            } else {
-                return Some(t);
-            };
-            if t.vertex == Some(v) {
-                return None;
-            }
-            Some(EdgeTurn {
-                edge: survivor,
-                vertex: t.vertex.or(far),
-                ..t
-            })
-        })
-        .collect()
+) -> Option<(EdgeId, Option<VertexId>)> {
+    let far = if edge == survivor {
+        s
+    } else if edge == absorbed {
+        a
+    } else {
+        return Some((edge, vertex));
+    };
+    (vertex != Some(v)).then_some((survivor, vertex.or(far)))
 }
 
 #[cfg(test)]

@@ -330,6 +330,18 @@ impl Extent3d {
         self.max.midpoint(self.min)
     }
 
+    /// Lower bound for the Euclidean distance from a finite point.
+    /// A single separating axis suffices. Round each gap down so a strict
+    /// comparison against an upper bound preserves equal-distance ties.
+    #[must_use]
+    pub fn separation_lower(&self, p: Point3) -> f64 {
+        let gap = |x: f64, lo: f64, hi: f64| (lo - x).max(x - hi).next_down();
+        0_f64
+            .max(gap(p.x, self.min.x, self.max.x))
+            .max(gap(p.y, self.min.y, self.max.y))
+            .max(gap(p.z, self.min.z, self.max.z))
+    }
+
     /// Outward-rounded radius about a given centre enclosing the entire box.
     /// The centre need not be inside. Infinity is a valid upper bound when
     /// no finite radius can be established.
@@ -1051,6 +1063,15 @@ mod tests {
 
     /// The farthest point of a box from a point is its farthest corner, from inside, from
     /// outside and from a corner itself.
+    #[test]
+    fn separation_rounds_down_including_overflow() {
+        let b = Extent3d::spanning(p(-1., 0., 2.), p(3., 5., 4.)).unwrap();
+        assert_eq!(b.separation_lower(p(0., 0., 3.)), 0.);
+        assert_eq!(b.separation_lower(p(6., -4., 4.)), 4_f64.next_down());
+        let far = Extent3d::from_point(p(f64::MAX, 0., 0.)).unwrap();
+        assert_eq!(far.separation_lower(p(-f64::MAX, 0., 0.)), f64::MAX);
+    }
+
     #[test]
     fn the_largest_distance_to_a_point_is_to_the_farthest_corner() {
         let e = Extent3d::spanning(p(-1.0, 0.0, 2.0), p(3.0, 5.0, 4.0)).unwrap();

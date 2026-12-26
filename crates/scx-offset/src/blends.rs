@@ -2132,7 +2132,7 @@ fn rebuild<K>(
     // how each round's end was made, read before anything moves (row PF9454)
     let shown: Vec<Option<flat_end::Shown>> = carried
         .iter()
-        .map(|c| flat_end::shown(body, &removed, c, cx))
+        .map(|c| flat_end::shown(body, &removed, c, carried, cx))
         .collect::<Result<_, _>>()?;
     // sampled: a NURBS round is carried only as read at samples ([`sampled`]): its ribs
     // between them are not shown to be the round put back (Owed::FilletRibs; the pin's
@@ -2357,7 +2357,8 @@ fn rebuild<K>(
             voids: scx_blend::Voids::Keep,
             edge_turns: carried_mitres(body, &moved, &rounds, bridges),
             mixed_patch,
-            surface_extension: ends.extension,
+            surface_extension: scx_blend::SurfaceExtension::Follow,
+            edge_extensions: ends.listed.clone(),
             ..scx_blend::BlendOptions::default()
         };
         let made = crate::direct::stage(
