@@ -7,7 +7,10 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Chamfer, Size, blend, edge_faces_along, sides_kept_along_chains};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, Size, TurnChoice, blend, blend_with, edge_faces_along,
+    sides_kept_along_chains, two_distance_conic,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -138,6 +141,19 @@ fn notched_triangle(corners: [Point2; 3]) -> Brep {
     .body
 }
 
+fn vol(b: &Brep) -> f64 {
+    let tight = RelAccuracy::new(1e-11).unwrap();
+    volume(
+        b,
+        tight,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
 /// The rim of a notch, a leg, the arc and the other leg, in the face `at` puts it on.
 fn rim(b: &Brep, at: impl Fn(f64, f64) -> Point3) -> [EdgeId; 3] {
     let leg = 0.5 * (SPRING + HIGH);
@@ -212,18 +228,6 @@ fn an_upright_edge_beside_a_run_takes_the_shared_faces_size() {
 fn a_chamfer_beside_a_run_builds_with_the_runs_sizes() {
     let b = notched_plate();
     let (wall, face) = (1.7, 0.85);
-    let vol = |b: &Brep| {
-        let tight = RelAccuracy::new(1e-11).unwrap();
-        volume(
-            b,
-            tight,
-            &mut Scratch::new(),
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        )
-        .unwrap()
-        .value
-    };
     let rim_cut = 0.5 * wall * face * (2.0 * (HIGH - SPRING) + PI * (R + face / 3.0));
     let corner_cut = 0.5 * wall * face * HIGH;
     for x in [0.0, 40.0] {
@@ -258,6 +262,58 @@ fn a_chamfer_beside_a_run_builds_with_the_runs_sizes() {
             got.vertices().any(|v| (v.point() - foot).length() < 1e-6),
             "x {x}: no corner at {foot:?}"
         );
+    }
+}
+
+/// The two-distance fillet of the same edges ([`two_distance_conic`]), 1.7 on the notch's wall and
+/// 0.85 on the plate's face, the corner asked first or last. Its section takes away the
+/// complement of a quarter ellipse in the two distances' rectangle, along the straight edges as
+/// it is and round the half ring by Pappus; the corner's foot lies 1.7 along the plate's end.
+#[test]
+fn a_two_distance_fillet_beside_a_run_builds_with_the_runs_sizes() {
+    let b = notched_plate();
+    let (wall, face) = (1.7, 0.85);
+    let section = wall * face * (1.0 - PI / 4.0);
+    // its first moment about the rim, outward along the plate's face
+    let moment = face * face * wall * (5.0 / 6.0 - PI / 4.0);
+    let straight = 2.0 * (HIGH - SPRING) + HIGH;
+    let want = section * straight + PI * (R * section + moment);
+    for x in [0.0, 40.0] {
+        let run = rim(&b, |x, z| Point3::new(x, 0.0, z));
+        let corner = edge_at(&b, Point3::new(x, 0.0, 0.5 * HIGH));
+        for edges in [
+            [run[0], run[1], run[2], corner],
+            [corner, run[2], run[0], run[1]],
+        ] {
+            let asks = two_distance_conic(
+                &b,
+                &edges,
+                [mm(wall), mm(face)],
+                false,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let doc = Document::default();
+            let mut plain = PlainCx::new();
+            let mut cx = plain.cx(&doc);
+            let options = BlendOptions {
+                turn: TurnChoice::Mitre,
+                ..BlendOptions::default()
+            };
+            let got = blend_with(&b, &asks, &options, &mut cx).unwrap().done.body;
+            let class = scx_check::check(&got, &mut cx, Scope::Import)
+                .unwrap()
+                .class;
+            assert_eq!(class, Class::Solid);
+            let cut = vol(&b) - vol(&got);
+            assert!((cut - want).abs() < 1e-6, "x {x}: {cut}, not {want}");
+            let foot = Point3::new(x, -wall, 0.0);
+            assert!(
+                got.vertices().any(|v| (v.point() - foot).length() < 1e-6),
+                "x {x}: no corner at {foot:?}"
+            );
+        }
     }
 }
 

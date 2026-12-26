@@ -474,6 +474,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`slanted-cone-cut-pair-refused`](#slanted-cone-cut-pair-refused): the arc and the straight edge a slanted plane cuts on a cone and its base, rounded or chamfered together, are refused at sizes that fit.
 - [`area-misses-fold-beside-a-rim`](#area-misses-fold-beside-a-rim): the area of a flat spline face that folds over its own rim leaves out the fold.
 - [`slanted-wing-end-refused-by-order`](#slanted-wing-end-refused-by-order): a round between a slanted wing and one level for 2 and then falling is built with the slanted wing along x and refused along y.
+- [`two-distance-corner-beside-a-rim-swapped`](#two-distance-corner-beside-a-rim-swapped): an upright corner chamfered at two distances together with the rim of a notch beside it takes them the other way round on the face they share
 - [`chamfers-meeting-past-a-short-side-leave-a-stub`](#chamfers-meeting-past-a-short-side-leave-a-stub): two top chamfers of a prism that meet past a short side between them leave a stub, or are refused for room.
 - [`tread-raised-past-the-upper-top-refused`](#tread-raised-past-the-upper-top-refused): a step's tread raised past the top beside it is refused, though the body is a plain step the other way up.
 - [`slight-twist-crossing-answered-as-a-touch`](#slight-twist-crossing-answered-as-a-touch): a flat patch and a net twisting 1e-4 about its side cross along a millimetre, and the intersector gives one corner point.
@@ -8878,6 +8879,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   a split between two picks only where another edge ends there (`without_splits_with_ends`). A boss 1 high, its own rim in two pieces and chamfered or rounded 4: refused, where the whole rim builds.
 - scx did the same until PF9244; now 716.283125 for both.
 - Row: PF9244, PF9245. Evidence: crates/scx-blend/tests/split_rim.rs. Seen: pin d917cbe37f.
+### `two-distance-corner-beside-a-rim-swapped`
+
+**An upright corner chamfered at two distances with the rim of a round-bottomed notch beside it takes the two distances the other way round on the face they share, and three upright corners of a triangular block beside such a rim are cut by the order they are picked in.**
+
+- Input: a plate 40 x 10 x 30 with a notch cut through it from the top, its bottom a half circle of radius 8 about (20, 12); the notch's rim on one side and one upright corner of that side, 1.7 and 0.85, facing up or down. And a block 30 high on the triangle (0, 0), (40, 0), (15, 30), the same notch 5 deep in its side y = 0: the rim and all three upright corners, facing up.
+- Truth: the face the rim and the corner share is one face, so it takes one of the two distances all along. In the triangle no choice agrees at all three corners, so the two beside the rim follow it and the order of the picks decides nothing.
+- solidcore (pin e5dbdcde30, every fix on, run): the corner is swapped in 4 of the plate's 8 cases (both corners of one side facing up, both of the other facing down); the body has the same volume and is `valid`. The triangle's six orders give three different sets of sides. `sides_kept_along_chains_tied` leaves out of its second pass the upright edges a leaning edge placed, and does not start from them either.
+- scx: one distance on the shared face in all 8, and one answer in every order (row PF9971, PR #697; before, as the pin). A ring of upright edges with no rim among the picks still starts from its first pick, as the pin's does.
+- Row: PF9971. Evidence: crates/scx-blend/tests/chamfer_sides_beside_a_run.rs.
+
 ### `rim-round-ending-on-a-net-refused`
 
 **A bore's rim round that ends on a curved wall is refused where that wall is stored as NURBS.**
