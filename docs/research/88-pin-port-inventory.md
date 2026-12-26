@@ -171132,6 +171132,16 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
   and must be within the resolution of the vertex itself, not of either curve's own point there, so that the order of asking does not matter. Not as a line made of a net (`Curve::as_line`): its origin, at
   parameter zero, loses a height of 1e-7 where the knots start at 2^40, and that reading is a promotion an operation may turn off (docs/research/112, F2).
   Where rounding leaves it open, as for a stored line with its origin that far out, the old order stands.
+- **Beside PF7022.** Where a rim and the curve a lens closes on past it give a side (`closing_side`), that is asked first and decides; `crosses_once` only
+  takes a tie away and never orders by itself. Meeting the conic's plane once rules out a lens that closes again, but does not say which side closes past
+  a rim. Of 528 pairs of rods with two chamfers, 4 have a corner where both hold (`sunk_chamfers.rs`,
+  `a_seam_near_the_end_of_the_lens_meets_the_closing_section_once`). All 528 come out alike as built, with the order reversed and without
+  `crosses_once`. That is no evidence that either rule can go or that the order can be reversed.
 - **Counts.** Over three sweeps and both modes 898 answers were defects; none is now, and 50 of them are built with the Full check undecided (`LoopsCross`,
   PF9367), right by volume. The 428 settings in docs/12 are something else: the distinct cones that ended in a defect or undecided before, 46 of them undecided now.
+- **Seven findings, apart from this.** Seven needles of the sweeps are found `InsideOut` by the Full check since PF9299, with and without these rules. Their
+  volumes are positive and equal to the closed form, so the finding is taken to be false; it is open.
+- **The far frames of PF9121, apart from this.** Its four unions with a wall's frame at 131072 have the right volume and pass the Import check; the Full check
+  gave no answer on them within 60 s, so they are not shown clean (PF9876). PF9121 settles the rounding of a seam's own line, not that of the walls'
+  frames or a crossing between the quarter samples.
 - **Not touched.** The undecided check (PF9367). Pin: right in none (docs/12, `leaning-cone-tip-a-hair-past-a-face`).
