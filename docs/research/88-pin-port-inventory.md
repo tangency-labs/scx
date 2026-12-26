@@ -171640,3 +171640,11 @@ on its rim, which the kernel's search has already read.
 - No other answer changes: 200 million random pairs, half of them with a tiny ratio, are the same before and after, and so is the pinned hash.
 - Tests: `atan2_where_the_quotient_is_near_a_midpoint`, 12 ratios and both signs, against fractions and the test kit's own `atan2`.
 - pin: nothing to port. Its `det::atan2` is stated to one unit in the last place and hands a ratio under `2^-60` to the libm crate; it does not round correctly, and was not run on these ratios. sampled: none. retries: none. slow-downs: none, the same operations with another constant.
+
+### PF9333 as built (12-26)
+
+**`fmath::exp` has a faster first phase** (outside PR #559 by Mattias Grönlund, from his Fushimi). The reduction is by `ln(2)/4096` with two tables of 64 entries and a polynomial of degree 4. A test of the low part says whether the result is decided; every input it leaves goes to `accurate::exp`, which is unchanged. No result changes. Research 70, section 4.1, has the details and the bound.
+
+- `exp2`, `powf`, `exp_m1` and the hyperbolic functions keep `exp_core`.
+- Tests: the first phase against the function before it over the domain, beside each limit and at the vendored worst cases, with the last phase forced; `two_prod_err` against the FMA.
+- pin: nothing to port. Its `det::exp` is the libm crate's, which does not round correctly. sampled: none. retries: none (the last phase was there before). slow-downs: none.
