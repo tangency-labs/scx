@@ -5785,7 +5785,8 @@ fn at_rim(
             };
             // two lines are near each other along one stretch at most, which is then all there is
             let lines = matches!((curve, c), (Curve::Line(_), Curve::Line(_)));
-            if !met.proved && !(lines && met.owed.is_none() && !met.meets.is_empty()) {
+            let all = met.proved || lines && met.owed.is_none() && !met.meets.is_empty();
+            if !all {
                 doubted.insert(e.id());
                 got.unsure.extend(beside(e));
             }
@@ -6967,7 +6968,7 @@ mod tests {
     fn short_stretches_not_told_add_up() {
         let below = split_box([0.0, 10.0], [0.0, 4.0], [-1.0, 0.0], &[]);
         let v: Vec<_> = below.vertices().map(|v| Station::Vertex(v.id())).collect();
-        let r: Vec<_> = below.regions().map(|r| r.id()).collect();
+        let r: Vec<_> = below.regions().map(scx_brep::Region::id).collect();
         let (one, other) = (r[0], r[1]);
         let covers = |parts: &[(usize, usize, f64, Option<&[scx_brep::RegionId]>)]| {
             let stretches = parts.iter().map(|&(a, b, length, held)| Stretch {
