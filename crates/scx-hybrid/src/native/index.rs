@@ -65,31 +65,31 @@ impl Search {
 }
 
 impl FaceIndex {
-    pub(super) fn escape(
+    pub(super) fn test_ball(
         &self,
         boxes: &[Extent3d],
-        rays: &mut super::threshold::Rays,
+        ball: &mut super::threshold::Ball,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         let walked = self.0.visit_pruned(
-            rays,
+            ball,
             |_, _| false,
-            |rays, b| {
+            |ball, b| {
                 if let Err(e) = scx_field::charge(budget, stop, 1) {
                     return Break(Err(e));
                 }
-                Continue(!rays.skip(b))
+                Continue(ball.keep(b))
             },
-            |rays, i| match boxes.get(i) {
+            |ball, i| match boxes.get(i) {
                 None => Break(Err(Error::Defect)),
-                Some(b) if rays.exclude(b) => Continue(()),
-                Some(_) => Break(Ok(false)),
+                Some(b) if ball.visit(b) => Break(Ok(())),
+                Some(_) => Continue(()),
             },
         );
         match walked {
             Break(result) => result,
-            Continue(()) => Ok(true),
+            Continue(()) => Ok(()),
         }
     }
 

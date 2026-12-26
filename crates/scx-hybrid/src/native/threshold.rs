@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! A directed comparison with the signed distance to one stored solid.
-use super::{BrepSolid, Budget, Error, Extent3d, Ivl, Length, Point3, Stop, point};
+use super::{BrepSolid, Budget, Error, Extent3d, Length, Point3, Stop, point};
+
 /// Comparison of signed distance d to a nonnegative radius r.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -14,22 +15,21 @@ pub enum Threshold {
 }
 
 impl BrepSolid {
-    /// Compare the signed distance at `p` with a nonnegative `radius` in
-    /// local millimetres. Bounds concern the registered geometry only.
-    /// The caller accounts for any import or placement uncertainty.
+    /// Compare signed distance at `p` with a nonnegative radius in local
+    /// millimetres. The comparison concerns the stored solid. Allow for
+    /// import and placement uncertainty separately.
     ///
-    /// For a general body try to separate the ball from every boundary
-    /// box and find a coordinate ray to infinity that misses them all.
-    /// Otherwise compare the independent [point bounds](Self::distance_bounds_at).
-    /// Never decide from a numerical closest point. Missing or unverified
-    /// face enclosures leave the comparison undecided.
+    /// A face box wholly inside the ball proves contact or overlap. When
+    /// all boxes miss the ball, an outside centre proves separation. An
+    /// inside centre always gives `Within`. An unproved trim domain or
+    /// missing boxes leave the answer undecided.
     ///
-    /// One unit to enter, one per visited tree node or box, plus the
-    /// point bounds' work when needed. A primitive needs no tree walk.
+    /// Charge one unit to enter and one per visited node or box. When
+    /// needed, charge one more and the cost of a point classification.
+    /// A recognised primitive uses its own point bounds after entry.
     ///
     /// # Errors
-    /// Invalid coordinates or radius, cancellation, exhausted work or a
-    /// kernel failure. No partial result is returned on error.
+    /// Invalid input, cancellation, exhaustion or a kernel failure.
     pub fn distance_threshold_at(
         &self,
         p: Point3,
@@ -43,112 +43,101 @@ impl BrepSolid {
             return Err(Error::Invalid);
         }
         scx_field::charge(budget, stop, 1)?;
-        if !self.report_domains || self.boxes.is_none() {
+        let Some(boxes) = self.boxes.as_deref().filter(|_| self.report_domains) else {
             return Ok(Threshold::Undecided);
-        }
-        // An entire ball beyond one outer plane needs no face walk.
-        let outside = p
+        };
+        let mut outside = false;
+        for (x, (a, b)) in p
             .to_array()
             .into_iter()
             .zip(self.bounds.min.into_iter().zip(self.bounds.max))
-            .any(|(x, (a, b))| (a - x).max(x - b).next_down() > r);
-        if outside || (self.primitive.is_none() && self.excludes_ball(p, r, budget, stop)?) {
-            stop.check().map_err(|_| Error::Cancelled)?;
-            return Ok(Threshold::Farther);
+        {
+            if (a - x).max(x - b).next_down() > r {
+                return Ok(Threshold::Farther);
+            }
+            outside |= x <= a || x >= b;
         }
-        let bounds = self.distance_bounds_at(p, budget, stop)?;
-        Ok(if bounds.lo > r {
-            Threshold::Farther
-        } else if bounds.hi <= r {
-            Threshold::Within
-        } else {
-            Threshold::Undecided
-        })
-    }
+        if self.primitive.is_some() {
+            let bounds = self.distance_bounds_at(p, budget, stop)?;
+            return Ok(if bounds.lo > r {
+                Threshold::Farther
+            } else if bounds.hi <= r {
+                Threshold::Within
+            } else {
+                Threshold::Undecided
+            });
+        }
 
-    fn excludes_ball(
-        &self,
-        p: Point3,
-        r: f64,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<bool, Error> {
-        let boxes = self.boxes.as_deref().ok_or(Error::Defect)?;
-        let mut rays = Rays::new(p, r);
+        let mut test = Ball::new(p, r);
         if let Some(index) = &self.index {
-            return index.escape(boxes, &mut rays, budget, stop);
-        }
-        for b in boxes {
-            scx_field::charge(budget, stop, 1)?;
-            if !rays.exclude(b) {
-                return Ok(false);
+            index.test_ball(boxes, &mut test, budget, stop)?;
+        } else {
+            for b in boxes {
+                scx_field::charge(budget, stop, 1)?;
+                if test.visit(b) {
+                    break;
+                }
             }
         }
-        Ok(true)
+        // A failed gap test does not imply contact. Classification can
+        // still settle such a case if the centre lies in the material.
+        let mut answer = test.result;
+        if !outside && answer != Threshold::Within {
+            scx_field::charge(budget, stop, 1)?;
+            answer = match scx_bodyq::classify_point(&self.body, p, budget, stop)
+                .map_err(super::query_error)
+            {
+                Ok(scx_bodyq::PointClass::In(id)) => {
+                    if self.body.region(id).ok_or(Error::Defect)?.is_solid() {
+                        Threshold::Within
+                    } else {
+                        answer
+                    }
+                }
+                Ok(_) | Err(Error::Unknown | Error::Unsupported) => Threshold::Undecided,
+                Err(e) => return Err(e),
+            };
+        }
+        stop.check().map_err(|_| Error::Cancelled)?;
+        Ok(answer)
     }
 }
 
-// The two bits per axis denote rays from p that no visited box has
-// blocked. A ray on a box side counts as blocked. Only a leaf may
-// remove a ray; its parent's box can cover empty space.
-pub(super) struct Rays {
+// Before classification Farther means only that the visited boxes all
+// miss the ball. Equality of the lower bound never proves separation.
+pub(super) struct Ball {
     p: Point3,
     radius: f64,
-    free: u8,
+    result: Threshold,
 }
 
-impl Rays {
+impl Ball {
     fn new(p: Point3, radius: f64) -> Self {
         Self {
             p,
             radius,
-            free: 63,
+            result: Threshold::Farther,
         }
     }
 
-    fn blocked(&self, b: &Extent3d) -> u8 {
-        let a = b.min();
-        let c = b.max();
-        let p = self.p;
-        let x = a.x <= p.x && p.x <= c.x;
-        let y = a.y <= p.y && p.y <= c.y;
-        let z = a.z <= p.z && p.z <= c.z;
-        let axis = |lo, v, hi| u8::from(lo <= v) | (u8::from(v <= hi) << 1);
-        let mut rays = 0;
-        if y && z {
-            rays |= axis(a.x, p.x, c.x);
-        }
-        if x && z {
-            rays |= axis(a.y, p.y, c.y) << 2;
-        }
-        if x && y {
-            rays |= axis(a.z, p.z, c.z) << 4;
-        }
-        rays
+    pub(super) fn keep(&self, b: &Extent3d) -> bool {
+        b.separation_lower(self.p) <= self.radius
     }
 
-    // A single separating coordinate usually suffices. Test diagonal
-    // gaps with outward arithmetic before giving up on an edge or corner.
-    fn far(&self, b: &Extent3d) -> bool {
-        if b.separation_lower(self.p) > self.radius {
+    // A nonempty face contributes a boundary point. The whole box
+    // fitting inside the ball proves Within regardless of its sign.
+    pub(super) fn visit(&mut self, b: &Extent3d) -> bool {
+        if !self.keep(b) {
+            return false;
+        }
+        if b.radius_upper(self.p) <= self.radius {
+            self.result = Threshold::Within;
             return true;
         }
-        let d2 = |x: f64, a: f64, c: f64| Ivl::from(x).sub_ulp(Ivl::new(a, c)).square();
-        let (a, c, p) = (b.min(), b.max(), self.p);
-        d2(p.x, a.x, c.x)
-            .add_ulp(d2(p.y, a.y, c.y))
-            .add_ulp(d2(p.z, a.z, c.z))
-            .lo
-            > Ivl::from(self.radius).square().hi
-    }
-
-    pub(super) fn skip(&self, b: &Extent3d) -> bool {
-        self.blocked(b) & self.free == 0 && self.far(b)
-    }
-
-    pub(super) fn exclude(&mut self, b: &Extent3d) -> bool {
-        self.free &= !self.blocked(b);
-        self.free != 0 && self.far(b)
+        if self.result == Threshold::Farther && super::index::gap(b, self.p) <= self.radius {
+            self.result = Threshold::Undecided;
+        }
+        false
     }
 }
 
@@ -161,32 +150,29 @@ mod tests {
         for shift in [0., 1099511627776.] {
             let b = Extent3d::from_point(Point3::new(shift, shift, shift)).ok_or(Error::Defect)?;
             let p = Point3::new(shift + 3., shift + 4., shift);
-            assert!(Rays::new(p, 4.9).skip(&b));
-            assert!(!Rays::new(p, 5.).skip(&b));
-            assert!(!Rays::new(p, 5.).exclude(&b));
+            for radius in [4.9, 5., 5.1] {
+                let mut ball = Ball::new(p, radius);
+                ball.visit(&b);
+                if radius < 5. {
+                    assert_eq!(ball.result, Threshold::Farther);
+                } else {
+                    assert_ne!(ball.result, Threshold::Farther);
+                }
+            }
         }
         Ok(())
     }
 
     #[test]
-    fn six_misses_of_the_ball_can_still_block_all_rays() -> Result<(), Error> {
-        let mut rays = Rays::new(Point3::ORIGIN, 0.5);
-        for (i, p) in [
-            [1., 0., 0.],
-            [-1., 0., 0.],
-            [0., 1., 0.],
-            [0., -1., 0.],
-            [0., 0., 1.],
-            [0., 0., -1.],
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let b = Extent3d::from_point(Point3::from(p)).ok_or(Error::Defect)?;
-            assert!(rays.far(&b));
-            assert!(!rays.skip(&b));
-            assert_eq!(rays.exclude(&b), i < 5);
-        }
+    fn threshold_keeps_looking_after_an_open_box() -> Result<(), Error> {
+        let p = Point3::new(0., 0., 0.);
+        let mut ball = Ball::new(p, 1.);
+        let open = Extent3d::from_corners(p, Point3::new(3., 0., 0.)).ok_or(Error::Defect)?;
+        assert!(!ball.visit(&open));
+        assert_eq!(ball.result, Threshold::Undecided);
+        let close = Extent3d::from_point(Point3::new(0.5, 0., 0.)).ok_or(Error::Defect)?;
+        assert!(ball.visit(&close));
+        assert_eq!(ball.result, Threshold::Within);
         Ok(())
     }
 }

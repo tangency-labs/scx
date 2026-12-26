@@ -476,6 +476,48 @@ fn threshold_on_closed_balls_preserves_ties_and_shared_work() -> Result<(), Erro
 }
 
 #[test]
+fn threshold_matches_point_bounds_in_one_walk() -> Result<(), Error> {
+    let stop = Stop::new();
+    for side in [32, 64, 128, 256] {
+        let src = BrepSolid::metered_only(plate_of_side(side)?.body)?;
+        let mut direct = Budget::unlimited();
+        let mut compared = Budget::unlimited();
+        for i in 0..512 {
+            let p = Point3::new(
+                f64::from(i * 17 % (side + 17)) - 8.,
+                f64::from(i * 31 % (side + 15)) - 7.,
+                f64::from(i * 11 % 25) - 8.,
+            );
+            let r = match i % 4 {
+                0 => 0.,
+                1 => 0.05,
+                2 => 0.5,
+                _ => 2.,
+            };
+            let b = src.distance_bounds_at(p, &mut direct, &stop)?;
+            let expected = if b.lo > r {
+                Threshold::Farther
+            } else if b.hi <= r {
+                Threshold::Within
+            } else {
+                Threshold::Undecided
+            };
+            let got = src.distance_threshold_at(p, Length::from_mm(r), &mut compared, &stop)?;
+            assert_eq!(got, expected, "{side} {p:?} {r}");
+        }
+        eprintln!(
+            "threshold side {side} one walk {} bounds {}",
+            compared.used(),
+            direct.used()
+        );
+        if side == 256 {
+            assert!(compared.used() < direct.used());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn threshold_agrees_with_known_plate_distances() -> Result<(), Error> {
     let mut src = drilled_plate()?;
     let stop = Stop::new();
