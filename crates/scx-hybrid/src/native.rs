@@ -50,6 +50,57 @@ pub struct BrepSolid {
     primitive: Option<Primitive>,
 }
 
+// A face may run past an open end by a rounding. Bound the travel in
+// millimetres using the whole control net. Include the homogeneous
+// points divided by the stored weights as well as the Cartesian ones.
+// The two representations need not round to the same position.
+fn continuation(face: Face<'_>) -> Option<f64> {
+    let scx_surface::Surface::Nurbs(net) = face.surface() else {
+        return Some(0.);
+    };
+    let (cover, past) = face.net_cover_past()?;
+    if !cover.is_contained_by(&face.uv_box()?, 0.) {
+        return None;
+    }
+    if past == 0. {
+        return Some(0.);
+    }
+    // A copied span can evaluate its parent's formula. Its own
+    // control points need not bound the parent's continuation.
+    if !core::ptr::eq(net.formula(), net.as_ref()) {
+        return None;
+    }
+    let points = net.points().points();
+    let mut spans = points.first()?.map(Ivl::from);
+    for p in points {
+        for (span, x) in spans.iter_mut().zip(p) {
+            *span = span.hull(Ivl::from(*x));
+        }
+    }
+    if let Some(weights) = net.weights() {
+        let numerators = net.weighted_points()?.points();
+        let weights = weights.points();
+        if numerators.len() != points.len() || weights.len() != points.len() {
+            return None;
+        }
+        for (p, &w) in numerators.iter().zip(weights) {
+            if !w.is_finite() || w <= 0. {
+                return None;
+            }
+            for (span, x) in spans.iter_mut().zip(p) {
+                let q = Ivl::from(*x).div_ulp(Ivl::from(w));
+                if !q.is_finite() {
+                    return None;
+                }
+                *span = span.hull(q);
+            }
+        }
+    }
+    let diameter = norm3_upper(spans.map(|s| (s.hi - s.lo).next_up()));
+    let pad = (past * diameter).next_up();
+    pad.is_finite().then_some(pad)
+}
+
 fn query_error(err: BodyqError) -> Error {
     kernel_error(err.kind())
 }
@@ -66,7 +117,9 @@ impl BrepSolid {
 
     /// Accept a validated closed solid, including one read by `scx-step`.
     /// Reject unbounded solids, sheets, wires, standalone points and spline
-    /// trims that cannot be proved inside the kernel's box domain. Recheck
+    /// trims whose continuation cannot be bounded within 1/1024 of the
+    /// resolution zone. Both the body and face boxes carry the extra
+    /// distance. Point inversions remain numerical at that resolution. Recheck
     /// orientation if it was skipped on import. The caller is still responsible
     /// for geometric validity, including absence of self-intersections.
     ///
@@ -92,25 +145,37 @@ impl BrepSolid {
             .into_draft()
             .finish(&doc)
             .map_err(|e| kernel_error(e.kind()))?;
-        // A spline can continue past a cut in the UV box used for
-        // Face::bounding_box. Both the kernel's closest-point logic and
-        // the snapshot's spatial bounds rely on that same enclosure.
-        // Disabling only the tree would still leave those reads exposed.
-        if body.faces().any(|f| {
-            matches!(f.surface(), scx_surface::Surface::Nurbs(_))
-                && !f
-                    .net_reach()
-                    .zip(f.uv_box())
-                    .is_some_and(|(reach, uv)| reach.is_contained_by(&uv, 0.))
-        }) {
-            return Err(Error::Unsupported);
+        // Kernel inversions and internal pruning still use the original
+        // face boxes, grown by at least one zone. Keep the continuation
+        // well within that allowance. Include its full travel again for
+        // every box used for field bounds and candidate exclusion.
+        let mut pad = 0.0_f64;
+        let limit = body.resolution().zone().mm() / 1024.;
+        for face in body.faces() {
+            let travel = continuation(face).ok_or(Error::Unsupported)?;
+            if travel > limit {
+                return Err(Error::Unsupported);
+            }
+            pad = pad.max(travel);
         }
-        let bx = body.bounding_box().ok_or(Error::Unsupported)?;
+        let grow = |b: Extent3d| {
+            if pad == 0. {
+                Some(b)
+            } else {
+                let lo = b.min().to_array().map(|v| (v - pad).next_down());
+                let hi = b.max().to_array().map(|v| (v + pad).next_up());
+                Extent3d::from_corners(lo.into(), hi.into())
+            }
+        };
+        let bx = body
+            .bounding_box()
+            .and_then(grow)
+            .ok_or(Error::Unsupported)?;
         let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
         let boxes = body
             .faces()
-            .map(Face::bounding_box)
+            .map(|face| face.bounding_box().and_then(grow))
             .collect::<Option<Vec<_>>>();
         Ok(Self {
             index: boxes.as_deref().and_then(index::FaceIndex::new),

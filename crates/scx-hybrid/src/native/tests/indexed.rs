@@ -143,6 +143,37 @@ fn a_spline_continuation_cannot_hide_outside_the_face_box() -> Result<(), Error>
         BrepSolid::metered_only(short),
         Err(Error::Unsupported)
     ));
+    // One step short leaves a genuine continuation. Its travel fits
+    // within the rounding allowance. The original trim is unchanged.
+    let rounded = with_top(1.0_f64.next_down())?;
+    let pad = continuation(rounded.face(id).ok_or(Error::Defect)?).ok_or(Error::Defect)?;
+    assert!(pad >= 1. - 1.0_f64.next_down());
+    let bx = rounded.bounding_box().ok_or(Error::Defect)?;
+    let solid = BrepSolid::metered_only(rounded)?;
+    assert!(solid.spatial_bounds().max[0] > bx.max().x);
+    assert_eq!(
+        solid
+            .body()
+            .face(id)
+            .ok_or(Error::Defect)?
+            .uv_box()
+            .ok_or(Error::Defect)?
+            .x_max(),
+        1.0_f64.next_down()
+    );
+    for x in [0.5, 0.95] {
+        let d = solid.query([x, 0.5, 1.25], &mut Budget::unlimited(), &Stop::new())?;
+        assert!((d - 0.25).abs() < 1e-14);
+    }
+    // At the seam the surface and wall tie. Even if the sign or
+    // global proof is inconclusive, the trim witness must survive.
+    let seam = solid.closest_with(
+        Point3::new(1., 0.5, 1.25),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )?;
+    assert_eq!(seam.distance.mm(), 0.25);
+    assert_eq!(seam.point, Point3::new(1., 0.5, 1.));
     let exact = BrepSolid::metered_only(with_top(1.)?)?;
     assert!(exact.boxes.is_some());
     let [x, y, z] = exact.spatial_bounds().max;
