@@ -66,6 +66,12 @@ Even [passing every face to the kernel](../../docs/research/113-field-body-round
 can miss the nearest point on a continuation and report a farther wall
 as exact.
 
+Registration also checks the trim domain of every procedural face.
+A cap can run past a cut between the samples checked by the body
+builder. The resulting face box may cause both a wrong nearest point
+and an incorrect sign, even on a full scan. If the domain check fails,
+registration returns `Error::Unsupported` before exposing the snapshot.
+
 The STEP reader belongs higher in the workspace layers. Resolve assembly placement and units before querying. The adapter rechecks orientation when the source skipped it and rejects sheets, wires, unbounded bodies and faces that do not separate solid from void. The caller must establish geometric validity including absence of self-intersections.
 
 - `body()` retains the original B-rep topology. `closest()` reports a boundary witness and its entity. An inexact witness gives an upper estimate only. Multiple points can minimise distance, so a selected witness does not guarantee a unique gradient.
@@ -77,6 +83,79 @@ The STEP reader belongs higher in the workspace layers. Resolve assembly placeme
 - Axis-aligned blocks, capped cylinders and whole spheres with verified support and topology use resolution-padded analytic ranges. Other bodies use the accuracy-expanded B-rep box independently of point queries. Each supporting halfspace bounds signed distance below. The farthest box separation bounds it above. Directed interval arithmetic permits exterior pruning even if inversion fails. Bounds can straddle zero throughout a cavity or the interior. No numerical closest point is used as a certificate.
 
 Positive clearance expands the keep-out. `Registry::inside_keepout` uses only conservative intervals. Contact or overlapping error bands produce `Unknown`. Positive values at a few sample points cannot establish global clearance.
+
+## Undecided distances
+
+The snapshot checks all spherical trims once for point queries.
+For a meridian in the sphere's half-turn parameter, latitude varies
+linearly with the curve parameter. The kernel's `UseGeom::stays`
+compares both endpoint angles at the poles. It distinguishes a trim
+ending at a pole from a small overrun that rounds to the same angle.
+For other curves, `UseGeom::overrun` can subdivide the curve to prove
+that it stays inside. Some tilted spheres carry a collapsed pole edge
+just beyond the chart. Only for such an edge do we check a continuation
+strip up to eight binary64 epsilons wide in the unit latitude parameter.
+Its entire image at every longitude must fit inside the original surface
+box before growth for accuracy or resolution. A meridian crossing the
+pole without that collapsed edge remains unproved.
+
+When the check is inconclusive, registration keeps the snapshot
+with spatial and cell bounds grown to cover the complete sphere,
+including rim accuracy and resolution. These broad bounds cannot
+justify a particular witness or sign. A point query then charges
+one unit. `distance_at` returns `Answer::Undecided`, `closest_with`
+and `query` return `Error::Unknown`, and the two report methods
+return `Error::Unsupported`. Exhaustion and cancellation remain errors.
+
+Use `BrepSolid::distance_report_at(point, &mut budget, &stop)` for a point in
+the stored body's local frame. `DistanceReport::Value` is the same numerical
+estimate as `distance_at`. An `Undecided` report retains a closed interval
+of signed distances in mm and the reason the scalar query stopped.
+
+- `DistanceLimit::Nearest` names the first face whose interior could still
+  compete with the witness. A separate region test can still settle the sign. This face
+  can differ from the one returned by `closest_with`.
+- `DistanceLimit::Sign` means the numerical minimum was available but the
+  region test could not settle its sign. A coincident face, edge or vertex
+  is named when available.
+- `DistanceLimit::Numerical` covers a numerical failure without a limiting
+  entity, such as a distance beyond binary64 range.
+
+The range starts with the point enclosure used by `distance_range_with`.
+For general solids each stored face box contains some boundary point.
+Its farthest radius bounds the magnitude above. On an unresolved face,
+each accuracy-expanded rim vertex box supplies another upper bound.
+Every boundary point belongs to some face box, so the minimum of their
+lower separations can raise an already nonnegative lower bound. Radii
+round outwards and separations round down. If the enclosure overflows,
+a separating body-box plane can still give a lower bound. An unbounded
+endpoint is infinite. The numerical witness never sets an endpoint.
+
+For a ball of radius r centered at the query, `range.lo > r` proves strict
+separation from this stored solid. An interval spanning zero leaves the
+sign unsettled. The bounds cover the validated SCX body in its local frame.
+They exclude differences from the original STEP file, including surface
+recognition deviations, and any uncertainty in placement. IDs refer to
+the snapshot and are independent of STEP entity numbers.
+
+A decided report costs the same as the point query. An undecided one adds
+one enclosure. On general bodies with face boxes, each box costs one more
+unit, as does each rim use of a face named by `Nearest`. When the nearest
+point is unresolved and both signs remain possible, the report spends
+one more unit plus a kernel region classification. A definite region
+cuts the range at zero. A coincidence, unsupported classification or
+numerical uncertainty leaves both signs possible. A sign failure already
+tried classification and is never retried.
+
+Use `distance_bounds_at(point, &mut budget, &stop)` for the bounds alone,
+even at a point where the scalar query would succeed. It skips nearest
+selection, uses the same enclosure and region test, and has no limiting
+face whose rim could further tighten the interval. Cancellation,
+exhaustion and hard failures discard the report. The
+[plate regression](src/native/tests/indexed.rs) puts a probe 1 mm above a
+cap beside one of 64 bores. The scalar query stops after 232 units. In 371
+units total the report identifies the cap and encloses the distance within
+[0.999989, 1.000011] mm. Inside the body box the interval can be much wider.
 
 ## Shared work and cancellation
 
@@ -355,7 +434,9 @@ and `python crates/scx-hybrid/examples/verify_solid.py taper.step --taper --gmsh
 
 The `step_field` example binds the original solid as an external field
 node. A probe attempts a numerical signed distance. If inversion is
-undecided, a separate classification can still establish membership.
+undecided, `BrepSolid::classify_at` can still establish membership.
+If a spherical trim has no proved cover, classification returns
+`Error::Unsupported`. Both the probe and the cut readback stop there.
 A cut takes a centre inside material and a positive radius, subtracts a
 sphere node, replays the expression with native Booleans, reimports the
 STEP text and checks that the centre is in a void before creating a file.

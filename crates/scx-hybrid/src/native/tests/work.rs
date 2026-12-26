@@ -264,3 +264,73 @@ fn native_probe_batch_keeps_near_wall_uncertainty_local() -> Result<(), Box<dyn 
     assert_eq!(short.used(), work.used());
     Ok(())
 }
+
+#[test]
+fn report_keeps_signed_values_and_names_the_coincident_wall() -> Result<(), Error> {
+    let src = BrepSolid::metered_only(motor_body(&Frame::WORLD, 3.)?)?;
+    let zone = src.body().resolution().zone().mm();
+    let stop = Stop::new();
+    for y in [2., 3., 4., 3. - zone / 4., 3. + zone / 4.] {
+        let p = Point3::new(0., y, 3.);
+        let mut scalar = Budget::unlimited();
+        let answer = src.distance_at(p, &mut scalar, &stop)?;
+        let mut work = Budget::unlimited();
+        let report = src.distance_report_at(p, &mut work, &stop)?;
+        let d = y - 3.;
+        if d == 0. || d.abs() > zone {
+            assert_eq!(answer, Answer::Value(Length::from_mm(d)));
+            assert_eq!(report, DistanceReport::Value(Length::from_mm(d)));
+            assert_eq!(work.used(), scalar.used());
+        } else {
+            assert_eq!(answer, Answer::Undecided { node: None });
+            let DistanceReport::Undecided {
+                limit:
+                    DistanceLimit::Sign {
+                        member: Some(Entity::Face(id)),
+                    },
+                range,
+            } = report
+            else {
+                return Err(Error::Defect);
+            };
+            assert!(cylinder_face(src.body(), id).is_ok());
+            assert!(range.lo <= d && d <= range.hi);
+            assert!(range.lo < 0. && range.hi > 0. && range.hi - range.lo < 3. * zone);
+            assert_eq!(work.used(), scalar.used() + 1);
+            assert_eq!(
+                src.distance_report_at(p, &mut Budget::new(scalar.used()), &stop),
+                Err(Error::Limit)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn overflow_keeps_an_exterior_lower_bound_without_hiding_failures() -> Result<(), Error> {
+    let src = motor(&Frame::WORLD, 3.)?;
+    let p = Point3::from([f64::MAX; 3]);
+    let stop = Stop::new();
+    let mut budget = Budget::new(2);
+    let DistanceReport::Undecided {
+        limit: DistanceLimit::Numerical,
+        range,
+    } = src.distance_report_at(p, &mut budget, &stop)?
+    else {
+        return Err(Error::Defect);
+    };
+    assert!(range.lo > 0. && range.lo.is_finite());
+    assert_eq!(range.hi, f64::INFINITY);
+    assert_eq!(budget.used(), 2);
+    assert_eq!(
+        src.distance_report_at(Point3::from([f64::NAN; 3]), &mut budget, &stop),
+        Err(Error::Invalid)
+    );
+    stop.set();
+    assert_eq!(
+        src.distance_report_at(p, &mut budget, &stop),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(budget.used(), 2);
+    Ok(())
+}

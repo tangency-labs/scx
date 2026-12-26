@@ -169,12 +169,20 @@ fn bore_rims_match_full_verification_and_direct_search() -> Result<(), Error> {
             let p = Point3::new(f64::from(x), f64::from(y) + 0.5, 8.);
             let search = solid.nearest(p, &mut initial, &stop)?;
             assert!(!search.hit.exact, "{p:?}");
-            assert!(solid.boundary_minima_checked(p, &search, &mut verified, &stop)?);
+            assert!(
+                solid
+                    .unresolved_face(p, &search, &mut verified, &stop)?
+                    .is_none()
+            );
             let indexed = solid.closest_with(p, &mut total, &stop)?;
             let tree = solid.index.take();
             let all = solid.nearest(p, &mut direct_initial, &stop)?;
             assert_eq!(search.hit, all.hit, "{p:?}");
-            assert!(solid.boundary_minima_checked(p, &all, &mut scanned, &stop)?);
+            assert!(
+                solid
+                    .unresolved_face(p, &all, &mut scanned, &stop)?
+                    .is_none()
+            );
             let brute = solid.closest_with(p, &mut direct, &stop)?;
             solid.index = tree;
             assert_eq!(indexed, brute, "{p:?}");
@@ -230,7 +238,11 @@ fn check_the_cutoff_and_the_callers_remaining_budget() -> Result<(), Error> {
     assert!(search.verification_faces(None).is_none());
 
     let initial = work.used();
-    assert!(solid.boundary_minima_checked(p, &search, &mut work, &stop)?);
+    assert!(
+        solid
+            .unresolved_face(p, &search, &mut work, &stop)?
+            .is_none()
+    );
     assert!(work.used() > initial);
     let run = |limit| solid.closest_with(p, &mut Budget::new(limit), &stop);
     assert!(run(work.used())?.exact);
@@ -239,7 +251,7 @@ fn check_the_cutoff_and_the_callers_remaining_budget() -> Result<(), Error> {
     }
     stop.set();
     assert_eq!(
-        solid.boundary_minima_checked(p, &search, &mut work, &stop),
+        solid.unresolved_face(p, &search, &mut work, &stop),
         Err(Error::Cancelled)
     );
     Ok(())
@@ -285,15 +297,278 @@ fn equal_and_nearby_bores_preserve_ties_and_uncertainty() -> Result<(), Error> {
                     assert_eq!(indexed.1, Err(Error::Unknown));
                     uncertain += 1;
                 }
-                match indexed.1 {
-                    Ok(_) => signed += 1,
-                    Err(Error::Unknown) => {}
-                    Err(e) => return Err(e),
+                let report = solid.distance_report_at(p, &mut Budget::unlimited(), &stop)?;
+                match (indexed.1, report) {
+                    (Ok(d), DistanceReport::Value(v)) if d.to_bits() == v.mm().to_bits() => {
+                        signed += 1;
+                    }
+                    (Err(Error::Unknown), DistanceReport::Undecided { range, .. }) => {
+                        // Here only the bores at x=28 and 36 and the end
+                        // planes can be nearest. Outside both the material
+                        // annulus and the slab, distance is to the rim.
+                        let bore = (29. - u).max(u - 35.);
+                        let cap = (-z).max(z - 7.);
+                        let d = hypot(bore.max(0.), cap.max(0.)) + bore.max(cap).min(0.);
+                        assert!(range.lo <= d && d <= range.hi, "{p:?} {range:?} {d}");
+                    }
+                    _ => return Err(Error::Defect),
                 }
             }
         }
     }
     eprintln!("50 near-ties, {uncertain} upper estimates, {signed} signed distances");
     assert!(uncertain > 0 && signed > 0);
+    Ok(())
+}
+
+#[test]
+fn unresolved_plate_rim_still_has_positive_clearance() -> Result<(), Error> {
+    let made = plate()?;
+    let cap = made.faces.end;
+    let solid = BrepSolid::metered_only(made.body)?;
+    let stop = Stop::new();
+    // Just outside the bore, the retained upper cap at z = 7 is exactly
+    // 1 mm away. The independent rim search stops in the trim band.
+    let p = Point3::new(29_f64.next_up(), 28., 8.);
+    let mut scalar = Budget::unlimited();
+    assert_eq!(
+        solid.distance_at(p, &mut scalar, &stop)?,
+        Answer::Undecided { node: None }
+    );
+    let mut budget = Budget::unlimited();
+    let report = solid.distance_report_at(p, &mut budget, &stop)?;
+    let DistanceReport::Undecided { limit, range } = report else {
+        return Err(Error::Defect);
+    };
+    assert_eq!(limit, DistanceLimit::Nearest { face: cap });
+    assert!(range.lo <= 1. && 1. <= range.hi);
+    eprintln!(
+        "plate rim {report:?} scalar {} diagnostic {}",
+        scalar.used(),
+        budget.used()
+    );
+    let zone = solid.body().resolution().zone().mm();
+    assert!(
+        range.lo > 1. - 2. * zone && range.hi < 1. + 2. * zone,
+        "{range:?}"
+    );
+    let uses = solid.body().face(cap).ok_or(Error::Defect)?.uses().count();
+    assert_eq!(
+        budget.used(),
+        scalar.used() + 1 + (solid.faces.len() + uses) as u64
+    );
+    let run = |units| solid.distance_report_at(p, &mut Budget::new(units), &stop);
+    assert_eq!(run(budget.used()), Ok(report));
+    for units in scalar.used()..budget.used() {
+        assert_eq!(run(units), Err(Error::Limit));
+    }
+    Ok(())
+}
+
+#[test]
+fn point_bounds_use_the_region_even_when_outer_planes_allow_both_signs() -> Result<(), Error> {
+    let src = drilled_plate()?;
+    let stop = Stop::new();
+    // A bore, solid web, exact wall, then a point above the cap. The web
+    // is midway between two bores and has no unique closest point.
+    for (x, z, d) in [(4., 3.5, 1.), (8., 3.5, -3.), (5., 3.5, 0.), (8., 8., 1.)] {
+        let p = Point3::new(x, 4., z);
+        let mut work = Budget::unlimited();
+        let bounds = src.distance_bounds_at(p, &mut work, &stop)?;
+        assert!(bounds.lo <= d && d <= bounds.hi, "{p:?} {bounds:?}");
+        if d < 0. {
+            assert!(bounds.hi <= 0.);
+        }
+        if d > 0. {
+            assert!(bounds.lo >= 0.);
+        }
+        if d == 0. {
+            assert!(bounds.lo < 0. && bounds.hi > 0.);
+        }
+        let run = |n| src.distance_bounds_at(p, &mut Budget::new(n), &stop);
+        assert_eq!(run(work.used()), Ok(bounds));
+        assert_eq!(run(work.used() - 1), Err(Error::Limit));
+        if z == 3.5 {
+            assert!(work.used() > 1 + src.faces.len() as u64);
+        }
+    }
+    let mut work = Budget::unlimited();
+    assert_eq!(
+        src.distance_bounds_at(Point3::from([f64::NAN; 3]), &mut work, &stop),
+        Err(Error::Invalid)
+    );
+    stop.set();
+    assert_eq!(
+        src.distance_bounds_at(Point3::new(4., 4., 3.5), &mut work, &stop),
+        Err(Error::Cancelled)
+    );
+    Ok(())
+}
+
+// The circular arc reaches y=5 between the samples taken by finish.
+// Restate the cap with exactly the same affine map (u,v,8), changing
+// only its stated V domain. The trims and all 3D edges are unchanged.
+fn procedural_cap(end: f64) -> Result<Brep, String> {
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_surface::{Extrusion, Procedural, Surface};
+    use std::sync::Arc;
+
+    fn explain(e: impl std::fmt::Debug) -> String {
+        format!("{e:?}")
+    }
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(10_000_000);
+    let a = Point2::new(4., 3.);
+    let b = Point2::new(-3., 4.);
+    let profile = Region::new(
+        vec![
+            Segment::Arc {
+                centre: Point2::ORIGIN,
+                start: a,
+                end: b,
+                sense: Sense::Forward,
+            },
+            Segment::line(b, a),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .map_err(explain)?;
+    let block = scx_make::extrude(
+        &profile,
+        &Frame::WORLD,
+        scx_make::Span::new(Length::ZERO, Length::from_mm(8.)),
+        &mut plain.cx(&doc),
+    )
+    .map_err(explain)?;
+    let top = block.faces.end;
+    let mut draft = block.body.into_draft();
+    let curve = Curve::Line(Line::new(Point3::new(0., 0., 8.), Axis::X).map_err(explain)?);
+    let cap = Extrusion::new(
+        &curve,
+        Extent1d::new(-10., 10.).ok_or("u")?,
+        Axis::Y,
+        Extent1d::new(-10., end).ok_or("v")?,
+    )
+    .map_err(explain)?;
+    let surface = Surface::Procedural(Arc::new(Procedural::new(cap).map_err(explain)?));
+    draft.restate_surface(top, surface, 0.).ok_or("replace")?;
+    let (body, _) = draft.finish(&doc).map_err(|e| explain(e.cause))?;
+    let checked = scx_check::contract(&body, &mut plain.cx(&doc), scx_check::Contacts::Manifold)
+        .map_err(explain)?;
+    Ok(checked.into_body())
+}
+
+#[test]
+fn shortened_procedural_cap_does_not_certify_a_gap() -> Result<(), String> {
+    let full = BrepSolid::metered_only(procedural_cap(10.)?).map_err(|e| format!("{e:?}"))?;
+    let short = procedural_cap(4.999)?;
+    // The cap is 0.0003 mm above the point. The cylindrical wall is
+    // 0.0005 mm away. Previously the report named the wall and returned
+    // a positive value, while the bounds excluded every negative value.
+    let p = Point3::new(0., 4.9995, 7.9997);
+    let stop = Stop::new();
+    let range = full
+        .distance_bounds_at(p, &mut Budget::unlimited(), &stop)
+        .map_err(|e| format!("{e:?}"))?;
+    let d = p.z - 8.;
+    assert!(range.lo <= d && d <= range.hi);
+    let actual = full
+        .query(p.to_array(), &mut Budget::unlimited(), &stop)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!((actual - d).abs() < 1e-12);
+    assert_eq!(
+        full.distance_at(p, &mut Budget::unlimited(), &stop),
+        Ok(Answer::Value(Length::from_mm(actual)))
+    );
+    let read =
+        |body| BrepSolid::metered_only(body)?.distance_at(p, &mut Budget::unlimited(), &stop);
+    assert_eq!(read(short.clone()), Err(Error::Unsupported));
+    assert!(matches!(
+        BrepSolid::new(short, 100_000),
+        Err(Error::Unsupported)
+    ));
+    Ok(())
+}
+
+#[test]
+fn unverified_report_domain_still_charges_and_observes_cancel() -> Result<(), Error> {
+    let mut solid = drilled_plate()?;
+    solid.report_domains = false;
+    let p = Point3::new(0., 4.9995, 7.9997);
+    let stop = Stop::new();
+    let run = |n| solid.distance_bounds_at(p, &mut Budget::new(n), &stop);
+    assert_eq!(run(0), Err(Error::Limit));
+    assert_eq!(run(1), Err(Error::Unsupported));
+    assert_eq!(
+        solid.distance_report_at(p, &mut Budget::new(1), &stop),
+        Err(Error::Unsupported)
+    );
+    stop.set();
+    assert_eq!(run(1), Err(Error::Cancelled));
+    Ok(())
+}
+
+/// The cap's curved side has a control point past the end of the cap, and the curve stops short of it.
+#[test]
+fn a_procedural_cap_is_proved_by_parts_of_its_trims() -> Result<(), String> {
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_surface::{Extrusion, Procedural, Surface};
+    fn explain(e: impl std::fmt::Debug) -> String {
+        format!("{e:?}")
+    }
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(10_000_000);
+    let at = Point2::new;
+    // Its highest point is y = 3, at x = 2.
+    let curved = Segment::Cubic {
+        start: at(4., 0.),
+        c1: at(3., 4.),
+        c2: at(1., 4.),
+        end: at(0., 0.),
+    };
+    let profile = Region::new(
+        vec![curved, Segment::line(at(0., 0.), at(4., 0.))],
+        vec![],
+        doc.resolution(),
+    )
+    .map_err(explain)?;
+    let span = scx_make::Span::new(Length::ZERO, Length::from_mm(8.));
+    let made =
+        scx_make::extrude(&profile, &Frame::WORLD, span, &mut plain.cx(&doc)).map_err(explain)?;
+    let capped = |end: f64| -> Result<Brep, String> {
+        let curve = Curve::Line(Line::new(Point3::new(0., 0., 8.), Axis::X).map_err(explain)?);
+        let cap = Extrusion::new(
+            &curve,
+            Extent1d::new(-10., 10.).ok_or("u")?,
+            Axis::Y,
+            Extent1d::new(-10., end).ok_or("v")?,
+        )
+        .map_err(explain)?;
+        let surface =
+            Surface::Procedural(std::sync::Arc::new(Procedural::new(cap).map_err(explain)?));
+        let mut draft = made.body.edit();
+        draft
+            .restate_surface(made.faces.end, surface, 0.)
+            .ok_or("replace")?;
+        Ok(draft.finish(&doc).map_err(|e| explain(e.cause))?.0)
+    };
+    let body = capped(3.01)?;
+    let face = body.face(made.faces.end).ok_or("no cap")?;
+    let v = scx_nurbs_surface::ParamAxis::V;
+    let whole = face.uses().all(|u| u.geom().stays(v, 3.01, false));
+    assert!(!whole, "the whole curve's enclosure tells already");
+    let solid = BrepSolid::metered_only(body).map_err(explain)?;
+    let got = solid
+        .query([2., 1., 8.25], &mut Budget::unlimited(), &Stop::new())
+        .map_err(explain)?;
+    assert!((got - 0.25).abs() < 1e-12, "{got}");
+    // The curve really passes this end, by less than the resolution.
+    assert!(matches!(
+        BrepSolid::metered_only(capped(2.999_999_9)?),
+        Err(Error::Unsupported)
+    ));
     Ok(())
 }
