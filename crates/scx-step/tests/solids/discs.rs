@@ -244,18 +244,81 @@ fn a_tube_round_a_bend() {
     };
     let middle = quarter([mean * 2.0_f64.sqrt(), 0.0, 0.0]);
     swept("a quarter over the start", over, TUBE, &middle);
-    let spline = |d: &mut Drawing| {
-        let points = d.list(&[[10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]]);
-        let spline = format!(
-            "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({points}),.CIRCULAR_ARC.,.F.,.F.)\
-             B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,1.),.UNSPECIFIED.)CURVE()\
-             GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,{:?},1.))\
-             REPRESENTATION_ITEM(''))",
-            0.5_f64.sqrt()
-        );
-        (d.add(&spline), [0.0, 1.0])
-    };
+    let spline = |d: &mut Drawing| (quarter_spline(d, 0.0), [0.0, 1.0]);
     swept("a rational spline", spline, TUBE, &square);
+}
+
+/// The rational spline that is a quarter of the circle of radius 10, its parameter from `first` on for
+/// one.
+fn quarter_spline(d: &mut Drawing, first: f64) -> u64 {
+    let points = d.list(&[[10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]]);
+    d.add(&format!(
+        "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({points}),.CIRCULAR_ARC.,.F.,.F.)\
+         B_SPLINE_CURVE_WITH_KNOTS((3,3),({first:?},{:?}),.UNSPECIFIED.)CURVE()\
+         GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,{:?},1.))\
+         REPRESENTATION_ITEM(''))",
+        first + 1.0,
+        0.5_f64.sqrt()
+    ))
+}
+
+/// The parameter of a spline is that of its knots, which need not start at zero; that of a trimmed
+/// curve and of a segment of a composite one made of it does. The spline is a line from 0 to 20 along
+/// z, its knots 0.5, 1 and 1.5: at 1 it is at 10.
+#[test]
+fn a_spline_counts_by_its_knots() {
+    let spline = |d: &mut Drawing| {
+        let points = d.list(&[[0.0; 3], [0.0, 0.0, 10.0], [0.0, 0.0, 20.0]]);
+        d.add(&format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',1,({points}),.UNSPECIFIED.,.F.,.F.,(2,1,2),\
+             (0.5,1.,1.5),.UNSPECIFIED.)"
+        ))
+    };
+    let along = |from: f64, to: f64| Known {
+        faces: 4,
+        along: to - from,
+        ends: true,
+        centroid: [0.0, 0.0, 0.5 * (from + to)],
+    };
+    let first = move |d: &mut Drawing| (spline(d), [0.5, 1.0]);
+    swept("its first half", first, TUBE, &along(0.0, 10.0));
+    let middle = move |d: &mut Drawing| (spline(d), [0.75, 1.25]);
+    swept("its middle", middle, TUBE, &along(5.0, 15.0));
+    let trimmed = move |d: &mut Drawing| {
+        let of = spline(d);
+        (d.trimmed(of, 0.75, 1.5), [0.25, 0.75])
+    };
+    swept("trimmed", trimmed, TUBE, &along(10.0, 20.0));
+    let segment = move |d: &mut Drawing| {
+        let of = spline(d);
+        (d.composite(&[(of, true)], false), [0.5, 1.0])
+    };
+    swept("a segment", segment, TUBE, &along(10.0, 20.0));
+    let mean = out(10.0, TUBE) / FRAC_PI_2;
+    let quarter = Known {
+        faces: 4,
+        along: 5.0 * PI,
+        ends: true,
+        centroid: [mean, mean, 0.0],
+    };
+    let arc = |d: &mut Drawing| (quarter_spline(d, 0.5), [0.5, 1.5]);
+    swept("a rational one", arc, TUBE, &quarter);
+}
+
+/// An end that the file gives on the curve is where it says, however near the end of the curve that
+/// is: here 5e-4 mm from it on either side, in a file whose points are within 1e-6 mm.
+#[test]
+fn an_end_beside_that_of_the_curve() {
+    let mut d = Drawing::new(PLAIN);
+    let line = d.polyline(&[[0.0; 3], [50.0, 0.0, 0.0]]);
+    let records = PLAIN.records() + &d.disc(40, line, TUBE, [1e-5, 1.0 - 1e-5]);
+    let got = read(&part(Unit::Mm, "#40", &records));
+    let [b] = &got.built[..] else {
+        panic!("{:?} {:?}", got.unbuilt, got.read.skipped);
+    };
+    assert_eq!(b.notes, []);
+    let volume = 3.0 * PI * (50.0 - 1e-3);
+    near(measure(&b.body).volume, volume, volume, "50 less 1e-3");
 }
 
 /// 20 along x, a quarter to y at a radius of 10, and 30 along y, drawn from its far end.
@@ -474,6 +537,15 @@ fn what_is_moved_is_said() {
     };
     // A line that ends 1e-4 before.
     let past: Draw = |d| (d.polyline(&[[0.0; 3], [10.0, 0.0, 0.0]]), [0.0, 1.0 + 1e-5]);
+    // Both: the lines are apart, and the last ends before, each by 1e-4.
+    let twice: Draw = |d| {
+        let first = d.polyline(&[[0.0; 3], [10.0, 0.0, 0.0]]);
+        let second = d.polyline(&[[10.0, 1e-4, 0.0], [20.0, 1e-4, 0.0]]);
+        let of = d.composite(&[(first, true), (second, true)], false);
+        (of, [0.0, 2.0 + 1e-5])
+    };
+    // A rational spline that is not cut: it starts at 10·√2 for one of its parameter.
+    let spline: Draw = |d| (quarter_spline(d, 0.0), [1e-5, 1.0]);
     // Less than the zone.
     let exact: Draw = |d| (d.circle([0.0; 3], X, Y, 10.0), [0.0, TAU - 1e-7]);
     for (what, draw, faces, along, by) in [
@@ -484,6 +556,8 @@ fn what_is_moved_is_said() {
         ("long", long, 2, 20.0 * PI, Some(2e-4)),
         ("trimmed short", trim, 2, 20.0 * PI, Some(2e-4)),
         ("past its end", past, 4, 10.0, Some(1e-4)),
+        ("apart and past", twice, 4, 20.0, Some(2e-4)),
+        ("a spline", spline, 4, 5.0 * PI, Some(1e-4 * 2.0_f64.sqrt())),
         ("exact", exact, 2, 20.0 * PI, None),
     ] {
         let mut d = Drawing::new(PLAIN);
@@ -569,6 +643,18 @@ fn curves_no_disc_is_swept_along() {
         ));
         (of, of)
     };
+    // A quarter of a circle that takes 1 of a parameter of eight hundred million.
+    let steep: Draw = |d| {
+        let arc = quarter_spline(d, 0.0);
+        let line = d.polyline(&[[0.0, 10.0, 0.0], [-30.0, 10.0, 0.0]]);
+        let ids = [(arc, 1.0), (line, 8e8)].map(|(id, long)| {
+            let segment = "REPARAMETRISED_COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.";
+            let id = d.add(&format!("{segment},#{id},{long:?})"));
+            format!("#{id}")
+        });
+        let of = d.add(&format!("COMPOSITE_CURVE('',({}),.F.)", ids.join(",")));
+        (of, arc)
+    };
     let tight = DirectrixFault::Tight(10.0);
     let square = DirectrixFault::Corner(FRAC_PI_2);
     for (what, draw, radius, span, want) in [
@@ -579,6 +665,13 @@ fn curves_no_disc_is_swept_along() {
         ("a closed corner", drop, 2.0, [0.0, 2.0 + 1.5 * PI], square),
         ("an ellipse", ellipse, 2.0, [0.0, 1.0], DirectrixFault::Kind),
         ("a spline", spline, 2.0, [0.0, 1.0], DirectrixFault::Kind),
+        (
+            "half of a short parameter",
+            steep,
+            2.0,
+            [0.5, 1.0 + 8e8],
+            DirectrixFault::Kind,
+        ),
         ("before it", bend, 2.0, [-0.1, 5.0], DirectrixFault::Outside),
         ("past it", bend, 2.0, [0.0, 33.0], DirectrixFault::Outside),
         (
@@ -619,13 +712,15 @@ fn curves_no_disc_is_swept_along() {
     assert_eq!(got.built.len(), 2, "{:?}", got.unbuilt);
 }
 
-/// A quarter turn about the disc's own rim is no fault: nothing of it goes back.
+/// A quarter turn about the disc's own rim is no fault: nothing of it goes back. One more about the
+/// same place is: the solid would touch itself there. One more about the other side of the rim is no
+/// fault of the curve, but `scx-make` does not sweep a disc round two such bends in a row, and it is
+/// that which is said.
 #[test]
 fn a_disc_that_turns_about_its_rim() {
-    let arc = |d: &mut Drawing| (d.circle([0.0; 3], X, Y, 2.0), [0.0, FRAC_PI_2]);
     let mut d = Drawing::new(PLAIN);
-    let (of, span) = arc(&mut d);
-    let records = PLAIN.records() + &d.disc(40, of, (2.0, None), span);
+    let of = d.circle([0.0; 3], X, Y, 2.0);
+    let records = PLAIN.records() + &d.disc(40, of, (2.0, None), [0.0, FRAC_PI_2]);
     let got = read(&part(Unit::Mm, "#40", &records));
     let [b] = &got.built[..] else {
         panic!("{:?} {:?}", got.unbuilt, got.read.skipped);
@@ -633,6 +728,29 @@ fn a_disc_that_turns_about_its_rim() {
     assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
     let volume = 4.0 * PI * PI;
     near(measure(&b.body).volume, volume, volume, "about its rim");
+
+    // On from (0, 2), against x.
+    let back = [-1.0, 0.0, 0.0];
+    let refused = |centre: [f64; 3], from: [f64; 3]| {
+        let mut d = Drawing::new(PLAIN);
+        let both = [
+            d.circle([0.0; 3], X, Y, 2.0),
+            d.circle(centre, from, back, 2.0),
+        ];
+        let both = both.map(|c| (d.trimmed(c, 0.0, FRAC_PI_2), true));
+        let of = d.composite(&both, false);
+        unbuilt(&spoilt(&d, of, (2.0, None), [0.0, PI]))
+    };
+    let same = refused([0.0; 3], Y);
+    let tight = DirectrixFault::Tight(2.0);
+    assert!(matches!(same, BuildError::Directrix { .. }), "{same:?}");
+    assert_eq!(same.name(), tight.name());
+    let other = refused([0.0, 4.0, 0.0], [0.0, -1.0, 0.0]);
+    assert!(
+        matches!(other, BuildError::Solid { entity: 40, .. }),
+        "{other:?}"
+    );
+    assert_eq!(other.name(), "tight_arc");
 }
 
 /// Curves that do not follow one another, and a closed one that the disc meets itself on: a figure
@@ -650,6 +768,13 @@ fn a_path_that_is_none() {
     let second = d.polyline(&[[10.0, 0.1, 0.0], [20.0, 0.1, 0.0]]);
     let of = d.composite(&[(first, true), (second, true)], false);
     assert_eq!(refused(&d, of, [0.0, 2.0]), "path");
+
+    // Nor do those whose ends are moved by no more than 1e-3 each, but by more in all.
+    let mut d = Drawing::new(PLAIN);
+    let first = d.polyline(&[[0.0; 3], [10.0, 0.0, 0.0]]);
+    let second = d.polyline(&[[10.0, 6e-4, 0.0], [20.0, 6e-4, 0.0]]);
+    let of = d.composite(&[(first, true), (second, true)], false);
+    assert_eq!(refused(&d, of, [0.0, 2.0 + 6e-5]), "path");
 
     // Two circles of radius 10 about (±20, 0) and the lines that touch both from either side.
     let mut d = Drawing::new(PLAIN);

@@ -4,7 +4,7 @@
 //!
 //! ISO 10303-42 says how each curve counts its parameter. A line counts along its vector, a circle
 //! by the angle in the unit of the file, a polyline by its points, a trimmed curve from its first
-//! trim on and a replica as its parent. A composite curve counts along its segments, each as long as
+//! trim on, a spline by its knots and a replica as its parent. A composite curve counts along its segments, each as long as
 //! the parameter of its curve runs, or as a `REPARAMETRISED_COMPOSITE_CURVE_SEGMENT` says.
 
 use std::f64::consts::TAU;
@@ -36,14 +36,38 @@ pub(crate) struct Stretch {
     pub piece: CurvePiece,
     /// How much of the parameter of the whole it takes.
     params: f64,
-    /// Whether that runs evenly along the parameter of the piece.
+    /// Whether it runs evenly along that.
     even: bool,
+}
+
+impl Stretch {
+    /// How far (mm) from its first point, or from its `last`, it comes at most over so much (`off`) of
+    /// its parameter next to that. `None` where that is not known.
+    fn reaches(&self, off: f64, last: bool) -> Option<f64> {
+        let r = self.piece.range;
+        let of = r.length() * (off / self.params);
+        if let Some(pace) = pace(&self.piece).filter(|_| self.even) {
+            return Some(of * pace);
+        }
+        let (a, b) = if last {
+            (r.max() - of, r.max())
+        } else {
+            (r.min(), r.min() + of)
+        };
+        if a >= b {
+            return Some(0.0);
+        }
+        let [first, end] = self.piece.ends();
+        let from = if last { end } else { first };
+        self.piece.curve.farthest_from_segment(a, b, from, from)
+    }
 }
 
 /// The pieces of the curve `#id` between its parameters `span`, the first below the other, one after
 /// another, read in the units of `context` on what is left of `budget`. And how far (mm) the ends
-/// were moved for it: one no farther from an end of the curve than the file's points may be from one
-/// another is that end, and two so near a whole turn of a circle are one.
+/// were moved for it: one past the end of the curve by no more than the file's points may be from one
+/// another is that end, and so is one as near before it where the curve closes, or is not cut there;
+/// two so near a whole turn of a circle are one. Any other on the curve is taken as it is.
 ///
 /// # Errors
 ///
@@ -99,6 +123,8 @@ fn under(mut c: &FileCurve) -> (&FileCurve, bool) {
 impl Directrix<'_> {
     fn part(&mut self, id: u64, span: [f64; 2], cx: &mut Cx<'_>) -> Made<(Vec<Stretch>, f64)> {
         let e = get(self.work.ex, id)?;
+        // Whether it counts from its first knot. All that is made of others counts from zero.
+        let mut by_knots = false;
         if !COMPOSITE.into_iter().any(|n| e.has(n)) {
             let curve = self.source.curve(id)?;
             let (under, trimmed) = under(&curve);
@@ -108,10 +134,15 @@ impl Directrix<'_> {
                 let round = matches!(under, FileCurve::Circle { .. } | FileCurve::Ellipse { .. });
                 return self.endless(id, &curve, round, span, cx);
             }
+            by_knots = !trimmed && matches!(under, FileCurve::BSpline(_));
         }
         let mut all = Vec::new();
         let length = self.stretches(id, true, 0, cx, &mut all)?;
-        cut(id, all, length, span, self.near).map_err(Fault::Of)
+        let first = all.first().filter(|_| by_knots);
+        let first = first.map_or(0.0, |s| s.piece.range.min());
+        let span = span.map(|t| t - first);
+        let zone = cx.doc.resolution().zone().mm();
+        cut(id, all, length, span, [zone, self.near]).map_err(Fault::Of)
     }
 
     /// The part of a curve with no ends, `round` one that closes.
@@ -302,31 +333,41 @@ fn pace(piece: &CurvePiece) -> Option<f64> {
 }
 
 /// The parts of `all`, the stretches of the curve `#id` whose parameter runs from 0 to `length`,
-/// between its parameters `span`; and how far the ends were moved for it, by no more than `near`.
+/// between its parameters `span`; and how far the ends were moved for it, by no more than `near`, and
+/// no more than `zone` where the curve can be cut there ([`part`]).
 fn cut(
     id: u64,
     all: Vec<Stretch>,
     length: f64,
     [mut from, mut to]: [f64; 2],
-    near: f64,
+    [zone, near]: [f64; 2],
 ) -> Result<(Vec<Stretch>, f64), BuildError> {
     let fault = |entity, cause| Err(BuildError::Directrix { entity, cause });
-    // How far apart (mm) two parameters are at the end that `s` is at; any distance where that is
-    // farther than `s` is long. A last digit is none.
-    let apart = |s: Option<&Stretch>, a: f64, b: f64| {
-        let off = (a - b).abs();
-        let pace = s.filter(|s| s.even && off <= s.params).and_then(|s| {
-            let pace = pace(&s.piece)?;
-            Some(pace * s.piece.range.length() / s.params)
-        });
-        match pace {
-            Some(pace) => off * pace,
-            None if off <= 1e-9 * length => 0.0,
-            None => f64::INFINITY,
-        }
+    // How far (mm) a parameter `off` from that of an end is from it; any distance where that is
+    // farther than the stretch there is long.
+    let apart = |s: Option<&Stretch>, off: f64, last: bool| {
+        let s = s.filter(|s| off <= s.params);
+        s.and_then(|s| s.reaches(off, last))
+            .unwrap_or(f64::INFINITY)
     };
-    let moved = [apart(all.first(), from, 0.0), apart(all.last(), to, length)];
-    let ends = moved.map(|by| by <= near);
+    let (start, end) = (all.first(), all.last());
+    let closes = start.zip(end).is_some_and(|(start, end)| {
+        let ([start, _], [_, end]) = (start.piece.ends(), end.piece.ends());
+        start.distance(end) <= near
+    });
+    let moved = [
+        apart(start, from.abs(), false),
+        apart(end, (to - length).abs(), true),
+    ];
+    // Whether an end is so near that of the curve that it is that; `on` the curve, it can be cut there.
+    let is_end = |by: f64, on: bool, s: Option<&Stretch>| {
+        let cut = on && !closes && s.is_some_and(|s| s.even);
+        by <= if cut { zone } else { near }
+    };
+    let ends = [
+        is_end(moved[0], from > 0.0, start),
+        is_end(moved[1], to < length, end),
+    ];
     if ends[0] {
         from = 0.0;
     }

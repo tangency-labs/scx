@@ -65,7 +65,8 @@ pub(super) fn read(
 impl Disc {
     /// The path the disc of the solid `#node` is swept along, on what is left of `work`, and how far
     /// (mm) any point of the solid was moved for it at most: with the ends ([`directrix::part`]),
-    /// or with what follows a joint ([`aligned`]).
+    /// or with what follows a joint ([`aligned`]). That is no more than two points of the file may be
+    /// apart, all taken together.
     ///
     /// # Errors
     ///
@@ -96,21 +97,21 @@ impl Disc {
         let (mut pieces, mut moved) = (Vec::with_capacity(stretches.len()), ends);
         for s in &stretches {
             let kind = || fault(s.entity, DirectrixFault::Kind);
-            let (piece, by) = piece(&s.piece, zone, near).ok_or_else(kind)?;
+            let (piece, by) = piece(&s.piece, zone, near - moved).ok_or_else(kind)?;
             pieces.push(piece);
-            moved = moved.max(by);
+            moved += by;
         }
         let (radius, _) = self.radii;
-        if let Some((at, arc)) = tight(&pieces, radius, zone) {
+        if let Some((at, arc)) = tight(&pieces, radius, zone, near) {
             return Err(fault(of(at), DirectrixFault::Tight(arc)));
         }
         let gap = |pieces: &[Piece]| Some(start(pieces.first()?).distance(end(pieces.last()?)));
         let closes = gap(&pieces).is_some_and(|gap| gap <= near);
-        if let Some((straight, by)) = aligned(&pieces, radius, near)
+        if let Some((straight, by)) = aligned(&pieces, radius, near - moved)
             && (!closes || gap(&straight).is_some_and(|gap| gap <= zone))
         {
             pieces = straight;
-            moved = moved.max(by);
+            moved += by;
         }
         let solid = |cause: MakeError| BuildError::Solid {
             entity: node,
@@ -253,28 +254,33 @@ fn angle(a: UnitVec3, b: UnitVec3) -> f64 {
 }
 
 /// The first arc of `pieces`, and its radius (mm), that a disc of `radius` reaches past the centre
-/// of; or up to it in half a turn, where the solid would touch itself.
-fn tight(pieces: &[Piece], radius: f64, zone: f64) -> Option<(usize, f64)> {
-    let mut turned = 0.0;
+/// of; or up to it in half a turn, where the solid would touch itself. Arcs of one circle that follow
+/// one another turn together, their centres no more than `near` apart; those that bend another way
+/// touch at no centre of one another.
+fn tight(pieces: &[Piece], radius: f64, zone: f64, near: f64) -> Option<(usize, f64)> {
+    // The centre and the axis of the arc before, and how far it is turned about them.
+    let mut bend: Option<(Point3, UnitVec3, f64)> = None;
     for (at, piece) in pieces.iter().enumerate() {
-        turned = match *piece {
-            Piece::Arc {
-                centre,
-                start,
-                angle,
-                ..
-            } => {
-                let arc = start.distance(centre);
-                let reached = radius >= arc - zone;
-                let turned = if reached { turned + angle } else { 0.0 };
-                // Two quarters are a half, whatever their last digits.
-                if radius > arc + zone || turned >= PI - 1e-9 {
-                    return Some((at, arc));
-                }
-                turned
-            }
-            Piece::Line { .. } | Piece::Helix { .. } => 0.0,
+        let Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        } = *piece
+        else {
+            bend = None;
+            continue;
         };
+        let arc = start.distance(centre);
+        let before = bend.filter(|(of, about, _)| {
+            of.distance(centre) <= near && about.as_vec().dot(axis.as_vec()) > 0.0
+        });
+        let turned = before.map_or(0.0, |(_, _, turned)| turned) + angle;
+        // Two quarters are a half, whatever their last digits.
+        if radius > arc + zone || (radius >= arc - zone && turned >= PI - 1e-9) {
+            return Some((at, arc));
+        }
+        bend = Some((centre, axis, turned));
     }
     None
 }
