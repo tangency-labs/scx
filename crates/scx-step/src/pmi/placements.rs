@@ -1,0 +1,257 @@
+// Written for solidcorex. Apache-2.0.
+//! The ends of a dimension on components of an assembly (RP 4.1 §9.3.4): each a
+//! `COMPONENT_PATH_SHAPE_ASPECT` of the assembly, which names a shape aspect of the component's own
+//! part and the occurrences from the assembly down to it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_p21::exchange::Param;
+use scx_p21::product::MAX_ASSEMBLY_DEPTH;
+use scx_p21::{Exchange, Instance};
+
+use super::dimensions::ENTITIES;
+use super::losses::{Room, attributes};
+use super::{Placements, Reader, Skip, Why, read_by};
+use crate::callouts::{self, COMPONENT_PATH, aspect_of, definition_of, ends, location_of};
+
+/// An end on a component.
+struct End {
+    /// The shape aspect of the component's own part.
+    aspect: u64,
+    /// The occurrences to it, the outermost first.
+    way: Vec<u64>,
+    /// The definition of that part, to which the last leads.
+    part: u64,
+    /// The definition of the assembly the first is in.
+    root: u64,
+}
+
+/// The shape aspects of a dimension's two ends, each with the definition its items have to be of.
+type PlacedEnds = [(u64, Option<u64>); 2];
+
+/// What the file's representations are of.
+#[derive(Default)]
+pub(super) struct Shown {
+    /// Each representation to the definitions whose shape it is.
+    of: BTreeMap<u64, Vec<u64>>,
+    /// Each representation to those that show the same shape: related, and not placed.
+    beside: BTreeMap<u64, Vec<u64>>,
+}
+
+impl Shown {
+    fn new(r: &Reader<'_>) -> Self {
+        let mut all = Self::default();
+        for (_, e) in r.all.iter() {
+            // All of them: a part may have several representations.
+            if e.has("SHAPE_DEFINITION_REPRESENTATION") {
+                let p = e.record("PROPERTY_DEFINITION_REPRESENTATION");
+                let p = p.unwrap_or_else(|| e.params());
+                let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
+                if let (Some(property), Some(rep)) = (at(0), at(1))
+                    && let Some(of) = r.owner(property)
+                {
+                    all.of.entry(rep).or_default().push(of);
+                }
+            }
+            if let Some((a, b)) = related(e) {
+                all.beside.entry(a).or_default().push(b);
+                all.beside.entry(b).or_default().push(a);
+            }
+        }
+        all
+    }
+}
+
+/// The two representations a relationship says are of one shape; none for a placement.
+fn related(e: &Instance) -> Option<(u64, u64)> {
+    let p = if e.is_complex() {
+        e.record("REPRESENTATION_RELATIONSHIP")?
+    } else {
+        [
+            "SHAPE_REPRESENTATION_RELATIONSHIP",
+            "REPRESENTATION_RELATIONSHIP",
+        ]
+        .iter()
+        .find_map(|n| e.record(n))?
+    };
+    let placed = e.has("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION");
+    let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
+    (!placed).then_some((at(2)?, at(3)?))
+}
+
+impl Reader<'_> {
+    /// The shape aspects that hold the items of a dimension's ends `from` and `to`, each with the
+    /// definition its items have to be of ([`Reader::items_on_part`]), and the ways to them: the ends
+    /// themselves, no definition and no ways where neither is on a component.
+    pub(super) fn component_ends(
+        &self,
+        [from, to]: [u64; 2],
+        room: &mut Room,
+    ) -> Why<(PlacedEnds, Option<Placements>)> {
+        let (one, other) = (self.on_component(from, room)?, self.on_component(to, room)?);
+        let root = match (&one, &other) {
+            // Between two parts, with no word of where either is placed.
+            (None, None) if !self.of_one_part(self.shape(from), to) => {
+                return Err(Skip::PlacementChain);
+            }
+            (None, None) => return Ok(([(from, None), (to, None)], None)),
+            (Some(end), _) | (None, Some(end)) => end.root,
+        };
+        // An end without a way is on the assembly itself: on a part in it, it would be on every
+        // placement of that part, and which is meant is not said.
+        let at = |end: Option<End>, aspect: u64| {
+            let held = if let Some(end) = end {
+                (end.root == root).then_some(((end.aspect, Some(end.part)), end.way))
+            } else {
+                self.get(aspect)?;
+                let own = self.part_of(aspect) == Some(root);
+                own.then_some(((aspect, Some(root)), Vec::new()))
+            };
+            held.ok_or(Skip::PlacementChain)
+        };
+        let ((from, one), (to, other)) = (at(one, from)?, at(other, to)?);
+        let placements = Placements {
+            from: one,
+            to: other,
+        };
+        Ok(([from, to], Some(placements)))
+    }
+
+    /// The component's end the shape aspect `aspect` is; none where it is no
+    /// `COMPONENT_PATH_SHAPE_ASPECT`.
+    fn on_component(&self, aspect: u64, room: &mut Room) -> Why<Option<End>> {
+        let Some(e) = self.find(aspect).filter(|e| e.has(COMPONENT_PATH)) else {
+            return Ok(None);
+        };
+        let way = callouts::path(self.ex, e, &mut room.items).map_err(|why| match why {
+            callouts::Skip::TooMuch => Skip::TooManyItems,
+            _ => Skip::PlacementChain,
+        })?;
+        // One that leads on from the component is no aspect of its own part.
+        let leads_on = |on: &u64| self.find(*on).is_some_and(|e| e.has(COMPONENT_PATH));
+        let on = aspect_of(e).filter(|on| !leads_on(on));
+        let on = on.ok_or(Skip::PlacementChain)?;
+        let root = self.root_of(&way).ok_or(Skip::PlacementChain)?;
+        if self.part_of(aspect) != Some(root.0) || self.part_of(on) != Some(root.1) {
+            return Err(Skip::PlacementChain);
+        }
+        Ok(Some(End {
+            aspect: on,
+            way,
+            part: root.1,
+            root: root.0,
+        }))
+    }
+
+    /// The definitions the occurrences `way` lead from and to; none where they come to one twice, as
+    /// no assembly is in itself, or go deeper than the product tree.
+    fn root_of(&self, way: &[u64]) -> Option<(u64, u64)> {
+        if way.len() > MAX_ASSEMBLY_DEPTH {
+            return None;
+        }
+        let used = |occurrence: &u64| self.find(*occurrence).and_then(ends);
+        let (root, mut last) = used(way.first()?)?;
+        let mut seen = BTreeSet::from([root]);
+        for occurrence in way {
+            last = used(occurrence)?.1;
+            if !seen.insert(last) {
+                return None;
+            }
+        }
+        Some((root, last))
+    }
+
+    /// Whether the shape aspect `aspect` may be of the part with the `PRODUCT_DEFINITION_SHAPE`
+    /// `shape`: all but one that says it is of another.
+    fn of_one_part(&self, shape: Option<u64>, aspect: u64) -> bool {
+        let part = shape.and_then(|shape| definition_of(self.ex, shape));
+        part.is_none() || self.part_of(aspect).is_none_or(|of| Some(of) == part)
+    }
+
+    /// Whether the items the representation `rep` has may be of the definition `part` itself: not
+    /// where the file gives it, and those beside it, to others alone, as that of a part placed in
+    /// it. What it looks at is taken from `left`.
+    pub(super) fn shown_of(&self, rep: u64, part: u64, left: &mut usize) -> Why<bool> {
+        let shown = self.shown.get_or_init(|| Shown::new(self));
+        let mut take = |n: usize| -> Why<()> {
+            *left = left.checked_sub(n).ok_or(Skip::TooManyItems)?;
+            Ok(())
+        };
+        let beside = shown.beside.get(&rep).map_or(&[][..], Vec::as_slice);
+        take(beside.len())?;
+        let mut others = false;
+        for rep in beside.iter().chain([&rep]) {
+            let of = shown.of.get(rep).map_or(&[][..], Vec::as_slice);
+            take(of.len())?;
+            if of.contains(&part) {
+                return Ok(true);
+            }
+            others |= !of.is_empty();
+        }
+        Ok(!others)
+    }
+
+    /// The definition the items of the shape aspect `path` have to be of, for the path of a
+    /// dimension of `shape`: the assembly where the ends have `placements`, as the record has a way
+    /// for each end and none for the path. No path is of another part or gives a way of its own.
+    pub(super) fn path_part(
+        &self,
+        path: u64,
+        shape: u64,
+        placements: Option<&Placements>,
+    ) -> Why<Option<u64>> {
+        let placed = self.find(path).is_some_and(|e| e.has(COMPONENT_PATH));
+        if placed || !self.of_one_part(Some(shape), path) {
+            return Err(Skip::PlacementChain);
+        }
+        Ok(placements.and_then(|_| definition_of(self.ex, shape)))
+    }
+
+    /// What the property `property` is of: for one of a shape aspect, the definition of its part.
+    fn owner(&self, property: u64) -> Option<u64> {
+        let of = definition_of(self.ex, property)?;
+        let part = self.shape(of).filter(|s| {
+            let e = self.find(*s);
+            e.is_some_and(|e| e.has("PRODUCT_DEFINITION_SHAPE"))
+        });
+        Some(part.and_then(|s| definition_of(self.ex, s)).unwrap_or(of))
+    }
+
+    /// The definition of the part the shape aspect `aspect` is of.
+    pub(super) fn part_of(&self, aspect: u64) -> Option<u64> {
+        definition_of(self.ex, self.shape(aspect)?)
+    }
+}
+
+/// The ends on components of the dimensions that [`read`](super::read) reads, each with what gives
+/// its way. All records of a file share the room of the read, so only a whole one tells which those
+/// are.
+pub(crate) fn placed_ends(ex: &Exchange) -> BTreeSet<u64> {
+    // Few files have a dimension with one, and the read takes passes of its own.
+    let all = ex.in_id_order();
+    let on_component = |p: &Param| {
+        let e = p.as_ref_id().and_then(|id| all.get(id));
+        e.is_some_and(|e| e.has(COMPONENT_PATH))
+    };
+    let placed = |e: &Instance| {
+        let p = attributes(e, "SHAPE_ASPECT_RELATIONSHIP", 0);
+        ENTITIES.iter().any(|n| e.has(n)) && p.iter().skip(2).take(2).any(on_component)
+    };
+    if !all.iter().any(|(_, e)| placed(e)) {
+        return BTreeSet::new();
+    }
+    let r = Reader::new(ex);
+    let read = read_by(&r, Room::new(ex.instances().count()));
+    let mut out = BTreeSet::new();
+    let dimensions = read.parts.iter().flat_map(|p| &p.ids.dimension_entities);
+    for e in dimensions.filter_map(|&id| r.find(id)) {
+        let p = attributes(e, "SHAPE_ASPECT_RELATIONSHIP", 0);
+        for end in [2, 3].into_iter().filter_map(|k| p.get(k)?.as_ref_id()) {
+            if let Some(e) = r.find(end).filter(|e| e.has(COMPONENT_PATH)) {
+                out.insert(end);
+                out.extend(location_of(e));
+            }
+        }
+    }
+    out
+}

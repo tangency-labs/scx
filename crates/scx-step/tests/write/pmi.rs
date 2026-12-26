@@ -35,6 +35,8 @@ mod left_out;
 mod losses;
 #[path = "nets.rs"]
 mod nets;
+#[path = "placements.rs"]
+mod placements;
 #[path = "tolerances.rs"]
 mod tolerances;
 

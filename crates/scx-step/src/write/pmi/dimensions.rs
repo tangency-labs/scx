@@ -15,8 +15,12 @@ use crate::pmi::{
     Measured, On, Qualifier, Range, Record, Size, Unit,
 };
 
-/// Whether the values of `d` can be written.
+/// Whether `d` can be written: it is of one part, and so can its values.
 pub(super) fn check(d: &Dimension<On>) -> Result<(), PmiCause> {
+    // Without its placements it would be one of a part's own.
+    if d.placements.is_some() {
+        return Err(PmiCause::Placements);
+    }
     let angle = d.is_angle();
     let value = d.value.ok_or(PmiCause::NoValue)?;
     if angle {
