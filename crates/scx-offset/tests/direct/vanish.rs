@@ -3313,3 +3313,81 @@ fn a_returning_bevel_releases_a_bore_before_closing() {
         }
     }
 }
+
+/// The block 10 x 10 x 4 less `drills`, before and after its top edge over x = 10 is
+/// chamfered by 0.25, and the bevel.
+fn drilled(drills: &[(Frame, f64)], cx: &mut Cx<'_>) -> (Brep, Brep, FaceId) {
+    let size = [mm(10.), mm(10.), mm(4.)];
+    let mut stock = scx_make::block(&Frame::WORLD, size, cx).unwrap().body;
+    for (at, long) in drills {
+        let drill = scx_make::cylinder(at, mm(1.), mm(*long), cx).unwrap().body;
+        stock = scx_boolean::boolean(&stock, &drill, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+    }
+    let on = |p: Point3| (p.x - 10.).abs() < 1e-8 && (p.z - 4.).abs() < 1e-8;
+    let edge = stock
+        .edges()
+        .find(|e| on(e.start().point()) && on(e.end().point()))
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.25))),
+        section: Section::Chord,
+    };
+    let cut = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+    let bevel = cut.faces().find(sloped).unwrap().id();
+    (stock, cut, bevel)
+}
+
+/// Returned to the width 0.1, the bevel touches the bore's rim in one point and shares no edge
+/// with the bore. From there it still closes at the ridge, and past it, on the
+/// block with its whole bore, through or blind.
+#[test]
+fn a_bevel_closes_from_where_a_bore_touches_it() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for bottom in [-1., 2.] {
+        let (stock, cut, bevel) = drilled(&[(frame(8.9, 5., bottom), 6. - bottom)], cx);
+        let whole = valid(&stock, cx);
+        let step = mm(0.15 / 2f64.sqrt());
+        let touching = direct::move_faces(&cut, &[bevel], Motion::Offset(step), cx).unwrap();
+        assert!((valid(&touching.body, cx) - (whole - 0.05)).abs() < 1e-8);
+        let bevel = touching.changes.faces.kept(bevel)[0];
+        for past in [0.1, 0.2] {
+            let rest = Motion::Offset(mm(past / 2f64.sqrt()));
+            let out = direct::move_faces(&touching.body, &[bevel], rest, cx).unwrap();
+            no_tool(&out.changes);
+            assert!((valid(&out.body, cx) - whole).abs() < 1e-8);
+            assert_eq!(out.body.faces().count(), stock.faces().count());
+            assert!(out.changes.faces.kept(bevel).is_empty());
+            for f in touching.body.faces().filter(|f| f.id() != bevel) {
+                assert_eq!(out.changes.faces.kept(f.id()).len(), 1);
+            }
+        }
+    }
+}
+
+/// A bore that leans off the top's normal, and two bores in one bevel, are not released: the
+/// move is refused, never built with a bore's wall run on.
+#[test]
+fn a_bevel_does_not_release_a_leaning_bore_or_two() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let lean = Vec3::new(0., 0.1, 1.);
+    let leaning = Frame::new(Point3::new(8.9, 5., 4.) - lean * 8., lean, Vec3::X).unwrap();
+    let two = [(frame(8.9, 2.5, -1.), 6.), (frame(8.9, 7., -1.), 6.)];
+    for drills in [&[(leaning, 12.)][..], &two] {
+        let (_, cut, bevel) = drilled(drills, cx);
+        let out = direct::move_faces(&cut, &[bevel], Motion::Offset(mm(0.2 / 2f64.sqrt())), cx);
+        assert!(matches!(
+            out,
+            Err(scx_offset::OffsetError::Local(
+                scx_local::LocalError::Refused(_)
+            ))
+        ));
+    }
+}
