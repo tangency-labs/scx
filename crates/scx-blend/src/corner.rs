@@ -5458,11 +5458,53 @@ pub(crate) struct EndPlane {
 /// plan does not settle on).
 #[allow(clippy::option_option)] // none read / square cap / the cap's normal
 pub(crate) fn held_out(body: &Brep, run: &Run, v: VertexId) -> Option<Option<Vec3>> {
+    let h = held_at(body, run, v)?;
+    h.retried.is_none().then_some(h.value.map(|p| p.normal))
+}
+
+struct HeldCap {
+    normal: Vec3,
+    contact: Option<EdgeId>,
+}
+
+fn held_at(body: &Brep, run: &Run, v: VertexId) -> Option<Retried<Option<HeldCap>>> {
     let e = run.along(body).ok()?.at_vertex(body, v)?;
     let out = -crate::runout::leaving(body, e, v)?;
     let tol = body.resolution().approx().mm();
     let h = held(body, run, e, v, out, tol);
-    h.retried.is_none().then_some(h.value)
+    Some(h)
+}
+
+/// The cap holds this particular tangent edge. Other crossings
+/// and crease caps keep their own end tests.
+pub(crate) fn chord_contact(body: &Brep, run: &Run, v: VertexId, edge: EdgeId) -> Option<Vec3> {
+    if !matches!(run.blend().section(), Section::Chord) || !body.edge(edge)?.ends().contains(&v) {
+        return None;
+    }
+    let h = held_at(body, run, v)?;
+    let cap = h.value?;
+    (h.retried.is_none() && cap.contact == Some(edge)).then_some(cap.normal)
+}
+
+/// A smooth straight boundary beside the section can leave a strip
+/// narrower than the part resolves, or a roll onto the next face that
+/// short. Only an interior foot holds the cap. The reach of the
+/// existing boundary (including any recorded accuracy after a
+/// transform) chooses the topology. The rails still have to intersect
+/// the new plane and land on the spoke at the original tolerance.
+fn holds_foot(w: Vec3, d: Vec3, length: f64, onto: Vec3, res: Resolution, reach: f64) -> bool {
+    let lean = d.dot(onto);
+    let side = d.cross(onto);
+    let sin = side.length();
+    let zone = res.zone().mm();
+    // Compare the boundary to the square plane at the foot's
+    // transverse reach. The original rail station need not itself
+    // be on that plane. Its displacement along the run is immaterial.
+    let across = w.cross(onto).length();
+    w.dot(d) > zone
+        && across + zone * sin < length * sin
+        && w.dot(side).abs() <= res.approx().mm() * sin
+        && across * lean.abs() <= reach * sin
 }
 
 fn held(
@@ -5472,7 +5514,7 @@ fn held(
     v: VertexId,
     out: Vec3,
     tol: f64,
-) -> Retried<Option<Vec3>> {
+) -> Retried<Option<HeldCap>> {
     let mut retried = None;
     let value = (|| {
         let point = body.vertex(v)?.point();
@@ -5496,6 +5538,7 @@ fn held(
         let cos = (1.0 - PIN_TANGENCY_SIN * PIN_TANGENCY_SIN).sqrt();
         let onto = -out;
         let mut held: Vec<Vec3> = Vec::new();
+        let mut contacts = Vec::new();
         for (k, &face) in run.faces().iter().enumerate() {
             // the rail's distance from the edge at the vertex
             let reach = (*feet.get(k)? - point).length();
@@ -5511,23 +5554,41 @@ fn held(
                 } else {
                     interval.max()
                 };
-                let crease = match crate::chain::read(body, x.id(), at, budget, stop) {
-                    Ok(r) => {
-                        let [n0, n1] = r.n;
-                        n0.cross(n1).length() > crease_sin * n0.length() * n1.length()
-                    }
+                let read = match crate::chain::read(body, x.id(), at, budget, stop) {
+                    Ok(r) => r,
                     // Retry, declared (RD19, PF1205): a face whose foot is refused is read as no
                     // crease, as the pin's `is_crease_at` reads a failed callee as `FALSE`
                     // (`or_false`); the cap is handed up owing [`Owed::PinRetry`]
                     Err(TraceError::NoFoot { .. }) => {
                         retried = Some(Owed::PinRetry);
-                        false
+                        continue;
                     }
                     // an edge of no two faces, or no curve, has no crease to read (decided by
                     // its topology); the budget is unlimited and the stop never set
-                    Err(_) => false,
+                    Err(_) => continue,
                 };
+                let [n0, n1] = read.n;
+                let crease = n0.cross(n1).length() > crease_sin * n0.length() * n1.length();
                 if !crease {
+                    if matches!(run.blend().section(), Section::Chord)
+                        && matches!(curve, Curve::Line(_))
+                        && let Some(d) = crate::runout::leaving(body, x.id(), v)
+                        && d.dot(onto).abs() < cos
+                        && holds_foot(
+                            *feet.get(k)? - point,
+                            d,
+                            x.start().point().distance(x.end().point()),
+                            onto,
+                            body.resolution(),
+                            scx_brep::need::reach(x.accuracy(), body.resolution()),
+                        )
+                        && matches!(
+                            crate::chain::decide_sides(body, x.id(), &read, 1.),
+                            Err(TraceError::Smooth { .. })
+                        )
+                    {
+                        contacts.push((x.id(), d));
+                    }
                     continue;
                 }
                 let Some(d) = crate::runout::leaving(body, x.id(), v) else {
@@ -5554,6 +5615,15 @@ fn held(
                 }
             }
         }
+        // A crease fixes the plane first. A lone tangent contact
+        // holds it only when there is no such crease.
+        let contact = match (held.as_slice(), contacts.as_slice()) {
+            ([], [(edge, d)]) => {
+                held.push(*d);
+                Some(*edge)
+            }
+            _ => None,
+        };
         let tangent = out;
         let through = match held.as_slice() {
             [] => return None,
@@ -5568,7 +5638,10 @@ fn held(
             }
         };
         let n = *through.normalized()?;
-        Some(if n.dot(out) < 0.0 { -n } else { n })
+        Some(HeldCap {
+            normal: if n.dot(out) < 0.0 { -n } else { n },
+            contact,
+        })
     })();
     Retried { value, retried }
 }
@@ -6007,7 +6080,7 @@ pub(crate) fn cap_by(
         CapOn::Held => {
             let h = held(body, run, e, v, out, tol);
             retried.extend(h.retried);
-            h.value.map(|m| (m, rate))
+            h.value.map(|p| (p.normal, rate))
         }
         CapOn::End(p) => Some((p.out, straight_rate(curve, *interval, tol)?)),
         CapOn::Tangent(m) => Some((*m, straight_rate(curve, *interval, tol)?)),
