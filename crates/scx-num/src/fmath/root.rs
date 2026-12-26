@@ -4,17 +4,101 @@
 //! `hypot` has a fast path of its own ([`diagonal`]). MEASURED 2026-12-26, off the repository:
 //! 18 ns before and 10 ns now for sides in `[-10, 10]` (wasm32: 31 ns and 15 ns), on a Ryzen 9
 //! 3900X. The slowest call seen takes 0.7 µs, as before (research note 70, section 4.5).
+//!
+//! `cbrt` has a fast path of its own also ([`cube_root`]). Measured in the same way for
+//! `[-10, 10]`: 15 ns before and 13 ns now (wasm32: 26 ns and 17 ns). The slowest call seen takes
+//! 0.4 µs, as before (research note 70, section 4.5).
 
 use super::accurate;
 use super::dd;
 use super::tables::{CBRT2, CBRT4};
 use crate::eft::{fast_two_sum, two_prod, two_prod_err};
 
-/// `cbrt(x)`: `x = 2^(3q + r) m` with `m` in `[1, 2)`, and `cbrt(m 2^r)` from
+// The fast path of `cbrt`, from `LEAST` to `cbrt` below, follows a version with a proof
+// (research note 70, section 4.5, says where it is and what it covers): a value that it
+// returns is the root rounded to nearest. The fit in `cube_start` is that of `fast_cbrt` below,
+// and the series is like its series. The split of the exponent, the reciprocal, the cube of the
+// start with its error, and the test of the start come from `fast_cbrt` and `cbrt_step` of
+// Fushimi (https://github.com/mattiasgronlund/fushimi, commit 2a14f1be, `src/dyadic/root.rs`),
+// which follow CORE-MATH's `cbrt`. The rounding test has the form of Rattle's `estimate` module
+// (`NOTICE`).
+
+/// `2^-290` and `2^800`, the sizes that [`cube_root`] takes.
+const LEAST: f64 = f64::from_bits(0x2dd0_0000_0000_0000);
+const MOST: f64 = f64::from_bits(0x71f0_0000_0000_0000);
+/// `3 2^-16`: where the start's cube is farther from `a`, relative, [`cbrt`] does not use it.
+const GAP: f64 = f64::from_bits(0x3f08_0000_0000_0000);
+
+/// A start for the cube root of `a`, within `2^-16.2` of it relative for a normal `a`. The
+/// proof uses nothing about it: [`cube_root`] measures how good it is.
+#[inline]
+fn cube_start(a: f64) -> f64 {
+    let bits = a.to_bits();
+    let field = bits >> 52;
+    // 2^(i/3), with 341 thirds of the exponent's bias taken off.
+    let part = match field % 3 {
+        0 => 0x2aa0_0000_0000_0000,
+        1 => 0x2aa4_28a2_f98d_728b,
+        _ => 0x2aa9_65fe_a53d_6e3d,
+    };
+    let scale = f64::from_bits(part + ((field / 3) << 52));
+    let z = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
+    // A fit to the cube root on [1, 2].
+    let low = 0.509_248_133_549_24 + z * 0.711_742_386_602_599_6;
+    let high = 0.083_079_035_479_642_42 - z * 0.010_102_212_336_340_12;
+    (low + (z * z) * (z * high - 0.293_954_118_084_835_07)) * scale
+}
+
+/// The cube root of `a` in `[2^-290, 2^800]` as `(h, l)` with `h = fl(h + l)`, and `y^3 - a`,
+/// rounded, for the start `y`. With `y^3 = a (1 + g)`, the root is `y (1 + g)^(-1/3)`, by four
+/// terms of its series. Where `|g| <= 3 2^-16` ([`GAP`]), the relative error is at most `2^-65`:
+/// the series leaves `2^-74`, and the roundings a few units of `2^-53 |g| / 3`.
+///
+/// `y` is between `2^-97` and `2^267`, so the factors are in the range of [`two_prod_err`].
+#[inline]
+fn cube_root(a: f64) -> (f64, f64, f64) {
+    let y = cube_start(a);
+    // The division does not wait for the start.
+    let share = 1.0 / a;
+    let y2 = y * y;
+    let y3 = y2 * y;
+    let rest = two_prod_err(y2, y, y3) + two_prod_err(y, y, y2) * y;
+    let d = y3 - a;
+    let g = (d + rest) * share;
+    // -1/3 + 2/9 g - 14/81 g^2 + 35/243 g^3
+    let first = g * 0.222_222_222_222_222_22 - 0.333_333_333_333_333_3;
+    let second = 0.172_839_506_172_839_5 - g * 0.144_032_921_810_699_6;
+    let series = first - (g * g) * second;
+    let (h, l) = fast_two_sum(y, (y * g) * series);
+    (h, l, d)
+}
+
+/// The cube root, correctly rounded: that of [`cube_root`] when its start is good and its
+/// rounding test passes, else [`cbrt_rare`].
+#[inline]
+#[expect(
+    clippy::manual_range_contains,
+    reason = "the two comparisons stay as in the version with a proof"
+)]
+pub(super) fn cbrt(x: f64) -> f64 {
+    let a = x.abs();
+    if LEAST <= a && a <= MOST {
+        let (h, l, d) = cube_root(a);
+        if d.abs() <= a * GAP && h + l * CLEAR == h {
+            return h.copysign(x);
+        }
+    }
+    cbrt_rare(x)
+}
+
+/// [`cbrt`] where its rounding test fails and outside its range, special values included:
+/// `x = 2^(3q + r) m` with `m` in `[1, 2)`, and `cbrt(m 2^r)` from
 /// [`fast_cbrt`] when its rounding test passes, else from [`cbrt_dd`] when its test
 /// ([`DD_ERR`]) passes, else the exact search. The result, at least `2^-358`, is normal,
 /// and the scaling exact.
-pub(super) fn cbrt(x: f64) -> f64 {
+#[cold]
+#[inline(never)]
+fn cbrt_rare(x: f64) -> f64 {
     if x.is_nan() {
         return f64::NAN;
     }
@@ -127,8 +211,8 @@ fn fast_cbrt(m: f64, r: i32) -> (f64, f64) {
 /// `2^-90` and `2^300`, the longer sides that [`diagonal`] takes.
 const SHORTEST: f64 = f64::from_bits(0x3a50_0000_0000_0000);
 const LONGEST: f64 = f64::from_bits(0x52b0_0000_0000_0000);
-/// `1 + 129 2^-18`, the margin of the rounding test in [`hypot`]. It is good for a relative
-/// error of `2^-65` ([`dd::rounds_to_hi`]).
+/// `1 + 129 2^-18`, the margin of the rounding tests in [`cbrt`] and [`hypot`]. It is good for
+/// a relative error of `2^-65` ([`dd::rounds_to_hi`]).
 const CLEAR: f64 = f64::from_bits(0x3ff0_0204_0000_0000);
 
 /// `sqrt(long^2 + short^2)` as `(h, l)` with `h = fl(h + l)`, within `2^-65` of it relative,
@@ -295,7 +379,7 @@ mod tests {
             );
             return;
         }
-        // The same split as cbrt's.
+        // The same split as cbrt_rare's.
         let a = x.abs();
         let (a, bias) = if a < f64::MIN_POSITIVE {
             (a * dd::pow2(54), -18)
@@ -350,6 +434,116 @@ mod tests {
     #[test]
     fn fast_path_changes_no_bit() {
         run(count(20_000));
+    }
+
+    /// Whether `cbrt(x)` leaves its fast path. Checks `cbrt` bit for bit against `cbrt_rare`,
+    /// the function as it was before the fast path, and against the last phase, forced from the
+    /// result and from the two doubles beside it. Where the fast path leaves `x`, the test
+    /// kit's `mp::cbrt` is a reference that shares no code with them.
+    fn check_cbrt(x: f64) -> bool {
+        let got = cbrt(x);
+        let same = |want: f64, by: &str| {
+            assert_eq!(got.to_bits(), want.to_bits(), "cbrt({x:e}) by {by}");
+        };
+        same(cbrt_rare(x), "the function before");
+        let a = x.abs();
+        if a > 0.0 && a.is_finite() {
+            for k in -1..=1 {
+                let last = accurate::cbrt_exact(a, ulps(got.abs(), k));
+                same(last.copysign(x), "the last phase");
+            }
+        }
+        let near = (LEAST..=MOST).contains(&a) && {
+            let (h, l, d) = cube_root(a);
+            // The start is good on all of the range, or usual arguments would be slow.
+            assert!(d.abs() <= a * GAP, "the start at {x:e} leaves {d:e}");
+            h + l * CLEAR == h
+        };
+        if !near && let Some(want) = scx_testkit::mp::cbrt(x) {
+            same(want, "the reference");
+        }
+        !near
+    }
+
+    /// Random arguments for the fast path and for all its limits: the doubles beside [`LEAST`]
+    /// and [`MOST`], beside each power of two (where the start changes its parts) and beside
+    /// exact cubes, the sizes outside the range, and the special values.
+    fn run_cbrt(n: u64) {
+        let mut r = Rng::new(0xcb27_fa57);
+        let left = (0..n)
+            .filter(|_| check_cbrt(uniform(&mut r, -10.0, 10.0)))
+            .count() as u64;
+        println!("cbrt: {left} of {n} arguments left the fast path");
+        // The test fails for 1 argument in 2,000.
+        assert!(left < n / 500 + 10);
+        for _ in 0..n / 4 {
+            check_cbrt(log_uniform(&mut r, -290.0, 800.0));
+            assert!(check_cbrt(log_uniform(&mut r, -1074.0, -290.0)));
+            assert!(check_cbrt(log_uniform(&mut r, 800.0, 1024.0)));
+            // The cube of a double that is itself a double: the test always passes it.
+            let k = (r.next_u64() % (1 << 17)) as f64 + 1.0;
+            let cube = dd::scale(k * k * k, 3 * ((r.next_u64() % 340) as i32 - 96));
+            assert!(!check_cbrt(cube), "{cube:e}");
+            check_cbrt(ulps(cube, (r.next_u64() % 9) as i64 - 4));
+        }
+        for e in -1022..=1023 {
+            for k in -3..=3 {
+                check_cbrt(ulps(dd::pow2(e), k));
+            }
+        }
+        for end in [LEAST, MOST] {
+            for k in -200..=200 {
+                check_cbrt(ulps(end, k));
+                check_cbrt(-ulps(end, k));
+            }
+        }
+        for x in [
+            0.0,
+            f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+        ] {
+            assert!(check_cbrt(x));
+            assert!(check_cbrt(-x));
+        }
+    }
+
+    #[test]
+    fn cbrt_fast_path_changes_no_bit() {
+        run_cbrt(count(20_000));
+    }
+
+    #[test]
+    #[ignore = "minutes; for release builds"]
+    fn cbrt_fast_path_changes_no_bit_long() {
+        run_cbrt(count(100_000_000));
+    }
+
+    /// The vendored worst cases of CORE-MATH. 954 of the 1,000 are exact cubes, and stay on the
+    /// fast path. The 26 whose root is beside a midpoint leave it, and reach the last phase.
+    #[test]
+    fn the_worst_cases_of_cbrt_change_no_bit() {
+        let text = include_str!("../../tests/data/core-math/cbrt.wc");
+        let (mut n, mut left, mut last) = (0, 0, 0);
+        for line in text
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let x = scx_testkit::mp::parse_f64(line).expect("a hex float");
+            n += 1;
+            if !check_cbrt(x) {
+                continue;
+            }
+            left += 1;
+            let e = dd::exponent(x.abs());
+            let m = dd::scale(x.abs(), -e);
+            let (h, l) = cbrt_dd(m, e.rem_euclid(3));
+            last += u32::from(dd::round_or(h, l, DD_ERR, || f64::NAN).is_nan());
+        }
+        println!("cbrt: {left} of {n} worst cases left the fast path, {last} reached the search");
+        assert!(left > 20 && last > 20, "{left} and {last} of {n}");
     }
 
     /// `hypot` against the reference, bit for bit: random pairs over the exponent range

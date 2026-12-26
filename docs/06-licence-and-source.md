@@ -63,6 +63,16 @@ Rules that follow, until Brett says otherwise:
   2026 Anthropic PBC (read 2026-12-26). Rattle's `NOTICE` says that this step follows CORE-MATH, which is MIT,
   and Fushimi says that its sum of the squares does too. `NOTICE` carries the notices of Rattle and CORE-MATH.
   The exact search of Rattle is not here.
+- The fast path of `cbrt` in `crates/scx-num/src/fmath/root.rs`, `cube_start`, `cube_root` and `cbrt`, has three
+  sources. The fit for the start is that of the function before, and the series is like its series. The split
+  of the exponent, the reciprocal, the cube of the start with its error, and the test of the start come from
+  Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `fast_cbrt` and `cbrt_step` in
+  `src/dyadic/root.rs`), which is MIT. Mattias Grönlund wrote that code, with Claude, and offers it to SCX
+  under the Apache License, Version 2.0 (statement of 2026-12-26). Fushimi says that this code follows
+  CORE-MATH's `src/binary64/cbrt/cbrt.c`, which is MIT, Copyright (c) 2021-2022 Alexei Sibidanov (read
+  2026-12-26 in its Rust port in `compiler-builtins`). The rounding test has the form of `is_clear` in
+  Rattle's `estimate.rt`, as in `hypot`. `NOTICE` carries the notices of CORE-MATH and Rattle. The exact
+  search of Rattle is not here.
 - Nothing is published until the notices are in place.
 - `prototypes/body-structure/` was written from scratch with nothing copied.
 - `prototypes/field-device/` (#483) is the one prototype with outside crates: wgpu and what it pulls in, 101

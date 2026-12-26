@@ -25,6 +25,7 @@
 //! tested the same way. `docs/research/70-fmath-correct-rounding.md` holds the design
 //! and each bound's proof.
 //! `hypot` keeps a shorter double-double root ahead of its double-double one, tested the same way.
+//! `cbrt` keeps a second plain-double fast path, without scaling, ahead of its first.
 //!
 //! Depends on nothing in the crate but [`crate::eft`], so the two can move to a crate of
 //! their own.

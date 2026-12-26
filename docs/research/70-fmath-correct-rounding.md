@@ -271,6 +271,50 @@ square are normal numbers. A shorter side whose square underflows loses less tha
   27 ns (before: 18 ns). A longer side outside the range costs up to 3 ns more than before. For pairs of
   random bits, a call takes 11 ns (before: 5 ns). The `hypot` row of §6 is of the function before.
 
+**12-26: `cbrt` has a fast path of its own also.** The two `cbrt` rows of the table are now about `cbrt_rare`,
+the function before, which takes what the new fast path leaves. The new path takes a start `y` for the root
+of `a = |x|` from the bits of `a`: a fit to the significand, times `2^(i/3)`. With `y^3 = a (1 + g)`, the root is
+`y (1 + g)^(-1/3)`, and four terms of the series give it. The function before rounds its start to 17 bits, so
+that the cube is exact. Here the start keeps all its bits, and the cube comes with its rounding error. Sizes in
+`[2^-290, 2^800]` need no scaling. The parts come from the function before, from Fushimi (commit `2a14f1be`)
+and through it from CORE-MATH; `docs/06-licence-and-source.md` records the source.
+
+- **The bound and the tests.** The start is within `2^-16.2`. The code measures it: a start with
+  `|y^3 - a| > 3 2^-16 a` is not used, and the proof needs nothing else about the start. Then `h + l` is within
+  `2^-65`. The rounding test is that of `hypot`, `h + l (1 + 129 2^-18) == h`. It fails for about 1 argument in
+  2,000. A root that is a double passes it. No argument was seen where the start is not good.
+- **The last phase does not change.** `cbrt_rare` has the text of the function before. It takes the arguments
+  that fail the test, the sizes outside the range with the subnormal numbers, the zeros, the infinities and
+  the NaNs. It uses the two rows of the table, and then it calls `accurate::cbrt_exact`.
+- **The search always decides.** `accurate::cbrt_exact` compares `x` with the exact cube of a midpoint. That cube
+  has at most 162 bits, and the numbers have 256. The two are never equal (§5), so no argument is left and no
+  published search is necessary.
+- **The time has a limit.** A call makes at most the fast path, the two roots of the table, and one exact
+  search. The search starts within one unit in the last place, and it makes at most four steps. The function
+  before had the same phases without the first one. The slowest call seen, MEASURED
+  2026-12-26 on the vendored worst cases: 0.4 µs on x86-64 and 1.1 µs on wasm32 (before: 0.4 µs and 1.0 µs).
+- **What is proved.** A value that the fast path returns is the root rounded to nearest. The proof is in Rattle
+  (<https://github.com/anthropics/rattle>), about the text here:
+  <https://github.com/mattiasgronlund/scx-profs>, tag `cbrt-1`, folder `proofs/fmath_root`. It covers
+  `cube_start`, `cube_root` and the fast path in `cbrt`, on the targets where `two_prod_err` is a `mul_add`
+  (x86-64, aarch64). A script compares the two texts.
+- **What is not proved.** `cbrt_rare` as it is here, with `accurate::cbrt_exact` (the repository has a proof of
+  another exact search in its place), and the product without an FMA, `two_prod_split`, which wasm32 uses.
+  Tests cover these parts. That the start is within `2^-16.2` is a measured value of the function before.
+- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part cbrt --scx SCX`
+  compares the texts of `cbrt` and `hypot`; it needs only Python. `proofs/check.sh RATTLE` checks the proof, as
+  for `hypot`.
+- **What differs from Fushimi.** `fast_cbrt` scales `a` to `[1, 8)`. It improves its start with one more step, and
+  then it takes two terms of the series, where the cube is within `2^-32`. Here there is no scaling and no
+  second step, and four terms are necessary.
+- **Seen.** The function before and this one agree bit for bit on 100 million random arguments on x86-64,
+  101 million on `x86-64-v3` and 52 million on `wasm32-wasip1`, and on the vendored worst cases. Of these
+  1,000 worst cases, 954 are exact cubes and 26 have a root beside a midpoint. 29 leave the fast path, and
+  the 26 reach the exact search.
+- **Time.** Arguments in `[-10, 10]` take 13 ns (before: 15 ns). An argument that the test leaves pays for the
+  roots of both paths: 48 ns (before: 36 ns). A size outside the range pays for one more test and a call. For
+  random bits, a call takes 19 ns (before: 17 ns). The `cbrt` row of §6 is of the function before.
+
 ### 4.6 `powi`, `powf`
 
 - **`powi`.** The radius is `(|n| + 1) 2^-102`. Each `dd::mul` of normalised pairs is within
