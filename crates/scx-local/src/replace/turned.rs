@@ -13,9 +13,10 @@
 //!
 //! It is the turn that tells, not the depth: a round and a wall that touched and move together keep
 //! the touch they had, to whatever accuracy they had it. A wall that crossed the round has no touch
-//! to keep: moved until it nearly parts, it keeps its ruling. A wall turned and moved out to a true touch has its
-//! rulings within the resolution of each other, and keeps the one line. Both are read from the
-//! surfaces' own normals at the edge, so a body held as nets is read alike.
+//! to keep: moved until it nearly parts, it ends on the ruling on its face's side. A wall turned
+//! and moved out to a true touch has its rulings within the resolution of each other, and keeps
+//! the one line. Both are read from the surfaces' own normals at the edge, so a body held as nets
+//! is read alike.
 
 use scx_brep::{EdgeId, FaceId};
 use scx_curve::{Curve, Line};

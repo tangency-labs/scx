@@ -625,11 +625,12 @@ fn a_lid_turned_less_than_the_resolution_ends_on_the_rounds_side() {
     let doc = Document::default();
     let mut scratch = PlainCx::new();
     let cx = &mut scratch.cx(&doc);
-    for (sign, inside, net) in [
-        (1., false, false),
-        (-1., false, false),
-        (1., true, false),
-        (1., false, true),
+    for (sign, inside, net, crossed) in [
+        (1., false, false, false),
+        (-1., false, false, false),
+        (1., true, false, false),
+        (1., false, true, false),
+        (1., false, false, true),
     ] {
         let mut body = rounded(sign, inside, cx);
         // A face by a point and its normal, with its own normal: into the notch it points the
@@ -653,19 +654,23 @@ fn a_lid_turned_less_than_the_resolution_ends_on_the_rounds_side() {
         if net {
             body = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
         }
+        // Across from the axis toward the side wall, and up, in the section.
+        let to = |v: f64, u: f64| P::new(0., -sign * v, u);
+        let plane = |p: P, n: V| Surface::Plane(Plane::new(Frame::new(p, n, V::X).unwrap()));
+        let lean = |m: f64| (V::Z + V::Y * (sign * m)) * top.z;
+        if crossed {
+            // The lid has cut the round in the same ruling, well past a touch.
+            let with = [(lid, plane(to(6., 10.), lean(0.05)))];
+            body = scx_local::replace_faces(&body, &with, cx).unwrap().body;
+        }
         for k in [1., 0.999, 1.001] {
             for m in [6e-4, -6e-4, 1e-4, -1e-4] {
-                // Across from the axis toward the side wall, and up, in the section.
-                let to = |v: f64, u: f64| P::new(0., -sign * v, u);
                 // The ruling carried with the round, and where the chord from it ends.
                 let far = -8. * k * m / (1. + m * m);
                 let v = if m > 0. { 0. } else { far };
                 let expected = to(6. * k + v, 10. * k + m * v);
-                let up = (V::Z + V::Y * (sign * m)) * top.z;
-                let plane =
-                    |p: P, n: V| Surface::Plane(Plane::new(Frame::new(p, n, V::X).unwrap()));
                 let map = Affine::from_axes(V::X * k, V::Y * k, V::Z * k, P::ORIGIN);
-                let mut with = vec![(lid, plane(to(6. * k, 10. * k), up))];
+                let mut with = vec![(lid, plane(to(6. * k, 10. * k), lean(m)))];
                 if k != 1. {
                     with.push((round, was.transformed(&map).unwrap().0));
                     with.push((side, plane(to(10. * k, 0.), out)));
@@ -683,7 +688,10 @@ fn a_lid_turned_less_than_the_resolution_ends_on_the_rounds_side() {
                         .vertices()
                         .map(|p| p.point().distance(expected + V::X * x))
                         .fold(f64::INFINITY, f64::min);
-                    assert!(off < 1e-8, "{off} off: {sign} {inside} {net} {k} {m}");
+                    assert!(
+                        off < 1e-8,
+                        "{off} off: {sign} {inside} {net} {crossed} {k} {m}"
+                    );
                 }
                 let check = scx_check::check(&done, cx, scx_check::Scope::Full).unwrap();
                 assert!(check.is_clean(), "{check:?}");
