@@ -183,6 +183,276 @@ fn pieces_not_asked_alike_stop_at_the_slot() {
     }
 }
 
+/// What `asks` take of `b`, sound, in both modes and with the asks either way round.
+fn takes(case: &str, b: &Brep, asks: &[BlendAsk], truth: f64) {
+    let turned: Vec<BlendAsk> = asks.iter().rev().cloned().collect();
+    for proofs in MODES {
+        for asks in [asks, &turned] {
+            let done = blended(b, asks, &Settings::new().with_proofs(proofs))
+                .unwrap_or_else(|e| panic!("{case} {proofs:?}: {e:?}"));
+            sound(case, &done.done.body);
+            let v = vol(b) - vol(&done.done.body);
+            assert!(
+                (v - truth).abs() < 1e-5,
+                "{case} {proofs:?}: {v} vs {truth}"
+            );
+        }
+    }
+}
+
+/// What else the call asks, and at what size, does not change a slot's two pieces: the far bottom
+/// edge takes `30 s^2` of its own, the back top edge its own share.
+#[test]
+fn another_ask_does_not_change_the_pieces_across_a_slot() {
+    let far = [30.0, 30.0, 0.0];
+    let chamfered = |r: f64, d: f64, w: f64, t: f64| {
+        let [h, th] = taken(false, r, d);
+        60.0 * taken(false, r, r)[0] - w * h + 2.0 * t * th
+    };
+    for (w, t) in [(2.0, 0.0), (4.0, 0.2)] {
+        let body = cut(&plain(), &slot(w, 1.0, t));
+        let ask = |at: &[[f64; 3]], size| chamfer_ask(edges_at(&body, at), size);
+        let pair = chamfered(2.0, 1.0, w, t);
+        for s in [2.0, 1.0] {
+            let truth = pair + 30.0 * s * s;
+            takes(
+                "one ask and the far edge",
+                &body,
+                &[ask(&[LEFT, RIGHT], 2.0), ask(&[far], s)],
+                truth,
+            );
+            takes(
+                "three asks",
+                &body,
+                &[ask(&[LEFT], 2.0), ask(&[far], s), ask(&[RIGHT], 2.0)],
+                truth,
+            );
+        }
+        // the slot runs through to the back edge, and both edges are parted by it
+        let back = [[14.7, 30.0, 20.0], [45.3, 30.0, 20.0]];
+        takes(
+            "two edges across one slot",
+            &body,
+            &[ask(&[LEFT, RIGHT], 2.0), ask(&back, 1.5), ask(&[far], 1.0)],
+            pair + chamfered(1.5, 1.0, w, t) + 30.0,
+        );
+    }
+    // the halves differ: each stops at its own end, whatever else is asked
+    let body = cut(&plain(), &slot(2.0, 1.0, 0.0));
+    let ask = |p, size| chamfer_ask(edges_at(&body, &[p]), size);
+    takes(
+        "halves that differ",
+        &body,
+        &[ask(LEFT, 2.0), ask(far, 1.0), ask(RIGHT, 1.5)],
+        29.0 * (2.0 + 1.125) + 30.0,
+    );
+}
+
+/// How long a slot is does not say how deep it is: a strip a thousandth deep is left under the
+/// blend, or over it, however wide the slot.
+#[test]
+fn a_wide_slot_is_as_deep_as_a_narrow_one() {
+    for w in [200.0, 2000.0] {
+        let whole = block([-0.5 * w, 0.0, 0.0], [60.0 + w, 30.0, 20.0]);
+        let step = union(
+            &whole,
+            &block([-0.5 * w, -10.0, 0.0], [60.0 + w, 10.0, 40.0]),
+        );
+        let picks = [[5.0 - 0.5 * w, 0.0, 20.0], [55.0 + 0.5 * w, 0.0, 20.0]];
+        for d in [0.001, 1.999] {
+            let truth = 60.0 * 2.0 + w * 0.5 * (2.0 - d) * (2.0 - d);
+            let case = format!("{w} wide, {d} deep");
+            let at_edge = cut(&whole, &slot(w, d, 0.0));
+            let at_foot = cut(&step, &block([30.0 - 0.5 * w, 0.0, 5.0], [w, d, 15.0]));
+            for (body, sign) in [(&at_edge, 1.0), (&at_foot, -1.0)] {
+                for done in built(&case, body, &picks, false, 2.0) {
+                    let v = sign * (vol(body) - vol(&done.done.body));
+                    assert!((v - truth).abs() < 1e-6, "{case} {sign}: {v} vs {truth}");
+                }
+            }
+        }
+    }
+}
+
+/// Between two inner corners the two pieces are one edge while the slot is filled. A setback or a
+/// turn rule asked along one of them holds at that piece's corner only: it changes the call by what
+/// it changes the piece alone.
+#[test]
+fn what_is_asked_along_one_piece_across_a_slot_stays_at_its_corner() {
+    let arm = |x| block([x, -20.0, 0.0], [20.0, 50.0, 20.0]);
+    let part = union(&union(&plain(), &arm(-20.0)), &arm(60.0));
+    let plain = BlendOptions::default();
+    for (w, t) in [(2.0, 0.0), (4.0, 0.2)] {
+        let body = cut(&part, &slot(w, 1.0, t));
+        let e = |p| edge_at(&body, p);
+        let sides = [
+            [e(LEFT), e([0.0, -10.0, 20.0])],
+            [e(RIGHT), e([60.0, -10.0, 20.0])],
+        ];
+        let [l, r] = sides.map(|s| s[0]);
+        let back = |edge, d| scx_blend::SetBack {
+            edge,
+            vertex: None,
+            distance: mm(d),
+        };
+        let mitre = |edge| scx_blend::EdgeTurn {
+            edge,
+            vertex: None,
+            group: 1,
+            turn: scx_blend::TurnChoice::Mitre,
+        };
+        for proofs in MODES {
+            let settings = Settings::new().with_proofs(proofs);
+            let took = |edges: Vec<EdgeId>, opts: &BlendOptions| {
+                let doc = Document::default();
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let done = scx_blend::blend_with(&body, &[round_ask(edges, 2.0)], opts, &mut cx)
+                    .unwrap_or_else(|e| panic!("{w} {proofs:?} {opts:?}: {e:?}"));
+                sound("one piece's own", &done.done.body);
+                vol(&body) - vol(&done.done.body)
+            };
+            let all: Vec<EdgeId> = sides.concat();
+            let whole = took(all.clone(), &plain);
+            for (at, setbacks, edge_turns) in [
+                (0, vec![back(l, 5.0)], vec![]),
+                (1, vec![back(r, 4.0)], vec![]),
+                (0, vec![], vec![mitre(l)]),
+                (1, vec![], vec![mitre(r)]),
+            ] {
+                let opts = BlendOptions {
+                    setbacks,
+                    edge_turns,
+                    ..BlendOptions::default()
+                };
+                let side = sides[at].to_vec();
+                let truth = whole + took(side.clone(), &opts) - took(side, &plain);
+                assert!((truth - whole).abs() > 0.1, "{opts:?} changes nothing");
+                for edges in [all.clone(), all.iter().rev().copied().collect()] {
+                    let got = took(edges, &opts);
+                    assert!(
+                        (got - truth).abs() < 1e-5,
+                        "{w} {proofs:?} {opts:?}: {got}, not {truth} ({whole} plain)"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Halves a step apart are two edges, however small a share of the gap the step is: each stops at
+/// the slot.
+#[test]
+fn a_step_between_the_pieces_parts_them_across_a_wide_slot() {
+    let whole = block([-1000.0, 0.0, 0.0], [2060.0, 30.0, 20.0]);
+    for step in [0.0005, 0.0015] {
+        let tool = union(
+            &slot(2000.0, 1.0, 0.0),
+            &block([30.0, -1.0, 20.0 - step], [1100.0, 40.0, 5.0]),
+        );
+        let body = cut(&whole, &tool);
+        let picks = [[-995.0, 0.0, 20.0], [1055.0, 0.0, 20.0 - step]];
+        for done in built("step", &body, &picks, false, 2.0) {
+            let v = vol(&body) - vol(&done.done.body);
+            assert!((v - 60.0 * 2.0).abs() < 1e-6, "{step}: {v}");
+        }
+    }
+}
+
+/// A rim in four arcs, one gap of 60 degrees: the end nearest by its chord is behind, that of the
+/// piece before, the next one round the rim is farther. The foot rim is asked half the size.
+#[test]
+fn arcs_are_paired_round_the_rim_not_by_their_chords() {
+    let disc = with_cx(|cx| {
+        let f = frame([0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+        scx_make::cylinder(&f, mm(20.0), mm(10.0), cx).unwrap().body
+    });
+    let blind = |deg: f64, w: f64| {
+        let (s, c) = (fmath::sin(deg.to_radians()), fmath::cos(deg.to_radians()));
+        let corners = [
+            [12.0, -0.5 * w],
+            [30.0, -0.5 * w],
+            [30.0, 0.5 * w],
+            [12.0, 0.5 * w],
+        ];
+        let corners = corners.map(|[x, y]| [c * x - s * y, s * x + c * y]);
+        with_cx(|cx| {
+            let region = Region::new(polygon(&corners), Vec::new(), cx.doc.resolution()).unwrap();
+            let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            scx_make::extrude(&region, &f, Span::new(mm(9.0), mm(30.0)), cx)
+                .unwrap()
+                .body
+        })
+    };
+    let slots = [(40.0, 2.0), (15.0, 2.0), (220.0, 2.0)];
+    let tool = slots
+        .iter()
+        .fold(blind(90.0, 20.0), |t, (at, w)| union(&t, &blind(*at, *w)));
+    let body = cut(&disc, &tool);
+    let rim = |deg: f64| {
+        let t = deg.to_radians();
+        [20.0 * fmath::cos(t), 20.0 * fmath::sin(t), 10.0]
+    };
+    let foot = [20.0, 0.0, 0.0];
+    let of = |b: &Brep, top: &[[f64; 3]]| {
+        [
+            chamfer_ask(edges_at(b, top), 2.0),
+            chamfer_ask(edges_at(b, &[foot]), 1.0),
+        ]
+    };
+    let whole = blended(&disc, &of(&disc, &[rim(0.0)]), &Settings::new()).unwrap();
+    let truth = vol(&body) - vol(&cut(&whole.done.body, &tool));
+    let pieces = [rim(50.0), rim(27.0), rim(300.0), rim(170.0)];
+    takes("four arcs", &body, &of(&body, &pieces), truth);
+}
+
+/// Three pieces, two slots, the middle one not picked: the outer two stop at their slots.
+#[test]
+fn the_outer_two_of_three_pieces_stop_at_their_slots() {
+    for d in [1.0, 3.0] {
+        let body = cut(
+            &cut(&plain(), &block([14.0, -1.0, 20.0 - d], [2.0, 40.0, 9.0])),
+            &block([44.0, -1.0, 20.0 - d], [2.0, 40.0, 9.0]),
+        );
+        let outer = [[7.0, 0.0, 20.0], [53.0, 0.0, 20.0]];
+        for done in built("outer two", &body, &outer, false, 2.0) {
+            let v = vol(&body) - vol(&done.done.body);
+            assert!((v - 2.0 * 14.0 * 2.0).abs() < 1e-5, "{d}: {v}");
+        }
+        let far = chamfer_ask(edges_at(&body, &[MIDDLE]), 1.0);
+        takes(
+            "the middle one in another size",
+            &body,
+            &[chamfer_ask(edges_at(&body, &outer), 2.0), far],
+            2.0 * 14.0 * 2.0 + 28.0 * 0.5,
+        );
+    }
+}
+
+/// A step's foot past a slot in its floor (the lab's `step_edge_pocket` slot), and its all-spline
+/// twin. The round of 1 takes `1 - pi/4` a mm, less over the slot, 2.6 wide and 0.5 deep, where
+/// `0.5 - pi/6 + sqrt(3)/8` a mm of it stands.
+#[test]
+fn a_foot_past_a_slot_and_its_spline_twin() {
+    let pi = core::f64::consts::PI;
+    let step = cut(
+        &block([0.0; 3], [20.0, 20.0, 12.0]),
+        &block([8.0, -1.0, 6.0], [13.0, 22.0, 7.0]),
+    );
+    let body = cut(&step, &block([8.0, 8.7, 2.0], [0.5, 2.6, 11.0]));
+    let truth = 4800.0 - 1440.0 - 0.5 * 2.6 * 4.0 + 20.0 * (1.0 - 0.25 * pi)
+        - 2.6 * (0.5 - pi / 6.0 + 0.125 * 3.0_f64.sqrt());
+    assert!((truth - 3_358.590_477_036).abs() < 1e-9);
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let picks = [[8.0, 4.0, 6.0], [8.0, 16.0, 6.0]];
+    for b in [&body, &twin] {
+        for done in built("foot past a slot", b, &picks, true, 1.0) {
+            let v = vol(&done.done.body);
+            assert!((v - truth).abs() < 1e-6, "{v} vs {truth}");
+        }
+    }
+}
+
 /// Openings of other shapes: the whole edge blended with the opening cut after it.
 #[test]
 fn slots_of_other_shapes_are_cut_through_one_blend() {

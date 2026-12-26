@@ -170905,6 +170905,18 @@ or two asked in different sizes, stop at the slot (D161, D166, the coordinator's
   the filling's planes may not be read from them. Main builds the two ends there.
   Not yet so for a floor that bulges up: as a spline it is not seen to be round, and the two ends
   are left, as on main.
+- **Each pair by its own two asks.** They are alike, of one constant size; what else the call asks,
+  and at what size, does not matter, and every other ask is kept on the filled part (slice 2's
+  `built`). Asking the whole call for one size left two ends without a word: a chamfer of 2 across a
+  slot 1 deep, with a far edge asked 1 beside it, took 116 for 117.
+- **The next end** along the line, or round the circle the way the piece runs on, is taken before it
+  is asked whether it matches, so a pair never reaches over another piece. A piece that is not
+  picked is met by the walk over the floors, which comes back up on a face of the edge. The search
+  is charged a unit for each two ends and can be stopped.
+- **Depth is not matching.** Whether two places are one is asked to a millionth of the gap and the
+  blend (`allowance`); whether the blend passes below a floor, or a slot has any depth, to the
+  resolution and the rounding of coordinates (`resolved`). With one measure for both, a chamfer of 2
+  across a slot 1.999 deep and 2000 wide left its strip, 0.001 of 120.001.
 - **How near is near** in `parted_picks`, `plan` and `plan_over` was a millionth of the whole body's
   size. A bite of radius 0.6 in a rim was refused (`RunsIntoUnpicked`) with a cube 1 km off, and the
   round past the ring's pocket with one 6 km off. All three now read it off the opening

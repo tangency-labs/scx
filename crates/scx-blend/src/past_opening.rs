@@ -38,6 +38,8 @@
 //! pin-shape: the pin marks the made faces with an attribute carried through the last cut;
 //! here they are followed through the composed [`Changes`].
 
+use std::collections::BTreeMap;
+
 use scx_bodyq::{PointClass, classify_point_under, closest_to_point, face_contains, tight_box};
 use scx_boolean::{BooleanOp, NoItems, Tool, boolean, split};
 use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind, settle};
@@ -632,6 +634,36 @@ pub(crate) fn faces_at(body: &Brep, v: VertexId) -> Vec<FaceId> {
                 if !out.contains(&f) {
                     out.push(f);
                 }
+            }
+        }
+    }
+    out
+}
+
+/// The ends of the `picked` edges at which no other of them ends (there two blends meet at a
+/// corner) and that lie on one face besides the edge's two: the edge, the end, its faces, that face.
+fn free_ends(body: &Brep, picked: &[EdgeId]) -> Vec<(EdgeId, VertexId, [FaceId; 2], FaceId)> {
+    // one picked edge at each vertex, and whether there are more
+    let mut at: BTreeMap<VertexId, (EdgeId, bool)> = BTreeMap::new();
+    for &e in picked {
+        for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
+            let here = at.entry(v).or_insert((e, false));
+            here.1 |= here.0 != e;
+        }
+    }
+    let mut out = Vec::new();
+    for &e in picked {
+        let (Some(edge), &[s0, s1]) = (body.edge(e), &faces_of(body, e)[..]) else {
+            continue;
+        };
+        for v in edge.ends() {
+            if at.get(&v).is_some_and(|x| x.1) {
+                continue;
+            }
+            let mut others = faces_at(body, v);
+            others.retain(|f| *f != s0 && *f != s1);
+            if let [wall] = others[..] {
+                out.push((e, v, [s0, s1], wall));
             }
         }
     }

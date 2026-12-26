@@ -5938,7 +5938,7 @@ fn blend_uncut(
     // perf: PF7443: on two or more picks, the faces at their free ends; at two that face each
     // other on flat walls, the forms of the faces about the slot; where the route is taken, the
     // fill's Booleans, the blend on the filled part and the cut
-    let slots = crate::past_opening::slot::slots(body, asks, opts, &mut forms, cx)?;
+    let slots = crate::past_opening::slot::slots(body, asks, &mut forms, cx)?;
     if !(ends.is_empty() && slots.is_empty()) {
         let spent = cx.scratch.charged().saturating_sub(charged);
         let at = (ends, slots, forms);

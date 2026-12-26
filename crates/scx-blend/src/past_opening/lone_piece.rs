@@ -43,7 +43,8 @@ use scx_surface::Surface;
 
 use super::{
     Columns, FIND, MARGIN, Made, Meter, Opened, PastOpening, Quadric, Support, alike, built,
-    columns, constant, end_onward, faces_at, faces_of, opened_at, plan_over_at, slot::Slot, support,
+    columns, constant, end_onward, faces_at, faces_of, free_ends, opened_at, plan_over_at,
+    slot::Slot, support,
 };
 use crate::carry_on::{stopped, stops};
 use crate::insert::{Blended, InsertError};
@@ -145,6 +146,14 @@ pub(crate) struct LoneEnd {
 pub(super) fn allowance(body: &Brep, at: Point3, span: f64, cx: &Cx<'_>) -> f64 {
     let zone = cx.doc.resolution().zone().max(body.resolution().zone());
     zone.mm().max(FIND * span) + super::ROUNDING * at.to_vec().length()
+}
+
+/// What of a depth is seen there: the resolution, and the rounding of coordinates over the `span`
+/// and as far out as `at`. Unlike [`allowance`] it does not grow with a share of the span: whether
+/// a blend passes under a floor is not decided by how long the floor is.
+pub(super) fn resolved(body: &Brep, at: Point3, span: f64, cx: &Cx<'_>) -> f64 {
+    let zone = cx.doc.resolution().zone().max(body.resolution().zone());
+    zone.mm() + super::ROUNDING * (at.to_vec().length() + span)
 }
 
 /// The notch that ends the pick at its plane: a prism on `frame` over `sides` and `span`.
@@ -500,26 +509,11 @@ fn read_ends(
     // an end on one wall besides the edge's two faces, round it or not: read off the topology, so
     // that a blend with no such end pays nothing more
     let mut ends: Vec<(EdgeId, VertexId, [FaceId; 2], FaceId)> = Vec::new();
-    for &e in picked.iter().filter(|e| sizes.contains_key(e)) {
-        let (Some(edge), [s0, s1]) = (body.edge(e), &faces_of(body, e)[..]) else {
-            continue;
-        };
-        for v in edge.ends() {
-            // where another picked edge ends too, the two blends meet at a corner: no free end
-            let meets =
-                |o: &EdgeId| *o != e && body.edge(*o).is_some_and(|x| x.ends().contains(&v));
-            if picked.iter().any(meets) {
-                continue;
-            }
-            let mut others = faces_at(body, v);
-            others.retain(|f| f != s0 && f != s1);
-            if let [wall] = others[..]
-                && may_end_beside(body, e, wall)
-            {
-                ends.push((e, v, [*s0, *s1], wall));
-            }
-        }
-    }
+    ends.extend(
+        free_ends(body, &picked)
+            .into_iter()
+            .filter(|(e, _, _, wall)| sizes.contains_key(e) && may_end_beside(body, *e, *wall)),
+    );
     if ends.is_empty() {
         return Ok(out);
     }
