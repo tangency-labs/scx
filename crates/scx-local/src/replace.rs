@@ -3177,6 +3177,61 @@ impl Work<'_, '_> {
         Ok(Some(NewCurve::Carried(image, ivl)))
     }
 
+    /// The line a carried edge goes on along where a net beside it goes on Ruled
+    /// ([`Carry::promotes`]), if that is a line of the net (its seam, or a side it shares): the
+    /// continued net's own. The edge's own curve goes on otherwise (a ball's meridian goes round
+    /// where its net goes straight), and is on the net only as far as the edge was. An edge the
+    /// map carries whole keeps its image, and one that is no line of a net has only its curve,
+    /// refused where its new end is off a face ([`GapCause::OffSurface`]).
+    fn carried_on(&self, e: EdgeId) -> Result<Option<NewCurve>, LocalError> {
+        if self.carry.as_ref().is_none_or(|c| c.promotes) {
+            return Ok(None);
+        }
+        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let [a, b] = edge.ends();
+        if self.carries_vertex(a)? && self.carries_vertex(b)? {
+            return Ok(None);
+        }
+        for fin in edge.fins() {
+            let Some(Surface::Nurbs(n)) = self.wide.get(&fin.face) else {
+                continue;
+            };
+            let face = (self.body.face(fin.face)).ok_or_else(|| absent(fin.face.into()))?;
+            for u in face.uses().filter(|u| u.record().edge == e) {
+                let scx_brep::UseGeom::Pcurve { curve, interval } = u.geom() else {
+                    continue;
+                };
+                let [p, m, q] =
+                    [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
+                let d = n.domain();
+                for (axis, held, run, lo, hi) in [
+                    (
+                        ParamAxis::U,
+                        [p.x, m.x, q.x],
+                        q.y - p.y,
+                        d.min().x,
+                        d.max().x,
+                    ),
+                    (
+                        ParamAxis::V,
+                        [p.y, m.y, q.y],
+                        q.x - p.x,
+                        d.min().y,
+                        d.max().y,
+                    ),
+                ] {
+                    let slack = 1.0e-6 * run.abs();
+                    if held.iter().all(|h| (h - held[1]).abs() <= slack)
+                        && let Ok(line) = n.iso(axis, held[1].clamp(lo, hi))
+                    {
+                        return Ok(Some(NewCurve::Seam(Curve::Nurbs(Arc::new(line)))));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// The face's surface after the replacement.
     fn surface(&self, f: FaceId) -> Option<&Surface> {
         self.wide.get(&f).or_else(|| self.own(f))
@@ -3583,7 +3638,11 @@ impl Work<'_, '_> {
             if collapsed.contains(&e) || !self.carries_edge(e)? {
                 continue;
             }
-            if let Some(c) = self.carried(e)? {
+            let on = match self.carried_on(e)? {
+                Some(c) => Some(c),
+                None => self.carried(e)?,
+            };
+            if let Some(c) = on {
                 curves.insert(e, c);
             }
         }
