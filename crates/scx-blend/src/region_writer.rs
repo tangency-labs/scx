@@ -148,6 +148,8 @@ impl core::fmt::Display for RegionError {
     }
 }
 
+impl core::error::Error for RegionError {}
+
 impl From<TableFull> for RegionError {
     fn from(e: TableFull) -> Self {
         Self::Full(e)

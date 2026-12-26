@@ -2738,6 +2738,31 @@ fn one_surface_overlap(domain: UvDomain, ea: Extent2d, eb: Extent2d) -> Vec<anal
     out
 }
 
+/// What one corner of a pair takes out of its asks (module doc, "Corners decided first").
+enum CornerCut {
+    /// The cores of two pole charts cusped at the vertex, and the products beside them.
+    Cusp(cusp::Taken),
+    /// The product of the regions of two faces collapsed to the vertex on opposite sides of it.
+    Product([Extent2d; 2]),
+    /// Each face's holes.
+    Holes([Vec<Extent2d>; 2]),
+}
+
+impl CornerCut {
+    fn out_of(&self, asked: &mut asks::Asks) {
+        let less = |bx: Extent2d, holes: &[Extent2d]| match holes {
+            [] => vec![bx],
+            [h] => corner::less(bx, *h),
+            _ => corner::less_all(bx, holes),
+        };
+        match self {
+            Self::Cusp(taken) => taken.cut(asked),
+            Self::Product([ra, rb]) => asked.cut_product(*ra, *rb),
+            Self::Holes([ha, hb]) => asked.cut([&|x| less(x, ha), &|y| less(y, hb)]),
+        }
+    }
+}
+
 /// The pair `(a, b)`, `a` the lower id; with `touch`, whether their shells touch too.
 /// `speeds` keeps each face's [`band::axis_speeds`] over its box as the pair asks it, by face
 /// and by whether it is read on a procedural face's definition (the bands, module doc,
@@ -3017,6 +3042,7 @@ fn pair<'n, 'b: 'n>(
     {
         return Ok(());
     }
+    let mut halved = shared.is_empty() || plane(a) || plane(b);
     let mut creased = !plane(a)
         && !plane(b)
         && (shared.is_empty() || !band::crease::flat_beside_curved(faces, allowed, spans));
@@ -3573,6 +3599,10 @@ fn pair<'n, 'b: 'n>(
         // The balls proved, each by its centre and radius: an ask with a box inside one is
         // not asked (module doc, "Corners decided first").
         let mut balls: Vec<(Point3, f64)> = Vec::new();
+        // What the corners take out of the asks, taken out once every corner is read: the holes
+        // of two corners on one side of a face are brought to one width first where they differ
+        // by a rounding (`corner::levelled`).
+        let mut cuts: Vec<CornerCut> = Vec::new();
         for (k, &least) in corners_of().iter().zip(&runs).filter(|_| !refused_at_once) {
             // With a shared edge, only a vertex a tube drops an end run at is left to the asks
             // near the joint; elsewhere the bands decide it and the ball would save no ask.
@@ -3649,7 +3679,7 @@ fn pair<'n, 'b: 'n>(
                     budget,
                     stop,
                 ) {
-                    Ok(Some(taken)) => taken.cut(&mut asked),
+                    Ok(Some(taken)) => cuts.push(CornerCut::Cusp(taken)),
                     Ok(None) | Err(cusp::Open::Unread | cusp::Open::Cells) => {}
                     Err(cusp::Open::Exhausted) => return halt(Halt::Exhausted, open, out),
                     Err(cusp::Open::Cancelled) => return halt(Halt::Cancelled, open, out),
@@ -3663,7 +3693,7 @@ fn pair<'n, 'b: 'n>(
             if poles() && !shared.iter().any(joined) {
                 let faces = [(a, ea), (b, eb)];
                 match opposite::taken(faces, k.vertex, k.at, accs_mm, allowed, budget, stop) {
-                    Ok(Some([ra, rb])) => asked.cut_product(ra, rb),
+                    Ok(Some(regions)) => cuts.push(CornerCut::Product(regions)),
                     Ok(None) | Err(cusp::Open::Unread | cusp::Open::Cells) => {}
                     Err(cusp::Open::Exhausted) => return halt(Halt::Exhausted, open, out),
                     Err(cusp::Open::Cancelled) => return halt(Halt::Cancelled, open, out),
@@ -3774,14 +3804,21 @@ fn pair<'n, 'b: 'n>(
                 }
                 hs
             });
-            let less = |bx: Extent2d, hs: &[Extent2d]| match hs {
-                [] => vec![bx],
-                [h] => corner::less(bx, *h),
-                _ => corner::less_all(bx, hs),
-            };
-            let [holes_a, holes_b] = holes;
-            let (cut_a, cut_b) = (|x| less(x, &holes_a), |y| less(y, &holes_b));
-            asked.cut([&cut_a, &cut_b]);
+            cuts.push(CornerCut::Holes(holes));
+        }
+        for (j, &bx) in [ia_box, ib_box].iter().enumerate() {
+            corner::levelled(
+                bx,
+                cuts.iter_mut()
+                    .filter_map(|c| match c {
+                        CornerCut::Holes(holes) => holes.get_mut(j),
+                        CornerCut::Cusp(_) | CornerCut::Product(_) => None,
+                    })
+                    .flatten(),
+            );
+        }
+        for cut in &cuts {
+            cut.out_of(&mut asked);
         }
         // Past a slow joint's end (module doc, "Past a joint's end", row PF3438): each face's
         // side band's strip past its stretch toward each end of the edge, where proved outside
@@ -3951,6 +3988,19 @@ fn pair<'n, 'b: 'n>(
                     budget,
                     &mut out.asked,
                 ) {
+                    return Ok(());
+                }
+            }
+            // Two nets on either side of a plane through their shared edges, decided from their
+            // heights over it (`band::crease::halves`): only where the bands leave an ask, and
+            // before the first, so a pair they decide pays nothing.
+            // perf: every control point of the two nets read once for such a pair, and the
+            // cells' proof only where the plane parts them.
+            if !halved {
+                halved = true;
+                if on_share(budget, &mut out.asked, |own| {
+                    band::crease::halves::halves_clean([a, b], &shared, allowed, zone, spans, own)
+                }) {
                     return Ok(());
                 }
             }

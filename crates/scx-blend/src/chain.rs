@@ -10,7 +10,7 @@ use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -1379,9 +1379,11 @@ fn rolled_along(body: &Brep, e: EdgeId, r: &Reading) -> bool {
 /// or a spline wall run on by its ruled extension ([`crate::trace::ruled_over`], row `PF6126`: a
 /// loft's side beside its rounded seam, whose contact showed `6e-8` rad and was read a crease):
 /// the same surface on `own`'s domain. The two are first compared at `at`, a point of that
-/// domain, where the carried surface is `own` bit for bit.
+/// domain, where the carried surface is `own` bit for bit. Or a cylinder or cone whose parameters
+/// begin at another angle ([`turned_about`]), which moves every point of the chart and none of the
+/// surface.
 fn carried(own: &Surface, support: &Surface, at: Point2) -> bool {
-    if own == support {
+    if own == support || turned_about(own, support) {
         return true;
     }
     if own.point(at) != support.point(at) {
@@ -1399,6 +1401,26 @@ fn carried(own: &Surface, support: &Surface, at: Point2) -> bool {
         // perf: the wall run on once more, only where a contact's crease shows past rounding
         (Surface::Nurbs(n), Surface::Nurbs(s)) => {
             crate::trace::ruled_over(n, s.domain()).is_ok_and(|x| x == **s)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the two are one cylinder or one cone, bit for bit but for the direction their angle is
+/// measured from: a round between two walls takes a wall with the seam turned out of its way
+/// ([`crate::blend_between`]), so its contact with the wall's own face showed `2e-9` rad and was
+/// read a crease.
+fn turned_about(a: &Surface, b: &Surface) -> bool {
+    let axis = |a: &Frame, b: &Frame| a.origin() == b.origin() && a.z() == b.z();
+    match (a, b) {
+        (Surface::Cylinder(a), Surface::Cylinder(b)) => {
+            axis(a.frame(), b.frame()) && a.radius() == b.radius() && a.sense() == b.sense()
+        }
+        (Surface::Cone(a), Surface::Cone(b)) => {
+            axis(a.frame(), b.frame())
+                && a.radius() == b.radius()
+                && a.half_angle().to_bits() == b.half_angle().to_bits()
+                && a.sense() == b.sense()
         }
         _ => false,
     }
@@ -2645,7 +2667,7 @@ mod tests {
         use scx_brep::op::PlainCx;
         let doc = scx_brep::Document::default();
         let [major, minor] = [3.0, 1.0].map(Length::from_mm);
-        let world = scx_num::frame::Frame::WORLD;
+        let world = Frame::WORLD;
         let ring = scx_make::torus(&world, major, minor, &mut PlainCx::new().cx(&doc));
         let nets = scx_bodyq::nurbs_twin(&ring.unwrap().body, &[])
             .unwrap()
@@ -2842,7 +2864,7 @@ mod tests {
         let (wall, ends) = outline(&[(50.0, big, 0.0), (l, f64::INFINITY, kink)]);
         let v = ends[0];
         let region = scx_planar::Region::new(wall, vec![], doc.resolution()).unwrap();
-        let up = scx_num::frame::Frame::new(
+        let up = Frame::new(
             Point3::new(0.0, 0.0, 0.0),
             Vec3::new(0.0, 0.0, 1.0),
             Vec3::new(1.0, 0.0, 0.0),
@@ -2859,7 +2881,7 @@ mod tests {
         // the top's outline in x and z, from one before the plate's start to past its end
         let (top, _) = outline(&[(v.x + 1.0, f64::INFINITY, 0.0), (l + 20.0, big, kink)]);
         let region = scx_planar::Region::new(top, vec![], doc.resolution()).unwrap();
-        let across = scx_num::frame::Frame::new(
+        let across = Frame::new(
             Point3::new(-1.0, 1.0, h),
             Vec3::new(0.0, -1.0, 0.0),
             Vec3::new(1.0, 0.0, 0.0),
