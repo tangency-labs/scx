@@ -444,12 +444,22 @@ fn past_end(f: scx_brep::Face<'_>) -> Option<f64> {
     Some(past * points.size().length() * (1.0 + 1e-12))
 }
 
-/// Whether face `f` keeps to its net's own domain where that has an open end, so that a point of the
-/// net moved into another frame ([`moved_into`]) is the point moved to within the rounding of the
-/// control points. Past an open end it is the end's control points weighed by numbers that grow with
-/// the way past over the end span, and their rounding with them: nothing is read moved there.
-fn within_ends(f: scx_brep::Face<'_>) -> bool {
-    past_end(f) == Some(0.0)
+/// What the rounding `e` of the control points of a net moved into another frame ([`moved_into`]) is
+/// taken times for a point of face `f`: 1 over the net's domain. The square of it holds for a partial.
+///
+/// Past an open end a point is the end span's control points weighed by numbers that sum to 1 and in
+/// size to `1 + N`, `N` growing with the way past over that span ([`scx_brep::Face::net_cover_past`],
+/// whose share `a` is `N / 2`): it moves by at most `(1 + N) e = (1 + 2 a) e`. With weights, the
+/// largest `r` times the least and `s = N r` at most a half, `a = s / (1 - s)`: the sum is at most
+/// `1 + s` of the largest and the weight at least `1 - s` of the least, `r` counted in `s`, so
+/// `(1 + s) / (1 - s) = 1 + 2 a` again. The partials' coefficients run on alike, over that weight once
+/// more and with the point's own error in them. `None` where `a` has no bound.
+fn moved_times(f: scx_brep::Face<'_>) -> Option<f64> {
+    if !matches!(f.surface(), Surface::Nurbs(_)) {
+        return Some(1.0);
+    }
+    let (_, past) = f.net_cover_past()?;
+    Some((1.0 + 2.0 * past) * if past > 0.0 { 1.0 + 1e-12 } else { 1.0 })
 }
 
 /// `part` drawn into the domain of `net` along each direction with an open end, no thinner there
@@ -1911,9 +1921,7 @@ fn class_along(
     };
     // a side edge that leaves `P` has a slope at the wall that is no one plane's
     let stays = stays_on(curve, *interval, reach, budget, stop)?;
-    let level = (within_ends(face))
-        .then(|| levelled(s, line, reach))
-        .flatten();
+    let level = moved_times(face).and_then(|times| levelled(s, line, reach, times));
     let (s, reach) = level.as_ref().map_or((s, reach), |(s, r)| (s, *r));
     let along = match stays {
         Reading::Holds if unread => Reading::Open,
@@ -2090,10 +2098,11 @@ impl Reach {
 /// `dS_u = (dA_u - dS W_u) / W`, with `|dA_u| <= 2 p e max w / h` and `|dS W_u| <= p e max w / h`:
 /// at most `3 p e w / h`, taken for both.
 ///
-/// For a face within the net's open ends ([`within_ends`]).
-fn levelled(s: &Surface, line: Vec3, r: Reach) -> Option<(Surface, Reach)> {
+/// `times` is what `e` is taken times for a point, and its square for a partial ([`moved_times`]).
+fn levelled(s: &Surface, line: Vec3, r: Reach, times: f64) -> Option<(Surface, Reach)> {
     let x = (line - r.out * line.dot(r.out)).normalized()?.as_vec();
     let (moved, _, e) = moved_into(s, r.o, x, r.out.cross(x))?;
+    let e = times * e;
     let Surface::Nurbs(net) = s else {
         return None;
     };
@@ -2117,7 +2126,7 @@ fn levelled(s: &Surface, line: Vec3, r: Reach) -> Option<(Surface, Reach)> {
         #[allow(clippy::cast_precision_loss)]
         let p = p as f64;
         // the bound's own rounding, a few units
-        3.0 * p * e * w / h * (1.0 + 64.0 * f64::EPSILON)
+        3.0 * p * (times * e) * w / h * (1.0 + 64.0 * f64::EPSILON)
     };
     let level = Reach {
         o: Point3::new(0.0, 0.0, 0.0),
@@ -4961,9 +4970,9 @@ impl Triangle {
         if let Some(clear) = self.over_cells(f, s, grow, cells.clone()) {
             return clear;
         }
-        if !within_ends(f) {
+        let Some(times) = moved_times(f) else {
             return false;
-        }
+        };
         self.feet.iter().any(|&foot| {
             let x = foot - self.o;
             moved_into(s, self.o, x, self.n.cross(x)).is_some_and(|(moved, to, e)| {
@@ -4975,7 +4984,7 @@ impl Triangle {
                     feet: self.feet.map(|q| to.apply(q)),
                     tol: self.tol,
                 };
-                level.over_cells(f, &moved, grow + e, cells.clone()) == Some(true)
+                level.over_cells(f, &moved, grow + times * e, cells.clone()) == Some(true)
             })
         })
     }
@@ -5945,7 +5954,7 @@ mod tests {
                 out: Vec3::new(0.0, h, h),
                 ..reach(1.0)
             };
-            let (s, r) = levelled(&s, Vec3::new(1.0, 0.0, 0.0), r).unwrap();
+            let (s, r) = levelled(&s, Vec3::new(1.0, 0.0, 0.0), r, 1.0).unwrap();
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             tangent_along(&s, &side_edge(), [0.0, 1.0], r, &mut budget, &stop).unwrap()
         };
@@ -7326,9 +7335,9 @@ mod tests {
 
     /// Row `PF5973` (t2 1323V): a sheet in the plane through (0, 0, 1) that runs on past the open end of its
     /// net, 4.8e-6 along it, where the last span is 2^-30 long: moved into that plane's frame its points
-    /// leave it by more than four times the rounding of the control points. It is not read moved.
+    /// leave it by more than four times the rounding of the control points, and by no more than is counted.
     #[test]
-    fn a_net_past_its_open_end_is_not_read_moved() {
+    fn a_net_moved_past_its_open_end_is_off_by_no_more_than_is_counted() {
         use scx_nurbs::KnotVector;
         use scx_nurbs_surface::{Net, NurbsSurface};
         let (h, u) = (fmath::powi(2.0, -30), fmath::powi(2.0, -31));
@@ -7353,7 +7362,7 @@ mod tests {
         assert!(off > 3.0 * 4.0 * e, "{off:e} against {e:e}");
         let body = trimmed(&net, &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], &[]);
         let id = body.faces().next().unwrap().id();
-        assert!(within_ends(body.face(id).unwrap()));
+        assert_eq!(moved_times(body.face(id).unwrap()), Some(1.0));
         let mut d = body.into_draft();
         for g in d
             .face_mut(id)
@@ -7374,7 +7383,8 @@ mod tests {
             *curve = Curve2::Line(line);
         }
         let (body, _) = d.finish(&scx_brep::Document::default()).unwrap();
-        assert!(!within_ends(body.face(id).unwrap()));
+        let times = moved_times(body.face(id).unwrap()).unwrap();
+        assert!(off <= times * e, "{off:e} against {times} of {e:e}");
     }
 
     /// Row `PF6955`: a net that folds over in its own plane reaches past its edges, onto the triangle

@@ -617,12 +617,12 @@ mod room_tests {
     }
 
     /// A face that passes the cut of its closed net by less than the bar the uv box takes for a
-    /// rounding there, with the knots from `2^34`, is compared with another net past the cut too:
+    /// rounding there, with the knots from `2^44`, is compared with another net past the cut too:
     /// its uses run there, and what they state grows by the bound.
     #[test]
     fn a_face_a_little_past_the_cut_is_compared_over_all_its_uses() {
         use scx_nurbs_surface::NurbsSurface;
-        let far = scx_num::fmath::powi(2.0, 34);
+        let far = scx_num::fmath::powi(2.0, 44);
         for axis in [ParamAxis::U, ParamAxis::V] {
             for base in [0.0, far, -far] {
                 let passing =

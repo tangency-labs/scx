@@ -174,7 +174,7 @@ point lean63_5_chamfer1_5
   expect truth 4461.653717 tol 0.001 bug equal-bores-crossing-rounds-refused
 
 point lean63_5_chamfer1_5_nurbs
-  note NURBS twin of lean63_5_chamfer1_5: refused (trace_station) at the bores' touch, where a net has no ruling to read the chamfer's end from. A failure: it can be built, truth 4461.653717.
+  note NURBS twin of lean63_5_chamfer1_5: refused (blend_unrolled) at the bores' touch, where a net has no ruling to read the chamfer's end from. A failure: it can be built, truth 4461.653717.
   row PF8082
   mode sample
   param blend chamfer
@@ -184,7 +184,7 @@ point lean63_5_chamfer1_5_nurbs
   param rb 6.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":5,"outcome":"CornerUnsupported","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_station","node":5,"outcome":"trace_station","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":5,"outcome":"blend_unrolled","rank":0,"volume":null}
   twin scx PF8082 verdict right=analytic
   equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
 
