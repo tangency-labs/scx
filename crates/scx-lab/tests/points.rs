@@ -11,8 +11,8 @@ use scx_lab::case::Value;
 use scx_lab::points::Dim;
 use scx_lab::points::{
     Agreement, Answer, Checked, Equivalence, Expect, Free, Judged, Kernel, Missed, Passing,
-    PinWrong, PointFile, Refused, Right, Runs, Status, TestPoint, Truth, TwinKnown, adopt, check, judge,
-    missed, passing, passing_text, report_line, set_pin, twin_base,
+    PinWrong, PointFile, Refused, Right, Runs, Status, TestPoint, Truth, TwinKnown, adopt, check,
+    judge, missed, passing, passing_text, report_line, set_pin, twin_base,
 };
 use scx_lab::run::Mode;
 
