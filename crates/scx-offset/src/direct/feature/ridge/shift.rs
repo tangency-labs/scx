@@ -358,6 +358,9 @@ pub(super) fn recut(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
+    if crate::direct::PROBE_OFF.load(std::sync::atomic::Ordering::SeqCst) {
+        return Ok(None);
+    }
     let doc = *cx.doc;
     let Some((id, ball, walls)) = scan(cx, budget, |pay| {
         let walls = targets(body, ids, request, pay)?;

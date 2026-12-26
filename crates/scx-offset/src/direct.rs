@@ -58,6 +58,9 @@
 //! intersections need not correspond to any original edge.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[doc(hidden)]
+#[allow(missing_docs)]
+pub static PROBE_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 use scx_brep::{
     Brep, Entity, FaceId, Origin, Origins,

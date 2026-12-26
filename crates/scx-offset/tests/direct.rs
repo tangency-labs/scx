@@ -36,6 +36,7 @@ mod post;
 mod rim;
 mod ringed;
 mod round;
+mod shift_table;
 mod stops;
 mod taper;
 mod termination;
