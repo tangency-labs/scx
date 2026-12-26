@@ -9069,3 +9069,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, every fix on, run): nine faces. The web's tip runs on up to the bevel's plane, 0.022 over the top at 0.11. Too much by 7.0e-9, 1.48e-5 and 2.86e-5 mm3, which is the tip's volume over the top; every check passes.
 - scx gives the same body, Full clean, without a warning. A chamfer made at those widths is right in scx, with the ten faces.
 - Row: PF9669. Seen on PR #595. Evidence: the volumes above, by an integral over the web.
+
+### `low-pad-corner-refused`
+
+**solidcore refuses to round a low pad's top edges and the upright between them once the round is as wide as the pad is high.**
+
+- Input: a plate 60 x 60 x 10 with a pad 30 x 30 x 4 joined on its middle; the top edges through (15, 0, 14) and (0, 15, 14) and the upright at (15, 15) blended in one call. Also the two top edges alone, and all eight.
+- Truth: at the height h over the balls' centres each side is `i(h)` in and the corner an arc of `r - i(h)`, integrated over h. Round 5: rolled past the foot 39279.501209, ending on it 39302.065007; the two tops alone 39292.091183 and 39315.299744.
+- solidcore (0b976da3bc, every fix on, run): the three edges build at 3.99 (39391.978828, right) and are refused at 4 (`BlendFailed`) and at 4.2, 4.5, 5, 7 and 9 (`TooLarge`, `CornerNotBuilt`), `KeepEdges` and `RollPast` alike; so are all eight. The two tops, and the four, are refused from 4.2 (`TooLarge`, 3.999). Chamfers with an upright are refused from 4; of the tops alone they build.
+- scx: builds them, Full clean, within 1e-6 of the integral.
+- Row: PF9559, PF9560. Evidence: crates/scx-blend/tests/low_corner.rs.

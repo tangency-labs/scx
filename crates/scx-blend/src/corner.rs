@@ -984,7 +984,8 @@ pub enum NamedFit {
 /// edge (row `PF3892`, the pin's `EdgeOverflow`, #30567; [`crate::blend_with`]'s module
 /// `outline`). An outer far edge is kept only in a request of one edge, as the pin's; a wall's
 /// foot (row `PF7858`) in a request of several too, by each blend that shares no corner with
-/// another picked edge, and rolled past with a warning by one that does; by all of the request's
+/// another picked edge and by the rounds that meet at a corner of a low top (rows `PF9559`, `PF9560`),
+/// and rolled past with a warning by any other that does; by all of the request's
 /// where some pick's cut reaches another's that keeps its foot, or that foot.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]

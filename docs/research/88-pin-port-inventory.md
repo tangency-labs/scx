@@ -171501,3 +171501,28 @@ arc's rail, run on past the mitre, crosses the strip's far rim. That was read as
   solidcore refuses it, and builds the plate of that outline.
 - Tests: scx-blend `kept_far_edge`, three new; `window_blend_ends::a_round_as_high_as_the_wall_over_a_narrowing_window_is_kept`,
   `basin_walls::a_lone_round_wider_than_the_rim_keeps_it_unless_asked_to_roll_past`.
+
+## PF9559, PF9560 as built (12-26): the corners of a low top blended wider than its walls are high
+
+- The case: a pad 30 x 30 x 4 on a plate, two of its top edges and the upright between them rounded 5 in one request. The crease trim has one region for each round and none for the ball
+  between three, so it refused from 4 up, rolled past or kept. Two top edges alone were built, but rolled past the foot under `KeepEdges`.
+- `scx_blend::low_corner`, decided before anything is built: a plane top whose walls beside the picks are planes or cylinders square to it, without a window, all of one height.
+- Rolled past: the blend of a column with the top's outline and long walls, what it takes off that column cut at the walls' height and taken off the part. The plate's top cuts the ball.
+- Kept (feet only, as PF7858): the ball tangent to the top and through the foot is the ball tangent to that wall moved out by `r - sqrt(r^2 - (r - h)^2)`, so the kept blend is the rolled one of the
+  column with those walls moved out. Two kept rounds meet in their mitre. A round upright keeps its own arc at the foot, and the ball turns about that arc's axis: a torus in the mitre's place.
+- The rounds that rest on a foot are recorded so (`MadeBlend::OnEdge`), and the torus is the corner's face.
+- Still rolled past, with `EdgeRolledPast` on every top edge that passes its foot: chamfers; an inner corner of the pad; one top edge with an upright at its end; tops of unlike radii at a round upright, by however little
+  (the turned section is one ball's; compared by their shifts alone, the same two tops were kept one way round and rolled past the other); and a round so little wider than the wall is high that the arc it leaves on the
+  top is small: `R - c` within `4 sqrt(2 r t)`, `R` the upright, `c = sqrt(h (2 r - h))`, `t` the approximation tolerance (4 to about 4.49 on a wall of 4). `h` is read as the highest wall and `t` more, so the measured height decides nothing at the switch itself.
+- Why there: a ball of `r` is within `t` of the top as far as `sqrt(2 r t - t^2)` from its foot, and the Boolean cuts the torus there, held as a net, in some directions of the part and not in others: with the pad square to the axes it builds from one such length on,
+  turned it is refused at up to three. The test compares a radius with four of these lengths. It says nothing about the wedge's angle, the other cuts there or what the Boolean spends; the four is measured, from there on 280 of 280 build in ten directions on walls of 1 to 10, and on walls of 0.5 and 0.25, 15 of 80 are still refused, none wrong.
+- Tops of unlike radii at an asked upright are often refused, rolled past or not (`Crease`): their corner is a patch tangent to the top, which the Boolean with the slab does not always finish. The upright at `r`, the tops 1e-7 to 0.1 either side
+  of it, 24 pairs: none builds at `r` 4.489858, 5 at 5 and 8 at 7. Which do can turn on the order of the picks; none is kept. Without this route none of the 72 builds.
+  Where they build, and on a plain block, the corner steps as soon as the radii differ: 26625.800903 with three of 4.489858 on a block, 26622.758177 with the two tops 1e-7 either side. The step is the corner rule's, as before this row (`PF9830`).
+- An upright narrower than the tops (tops 5, upright 2: 39290.169224) gets the corner a tall column of the outline gets, cut off at the wall's height. That corner is 0.79 less than the three rounds' plain intersection; which is right is open (`PF9829`, `PF9830`).
+- The planning walk is one pass over the outline and the walls beside the picks, on the operation's budget and its stop: a unit for each 16 uses of edges read.
+- Left to the routes before: a plain block, whose walls end at its own bottom (its corners have rules and tests of their own, some of them refusals the pin shares), walls written as nets, leaning walls, walls of unlike height (a pad flush with the plate's side), a boss standing on the top, laws, offsets and typed distances, corner or turn styles, `CutUnder`.
+- solidcore (0b976da3bc, every fix on) builds none of the three-edge corners from 4 up, rounds or chamfers, nor two or four top edges rounded wider than 4. Its chamfers of the top edges alone build at every size asked, as here.
+- Tests: `low_corner`, each volume against an integral over the height.
+
+sampled: none. retries: none.
