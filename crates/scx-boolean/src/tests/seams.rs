@@ -6,13 +6,16 @@
 //! latitude), in turns; its half kept by the box x > 0 spans u 0.75..1.25 and keeps only the
 //! latitude.
 
+use scx_bodyq::nurbs_twin;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
+use scx_num::budget::Stop;
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
-use scx_testkit::bodies::made::torus;
+use scx_testkit::bodies::made::{cone, torus};
 
 use super::whole::{INTERSECT, checked};
 use super::{cuboid, pt};
@@ -66,4 +69,140 @@ fn a_torus_with_one_seam_keeps_the_other_period() {
     assert_eq!(of(&half, [0.0, 0.0], [1.0, 1.0]), [Some(1.0), None]);
     assert_eq!(of(&half, [0.75, 0.5], [1.75, 1.5]), [Some(1.0), Some(1.0)]);
     assert_eq!(of(&half, [0.75, 0.0], [1.25, 1.0]), [None, None]);
+}
+
+/// Row PF9751: a block 10 x 10 x 4 in two parts, each drilled 1 in radius at (8.9, 5), lapping by less
+/// than the resolution. Their partitions are one plane, but where the bore meets them at a slant
+/// their edges in it stand farther apart than the resolution, up to twice the lap. United they were
+/// refused (`UndecidedSpan`). The union is the drilled block, whichever comes first, near and far;
+/// written as nets it holds the same volume.
+#[test]
+fn drilled_parts_lapped_under_the_resolution_are_the_drilled_block() {
+    use super::face_face::{X, Z, cyl};
+    use super::whole::{SUBTRACT, UNION, near, volume};
+    let doc = Document::default();
+    let twin = |b: &Brep| nurbs_twin(b, &[]).unwrap().body;
+    for [x, y, z] in [[0.0; 3], [630_000.0, -220_500.0, 693_000.0]] {
+        for (cut, lap) in [
+            (9.75, 5e-6),
+            (9.75, 5.5e-6),
+            (9.75, 7e-6),
+            (9.75, 9e-6),
+            (9.75, 9.9e-6),
+            (9.5, 9e-6),
+            (8.9, 9e-6),
+            (9.75, 1.1e-5),
+        ] {
+            let drill = cyl([x + 8.9, y + 5.0, z - 1.0], Z, X, 1.0, 6.0, doc);
+            let part = |a: f64, b: f64| {
+                let block = cuboid([x + a, y, z], [x + b, y + 10.0, z + 4.0], doc);
+                checked(&block, &drill, SUBTRACT, doc).body
+            };
+            let (left, right) = (part(0.0, cut + lap), part(cut, 10.0));
+            for (a, b) in [(&left, &right), (&right, &left)] {
+                let body = checked(a, b, UNION, doc).body;
+                assert_eq!(body.faces().len(), 7, "{x} {cut} {lap:e}");
+                near(volume(&body), 400.0 - 4.0 * core::f64::consts::PI, 1e-7);
+            }
+            if (cut, lap) == (9.75, 9e-6) {
+                let (left, right) = (twin(&left), twin(&right));
+                for (a, b) in [(&left, &right), (&right, &left)] {
+                    let body = checked(a, b, UNION, doc).body;
+                    near(volume(&body), 400.0 - 4.0 * core::f64::consts::PI, 1e-7);
+                }
+            }
+        }
+    }
+}
+
+/// Row PF9751 on arcs: a block 10 x 10 x 4 in two layers lapped by 9e-6 at z = 2, with a conical hole
+/// through the joint, a slot through its rim. Its wall leans, so the layers' rims on it stand
+/// 1.3e-5 apart. With the slot in both layers the union is the layers' own sum less the lap. With
+/// the slot in one, the other's closed rim runs on past the ends of the cut one and the two leave a
+/// lens under the resolution at each: such a union is refused, or a clean body, never one that fails
+/// its check.
+#[test]
+fn lapped_layers_of_a_leaning_hole_with_a_slot_are_right_or_refused() {
+    use super::whole::{SUBTRACT, UNION, op, volume};
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let frame = |p| Frame::new(p, Vec3::Z, Vec3::X).unwrap();
+    // radius 1 at z = 1 to 3 at z = 3, 2 at the joint
+    let hole = cone(
+        &frame(pt([5.0, 5.0, 1.0])),
+        [mm(1.0), mm(3.0)],
+        mm(2.0),
+        &doc,
+    )
+    .unwrap();
+    let slot = cuboid([6.2, 4.0, -1.0], [9.0, 5.5, 5.0], doc);
+    let layer = |from: f64, to: f64, slotted: bool| {
+        let block = cuboid([0.0, 0.0, from], [10.0, 10.0, to], doc);
+        let holed = checked(&block, &hole.body, SUBTRACT, doc).body;
+        if slotted {
+            checked(&holed, &slot, SUBTRACT, doc).body
+        } else {
+            holed
+        }
+    };
+    let mut built = 0;
+    for lap in [6e-6, 7.5e-6, 9e-6] {
+        for (low, up) in [(true, true), (true, false), (false, true)] {
+            let (a, b) = (layer(0.0, 2.0 + lap, low), layer(2.0, 4.0, up));
+            let sum = volume(&layer(0.0, 2.0, low)) + volume(&b);
+            for (a, b) in [(&a, &b), (&b, &a)] {
+                match op(a, b, UNION, doc) {
+                    Ok(_) => {
+                        // the lap stands proud where the other layer is slotted, at most 100 across
+                        let off = volume(&checked(a, b, UNION, doc).body) - sum;
+                        assert!(off.abs() <= 100.0 * lap, "{lap:e}: {off:e}");
+                        built += usize::from(low && up);
+                    }
+                    Err(e) => assert!(low != up, "{lap:e}: {e:?}"),
+                }
+            }
+        }
+    }
+    assert_eq!(built, 6);
+}
+
+/// Row PF9751, the lens itself: the lower layer keeps the leaning hole's whole rim, the upper one's is
+/// cut by a slot. Read as the cut rim's edge, the piece between them left both rims in the union as
+/// slits closer than the resolution. The union is refused, or passes its Full check.
+#[test]
+fn a_whole_rim_beside_a_slotted_one_is_never_kept_twice() {
+    use super::whole::{SUBTRACT, UNION, op};
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let frame = |p| Frame::new(p, Vec3::Z, Vec3::X).unwrap();
+    let hole = cone(
+        &frame(pt([3.8753, 5.0, 1.0544])),
+        [mm(0.5739), mm(2.1288)],
+        mm(2.18),
+        &doc,
+    )
+    .unwrap();
+    let slot = cuboid([3.4626, 4.2165, -1.0], [5.0865, 5.6814, 5.0], doc);
+    let drilled = |from: f64, to: f64| {
+        let block = cuboid([0.0, 0.0, from], [10.0, 10.0, to], doc);
+        checked(&block, &hole.body, SUBTRACT, doc).body
+    };
+    let up = checked(&drilled(2.1444, 4.0), &slot, SUBTRACT, doc).body;
+    let mut found = Vec::new();
+    for lap in [8.2e-6, 8.46e-6, 8.7e-6, 9e-6, 9.3e-6] {
+        let low = drilled(0.0, 2.1444 + lap);
+        for (order, (a, b)) in [(&low, &up), (&up, &low)].into_iter().enumerate() {
+            let Ok(done) = op(a, b, UNION, doc) else {
+                continue;
+            };
+            let settings = Settings::new();
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let full = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+            if !full.is_clean() {
+                found.push((lap, order, full.list.len()));
+            }
+        }
+    }
+    assert_eq!(found, []);
 }

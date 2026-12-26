@@ -51,7 +51,7 @@ use scx_bodyq::BodyqError;
 use scx_brep::{
     Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId,
 };
-use scx_curve::circle_gap::{circle_on_arc, ellipse_on_arc};
+use scx_curve::circle_gap::{arc_gap, circle_on_arc, ellipse_on_arc};
 use scx_curve::{Curve, Curve2, CurveError, Meeting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
@@ -85,6 +85,7 @@ use scx_surface::{
 
 use crate::ball_ring::{SeamAtPlane, passes_by, seam_at_plane, seam_dip, seam_surface};
 use crate::boolean::Interference;
+use crate::build::line_gap;
 use crate::contact::{ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face};
 use crate::coplanar_circles;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
@@ -3126,6 +3127,20 @@ fn held_on(ops: Operands<'_>, q: &Point, side: Side, e: EdgeId) -> bool {
     })
 }
 
+/// Whether the merge holds `q` at a vertex `side`'s edge `e` ends at.
+fn at_its_vertex(ops: Operands<'_>, q: &Point, side: Side, e: EdgeId) -> bool {
+    let [a, b] = &q.on;
+    let on = match side {
+        Side::A => a,
+        Side::B => b,
+    };
+    let Some(ed) = ops.of(side).edge(e) else {
+        return false;
+    };
+    on.iter()
+        .any(|o| matches!(*o, On::Vertex(v) if ed.ends().contains(&v)))
+}
+
 /// Whether a piece on `faces` (a section, or a stretch of the edge `from` names) lies on a wall
 /// of the other side than `side`'s that crosses a wall `side`'s edge `e` bounds in two lines
 /// (PF6253, [`OwnCrossings`]): the piece and `e` are then slices of the two walls, which meet on those
@@ -4041,12 +4056,20 @@ fn across(
     // is a section, decided by its uv as before. The feet the rims are read by are recorded
     // as owed only where the rule takes the piece; else the piece goes to the uv test as if
     // the rule had not looked.
+    // Where the middle is inside another of the faces, the piece is a rim only if the whole of it lies
+    // on that rim's curve ([`lies_on`]) and the other body's edges end where it does
+    // ([`edges_end_there`]): a wall's edge that runs over the other body's face (PF9751).
+    // Two drilled parts lapped by 9e-6: their partitions are one plane within the coincidence, while
+    // their edges in the bore stand 1.7e-5 apart, for the bore meets them at a slant. One end of an edge's
+    // own section was merged with the other part's vertex and the other end was not, so no edge held
+    // both, and the uv test read the middle on the wall's boundary: `UndecidedSpan`.
     // perf: one place per face, only for a piece no end decides that reaches its middle.
     let size = [middle.x, middle.y, middle.z]
         .into_iter()
         .fold(0.0_f64, |m, x| m.max(x.abs()));
     let rounding = scx_num::tol::rounding_of_copies(size).mm();
     let mut rims: Option<(Side, EdgeId, f64)> = None;
+    let mut inside = false;
     let mut owed = Vec::new();
     for of in faces {
         let placed = place_owing(
@@ -4067,9 +4090,16 @@ fn across(
                 .unwrap_or_else(PoisonError::into_inner)
                 .extend(owed.drain(..));
         }
-        let Place::Boundary(edges) = placed? else {
-            rims = None;
-            break;
+        let edges = match placed? {
+            Place::Boundary(edges) => edges,
+            Place::Inside => {
+                inside = true;
+                continue;
+            }
+            Place::Outside | Place::Near => {
+                rims = None;
+                break;
+            }
         };
         for (e, d) in edges {
             if rims.is_none_or(|(_, _, n)| d < n) {
@@ -4079,6 +4109,9 @@ fn across(
     }
     if let Some((side, e, d)) = rims
         && d <= rounding
+        && (!inside
+            || lies_on(ops, side, e, curve, t, rounding)
+                && edges_end_there(ops, faces, ends, (side, e)))
     {
         ix.feet
             .lock()
@@ -4097,6 +4130,62 @@ fn across(
         }
     }
     on.map_or(Ok(Verdict::Keep), |of| Err(undecided(of)))
+}
+
+/// Whether the edge `e` of `side` and the other body's edges end together at the piece's `ends`: `e` is
+/// no closed edge, and at each end the merge holds the piece on `e`, or at a vertex where edges of
+/// the other body's face end, none of them closed.
+///
+/// Where the other body's rim goes on past `e`'s end (a closed rim beside one cut by a slot), the two
+/// leave a lens under the resolution between them at that end, in no face; the piece stays undecided.
+fn edges_end_there(
+    ops: Operands<'_>,
+    faces: &[Of<'_>],
+    ends: [Option<&Point>; 2],
+    (side, e): (Side, EdgeId),
+) -> bool {
+    let open = |s: Side, e: EdgeId| {
+        ops.of(s).edge(e).is_some_and(|ed| {
+            let [v, w] = ed.ends();
+            v != w
+        })
+    };
+    let met = |q: &Point| {
+        faces.iter().filter(|o| o.side != side).any(|o| {
+            let mut there = o
+                .face
+                .loops()
+                .flat_map(|l| l.uses().map(|u| u.record().edge))
+                .filter(|&x| at_its_vertex(ops, q, o.side, x))
+                .peekable();
+            there.peek().is_some() && there.all(|x| open(o.side, x))
+        })
+    };
+    open(side, e)
+        && ends
+            .into_iter()
+            .all(|q| q.is_some_and(|q| held_on(ops, q, side, e) || met(q)))
+}
+
+/// Whether every point of `curve` over `t` lies within `reach` of the curve of the edge `e`, carried
+/// on past its ends: a bound, for two lines ([`line_gap`]) and two circles ([`arc_gap`]). `false`
+/// for any other pair.
+fn lies_on(
+    ops: Operands<'_>,
+    side: Side,
+    e: EdgeId,
+    curve: &Curve,
+    t: Extent1d,
+    reach: f64,
+) -> bool {
+    let Some(EdgeShape::Curve { curve: rim, .. }) = ops.of(side).edge(e).map(Edge::shape) else {
+        return false;
+    };
+    match (curve, rim) {
+        (Curve::Line(a), Curve::Line(b)) => line_gap(a, t, b) <= reach,
+        (Curve::Circle(a), Curve::Circle(b)) => arc_gap(a, t, b) <= reach,
+        _ => false,
+    }
 }
 
 /// The verdict on a piece that collapses onto a vertex of one of `faces`: [`Verdict::Drop`]
