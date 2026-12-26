@@ -216,7 +216,7 @@ impl BrepSolid {
                 if let scx_surface::Surface::Nurbs(n) = face.surface()
                     && n.weights().is_none()
                     && face
-                        .uv_cover()
+                        .net_reach()
                         .is_some_and(|uv| uv.is_contained_by(&n.domain(), 0.))
                     && support::control_hull(n.points().points(), p, hit.point, budget, stop)?
                 {
