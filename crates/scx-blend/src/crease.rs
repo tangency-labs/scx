@@ -11154,7 +11154,9 @@ enum RimWall {
 /// stands square to the face and faces away from the axis, every ray from the axis leaves the
 /// face at the rim it crosses, once. What lies past the rims is then what lies outside the face's
 /// outline, and the round is the ring kept within the outline continued up ([`Outline`]): the
-/// same solid wherever both readings hold. Only for a round that runs all the way round: an
+/// same solid wherever both readings hold. The rims are those of one loop: what lies past an opening's
+/// rim is not outside the outline, so its wall must say it alone, and cuts by itself
+/// ([`kept_behind`]). Only for a round that runs all the way round: an
 /// arc's end is another face's to cut. A rim reached that is neither is [`Fill::Crossed`]: no
 /// route builds the round as if it stayed on the face.
 ///
@@ -11186,9 +11188,7 @@ fn fill_walls(body: &Brep, plan: &Plan, r: &Round, tol: f64) -> Fill {
             continue;
         };
         let (swath, ends_read) = ends_run_out(body, plan, *f, r, &t, swath);
-        let reached = walls.len();
-        // a rim read as a side of the outline only, and whether every rim reached may be
-        let (mut shared, mut sides) = (None, true);
+        let mut reached: Vec<(EdgeId, FillWall, EndsRound)> = Vec::new();
         for u in face.uses() {
             let e = u.record().edge;
             // an arc's: an edge of the face at either of the arc's ends is that end's (the
@@ -11212,23 +11212,20 @@ fn fill_walls(body: &Brep, plan: &Plan, r: &Round, tol: f64) -> Fill {
                 RimWall::Crossed => return Fill::Crossed(*f),
                 RimWall::Wall(w, ends) => {
                     walled = Some(*f);
-                    if !ends.alone {
-                        shared = Some(e);
-                    }
-                    sides &= ends.side;
-                    if walls.iter().all(|x| x.face != w.face) {
-                        walls.push(w);
-                    }
+                    reached.push((e, w, ends));
                 }
             }
         }
-        if let Some(rim) = shared {
-            let Some(outline) = outline_of(body, *f, rim, r, &t).filter(|_| sides) else {
-                return Fill::Crossed(*f);
+        let Some(reached) = kept_behind(body, *f, reached, r, &t) else {
+            return Fill::Crossed(*f);
+        };
+        for w in reached {
+            let same = |x: &FillWall| {
+                x.face == w.face
+                    && x.within.as_ref().map(Arc::as_ptr) == w.within.as_ref().map(Arc::as_ptr)
             };
-            let outline = Arc::new(outline);
-            for w in walls.iter_mut().skip(reached) {
-                w.within = Some(Arc::clone(&outline));
+            if !walls.iter().any(same) {
+                walls.push(w);
             }
         }
     }
@@ -11243,13 +11240,49 @@ fn fill_walls(body: &Brep, plan: &Plan, r: &Round, tol: f64) -> Fill {
     }
 }
 
+/// The walls of the rims of the flat face `f` a turned round reaches (`reached`), each with what
+/// the round is kept behind it by ([`FillWall::within`]). Where a wall alone does not say it, the
+/// loop its rim lies on does, for the rims of that loop, all of them its sides; a rim of another loop
+/// (an opening in the face) is none of that prism's, and ends the round by its own wall. `None` where a
+/// rim is ended by neither.
+fn kept_behind(
+    body: &Brep,
+    f: FaceId,
+    reached: Vec<(EdgeId, FillWall, EndsRound)>,
+    r: &Round,
+    t: &Turned,
+) -> Option<Vec<FillWall>> {
+    let Some(&(shared, ..)) = reached.iter().find(|(.., ends)| !ends.alone) else {
+        return Some(reached.into_iter().map(|(_, w, _)| w).collect());
+    };
+    let (outline, along) = outline_of(body, f, shared, r, t)?;
+    let outline = Arc::new(outline);
+    reached
+        .into_iter()
+        .map(|(rim, mut wall, ends)| {
+            let on_loop = along.contains(&rim);
+            if on_loop {
+                wall.within = Some(Arc::clone(&outline));
+            }
+            (if on_loop { ends.side } else { ends.alone }).then_some(wall)
+        })
+        .collect()
+}
+
 /// The outline of the flat face `f` whose rim `rim` a turned round reaches, where it holds the
-/// round's edge: not a hole of the face.
-fn outline_of(body: &Brep, f: FaceId, rim: EdgeId, r: &Round, t: &Turned) -> Option<Outline> {
+/// round's edge (not a hole of the face), and the edges it runs along.
+fn outline_of(
+    body: &Brep,
+    f: FaceId,
+    rim: EdgeId,
+    r: &Round,
+    t: &Turned,
+) -> Option<(Outline, Vec<EdgeId>)> {
     let frame = crate::fill_past_rim::frame_square_to(t.centre, t.axis)?;
-    let region = crate::fill_past_rim::outline_at(body, &[f], rim, &frame)?;
+    let (region, along) = crate::fill_past_rim::outline_at(body, &[f], rim, &frame)?;
     let start = crate::fill_past_rim::seen(&frame, r.start);
-    matches!(region.classify(start), Ok(Place::Inside)).then_some(Outline { region, frame })
+    matches!(region.classify(start), Ok(Place::Inside))
+        .then_some((Outline { region, frame }, along))
 }
 
 /// Whether the rim `e` of the arc's face `f` is one its End runs on into: the rim `n` of `f` at a

@@ -255,3 +255,113 @@ fn a_second_foot_beside_a_rounded_one_adds_its_own_volume() {
         rounded(&first, (x, radius, fits));
     }
 }
+
+/// The plate with an opening through it, `x` from `-18` to `near` and `|y| <= half`, beside the
+/// boss.
+fn plate_with_opening(near: f64, half: f64) -> Brep {
+    let doc = Document::default();
+    let size = [near + 18.0, 2.0 * half, 12.0].map(mm);
+    let hole = made::block(&frame([-18.0, -half, -1.0]), size, &doc).unwrap();
+    with_cx(Proofs::Prove, |cx| {
+        boolean(&plate(), &hole.body, BooleanOp::Subtract, cx)
+    })
+    .unwrap()
+    .body
+}
+
+/// The part of [`added`] over the opening whose near side is `x = -16`: past it the circle of
+/// radius `rho` is over the opening along `2 acos(16 / rho)`, the band's end (17) short of the
+/// opening's ends (`|y| = 6`, 17.088 off the axis) and of its far side.
+fn over_opening(s: f64, circle: bool) -> f64 {
+    let far = BOSS + s;
+    let n = 400_u32;
+    (0..=n)
+        .map(|i| {
+            let u = FRAC_PI_2 * f64::from(i) / f64::from(n);
+            let (c, q) = (fmath::cos(u), fmath::sin(u));
+            let rho = 16.0 + (far - 16.0) * q * q;
+            let w = far - rho;
+            let high = if circle {
+                s - (s * s - w * w).max(0.0).sqrt()
+            } else {
+                w
+            };
+            let weight = if i == 0 || i == n {
+                1.0
+            } else {
+                f64::from(2 + 2 * (i % 2))
+            };
+            weight * rho * 2.0 * fmath::acos(16.0 / rho) * high * (far - 16.0) * 2.0 * q * c
+        })
+        .sum::<f64>()
+        * FRAC_PI_2
+        / f64::from(3 * n)
+}
+
+/// An opening in the plate beside the boss, its near side reached by the band (`x = -16`, the
+/// band's end 17 off the axis) or not (`x = -17.2`), while the band runs out over the plate's sides
+/// and corners as well. The near side is no side of the plate's outline: the band ends at it by
+/// its own wall, and at the plate's by their outline. An opening narrower than the band is wide
+/// there (`|y| <= 4`) has floor beside it that its near side's plane would cut off: refused.
+#[test]
+fn a_foot_blend_over_a_plates_corners_ends_at_an_opening_too() {
+    let over = over_opening(10.0, false);
+    assert!((over - 3.063_722).abs() < 1e-6, "{over}");
+    let corner = (4.0 - core::f64::consts::PI) * 100.0;
+    let whole = (40.0 * 24.0 - corner) * 10.0 + core::f64::consts::PI * BOSS * BOSS * 20.0;
+    let mut failed = Vec::new();
+    for (near, half) in [(-16.0, 6.0), (-17.2, 6.0), (-16.0, 4.0)] {
+        let base = plate_with_opening(near, half);
+        let foot = edges(&base, |c, m| {
+            matches!(c, Curve::Circle(c) if (c.radius().mm() - BOSS).abs() < 1e-9)
+                && (m.z - 10.0).abs() < 1e-9
+        });
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for circle in [false, true] {
+                let ask = BlendAsk {
+                    edges: foot.clone(),
+                    size: if circle {
+                        Size::Radius(mm(10.0))
+                    } else {
+                        Size::Chamfer(Chamfer::Equal(mm(10.0)))
+                    },
+                    section: if circle {
+                        Section::Circle
+                    } else {
+                        Section::Chord
+                    },
+                };
+                let said = format!("{proofs:?} round {circle}, opening {near} {half}");
+                let made = with_cx(proofs, |cx| {
+                    blend_with(&base, &[ask], &BlendOptions::default(), cx)
+                });
+                let body = match made {
+                    Ok(_) if half < 6.0 => {
+                        failed.push(format!("{said}: built"));
+                        continue;
+                    }
+                    Err(InsertError::TooLarge { .. }) if half < 6.0 => continue,
+                    Ok(b) => b.done.body,
+                    Err(e) => {
+                        failed.push(format!("{said}: {e}"));
+                        continue;
+                    }
+                };
+                let class = with_cx(Proofs::Prove, |cx| {
+                    scx_check::check(&body, cx, Scope::Full).unwrap().class
+                });
+                let lost = if near > -17.0 {
+                    over_opening(10.0, circle)
+                } else {
+                    0.0
+                };
+                let before = whole - (near + 18.0) * 2.0 * half * 10.0;
+                let (v, want) = (vol(&body), before + added(10.0, circle) - lost);
+                if class != Class::Solid || (v - want).abs() > 1e-4 {
+                    failed.push(format!("{said}: {class:?}, {v} for {want}"));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}

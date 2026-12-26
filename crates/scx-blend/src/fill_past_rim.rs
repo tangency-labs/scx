@@ -633,7 +633,7 @@ pub(crate) fn faces_profile(body: &Brep, faces: &[FaceId], frame: &Frame) -> Opt
 /// The outline of a flat floor held as `faces` of one plane, the loop `rim` lies on alone, seen
 /// along `frame`'s z axis (the plane's normal): [`faces_profile`] with each side on its own
 /// edge's line or circle where that is one, so what stands on a rim the caller does not ask of
-/// may lean, and with the loop's holes left out. `None` where `rim` is not between `faces` and a
+/// may lean, and with the loop's holes left out; and the edges the loop runs along. `None` where `rim` is not between `faces` and a
 /// face not among them, a side of its loop is neither a line, a circle nor on a wall that holds the
 /// direction, or the loop bounds no region.
 pub(crate) fn outline_at(
@@ -641,7 +641,7 @@ pub(crate) fn outline_at(
     faces: &[FaceId],
     rim: EdgeId,
     frame: &Frame,
-) -> Option<Region> {
+) -> Option<(Region, Vec<EdgeId>)> {
     let d: Vec3 = frame.z().into();
     let zone = body.resolution().zone().mm();
     let mut left = Vec::new();
@@ -661,7 +661,7 @@ pub(crate) fn outline_at(
         }
     }
     let first = left.iter().position(|(_, _, u, _)| u.edge().id() == rim)?;
-    let mut sides = Vec::new();
+    let (mut sides, mut along) = (Vec::new(), Vec::new());
     let mut next = Some(first);
     let from = left.get(first)?.0;
     while let Some(i) = next {
@@ -700,6 +700,7 @@ pub(crate) fn outline_at(
             return None;
         }
         sides.push(side);
+        along.push(edge.id());
         next = if end == from {
             None
         } else {
@@ -711,7 +712,8 @@ pub(crate) fn outline_at(
             Some(i)
         };
     }
-    Region::new(loop_segments(&sides)?, Vec::new(), body.resolution()).ok()
+    let region = Region::new(loop_segments(&sides)?, Vec::new(), body.resolution()).ok()?;
+    Some((region, along))
 }
 
 /// A loop's segments from its sides in order: a whole circle for a lone closed circular
