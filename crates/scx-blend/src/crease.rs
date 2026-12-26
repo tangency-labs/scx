@@ -6851,58 +6851,17 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
     })
 }
 
-/// A plane continuing into a convex cylinder along a ruling. The
-/// edge is tangent to the cylinder at its end, so there is no chord
-/// to stop the cut on. A spurious pair of roots here would trim the
-/// region against the far side of the *untrimmed* cylinder instead.
-/// Let the body's own faces trim it, with the usual run-on checks.
-fn tangent_flank(body: &Brep, r: &Round, es: &[EdgeId], at: Point3, g: FaceId) -> bool {
-    use crate::fill_past_rim::SQUARE;
-    use scx_brep::FaceSide;
-    let Some(wall) = body.face(g) else {
-        return false;
-    };
-    let Surface::Cylinder(c) = wall.surface() else {
-        return false;
-    };
-    if wall.shell(FaceSide::Front).region().is_solid() == (c.sense().sign() > 0.0) {
-        return false;
-    }
-    let z = c.frame().z().as_vec();
-    let w = at - c.frame().origin();
-    let Some(radial) = unit(w - z * w.dot(z)) else {
-        return false;
-    };
-    if radial.dot(r.dir).abs() > SQUARE {
-        return false;
-    }
-    es.iter().filter_map(|e| body.edge(*e)).any(|e| {
-        if !matches!(
-            e.shape(),
-            EdgeShape::Curve {
-                curve: Curve::Line(_),
-                ..
-            }
-        ) || !e.fins().any(|f| f.face == g)
-        {
-            return false;
-        }
-        e.fins().filter(|f| r.faces.contains(&f.face)).any(|f| {
-            let Some(side) = body.face(f.face) else {
-                return false;
-            };
-            let Surface::Plane(p) = side.surface() else {
-                return false;
-            };
-            let n = p.frame().z().as_vec();
-            let out = if side.shell(FaceSide::Front).region().is_solid() {
-                -n
-            } else {
-                n
-            };
-            out.dot(radial) > 0.0 && out.cross(radial).length() <= SQUARE
-        })
-    })
+/// Whether the edge of the straight round `r` only touches at its end `v` (at `at`) the solid
+/// that `g`'s surface bounds: its line goes no deeper into it than `tol`, a length
+/// ([`EndSolid::touched`]). So a flat top runs on smoothly into the round of its front edge,
+/// and the top's side edge ends along the round's ruling (row `PF9554`). The line's two
+/// crossings with the surface are then one point but for rounding, which does not say on
+/// which side of the solid the edge runs.
+fn touches_wall(body: &Brep, r: &Round, (v, at): (VertexId, Point3), g: FaceId, tol: f64) -> bool {
+    let (d, _, _) = at_end(r, v);
+    body.face(g)
+        .and_then(|f| EndSolid::of(f.surface()))
+        .is_some_and(|s| s.touched(at, d, tol))
 }
 
 /// The curved end face `g` (no plane to cap on) of the straight round `r` at `v`: the region
@@ -6921,23 +6880,25 @@ fn tangent_flank(body: &Brep, r: &Round, es: &[EdgeId], at: Point3, g: FaceId) -
 /// `PF3043`), the body lies all around that solid, so a run-on would cross it and cut the
 /// body beyond. The round ends on the surface there instead, as at a vertex of four edges:
 /// the region stops inside the solid and is taken less it ([`end_wall`]).
-/// (`_plan` and `_tol` are its caller's, kept so the call in `end_cut` is unchanged.)
+/// Where the edge only touches that solid at `v` it neither runs in nor out ([`touches_wall`]):
+/// it is run on, checked as above.
+/// (`_plan` and `_es` are its caller's, kept so the call in `end_cut` is unchanged.)
 #[allow(clippy::too_many_arguments)]
 fn curved_cap(
     _plan: &Plan,
     r: &Round,
-    es: &[EdgeId],
+    _es: &[EdgeId],
     body: &Brep,
     v: VertexId,
     at: Point3,
     g: FaceId,
-    _tol: f64,
+    tol: f64,
 ) -> Check<Cut> {
     // perf: end_wall is asked first at every curved end, and now builds five cases main ran
     // on (`cylinder_end_overflow`'s four, `crease_curved_end`'s pin case): their whole tests
     // cost 5% to 43% more (+0.39G to +2.41G instructions, docs/research/88 PF3039/PF3043
     // review fixes); SD row to be filed
-    if !tangent_flank(body, r, es, at, g)
+    if !touches_wall(body, r, (v, at), g, tol)
         && let Some(cut) = end_wall(body, r, v, at, g, None)
         && cut.end_wall.is_some_and(|w| !w.inside)
     {
@@ -8505,11 +8466,11 @@ fn constant_circle(r: &Round) -> Option<f64> {
     }
 }
 
-/// A cut across a bore can rotate its seam and re-record the full
-/// circle on the opposite planar face. It has not reached that face
-/// if the same oriented circles still bound the same holes and every
-/// other boundary is unchanged. Keep the seam edit in the result's
-/// history.
+/// Whether the plane face `id` of `at` is in `out` the same face, some of its round edges
+/// started at another point. A cut across a bore's wall can turn the wall's seam, and with it
+/// the start of the full circle the wall ends on at the opposite face, which the cut did not
+/// reach: the same plane, sides, loops and edges, each edge as it was or a closed edge on the
+/// same circle run the same way. The edit stays in the result's history.
 fn reseamed_plane(at: &Brep, out: &Brep, id: FaceId) -> bool {
     let (Some(a), Some(b)) = (at.face(id), out.face(id)) else {
         return false;
@@ -8522,7 +8483,7 @@ fn reseamed_plane(at: &Brep, out: &Brep, id: FaceId) -> bool {
         return false;
     }
     let mut moved = false;
-    for (i, (old, new)) in a.loops().zip(b.loops()).enumerate() {
+    for (old, new) in a.loops().zip(b.loops()) {
         if old.len() != new.len() {
             return false;
         }
@@ -8538,8 +8499,9 @@ fn reseamed_plane(at: &Brep, out: &Brep, id: FaceId) -> bool {
             {
                 continue;
             }
-            if i == 0
-                || old.len() != 1
+            // one vertex at both ends: a circle's edge is the whole circle, whatever the
+            // last digits of its interval
+            if old.len() != 1
                 || e.start().id() != e.end().id()
                 || e.start().point() == f.start().point()
             {
@@ -8548,20 +8510,16 @@ fn reseamed_plane(at: &Brep, out: &Brep, id: FaceId) -> bool {
             let circle = |shape: &EdgeShape, sense: Sense| {
                 let EdgeShape::Curve {
                     curve: Curve::Circle(c),
-                    interval,
+                    ..
                 } = shape
                 else {
                     return None;
                 };
-                // Compare as constructed. Subtracting the seam angle back
-                // out of the rounded sum can lose a bit.
-                (interval.max() == interval.min() + std::f64::consts::TAU).then(|| {
-                    (
-                        c.frame().origin(),
-                        c.radius(),
-                        c.frame().z().as_vec() * (c.sense().sign() * sense.sign()),
-                    )
-                })
+                Some((
+                    c.frame().origin(),
+                    c.radius(),
+                    c.frame().z().as_vec() * (c.sense().sign() * sense.sign()),
+                ))
             };
             let Some(before) = circle(e.shape(), x.record().sense) else {
                 return false;
@@ -8701,7 +8659,8 @@ fn changed_off(
 /// cone or ball each is (geometry promotion, row `PF6194`) and did not cut: the Boolean writes
 /// every net of its result so, however far from the region, and the face keeps its edges, each
 /// as it was. For the checks of what a region reached ([`changed_off`], [`changed_on`]; row
-/// PF6508). Also exclude unchanged planes with a relocated bore seam.
+/// PF6508); and less the planes only a bore's circle was started elsewhere on
+/// ([`reseamed_plane`], row PF9554).
 ///
 /// perf: a pass over the edges of the faces replaced, on each region's Boolean.
 fn without_rewritten<'c>(at: &Brep, out: &Brep, changes: &'c Changes) -> Cow<'c, Changes> {

@@ -143,6 +143,41 @@ impl EndSolid {
         }
     }
 
+    /// Whether the line through `at`, a point of the surface, along `d` only touches the solid:
+    /// it goes no deeper than `tol` into it. Which side the line runs on past `at` is then
+    /// not to be read from [`EndSolid::chord`], whose two roots are one but for rounding.
+    /// Read for a cylinder, cone, sphere and torus.
+    pub(crate) fn touched(&self, at: Point3, d: Vec3, tol: f64) -> bool {
+        let Some([lo, hi]) = self.chord(at, d) else {
+            return true;
+        };
+        self.depth(at + d * (0.5 * (lo + hi)))
+            .is_some_and(|x| x <= tol)
+    }
+
+    /// How deep `p` lies in the solid (negative outside it).
+    fn depth(&self, p: Point3) -> Option<f64> {
+        let split = |e: Vec3, z: Vec3| (e.dot(z), (e - z * e.dot(z)).length());
+        match *self {
+            Self::Cylinder { foot, axis, radius } => Some(radius - split(p - foot, axis).1),
+            Self::Sphere { centre, radius } => Some(radius - (p - centre).length()),
+            Self::Cone { apex, axis, slope } => {
+                let (z, rho) = split(p - apex, axis);
+                Some((slope * z - rho) / (1.0 + slope * slope).sqrt())
+            }
+            Self::Torus {
+                centre,
+                axis,
+                major,
+                minor,
+            } => {
+                let (z, rho) = split(p - centre, axis);
+                Some(minor - (z * z + (rho - major) * (rho - major)).sqrt())
+            }
+            Self::Slab { .. } | Self::Band(_) => None,
+        }
+    }
+
     /// The interval of `t` where `o + t d` lies inside the solid (an end may be infinite for
     /// a cone): the quadratic `A t^2 + B t + C <= 0` of the surface's implicit form, on the
     /// cone's own nappe. `None` where the line misses the solid or only touches it.
@@ -1319,6 +1354,54 @@ mod tests {
         let [lo, hi] = cone.chord(Point3::new(-10.0, 0.0, 4.0), x).unwrap();
         assert!(near(lo, 8.0) && near(hi, 12.0), "{lo} {hi}");
         assert!(cone.chord(Point3::new(-10.0, 0.0, -4.0), x).is_none());
+    }
+
+    /// A line leaning by `t` from the tangent at a point of a circle of radius `r` goes
+    /// `r (1 - cos t)` deep into it, on a cone's circle less by the cosine of the cone's half
+    /// angle. It touches the solid up to that depth, leaning in or out.
+    #[test]
+    fn a_line_touches_a_solid_it_goes_no_deeper_into_than_the_length_given() {
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z];
+        let radius = 3.0;
+        let (cylinder, sphere) = (
+            EndSolid::Cylinder {
+                foot: o,
+                axis: z,
+                radius,
+            },
+            EndSolid::Sphere { centre: o, radius },
+        );
+        let cone = EndSolid::Cone {
+            apex: o,
+            axis: z,
+            slope: 0.75,
+        };
+        let torus = EndSolid::Torus {
+            centre: o,
+            axis: z,
+            major: 7.0,
+            minor: radius,
+        };
+        for (solid, at, along, share) in [
+            (cylinder, o + x * radius, y, 1.0),
+            (sphere, o + x * radius, y, 1.0),
+            (cone, o + x * radius + z * 4.0, y, 0.8),
+            (torus, o + x * (7.0 + radius), z, 1.0),
+        ] {
+            for t in [0.0, 1e-9, 1e-6, 1e-4, 1e-3, 1e-2, 0.5] {
+                let half = fmath::sin(0.5 * t);
+                let deep = share * radius * 2.0 * half * half;
+                for t in [t, -t] {
+                    let d = along * fmath::cos(t) + x * fmath::sin(t);
+                    assert!(solid.touched(at, d, 1.001 * deep + 1e-12), "{solid:?} {t}");
+                    assert!(
+                        deep < 1e-9 || !solid.touched(at, d, 0.999 * deep),
+                        "{solid:?} {t}"
+                    );
+                }
+            }
+        }
     }
 
     /// A ball's end wall: an edge running out of the ball is cut less it, the plane within
