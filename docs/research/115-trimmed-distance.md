@@ -225,3 +225,35 @@ difference was below 1.12e-15 mm. The remaining point on the small layer
 was classified on the lower cap with a nonzero numerical gap. The adapter
 declined to assign a sign. These are sample comparisons on two solids.
 The results supply no general error bound for signed distance or toolpaths.
+
+## Cost of the extra checks
+
+These counts are budget units consumed by the same runs, including
+undecided queries. Percentile 95 uses nearest rank.
+
+| Net | Build | Total | Median | P95 | Maximum |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 18 × 18 | #514 | 404467 | 756 | 990 | 1258 |
+| 18 × 18 | with this check | 758634 | 1443.5 | 2295 | 2436 |
+| 3 × 3 | #514 | 664318 | 399 | 1153 | 1939 |
+| 3 × 3 | with this check | 815896 | 509 | 1355 | 2240 |
+
+Each of the 729 previously answered points used exactly its earlier
+budget. On the larger net all 354167 additional units went to the 374
+new answers. Filtering the logged completed answers by cost gives the
+following counts for that net. This estimates how many answers fit each
+allowance. It does not measure the time to stop an exhausted query.
+
+| Units per query | #514 | With this check |
+| ---: | ---: | ---: |
+| 512 | 41 | 41 |
+| 1024 | 158 | 160 |
+| 1536 | 162 | 328 |
+| 2048 | 162 | 415 |
+| 2500 | 162 | 536 |
+
+The separate five-face test in `tests/rational_rim.rs` has a quarter
+ellipse, an oblique wall and planar caps. At (7/4, 0, 1) the rim is
+1/4 mm away. The nearer wall gives signed distance −√2/8 mm. This
+case needs the stationary check when inversion lands near the trim.
+The examples still assume a correct nearest point on each rim edge.
