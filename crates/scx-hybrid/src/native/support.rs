@@ -3,12 +3,15 @@
 use scx_bodyq::{CylinderFace, Nearest, OutwardPlane};
 use scx_num::{interval::Ivl, vector3d::Point3};
 
+type WeightedNet<'a> = (&'a [[f64; 3]], &'a [f64]);
+
 // Let w be the boundary witness already found and p the query. If every
 // control c satisfies (c - w) · (p - w) <= 0, so does every point of the
-// polynomial surface by convexity. The entire surface is then at least
+// spline surface by convexity. The entire surface is then at least
 // |p - w| away. This comparison includes equality and needs no tolerance.
 pub(super) fn control_hull(
     points: &[[f64; 3]],
+    weighted: Option<WeightedNet<'_>>,
     p: Point3,
     w: Point3,
     budget: &mut scx_num::budget::Budget,
@@ -21,6 +24,25 @@ pub(super) fn control_hull(
         scx_field::charge(budget, stop, 1)?;
         if scx_num::predicates::angle_dot_sign(w, c.into(), p).is_gt() {
             return Ok(false);
+        }
+    }
+    // Cartesian P and homogeneous H = r P can be rounded separately.
+    // Check both nets. For positive weights the rational surface is a
+    // convex combination of H/r. Multiply the inequality by r so we
+    // never round H/r back onto the supporting plane.
+    if let Some((numerators, weights)) = weighted {
+        if numerators.len() != points.len() || weights.len() != points.len() {
+            return Ok(false);
+        }
+        for (&h, &r) in numerators.iter().zip(weights) {
+            scx_field::charge(budget, stop, 1)?;
+            if !r.is_finite()
+                || r <= 0.
+                || !h.iter().all(|x| x.is_finite())
+                || scx_num::predicates::homogeneous_angle_dot_sign(w, h.into(), r, p).is_gt()
+            {
+                return Ok(false);
+            }
         }
     }
     Ok(true)

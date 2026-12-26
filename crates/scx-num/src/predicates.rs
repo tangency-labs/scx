@@ -445,6 +445,29 @@ pub fn angle_dot_sign(origin: Point3, a: Point3, b: Point3) -> Ordering {
     )
 }
 
+/// Exact sign of `(numerator - weight * origin) · (b - origin)` for finite inputs.
+/// For positive weight this is the sign of [`angle_dot_sign`] with first
+/// endpoint `numerator / weight`, without rounding that quotient or the
+/// translated numerator. A zero arm gives `Equal`.
+#[must_use]
+pub fn homogeneous_angle_dot_sign(
+    origin: Point3,
+    numerator: Point3,
+    weight: f64,
+    b: Point3,
+) -> Ordering {
+    if weight.to_bits() == 1_f64.to_bits() {
+        return angle_dot_sign(origin, numerator, b);
+    }
+    let r = X::of(weight);
+    let term = |o, h, q| X::of(h).sub(&r.mul(&X::of(o))).mul(&X::difference(q, o));
+    sign(
+        &term(origin.x, numerator.x, b.x)
+            .add(&term(origin.y, numerator.y, b.y))
+            .add(&term(origin.z, numerator.z, b.z)),
+    )
+}
+
 /// Whether `(b - a) × v` is exactly zero: `b - a` parallel to `v` (or either zero). Exact:
 /// a component whose float value clears its rounding bound proves `false` at once; the
 /// rest are decided in the crate's expansions.
@@ -1024,6 +1047,47 @@ mod tests {
             d[0] * w[1] - d[1] * w[0],
         ];
         (dot.cmp(&0), cross == [0; 3])
+    }
+
+    #[test]
+    fn homogeneous_angles_match_integer_products() {
+        let mut rng = Rng::new(0x51a9e);
+        for _ in 0..10_000 {
+            let (o, h, b) = (lattice(&mut rng), lattice(&mut rng), lattice(&mut rng));
+            let r = lattice(&mut rng)[0];
+            // Each term is below 2^107 in units of 2^-60.
+            let dot = (0..3)
+                .map(|i| {
+                    (i128::from(h[i]) - i128::from(r) * i128::from(o[i])) * i128::from(b[i] - o[i])
+                })
+                .sum::<i128>();
+            assert_eq!(
+                homogeneous_angle_dot_sign(at(o), at(h), r as f64, at(b)),
+                dot.cmp(&0)
+            );
+        }
+    }
+
+    #[test]
+    fn homogeneous_angles_keep_product_residuals_and_extreme_exponents() {
+        let x = |a| q3(a, 0., 0.);
+        // Both 1/10 and 10 * 0.1 round to an apparent tie.
+        let check = |b| homogeneous_angle_dot_sign(x(0.1), x(1.), 10., x(b));
+        assert_eq!(check(0.), Ordering::Greater);
+        assert_eq!(check(0.1), Ordering::Equal);
+        assert_eq!(check(1.), Ordering::Less);
+        let tiny = f64::from_bits(1);
+        assert_eq!(
+            homogeneous_angle_dot_sign(x(tiny), x(0.), tiny, x(0.)),
+            Ordering::Greater
+        );
+        let m = f64::MAX;
+        // The first two products overflow in binary64 and cancel exactly.
+        let o = q3(m / 2., m / 2., 0.);
+        let b = q3(m, 0., tiny);
+        for z in [-tiny, 0., tiny] {
+            assert_eq!(homogeneous_angle_dot_sign(o, q3(0., 0., z), m, b), sgn(z));
+        }
     }
 
     #[test]

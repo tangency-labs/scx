@@ -574,7 +574,7 @@ fn a_wall_witness_excludes_an_adjacent_polynomial_cap() -> Result<(), Error> {
     let mut net = [[1., 1., 1.], [1., 2., 2.], [2., 1., 2.], [2., 2., 4.]];
     let stop = Stop::new();
     let run = |controls: &[[f64; 3]], limit| {
-        support::control_hull(controls, p, w, &mut Budget::new(limit), &stop)
+        support::control_hull(controls, None, p, w, &mut Budget::new(limit), &stop)
     };
     assert!(run(&net, 4)?);
     assert_eq!(run(&net, 3), Err(Error::Limit));
@@ -588,11 +588,42 @@ fn a_wall_witness_excludes_an_adjacent_polynomial_cap() -> Result<(), Error> {
 }
 
 #[test]
+fn rational_support_requires_both_control_nets() -> Result<(), Error> {
+    let p = Point3::new(0., 1., 0.);
+    let w = Point3::new(0.1, 1., 0.);
+    let stop = Stop::new();
+    let run = |x, h, r: &[f64], limit| {
+        support::control_hull(
+            &[[x, 1., 0.], [1., 1., 0.]],
+            Some((&[[h, 10., 0.], [2., 2., 0.]], r)),
+            p,
+            w,
+            &mut Budget::new(limit),
+            &stop,
+        )
+    };
+    let weights = [10., 2.];
+    let beyond = 1_f64.next_up();
+    assert!(run(0.1, beyond, &weights, 4)?);
+    assert_eq!(run(0.1, beyond, &weights, 3), Err(Error::Limit));
+    // 1/10 rounds to w.x but lies strictly closer to p.
+    assert!(!run(0.1, 1., &weights, 4)?);
+    assert!(!run(0.1_f64.next_down(), beyond, &weights, 4)?);
+    assert!(!run(0.1, beyond, &[10.], 4)?);
+    for r in [0., -1., f64::NAN, f64::INFINITY] {
+        assert!(!run(0.1, beyond, &[10., r], 4)?);
+    }
+    stop.set();
+    assert_eq!(run(0.1, beyond, &weights, 4), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
 fn a_tilted_support_rejects_a_rounded_false_tie() -> Result<(), Error> {
     let w = Point3::new(1., 0., 0.);
     let stop = Stop::new();
     let net = [[2., 1., 1.], [2., 1., 2.], [3., 1., 1.], [3., 1., 2.]];
-    let test = |p| support::control_hull(&net, p, w, &mut Budget::unlimited(), &stop);
+    let test = |p| support::control_hull(&net, None, p, w, &mut Budget::unlimited(), &stop);
     assert!(test(Point3::new(0., 1., 0.))?);
     assert!(!test(Point3::new(f64::from_bits(1), 1., 0.))?);
     assert!(!test(w)?);
