@@ -249,9 +249,11 @@ pub fn height_sheet(
                     h = h.hull(*roots.get(k).ok_or(Error::Defect)?);
                 }
                 let width = (h.hi - h.lo).next_up();
-                let regular = field.axis_regular_with(cell, budget, stop)?;
-                charge(budget, stop, 0)?;
-                if !regular || width > tolerance {
+                let regular = field.axis_regular_with(cell, budget, stop);
+                if matches!(regular, Ok(_) | Err(Error::Unknown | Error::Unsupported)) {
+                    charge(budget, stop, 0)?;
+                }
+                if !regular? || width > tolerance {
                     *split_x.get_mut(i / 2).ok_or(Error::Defect)? = true;
                     *split_y.get_mut(j / 2).ok_or(Error::Defect)? = true;
                     continue;
