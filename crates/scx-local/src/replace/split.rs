@@ -18,6 +18,11 @@
 //! inside it, a pyramid's apex, or outside, a pocket's floor). Neither or both, and the gap
 //! goes on to the cap ([`super::cap`]) or its refusal.
 //!
+//! At a re-entrant stop an edge squeezed down to a point can open on either
+//! diagonal when the planes translate again. Where the cone test has no one
+//! side, [`Work::flat_corners`] checks the outgoing rays on both diagonals.
+//! Only take the one whose alternative makes two rays cross on one face.
+//!
 //! Every point is three planes' meet in closed form, held on each within the tolerance,
 //! and the new edge is the line between them: nothing is sampled.
 //!
@@ -277,26 +282,52 @@ impl Work<'_, '_> {
             if let Some(split) = self.saddle(v, &new, reach, &at, &edge, &edges)? {
                 return Ok(Some(split));
             }
-            // Each plane's cone side: the side both edges off it leave to.
-            let mut side: Vec<f64> = Vec::new();
+            // Keep the sides of both outgoing edges, even at a re-entrant corner.
+            let mut side = Vec::new();
             for (i, s) in new.iter().enumerate() {
                 let Side::Flat(f) = s else {
                     return Ok(None);
                 };
                 // The edges off face `i`: `i + 1` and `i + 2`.
-                let mut sign = 0.0;
-                for j in [i + 1, i + 2] {
+                let mut signs = [0.; 2];
+                for (sign, j) in signs.iter_mut().zip([i + 1, i + 2]) {
                     let e = edge(j)?;
                     let Some(&(_, _, far)) = round.iter().find(|r| r.0 == e) else {
                         return Ok(None);
                     };
                     let h = f.n.dot(far - old);
-                    if h.abs() <= self.tol || sign * h < 0.0 {
+                    if h.abs() <= self.tol {
                         return Ok(None);
                     }
-                    sign = h.signum();
+                    *sign = h.signum();
                 }
-                side.push(sign);
+                side.push(signs);
+            }
+            if side.iter().any(|[a, b]| a * b < 0.) {
+                // A bevel at its stop need not bound a cone. Only use the old
+                // rays where all four lines keep their directions.
+                for (i, s) in new.iter().enumerate() {
+                    let f = at(i)?;
+                    let Some(was) =
+                        Flat::of(body.face(f).ok_or_else(|| absent(f.into()))?.surface())
+                    else {
+                        return Ok(None);
+                    };
+                    let Side::Flat(now) = s else { return Ok(None) };
+                    let e = edge(i)?;
+                    let rail = body.edge(e).ok_or_else(|| absent(e.into()))?;
+                    if was.n.cross(now.n).length() * reach > self.tol
+                        || !matches!(
+                            rail.shape(),
+                            EdgeShape::Curve {
+                                curve: Curve::Line(_),
+                                ..
+                            }
+                        )
+                    {
+                        return Ok(None);
+                    }
+                }
             }
             return self.flat_corners(v, &new, &side, &at, &edge, &edges);
         }
@@ -681,7 +712,7 @@ impl Work<'_, '_> {
         &self,
         v: VertexId,
         new: &[Side],
-        side: &[f64],
+        side: &[[f64; 2]],
         at: &dyn Fn(usize) -> Result<FaceId, LocalError>,
         edge: &dyn Fn(usize) -> Result<EdgeId, LocalError>,
         edges: &[EdgeId],
@@ -690,27 +721,47 @@ impl Work<'_, '_> {
             Some(Side::Flat(f)) => Ok(*f),
             _ => Err(absent(v.into())),
         };
-        let inside = |i: usize, x: Point3| -> Result<bool, LocalError> {
-            let s = side.get(i % 4).copied().ok_or_else(|| absent(v.into()))?;
-            Ok(s * plane(i)?.height(x) > self.tol)
+        // From a triple point each outgoing ray either heads towards
+        // its crossing with the fourth plane or away from it. The latter
+        // means the point and ray are on the same side of that plane.
+        let away = |i: usize, x: Point3| -> Result<usize, LocalError> {
+            let signs = side.get(i % 4).ok_or_else(|| absent(v.into()))?;
+            let h = plane(i)?.height(x);
+            Ok(signs.iter().filter(|&&s| s * h > self.tol).count())
         };
-        let mut found: Option<(usize, Point3, Point3)> = None;
+        let mut found = None;
+        let mut other_crosses = false;
         for k in 0..2 {
             let a = meet([plane(k)?, plane(k + 1)?, plane(k + 2)?], self.tol);
             let b = meet([plane(k + 2)?, plane(k + 3)?, plane(k)?], self.tol);
             let (Some(a), Some(b)) = (a, b) else {
                 continue;
             };
-            if inside(k + 3, a)? && inside(k + 1, b)? {
+            // A cone has all four rays going away. At a re-entrant
+            // stop three suffice: at most one ray runs towards the
+            // other diagonal, so no two meet there. With that diagonal
+            // the same three run towards this one, and two on one face
+            // cross. Leave a two-two choice undecided.
+            let count = away(k + 3, a)? + away(k + 1, b)?;
+            if count == 1
+                && plane(k + 3)?.height(a).abs() > self.tol
+                && plane(k + 1)?.height(b).abs() > self.tol
+            {
+                other_crosses = true;
+            }
+            if count >= 3 {
                 if found.is_some() {
                     return Ok(None);
                 }
-                found = Some((k, a, b));
+                found = Some((k, a, b, count));
             }
         }
-        let Some((k, a, b)) = found else {
+        let Some((k, a, b, count)) = found else {
             return Ok(None);
         };
+        if count == 3 && !other_crosses {
+            return Ok(None);
+        }
         self.planned(v, k, a, b, at, edge, edges)
     }
 
