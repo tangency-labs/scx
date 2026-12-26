@@ -167311,8 +167311,11 @@ stood there, up to 4e-3 mm off either ruling at radius 4, clean at Full, without
 - Both rulings are handed over where the wall has turned against the round by more than the resolution, or did not touch it before. A round and a wall that move together unturned keep their touch, however exact it was. It asks nothing of where the body stands.
 - A wall that crossed the round before is told its side alike: with the edge on one of the two rulings of a near touch, the round goes on from it past the wall and may not cross it again, whatever the wall was.
 - The vertex takes that ruling before any other curve (`RULING`): the round's end arc only grazes the wall there.
-- A round that stands as a net is read from the net's own normal and curvature at the ruling (`Way::Net`); no circle is looked for. Where the side is not told: `Undecided`. A wall that leans along the round as well, so that two rulings
-  do not stand for the section within the resolution: `Section { cause: Uncertified }`.
+- One line or two, they are held to the section over the edge's whole run (`Turn::over`), not at its middle. The half chord goes with the root of the depth: a wall that touches at the middle of 20 mm and leans by 1e-9 per mm stands 1e-8 in the round at one
+  end, where the rulings are 2.8e-4 to either side, and misses it at the other. The wall's distance from the axis is taken exactly from the stored origins and directions and enclosed before the root, with 0 in it where its sign changes; every point of
+  the kept line must lie within the resolution of both rulings, and each of two of its own. The choice is made over the run the new planes at the ends give, and the edge as built is held to it again (`turned_edges_stand`). Where neither one line nor two
+  stand: `Section { cause: Uncertified }`. A wall that did not turn but leans now is asked too.
+- A round that stands as a net is read from the net's own normal and curvature at the ruling (`Way::Net`); no circle is looked for. Where the side is not told: `Undecided`.
 - **Table** (13,364 requests: block, notch, drop and hole, mirrored; scale 0.05 to 5 times a block of 20; up to 1e5 out; slopes to 0.01; the wall up to 1e-3 off the ruling; bodies as nets, promotion on and off), against the closed form, edge
   within 5e-6 and volume:
   | | right | refused | else |
@@ -167322,11 +167325,22 @@ stood there, up to 4e-3 mm off either ruling at radius 4, clean at Full, without
   | with PRs #571, #580, #581, #582, #584, #586, #587 | 6515 | 429 | 6420 |
   | now | 12885 | 249 | 230 |
 
-  No body main, the PR or the base had right is lost; the PR as written lost 128 of main's. Of the 230, 222 keep one touch by the rule: 152 with rulings within 2e-5 of the midline (a round of 0.2), 70 with the wall unturned or clear of the round. The other
-  8, a wall 1e-3 off, have a volume this closed form does not cover; main gives the same. Refused: 97 with the wall off the ruling, 152 whole-net bodies whose second wall stands.
-- Further: turned seams 1128 of 1128 right; a wall that crossed the round before, 336 of 368 right and 32 refused (deeper than the resolution, `EdgeVanishes`), where the base has 128 right, all kept; the wall leaned along the round, 216: 96 built, 120 refused, none that was right before;
+  No body main or the base had right is lost; the PR as written lost 128 of main's. The 12885 are within 5e-6 of the asked ruling. Counted apart from them, among the 230:
+  - 152 keep one touch with both rulings within the resolution (2e-5) of it from end to end (rounds of 1 and 2 turned by 1e-5). In 44 of them the PR as written has the ruling itself, and the line kept here is 1e-5 to 2e-5 off it.
+  - 70 keep the old touch, or a wall that stays clear of the round within its allowance. A wall not turned but moved in by less than the resolution is one: at a radius of 4 its edge is 2.8e-4 from either ruling when moved in by 1e-8, and 2.8e-3 when moved in by 1e-6. Main gives the same.
+  - 8, a wall 1e-3 off, have a volume this closed form does not cover; main gives the same.
+
+  Refused: 97 with the wall off the ruling, 152 whole-net bodies whose second wall stands.
+- **Leaning walls** (9,990 requests: slope 0 to 1e-3 either way, lean 0 to 1e-7 per mm either way, depth 0 to 1e-8 either way of the touch, radius 0.2 to 20, length 0.1 to 10 times, both senses, four bodies, four kinds of net, promotion on and off), each end of the edge against the two rulings of the section there:
+  | | within the resolution | refused | off |
+  |---|---|---|---|
+  | main | 2782 | 1531 | 5677 |
+  | with the PRs above | 2782 | 1531 | 5677 |
+  | now | 4270 | 5382 | 338 |
+  No edge within the resolution of a ruling before is lost against main or the base. What is off its ruling is the unturned wall moved in, above.
+- Further: turned seams 1128 of 1128 right; a wall that crossed the round before, 336 of 368 right and 32 refused (deeper than the resolution, `EdgeVanishes`), where the base has 128 right, all kept; the wall leaned along the round, 216: 106 within the resolution, 102 refused, 8 as below, none lost;
   the wall alone moved with `scx_local::replace_faces`, 1360: 1248 right, 80 within the resolution's zone, 32 refused. Still refused: a new wall that is itself given as a net (468).
-- Left as it is: 8 of the 96 leaned ones, turned by 1e-2 and leaned by 1e-9 per mm, fail Full; the cut is deeper than this rule reaches, and the base without PR #589 gives the same bodies.
+- Left as it is: a wall that cuts deeper than the resolution (2e-4, 1e-3) and leans by 1e-9 per mm fails Full; the cut is deeper than this rule reaches, and main and the base give the same bodies (PF9814). Where the plane's origin lies does not matter: moved 1e2 to 1e7 along the plane every request gives what it gives unmoved.
 - pin (0b976da3bc, every fix on, 144 requests): as here with the round unscaled; with it scaled, either ruling. docs/12 `a-scaled-round-and-a-turned-wall-meet-in-either-ruling`.
-- Tests: scx-offset `rail::a_scaled_ruling_stays_on_the_tilted_lid` (the author's), `a_lid_turned_less_than_the_resolution_ends_on_the_rounds_side`; scx-local `beside::a_nets_own_normal_tells_its_crossings_apart`, `a_net_round_left_unread_ends_the_choice` (a stop or a spent budget on the round's or the wall's inversion is passed on, never read as a crossing off the side).
+- Tests: scx-offset `rail::a_scaled_ruling_stays_on_the_tilted_lid` (the author's), `a_lid_turned_less_than_the_resolution_ends_on_the_rounds_side`, `a_lid_that_leans_along_the_round_keeps_no_middle_line`; scx-local `beside::a_nets_own_normal_tells_its_crossings_apart`, `a_net_round_left_unread_ends_the_choice` (a stop or a spent budget on the round's or the wall's inversion is passed on, never read as a crossing off the side).
 - sampled: none. retries: none. slow-downs: none known; not measured.
