@@ -159,6 +159,7 @@ mod closure_tests;
 mod continued;
 mod ends_short;
 mod flip;
+mod grown;
 mod held_line;
 mod kept;
 mod nodes;
@@ -3275,7 +3276,7 @@ impl Work<'_, '_> {
             return Ok(None);
         };
         let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
-        let mut line: Option<NurbsCurve<3>> = None;
+        let mut line: Option<(ParamAxis, NurbsCurve<3>)> = None;
         for u in face.uses().filter(|u| u.record().edge == e) {
             let scx_brep::UseGeom::Pcurve { curve, interval } = u.geom() else {
                 return Ok(None);
@@ -3285,11 +3286,11 @@ impl Work<'_, '_> {
             };
             match &line {
                 None => line = Some(at),
-                Some(one) if held_line::are_one(one, &at, self.tol) => {}
+                Some((axis, one)) if *axis == at.0 && held_line::are_one(one, &at.1, self.tol) => {}
                 Some(_) => return Ok(None),
             }
         }
-        Ok(line.map(|l| NewCurve::Seam(Curve::Nurbs(Arc::new(l)))))
+        Ok(line.map(|(_, l)| NewCurve::Seam(Curve::Nurbs(Arc::new(l)))))
     }
 
     /// The face's surface after the replacement.
@@ -4081,35 +4082,24 @@ impl Work<'_, '_> {
         } else {
             scx_surface::recognize(s, &fb, accuracy, self.budget, self.stop)?
         };
-        let (x, to) = if let Some(known) = known {
-            scx_surface::extend_short_of_itself(s, fb, margin, &known.surface, accuracy)
+        let grown = if let Some(known) = known {
+            let (x, to) =
+                scx_surface::extend_short_of_itself(s, fb, margin, &known.surface, accuracy);
+            grown::Grown::of(s, fb, (x, to, Vec::new()))
         } else {
-            let (x, to, owed) =
-                scx_surface::extend_ruled_by_margin(s, fb, margin, self.budget, self.stop);
-            // perf: the end rows of a carried net's continuation, compared once a side
-            let (x, to) = match (carried, s, x) {
-                (Some(_), Surface::Nurbs(own), Surface::Nurbs(x)) => {
-                    match scx_surface::ruled_short_of_crossing(x, own.domain()) {
-                        Some(x) => (Surface::Nurbs(x), to),
-                        None => (s.clone(), fb),
-                    }
-                }
-                (_, _, x) => (x, to),
-            };
-            if to != fb {
-                self.owed.extend(owed);
-            }
-            (x, to)
+            grown::ruled(
+                s,
+                fb,
+                margin,
+                carried.is_some(),
+                (&mut *self.budget, self.stop),
+            )
         };
-        // the net may have been grown where the face's own box was not
-        let grown = match (&x, s) {
-            (Surface::Nurbs(x), Surface::Nurbs(s)) => x.domain() != s.domain(),
-            _ => false,
-        };
-        if grown || to != fb {
+        if let Some(grown::Grown { surface, owed }) = grown {
+            self.owed.extend(owed);
             let x = match carried {
-                Some(c) => x.transformed(&c.map)?.0,
-                None => x,
+                Some(c) => surface.transformed(&c.map)?.0,
+                None => surface,
             };
             self.wide.insert(f, x);
         }

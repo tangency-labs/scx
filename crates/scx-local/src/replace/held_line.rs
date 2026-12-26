@@ -4,22 +4,28 @@
 use scx_curve::{AngleAxis, Curve2};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-/// The line of `n` that the pcurve `c` runs on over `run`: one coordinate held to within `tol` in
-/// space over the whole of it. A line's two ends hold all of it between them, as do the ends of a
-/// line in angle and height for its height; a net curve's control points do (its weights are
-/// positive). The net's speed across, bounded over the strip they take, is what a parameter is
-/// worth. Read on `n`'s own parameters, where the pcurve may stand whole periods off them. `None`
-/// where that is not known.
+/// The line of `n` that the pcurve `c` runs on over `run`, and the axis whose parameter it holds:
+/// one coordinate held to within `tol` in space over the whole of it. A line's two ends hold all
+/// of it between them, as do the ends of a line in angle and height for its height; a net curve's
+/// control points do (its weights are positive). The net's speed across, bounded over the strip
+/// they take, is what a parameter is worth.
+///
+/// Read on `n`'s own parameters, where the pcurve may stand whole periods off them. The strip is
+/// moved there as an enclosure and never by a rounded value: a seam of no width stands on the cut
+/// or a rounding to either side of it, and the net reads the two sides on two rows. Where the
+/// strip reaches the cut, the piece on each side of it and the step between the two rows count
+/// together, and the line is the row at the domain's start. `None` where any of it is not known.
 pub(super) fn on(
     n: &NurbsSurface<3>,
     c: &Curve2,
     run: &Extent1d,
     tol: f64,
-) -> Option<NurbsCurve<3>> {
+) -> Option<(ParamAxis, NurbsCurve<3>)> {
     let places: Vec<[f64; 2]> = match c {
         Curve2::Line(_) | Curve2::AngleLine(_) => [run.min(), run.max()]
             .map(|t| c.point(t))
@@ -41,21 +47,14 @@ pub(super) fn on(
     } else {
         (ParamAxis::V, v, whole.y_interval())
     };
-    let home = n.home(axis, lo, Approach::Above).0;
-    let at = home.clamp(own.min(), own.max());
     // only the height of a line in angle and height is held by its ends
     if let Curve2::AngleLine(l) = c
         && (l.axis() == AngleAxis::U) == (axis == ParamAxis::U)
     {
         return None;
     }
-    // across the cut another piece goes on than the one the bound reads
-    if n.period(axis).is_some() && home + (hi - lo) > own.max() {
-        return None;
-    }
-    // from the line that is taken to the farthest the pcurve goes from it
-    let (from, to) = (at.min(home), at.max(home + (hi - lo)));
-    if from < to {
+    // the farthest a parameter from `from` to `to` moves a point
+    let across = |from: f64, to: f64| -> Option<f64> {
         let strip = Extent1d::new(from, to)?;
         let over = match axis {
             ParamAxis::U => Extent2d::from_intervals(strip, whole.y_interval()),
@@ -66,39 +65,79 @@ pub(super) fn on(
             ParamAxis::U => su,
             ParamAxis::V => sv,
         };
-        if speed * (to - from) > tol {
+        Some((Ivl::from(speed) * (Ivl::from(to) - Ivl::from(from))).hi)
+    };
+    let (start, end) = (own.min(), own.max());
+    let period = n.period(axis);
+    // what reading a parameter, and bringing it home, may round by
+    let size = [lo, hi, start, end, period.unwrap_or(0.0)];
+    let slack = 4.0 * f64::EPSILON * size.into_iter().fold(0.0, |m, x| x.abs().max(m));
+    let held = Ivl::new(lo, hi) + Ivl::new(-slack, slack);
+    let held = match period {
+        Some(p) => held - Ivl::from(((lo - start) / p).floor()) * Ivl::from(p),
+        None => held,
+    };
+    // past each end of a net that repeats: the piece before the cut, and the one after it
+    let cut = match period {
+        Some(_) if held.lo <= start && held.hi < end => {
+            let before = (Ivl::from(end) - (Ivl::from(start) - Ivl::from(held.lo))).lo;
+            Some((before, held.hi))
+        }
+        Some(_) if held.lo > start && held.hi >= end => {
+            let after = (Ivl::from(start) + (Ivl::from(held.hi) - Ivl::from(end))).hi;
+            Some((held.lo, after))
+        }
+        // all the way round
+        Some(_) if held.lo <= start => return None,
+        _ => None,
+    };
+    if let Some((before, after)) = cut {
+        // no strip, but a turn of the net or more
+        if before <= after {
             return None;
         }
+        let rows = [start, end].map(|t| n.iso(axis, t).ok());
+        let [Some(first), Some(last)] = rows else {
+            return None;
+        };
+        let off = apart(&first, &last)? + across(before, end)? + across(start, after)?;
+        return (off <= tol).then_some((axis, first));
     }
-    n.iso(axis, at).ok()
+    // from the line that is taken to the farthest the pcurve goes from it
+    let at = n.home(axis, lo, Approach::Above).0.clamp(start, end);
+    if across(at.min(held.lo), at.max(held.hi))? > tol {
+        return None;
+    }
+    Some((axis, n.iso(axis, at).ok()?))
 }
 
-/// Whether two lines of one net, on the same knots, are one curve within `tol`. A point is a mean
-/// of the control points by shares. Where the weights' ratios are within `k` of each other the
-/// shares move by `k - 1` in all, and the point by that much of the farthest control point's
-/// distance from the first, on top of what the control points themselves move.
+/// Whether two lines of one net are one curve within `tol` ([`apart`]).
 pub(super) fn are_one(a: &NurbsCurve<3>, b: &NurbsCurve<3>, tol: f64) -> bool {
-    let (p, q) = (a.points(), b.points());
-    let Some(first) = p.first().map(|p| Point3::from(*p)) else {
-        return false;
-    };
-    if p.len() != q.len() {
-        return false;
+    apart(a, b).is_some_and(|d| d <= tol)
+}
+
+/// How far two curves on the same knots stand apart at one parameter, at most; `None` on other
+/// knots, where their control points are not each other's. A point is a mean of the control
+/// points by shares. Where the weights' ratios are within `k` of each other the shares move by
+/// `k - 1` in all, and the point by that much of the farthest control point's distance from the
+/// first, on top of what the control points themselves move.
+fn apart(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> Option<f64> {
+    if a.knot_vector() != b.knot_vector() {
+        return None;
     }
+    let (p, q) = (a.points(), b.points());
+    let first = Point3::from(*p.first()?);
     let far = |x: f64, p: &[f64; 3]| x.max(first.distance(Point3::from(*p)));
     let moved = (p.iter().zip(q))
         .map(|(p, q)| Point3::from(*p).distance(Point3::from(*q)))
         .fold(0.0, f64::max);
     let weight = |c: &NurbsCurve<3>, i: usize| c.weights().map_or(Some(1.0), |w| w.get(i).copied());
-    let ratios: Option<Vec<f64>> = (0..p.len())
+    let ratios: Vec<f64> = (0..p.len())
         .map(|i| Some(weight(a, i)? / weight(b, i)?))
-        .collect();
-    let Some(ratios) = ratios else {
-        return false;
-    };
+        .collect::<Option<_>>()?;
     let (lo, hi) =
         (ratios.iter()).fold((f64::INFINITY, 0.0_f64), |(l, h), r| (l.min(*r), h.max(*r)));
-    moved + (hi / lo - 1.0) * p.iter().fold(0.0, far) <= tol
+    Some(moved + (hi / lo - 1.0) * p.iter().fold(0.0, far))
 }
 
 #[cfg(test)]
@@ -134,7 +173,7 @@ mod tests {
     }
 
     fn at(n: &NurbsSurface<3>, c: &Curve2) -> Option<f64> {
-        let line = on(n, c, &Extent1d::new(0.0, 1.0).unwrap(), 1.0e-5)?;
+        let (_, line) = on(n, c, &Extent1d::new(0.0, 1.0).unwrap(), 1.0e-5)?;
         Some(line.point(0.5, Approach::Above).unwrap()[0])
     }
 
@@ -195,5 +234,77 @@ mod tests {
         let [p, q] = [&arc(w), &off].map(|c| Point3::from(c.point(0.5, Approach::Above).unwrap()));
         assert!(p.distance(q) > 1.0e-4);
         assert!(!are_one(&arc(w), &off, 1.0e-4));
+    }
+
+    /// A net round in `u`, of degree one with the knots `[0, 0, k, 0.5, 0.75, 1, 1]`, whose last
+    /// row stands `step` along x off its first, and quadratic in `v`, 1e5 up.
+    fn round_with_a_step(k: f64, step: f64) -> NurbsSurface<3> {
+        let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (step, 0.0)];
+        let points = (corners.into_iter())
+            .flat_map(|(x, y)| {
+                [
+                    [x, y, 1.0e5],
+                    [x + 0.125, y, 1.0e5 + 0.5],
+                    [x, y, 1.0e5 + 1.0],
+                ]
+            })
+            .collect();
+        let u = KnotVector::new(1, vec![0.0, 0.0, k, 0.5, 0.75, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(5, 3, points).unwrap();
+        let n = NurbsSurface::new(u, v, net, None).unwrap();
+        let n = n.with_period(ParamAxis::U).unwrap();
+        assert!(n.period(ParamAxis::U).is_some());
+        n
+    }
+
+    /// The straight pcurve from `(from, 0)` to `(to, 1)`.
+    fn straight(from: f64, to: f64) -> Curve2 {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![[from, 0.0], [to, 1.0]];
+        Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+    }
+
+    /// A pcurve from a rounding before the cut to less than one after it: the width rounds away
+    /// against the period, and the net may still go far in it, or step across the cut.
+    #[test]
+    fn a_run_over_the_cut_counts_both_its_sides_and_the_step() {
+        let (from, to) = (-(2.0_f64.powi(-52)), 2.0_f64.powi(-55));
+        for turn in [0.0, 1.0] {
+            let c = straight(from + turn, to + turn);
+            // 1e12 a unit after the cut: 2.8e-5 at the pcurve's end
+            assert_eq!(at(&round_with_a_step(1.0e-12, 0.0), &c), None);
+            assert_eq!(at(&round_with_a_step(0.25, 5.0e-5), &c), None);
+            let whole = at(&round_with_a_step(0.25, 0.0), &c);
+            assert_eq!(whole, Some(0.0625));
+        }
+    }
+
+    /// The end of the domain itself reads the row at its start.
+    #[test]
+    fn a_run_that_ends_on_the_cut_counts_the_step() {
+        for c in [
+            straight(0.9999999, 1.0),
+            straight(1.0, 0.9999999),
+            straight(1.0, 1.0),
+        ] {
+            assert_eq!(at(&round_with_a_step(0.25, 5.0e-5), &c), None);
+            assert_eq!(at(&round_with_a_step(0.25, 0.0), &c), Some(0.0625));
+        }
+        // short of the cut there is no step
+        let c = straight(0.9999998, 0.9999999);
+        assert!(at(&round_with_a_step(0.25, 5.0e-5), &c).is_some());
+    }
+
+    /// As many points on other knots are another curve.
+    #[test]
+    fn lines_on_other_knots_are_not_one() {
+        let on = |k: f64| {
+            let knots = KnotVector::new(1, vec![0.0, 0.0, k, 1.0, 1.0]).unwrap();
+            let points = vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+            NurbsCurve::new(knots, points, None).unwrap()
+        };
+        assert!(are_one(&on(0.5), &on(0.5), 0.0));
+        assert!(!are_one(&on(0.5), &on(0.25), 1.0e-5));
     }
 }
