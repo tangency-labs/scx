@@ -547,11 +547,15 @@ fn a_far_conical_wall_cannot_hide_a_sphere_seam() -> Result<(), Error> {
         assert_eq!(run(budget.used()), Ok(d));
         assert_eq!(run(budget.used() - 1), Err(Error::Limit));
         let hit = solid.nearest(Point3::from(p), &mut budget, &stop)?;
-        assert!(solid.boundary_minima_checked(Point3::from(p), &hit, &mut budget, &stop)?);
+        assert!(
+            solid
+                .unresolved_face(Point3::from(p), &hit, &mut budget, &stop)?
+                .is_none()
+        );
         let cancelled = Stop::new();
         cancelled.set();
         assert_eq!(
-            solid.boundary_minima_checked(Point3::from(p), &hit, &mut budget, &cancelled),
+            solid.unresolved_face(Point3::from(p), &hit, &mut budget, &cancelled),
             Err(Error::Cancelled)
         );
     }

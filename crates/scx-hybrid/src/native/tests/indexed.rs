@@ -169,12 +169,20 @@ fn bore_rims_match_full_verification_and_direct_search() -> Result<(), Error> {
             let p = Point3::new(f64::from(x), f64::from(y) + 0.5, 8.);
             let search = solid.nearest(p, &mut initial, &stop)?;
             assert!(!search.hit.exact, "{p:?}");
-            assert!(solid.boundary_minima_checked(p, &search, &mut verified, &stop)?);
+            assert!(
+                solid
+                    .unresolved_face(p, &search, &mut verified, &stop)?
+                    .is_none()
+            );
             let indexed = solid.closest_with(p, &mut total, &stop)?;
             let tree = solid.index.take();
             let all = solid.nearest(p, &mut direct_initial, &stop)?;
             assert_eq!(search.hit, all.hit, "{p:?}");
-            assert!(solid.boundary_minima_checked(p, &all, &mut scanned, &stop)?);
+            assert!(
+                solid
+                    .unresolved_face(p, &all, &mut scanned, &stop)?
+                    .is_none()
+            );
             let brute = solid.closest_with(p, &mut direct, &stop)?;
             solid.index = tree;
             assert_eq!(indexed, brute, "{p:?}");
@@ -230,7 +238,11 @@ fn check_the_cutoff_and_the_callers_remaining_budget() -> Result<(), Error> {
     assert!(search.verification_faces(None).is_none());
 
     let initial = work.used();
-    assert!(solid.boundary_minima_checked(p, &search, &mut work, &stop)?);
+    assert!(
+        solid
+            .unresolved_face(p, &search, &mut work, &stop)?
+            .is_none()
+    );
     assert!(work.used() > initial);
     let run = |limit| solid.closest_with(p, &mut Budget::new(limit), &stop);
     assert!(run(work.used())?.exact);
@@ -239,7 +251,7 @@ fn check_the_cutoff_and_the_callers_remaining_budget() -> Result<(), Error> {
     }
     stop.set();
     assert_eq!(
-        solid.boundary_minima_checked(p, &search, &mut work, &stop),
+        solid.unresolved_face(p, &search, &mut work, &stop),
         Err(Error::Cancelled)
     );
     Ok(())
@@ -285,15 +297,70 @@ fn equal_and_nearby_bores_preserve_ties_and_uncertainty() -> Result<(), Error> {
                     assert_eq!(indexed.1, Err(Error::Unknown));
                     uncertain += 1;
                 }
-                match indexed.1 {
-                    Ok(_) => signed += 1,
-                    Err(Error::Unknown) => {}
-                    Err(e) => return Err(e),
+                let report = solid.distance_report_at(p, &mut Budget::unlimited(), &stop)?;
+                match (indexed.1, report) {
+                    (Ok(d), DistanceReport::Value(v)) if d.to_bits() == v.mm().to_bits() => {
+                        signed += 1;
+                    }
+                    (Err(Error::Unknown), DistanceReport::Undecided { range, .. }) => {
+                        // Here only the bores at x=28 and 36 and the end
+                        // planes can be nearest. Outside both the material
+                        // annulus and the slab, distance is to the rim.
+                        let bore = (29. - u).max(u - 35.);
+                        let cap = (-z).max(z - 7.);
+                        let d = hypot(bore.max(0.), cap.max(0.)) + bore.max(cap).min(0.);
+                        assert!(range.lo <= d && d <= range.hi, "{p:?} {range:?} {d}");
+                    }
+                    _ => return Err(Error::Defect),
                 }
             }
         }
     }
     eprintln!("50 near-ties, {uncertain} upper estimates, {signed} signed distances");
     assert!(uncertain > 0 && signed > 0);
+    Ok(())
+}
+
+#[test]
+fn unresolved_plate_rim_still_has_positive_clearance() -> Result<(), Error> {
+    let made = plate()?;
+    let cap = made.faces.end;
+    let solid = BrepSolid::metered_only(made.body)?;
+    let stop = Stop::new();
+    // Just outside the bore, the retained upper cap at z = 7 is exactly
+    // 1 mm away. The independent rim search stops in the trim band.
+    let p = Point3::new(29_f64.next_up(), 28., 8.);
+    let mut scalar = Budget::unlimited();
+    assert_eq!(
+        solid.distance_at(p, &mut scalar, &stop)?,
+        Answer::Undecided { node: None }
+    );
+    let mut budget = Budget::unlimited();
+    let report = solid.distance_report_at(p, &mut budget, &stop)?;
+    let DistanceReport::Undecided { limit, range } = report else {
+        return Err(Error::Defect);
+    };
+    assert_eq!(limit, DistanceLimit::Nearest { face: cap });
+    assert!(range.lo <= 1. && 1. <= range.hi);
+    eprintln!(
+        "plate rim {report:?} scalar {} diagnostic {}",
+        scalar.used(),
+        budget.used()
+    );
+    let zone = solid.body().resolution().zone().mm();
+    assert!(
+        range.lo > 1. - 2. * zone && range.hi < 1. + 2. * zone,
+        "{range:?}"
+    );
+    let uses = solid.body().face(cap).ok_or(Error::Defect)?.uses().count();
+    assert_eq!(
+        budget.used(),
+        scalar.used() + 1 + (solid.faces.len() + uses) as u64
+    );
+    let run = |units| solid.distance_report_at(p, &mut Budget::new(units), &stop);
+    assert_eq!(run(budget.used()), Ok(report));
+    for units in scalar.used()..budget.used() {
+        assert_eq!(run(units), Err(Error::Limit));
+    }
     Ok(())
 }

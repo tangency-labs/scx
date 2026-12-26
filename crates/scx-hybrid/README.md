@@ -43,6 +43,48 @@ The STEP reader belongs higher in the workspace layers. Resolve assembly placeme
 
 Positive clearance expands the keep-out. `Registry::inside_keepout` uses only conservative intervals. Contact or overlapping error bands produce `Unknown`. Positive values at a few sample points cannot establish global clearance.
 
+## Undecided distances
+
+Use `BrepSolid::distance_report_at(point, &mut budget, &stop)` for a point in
+the stored body's local frame. `DistanceReport::Value` is the same numerical
+estimate as `distance_at`. An `Undecided` report retains a closed interval
+of signed distances in mm and the reason the scalar query stopped.
+
+- `DistanceLimit::Nearest` names the first face whose interior could still
+  compete with the witness. The sign classifier has not run. This face
+  can differ from the one returned by `closest_with`.
+- `DistanceLimit::Sign` means the numerical minimum was available but the
+  region test could not settle its sign. A coincident face, edge or vertex
+  is named when available.
+- `DistanceLimit::Numerical` covers a numerical failure without a limiting
+  entity, such as a distance beyond binary64 range.
+
+The range starts with the point enclosure used by `distance_range_with`.
+For general solids each stored face box contains some boundary point.
+Its farthest radius bounds the magnitude above. On an unresolved face,
+each accuracy-expanded rim vertex box supplies another upper bound.
+Every boundary point belongs to some face box, so the minimum of their
+lower separations can raise an already nonnegative lower bound. Radii
+round outwards and separations round down. If the enclosure overflows,
+a separating body-box plane can still give a lower bound. An unbounded
+endpoint is infinite. The numerical witness never sets an endpoint.
+
+For a ball of radius r centered at the query, `range.lo > r` proves strict
+separation from this stored solid. An interval spanning zero leaves the
+sign unsettled. The bounds cover the validated SCX body in its local frame.
+They exclude differences from the original STEP file, including surface
+recognition deviations, and any uncertainty in placement. IDs refer to
+the snapshot and are independent of STEP entity numbers.
+
+A decided report costs the same as the point query. An undecided one adds
+one enclosure. On general bodies with face boxes, each box costs one more
+unit, as does each rim use of a face named by `Nearest`. Cancellation,
+exhaustion and hard failures discard the report. The
+[plate regression](src/native/tests/indexed.rs) puts a probe 1 mm above a
+cap beside one of 64 bores. The scalar query stops after 232 units. In 371
+units total the report identifies the cap and encloses the distance within
+[0.999989, 1.000011] mm. Inside the body box the interval can be much wider.
+
 ## Shared work and cancellation
 
 For direct native queries, `BrepSolid::distance_at` takes an SCX `Point3`
