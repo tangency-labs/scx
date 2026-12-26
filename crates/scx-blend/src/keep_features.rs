@@ -161,12 +161,12 @@
 
 use std::collections::BTreeSet;
 
-use scx_bodyq::{BodyqDefect, BodyqError};
+use scx_bodyq::{BodyqDefect, BodyqError, PointClass};
 use scx_boolean::{BooleanError, BooleanOp, Membership, boolean, merge};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, FaceSide, Origin, Origins};
 use scx_check::{Finding, Undecided};
-use scx_curve::Curve;
+use scx_curve::{Curve, Meeting};
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, extrude};
 use scx_num::error::ErrorKind;
@@ -176,7 +176,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, RegionBooleanError, RegionOp, Segment};
@@ -5081,7 +5081,8 @@ pub(crate) fn blend_kept(
             )
             .map_err(refuse(f.support))?;
             work += spent;
-            let told = piece_at_foot(body, &tool.body, &s.rim, f.support, cx)?;
+            let (told, spent) = piece_at_foot(body, &tool.body, &s.rim, f.support, cx)?;
+            work += spent;
             match (told, &plugs) {
                 // a bore that ends on the support is open down to it
                 (Some(held), Some(plugs)) => {
@@ -5135,13 +5136,13 @@ pub(crate) fn blend_kept(
             let past = boolean(&tool.body, round, BooleanOp::Subtract, cx)
                 .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
             work += past.report.work;
-            let mut joined = at_mouth(body, &past.body, f.support, walls, cx)?;
-            joined.extend(above(&past.body, o, up));
-            let apart = apart_from(&past.body, &joined);
+            let mut budget = cx.budget();
+            let foot = rim_of(body, f.support, walls);
+            let mut held = at_rim(body, &foot, &past.body, f.support, &mut budget, cx)?;
+            work += budget.used();
+            held.joined.extend(above(&past.body, o, up));
+            let apart = held.apart(&past.body).ok_or_else(not_told)?;
             if !apart.is_empty() {
-                if joined.is_empty() {
-                    return Err(not_told());
-                }
                 let piece =
                     crate::carry_on::without(&past.body, &apart, cx)?.ok_or_else(not_told)?;
                 let parted = operand_origins(past.changes, |_| vec![Origin::Free]);
@@ -5309,14 +5310,15 @@ pub(crate) fn blend_kept(
         work += tool.report.work + taken.report.work;
         let mut near = None;
         if taken.body.regions().filter(|r| r.is_solid()).count() > 1 {
-            // what holds a part of a cut the deletion filled, by a face of that cut or by a mouth
-            let mut joined: BTreeSet<scx_brep::RegionId> = from_tool(&tool.changes, &gone)
-                .into_iter()
-                .flat_map(|w| taken.changes.faces.kept(w))
-                .filter_map(|w| taken.body.face(w))
-                .flat_map(solids)
-                .collect();
-            // any mouth: a cut may cross the corner, out of the fill and on through the wall
+            let not_told = || {
+                refuse(f.support)(KeepError::SidesNotTold {
+                    support: f.support,
+                    sides: f.faces.clone(),
+                })
+            };
+            // what holds a part of a cut the deletion filled, by a face of that cut or by a mouth. Any
+            // mouth: a cut may cross the corner, out of the fill and on through the wall
+            let mut rim = BTreeSet::new();
             for g in [f].into_iter().chain(opens.iter().map(|(g, _)| *g)) {
                 let beside: BTreeSet<FaceId> = g
                     .faces
@@ -5327,20 +5329,21 @@ pub(crate) fn blend_kept(
                     .filter(|n| !g.faces.contains(n))
                     .collect();
                 for face in beside {
-                    joined.extend(at_mouth(body, &taken.body, face, &g.faces, cx)?);
+                    rim.extend(rim_of(body, face, &g.faces));
                 }
             }
-            let apart = apart_from(&taken.body, &joined);
+            let mut budget = cx.budget();
+            let mut held = at_rim(body, &rim, &taken.body, f.support, &mut budget, cx)?;
+            work += budget.used();
+            held.joined.extend(
+                from_tool(&tool.changes, &gone)
+                    .into_iter()
+                    .flat_map(|w| taken.changes.faces.kept(w))
+                    .filter_map(|w| taken.body.face(w))
+                    .flat_map(solids),
+            );
+            let apart = held.apart(&taken.body).ok_or_else(not_told)?;
             if !apart.is_empty() {
-                let not_told = || {
-                    refuse(f.support)(KeepError::SidesNotTold {
-                        support: f.support,
-                        sides: f.faces.clone(),
-                    })
-                };
-                if joined.is_empty() {
-                    return Err(not_told());
-                }
                 let piece =
                     crate::carry_on::without(&taken.body, &apart, cx)?.ok_or_else(not_told)?;
                 near = Some(piece);
@@ -5534,46 +5537,160 @@ fn places_of(round: &Brep, tool: &Brep, cx: &mut Cx<'_>) -> Result<(usize, u64),
     Ok((left.count(), cells.done.report.work))
 }
 
-/// The solid regions of `piece` that reach the rim between the body's faces `support` and `walls`, the
-/// foot of a boss or the mouth of a cut: with the middle of an edge of that rim on their boundary, or
-/// with an edge whose own middle is on it (a fill may end within a mouth and hold only part of it).
-///
-/// # Errors
-///
-/// A spent budget or a stop, and where a point is not placed for a defect.
-fn at_mouth(
-    body: &Brep,
-    piece: &Brep,
-    support: FaceId,
-    walls: &[FaceId],
-    cx: &mut Cx<'_>,
-) -> Result<BTreeSet<scx_brep::RegionId>, InsertError> {
-    let rim: BTreeSet<scx_brep::EdgeId> = body
-        .face(support)
+/// The edges between the body's face `support` and `walls`: the foot of a boss, or a mouth of a cut.
+fn rim_of(body: &Brep, support: FaceId, walls: &[FaceId]) -> BTreeSet<scx_brep::EdgeId> {
+    body.face(support)
         .into_iter()
         .flat_map(|s| s.uses().map(scx_brep::Use::edge).collect::<Vec<_>>())
         .filter(|e| e.fins().any(|fin| walls.contains(&fin.face)))
         .map(scx_brep::Edge::id)
-        .collect();
-    let mut budget = cx.budget();
-    let mut held = BTreeSet::new();
-    for &e in &rim {
-        if let Some(beside) = at_middle(body, piece, e, support, &mut budget, cx)? {
-            held.extend(beside);
-        }
+        .collect()
+}
+
+/// Which solids of a piece reach a rim ([`at_rim`]).
+#[derive(Debug, Default)]
+struct Reached {
+    /// The solids that hold a stretch of the rim.
+    joined: BTreeSet<scx_brep::RegionId>,
+    /// The solids that meet the rim where no stretch of it is told to be theirs: one may only touch it
+    /// in a point, or stand in the mouth on a corner.
+    unsure: BTreeSet<scx_brep::RegionId>,
+    /// Whether part of the rim was not told, which may be any solid's.
+    unread: bool,
+    /// Whether part of the rim is on no solid.
+    bare: bool,
+}
+
+impl Reached {
+    /// The solid regions of `piece` that are not joined, `None` where one of them may be, or where none is
+    /// known to be joined.
+    fn apart(&self, piece: &Brep) -> Option<Vec<scx_brep::RegionId>> {
+        let apart = apart_from(piece, &self.joined);
+        let told = !self.joined.is_empty()
+            && !self.unread
+            && !apart.iter().any(|r| self.unsure.contains(r));
+        (apart.is_empty() || told).then_some(apart)
     }
-    for e in piece.edges() {
-        if let EdgeShape::Curve { curve, interval } = e.shape() {
-            let p = curve.point(0.5 * (interval.min() + interval.max()));
-            if let Some(Entity::Edge(g)) = placed(body, p, support, &mut budget, cx)?
-                && rim.contains(&g)
+}
+
+/// Which solids of `piece` reach the edges `rim` of `body`: a solid is joined by a stretch of the rim,
+/// never by a point of it, so what is told does not hang on where an edge of either is split. Each edge
+/// of the rim is cut where an edge of the piece meets it. Between two cuts it lies on one face of the
+/// piece, or on none; along an edge of the piece the two are proved to run together.
+///
+/// The work is `budget`'s, one for all of the rim.
+///
+/// # Errors
+///
+/// A spent budget or a stop, and where a point is not placed for a defect.
+fn at_rim(
+    body: &Brep,
+    rim: &BTreeSet<scx_brep::EdgeId>,
+    piece: &Brep,
+    support: FaceId,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<Reached, InsertError> {
+    let acc = |e: scx_brep::Edge<'_>| e.accuracy().map_or(Accuracy::ZERO, |r| r.acc);
+    // the reach within which the two bodies' entities of these accuracies are one
+    let near = |a: Accuracy, b: Accuracy| {
+        let [x, y] = [body, piece].map(|b_| coincident(b_.resolution(), a, b).mm());
+        x.max(y)
+    };
+    let beside = |e: scx_brep::Edge<'_>| -> Vec<scx_brep::RegionId> {
+        e.fins()
+            .filter_map(|fin| piece.face(fin.face))
+            .flat_map(solids)
+            .collect()
+    };
+    let mut got = Reached::default();
+    for g in rim.iter().filter_map(|&g| body.edge(g)) {
+        let EdgeShape::Curve { curve, interval } = g.shape() else {
+            continue;
+        };
+        let held = g.bounding_box();
+        let mut cuts = vec![interval.min(), interval.max()];
+        let mut shared: Vec<Extent1d> = Vec::new();
+        for e in piece.edges() {
+            cx.stop
+                .check()
+                .map_err(|s| crate::carry_on::stopped(s.kind(), cx))?;
+            budget
+                .charge(1)
+                .map_err(|x| crate::carry_on::stopped(x.kind(), cx))?;
+            let EdgeShape::Curve {
+                curve: c,
+                interval: over,
+            } = e.shape()
+            else {
+                continue;
+            };
+            if let (Some(a), Some(b)) = (held, e.bounding_box())
+                && a.are_disjoint(&b, 0.0)
             {
-                let beside = e.fins().filter_map(|fin| piece.face(fin.face));
-                held.extend(beside.flat_map(solids));
+                continue;
+            }
+            let reach = near(acc(g), acc(e));
+            let met = match curve.meetings(*interval, c, *over, reach, budget, cx.stop) {
+                Ok(met) => met,
+                Err(x) if crate::carry_on::stops(x.kind()) => {
+                    return Err(crate::carry_on::stopped(x.kind(), cx));
+                }
+                Err(_) => {
+                    got.unread = true;
+                    continue;
+                }
+            };
+            for m in met.meets {
+                match m {
+                    Meeting::Overlap { over: [on, _], .. } => {
+                        cuts.extend([on.min(), on.max()]);
+                        if met.owed.is_none() {
+                            shared.push(on);
+                            got.joined.extend(beside(e));
+                        } else {
+                            got.unsure.extend(beside(e));
+                        }
+                    }
+                    Meeting::Point { t: [on, _], .. } => {
+                        cuts.push(on);
+                        got.unsure.extend(beside(e));
+                    }
+                }
+            }
+        }
+        cuts.sort_by(f64::total_cmp);
+        let zone = near(acc(g), Accuracy::ZERO);
+        for (&lo, &hi) in cuts.iter().zip(cuts.iter().skip(1)) {
+            let p = curve.point(0.5 * (lo + hi));
+            // two cuts at one place
+            if [lo, hi]
+                .iter()
+                .all(|&t| curve.point(t).distance(p) <= 2.0 * zone)
+                || shared.iter().any(|s| s.min() <= lo && hi <= s.max())
+            {
+                continue;
+            }
+            match placed(piece, p, support, budget, cx)? {
+                Some(PointClass::On(Entity::Face(f))) => {
+                    got.joined
+                        .extend(piece.face(f).into_iter().flat_map(solids));
+                }
+                Some(PointClass::On(Entity::Edge(e))) => {
+                    got.unsure
+                        .extend(piece.edge(e).into_iter().flat_map(beside));
+                }
+                Some(PointClass::In(r))
+                    if piece.region(r).is_some_and(scx_brep::Region::is_solid) =>
+                {
+                    got.joined.insert(r);
+                }
+                Some(PointClass::In(_)) => got.bare = true,
+                Some(_) | None => got.unread = true,
             }
         }
     }
-    Ok(held)
+    Ok(got)
 }
 
 /// The solid regions of `past`, a boss and what its sides hold below it past the round, with an end or
@@ -5615,37 +5732,7 @@ fn solids(face: scx_brep::Face<'_>) -> impl Iterator<Item = scx_brep::RegionId> 
         .map(scx_brep::Region::id)
 }
 
-/// The solid regions of `tool` with the middle of the edge `e` of `body` on a face or an edge of
-/// theirs: `None` where the edge has no curve or its middle is on neither.
-///
-/// # Errors
-///
-/// A spent budget or a stop, and where the point is not placed for a defect.
-fn at_middle(
-    body: &Brep,
-    tool: &Brep,
-    e: scx_brep::EdgeId,
-    support: FaceId,
-    budget: &mut scx_num::budget::Budget,
-    cx: &mut Cx<'_>,
-) -> Result<Option<BTreeSet<scx_brep::RegionId>>, InsertError> {
-    let Some(EdgeShape::Curve { curve, interval }) = body.edge(e).map(scx_brep::Edge::shape) else {
-        return Ok(None);
-    };
-    let p = curve.point(0.5 * (interval.min() + interval.max()));
-    Ok(match placed(tool, p, support, budget, cx)? {
-        Some(Entity::Face(f)) => tool.face(f).map(|f| solids(f).collect()),
-        Some(Entity::Edge(g)) => tool.edge(g).map(|g| {
-            g.fins()
-                .filter_map(|fin| tool.face(fin.face))
-                .flat_map(solids)
-                .collect()
-        }),
-        _ => None,
-    })
-}
-
-/// The face, edge or vertex of `body` that `p` is on, `None` where it is on none.
+/// Where `p` lies against `body`, `None` where that is not told.
 ///
 /// # Errors
 ///
@@ -5655,11 +5742,10 @@ fn placed(
     p: Point3,
     support: FaceId,
     budget: &mut scx_num::budget::Budget,
-    cx: &mut Cx<'_>,
-) -> Result<Option<Entity>, InsertError> {
+    cx: &Cx<'_>,
+) -> Result<Option<PointClass>, InsertError> {
     match scx_bodyq::classify_point(body, p, budget, cx.stop) {
-        Ok(scx_bodyq::PointClass::On(e)) => Ok(Some(e)),
-        Ok(_) => Ok(None),
+        Ok(at) => Ok(Some(at)),
         Err(e) => match e.kind() {
             kind @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => {
                 Err(crate::carry_on::stopped(kind, cx))
@@ -5676,9 +5762,9 @@ fn placed(
     }
 }
 
-/// Of `tool` ([`boss_and_under`]), the piece the boss stands on, the one its foot's edges in `body`
-/// lie on the side of: past a gap in the part the carried sides hold other pieces. `None` where the
-/// foot lies on none or on several.
+/// Of `tool` ([`boss_and_under`]), the piece the boss stands on, the one that holds all of its foot
+/// `rim` in `body`, and the work of telling: past a gap in the part the carried sides hold other pieces.
+/// `None` where the foot is not all on one, or that is not told.
 ///
 /// # Errors
 ///
@@ -5689,31 +5775,21 @@ fn piece_at_foot(
     rim: &[scx_brep::EdgeId],
     support: FaceId,
     cx: &mut Cx<'_>,
-) -> Result<Option<Brep>, InsertError> {
+) -> Result<(Option<Brep>, u64), InsertError> {
     if tool.regions().filter(|r| r.is_solid()).count() < 2 {
-        return Ok(Some(tool.clone()));
+        return Ok((Some(tool.clone()), 0));
     }
-    let mut held = None;
     let mut budget = cx.budget();
-    for &e in rim {
-        let shape = body.edge(e).map(scx_brep::Edge::shape);
-        if !matches!(shape, Some(EdgeShape::Curve { .. })) {
-            continue;
+    let rim = rim.iter().copied().collect();
+    let foot = at_rim(body, &rim, tool, support, &mut budget, cx)?;
+    let mut held = foot.joined.iter();
+    let one = match (held.next(), held.next()) {
+        (Some(&one), None) if !foot.bare && foot.apart(tool).is_some() => {
+            crate::carry_on::piece(tool, one, cx)?
         }
-        let beside = at_middle(body, tool, e, support, &mut budget, cx)?.unwrap_or_default();
-        let mut beside = beside.into_iter();
-        let (Some(solid), None) = (beside.next(), beside.next()) else {
-            return Ok(None);
-        };
-        if held.is_some_and(|h| solid != h) {
-            return Ok(None);
-        }
-        held = Some(solid);
-    }
-    match held {
-        Some(one) => crate::carry_on::piece(tool, one, cx),
-        None => Ok(None),
-    }
+        _ => None,
+    };
+    Ok((one, budget.used()))
 }
 
 /// Whether the sides `walls` of `boss`, carried on, are proved to keep clear of each other but at
@@ -6268,6 +6344,160 @@ mod tests {
                 assert!(told(across * 3.0), "{home}");
             }
         }
+    }
+
+    /// The box `x` by `y` by `z`, each a least and a greatest, its long edges in y's end faces split at
+    /// each of `at`.
+    fn split_box(x: [f64; 2], y: [f64; 2], z: [f64; 2], at: &[f64]) -> Brep {
+        let doc = scx_brep::Document::default();
+        let low = [x[0]]
+            .iter()
+            .chain(at)
+            .chain([&x[1]])
+            .map(|&u| [u, y[0]])
+            .collect::<Vec<_>>();
+        let high = low.iter().rev().map(|p| [p[0], y[1]]).collect::<Vec<_>>();
+        let p = [low, high].concat();
+        let q = |i: usize| Point2::new(p[i % p.len()][0], p[i % p.len()][1]);
+        let segs = (0..p.len())
+            .map(|i| Segment::line(q(i), q(i + 1)))
+            .collect();
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let to = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let span = Span::new(Length::from_mm(z[0]), Length::from_mm(z[1]));
+        let mut plain = scx_brep::op::PlainCx::new();
+        extrude(&region, &to, span, &mut plain.cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    /// `boxes` as one body, and the rim of the mouth [0, 10] x [0, 4] at z 0 of a body whose top edges are
+    /// split at each of `at`.
+    fn over_a_mouth(
+        at: &[f64],
+        boxes: &[Brep],
+    ) -> (Brep, BTreeSet<scx_brep::EdgeId>, FaceId, Brep) {
+        let below = split_box([0.0, 10.0], [0.0, 4.0], [-1.0, 0.0], at);
+        let top = below
+            .faces()
+            .find(|f| f.bounding_box().unwrap().min.z > -0.5)
+            .unwrap()
+            .id();
+        let walls: Vec<_> = below
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|&f| f != top)
+            .collect();
+        let rim = rim_of(&below, top, &walls);
+        assert_eq!(rim.len(), 4 + 2 * at.len(), "the rim is split");
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let piece = boxes.iter().cloned().reduce(|a, b| {
+            boolean(&a, &b, BooleanOp::Union, &mut plain.cx(&doc))
+                .unwrap()
+                .body
+        });
+        (below, rim, top, piece.unwrap())
+    }
+
+    /// The solid of `piece` whose box holds `x`.
+    fn solid_at(piece: &Brep, x: f64) -> scx_brep::RegionId {
+        let holds = |f: &scx_brep::Face<'_>| {
+            let b = f.bounding_box().unwrap();
+            b.min.x < x && x < b.max.x
+        };
+        piece
+            .faces()
+            .find(holds)
+            .into_iter()
+            .flat_map(solids)
+            .next()
+            .unwrap()
+    }
+
+    /// A solid over a mouth is joined by a stretch of its rim, wherever an edge of either is split (row
+    /// `PF9565`, review 1321D): with the rim split at 9 the second box's edges have their middles on the
+    /// rim's vertices, and no edge of the rim has its middle on it. One clear of the mouth is apart; one
+    /// that stands on a corner alone is not told, and neither is any where part of the rim is not read.
+    #[test]
+    fn a_solid_is_joined_by_a_stretch_of_the_rim_however_it_is_split() {
+        let (y, z) = ([0.0, 4.0], [0.0, 1.0]);
+        let first = || split_box([1.0, 3.0], y, z, &[]);
+        let ask = |at: &[f64], other: Brep| {
+            let (below, rim, top, piece) = over_a_mouth(at, &[first(), other]);
+            let doc = scx_brep::Document::default();
+            let mut plain = scx_brep::op::PlainCx::new();
+            let cx = plain.cx(&doc);
+            let mut budget = cx.budget();
+            let got = at_rim(&below, &rim, &piece, top, &mut budget, &cx).unwrap();
+            assert!(budget.used() > 0 && !got.unread && got.bare);
+            assert!(got.joined.contains(&solid_at(&piece, 2.0)));
+            (got, piece)
+        };
+        for rim in [
+            &[][..],
+            &[9.0],
+            &[2.0],
+            &[2.0, 9.0],
+            &[8.75, 9.25],
+            &[8.9, 9.0, 9.1],
+        ] {
+            for own in [&[][..], &[9.0], &[8.8, 9.1]] {
+                let (got, piece) = ask(rim, split_box([8.75, 9.25], y, z, own));
+                assert_eq!(got.joined.len(), 2, "{rim:?} {own:?}");
+                assert_eq!(got.apart(&piece), Some(vec![]), "{rim:?} {own:?}");
+            }
+            let (got, piece) = ask(rim, split_box([8.75, 9.25], y, [0.5, 1.0], &[]));
+            assert_eq!(
+                got.apart(&piece),
+                Some(vec![solid_at(&piece, 9.0)]),
+                "{rim:?}"
+            );
+            // where nothing is told of a part of the rim, or no solid is known to be joined
+            let unread = Reached {
+                unread: true,
+                ..got
+            };
+            assert_eq!(unread.apart(&piece), None);
+            assert_eq!(Reached::default().apart(&piece), None);
+            // its corner alone on the rim, from outside the mouth
+            let (got, piece) = ask(rim, split_box([10.0, 11.0], [4.0, 5.0], z, &[]));
+            let other = solid_at(&piece, 10.5);
+            assert!(
+                got.unsure.contains(&other) && !got.joined.contains(&other),
+                "{rim:?}"
+            );
+            assert_eq!(got.apart(&piece), None, "{rim:?}");
+        }
+    }
+
+    /// One allowance for all of a rim: spent is told from stopped.
+    #[test]
+    fn a_rim_s_search_runs_out_or_is_stopped() {
+        let boxes = [[1.0, 3.0], [8.75, 9.25]].map(|x| split_box(x, [0.0, 4.0], [0.0, 1.0], &[]));
+        let (below, rim, top, piece) = over_a_mouth(&[9.0], &boxes);
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let run = |limit: u64, stop: &scx_num::budget::Stop, plain: &mut scx_brep::op::PlainCx| {
+            let cx = plain.cx_stopping(&doc, stop);
+            let mut budget = scx_num::budget::Budget::new(limit);
+            let got = at_rim(&below, &rim, &piece, top, &mut budget, &cx);
+            (got.map(|g| g.joined.len()), budget.used())
+        };
+        let go = scx_num::budget::Stop::new();
+        let (all, used) = run(u64::MAX, &go, &mut plain);
+        assert_eq!(all.unwrap(), 2);
+        assert_eq!(run(used, &go, &mut plain).0.unwrap(), 2);
+        for limit in [0, used / 2, used - 1] {
+            let got = run(limit, &go, &mut plain).0;
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))),
+                "{limit}: {got:?}"
+            );
+        }
+        go.set();
+        let got = run(u64::MAX, &go, &mut plain).0;
+        assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
     }
 
     /// Two needles that run off z by a few thousandths, one along its own length and one across the axes, move by
