@@ -40,7 +40,7 @@ point one_span_nurbs
   equivalence required The same solid in either form.
 
 point slot
-  note Both spans rounded 1.0 past a slot that reaches 0.5 off the step: one round across it (PF7443, slice 3). Truth: the closed form in the case script, 3340.4 and the 20 mm of round less its share over the slot, 18.190477. The pin ends each round square at the slot, 3358.534072.
+  note Both spans rounded 1.0 past a slot that reaches 0.5 off the step: one round across it (PF7443, slice 3). Truth: the closed form in the case script, 3354.8 before the round and 3.790477 for it, 3358.590477. The pin ends each round square at the slot, 3358.534072.
   row PF7443
   mode sample
   param a 1.3
@@ -57,7 +57,7 @@ point slot
   expect truth 3358.590477 tol 0.0001 bug pieces-parted-by-a-shallow-slot-end-apart
 
 point slot_nurbs
-  note NURBS twin of slot. A measured failure: scx refuses it by name, for the lab builds a twin with geometry promotion off, and the slot is filled from the planes of its walls, which spline walls are not read as then (PF7443). Truth: that of slot, 3358.590477. With promotion on scx builds it (scx-blend, slot_across_pieces). The pin ends each round square at the slot here too.
+  note NURBS twin of slot, truth 3358.590477. A measured failure: scx refuses it by name, for the lab builds a twin with geometry promotion off, and spline walls are not read as planes then (PF7443). With promotion on scx builds the truth (scx-blend, slot_across_pieces::a_foot_past_a_slot_and_its_spline_twin). The pin ends each round square at the slot here too.
   row PF9595
   mode sample
   param a 1.3

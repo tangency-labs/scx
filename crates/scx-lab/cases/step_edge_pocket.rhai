@@ -23,9 +23,14 @@
 //
 // `feature` "slot" cuts a slot in the floor in place of the pocket, 2 a wide about y = 10, from
 // the step's wall to d off it, down to z = 2 (PF7443). Where r > d the round of both spans runs
-// across past the slot's far end, one face. Expected (one closed form for every r): the whole edge
-// rounded, less what of it stands over the slot, 2 a times the integral over u in [0, min(d, r)] of
-// r - sqrt(r^2 - (r - u)^2). With `spans` "one" the round stops square at the slot, y = 10 - a.
+// across past the slot's far end, one face. Expected (the wall upright; one closed form for every
+// r): the whole edge rounded, less what of it stands over the slot, 2 a times the integral over u in
+// [0, min(d, r)] of r - sqrt(r^2 - (r - u)^2). With a = 1.3, d = 0.5, r = 1 the stepped block less
+// the slot is 4800 - 1440 - 0.5 x 2.6 x 4 = 3354.8, the round adds 20 (1 - pi/4)
+// - 2.6 (0.5 - pi/6 + sqrt(3)/8) = 3.790477036, and that is 3358.590477036. Two rounds that end
+// square at the slot add 17.4 (1 - pi/4), which gives 3358.534072. With `spans` "one" the round
+// stops square at the slot, y = 10 - a. At d = 0 there is no slot and the edge is whole; under a
+// wall that leans over the floor the slot is cut in the floor alone.
 //
 // `spans` "one" rounds the first span alone (PF7443): the round ends on the pocket's wall, and the
 // part of it that passes beside the pocket in one flat face through the pocket's axis, y = 10;
@@ -59,7 +64,10 @@ let at = 8.0 + off;
 if feature == "pocket" {
     body = subtract(body, cylinder(frame([8.0 - d, 10.0, 2.0], up, across), a, 11.0));
 } else if feature == "slot" {
-    body = subtract(body, box(frame([8.0, 10.0 - a, 2.0], up, across), d, 2.0 * a, 11.0));
+    if d > 0.0 {
+        let deep = if lean < 90.0 { 4.0 } else { 11.0 };
+        body = subtract(body, box(frame([8.0, 10.0 - a, 2.0], up, across), d, 2.0 * a, deep));
+    }
 } else if feature == "hole" {
     body = subtract(body, cylinder(frame([at, 10.0, -1.0], up, across), a, 7.0 + high));
 } else {
@@ -77,9 +85,9 @@ if feature == "pocket" && lean == 90.0 && a > d + 0.001 {
 show(body);
 
 if blend != "none" {
-    let foot = if feature == "slot" && lean == 90.0 && spans == "both" {
+    let foot = if feature == "slot" && d > 0.0 && spans == "both" {
         edges_at([[8.0, 4.0, 6.0], [8.0, 16.0, 6.0]])
-    } else if feature == "slot" && lean == 90.0 {
+    } else if feature == "slot" {
         edges_at([[8.0, 4.0, 6.0]])
     } else if feature == "pocket" && lean == 90.0 && spans == "one" {
         edges_at([[8.0, 4.0, 6.0]])
