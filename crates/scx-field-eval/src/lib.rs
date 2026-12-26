@@ -15,6 +15,8 @@ pub use query::{Answer, QueryError};
 pub use regional::Regional;
 #[cfg(test)]
 mod conformance;
+mod distance;
+pub use distance::{DistanceReport, DistanceStatus};
 mod enclosure;
 mod interference;
 mod lanes;

@@ -141,6 +141,49 @@ and cell tolerance control work, without weakening the sign criteria.
 A global conclusion requires a domain covering all possible interference,
 stable providers and conservative enclosures for the mathematical inputs.
 
+### Distance to the zero set
+
+`Evaluator::distance_to_zero` bounds the unsigned Euclidean distance in mm
+from a point to the field's zeros **inside a closed query box**. The point
+can be outside. A closer zero outside the box is invisible to this query.
+A zero with no change of sign still counts, including one left by a Boolean
+cancellation. This measures the zero set as defined by the expression.
+
+The search visits cells in increasing order of their lower distance bounds.
+It projects the query onto each box, encloses the distance with outward
+rounding and excludes cells whose field range misses zero. Unvisited or
+undecidable cells still constrain the lower endpoint. A finite upper endpoint
+comes with a segment containing a zero. An exact zero gives a point segment.
+Otherwise the endpoints have certified opposite weak signs, and all operations
+are continuous on the box enclosing the segment. A sign flip across a pole
+cannot qualify. External providers carry no continuity promise, so only an
+exact zero enclosure supplies a witness for graphs with external leaves.
+
+Consider two boxes centered at the origin with half lengths (1, 6, 6)
+and (6, 2, 6) mm. Their union has scalar −2 at the origin. The nearest
+exit moves 1 mm along X and 2 mm along Y, so its distance is √5 mm.
+The [crossing bars test](src/distance/tests.rs) uses [−8, 8]³ mm and a
+requested width of 0.01 mm. Bounds below are rounded outward.
+
+| Cells visited | Lower mm | Upper mm | Work units |
+| ---: | ---: | ---: | ---: |
+| 64 | 0 | 3.000521 | 283 |
+| 512 | 1.972466 | 2.250452 | 2,084 |
+| 4,096 | 2.222597 | 2.236545 | 16,432 |
+| 5,111 | 2.226507 | 2.236503 | 20,495 |
+
+`WithinTolerance` certifies the requested width. `Empty` proves there are
+no zeros in the box and reports two infinite endpoints. `Unresolved` retains
+the available evidence, with an infinite upper endpoint if no finite witness
+was found. Tangencies can remain unresolved. Many equally near zeros can
+require substantial subdivision. The cell cap limits queue growth and can
+return an unresolved report. Shared budget exhaustion, cancellation and hard
+provider errors abort the query. Each cell costs one unit plus all graph
+enclosures and provider work, including probes.
+
+Run `cargo test -p scx-field-eval distance::` for the analytic cases, work
+checks and failure paths.
+
 ### Budgeted CPU sampling
 
 The release bench above also times admission, stop polling and evaluation
