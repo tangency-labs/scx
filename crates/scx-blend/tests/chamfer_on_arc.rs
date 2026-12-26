@@ -658,3 +658,62 @@ fn a_chord_ending_on_a_tangent_ruling_keeps_one_boundary() {
         assert!(vol(&h) < vol(&r));
     }
 }
+
+/// The cylinder and floor's tangent edge records an accuracy of 0.001, as an
+/// imported one can. The cut square to the arc crosses it by 5e-5, which the part resolves: the chamfer goes on
+/// over the floor, as beside an edge that records none, and isn't held on the edge.
+#[test]
+fn a_recorded_accuracy_does_not_hide_a_crossing() {
+    // 0.00125 off square, 5e-5 across at the chamfer's 0.04
+    let points: Vec<_> = [-9., 9.]
+        .into_iter()
+        .flat_map(|z| {
+            [
+                (-11.5, -12.),
+                (11.5, -12.),
+                (11.5, 12.),
+                (-11.5, 12. - 23. * 0.00125),
+            ]
+            .map(|(x, y)| Point3::new(x, y, z))
+        })
+        .collect();
+    let mut rings = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        rings.push(vec![i, j, j + 4, i + 4]);
+    }
+    let b = with_cx(|cx| scx_make::polyhedron(&points, &rings, cx))
+        .unwrap()
+        .body;
+    let round = BlendAsk {
+        edges: edges_where(&b, |p| p.z < -8.99 && p.x < -11.4),
+        size: Size::Radius(mm(0.35)),
+        section: Section::Circle,
+    };
+    let r = with_cx(|cx| blend(&b, &[round], cx)).unwrap().done.body;
+    let ruling = edges_where(&r, |p| {
+        p.z < -8.99 && (p.x + 11.15).abs() < 1e-3 && p.y.abs() < 1.
+    });
+    assert_eq!(ruling.len(), 1);
+    let gone = |r: &Brep| {
+        let bevel = BlendAsk {
+            edges: edges_where(r, |p| p.z < -8.5 && p.x < -11. && p.y > 11.),
+            size: Size::Chamfer(Chamfer::Equal(mm(0.04))),
+            section: Section::Chord,
+        };
+        assert_eq!(bevel.edges.len(), 1);
+        let h = with_cx(|cx| blend(r, &[bevel], cx)).unwrap().done.body;
+        let check = with_cx(|cx| scx_check::check(&h, cx, Scope::Full)).unwrap();
+        assert!(check.is_clean(), "{check:?}");
+        assert_eq!(h.faces().len(), r.faces().len() + 4);
+        vol(r) - vol(&h)
+    };
+    let mut d = r.edit();
+    d.edge_mut(ruling[0]).unwrap().accuracy = Some(std::sync::Arc::new(scx_num::cert::Recorded {
+        acc: scx_num::units::Accuracy::new(mm(1e-3)).unwrap(),
+        basis: scx_num::cert::Basis::Measured,
+    }));
+    let loose = d.finish(&Document::default()).unwrap().0;
+    let (plain, loose) = (gone(&r), gone(&loose));
+    assert!((plain - loose).abs() < 1e-10, "{plain} {loose}");
+}

@@ -5488,9 +5488,12 @@ pub(crate) fn chord_contact(body: &Brep, run: &Run, v: VertexId, edge: EdgeId) -
 
 /// A smooth straight boundary beside the section can leave a strip
 /// narrower than the part resolves, or a roll onto the next face that
-/// short. Only an interior foot holds the cap. Use the existing edge reach
-/// for a strip beside the boundary and the insert's vertex reach
-/// for a continuation across it. The rails still have to intersect
+/// short. Only an interior foot holds the cap. A square cut that stays on
+/// the face lies beside the boundary: an edge within the boundary's own
+/// `reach` (its recorded accuracy) would overlap it. One that crosses the
+/// boundary is a crossing whatever accuracy the boundary records, unless the
+/// part doesn't resolve it: within the zone, or `short` (the insert's vertex
+/// reach). The rails still have to intersect
 /// the new plane and land on the spoke at the original tolerance.
 fn holds_foot(
     w: Vec3,
@@ -5513,24 +5516,37 @@ fn holds_foot(
     transverse.dot(side) > zone * side.dot(side)
         && across + zone * sin < length * sin
         && w.dot(side).abs() <= res.approx().mm() * sin
-        && (across * lean.abs() <= reach * sin || (lean > 0. && short(length)))
+        && if lean > 0. {
+            across * lean <= zone * sin || short(length)
+        } else {
+            -across * lean <= reach * sin
+        }
 }
 
 #[test]
 fn a_rail_station_shift_along_the_run_does_not_move_the_foot() {
     let res = Resolution::default();
     let zone = res.zone().mm();
-    let d = Vec3::new(0.8, 0.6, 0.);
     let onto = Vec3::X;
-    for shift in [-8., 0., 8.] {
-        for (along, inside) in [(-2., false), (0.5, false), (2., true), (9.5, false)] {
-            let w = d * (along * zone) + onto * (shift * zone);
-            assert_eq!(
-                holds_foot(w, d, 10. * zone, onto, res, 2. * zone, |_| false),
-                inside
-            );
+    // beside the boundary its recorded reach holds the foot; across it only a rail too short does
+    for (lean, reach, short) in [(-0.8, 2., false), (0.8, 1., true)] {
+        let d = Vec3::new(lean, 0.6, 0.);
+        for shift in [-8., 0., 8.] {
+            for (along, inside) in [(-2., false), (0.5, false), (2., true), (9.5, false)] {
+                let w = d * (along * zone) + onto * (shift * zone);
+                assert_eq!(
+                    holds_foot(w, d, 10. * zone, onto, res, reach * zone, |_| short),
+                    inside
+                );
+            }
         }
     }
+    // a recorded reach is no reason to hold a foot across the boundary
+    let d = Vec3::new(0.8, 0.6, 0.);
+    let w = d * (2. * zone);
+    assert!(!holds_foot(w, d, 10. * zone, onto, res, 2. * zone, |_| {
+        false
+    }));
 }
 
 /// At a smooth crossing the two rails continue from the same
