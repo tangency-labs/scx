@@ -4599,18 +4599,34 @@ fn opened_void(
     let void = boolean(without, body, BooleanOp::Subtract, cx)
         .map_err(|e| refuse(KeepError::Boolean(e)))?;
     let mouths = mouths(&void.body, &void.changes, cuts);
-    let out = Length::from_mm(PAST_MOUTH * body.resolution().zone().mm());
-    let moved = scx_local::move_faces(&void.body, &mouths, scx_local::Motion::Offset(out), cx)
-        .map_err(|e| refuse(KeepError::Mouth(e)))?;
+    let out = PAST_MOUTH * body.resolution().zone().mm();
+    // a ball that hardly stands past the mouth has no wall to trim one moved out, or a sliver of
+    // one: its void is run on by taking the mouth away, to the ball's own far side (row PF9820)
+    let (whole, on): (Vec<FaceId>, Vec<FaceId>) = mouths
+        .iter()
+        .partition(|&&m| ball_past(&void.body, m).is_some_and(|t| t <= 2.0 * out));
+    let mut spent = 0;
+    let (mut moved, mut to) = (None, Changes::default());
+    if !whole.is_empty() {
+        let next = scx_local::delete_faces(&void.body, &whole, cx)
+            .map_err(|e| refuse(KeepError::Mouth(e)))?;
+        spent += next.report.work;
+        to = next.changes;
+        moved = Some(next.body);
+    }
+    if !on.is_empty() || moved.is_none() {
+        let on: Vec<FaceId> = on.iter().flat_map(|&m| to.faces.kept(m)).collect();
+        let far = scx_local::Motion::Offset(Length::from_mm(out));
+        let next = scx_local::move_faces(moved.as_ref().unwrap_or(&void.body), &on, far, cx)
+            .map_err(|e| refuse(KeepError::Mouth(e)))?;
+        spent += next.report.work;
+        to = to.then(next.changes, &next.body, |o| o);
+        moved = Some(next.body);
+    }
+    let moved = moved.unwrap_or_else(|| void.body.clone());
     // perf: SD91: the run is mostly told clear by its boxes, and the same body comes of the
     // Booleans below: they are 0.82G of 1.54G instructions for a hole down a shaft's wall
-    let boxes = run_boxes(
-        &void.body,
-        &void.changes,
-        &moved.body,
-        &moved.changes,
-        &mouths,
-    );
+    let boxes = run_boxes(&void.body, &void.changes, &moved, &to, &mouths, out);
     let clear = boxes.as_ref().is_some_and(|boxes| {
         boxes.iter().all(|(on, held)| {
             without.faces().all(|f| {
@@ -4623,9 +4639,9 @@ fn opened_void(
     // stand in the run besides
     let filled = round.adds_in(without, boxes.as_deref(), cx)?;
     let mut open = Void {
-        work: void.report.work + moved.report.work,
-        changes: void.changes.then(moved.changes, &moved.body, |o| o),
-        body: moved.body,
+        work: void.report.work + spent,
+        changes: void.changes.then(to, &moved, |o| o),
+        body: moved,
     };
     if clear && !filled {
         return Ok(open);
@@ -4652,12 +4668,22 @@ fn opened_void(
 /// rim to rim. So the box of the two mouths, being convex, holds the strips and what they bound. A
 /// plane, or a cylinder the part is inside of, is left once by a ruling going out, so the
 /// strips, and with them the run, lie outside it.
+///
+/// A ball's run has no rulings: it is what of the ball lies past the mouth's surface, no farther
+/// off it than `h`, the lesser of `out` and the ball's end ([`ball_past`]). The solid under the
+/// surface is convex, and the ball's centre lies in it or `d` outside it, a zone at most. Move a
+/// point of the run by `d` towards the centre. If that crosses the surface, it does so in the ball,
+/// so in the mouth. If not, the point is now `r - d` from the centre at most, and so its nearest
+/// place on the surface from the centre's: that place is within `r` of the centre, in the mouth
+/// too, and within `d` of the nearest place of the point not moved. So the run keeps within
+/// `h + d` of the mouth: `h` and a zone, and a second zone is for where the mouth's rim is drawn.
 fn run_boxes(
     void: &Brep,
     from: &Changes,
     moved: &Brep,
     to: &Changes,
     mouths: &[FaceId],
+    out: f64,
 ) -> Option<Vec<(FaceId, Extent3d)>> {
     mouths
         .iter()
@@ -4677,6 +4703,13 @@ fn run_boxes(
                 })?,
             };
             let old = void.face(m)?;
+            if let Some(past) = ball_past(void, m) {
+                let height = if past <= 2.0 * out { past } else { out };
+                let held = old
+                    .bounding_box()?
+                    .expanded(height + 2.0 * void.resolution().zone().mm());
+                return Some((on, held?));
+            }
             let mut now = to.faces.kept(m).into_iter().filter_map(|f| moved.face(f));
             let (Some(new), None) = (now.next(), now.next()) else {
                 return None;
@@ -4722,6 +4755,72 @@ fn run_boxes(
             Some((on, old.bounding_box()?.union(new.bounding_box()?)))
         })
         .collect()
+}
+
+/// How far past the mouth `m` of `void` the one ball round it goes, at most: its whole rim is that
+/// ball's, and the ball's centre is proved on the void's side of the mouth, a plane or a cylinder
+/// the void is inside of, or within the zone past it. `None` for any other mouth, and where the
+/// numbers do not tell it (a cylinder's origin far down its axis).
+fn ball_past(void: &Brep, m: FaceId) -> Option<f64> {
+    let mouth = void.face(m)?;
+    let mut ball: Option<(Point3, f64)> = None;
+    for u in mouth.uses() {
+        for f in u.edge().fins().map(|f| f.face).filter(|&f| f != m) {
+            let Surface::Sphere(s) = void.face(f)?.surface() else {
+                return None;
+            };
+            let is = (s.frame().origin(), s.radius().mm());
+            if *ball.get_or_insert(is) != is {
+                return None;
+            }
+        }
+    }
+    let (centre, r) = ball?;
+    let up = match mouth.surface() {
+        Surface::Plane(_) => {
+            let p = scx_bodyq::outward_plane(void, m).ok()?;
+            over_plane(centre, p.point, p.outward)
+        }
+        Surface::Cylinder(_) => {
+            let c = scx_bodyq::cylinder_face(void, m).ok()?;
+            if !c.material_toward_axis {
+                return None;
+            }
+            over_cylinder(centre, c.axis_point, c.axis, c.radius.mm())
+        }
+        _ => return None,
+    };
+    let past = (up + Ivl::from(r)).hi;
+    (up.hi <= void.resolution().zone().mm() && past.is_finite()).then_some(past)
+}
+
+/// The way from `b` to `a`, enclosed.
+fn from_to(b: Point3, a: Point3) -> [Ivl; 3] {
+    [(a.x, b.x), (a.y, b.y), (a.z, b.z)].map(|(a, b)| Ivl::difference(a, b))
+}
+
+fn squares([x, y, z]: [Ivl; 3]) -> Ivl {
+    x.square() + y.square() + z.square()
+}
+
+/// How far `p` stands off the plane through `on` on the side `n` points to, enclosed, whatever
+/// rounding left of `n`'s length.
+fn over_plane(p: Point3, on: Point3, n: Vec3) -> Ivl {
+    let ([x, y, z], n) = (from_to(on, p), [n.x, n.y, n.z].map(Ivl::from));
+    (x * n[0] + y * n[1] + z * n[2]) / squares(n).sqrt()
+}
+
+/// How far `p` stands outside the cylinder of radius `r` about the axis through `on` along `z`,
+/// enclosed, as [`over_plane`]. The axis may be given from a point of it far off: the enclosure is then
+/// wide, where one rounded difference would only be wrong.
+fn over_cylinder(p: Point3, on: Point3, z: Vec3, r: f64) -> Ivl {
+    let ([a, b, c], z) = (from_to(on, p), [z.x, z.y, z.z].map(Ivl::from));
+    let across = [
+        b * z[2] - c * z[1],
+        c * z[0] - a * z[2],
+        a * z[1] - b * z[0],
+    ];
+    (squares(across) / squares(z)).sqrt() - Ivl::from(r)
 }
 
 /// The mouths of the voids `void` = `without \ body` (`c` its changes) of the cuts whose faces in
@@ -6099,6 +6198,26 @@ mod tests {
             _ => false,
         });
         end.unwrap().loops().next().unwrap()
+    }
+
+    /// A ball beside a cylinder whose axis is given from a point ever farther down it (row PF9820, review
+    /// 1325O): the true height, 0.00129 to 1e-7, is always held. Rounded, it read 0.00111 from 1.5 * 2^41.
+    #[test]
+    fn a_ball_s_height_over_a_cylinder_is_held_wherever_its_axis_is_given_from() {
+        let z = Frame::new(Point3::ORIGIN, Vec3::new(1.0, 32.0, 0.0), Vec3::Z);
+        let z = Vec3::from(z.unwrap().z());
+        let centre = Point3::new(10.004_571_469_658_575, 0.0, 0.0);
+        let home = over_cylinder(centre, Point3::ORIGIN, z, 10.0) + Ivl::from(0.0016);
+        assert!(home.hi - home.lo < 1e-13, "{home:?}");
+        assert!((home.mid() - 0.00129).abs() < 1e-7, "{home:?}");
+        for k in [1.0, 1024.0, 1_073_741_824.0, 3_298_534_883_328.0] {
+            let far = Point3::new(k, 32.0 * k, 0.0);
+            let h = over_cylinder(centre, far, z, 10.0) + Ivl::from(0.0016);
+            // the stored axis is a rounded one, so its line passes the origin by up to k * 32 * 2^-53
+            let off = k * 32.0 * f64::EPSILON;
+            assert!(h.lo <= home.hi + off && h.hi >= home.lo - off, "{k}: {h:?}");
+            assert!(h.hi >= 0.00128, "{k}: {h:?}");
+        }
     }
 
     /// Mouths of straight prisms with one corner on one line, 3 up it, are not two cuts, and 3 across it they are,

@@ -172045,3 +172045,11 @@ A block with a cylinder standing out past its side, the arc and the chord of the
 - slow-downs: with an end at 0 or tiny, a sum takes 39 to 49, a product 106 to 116 (`// perf:` in the code).
 - Tests: `checked_matches_separate_rounding_at_the_widening_cutoff`.
 - pin: not compared; no operation or route changes. sampled: none. retries: none.
+
+## PF9820 as built (2026-12-26), slice 2: a ball that hardly opens in its side
+- Was: a lid edge rounded over a ball that touches the side, or stands past it by less than the void is run out, refused `Kept` with `Mouth`: the mouth moved out has no wall to meet.
+- Now such a ball's mouth is taken away and its void is the whole ball, out to its own far side. This is done up to two runs (1.28e-3 mm), for two reasons. Up to one run nothing of the ball is left at the moved mouth, so there is no wall to trim. Between one run and two there is one, but a sliver; taking the ball whole goes at most one run farther and leaves none. Past two runs the mouth moves as before.
+- How far the ball stands past its mouth (`ball_past`) is read once, in intervals from the stored frame and centre, for a plane and for a cylinder the void is inside of. Its upper end alone serves, for the centre's place, for the choice and for the run's box. Where a cylinder's axis is given from a point so far down it that this does not tell, the mouth moves as before and the Booleans clear the run.
+- The run's box is the mouth's own, grown by that height and two zones (the argument is at `run_boxes`), so clear air needs no Boolean.
+- Left: a block beside a shaft that stands within the ball's own sphere (9e-4 off the wall, the ball 1e-3 past it) is refused by name, `Kept` with `Delete(MeetsOtherFaces)`: the pocket is not filled before the blend, so no run is reached. Beside a flat side the same is built.
+- Tests: scx-blend `ball_under_round.rs` (touching and hardly open; a wall 3e-4 and 9e-4 off a flat side; a block 8.15e-4 and 9e-4 off a shaft, between one run and two), `keep_features` `a_ball_s_height_over_a_cylinder_is_held_wherever_its_axis_is_given_from`. sampled: none new. retries: none. slow-downs: not measured. docs/12: `round-over-a-ball-that-touches-its-side-refused`.

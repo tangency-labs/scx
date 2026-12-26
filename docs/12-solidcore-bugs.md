@@ -9192,3 +9192,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (0b976da3bc, every fix on, run): builds -0.1, 0.03 and 0.07; refuses 1e-6 short of the point, at it and to 0.104 (`Unsound`, 2 to 5 check failures), and 0.15, 0.3 and 1 (`ReachUncertified`).
 - scx: builds to the point (9e-6 short of it too), at it and past it, Full clean. In one move it refuses this part 7e-6 short of the point, 7e-6 and 9e-6 past it, and 0.2 past it.
 - Evidence: crates/scx-offset/tests/direct/vanish.rs. Row: PF9880.
+
+### `round-over-a-ball-that-touches-its-side-refused`
+
+**A lid edge is not rounded where a ball pocket just touches the side below it.**
+
+- Input: a block 20 x 19.7 x 20 less a ball of 0.08 whose centre is 0.08 behind the side, 0.8 under the lid; the lid's edge over it rounded 1. Also 0.9 under the lid with a round of 1.2, and a ball of 0.3.
+- Truth: 7875.705927905 for the first, the rounded block less the ball's part in it, by the discs' closed areas.
+- solidcore (e5dbdcde30, every fix on, run): `TooLarge`, `BreaksThrough`, below 0.79; a round of 1 on the plain block with the ball taken out after it builds, and has that volume. With the ball's centre on the side it builds either way.
+- scx: builds both ways, Full clean.
+- Row: PF9820. Evidence: crates/scx-blend/tests/ball_under_round.rs.
