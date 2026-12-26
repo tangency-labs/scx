@@ -4264,7 +4264,7 @@ fn feet_in_turns(
     let mut alone_kept: Vec<(crate::outline::KeptPick, BlendAsk)> = Vec::new();
     for ask in asks {
         for &e in &ask.edges {
-            let foot = crate::outline::foot_beside(body, ask, e, &mut budget, cx.stop)?;
+            let foot = crate::outline::foot_beside(body, ask, (e, &[]), &mut budget, cx.stop)?;
             let Some(foot) = foot.filter(|f| !f.slanted && !f.outer) else {
                 continue;
             };

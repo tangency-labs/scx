@@ -171167,3 +171167,42 @@ Left as it was: a rational curve (its stored numerators `w P` do not move exactl
 - Tests: scx-blend `stacked_splines.rs`; `edit.rs` and `geom.rs` hold the narrower bound against the distance of two continuations. sampled: none new. retries: none.
 - slow-downs: `extended_within_over` builds up to three continuations for one bound, once a cut on a net run on past its end (`perf:` there); a closed net is unrolled again for an
   edge on it that no other reading has a line for (`perf:` in `leave/iso.rs`). Neither is measured.
+
+## PF9129 and PF9256 as built (2026-12-25): a round keeps its far edge between curved ends, and one rolled past always says so
+
+A round wider than the side beside it, asked to keep that side's far edge (`EdgeOverflow::KeepEdges`, the default), rolled past it and said
+nothing where the edge's ends are curved (row PF9129) or where a side goes on past the edge's end (row PF9256; kept since row PF9187).
+
+- `outline/open_ends.rs`: the kept round's strip runs on past an end that is a plane or a hollow curved face facing out along the
+  edge, into clear air, and the end face cuts it. An end that bulges, one that turns out past the edge, and a strip another face stands in are left to
+  the other routes.
+- Facing out is proved on the face's own surface, stored or a net, by one rule (`Past::within`): nothing is read as the cylinder it may be, so the
+  promotion switch does not enter. Each piece of a face has its normals within a quarter turn of the way along the edge, or is `e` past that. Then the part's outline in
+  the section square to the edge moves out there, square to itself, by no more than the piece's reach along the edge times `tan e`. The sum, over all
+  the pieces of all the faces the strip meets at one end (256 at most, counted before one is read), rounded outward, is to be within the approximation tolerance.
+  What is bounded is how thick, across the edge, the material is that the blend takes from a second stretch of a line; that stretch may be as long as the face.
+  At a sharp corner of the outline the corner moves farther than its sides: a piece that lets lines back counts `1 / sin phi` times over where it meets one as near
+  square to the edge, their outward normals `phi` apart and more than a quarter turn. An upright bite of 10 whose wall turns back 5e-8 beside the edge keeps it, one that turns back 5e-4 does not.
+- A plane that a curved end face meets along an edge makes no such corner where that edge stands at one place along the sweep. That is told
+  by the numbers the face is written with (`stands`): the poles of the rows the edge runs over, the axis of a cylinder, have nothing at all along
+  the sweep. No width is let by, since an edge that travels 1.6e-7 along it can go 149e-6 across. What leans by a rounding is a corner.
+- A piece's reach is its certified range along the edge as the surface is written, so far from the origin it is never read as less than it is. Where a place along the edge is not read to half the zone (some 7e8 mm out) the route declines.
+- All of a face is read (`Cover`), both to find the faces in the strip's way and to tell where they stand: what its uv box takes off at the cut of a closed net or past
+  an open end, and what its edges' and vertices' records allow. The step a net may take at its cut is added to the sum. A face with no such range declines the route.
+- Whether an end bulges is read in the middle of its uv box. That proves nothing about the face; it only leaves an end to the other routes.
+- A slab 30 by 40 by 10, bites of radius 10 along the side's normal at both ends, round of 12: 614.188, the ball's section integrated over the slab's
+  width at each height. Rolled past, as before, it took 649.212.
+- `outline::feet_passed`, one place after the route is chosen, reads every round's far edges. A round asked to keep one and
+  taken past it carries `NotHonoured::EdgeRolledPast`. A far edge that is itself picked is passed over there and hides none past the other face (a step
+  0.5 high before a wall, both its edges picked, which PF9073 builds). Keeping stays a preference, never a refusal; `RollPast` says nothing.
+- `used_up` does not take a top whole for a round asked to keep an edge the top reaches.
+- Beside a side the edge runs on into smoothly the round keeps the edge and ends square (row PF9187), so this route is not asked there.
+- Rolled past with the warning, not kept, on nets alone: ball bites, conical bites and bores that lean. The bound above does not come within the
+  tolerance in 256 pieces: it adds up pieces no one line crosses together. The same bites stored keep the edge.
+- With promotion off, nets of upright bites keep the edge as with it on. Where the edge is not kept beside a curved net, no other route builds the round then
+  and it is refused (`Unrolled`), as a round asked to roll past is.
+- Test change: `cylinder_end_overflow`'s two rounds past a cylindrical end held the pin's rolled-past volumes under the default; they ask for `RollPast`
+  now, those volumes unchanged, and hold the kept ones beside them (4969.920628 for 4939.110365, 6065.052929 for 6004.704404 at 12, each the closed form
+  of the kept section). `net_walls_sized`: a net end face bowed in by 1e-4 to 0.2 is a hollow end, and the edge is kept there. `cylinder_end_overflow`'s rounds past a conical and a toroidal end hold both forms the same way. `consumed` and `sc_corner_rounds`: a round wider than both its
+  faces says that it rolls past. New in `kept_far_edge.rs`: bitten ends, bites that turn back beside the edge under both
+  promotion settings, a step before a wall, a side that goes on.
