@@ -40,14 +40,14 @@ use scx_nurbs::{Approach, NurbsCurve};
 
 use super::build::Plan;
 use super::error::{LoftDefect, LoftError, LoftRefusal};
-use super::slab::{HALVINGS, inside};
+use super::slab::{HALVINGS, around_for};
 use super::touches::{Meets, meets};
 
 /// Refuses the solid loft `plan` where its sections show its wall back on a cap
 /// ([`LoftRefusal::BackOnCap`]) or on itself ([`LoftRefusal::SectionsMeet`]); the
 /// [module](self) has the rules. `folds` lists for each section the later ones it is not read
-/// against ([`Loft::folds`](super::Loft::folds)). Each pair of sections charges one unit, and
-/// one more for each span read.
+/// against ([`Loft::folds`](super::Loft::folds)). Each pair of sections charges one unit, one
+/// more for each span read, and one for each control point a winding reads.
 // perf: each section's curve split in Bezier spans once, and each two sections' boxes compared
 // once, grown by the zone before: sections squared. Where the boxes meet, the one's control points' heights over the other's
 // plane are read, and roots sought on a span that reaches it; at each place found the height is
@@ -129,7 +129,7 @@ pub(super) fn lies_back(
                 } else if end
                     && on.near(p, zone)
                     && let Some((p, off)) = on.holds(over(c, t), zone)
-                    && inside(other, p, on.n, zone + off)
+                    && inside(other, (p, on.n), zone + off, budget, stop)?
                 {
                     return Err(LoftError::Refused(LoftRefusal::BackOnCap {
                         section: k,
@@ -140,7 +140,7 @@ pub(super) fn lies_back(
         }
     }
     if let ([Some(a), .., Some(b)], [c, .., d]) = (&planes[..], &wires[..])
-        && caps_cross([(a, c), (b, d)], passes, zone)
+        && caps_cross([(a, c), (b, d)], passes, zone, budget, stop)?
     {
         return Err(LoftError::Refused(LoftRefusal::BackOnCap {
             section: count - 1,
@@ -155,30 +155,61 @@ pub(super) fn lies_back(
 /// the line the planes share, each cap begins and ends at some of them, so between two
 /// neighbours it is inside all the way or nowhere, and the middle is read. A side both have on
 /// that line is on both outlines, not inside.
+///
+/// Charges one unit for each place, and each winding for what it reads ([`inside`]).
 // perf: nothing for ends that do not reach each other's planes; else two windings for each
-// stretch between two places the outlines pass at (issue #639).
+// stretch between two places the outlines pass at (issue #639): places times control points.
 fn caps_cross(
     [(a, c), (b, d)]: [(&CapPlane, &NurbsCurve<3>); 2],
     mut passes: Vec<Point3>,
     zone: f64,
-) -> bool {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LoftError> {
+    budget
+        .charge(passes.len() as u64)
+        .map_err(LoftError::Exhausted)?;
     let along = a.n.cross(b.n);
     passes.sort_by(|p, q| {
         let [p, q] = [p, q].map(|&p| (p - a.at).dot(along));
         p.total_cmp(&q)
     });
-    let within = |on: &CapPlane, outline: &NurbsCurve<3>, p: Point3| {
-        on.holds(p.to_array().map(Ivl::from), zone)
-            .is_some_and(|(p, off)| inside(outline, p, on.n, zone + off))
+    let mut within = |on: &CapPlane, outline: &NurbsCurve<3>, p: Point3| {
+        let held = on.holds(p.to_array().map(Ivl::from), zone);
+        held.map_or(Ok(false), |(p, off)| {
+            inside(outline, (p, on.n), zone + off, budget, stop)
+        })
     };
-    passes.windows(2).any(|w| {
-        let &[p, q] = w else { return false };
+    for w in passes.windows(2) {
+        stop.check().map_err(LoftError::Stopped)?;
+        let &[p, q] = w else { continue };
         // A place between two nearer than this is within the zone of one of them.
-        p.distance(q) > 2.0 * zone && {
-            let mid = p + (q - p) * 0.5;
-            within(a, c, mid) && within(b, d, mid)
+        if p.distance(q) <= 2.0 * zone {
+            continue;
         }
-    })
+        let mid = p + (q - p) * 0.5;
+        if within(a, c, mid)? && within(b, d, mid)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `p`, a point of the plane of unit normal `n` that holds the closed curve `outline`, is
+/// proved inside it and farther than `zone` from it ([`slab::inside`](super::slab::inside)). Each
+/// piece of the outline the winding reads polls `stop` and charges its control points first.
+fn inside(
+    outline: &NurbsCurve<3>,
+    (p, n): (Point3, Vec3),
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LoftError> {
+    let mut spend = |points: usize| {
+        stop.check().map_err(LoftError::Stopped)?;
+        budget.charge(points as u64).map_err(LoftError::Exhausted)
+    };
+    Ok(around_for(outline, p, n, zone, &mut spend)? == Some(true))
 }
 
 /// A section's plane as its own curve holds it: through a point of the curve, not through its
@@ -275,6 +306,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::float_cmp)]
 
     use super::*;
+    use scx_num::fmath;
     use scx_nurbs::KnotVector;
 
     const ZONE: f64 = 1e-5;
@@ -315,7 +347,10 @@ mod tests {
         CapPlane::new(&cap, up)
             .unwrap()
             .holds(over(c, t), ZONE)
-            .is_some_and(|(p, off)| inside(&cap, p, up, ZONE + off))
+            .is_some_and(|(p, off)| {
+                let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+                inside(&cap, (p, up), ZONE + off, budget, stop).unwrap()
+            })
     }
 
     /// Heights of 1e10 to 1e11 that cancel to a least one of 1.03e-5, past the zone:
@@ -350,5 +385,112 @@ mod tests {
         assert!(apart_at(&c).hi > ZONE);
         assert!(apart_at(&arch([9.5e-6; 3])).hi <= ZONE, "near");
         assert!(apart_at(&arch([1.05e-5; 3])).lo > ZONE, "separated");
+    }
+
+    /// The ends of a loft that are one comb twice, the second turned 40 degrees about the line
+    /// `y = hinge`: a bar with `teeth` pointed teeth, whose tips are on `y = 0` at x = 0, 1, and so
+    /// on, and whose gaps are 1 deep. With them the places the outlines pass each other's planes
+    /// at, as [`lies_back`] finds them.
+    fn combs(teeth: u32, hinge: f64) -> ([(CapPlane, NurbsCurve<3>); 2], Vec<Point3>) {
+        let mut at = vec![[0.0, -3.0], [f64::from(teeth), -3.0]];
+        for i in (1..=teeth).rev() {
+            at.extend([[f64::from(i), 0.0], [f64::from(i) - 0.5, -1.0]]);
+        }
+        at.extend([[0.0, 0.0], [0.0, -3.0]]);
+        let ends = [0.0_f64, 40.0].map(|turned| {
+            let (sin, cos) = fmath::sin_cos(turned.to_radians());
+            let on = |&[x, y]: &[f64; 2]| [x, hinge + (y - hinge) * cos, (y - hinge) * sin];
+            let last = at.len() - 1;
+            let mut knots = vec![0.0];
+            knots.extend((0..=last).map(|i| i as f64 / last as f64));
+            knots.push(1.0);
+            let knots = KnotVector::new(1, knots).unwrap();
+            let c = NurbsCurve::new(knots, at.iter().map(on).collect(), None).unwrap();
+            let plane = CapPlane::new(&c, Vec3::new(0.0, -sin, cos)).unwrap();
+            (plane, c)
+        });
+        let [(a, c), (b, d)] = &ends;
+        let mut passes = Vec::new();
+        for (row, on) in [(c, b), (d, a)] {
+            let places = meets(&Meets::new(row), (on.at, on.n), ZONE + on.slack);
+            let points = places.into_iter().filter_map(|t| super::at(row, t));
+            passes.extend(points.filter(|&p| on.near(p, ZONE)));
+        }
+        (ends, passes)
+    }
+
+    /// The combs' search with `limit` units, and what it charged.
+    fn searched(
+        (ends, passes): &([(CapPlane, NurbsCurve<3>); 2], Vec<Point3>),
+        limit: u64,
+        stop: &Stop,
+    ) -> (Result<bool, LoftError>, u64) {
+        let budget = &mut Budget::new(limit);
+        let ends = ends.each_ref().map(|(on, c)| (on, c));
+        let found = caps_cross(ends, passes.clone(), ZONE, budget, stop);
+        (found, budget.used())
+    }
+
+    /// Two combs that touch at the tips of their teeth and cross nowhere take a winding for each
+    /// gap, over the whole outline: teeth squared. All of it is charged, and the search ends where
+    /// the work runs out or the stop is set, with that as its answer. Hinged through the teeth
+    /// they cross, and the first tooth shows it.
+    #[test]
+    fn combs_that_touch_at_their_tips_are_searched_within_the_work_given() {
+        let go = Stop::new();
+        for teeth in [8, 64] {
+            let tips = combs(teeth, 0.0);
+            let outline = tips.0[0].1.points().len() as u64;
+            let (found, all) = searched(&tips, u64::MAX, &go);
+            assert!(!found.unwrap());
+            assert!(all >= u64::from(teeth) * outline, "{teeth}: {all}");
+            assert!(!searched(&tips, all, &go).0.unwrap());
+            for limit in [0, 1, all / 2, all - 1] {
+                let (found, used) = searched(&tips, limit, &go);
+                let Err(LoftError::Exhausted(e)) = found else {
+                    panic!("{teeth} teeth, {limit} of {all}: {found:?}");
+                };
+                assert_eq!(e.limit, limit);
+                // over by one reading of an outline or of the places at most
+                assert!(used <= limit + outline.max(tips.1.len() as u64));
+            }
+            let stopped = Stop::new();
+            stopped.set();
+            let (found, used) = searched(&tips, u64::MAX, &stopped);
+            assert!(matches!(found, Err(LoftError::Stopped(_))), "{found:?}");
+            assert_eq!(used, tips.1.len() as u64, "no outline is read");
+
+            let (found, first) = searched(&combs(teeth, -0.5), u64::MAX, &go);
+            assert!(found.unwrap());
+            assert!(first < all, "{first} of {all}");
+        }
+    }
+
+    /// A stop set while an outline is being read ends that reading at its next piece.
+    #[test]
+    fn a_stop_during_a_winding_ends_it() {
+        let ([(on, c), _], _) = combs(64, 0.0);
+        let stop = Stop::new();
+        let mut pieces = 0;
+        let mut spend = |_| {
+            pieces += 1;
+            if pieces == 3 {
+                stop.set();
+            }
+            stop.check()
+        };
+        let p = Point3::new(31.5, -2.0, 0.0);
+        assert!(around_for(&c, p, on.n, ZONE, &mut spend).is_err());
+        assert_eq!(pieces, 3);
+        let mut whole = 0;
+        let mut count = |_| {
+            whole += 1;
+            Ok::<(), LoftError>(())
+        };
+        assert_eq!(
+            around_for(&c, p, on.n, ZONE, &mut count).unwrap(),
+            Some(true)
+        );
+        assert!(whole > 3, "{whole}");
     }
 }

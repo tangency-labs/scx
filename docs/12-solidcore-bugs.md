@@ -1977,6 +1977,7 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore: builds both; the bodies' volumes are the same as scx built before, and its check (SMLib's) reports them invalid.
 - scx: refused by name before any body is made, `LoftRefusal::BackOnCap` for (a) and `LoftRefusal::SectionsMeet` for (b) (`sc_b13::loft`, row `PF3287`). A sweep asked for with its folds keeps them at the bends it marks (`Loft::with_folds`). It built both too until then, and its Full check failed them (`FacesCross`, `EdgesOverlap`; `CurveShape`).
 - scx (issue #639): two end sections of one width whose planes cross inside both were still built, with one end face through the other: two 10 x 10 squares, the second centred 1 over the first and tilted 45 degrees, gave a closed body of 85.355339059 that failed the Full check (`FacesCross`, `LoopsCross`). Each outline meets the other's plane on the other's outline only, not inside it. The line the two planes share is now read between those points as well, and the loft is refused `BackOnCap`. `scx-make loft_ends_cross` holds it, with the wedge of two squares that share a side at its volume.
+- The pin at 0b976da3bc on those two squares: built at every height tried (42.677669530 at 0.5, 85.355339059 at 1, 290.208152802 at 3.4), and `CheckLevel::All` reports nothing. With the second square 8 wide instead of 10 it returns the volume -77.307960518.
 - Seen: current pin.
 
 ### `loft-to-point-spaced-by-centres`
