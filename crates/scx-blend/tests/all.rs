@@ -27,6 +27,7 @@ mod bands_rolled_off;
 mod basin_walls;
 mod bend_ends;
 mod between_faces;
+mod between_faces_beside;
 mod bevel_split_ends;
 mod blend_end_over_two_faces;
 mod blob_rim_knots;

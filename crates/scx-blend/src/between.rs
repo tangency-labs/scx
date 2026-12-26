@@ -174,6 +174,10 @@ struct Gap {
 /// within `cx.doc`'s resolution. Asks that name the same two sides, in either order, are for one
 /// gap; gaps are filled one after another in the order they are first asked.
 ///
+/// "Between" is the gap between two walls that stand apart, each a straight boss wall. It is not
+/// the round along the edge two faces share: [`blend`](crate::blend) makes that one, and sides
+/// that share an edge are refused here ([`BetweenError::SharedEdge`]).
+///
 /// # Errors
 ///
 /// A [`BetweenError`], `body` as it was:
@@ -209,6 +213,7 @@ fn filled_all(
     let mut at = body.clone();
     let mut changes: Option<Changes> = None;
     let mut made: Vec<MadeBetween> = Vec::new();
+    let mut warnings: Vec<Warning> = Vec::new();
     for gap in gaps {
         cx.stop.check()?;
         // the sides as the gaps filled before left them
@@ -233,8 +238,12 @@ fn filled_all(
             Some(before) => before.then(filled.changes, &filled.body, |o| o),
         });
         at = filled.body;
+        warnings.extend(filled.warnings);
     }
-    let report = reported(&at, budget.used());
+    let mut report = reported(&at, budget.used());
+    report.warnings.append(&mut warnings);
+    report.warnings.sort();
+    report.warnings.dedup();
     Ok(BlendedBetween {
         done: Done::new(at, changes.unwrap_or_default(), report),
         made,
@@ -393,6 +402,8 @@ struct Filled {
     body: Brep,
     changes: Changes,
     made: Vec<MadeBetween>,
+    /// What the union warned of: a feature it left out, a touch it did not join.
+    warnings: Vec<Warning>,
 }
 
 /// The gap between `sides` (of `body`, ascending) filled between the rounds `gap` asks.
@@ -502,6 +513,7 @@ fn fill_as_asked(
         // the filling's faces stand for nothing of the body
         changes: operand_origins(united.changes, |_| vec![Origin::Free]),
         made,
+        warnings: united.report.warnings,
     })
 }
 
@@ -620,7 +632,8 @@ fn balls(
     // two large balls meet again beyond the smaller wall
     let mut feet = f.feet.iter().zip(&b.feet);
     if feet.any(|(p, q)| (*p - *q).length() <= LEAST_ZONES * zone) {
-        return Err(BetweenError::TooLarge { ask: front });
+        let ask = if b.radius > f.radius { behind } else { front };
+        return Err(BetweenError::TooLarge { ask });
     }
     Ok([f, b])
 }

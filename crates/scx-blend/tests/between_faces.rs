@@ -89,18 +89,18 @@ fn section_filling([a, b]: [f64; 2], d: f64, balls: [f64; 2], span: [f64; 2]) ->
 }
 
 /// A plate with its top at z = 0.
-fn plate() -> Brep {
+pub(crate) fn plate() -> Brep {
     block([-60.0, -60.0, -10.0], [100.0, 60.0, 0.0])
 }
 
 /// The plate and two bosses on it, the first at the origin, the second at `(d, 0)`.
-fn bosses(r: [f64; 2], d: f64, h: [f64; 2]) -> Brep {
+pub(crate) fn bosses(r: [f64; 2], d: f64, h: [f64; 2]) -> Brep {
     let one = union(&plate(), &cylinder([0.0; 3], UP, r[0], h[0]));
     union(&one, &cylinder([d, 0.0, 0.0], UP, r[1], h[1]))
 }
 
 /// The cylinder faces of radius `r` about the vertical line through `(x, y)`.
-fn walls(b: &Brep, [x, y]: [f64; 2], r: f64) -> Vec<FaceId> {
+pub(crate) fn walls(b: &Brep, [x, y]: [f64; 2], r: f64) -> Vec<FaceId> {
     b.faces()
         .filter(|f| {
             let Surface::Cylinder(c) = f.surface() else {
@@ -113,7 +113,7 @@ fn walls(b: &Brep, [x, y]: [f64; 2], r: f64) -> Vec<FaceId> {
         .collect()
 }
 
-fn ask(sides: [Vec<FaceId>; 2], r: f64) -> BetweenAsk {
+pub(crate) fn ask(sides: [Vec<FaceId>; 2], r: f64) -> BetweenAsk {
     BetweenAsk {
         sides,
         size: Size::Radius(mm(r)),
@@ -122,7 +122,7 @@ fn ask(sides: [Vec<FaceId>; 2], r: f64) -> BetweenAsk {
     }
 }
 
-fn ask_near(sides: [Vec<FaceId>; 2], r: f64, near: Point3) -> BetweenAsk {
+pub(crate) fn ask_near(sides: [Vec<FaceId>; 2], r: f64, near: Point3) -> BetweenAsk {
     BetweenAsk {
         near: Some(near),
         ..ask(sides, r)
@@ -137,7 +137,7 @@ fn both(sides: &[Vec<FaceId>; 2], front: f64, back: f64) -> Vec<BetweenAsk> {
     ]
 }
 
-fn run(b: &Brep, asks: &[BetweenAsk]) -> Result<BlendedBetween, BetweenError> {
+pub(crate) fn run(b: &Brep, asks: &[BetweenAsk]) -> Result<BlendedBetween, BetweenError> {
     with_cx(|cx| blend_between(b, asks, cx))
 }
 
@@ -176,7 +176,7 @@ fn tangent_to_both(b: &Brep, m: &MadeBetween, r: f64, what: &str) {
 }
 
 /// `b` moved by `map`, its entities under their names.
-fn moved(b: &Brep, map: &Affine) -> Brep {
+pub(crate) fn moved(b: &Brep, map: &Affine) -> Brep {
     let (doc, mut draft) = (Document::default(), b.clone().into_draft());
     draft.transform(map, &doc).unwrap();
     draft.finish(&doc).map_err(|u| u.cause).unwrap().0
