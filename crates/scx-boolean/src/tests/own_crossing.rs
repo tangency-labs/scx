@@ -619,3 +619,110 @@ fn a_seam_dipping_past_the_reach_is_not_let_in_by_coarse_parameters() {
     }
     assert!(read.is_empty(), "{read:?}");
 }
+
+/// Where the wall of `tilted` meets the seam of `up`, told from the seam's start, with the seam's line
+/// written from 0, 5 and 16 before it; `up` is the second operand where `second`.
+fn read_from_afar(up: &Brep, tilted: &Rod, second: bool) -> Vec<Option<Vec<f64>>> {
+    [0.0, 5.0, 16.0]
+        .into_iter()
+        .map(|by| {
+            let up = seams_from_afar(up, by).unwrap();
+            let seam = ruling(&up, |s| matches!(s, Surface::Cylinder(_)));
+            let (a, b, side) = if second {
+                (&tilted.body, &up, Side::B)
+            } else {
+                (&up, &tilted.body, Side::A)
+            };
+            let ops = Operands { a, b };
+            let pairs = face_pairs(ops, &Stop::new()).unwrap();
+            let mut budget = Budget::unlimited();
+            let got = OwnCrossings::of(ops, &pairs, true, &mut budget, &Stop::new()).unwrap();
+            let ts = got.pierced(side, seam, tilted.wall)?;
+            Some(ts.iter().map(|t| t - by).collect())
+        })
+        .collect()
+}
+
+/// A rod of radius 2 from `o` along `z`, its seam towards `x`.
+fn thin_rod(o: [f64; 3], z: Vec3, x: Vec3, h: f64) -> Rod {
+    let frame = Frame::new(pt(o), z, x).unwrap();
+    let two = Length::from_mm(2.0);
+    let made = cylinder(&frame, two, Length::from_mm(h), &Document::default()).unwrap();
+    Rod {
+        wall: made.faces.wall,
+        caps: [(0.0, made.faces.bottom), (h, made.faces.top)],
+        body: made.body,
+    }
+}
+
+/// Two rods of radius 2 through one point, their axes 0.008 apart in direction, the upright one's seam
+/// `x` to the side of their common normal: it crosses the other's wall at heights of `x (c - 1) / s` and
+/// `x (c + 1) / s`, and the section stays by it all the way between. The upright one starts half way
+/// between the two, so the nearer crossing is the end, and rounding alone says which that is: no
+/// answer, however the seam is written. 1e-6 lower the upper crossing is a place of its own, and 1e-6
+/// higher it is the end and the other is outside. With the leaning rod first the shared heights are its own,
+/// and start `x s / c` further down the seam.
+#[test]
+fn the_nearer_of_two_crossings_as_far_from_an_end_is_not_told_by_rounding() {
+    let (s, x) = (0.008_f64, 1.02e-5_f64);
+    let c = (1.0 - s * s).sqrt();
+    let leaning = thin_rod(
+        [-20.0 * s, 0.0, -20.0 * c],
+        Vec3::new(s, 0.0, c),
+        Vec3::new(1.0, 0.0, 0.0),
+        40.0,
+    );
+    let to_seam = Vec3::new(x, (4.0 - x * x).sqrt(), 0.0) / 2.0;
+    for (second, shift) in [(false, 0.0), (true, x * s / c)] {
+        for (off, inside) in [
+            (1e-15, false),
+            (-1e-15, false),
+            (-1e-6, true),
+            (1e-6, false),
+        ] {
+            let start = [0.0, 0.0, x * c / s + shift + off];
+            let up = thin_rod(start, Vec3::new(0.0, 0.0, 1.0), to_seam, 16.0);
+            for (i, got) in read_from_afar(&up.body, &leaning, second)
+                .iter()
+                .enumerate()
+            {
+                let at = format!("{second} {off:e} {i}: {got:?}");
+                if !inside {
+                    assert!(got.is_none(), "{at}");
+                    continue;
+                }
+                let Some([t]) = got.as_deref() else {
+                    panic!("{at}");
+                };
+                assert!((t - (x / s - shift - off)).abs() < 1e-9, "{at}");
+            }
+        }
+    }
+}
+
+/// Two rods of radius 2 square to each other, the upright one's seam 2.5e-6 inside the other's wall where
+/// it is deepest, and starting there but for a rounding: whether the deepest place is on the seam is
+/// not told, and the pair gets no answer however the seam is written. Started 1e-6 lower it is read, and
+/// crosses the wall `sqrt(d (4 - d))` above the deepest place.
+#[test]
+fn a_seam_starting_where_it_is_deepest_is_not_read_by_rounding() {
+    let d = 2.5e-6_f64;
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let level = thin_rod([-10.0, d, 0.0], Vec3::new(1.0, 0.0, 0.0), up, 20.0);
+    for second in [false, true] {
+        for off in [-1e-15, 1e-15, -1e-6] {
+            let rod = thin_rod([0.0, 0.0, off], up, Vec3::new(0.0, 1.0, 0.0), 16.0);
+            for (i, got) in read_from_afar(&rod.body, &level, second).iter().enumerate() {
+                let at = format!("{second} {off:e} {i}: {got:?}");
+                if off > -1e-9 {
+                    assert!(got.is_none(), "{at}");
+                    continue;
+                }
+                let Some([t]) = got.as_deref() else {
+                    panic!("{at}");
+                };
+                assert!((t - ((d * (4.0 - d)).sqrt() - off)).abs() < 1e-9, "{at}");
+            }
+        }
+    }
+}

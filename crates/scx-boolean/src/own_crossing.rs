@@ -1639,7 +1639,7 @@ impl<'a> Leaning<'a> {
                     return Ok(None);
                 }
                 let from = normal(wall, line.origin()).cross(common).length();
-                let by_node = from * wall.radius().mm() <= near_node;
+                let by_node = from * wall.radius().mm() <= near_node + haze;
                 // The closest point by an end within its own move: whether it is between the ends is not
                 // told, and must not decide how the seam is read.
                 let speed = line.direction().length();
