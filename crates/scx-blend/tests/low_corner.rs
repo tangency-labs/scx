@@ -15,13 +15,15 @@
     clippy::panic
 )]
 
+use std::collections::BTreeSet;
+
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, EdgeOverflow, InsertError, MadeBlend, Size,
-    blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, EdgeExtension, EdgeOverflow, InsertError, MadeBlend,
+    Size, SurfaceExtension, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::{Brep, Document, EdgeId, Entity};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -53,12 +55,15 @@ struct Part<'a> {
     pad: &'a [[f64; 2]],
     high: f64,
     turn: f64,
+    /// How far the turned part is moved.
+    by: [f64; 3],
 }
 
 impl Part<'_> {
     fn place(&self, p: [f64; 2], z: f64) -> Point3 {
         let (s, c) = fmath::sin_cos(self.turn);
-        Point3::new(c * p[0] - s * p[1], s * p[0] + c * p[1], z)
+        let [x, y, up] = self.by;
+        Point3::new(x + c * p[0] - s * p[1], y + s * p[0] + c * p[1], up + z)
     }
 
     fn prism(&self, outline: &[[f64; 2]], from: f64, to: f64) -> Brep {
@@ -71,7 +76,8 @@ impl Part<'_> {
             .collect();
         let region = Region::new(sides, vec![], Document::default().resolution()).unwrap();
         let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
-        let span = Span::new(Length::from_mm(from), Length::from_mm(to));
+        let up = self.by[2];
+        let span = Span::new(Length::from_mm(up + from), Length::from_mm(up + to));
         with(|cx| extrude(&region, &frame, span, cx).unwrap().body)
     }
 
@@ -126,8 +132,71 @@ impl Part<'_> {
         with(|cx| blend_with(&body, &asks, &opts, cx))
     }
 
+    /// The top edge from the pad's corner `k`.
+    fn top(&self, body: &Brep, k: usize) -> EdgeId {
+        let (a, b) = (self.pad[k], self.pad[(k + 1) % self.pad.len()]);
+        let mid = [f64::midpoint(a[0], b[0]), f64::midpoint(a[1], b[1])];
+        self.edge(body, mid, PLATE + self.high)
+    }
+
+    /// The upright at the pad's corner `k`.
+    fn upright(&self, body: &Brep, k: usize) -> EdgeId {
+        self.edge(body, self.pad[k], PLATE + self.high / 2.0)
+    }
+
+    /// Rounded by `picks`, an edge and its radius each, in that order, Full clean.
+    fn rounded(&self, body: &Brep, picks: &[(EdgeId, f64)], over: EdgeOverflow) -> Blended {
+        let asks: Vec<BlendAsk> = picks.iter().map(|&(e, r)| round(e, r)).collect();
+        let opts = BlendOptions {
+            edge_overflow: over,
+            ..BlendOptions::default()
+        };
+        let what = format!("{picks:?} {over:?}, turned {}", self.turn);
+        let done =
+            with(|cx| blend_with(body, &asks, &opts, cx)).unwrap_or_else(|e| panic!("{what}: {e}"));
+        full_clean(&done.done.body, &what);
+        done
+    }
+
+    /// The volume of the part whose pad is a column of its outline, 30 high and on nothing, rounded by
+    /// `tops` and `uprights` (a corner and a radius each) in one request and cut off below its top at
+    /// the pad's height.
+    fn clipped(&self, tops: &[(usize, f64)], uprights: &[(usize, f64)]) -> f64 {
+        let tall = 30.0;
+        let to = PLATE + self.high;
+        let column = self.prism(self.pad, to - tall, to);
+        let picks: Vec<(EdgeId, f64)> = tops
+            .iter()
+            .map(|&(k, r)| (self.top(&column, k), r))
+            .chain(
+                uprights
+                    .iter()
+                    .map(|&(k, r)| (self.edge(&column, self.pad[k], to - tall / 2.0), r)),
+            )
+            .collect();
+        let column = self.rounded(&column, &picks, PAST).done.body;
+        let slab = self.prism(self.pad, PLATE, to);
+        let cut = with(|cx| {
+            boolean(&column, &slab, BooleanOp::Intersect, cx)
+                .unwrap()
+                .body
+        });
+        4.0 * HALF * HALF * PLATE + volume_of(&cut)
+    }
+
     /// The volume by the integral over the height (module docs), a round `r` of all the picks.
     fn truth(&self, tops: &[usize], uprights: &[usize], r: f64, kept: bool) -> f64 {
+        self.truth_of(tops, uprights, (r, r), kept)
+    }
+
+    /// [`Part::truth`] with the uprights' radius `upright`, not under the tops' `r` by more than a hair.
+    fn truth_of(
+        &self,
+        tops: &[usize],
+        uprights: &[usize],
+        (r, upright): (f64, f64),
+        kept: bool,
+    ) -> f64 {
         let (n, high) = (self.pad.len(), self.high);
         let up = r - high;
         let back = if kept { (r * r - up * up).sqrt() } else { r };
@@ -155,7 +224,7 @@ impl Part<'_> {
                 .map(|&k| {
                     let (a, b): (Vec2, Vec2) = (dir(k + n - 1), dir(k));
                     let turn = fmath::atan2(a.cross(b), a.dot(b));
-                    let arc = r - inset;
+                    let arc = upright - inset;
                     arc * arc * (fmath::tan(turn / 2.0) - turn / 2.0)
                 })
                 .sum();
@@ -215,16 +284,43 @@ impl Part<'_> {
     }
 }
 
+fn round(e: EdgeId, r: f64) -> BlendAsk {
+    BlendAsk {
+        edges: vec![e],
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    }
+}
+
+/// The picks whose edge asked to be kept is not, as the warnings name them.
+fn passed(done: &Blended) -> BTreeSet<Entity> {
+    let past = WarningKind::PickNotHonoured {
+        why: NotHonoured::EdgeRolledPast,
+    };
+    let said = done.done.report.warnings.iter();
+    said.filter(|w| w.kind == past).map(|w| w.entity).collect()
+}
+
 /// Whether a warning says that an edge asked to be kept is not.
 fn warned(done: &Blended) -> bool {
-    done.done.report.warnings.iter().any(|w| {
-        matches!(
-            w.kind,
-            WarningKind::PickNotHonoured {
-                why: NotHonoured::EdgeRolledPast
-            }
-        )
-    })
+    !passed(done).is_empty()
+}
+
+/// The radius from which `r` on all three edges of a corner is kept on a wall of `high`, by the arc
+/// `r - c` it leaves on the top being `times` the length `sqrt(2 r t)`.
+fn switch(high: f64, times: f64) -> f64 {
+    let left = |r: f64| r - (r * r - (r - high) * (r - high)).sqrt();
+    let tol = Document::default().resolution().approx().mm();
+    let (mut lo, mut hi) = (high, 2.0 * high);
+    for _ in 0..60 {
+        let r = f64::midpoint(lo, hi);
+        if left(r) < times * (2.0 * r * tol).sqrt() {
+            lo = r;
+        } else {
+            hi = r;
+        }
+    }
+    hi
 }
 
 fn volume_of(out: &Brep) -> f64 {
@@ -250,6 +346,7 @@ const PAD: Part<'static> = Part {
     pad: &SQUARE,
     high: HIGH,
     turn: 0.0,
+    by: [0.0; 3],
 };
 
 /// The user's three edges: the top edges at `(15, 0, 14)` and `(0, 15, 14)` and the upright between.
@@ -368,22 +465,163 @@ fn three_chamfers_are_cut_by_the_plate() {
 fn the_least_kept_rounds() {
     for high in [1.0_f64, 2.0, 4.0, 10.0] {
         for over in [4.05, 5.0] {
-            let left = |r: f64| r - (r * r - (r - high) * (r - high)).sqrt();
-            let tol = Document::default().resolution().approx().mm();
-            let (mut lo, mut hi) = (high, 2.0 * high);
-            for _ in 0..60 {
-                let r = f64::midpoint(lo, hi);
-                if left(r) < over * (2.0 * r * tol).sqrt() {
-                    lo = r;
-                } else {
-                    hi = r;
-                }
-            }
+            let hi = switch(high, over);
             for turn in [0.0, 0.3, 1.1] {
                 let part = Part { high, turn, ..PAD };
                 part.right(&[1, 2], &[2], hi, KEEP, true);
                 part.right(&[0, 1, 2, 3], &[0, 1, 2, 3], hi, KEEP, true);
             }
+        }
+    }
+}
+
+/// Two tops a hair either side of the upright's radius, which is the switch's: the narrower alone would
+/// be kept and the wider alone not. One ball turns about an upright only between two rounds of one
+/// radius, so neither way round is kept, in either order of the picks. What builds rolls past, both tops
+/// named, with the corner a tall column gets; mostly the Boolean does not finish that corner, a patch
+/// tangent to the top, and the request is refused by the name of the rolled route, never of the kept
+/// one (`PF9830`). Two of the narrower are kept.
+#[test]
+fn tops_of_two_radii_at_an_upright_are_not_kept_whichever_is_wider() {
+    let up = 4.489_858_165_711_365;
+    let body = PAD.body();
+    let (a, b, u) = (PAD.top(&body, 1), PAD.top(&body, 2), PAD.upright(&body, 2));
+    let both = BTreeSet::from([Entity::Edge(a), Entity::Edge(b)]);
+    let opts = BlendOptions {
+        edge_overflow: KEEP,
+        ..BlendOptions::default()
+    };
+    let mut built = 0;
+    // about the switch, and well over it
+    for (mid, d) in [(up, 2e-6), (up, 1e-5), (5.0, 1e-3)] {
+        for (ra, rb) in [(mid - d, mid + d), (mid + d, mid - d)] {
+            let mut picks = [(a, ra), (b, rb), (u, mid)];
+            for _ in 0..2 {
+                let asks = picks.map(|(e, r)| round(e, r));
+                let done = with(|cx| blend_with(&body, &asks, &opts, cx));
+                picks.reverse();
+                let done = match done {
+                    Ok(done) => done,
+                    Err(e) => {
+                        assert!(matches!(e, InsertError::Crease { .. }), "{ra} {rb}: {e}");
+                        continue;
+                    }
+                };
+                built += 1;
+                full_clean(&done.done.body, "two radii");
+                assert_eq!(passed(&done), both, "{ra} {rb}");
+                let got = volume_of(&done.done.body);
+                let truth = PAD.clipped(&[(1, ra), (2, rb)], &[(2, mid)]);
+                assert!((got - truth).abs() < 1e-6, "{ra} {rb}: {got}, not {truth}");
+            }
+        }
+    }
+    assert!(built > 0, "none built");
+    for (r, kept) in [(up - 1e-5, true), (up + 1e-5, false)] {
+        // rolled past, the upright is a hair narrower than the tops: the tall column's corner
+        let truth = if kept {
+            PAD.truth_of(&[1, 2], &[2], (r, up), kept)
+        } else {
+            PAD.clipped(&[(1, r), (2, r)], &[(2, up)])
+        };
+        let asks = [(a, r), (b, r), (u, up)].map(|(e, r)| round(e, r));
+        match with(|cx| blend_with(&body, &asks, &opts, cx)) {
+            Ok(done) => {
+                assert_eq!(passed(&done).is_empty(), kept, "{r}");
+                let got = volume_of(&done.done.body);
+                assert!((got - truth).abs() < 1e-6, "{r}: {got}, not {truth}");
+            }
+            Err(e) => panic!("{r}: {e}"),
+        }
+    }
+}
+
+/// At the switch itself the measured height decides nothing: turned and moved, the part rolls past and
+/// says so; a little over it, it is kept wherever it stands.
+#[test]
+fn the_switch_does_not_move_with_the_part() {
+    for high in [1.0, 4.0, 10.0] {
+        for turn in [0.0, 0.3, 1.1, 2.0] {
+            for by in [[0.0; 3], [311.7, -205.3, 97.1], [-1003.9, 777.7, -503.3]] {
+                let part = Part {
+                    high,
+                    turn,
+                    by,
+                    ..PAD
+                };
+                part.right(&[1, 2], &[2], switch(high, 4.0), KEEP, false);
+                part.right(&[1, 2], &[2], switch(high, 4.05), KEEP, true);
+            }
+        }
+    }
+}
+
+/// One upright too narrow to keep its arc rolls the whole top past its foot: every top edge is named,
+/// those at the other corners too.
+#[test]
+fn one_upright_too_narrow_is_said_of_every_top_edge() {
+    let body = PAD.body();
+    let tops: Vec<(EdgeId, f64)> = (0..4).map(|k| (PAD.top(&body, k), 5.0)).collect();
+    let all: BTreeSet<Entity> = tops.iter().map(|t| Entity::Edge(t.0)).collect();
+    let mut picks = tops;
+    picks.push((PAD.upright(&body, 0), 5.0));
+    assert!(!warned(&PAD.rounded(&body, &picks, KEEP)));
+    picks.push((PAD.upright(&body, 2), 4.9));
+    let done = PAD.rounded(&body, &picks, KEEP);
+    assert_eq!(passed(&done), all);
+    let truth = PAD.clipped(&[0, 1, 2, 3].map(|k| (k, 5.0)), &[(0, 5.0), (2, 4.9)]);
+    let got = volume_of(&done.done.body);
+    assert!((got - truth).abs() < 1e-6, "{got}, not {truth}");
+}
+
+/// Tops of 5 with an upright of 2: the corner is the one a tall column of the outline gets, cut off at
+/// the pad's height. That is agreement with the corner rule as it is, not a check of the rule (rows
+/// `PF9829`, `PF9830`).
+#[test]
+fn an_upright_narrower_than_the_tops_is_the_tall_columns_corner() {
+    let body = PAD.body();
+    let (a, b, up) = (PAD.top(&body, 1), PAD.top(&body, 2), PAD.upright(&body, 2));
+    let tall = PAD.clipped(&[(1, 5.0), (2, 5.0)], &[(2, 2.0)]);
+    assert!((tall - 39_290.169_224).abs() < 1e-6, "{tall}");
+    for over in [PAST, KEEP] {
+        let done = PAD.rounded(&body, &[(a, 5.0), (b, 5.0), (up, 2.0)], over);
+        let got = volume_of(&done.done.body);
+        assert!((got - tall).abs() < 1e-6, "{over:?}: {got}, not {tall}");
+        let named = if over == KEEP {
+            BTreeSet::from([Entity::Edge(a), Entity::Edge(b)])
+        } else {
+            BTreeSet::new()
+        };
+        assert_eq!(passed(&done), named, "{over:?}");
+    }
+}
+
+/// Each pick with a choice of its own for its ends (row `PF9455`), which name edges of the part and not
+/// of the column blended: the walls the rounds end on are square, so every choice gives the one body.
+#[test]
+fn the_ends_choices_of_single_edges_are_carried() {
+    let body = PAD.body();
+    let picks = [PAD.top(&body, 1), PAD.top(&body, 2), PAD.upright(&body, 2)];
+    let choices = [SurfaceExtension::Follow, SurfaceExtension::Tangent];
+    let asks = picks.map(|e| round(e, 5.0));
+    for (over, kept) in [(PAST, false), (KEEP, true)] {
+        for k in 0..2 {
+            let listed = (0..3).map(|i| EdgeExtension::new(picks[i], choices[(i + k) % 2]));
+            let opts = BlendOptions {
+                edge_overflow: over,
+                edge_extensions: listed.collect(),
+                ..BlendOptions::default()
+            };
+            let done = with(|cx| blend_with(&body, &asks, &opts, cx)).unwrap();
+            full_clean(&done.done.body, "listed ends");
+            let (got, truth) = (
+                volume_of(&done.done.body),
+                PAD.truth(&[1, 2], &[2], 5.0, kept),
+            );
+            assert!(
+                (got - truth).abs() < 1e-6,
+                "{over:?} {k}: {got}, not {truth}"
+            );
         }
     }
 }

@@ -23,11 +23,16 @@
 //! keeps its arc `R` and the ball turns about that arc's axis, its centre `R - c` from it: a torus,
 //! which takes the place of the mitre in the wedge between the arc's two ends ([`Turned`]). At an
 //! inner corner the ball would swing about the upright itself, which is no blend of the column: the
-//! request rolls past. So does one whose arc on `F`, of `R - c`, is short: the ball lies on `F`
-//! within the approximation tolerance `t` as far as `sqrt(2 r t)` from the arc, and an arc within
-//! four times that of its axis leaves the torus, a net, to a Boolean that cuts it in some
-//! directions of the part and not in others. The four is measured: ten directions, walls of 1 to 10. On
-//! walls of a half and less some directions are still refused.
+//! request rolls past. So does one whose two rounds beside the upright are not asked at one radius:
+//! the turned section is one ball's. And so does one whose arc on `F`, of the radius `R - c`, is
+//! small: a ball of `r` is within the approximation tolerance `t` of `F` as far as
+//! `sqrt(2 r t - t^2)` from where it touches, and at an arc of a radius within four times `sqrt(2 r t)`
+//! the Boolean cuts the torus, a net, in some directions of the part and not in others. The four is
+//! measured (ten directions, walls of 1 to 10), and it is a bound on a radius: how wide the wedge is, what
+//! else is cut there and what the Boolean spends are not in it. On walls of a half and less some
+//! directions are still refused. `c` is read for a wall higher than the highest measured by `t`, the
+//! most two walls of one height differ by, so a comparison the measured height leaves open rolls past.
+//! One choice is made for the whole top, and each round that passes its foot is named by a warning.
 //! The region is cut to the outline of `F`, so nothing beside the walls is touched.
 //!
 //! **Decided** ([`plan`]) before anything is built, from the topology and closed forms: `F` a plane
@@ -35,7 +40,8 @@
 //! square to it, without a window, ending at the one depth. A hole down through `F` stays a
 //! hole through the blend; anything standing on `F` leaves the request to the routes after this one.
 //! So does a picked upright that turns inward, a size other than a radius or an equal chamfer,
-//! and any corner or turn style asked for. Chamfers are rolled past only: a kept one's
+//! and any corner or turn style asked for. The walk is one pass over the outline and the walls beside the
+//! picks, charged and stoppable ([`Walk`]). Chamfers are rolled past only: a kept one's
 //! angle would change.
 //!
 //! **Other picks**, off the column by more than their own reach and this blend's, are blended after,
@@ -48,6 +54,7 @@ use scx_brep::op::{Cx, Done, carried, marked};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, VertexId};
 use scx_curve::Curve;
 use scx_make::{Span, Turn, extrude, revolve};
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -64,8 +71,8 @@ use crate::keep_features::{carry_made, operand_origins};
 use crate::made_corner::CornerShape;
 use crate::outline::DIR_TOL;
 use crate::{
-    BlendAsk, BlendOptions, Blended, Chamfer, CornerChoice, EdgeOverflow, EdgeRoll, InsertError,
-    MadeBlend, MadeCorner, MadeFace, Overflow, RollWhy, Size, TurnChoice, WallFoot,
+    BlendAsk, BlendOptions, Blended, Chamfer, CornerChoice, EdgeExtension, EdgeOverflow, EdgeRoll,
+    InsertError, MadeBlend, MadeCorner, MadeFace, Overflow, RollWhy, Size, TurnChoice, WallFoot,
 };
 
 /// One edge of the top's outer loop, counter-clockwise about the top's outward normal.
@@ -96,10 +103,11 @@ struct Upright {
 pub(crate) struct LowTop {
     frame: Frame,
     sides: Vec<Side>,
-    /// The picked top edges: the place in `sides`, the ask, the size.
+    /// The picked top edges, by the place in `sides`: the place, the ask, the size.
     tops: Vec<(usize, usize, f64)>,
+    /// By the corner.
     uprights: Vec<Upright>,
-    /// How high the walls are.
+    /// How high the walls are: the highest measured beside a pick.
     height: f64,
     /// The feet kept, by the top edge: none where the blend rolls past.
     feet: BTreeMap<EdgeId, EdgeId>,
@@ -116,9 +124,46 @@ fn reach(ask: &BlendAsk) -> Option<f64> {
     }
 }
 
+/// The planning walk's meter: a unit of the budget and a look at the stop for every
+/// [`Walk::PER_UNIT`] uses of edges read, a use being a few lookups and at most two points.
+struct Walk<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    read: u64,
+    /// Why the walk ended before its answer.
+    ended: Option<InsertError>,
+}
+
+impl Walk<'_> {
+    const PER_UNIT: u64 = 16;
+
+    /// One use more is read; `None` where the walk ends.
+    fn step(&mut self) -> Option<()> {
+        self.read += 1;
+        if !self.read.is_multiple_of(Self::PER_UNIT) {
+            return Some(());
+        }
+        let charged = self.budget.charge(1).map_err(InsertError::Exhausted);
+        let polled = self.stop.check().map_err(|_| InsertError::Stopped);
+        self.ended = charged.and(polled).err();
+        self.ended.is_none().then_some(())
+    }
+}
+
 /// The first low top of the request (module docs); `None` leaves it to the routes after this one.
-// perf: PF9559: for a request of two picks or more, the topology round each picked edge's plane faces
-pub(crate) fn plan(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions) -> Option<LowTop> {
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: PF9559: for a request of two picks or more, one reading of the topology round each picked edge's
+// plane faces, linear in it
+pub(crate) fn plan(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<LowTop>, InsertError> {
     if !(opts.setbacks.is_empty()
         && opts.edge_turns.is_empty()
         && opts.corner_at.is_empty()
@@ -126,7 +171,7 @@ pub(crate) fn plan(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions) -> Optio
         && opts.corner == CornerChoice::default()
         && opts.wall_foot == WallFoot::Stop)
     {
-        return None;
+        return Ok(None);
     }
     let mut picked: BTreeMap<EdgeId, (usize, f64)> = BTreeMap::new();
     for (i, ask) in asks.iter().enumerate() {
@@ -136,15 +181,29 @@ pub(crate) fn plan(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions) -> Optio
         }
     }
     if picked.len() < 2 {
-        return None;
+        return Ok(None);
     }
     let tops: BTreeSet<FaceId> = picked
         .keys()
         .filter_map(|e| body.edge(*e))
         .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
         .collect();
-    tops.into_iter()
-        .find_map(|top| LowTop::on(body, top, asks, &picked, opts))
+    let mut walk = Walk {
+        budget,
+        stop,
+        read: 0,
+        ended: None,
+    };
+    for top in tops {
+        let low = LowTop::on(body, top, asks, &picked, opts, &mut walk);
+        if let Some(ended) = walk.ended.take() {
+            return Err(ended);
+        }
+        if low.is_some() {
+            return Ok(low);
+        }
+    }
+    Ok(None)
 }
 
 impl LowTop {
@@ -154,6 +213,7 @@ impl LowTop {
         asks: &[BlendAsk],
         picked: &BTreeMap<EdgeId, (usize, f64)>,
         opts: &BlendOptions,
+        walk: &mut Walk<'_>,
     ) -> Option<Self> {
         let tol = body.resolution().approx().mm();
         let face = body.face(top)?;
@@ -163,12 +223,12 @@ impl LowTop {
         let mut loops = face.loops();
         let outer = loops.next()?;
         // two picked edges of the outer loop at least, before anything else is read
-        if outer
-            .uses()
-            .filter(|u| picked.contains_key(&u.edge().id()))
-            .count()
-            < 2
-        {
+        let mut found = 0;
+        for u in outer.uses() {
+            walk.step()?;
+            found += usize::from(picked.contains_key(&u.edge().id()));
+        }
+        if found < 2 {
             return None;
         }
         let first = outer.uses().next()?;
@@ -190,16 +250,20 @@ impl LowTop {
             &frame,
         )?;
         // what stands on the top is in the way; what is cut down into it is not
+        let mut seen = BTreeSet::new();
         for l in loops {
             for u in l.uses() {
+                walk.step()?;
                 let other = u.edge().fins().map(|f| f.face).find(|f| *f != top)?;
+                if !seen.insert(other) {
+                    continue;
+                }
                 let above = |p: Point3| (p - o).dot(n) > tol;
-                if body
-                    .face(other)?
-                    .uses()
-                    .any(|w| above(w.start().point()) || w.edge().middle().is_some_and(above))
-                {
-                    return None;
+                for w in body.face(other)?.uses() {
+                    walk.step()?;
+                    if above(w.start().point()) || w.edge().middle().is_some_and(above) {
+                        return None;
+                    }
                 }
             }
         }
@@ -209,26 +273,24 @@ impl LowTop {
             .enumerate()
             .filter_map(|(k, s)| picked.get(&s.edge).map(|(i, r)| (k, *i, *r)))
             .collect();
-        let uprights: Vec<Upright> = sides
-            .iter()
-            .enumerate()
-            .flat_map(|(k, s)| {
-                let around = |e: EdgeId| sides.iter().any(|x| x.edge == e);
-                body.vertex(s.from)
-                    .into_iter()
-                    .flat_map(|v| v.edges().map(scx_brep::Edge::id).collect::<Vec<_>>())
-                    .filter(move |e| !around(*e))
-                    .filter_map(move |e| {
-                        picked.get(&e).map(|(ask, size)| Upright {
-                            edge: e,
-                            at: k,
-                            ask: *ask,
-                            size: *size,
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        let around: BTreeSet<EdgeId> = sides.iter().map(|s| s.edge).collect();
+        let corners: BTreeMap<VertexId, usize> =
+            sides.iter().enumerate().map(|(k, s)| (s.from, k)).collect();
+        let mut uprights: Vec<Upright> = Vec::new();
+        for (&edge, &(ask, size)) in picked.iter().filter(|(e, _)| !around.contains(e)) {
+            let ends = body.edge(edge)?.ends();
+            uprights.extend(
+                ends.iter()
+                    .filter_map(|v| corners.get(v))
+                    .map(|&at| Upright {
+                        edge,
+                        at,
+                        ask,
+                        size,
+                    }),
+            );
+        }
+        uprights.sort_by_key(|u| u.at);
         // the walls beside the picks, square and all of one height
         let before = |k: usize| (k + count - 1) % count;
         let beside: BTreeSet<usize> = tops
@@ -236,15 +298,15 @@ impl LowTop {
             .map(|t| t.0)
             .chain(uprights.iter().flat_map(|u| [before(u.at), u.at]))
             .collect();
-        let mut height: Option<f64> = None;
+        let (mut least, mut height) = (f64::INFINITY, 0.0_f64);
         for &k in &beside {
-            let h = wall_height(body, sides.get(k)?, &sides, &frame, tol)?;
-            if height.is_some_and(|was| (was - h).abs() > tol) {
-                return None;
-            }
-            height = height.or(Some(h));
+            let h = wall_height(body, sides.get(k)?, &around, &frame, tol, walk)?;
+            (least, height) = (least.min(h), height.max(h));
         }
-        let height = height?;
+        // whichever wall is read first
+        if beside.is_empty() || height - least > tol {
+            return None;
+        }
         // a wall a blend ends on is square too
         for t in &tops {
             for k in [before(t.0), (t.0 + 1) % count] {
@@ -273,31 +335,25 @@ impl LowTop {
         if reads.into_iter().any(f64::is_nan) {
             return None;
         }
-        let has = |k: usize| tops.iter().any(|t| t.0 == k);
-        let wide = |k: usize| tops.iter().any(|t| t.0 == k && t.2 >= height - tol);
         let own = Self {
             frame,
             sides,
-            tops: tops.clone(),
+            tops,
             uprights,
             height,
             feet: BTreeMap::new(),
             kept: false,
         };
         // a block's own bottom is no foot: its corners belong to the routes after this one
-        if beside.iter().any(|&k| {
-            own.sides
-                .get(k)
-                .and_then(|s| own.foot_of(body, s, tol))
-                .is_none()
-        }) {
-            return None;
+        let mut feet = BTreeMap::new();
+        for &k in &beside {
+            feet.insert(k, own.foot_of(body, own.sides.get(k)?, tol, walk)?);
         }
         if !own.others_clear(body, asks, picked) {
             return None;
         }
         if opts.edge_overflow == EdgeOverflow::KeepGrooveRim
-            && let Some(kept) = own.keeping(body, asks, tol)
+            && let Some(kept) = own.keeping(asks, &feet, tol)
         {
             return Some(kept);
         }
@@ -306,14 +362,15 @@ impl LowTop {
         own.uprights
             .iter()
             .any(|u| {
-                let (a, b) = (before(u.at), u.at);
-                has(a) && has(b) && (wide(a) || wide(b))
+                let beside = (own.size_at(before(u.at)), own.size_at(u.at));
+                matches!(beside, (Some(a), Some(b)) if a.max(b) >= own.height - tol)
             })
             .then_some(own)
     }
 
-    /// The top with every wide round ending on its wall's foot, where two of them meet at a corner.
-    fn keeping(&self, body: &Brep, asks: &[BlendAsk], tol: f64) -> Option<Self> {
+    /// The top with every wide round ending on its wall's foot, of `on` by the side, where two of them
+    /// meet at a corner.
+    fn keeping(&self, asks: &[BlendAsk], on: &BTreeMap<usize, EdgeId>, tol: f64) -> Option<Self> {
         let count = self.sides.len();
         let before = |k: usize| (k + count - 1) % count;
         let mut out = BTreeMap::new();
@@ -326,7 +383,7 @@ impl LowTop {
                 return None;
             }
             let side = self.sides.get(k)?;
-            feet.insert(side.edge, self.foot_of(body, side, tol)?);
+            feet.insert(side.edge, *on.get(&k)?);
             let up = r - self.height;
             out.insert(k, r - ((r - up) * (r + up)).sqrt());
         }
@@ -344,23 +401,30 @@ impl LowTop {
                 return None;
             }
         }
-        // a round upright keeps its arc at the foot between two rounds kept alike, and only there
+        // a round upright keeps its arc at the foot between two kept rounds of one radius, the one ball
+        // that turns about it, and only there
         for u in &self.uprights {
             let (a, b) = (before(u.at), u.at);
             let line = |k: usize| self.sides.get(k).is_some_and(|s| s.arc.is_none());
-            let alike = matches!((moved(a), moved(b)), (Some(x), Some(y)) if (x - y).abs() <= tol);
-            let c = self.size_at(b) - moved(b).unwrap_or(0.0);
-            if u.size - c <= 4.0 * (2.0 * self.size_at(b) * tol).sqrt() {
+            let (r, other) = (self.size_at(b)?, self.size_at(a)?);
+            if r.total_cmp(&other).is_ne() || moved(a).is_none() || moved(b).is_none() {
                 return None;
             }
-            if !alike || !line(a) || !line(b) || asks.get(u.ask)?.section != Section::Circle {
+            if !line(a) || !line(b) || asks.get(u.ask)?.section != Section::Circle {
+                return None;
+            }
+            // the arc left on the top is long enough at every height the walls may have (module docs)
+            let high = self.height + tol;
+            let c = (high * (2.0 * r - high)).sqrt();
+            if u.size - c <= 4.0 * (2.0 * r * tol).sqrt() {
                 return None;
             }
         }
         // the arcs of two uprights leave some of the side between them
         for (k, s) in self.sides.iter().enumerate() {
             let taken = |k: usize| -> Option<f64> {
-                let u = self.uprights.iter().find(|u| u.at == k);
+                let at = self.uprights.binary_search_by_key(&k, |u| u.at).ok();
+                let u = at.and_then(|i| self.uprights.get(i));
                 u.map_or(Some(0.0), |u| Some(u.size * fmath::tan(self.half_turn(k)?)))
             };
             let whole = (s.end - s.start).length();
@@ -388,9 +452,10 @@ impl LowTop {
         })
     }
 
-    /// The size asked of the top edge at `k`, 0 where none is.
-    fn size_at(&self, k: usize) -> f64 {
-        self.tops.iter().find(|t| t.0 == k).map_or(0.0, |t| t.2)
+    /// The size asked of the top edge at `k`.
+    fn size_at(&self, k: usize) -> Option<f64> {
+        let at = self.tops.binary_search_by_key(&k, |t| t.0).ok()?;
+        self.tops.get(at).map(|t| t.2)
     }
 
     /// Half the angle the outline turns by at the corner `k`.
@@ -402,17 +467,17 @@ impl LowTop {
     }
 
     /// The one edge the wall of `side` ends on, where a flat face runs out from it there.
-    fn foot_of(&self, body: &Brep, side: &Side, tol: f64) -> Option<EdgeId> {
+    fn foot_of(&self, body: &Brep, side: &Side, tol: f64, walk: &mut Walk<'_>) -> Option<EdgeId> {
         let n: Vec3 = self.frame.z().into();
         let low = |p: Point3| ((p - self.frame.origin()).dot(n) + self.height).abs() <= tol;
-        let mut at = body
-            .face(side.wall)?
-            .uses()
-            .filter(|u| low(u.start().point()) && low(u.end().point()));
-        let (foot, None) = (at.next()?, at.next()) else {
-            return None;
-        };
-        let e = foot.edge();
+        let mut foot = None;
+        for u in body.face(side.wall)?.uses() {
+            walk.step()?;
+            if low(u.start().point()) && low(u.end().point()) && foot.replace(u).is_some() {
+                return None;
+            }
+        }
+        let e = foot?.edge();
         let floor = e.fins().map(|f| f.face).find(|f| *f != side.wall)?;
         let plane = matches!(body.face(floor)?.surface(), Surface::Plane(_));
         let up = outward_at(body, floor, e.middle()?)?;
@@ -542,7 +607,7 @@ impl LowTop {
         let corner = b.start;
         let (from, to) = (corner - da * back, corner + db * back);
         let centre = from + Vec2::new(-da.y, da.x) * u.size;
-        let r = self.size_at(u.at);
+        let r = self.size_at(u.at)?;
         // how far in the ball's centre is from the arc
         let c = r - b.out;
         let line = |start, end| Segment::Line { start, end };
@@ -783,7 +848,14 @@ fn square(body: &Brep, wall: FaceId, n: Vec3) -> bool {
 
 /// How far down the wall of `side` ends, where it is square to the top, has no window and all of
 /// its boundary runs along the top, straight down, or at that one depth.
-fn wall_height(body: &Brep, side: &Side, sides: &[Side], frame: &Frame, tol: f64) -> Option<f64> {
+fn wall_height(
+    body: &Brep,
+    side: &Side,
+    around: &BTreeSet<EdgeId>,
+    frame: &Frame,
+    tol: f64,
+    walk: &mut Walk<'_>,
+) -> Option<f64> {
     let n: Vec3 = frame.z().into();
     if !square(body, side.wall, n) {
         return None;
@@ -794,21 +866,23 @@ fn wall_height(body: &Brep, side: &Side, sides: &[Side], frame: &Frame, tol: f64
         return None;
     };
     let down = |p: Point3| (frame.origin() - p).dot(n);
-    let height = outer
-        .uses()
-        .map(|u| down(u.start().point()))
-        .fold(0.0, f64::max);
+    let mut height = 0.0_f64;
+    for u in outer.uses() {
+        walk.step()?;
+        height = height.max(down(u.start().point()));
+    }
     if height <= tol {
         return None;
     }
     for u in outer.uses() {
+        walk.step()?;
         let at = [
             down(u.start().point()),
             down(u.end().point()),
             down(u.edge().middle()?),
         ];
         let level = |h: f64| at.iter().all(|d| (d - h).abs() <= tol);
-        let of_top = sides.iter().any(|s| s.edge == u.edge().id());
+        let of_top = around.contains(&u.edge().id());
         let upright = (at[0].min(at[1])).abs() <= tol
             && (at[0].max(at[1]) - height).abs() <= tol
             && (u.end().point() - u.start().point()).cross(n).length() <= tol;
@@ -817,6 +891,42 @@ fn wall_height(body: &Brep, side: &Side, sides: &[Side], frame: &Frame, tol: f64
         }
     }
     Some(height)
+}
+
+/// The end choices of single edges (row `PF9455`) on the column, whose edges `on` gives with the part's
+/// they stand for: each end as the end of the part's edge on the same side. The column's ids are its own, so
+/// an entry of the part's is not one of the column's.
+fn extensions_on(
+    body: &Brep,
+    column: &Brep,
+    on: &BTreeMap<EdgeId, EdgeId>,
+    opts: &BlendOptions,
+) -> Vec<EdgeExtension> {
+    let listed = &opts.edge_extensions;
+    if listed.is_empty() {
+        return Vec::new();
+    }
+    let end = |edge: EdgeId, of: EdgeId, first: bool| {
+        let (x, y) = (column.edge(edge)?, body.edge(of)?);
+        let (at, far) = if first {
+            (x.start(), x.end())
+        } else {
+            (x.end(), x.start())
+        };
+        // the same way along: an end moved out or down still lies on its own side
+        let along = (at.point() - far.point()).dot(y.end().point() - y.start().point());
+        let v = if along > 0.0 { y.end() } else { y.start() }.id();
+        let extension = crate::corner::extension_at(opts.surface_extension, listed, of, v)?;
+        Some(EdgeExtension {
+            edge,
+            extension,
+            vertex: Some(at.id()),
+        })
+    };
+    on.iter()
+        .flat_map(|(&e, &of)| [end(e, of, true), end(e, of, false)])
+        .flatten()
+        .collect()
 }
 
 /// The edge of `body` whose middle is at `p`.
@@ -929,6 +1039,7 @@ pub(crate) fn build(
         .unzip();
     let rolled = BlendOptions {
         edge_overflow: EdgeOverflow::RollPast,
+        edge_extensions: extensions_on(body, &column, &on, opts),
         ..opts.clone()
     };
     let first = rest(&column, &picks, &rolled, cx).map_err(|e| on_part(e, &on, low))?;
@@ -1182,5 +1293,83 @@ fn on_part(e: InsertError, on: &BTreeMap<EdgeId, EdgeId>, low: &LowTop) -> Inser
             why: RollWhy::Corner { vertex },
         },
         _ => e,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::error::ErrorKind;
+
+    /// A pad of `n` sides 4 high on a plate, and its top edges and uprights, all picked.
+    fn pad(n: u32) -> (Brep, Vec<BlendAsk>) {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let mut prism = |at: &[Point2], from: f64, to: f64| {
+            let sides = (0..at.len()).map(|k| Segment::line(at[k], at[(k + 1) % at.len()]));
+            let region = Region::new(sides.collect(), Vec::new(), doc.resolution()).unwrap();
+            let span = Span::new(Length::from_mm(from), Length::from_mm(to));
+            extrude(&region, &frame, span, &mut cx).unwrap().body
+        };
+        let round: Vec<Point2> = (0..n)
+            .map(|k| {
+                let (s, c) = fmath::sin_cos(core::f64::consts::TAU * f64::from(k) / f64::from(n));
+                Point2::new(200.0 * c, 200.0 * s)
+            })
+            .collect();
+        let square = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+        let plate = prism(
+            &square.map(|(x, y)| Point2::new(300.0 * x, 300.0 * y)),
+            0.0,
+            10.0,
+        );
+        let top = prism(&round, 10.0, 14.0);
+        let body = boolean(&plate, &top, BooleanOp::Union, &mut cx)
+            .unwrap()
+            .body;
+        let edges = body
+            .edges()
+            .filter(|e| e.middle().is_some_and(|m| m.z > 11.0))
+            .map(scx_brep::Edge::id)
+            .collect();
+        let ask = BlendAsk {
+            edges,
+            size: Size::Radius(Length::from_mm(5.0)),
+            section: Section::Circle,
+        };
+        (body, vec![ask])
+    }
+
+    /// The planning walk is charged, linear in the outline, and ends on a spent budget or a stop.
+    #[test]
+    fn the_walk_is_one_pass_charged_and_stoppable() {
+        let opts = BlendOptions {
+            edge_overflow: EdgeOverflow::KeepGrooveRim,
+            ..BlendOptions::default()
+        };
+        let stop = Stop::new();
+        let used = [250, 1000].map(|n| {
+            let (body, asks) = pad(n);
+            let mut budget = Budget::unlimited();
+            let low = plan(&body, &asks, &opts, &mut budget, &stop).unwrap();
+            assert!(low.is_some_and(|l| l.kept && l.uprights.len() == n as usize));
+            let mut few = Budget::new(budget.used() - 1);
+            let spent = plan(&body, &asks, &opts, &mut few, &stop).err().unwrap();
+            assert_eq!(spent.kind(), ErrorKind::Exhausted);
+            let ended = Stop::new();
+            ended.set();
+            let mut left = Budget::unlimited();
+            let stopped = plan(&body, &asks, &opts, &mut left, &ended).err().unwrap();
+            assert_eq!(stopped.kind(), ErrorKind::Cancelled);
+            assert_eq!(left.used(), 1);
+            budget.used()
+        });
+        assert!(used[1] <= 4 * used[0] + 4, "{used:?}");
+        assert!(used[1] <= 2000, "{used:?}");
     }
 }

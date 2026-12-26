@@ -4121,7 +4121,11 @@ fn blend_picked_once(
     let mut left = cx.budget();
     // a low top's corner between edges blended wider than its walls are high (rows PF9559, PF9560):
     // the blend of a column on the top's outline, decided from the topology before anything is built
-    let feet = if let Some(low) = crate::low_corner::plan(body, asks, opts) {
+    // (its reading is the operation's work, whichever route builds the request)
+    let low = crate::low_corner::plan(body, asks, opts, &mut left, cx.stop);
+    let planned = left.used();
+    cx.scratch.note_charged(planned);
+    let feet = if let Some(low) = low? {
         Some(cx.metered(&mut left, |cx| {
             crate::low_corner::build(body, asks, &low, opts, cx, blend_given)
         })?)
@@ -4139,7 +4143,7 @@ fn blend_picked_once(
         opts
     };
     let (made, read) = if let Some(made) = feet {
-        (made, 0)
+        (made, planned)
     } else {
         let read = left.used();
         let made = cx.metered(&mut left, |cx| picked_whole(body, asks, opts, cx))?;
