@@ -15,6 +15,11 @@
 //! 25 ns and 12 ns, `log10` 26 ns and 12 ns (wasm32: 27 ns and 13 ns, 35 ns and 16 ns, 35 ns and
 //! 16 ns). The slowest call seen: 29 µs, before 28 µs (research note 70, section 4.2). The tables
 //! in the docs of `fmath` are of the functions before.
+//!
+//! [`ln_1p`] and [`log`] also first try [`fast_ln`]: [`ln_1p`] for `|x|` from `2^-7` to `2^1000`,
+//! and [`log`] for two normal arguments above 0 that are not 1. Their speed, measured in the same
+//! way: `ln_1p` 26 ns and 13 ns, `log` 51 ns and 19 ns (wasm32: 41 ns and 19 ns, 64 ns and 28 ns).
+//! The slowest call seen: 30 µs for `ln_1p` and 54 µs for `log`, as before.
 
 use super::accurate;
 use super::dd::{self, at};
@@ -22,6 +27,7 @@ use super::ln_table::LN_PARTS;
 use super::tables::{
     INV_LN2, INV_LN10, LN_FOLD, LN_TAB, LN2_HI42, LN2_LO42, LOG10_2_HI42, LOG10_2_LO42,
 };
+use super::wave::quotient;
 use crate::eft::{fast_two_sum, two_prod, two_prod_err, two_sum};
 
 /// `ln(x) = e ln(2) + lm` for a finite positive `x`, as `(e, lm)` with `lm` a
@@ -342,8 +348,40 @@ pub(super) fn ln_twice_dd(a: f64) -> (f64, f64) {
     ln_join(e + 1.0, lm)
 }
 
-/// `ln(1 + x)`.
+// `ln_1p`, `fast_log`, `log` and their constants are also text that has a proof, without the two
+// `*_rare` functions: research note 70, section 4.2a.
+
+const ONE: f64 = 1.0;
+/// Below `2^-7`, the series of [`near_one`] is faster than [`fast_ln`].
+const SERIES: f64 = 0.0078125;
+/// `2^1000`: no step of [`two_sum`] overflows up to here.
+const FAR: f64 = f64::from_bits(0x7e70_0000_0000_0000);
+
+/// `ln(1 + x)`, correctly rounded: with `1 + x = s + e`, it is `ln(s) + e/s` when its rounding
+/// test passes, else [`ln_1p_rare`]. The next term is below `2^-106`.
+#[inline]
+#[expect(
+    clippy::manual_range_contains,
+    reason = "the two comparisons stay as in the copy that is proved"
+)]
 pub(super) fn ln_1p(x: f64) -> f64 {
+    let a = x.abs();
+    if SERIES <= a && a <= FAR && -ONE < x {
+        let (s, e) = two_sum(ONE, x);
+        let (h, l) = fast_ln(s.to_bits());
+        let (h, l) = fast_two_sum(h, l + e / s);
+        if h + l * CLEAR == h {
+            return h;
+        }
+    }
+    ln_1p_rare(x)
+}
+
+/// [`ln_1p`] where its rounding test fails, and for the arguments that it does not take: the
+/// double-double phase, else `accurate::ln_1p`. It is not `#[cold]`, because each argument
+/// below `2^-7` in size comes here.
+#[inline(never)]
+fn ln_1p_rare(x: f64) -> f64 {
     // Below 2^-54, x - x^2/2 rounds to x.
     if x.abs() < 5.551115123125783e-17 {
         return x;
@@ -361,8 +399,54 @@ pub(super) fn ln_1p(x: f64) -> f64 {
     dd::round_or(h, l, LN_1P_ERR, || accurate::ln_1p(x))
 }
 
-/// `ln(x) / ln(base)`, rounded once.
+/// `1 + 129 2^-17`: the factor of the low part in the rounding test of [`fast_log`]. It allows an
+/// error of `2^-64` of the result.
+const CLEAR_RATIO: f64 = f64::from_bits(0x3ff0_0408_0000_0000);
+
+/// `ln(x) / ln(base)`, rounded once, for a normal `x` and a normal `base` above 0 that are not
+/// 1, or `None` where the rounding test fails, 1 time in 1,000. Each logarithm is within `2^-66`
+/// and the quotient within `2^-64.6`, relative.
+///
+/// [`quotient`] multiplies its result `q` by the logarithm of `base`. The size of each logarithm
+/// is in `[2^-53, 2^10]`, so `q` is in `[2^-63, 2^63]`. These lie in the range that
+/// [`two_prod_err`] asks for.
+#[inline]
+#[expect(
+    clippy::manual_range_contains,
+    reason = "the comparisons stay as in the copy that is proved"
+)]
+fn fast_log(x: f64, base: f64) -> Option<f64> {
+    if f64::MIN_POSITIVE <= x
+        && x <= f64::MAX
+        && x != ONE
+        && f64::MIN_POSITIVE <= base
+        && base <= f64::MAX
+        && base != ONE
+    {
+        let (h, l) = fast_ln(x.to_bits());
+        let (g, m) = fast_ln(base.to_bits());
+        let (h, l) = quotient(h, l, g, m);
+        if h + l * CLEAR_RATIO == h {
+            return Some(h);
+        }
+    }
+    None
+}
+
+/// The logarithm to any base, correctly rounded: [`fast_log`], else [`log_rare`].
+#[inline]
 pub(super) fn log(x: f64, base: f64) -> f64 {
+    if let Some(r) = fast_log(x, base) {
+        return r;
+    }
+    log_rare(x, base)
+}
+
+/// [`log`] where its rounding test fails, and for the arguments that [`fast_log`] does not take:
+/// the double-double phase, else `accurate::log`.
+#[cold]
+#[inline(never)]
+fn log_rare(x: f64, base: f64) -> f64 {
     /// Twice the quotient's relative error: `2^-66.4` for each logarithm, `2^-65.4` for both.
     const ERR: f64 = 5.421010862427522e-20; // 2^-64
     let ordinary = |v: f64| special(v).is_none() && v != 1.0;
@@ -548,6 +632,268 @@ mod tests {
                 f.name
             );
             assert!(left > 400, "{}: {left} of {n}", f.name);
+        }
+    }
+
+    /// Checks `ln_1p` bit for bit against the function before its fast path, and the last phase,
+    /// forced, against it if `last`. Says whether the fast path left `x`.
+    fn check_1p(x: f64, last: bool) -> bool {
+        let got = ln_1p(x);
+        assert_eq!(got.to_bits(), ln_1p_rare(x).to_bits(), "ln_1p({x:e})");
+        // The last phase takes a finite argument above -1 that is not zero.
+        if last && x > -1.0 && x < f64::INFINITY && x != 0.0 {
+            let forced = accurate::ln_1p(x).to_bits();
+            assert_eq!(forced, got.to_bits(), "accurate ln_1p({x:e})");
+        }
+        let (s, e) = two_sum(1.0, x);
+        let (h, l) = fast_ln(s.to_bits());
+        let (h, l) = fast_two_sum(h, l + e / s);
+        !(x > -1.0 && (SERIES..=FAR).contains(&x.abs()) && h + l * CLEAR == h)
+    }
+
+    /// Random arguments of `ln_1p` over the whole domain, near -1 and near 0, the doubles beside
+    /// each limit, and the hard cases of `FMATH_HARD_DIR` if given.
+    fn run_1p(n: u64) {
+        let mut r = Rng::new(0x2195_01e6);
+        let mut left = 0;
+        for i in 0..n {
+            let last = i % 16 == 0;
+            left += u64::from(check_1p(log_uniform(&mut r, -7.0, 10.0).abs(), last));
+            check_1p(log_uniform(&mut r, -7.0, 0.0), last);
+            check_1p(log_uniform(&mut r, -60.0, 1024.0), last);
+            check_1p(log_uniform(&mut r, -53.0, 0.0).abs() - 1.0, last);
+        }
+        println!("ln_1p: {left} of {n} inputs left by the fast path");
+        assert!(left < n / 500 + 10);
+        let tiny = 5.551115123125783e-17;
+        for x in [SERIES, FAR, tiny, 0.5, 1.0, f64::MAX, f64::MIN_POSITIVE] {
+            for x in (-200..=200).flat_map(|i| [ulps(x, i), -ulps(x, i)]) {
+                check_1p(x, true);
+            }
+        }
+        for x in [0.0, -0.0, f64::INFINITY, -f64::INFINITY, f64::NAN] {
+            check_1p(x, false);
+        }
+        for x in hard_cases("log1p") {
+            check_1p(x, false);
+        }
+    }
+
+    #[test]
+    fn fast_path_changes_no_bit_of_ln_1p() {
+        run_1p(count(20_000));
+    }
+
+    #[test]
+    #[ignore = "minutes; for release builds"]
+    fn fast_path_changes_no_bit_of_ln_1p_long() {
+        run_1p(count(100_000_000));
+    }
+
+    /// The vendored worst cases of CORE-MATH for `ln_1p`, as for the three functions above.
+    #[test]
+    fn the_worst_cases_of_ln_1p_reach_the_last_phase() {
+        let text = include_str!("../../tests/data/core-math/log1p.wc");
+        let (mut n, mut left, mut inside) = (0, 0, 0);
+        for line in text
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let x = parse_hex(line).expect("a hex float");
+            let is_left = check_1p(x, true);
+            n += 1;
+            left += u32::from(is_left);
+            inside += u32::from(is_left && x > -1.0 && (SERIES..=FAR).contains(&x.abs()));
+        }
+        println!("ln_1p: {left} of {n} worst cases left by the fast path, {inside} in its range");
+        assert!(inside > 200, "{inside} of {n}");
+    }
+
+    /// Checks `log` bit for bit against the function before its fast path, and the last phase,
+    /// forced, against it if `last`. Says whether the fast path left the arguments.
+    fn check_log(x: f64, base: f64, last: bool) -> bool {
+        let got = log(x, base);
+        let want = log_rare(x, base).to_bits();
+        assert_eq!(got.to_bits(), want, "log({x:e}, {base:e})");
+        let ordinary = |v: f64| 0.0 < v && v < f64::INFINITY && v != 1.0;
+        if last && ordinary(x) && ordinary(base) {
+            let forced = accurate::log(x, base).to_bits();
+            assert_eq!(forced, got.to_bits(), "accurate log({x:e}, {base:e})");
+        }
+        fast_log(x, base).is_none()
+    }
+
+    /// Random arguments of `log` over the whole domain and near 1, whole powers and the doubles
+    /// beside them, and the doubles beside each limit.
+    fn run_log(n: u64) {
+        let mut r = Rng::new(0x2195_01e7);
+        let mut left = 0;
+        for i in 0..n {
+            let last = i % 32 == 0;
+            let most = if i % 2 == 0 { 1022.0 } else { 4.0 };
+            let x = log_uniform(&mut r, -most, most).abs();
+            let base = log_uniform(&mut r, -most, most).abs();
+            let near_one = 1.0 + log_uniform(&mut r, -53.0, -4.0);
+            let near_one_too = 1.0 + log_uniform(&mut r, -53.0, -4.0);
+            left += u64::from(check_log(x, base, last));
+            check_log(near_one, base, last);
+            check_log(x, near_one, last);
+            check_log(near_one, near_one_too, last);
+            for b in [2.0, 3.0, 10.0, 0.5] {
+                check_log(x, b, false);
+            }
+        }
+        println!("log: {left} of {n} inputs left by the fast path");
+        assert!(left < n / 250 + 10);
+        for root in [2.0, 3.0, 5.0, 10.0] {
+            let power = |k: i32| (0..k).fold(1.0, |p, _| p * root);
+            for (j, k) in (1..=8).flat_map(|j| (1..=15).map(move |k| (j, k))) {
+                let (x, base) = (power(k), power(j));
+                let want = f64::from(k) / f64::from(j);
+                assert_eq!(log(x, base), want, "log({x}, {base})");
+                for i in -3..=3 {
+                    check_log(ulps(x, i), base, false);
+                    check_log(x, ulps(base, i), false);
+                }
+            }
+        }
+        assert_eq!(log(0.125, 4.0), -1.5);
+        let ends = [f64::MAX, f64::MIN_POSITIVE, 1.0, 2.0, f64::from_bits(1)];
+        let others = [0.0, -0.0, -1.0, f64::INFINITY, -f64::INFINITY, f64::NAN];
+        let beside = |v: f64| (-3..=3).map(move |i| ulps(v, i));
+        let all: Vec<f64> = ends.into_iter().flat_map(beside).chain(others).collect();
+        for &x in &all {
+            for &base in &all {
+                check_log(x, base, true);
+            }
+        }
+    }
+
+    #[test]
+    fn fast_path_changes_no_bit_of_log() {
+        run_log(count(5_000));
+    }
+
+    #[test]
+    #[ignore = "minutes; for release builds"]
+    fn fast_path_changes_no_bit_of_log_long() {
+        run_log(count(20_000_000));
+    }
+
+    /// Arguments whose quotient is so near to a halfway point that only the 512 bits of the last
+    /// phase decide: `2^-82` of the value or nearer, where 128 bits resolve `2^-80`. A search for
+    /// this test found them. A computation with 160 decimal digits, outside this repository, gave
+    /// the results. CORE-MATH has no worst cases for a logarithm to any base.
+    #[test]
+    fn log_at_hard_cases() {
+        let cases: [(u64, u64, u64); 20] = [
+            // Random windows of `x`, for bases that are 2, 3, 10 or random.
+            (
+                0x427f_d419_69c8_f465,
+                0x4008_0000_0000_0000,
+                0x4039_dcfc_9086_3c64,
+            ),
+            (
+                0x4007_5a58_609e_1965,
+                0x4008_0000_0000_0000,
+                0x3fef_3431_51b9_7f60,
+            ),
+            (
+                0x2d30_0d13_8948_71d1,
+                0x4000_0000_0000_0000,
+                0xc072_bfed_2a37_f758,
+            ),
+            (
+                0x3e1c_3fd0_98f2_b785,
+                0x4000_0000_0000_0000,
+                0xc03d_2e0b_2c1e_b7fe,
+            ),
+            (
+                0x3fef_f69c_1848_bbf7,
+                0x4000_0000_0000_0000,
+                0xbf5b_1c2e_b6b3_62f2,
+            ),
+            (
+                0x5f3d_c34e_63cf_0662,
+                0x4008_0000_0000_0000,
+                0x4073_c07a_3875_1ac3,
+            ),
+            (
+                0x400e_0ca6_789c_1cd5,
+                0x4024_0000_0000_0000,
+                0x3fe2_6451_cceb_2ed8,
+            ),
+            (
+                0x3fc3_0397_1487_2088,
+                0x406b_b0d6_391f_ef65,
+                0xbfd6_98f4_9700_4fb4,
+            ),
+            (
+                0x4009_f8e4_e66a_55e1,
+                0x4008_0000_0000_0000,
+                0x3ff1_2671_a7b2_5e9c,
+            ),
+            (
+                0x4027_0fc5_a6a0_21d0,
+                0x3fe6_b1d4_b4a6_314c,
+                0xc01c_7689_c88f_faca,
+            ),
+            // Both arguments next to 1. The first is `2^-154.5` of its value from a halfway point.
+            (
+                0x3fef_ffff_ffff_fffe,
+                0x3ff0_0000_0000_0004,
+                0xbfd0_0000_0000_0003,
+            ),
+            (
+                0x3fef_ffff_ffff_fffa,
+                0x3ff0_0000_0000_000c,
+                0xbfd0_0000_0000_0008,
+            ),
+            (
+                0x3fef_ffff_ffff_fff6,
+                0x3ff0_0000_0000_0014,
+                0xbfd0_0000_0000_000d,
+            ),
+            (
+                0x3fef_ffff_ffff_fff2,
+                0x3ff0_0000_0000_001c,
+                0xbfd0_0000_0000_0012,
+            ),
+            (
+                0x3fef_ffff_ffff_ffff,
+                0x3fef_ffff_ffff_fffe,
+                0x3fdf_ffff_ffff_ffff,
+            ),
+            (
+                0x3ff0_0000_0000_0001,
+                0x3fef_ffff_ffff_ffff,
+                0xbfff_ffff_ffff_ffff,
+            ),
+            (
+                0x3fef_ffff_ffff_fffe,
+                0x3ff0_0000_0000_0002,
+                0xbfe0_0000_0000_0002,
+            ),
+            (
+                0x3fef_ffff_ffff_ffff,
+                0x3fef_ffff_ffff_fffc,
+                0x3fcf_ffff_ffff_fffe,
+            ),
+            (
+                0x3ff0_0000_0000_0001,
+                0x3ff0_0000_0000_0002,
+                0x3fe0_0000_0000_0000,
+            ),
+            (
+                0x3fef_ffff_ffff_fffa,
+                0x3fef_ffff_ffff_fffb,
+                0x3ff3_3333_3333_3334,
+            ),
+        ];
+        for (x, base, want) in cases {
+            let (x, base) = (f64::from_bits(x), f64::from_bits(base));
+            assert!(check_log(x, base, true), "log({x:e}, {base:e})");
+            assert_eq!(log(x, base).to_bits(), want, "log({x:e}, {base:e})");
         }
     }
 }

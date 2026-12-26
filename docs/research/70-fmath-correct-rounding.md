@@ -145,8 +145,9 @@ the three functions as they were. They take over where the rounding test of the 
   less than `2^-98`, so the same test holds. An exact result, such as `log2(8)`, passes the test.
 - **Next to 1** the test fails more frequently: `1 + d` with a small `d` has a logarithm near a tie, because `d`
   has few bits.
-- **The other functions do not change.** `ln_1p`, `log` to any base, `powf`, `ln_gamma` and the inverse
-  hyperbolic functions still use `split`, through `ln_dd` and its relatives.
+- **The other functions do not change.** `powf`, `ln_gamma` and the inverse
+  hyperbolic functions still use `split`, through `ln_dd` and its relatives. So do the slow paths of `ln_1p` and
+  of `log` to any base, whose fast paths use `fast_ln` (§4.2a).
 - **The last phase does not change.** `accurate::ln`, `accurate::log2` and `accurate::log10` take what the
   double-double phase leaves: 128 bits, and then 512. It is the same code as before.
 - **What decides at the end of the ladder.** For `ln` and `log2`, V. Lefèvre and J.-M. Muller (the paper of §4.1,
@@ -198,6 +199,54 @@ a halfway value: five are transcendental, and `log`'s quotient could be `m / 2^q
 
 Checked: 0 misrounded on the CORE-MATH subsets, on every 40th line of the full `expm1`, `log1p`,
 `asinh`, `acosh` and `atanh` files (69,970 inputs), and on random inputs (`tests/fmath.rs`).
+
+**12-26: `ln_1p` and `log` have a fast path of their own**, in `log.rs`, from `fast_ln` of §4.2. The text above on
+these two now holds for `ln_1p_rare` and `log_rare`, which are the functions as they were. They take the
+arguments that the fast paths leave.
+
+- **`ln_1p`** is `ln(s) + e/s`, with `1 + x = s + e` exactly. The next term is below `2^-106`, and the size of
+  `ln(s)` is above `1/600`. So the rounding test of `ln` holds, which allows `2^-65` of the result. The fast path takes
+  `|x|` from `2^-7` to `2^1000`, above -1. Below `2^-7`, the series of `ln_1p_dd` is faster.
+- **`log`** divides the pair of `fast_ln` for `x` by that for the base, with the `quotient` of `tan` (§4.3). Each
+  logarithm is within `2^-66` and the quotient within `2^-64.6`. The factor in the rounding test is `1 + 129 2^-17`, which
+  allows `2^-64`. The fast path takes normal arguments above 0 that are not 1. An exact result, such as
+  `log(8, 4)`, passes the test.
+- **What the fast paths leave.** The rounding test of `ln_1p` failed for 4,950 of 10 million random arguments from `2^-7`
+  to `2^10`, 1 in 2,000. That of `log` failed for 9,843 of 10 million random pairs, 1 in 1,000. It fails more
+  frequently when both arguments of `log` are near 1.
+- **The last phase does not change.** `accurate::ln_1p` and `accurate::log` take what the double-double phase
+  leaves: 128 bits, and then 512. It is the same code as before.
+- **What decides at the end of the ladder.** No result is a midpoint, as said above. So some precision decides each
+  argument, but we have no proof that 512 bits are always sufficient, and know no published search to refer to. The
+  512-bit phase resolves `2^-464`. For `ln_1p`, the nearest of the vendored cases is `2^-112.9` from a midpoint. If
+  512 bits did not decide, `ziv` would return its 512-bit value rounded, as for every function.
+- **Hard cases of `log`.** CORE-MATH has no file for a logarithm to any base. A search for this change found cases that
+  need the 512 bits, and 20 of them are in the tests. Ten are from random windows of `x`. The others have both
+  arguments next to 1: there `ln(1 + a u)/ln(1 + c u)` is near `(a/c) (1 + (c - a) u/2)`, which can be a midpoint. For
+  `c = -4a`, the next term is 0 too. The nearest case found is `log(1 - 2^-52, 1 + 2^-50)`, at `2^-154.5` of its
+  value from a midpoint. That search took all pairs of doubles within `2^-45` of 1.
+- **The time has a limit.** A call makes at most two evaluations, at 128 and at 512 bits. For `log`, each has two
+  logarithms. The functions before had the same limit. The slowest call seen, MEASURED 2026-12-26: 30 µs for
+  `ln_1p` and 54 µs for `log` on x86-64, and 100 µs and 186 µs on wasm32 (before: 101 µs and 184 µs).
+- **The vendored worst cases of `ln_1p`.** Of the 1,000 cases, the fast path leaves 718, and 239 of these are in its range.
+  512 bits are necessary for 389, and 128 bits or less are sufficient for the others.
+- **The speed** before and after is in the docs of `log.rs`.
+- **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
+  <https://github.com/mattiasgronlund/scx-profs>, tag `log1p-1`. It covers `ln_1p`, `fast_log` and `log` with `fast_ln`
+  and `quotient`: a value that a fast path returns is the true value rounded to nearest. For `log` it is about the
+  targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A script compares the two texts and the table.
+- **What is not proved.** `ln_1p_rare` and `log_rare` as they are here, with `accurate`: the repository has a proof
+  of a later text of them. That proof has weaker bounds than the table above, `2^-65.2` for `ln_1p_dd` and `2^-64.7`
+  for `log`, which are still below the radii. The product without an FMA, `two_prod_split`, which `log` uses on
+  wasm32, has no proof. Tests cover these parts.
+- **How to run it again.** As in §4.1, in a checkout of that tag, with `--part log1p`. This part also covers `ln`,
+  `log2` and `log10`.
+- **The source.** The fast paths were written for this repository, on `fast_ln` (its source is in §4.2) and
+  `quotient` (§4.3). The sum `ln(s) + e/s` is that of `ln_1p_dd`, which was here before. `fast_ln_dd` of Fushimi
+  (`src/dyadic/log.rs`) has the same known form. Rattle's `ln_1p` puts `e` into the reduction of its logarithm. Fushimi
+  has no logarithm to any base. That of Rattle divides two rounded logarithms, so it is not correctly rounded.
+- **Seen.** The functions before and these agree bit for bit, each on 100 million inputs on x86-64, 101 million on
+  `x86-64-v3` and 52 million on `wasm32-wasip1`. For `ln_1p`, these include the vendored worst cases.
 
 ### 4.2b `erfc`, `ln_gamma` (issue 522)
 
