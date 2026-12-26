@@ -585,3 +585,82 @@ fn a_rail_just_past_the_resolution_is_an_arc_at_any_distance_from_the_origin() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// On a tilted toroidal groove, round half the outer lip, then bevel the next arc.
+/// Each end of the bevel crosses the round twice at 0.25. The small planar step
+/// reverses between the two crossings. Short of contact it stays in one piece.
+#[test]
+fn crossing_sections_turn_the_middle_of_the_end_step() {
+    with_cx(|cx| {
+        let plate = scx_make::block(
+            &Frame::new(Point3::new(-10.5, -11.875, -9.), Vec3::Z, Vec3::X).unwrap(),
+            [mm(21.), mm(23.75), mm(18.)],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let s = fmath::sin(0.02);
+        let c = fmath::cos(0.02);
+        let frame = Frame::new(
+            Point3::new(1., 0., 9.),
+            Vec3::new(-s, 0., c),
+            Vec3::new(c, 0., s),
+        )
+        .unwrap();
+        let groove = scx_make::torus(&frame, mm(7.), mm(2.), cx).unwrap().body;
+        let b = scx_boolean::boolean(&plate, &groove, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+
+        let edge = b
+            .edges()
+            .find(|e| {
+                let [p, q] = [e.start().point(), e.end().point()];
+                p.z > 8.9
+                    && q.z > 8.9
+                    && p.x.abs() < 2.
+                    && q.x.abs() < 2.
+                    && (p.y - q.y).abs() > 15.
+            })
+            .unwrap();
+        let ask = BlendAsk {
+            edges: vec![edge.id()],
+            size: Size::Radius(mm(0.4)),
+            section: Section::Circle,
+        };
+        let r = blend(&b, &[ask], cx).unwrap().done.body;
+        let edge = r
+            .edges()
+            .find(|e| {
+                let [p, q] = [e.start().point(), e.end().point()];
+                p.z > 8.9
+                    && q.z > 8.9
+                    && p.x.max(q.x) > 9.
+                    && p.x.min(q.x).abs() < 2.
+                    && p.y.max(q.y) > 8.
+            })
+            .unwrap();
+        let mut previous = vol(&r);
+        for (w, count) in [(0.20, 0), (0.25, 2)] {
+            let ask = BlendAsk {
+                edges: vec![edge.id()],
+                size: Size::Chamfer(Chamfer::Equal(mm(w))),
+                section: Section::Chord,
+            };
+
+            let h = blend(&r, &[ask], cx).unwrap().done.body;
+            let check = scx_check::check(&h, cx, Scope::Full).unwrap();
+            assert_eq!(check.class, Class::Solid);
+            assert!(check.is_clean(), "{w}: {check:?}");
+            scx_check::contract(&h, cx, Contacts::Refused).unwrap();
+            let middles = h
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Plane(_)) && f.uses().count() == 2)
+                .count();
+            assert_eq!(middles, count, "{w}");
+            let v = vol(&h);
+            assert!(v < previous, "{w}: {v} vs {previous}");
+            previous = v;
+        }
+    });
+}
