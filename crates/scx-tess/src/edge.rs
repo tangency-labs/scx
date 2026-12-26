@@ -2819,6 +2819,60 @@ mod tests {
         p
     }
 
+    /// A quarter circle about `(x, 0, 0)` of radius 512.375 * 2^-22, a small end section whose
+    /// first samples lie inside the vertex zone, sampled as `sample_edge_for` does: the
+    /// chord it states, and the polyline from vertex to vertex.
+    fn small_end_section(x: f64) -> (f64, Vec<Point3>) {
+        let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let r = Length::from_mm(SMALL_END);
+        let curve = Curve::Circle(Circle::new(at, r, Sense::Forward).unwrap());
+        let need = Need {
+            angle: Some(0.04),
+            zone: 1e-5,
+            ..need(1e-5, 2)
+        };
+        let mut s = run(&curve, 0.0, HALF_PI, &need).unwrap();
+        let ends = Ends {
+            at: [curve.point(0.0), curve.point(HALF_PI)],
+            over: [0.0, HALF_PI],
+            zone: need.zone,
+        };
+        if let Some(gap) = section_end_gap(&curve, &ends, &s, 0.04) {
+            s.chord = Length::from_mm(round_up(s.chord.mm() + gap));
+        } else {
+            assert!(clear_ends(&mut s, &ends, need.least, |t| curve.point(t)));
+        }
+        (s.chord.mm(), polyline(&curve, 0.0, HALF_PI, &s))
+    }
+
+    /// 512.375 steps of the doubles from 2^30 to 2^31.
+    const SMALL_END: f64 = 512.375 / 4_194_304.0;
+
+    /// The circle starts at `x + SMALL_END`, and every point of the polyline has its `x` at or
+    /// under some `most`, so the start is `SMALL_END - (most - x)` or more from the polyline.
+    /// Both differences are exact.
+    fn start_past_polyline(x: f64, polyline: &[Point3]) -> f64 {
+        let most = polyline.iter().map(|p| p.x).fold(f64::MIN, f64::max);
+        SMALL_END - (most - x)
+    }
+
+    #[test]
+    fn a_small_end_section_near_the_origin_is_within_its_chord() {
+        let (chord, polyline) = small_end_section(0.0);
+        assert!(start_past_polyline(0.0, &polyline) <= chord);
+        assert!(circle_gap(Point3::ORIGIN, SMALL_END, &polyline) <= chord + 1e-18);
+    }
+
+    /// At 2^30 the start's `x` rounds down by 0.375 of a step, 8.94e-8, on the vertex and on
+    /// the evaluated curve alike.
+    #[test]
+    fn a_small_end_section_far_out_is_within_its_chord() {
+        let x = 1_073_741_824.0;
+        let (chord, polyline) = small_end_section(x);
+        let past = start_past_polyline(x, &polyline);
+        assert!(past <= chord, "the start is {past:e} off, stated {chord:e}");
+    }
+
     /// The largest distance from the circle of radius `r` about `o` to a polyline in its
     /// plane, each way: for a chord of a circle, its midpoint's radial gap (exact).
     fn circle_gap(o: Point3, r: f64, poly: &[Point3]) -> f64 {
