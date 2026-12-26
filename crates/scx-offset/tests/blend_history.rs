@@ -275,3 +275,74 @@ fn a_chamfer_cut_again_by_the_next_at_a_corner_keeps_its_name() {
         }
     });
 }
+
+/// A picked toroidal rim means the same rigid translation as its cap.
+/// The other end of the cylinder, including its own rim, stays fixed.
+#[test]
+fn a_named_rim_moves_with_its_own_cap_only() {
+    use std::f64::consts::PI;
+    modes(|cx| {
+        let axis = Frame::new(Point3::new(1., 2., -8.), Vec3::Z, Vec3::X).unwrap();
+        let stock = scx_make::cylinder(&axis, mm(10.), mm(16.), cx)
+            .unwrap()
+            .body;
+        let ends = [Vec3::Z, -Vec3::Z].map(|n| facing(&stock, n));
+        let edges = ends.map(|id| stock.face(id).unwrap().uses().next().unwrap().edge().id());
+        // Make the same certified stock in both modes. A seam with an
+        // outstanding point classification cannot be stretched by a slide.
+        let mut maker = scx_brep::op::PlainCx::new();
+        let (b, _) = blend(
+            &stock,
+            edges.to_vec(),
+            Size::Radius(mm(1.)),
+            &mut maker.cx(cx.doc),
+        );
+        let rim = |cap| {
+            b.face(cap)
+                .unwrap()
+                .uses()
+                .flat_map(|u| u.edge().fins())
+                .map(|fin| fin.face)
+                .find(|&id| id != cap)
+                .unwrap()
+        };
+        // Each end loses the part outside a unit quarter circle
+        // revolved about an axis nine units from its centre.
+        let before = 1600. * PI - 4. * PI * (9. * (1. - PI / 4.) + 1. / 6.);
+        holds(&b, before, cx);
+        for n in [Vec3::Z, -Vec3::Z] {
+            let cap = facing(&b, n);
+            let own = rim(cap);
+            let far = rim(facing(&b, -n));
+            for ids in [[cap, own], [own, cap]] {
+                let prep = direct::prepare(&b, &ids, cx).unwrap();
+                assert!(prep.apply(Motion::Translate(Vec3::X), cx).is_err());
+                for dz in [-2., 3.] {
+                    let by = Motion::Translate(n * dz);
+                    for moved in [
+                        direct::move_faces(&b, &ids, by, cx).unwrap(),
+                        prep.apply(by, cx).unwrap(),
+                    ] {
+                        holds(&moved.body, before + 100. * PI * dz, cx);
+                        for f in b.faces() {
+                            assert_eq!(one(&moved.changes, f.id()), f.id());
+                        }
+                        for (id, delta) in [(own, n * dz), (far, Vec3::ZERO)] {
+                            let centre = |body: &Brep| {
+                                let Surface::Torus(t) = body.face(id).unwrap().surface() else {
+                                    panic!("missing rim");
+                                };
+                                assert_eq!(t.minor(), mm(1.));
+                                t.frame().origin()
+                            };
+                            assert!((centre(&moved.body) - centre(&b) - delta).length() < 1e-9);
+                        }
+                    }
+                }
+            }
+            for ids in [&[cap, far][..], &[cap, own, far]] {
+                assert!(direct::move_faces(&b, ids, Motion::Translate(n), cx).is_err());
+            }
+        }
+    });
+}
