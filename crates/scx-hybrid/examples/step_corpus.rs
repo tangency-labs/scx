@@ -20,6 +20,10 @@ fn read(path: &std::ffi::OsStr) -> Result<BrepSolid, String> {
     options.closed_models = scx_step::ClosedModels::Surfaces;
     let imported = scx_step::import(&parsed.exchange, &options, &mut cx)
         .map_err(|e| format!("import {e:?}"))?;
+    // A clean solid can still have a fallback scale or a dropped placement.
+    if let Some(warning) = imported.read.report.warnings.first() {
+        return Err(format!("import_warning {warning}"));
+    }
     if let Some(skipped) = imported.read.skipped.first() {
         return Err(format!("skipped {skipped:?}"));
     }

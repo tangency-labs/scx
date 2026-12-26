@@ -23,9 +23,10 @@ stdout and totals to stderr. Missing explicit files produce a file rejection.
 An empty directory or a traversal failure is a command error.
 
 - `ready` means every requested probe ran. Preparation includes UTF-8 file
-  I/O, Part 21 parsing without parser warnings, STEP import with
-  `ClosedModels::Surfaces`, a manifold contract check and a metered native
-  snapshot. The importer context and the contract budget each use a limit of
+  I/O, Part 21 parsing, STEP import with `ClosedModels::Surfaces`, a
+  manifold contract check and a metered native snapshot. A parser warning
+  or a STEP reader warning rejects the file before any probe.
+  The importer context and the contract budget each use a limit of
   one billion units. No units are assumed and no healing is requested.
 - `reject` records the first failed precondition. This experiment requires
   one clean solid with a single identity placement and no skipped or unbuilt
@@ -110,8 +111,15 @@ separate. This corpus cannot establish coverage on a customer collection.
 | 12 × 12, 150 faces | 1 / 1 | 256 / 256 | 0 | 49.0 | 116.2 | 67148 |
 | Counterbores, 202 faces | 1 / 1 | 255 / 256 | 1 | 48.2 | 84.7 | 75744 |
 
-A second run repeated every non-timing field. No process failed, exceeded
-its timeout or returned a query error. The 74 rejections included 45 with
+A second run repeated every non-timing field. Replaying after adding the
+STEP reader warning guard also preserved every non-timing field. As a
+negative control, replace `.MILLI.` with `.WIBBLE.` in a copy of
+`crates/scx-hybrid/tests/data/rational-saddle.step`. The reader reports
+a fallback to 1000 mm per unit. The worker emits `reject` with reason
+`import_warning` and no queries.
+
+No process failed, exceeded its timeout or returned a query error.
+The 74 rejections included 45 with
 zero placements, one other placement failure, 12 sheets, seven with a body
 count other than one, six missing units and three unbuilt bodies. Preparing
 all 128 files took 6.825 s summed across processes. The probes took 0.688 s.
