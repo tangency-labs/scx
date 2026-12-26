@@ -10,6 +10,7 @@ use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::{cone, cylinder};
+use scx_testkit::relations::walls_from_afar;
 
 use super::*;
 use crate::contact::{Contact, interferences};
@@ -427,5 +428,62 @@ fn a_line_is_read_against_each_end_by_that_end_s_own_slant() {
         ([1.0, 20.0 + 2e-4], false),
     ] {
         assert_eq!(got.beside(i, z.map(|z| pt([R, 0.0, z]))), is, "{z:?}");
+    }
+}
+
+/// Two rods of radius 2 square to each other, the upright one's seam 2.5e-6 inside the other's wall
+/// where it is deepest: it crosses the wall at `sqrt(d (4 - d))` either side of there, wherever along
+/// their axes the walls' frames stand. The same seam 2.5e-6 outside at its nearest crosses nowhere, and
+/// is told so. Frames so far off that the rounding hides which it is get no answer.
+#[test]
+fn a_seam_between_two_branches_is_read_wherever_the_frames_stand() {
+    let doc = Document::default();
+    let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+    let made = |o: [f64; 3], z: Vec3, x: Vec3, h: f64| {
+        let f = Frame::new(pt(o), z, x).unwrap();
+        cylinder(&f, Length::from_mm(2.0), Length::from_mm(h), &doc).unwrap()
+    };
+    let d = 2.5e-6_f64;
+    let deep = (d * (4.0 - d)).sqrt();
+    for (off, want) in [(d, vec![-deep, deep]), (-d, vec![])] {
+        let up = made([0.0, 0.0, -5.0], z, Vec3::new(0.0, 1.0, 0.0), 10.0);
+        let level = made([-10.0, off, 0.0], x, z, 20.0);
+        let on = |s: &Surface| matches!(s, Surface::Cylinder(_));
+        for by in [0.0, -131_072.0, -262_144.0, -524_288.0, 1e9] {
+            for afar in [[by, 0.0], [0.0, by], [by, by]] {
+                let a = walls_from_afar(&up.body, afar[0]).unwrap();
+                let b = walls_from_afar(&level.body, afar[1]).unwrap();
+                let seam = ruling(&a, on);
+                for swapped in [false, true] {
+                    let (ops, side) = if swapped {
+                        (Operands { a: &b, b: &a }, Side::B)
+                    } else {
+                        (Operands { a: &a, b: &b }, Side::A)
+                    };
+                    let pairs = face_pairs(ops, &Stop::new()).unwrap();
+                    let mut budget = Budget::unlimited();
+                    let got =
+                        OwnCrossings::of(ops, &pairs, true, &mut budget, &Stop::new()).unwrap();
+                    let at = format!("{off:e} {afar:?} {swapped}");
+                    let ts = got.pierced(side, seam, level.faces.wall);
+                    if by > 1e8 {
+                        assert_eq!(ts, None, "{at}");
+                        continue;
+                    }
+                    let scx_brep::EdgeShape::Curve { curve, .. } = a.edge(seam).unwrap().shape()
+                    else {
+                        panic!("{at}");
+                    };
+                    let ts = ts.unwrap_or_else(|| panic!("{at}: not read"));
+                    let mut z: Vec<f64> = ts.iter().map(|&t| curve.point(t).z).collect();
+                    z.sort_by(f64::total_cmp);
+                    assert_eq!(z.len(), want.len(), "{at}: {z:?}");
+                    // a rounding of the frames of 4e-9 moves a crossing by 1.3e-6 at the most
+                    for (z, want) in z.iter().zip(&want) {
+                        assert!((z - want).abs() < 2e-6, "{at}: {z} for {want}");
+                    }
+                }
+            }
+        }
     }
 }

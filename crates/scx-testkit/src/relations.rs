@@ -44,7 +44,8 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{
-    Brep, Document, Draft, EdgeId, EdgeShape, FaceId, RegionId, ShellRecord, UseGeom, VertexId,
+    Brep, Document, Draft, EdgeId, EdgeShape, Face, FaceId, LoopRecord, RegionId, ShellRecord,
+    UseGeom, VertexId,
 };
 use scx_check::{Contacts, Scope};
 use scx_curve::Curve;
@@ -52,10 +53,12 @@ use scx_mass::{MassSpec, RelAccuracy};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_surface::{Cylinder, Surface};
 
 /// The integrals' relative accuracy: far tighter than any band, so their stated error
 /// never decides a verdict.
@@ -195,13 +198,13 @@ pub fn valid(body: &Brep) -> Result<(), String> {
 #[must_use]
 pub fn accuracy(body: &Brep) -> f64 {
     body.faces()
-        .filter_map(scx_brep::Face::accuracy)
+        .filter_map(Face::accuracy)
         .map(|a| a.length().mm())
         .fold(body.resolution().zone().mm(), f64::max)
 }
 
 fn extent(body: &Brep) -> Option<Extent3d> {
-    let mut boxes = body.faces().filter_map(scx_brep::Face::bounding_box);
+    let mut boxes = body.faces().filter_map(Face::bounding_box);
     let first = boxes.next()?;
     Some(boxes.fold(first, Extent3d::union))
 }
@@ -526,6 +529,58 @@ pub fn moved(body: &Brep, map: &Map) -> Result<Brep, String> {
         .map_err(|u| format!("finish after transform: {:?}", u.cause))
 }
 
+/// `body` with the frame of every cylinder slid `by` along its axis, and the trims written again: the
+/// same solid, its walls' heights counted from elsewhere.
+///
+/// # Errors
+///
+/// A frame's, a trim's fit's or the finish's refusal.
+pub fn walls_from_afar(body: &Brep, by: f64) -> Result<Brep, String> {
+    let doc = doc_of(body);
+    let mut d = body.edit();
+    for face in body.faces() {
+        let Surface::Cylinder(c) = face.surface() else {
+            continue;
+        };
+        let (at, z) = (c.frame(), c.frame().z().as_vec());
+        let frame = Frame::new(at.origin() + z * by, z, at.x().as_vec()).ok_or("frame")?;
+        let wall = Cylinder::new(frame, c.radius(), c.sense()).map_err(|x| format!("{x:?}"))?;
+        let wall = Surface::Cylinder(wall);
+        let written = trims_on(&d, face, &wall, doc)?;
+        let record = d.face_mut(face.id()).ok_or("face")?;
+        record.surface = wall;
+        record.loops = written;
+        record.made_over = None;
+    }
+    d.finish(&doc)
+        .map(|(b, _)| b)
+        .map_err(|u| format!("finish from afar: {:?}", u.cause))
+}
+
+/// The loops of `face` with their trims written on `surface`.
+fn trims_on(
+    d: &Draft,
+    face: Face<'_>,
+    surface: &Surface,
+    doc: Document,
+) -> Result<Vec<LoopRecord>, String> {
+    let loops: Vec<Vec<_>> = face
+        .loops()
+        .map(|l| l.uses().map(|u| (u.edge().id(), u.sense())).collect())
+        .collect();
+    d.fitted_loops(
+        surface,
+        &loops,
+        &[],
+        &doc,
+        Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map(|(written, _)| written)
+    .map_err(|x| format!("trims: {x:?}"))
+}
+
 /// `body` with every edge on an arc stored as its exact rational net, over the same interval, and
 /// the trims beside it written again.
 ///
@@ -555,21 +610,7 @@ pub fn arcs_as_nets(body: &Brep) -> Result<Brep, String> {
     }
     for id in faces {
         let face = body.face(id).ok_or("face")?;
-        let loops: Vec<Vec<_>> = face
-            .loops()
-            .map(|l| l.uses().map(|u| (u.edge().id(), u.sense())).collect())
-            .collect();
-        let (written, _) = d
-            .fitted_loops(
-                face.surface(),
-                &loops,
-                &[],
-                &doc,
-                Proofs::Prove,
-                &mut Budget::unlimited(),
-                &Stop::new(),
-            )
-            .map_err(|x| format!("trims: {x:?}"))?;
+        let written = trims_on(&d, face, face.surface(), doc)?;
         d.face_mut(id).ok_or("face")?.loops = written;
     }
     d.finish(&doc)

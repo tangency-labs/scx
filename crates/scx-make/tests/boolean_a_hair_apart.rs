@@ -22,6 +22,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_testkit::relations::walls_from_afar;
 
 use BooleanOp::{Intersect, Subtract, Union};
 
@@ -195,6 +196,59 @@ fn rods_crossing_a_hair_apart_join_wherever_their_seams_are() {
             let what = format!("{deg} {up:e} {p} {q}");
             holds(&what, &low, &high, Union, (want, 1e-6), 1);
             holds(&what, &high, &low, Union, (want, 1e-6), 1);
+        }
+    }
+}
+
+/// Two rods of radius 2 square to each other, their axes 2.5e-6 apart, so that the upright one's seam
+/// passes the other's wall that far inside it or outside. The frames of the walls stand up to 2^19 down
+/// their axes: the same rods, and the same solid. The seam inside is cut at `sqrt(d (4 - d))` either
+/// side of the crossing, the one outside nowhere. The common part of two such rods is `16 r^3 / 3` less
+/// a term of the square of the distance.
+#[test]
+fn rods_crossing_a_hair_apart_join_wherever_their_frames_stand() {
+    let both = 16.0 / 3.0 * 8.0;
+    let sum = 4.0 * PI * 30.0;
+    let d = 2.5e-6_f64;
+    let deep = (d * (4.0 - d)).sqrt();
+    for (off, cuts) in [(d, vec![-deep, deep]), (-d, vec![])] {
+        let up = rod(&frame([0.0, 0.0, -5.0], Z, [0.0, 1.0, 0.0]), 2.0, 10.0);
+        let level = rod(&frame([-10.0, off, 0.0], X, Z), 2.0, 20.0);
+        for by in [16_384.0, 131_072.0, 524_288.0] {
+            for afar in [[by, 0.0], [0.0, by], [-by, by]] {
+                let a = walls_from_afar(&up, afar[0]).unwrap();
+                let b = walls_from_afar(&level, afar[1]).unwrap();
+                for (x, y, op, want) in [
+                    (&a, &b, Union, sum - both),
+                    (&b, &a, Union, sum - both),
+                    (&a, &b, Intersect, both),
+                    (&b, &a, Intersect, both),
+                ] {
+                    let at = format!("{off:e} {afar:?} {op:?}");
+                    if by < 1e5 {
+                        holds(&at, x, y, op, (want, 1e-6), 1);
+                    }
+                    for proofs in [Proofs::Prove, Proofs::Sample] {
+                        let body = under(proofs, |cx| boolean(x, y, op, cx))
+                            .unwrap_or_else(|e| panic!("{at}: {e:?}"))
+                            .body;
+                        let got = volume(&body);
+                        assert!((got - want).abs() < 1e-6, "{at}: {got}");
+                        let by_the_crossing = Point3::new(0.0, 2.0, 0.0);
+                        let mut on: Vec<f64> = body
+                            .vertices()
+                            .map(scx_brep::Vertex::point)
+                            .filter(|p| p.distance(by_the_crossing) < 0.05)
+                            .map(|p| p.z)
+                            .collect();
+                        on.sort_by(f64::total_cmp);
+                        // The common part keeps no seam across its neck, and one corner at most.
+                        let whole = op == Intersect || on.len() == cuts.len();
+                        let placed = on.iter().all(|z| cuts.iter().any(|c| (z - c).abs() < 5e-6));
+                        assert!(whole && placed, "{at}: {on:?} for {cuts:?}");
+                    }
+                }
+            }
         }
     }
 }
