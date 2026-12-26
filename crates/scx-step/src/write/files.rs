@@ -226,6 +226,12 @@ pub struct PartPlan {
 /// assembly's own shape, whose components stand there by their placements alone: read by itself,
 /// that file shows of such a view only what it has geometry of, the meshes of parts without a file.
 ///
+/// A placement style ([`WriteOptions::occurrence_styles`]) needs its path and its body or face
+/// in one file. Here the path is in the structure file and the target in a part file. The
+/// structure file reports [`Omitted::OccurrenceStyle`] with [`super::StyleFault::Target`] for
+/// such a request, or [`OnUnwritable::Refuse`] refuses the export. Use [`write()`](super::write())
+/// to keep both.
+///
 /// A persistent identifier ([`WriteOptions::ids`]) goes into each file that has everything it
 /// stands on: a body's, a face's, an edge's or a PMI record's into its part's, a use of a part's
 /// into the structure file, and a product's or a version's into both, as both files hold it. The

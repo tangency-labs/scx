@@ -421,3 +421,80 @@ fn a_style_in_the_parts_own_context_is_the_parts_own() {
     });
     assert_eq!(got, [both.clone(), both]);
 }
+
+/// Even a fully transparent placement has its own visibility. The same
+/// colour with a different opacity cannot undo a hide of the base styled item.
+#[test]
+fn opacity_preserves_the_visibility_of_the_shared_styled_item() {
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let parts = pair(&body, &blue);
+    let change = OccurrenceStyle {
+        colour: Some(Colour::new(BLUE, 0.0, "").unwrap()),
+        ..red(&[1])
+    };
+    let opts = WriteOptions::default()
+        .without_validation()
+        .with_occurrence_styles([change]);
+    let text = save(&parts, 1, &opts);
+    let (ex, shown) = read_back(&text);
+    let (base, styled) = ex
+        .instances()
+        .find(|(_, e)| e.name() == "STYLED_ITEM")
+        .unwrap();
+    let item = styled.params()[2].as_ref_id().unwrap();
+    let hidden = text.replacen(
+        "DATA;",
+        &format!("DATA;\n#9001=INVISIBILITY((#{base}));"),
+        1,
+    );
+    let (ex, both) = read_back(&hidden);
+    assert_eq!(both.presentation, presentation(&ex));
+    assert_eq!(
+        shown.presentation.occurrences,
+        both.presentation.occurrences
+    );
+    assert_eq!(both.read.products.placed.len(), 2);
+    assert_eq!(both.presentation.occurrences.len(), 1);
+    for placement in &both.read.products.placed {
+        let here = path(&both.read.products, placement.instance);
+        assert!(!shown.presentation.hidden_at(&here, item));
+        assert!(both.presentation.hidden_at(&here, item));
+    }
+    let changes = both.presentation.occurrences.values().next().unwrap();
+    assert_eq!(changes[&item].style.as_ref().unwrap().opacity, Some(0.0));
+    assert!(!changes[&item].hidden);
+}
+
+#[test]
+fn a_split_export_reports_the_external_target_in_the_structure_file() {
+    use scx_step::write::{FileNames, plan_files, write_files};
+
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let parts = pair(&body, &blue);
+    let names = FileNames::of_parts("assembly.stp", &parts);
+    let opts = WriteOptions::default()
+        .without_validation()
+        .with_occurrence_styles([red(&[1])]);
+    let planned = run(|cx| plan_files(&parts, 1, &names, &opts, cx)).unwrap();
+    let files = run(|cx| write_files(&parts, 1, &names, &opts, cx)).unwrap();
+    assert_eq!(planned.structure.omitted, files.structure.omitted);
+    assert_eq!(
+        files.structure.omitted,
+        [(
+            1,
+            Omitted::OccurrenceStyle {
+                at: 0,
+                path: vec![1],
+                cause: StyleFault::Target,
+            }
+        )]
+    );
+    assert!(files.parts[0].written.omitted.is_empty());
+    let refused = opts.refusing_unwritable();
+    let err = run(|cx| write_files(&parts, 1, &names, &refused, cx)).unwrap_err();
+    assert!(matches!(err, WriteError::OccurrenceStyle {
+        at: 0, path, cause: StyleFault::Target,
+    } if path == [1]));
+}

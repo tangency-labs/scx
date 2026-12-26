@@ -23,31 +23,73 @@ pub struct OccurrenceStyle {
     pub hidden: bool,
 }
 
-pub(super) fn by_context<'a>(
-    ex: &'a Exchange,
-    list: Option<&'a Param>,
-) -> impl Iterator<Item = u64> + 'a {
+fn by_context<'a>(ex: &'a Exchange, list: Option<&'a Param>) -> impl Iterator<Item = u64> + 'a {
     refs(list).filter(move |&id| {
         ex.get(id)
             .is_some_and(|e| e.has("PRESENTATION_STYLE_BY_CONTEXT"))
     })
 }
 
-struct Context {
+pub(super) struct Context {
     path: Vec<u64>,
     assignments: Vec<u64>,
     complete: bool,
 }
 
+/// A representation can itself stand for a usage. In that case even a target it
+/// lists directly belongs to the usage's path, which may be ambiguous.
 #[derive(Default)]
-pub(super) struct Pending {
-    styles: BTreeMap<u64, Context>,
-    pub(super) visibility: Vec<u64>,
+pub(super) struct Contexts {
+    placed: Option<BTreeSet<u64>>,
+    members: BTreeMap<u64, BTreeSet<u64>>,
 }
 
-impl Pending {
-    /// Keep a scoped style out of the definition map, even if its path later proves unusable.
-    pub(super) fn collect(&mut self, ex: &Exchange, id: u64, e: &Instance) -> bool {
+impl Contexts {
+    fn own(&mut self, ex: &Exchange, rep: u64, styled: u64, item: u64) -> bool {
+        let Some(e) = ex.get(rep) else { return false };
+        if e.has("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION") || e.has("DRAUGHTING_MODEL") {
+            return false;
+        }
+        let has = |suffix: &str| e.records().iter().any(|r| r.name.ends_with(suffix));
+        let member = if has("PRESENTATION_REPRESENTATION") {
+            styled
+        } else if has("SHAPE_REPRESENTATION")
+            || e.has("TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS")
+        {
+            item
+        } else {
+            return false;
+        };
+        // Index only the contexts asked about. Many styled items can name the same one.
+        let placed = self.placed.get_or_insert_with(|| {
+            ex.instances()
+                .filter_map(|(_, e)| {
+                    let p = e.record("SHAPE_DEFINITION_REPRESENTATION")?;
+                    let owner = p
+                        .first()
+                        .and_then(Param::as_ref_id)
+                        .and_then(|s| definition_of(ex, s));
+                    if owner
+                        .and_then(|id| ex.get(id))
+                        .is_some_and(|d| product::is_definition(d.name()))
+                    {
+                        return None;
+                    }
+                    p.get(1)?.as_ref_id()
+                })
+                .collect()
+        });
+        !placed.contains(&rep)
+            && self
+                .members
+                .entry(rep)
+                .or_insert_with(|| refs(representation_params(e).and_then(|p| p.get(1))).collect())
+                .contains(&member)
+    }
+
+    /// Only a positively identified definition goes back to the shared style reader.
+    /// Keep a placement's context even if its path later proves unusable.
+    pub(super) fn placement(&mut self, ex: &Exchange, id: u64, e: &Instance) -> Option<Context> {
         let p = e.params();
         let assignments: Vec<_> = by_context(ex, p.get(1)).collect();
         let (path, complete) = if e.name() == OVERRIDE {
@@ -57,27 +99,34 @@ impl Pending {
                 .and_then(Param::as_list)
                 .is_some_and(|v| v.len() == path.len());
             (path, complete)
-        } else if let Some(&first) = assignments.first() {
-            let context = |a| ex.get(a)?.params().get(1)?.as_ref_id();
-            let one = context(first);
-            (
-                one.into_iter().collect(),
-                assignments.iter().all(|&a| context(a) == one),
-            )
         } else {
-            return false;
+            let context = |a| ex.get(a)?.params().get(1)?.as_ref_id();
+            let one = context(*assignments.first()?);
+            let complete = assignments.iter().all(|&a| context(a) == one);
+            if complete
+                && let Some(rep) = one
+                && let Some(item) = p.get(2).and_then(Param::as_ref_id)
+                && self.own(ex, rep, id, item)
+            {
+                return None;
+            }
+            (one.into_iter().collect(), complete)
         };
-        self.styles.insert(
-            id,
-            Context {
-                path,
-                assignments,
-                complete,
-            },
-        );
-        true
+        Some(Context {
+            path,
+            assignments,
+            complete,
+        })
     }
+}
 
+#[derive(Default)]
+pub(super) struct Pending {
+    pub(super) styles: BTreeMap<u64, Context>,
+    pub(super) visibility: Vec<u64>,
+}
+
+impl Pending {
     pub(super) fn apply(
         self,
         ex: &Exchange,
@@ -132,7 +181,8 @@ impl Pending {
                 && let Some(e) = ex.get(id)
             {
                 let style = surface(ex, long, e.params().get(1));
-                let hidden = out.invisible.contains(&id);
+                // Replacing a colour does not cancel a hide earlier on the same path.
+                let hidden = ids.iter().any(|i| out.invisible.contains(i));
                 if style.is_some() || hidden {
                     let look = OccurrenceStyle { style, hidden };
                     out.occurrences.entry(path).or_default().insert(item, look);

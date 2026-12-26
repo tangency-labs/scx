@@ -9,6 +9,8 @@
 //!   colours, white otherwise). A curve, point, symbol, text or null style, and a surface
 //!   style's boundary, silhouette, segmentation, control-grid or parameter lines, are not
 //!   the surface's colour and are not followed. The first definition style of an item wins.
+//!   A style in the shape listing the target or in the presentation listing its styled item
+//!   is the definition's, unless that representation identifies a usage.
 //!   A context-dependent override belongs to one path through the assembly, even where
 //!   several placements share the very same styled item. See [`Presentation::occurrences`].
 //!   `SURFACE_STYLE_TRANSPARENT` gives its opacity (`1 - transparency`).
@@ -90,13 +92,16 @@ impl Presentation {
             .or_else(|| self.styles.get(&item))
     }
 
-    /// The invisibility stated for this occurrence, independent of surface opacity.
+    /// A shared hide applies to every placement. A placement may also be hidden on
+    /// its own. Neither a colour nor its opacity changes either assignment.
     #[must_use]
     pub fn hidden_at(&self, path: &[u64], item: u64) -> bool {
-        self.occurrences
-            .get(path)
-            .and_then(|items| items.get(&item))
-            .map_or_else(|| self.invisible.contains(&item), |a| a.hidden)
+        self.invisible.contains(&item)
+            || self
+                .occurrences
+                .get(path)
+                .and_then(|items| items.get(&item))
+                .is_some_and(|a| a.hidden)
     }
 }
 
@@ -104,11 +109,6 @@ impl Presentation {
 #[must_use]
 pub fn presentation(ex: &Exchange) -> Presentation {
     read(ex).0
-}
-
-/// The context-dependent records used, for the import report and unused nets.
-pub(crate) fn taken(ex: &Exchange) -> BTreeSet<u64> {
-    read(ex).1
 }
 
 fn surface(ex: &Exchange, long: &mut Long, styles: Option<&Param>) -> Option<Style> {
@@ -120,7 +120,9 @@ fn surface(ex: &Exchange, long: &mut Long, styles: Option<&Param>) -> Option<Sty
     })
 }
 
-fn read(ex: &Exchange) -> (Presentation, BTreeSet<u64>) {
+/// The presentation and the placement records it used, for the import report and unused nets.
+pub(crate) fn read(ex: &Exchange) -> (Presentation, BTreeSet<u64>) {
+    let mut contexts = occurrence::Contexts::default();
     let mut scoped = occurrence::Pending::default();
     let mut styled: BTreeMap<u64, u64> = BTreeMap::new();
     let mut styles: BTreeMap<u64, Style> = BTreeMap::new();
@@ -128,7 +130,7 @@ fn read(ex: &Exchange) -> (Presentation, BTreeSet<u64>) {
     let mut layers = Vec::new();
     let mut reps: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let mut links: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-    let mut targets: Vec<u64> = Vec::new();
+    let mut queue: Vec<u64> = Vec::new();
     // By id and not section by section: of two looks of an item the first counts.
     for (id, e) in ex.in_id_order().iter() {
         let p = e.params();
@@ -136,11 +138,15 @@ fn read(ex: &Exchange) -> (Presentation, BTreeSet<u64>) {
         let name = e.name();
         match name {
             "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM" | occurrence::OVERRIDE if !e.is_complex() => {
-                if scoped.collect(ex, id, e) {
+                let target = rf(2);
+                if let Some(item) = target {
+                    styled.insert(id, item);
+                }
+                if let Some(context) = contexts.placement(ex, id, e) {
+                    scoped.styles.insert(id, context);
                     continue;
                 }
-                let Some(item) = rf(2) else { continue };
-                styled.insert(id, item);
+                let Some(item) = target else { continue };
                 if let std::collections::btree_map::Entry::Vacant(slot) = styles.entry(item)
                     && let Some(style) = surface(ex, &mut long, p.get(1))
                 {
@@ -148,12 +154,16 @@ fn read(ex: &Exchange) -> (Presentation, BTreeSet<u64>) {
                 }
             }
             "CONTEXT_DEPENDENT_INVISIBILITY" => scoped.visibility.push(id),
-            "PRESENTATION_LAYER_ASSIGNMENT" => layers.push((id, p.to_vec())),
-            "INVISIBILITY" => {
-                if let Some(items) = p.first().and_then(Param::as_list) {
-                    targets.extend(items.iter().filter_map(Param::as_ref_id));
-                }
+            "PRESENTATION_LAYER_ASSIGNMENT" => {
+                let s = |i: usize| p.get(i).and_then(Param::as_str).unwrap_or("").to_owned();
+                layers.push(Layer {
+                    entity: id,
+                    name: s(0),
+                    description: s(1),
+                    items: crate::callouts::refs(p.get(2)).collect(),
+                });
             }
+            "INVISIBILITY" => queue.extend(crate::callouts::refs(p.first())),
             "SHAPE_REPRESENTATION_RELATIONSHIP" | "REPRESENTATION_RELATIONSHIP"
                 if !e.is_complex() =>
             {
@@ -173,31 +183,17 @@ fn read(ex: &Exchange) -> (Presentation, BTreeSet<u64>) {
         }
     }
     let item_of = |i: u64| styled.get(&i).copied().unwrap_or(i);
-    let layers: Vec<Layer> = layers
-        .into_iter()
-        .map(|(entity, p)| {
-            let s = |i: usize| p.get(i).and_then(Param::as_str).unwrap_or("").to_owned();
-            let items = p
-                .get(2)
-                .and_then(Param::as_list)
-                .unwrap_or(&[])
-                .iter()
-                .filter_map(Param::as_ref_id)
-                .map(item_of)
-                .collect();
-            Layer {
-                entity,
-                name: s(0),
-                description: s(1),
-                items,
-            }
-        })
-        .collect();
     let by_layer: BTreeMap<u64, &Layer> = layers.iter().map(|l| (l.entity, l)).collect();
     let mut invisible = BTreeSet::new();
     let mut seen = BTreeSet::new();
-    let mut queue: Vec<u64> = targets.into_iter().map(item_of).collect();
-    while let Some(t) = queue.pop() {
+    // Keep scoped ids through invisibility, even inside a layer. Substituting
+    // their targets here would hide the shared item on every path.
+    while let Some(id) = queue.pop() {
+        let t = if scoped.styles.contains_key(&id) {
+            id
+        } else {
+            item_of(id)
+        };
         if !seen.insert(t) {
             continue;
         }
@@ -208,6 +204,11 @@ fn read(ex: &Exchange) -> (Presentation, BTreeSet<u64>) {
             queue.extend(links.get(&t).into_iter().flatten().copied());
         } else {
             invisible.insert(t);
+        }
+    }
+    for layer in &mut layers {
+        for id in &mut layer.items {
+            *id = item_of(*id);
         }
     }
     let mut out = Presentation {
@@ -225,7 +226,8 @@ fn read(ex: &Exchange) -> (Presentation, BTreeSet<u64>) {
 pub(crate) fn curve_styles(ex: &Exchange) -> BTreeMap<u64, Style> {
     let mut out = BTreeMap::new();
     let mut long = Long::default();
-    for (_, e) in ex.instances() {
+    let mut contexts = occurrence::Contexts::default();
+    for (id, e) in ex.instances() {
         if !matches!(e.name(), "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM") || e.is_complex() {
             continue;
         }
@@ -233,7 +235,7 @@ pub(crate) fn curve_styles(ex: &Exchange) -> BTreeMap<u64, Style> {
         let Some(item) = p.get(2).and_then(Param::as_ref_id) else {
             continue;
         };
-        if out.contains_key(&item) || occurrence::by_context(ex, p.get(1)).next().is_some() {
+        if out.contains_key(&item) || contexts.placement(ex, id, e).is_some() {
             continue;
         }
         // CURVE_STYLE: (name, font, width, colour); POINT_STYLE: (name, marker, size, colour).
@@ -310,7 +312,7 @@ impl Long {
             out.extend(known);
             return;
         }
-        // The second argument of a context assignment is a placement, never a source
+        // The second argument of a context assignment names its scope, never a source
         // of colour or opacity. Keep the same bound on shared style lists.
         let limit = if e.name() == "PRESENTATION_STYLE_BY_CONTEXT" {
             1
