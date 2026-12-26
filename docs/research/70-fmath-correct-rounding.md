@@ -301,8 +301,9 @@ and roots that fail the test go out of line. So `hypot` got cheaper.
   - **The test grows with `|z|`.** The error of the result is below `3 2^-69 + 129 2^-73 |z|` relative. So the
     factor of the low part in the test is `1 + 2^-12 + 1.25 2^-12 |z|`, and not a constant as for `ln`.
   - **The limits.** `x` is a normal number above 0, and `|z|` is from `2^-60` to 700. There the result is a
-    normal number, so the product with `2^e` is exact. For `x = 1` or `y = 0`, `z` is 0, which is outside. The
-    fast path reads no sign: each negative `x` goes to `powf_rare`.
+    normal number, so the product with `2^e` is exact. The fast path reads no sign: each negative `x` goes to
+    `powf_rare`.
+  - **1 at once.** For `y = 0` and for `x = 1`, `powf` returns 1 before the fast path. The proof covers this.
   - **The test leaves** about `2^-12 + 1.25 2^-12 |z|` of the calls. For `x` in `[0, 10]` and `y` in `[-10, 10]`
     that is 1 call in 390 (seen: 10,287 of 4 million). By the formula, it is 1 in 6 for `|z|` near 700.
   - **The slow path does not change.** `powf_rare` has the special values, the double-double of before with
@@ -324,7 +325,7 @@ and roots that fail the test go out of line. So `hypot` got cheaper.
   - **Cost.** The docs of `pow.rs` give the time of a call before and after. Where the fast path gives nothing, a
     call takes both paths and is slower than before. The `powf` row of §6 is of the function before.
   - **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
-    <https://github.com/mattiasgronlund/scx-profs>, tag `powf-1`. It covers `fast_power` and `powf` with the
+    <https://github.com/mattiasgronlund/scx-profs>, tag `powf-2`. It covers `fast_power` and `powf` with the
     functions that they use, `fast_ln` and `fast_exp`: a value that the fast path returns is `x^y` rounded to
     nearest. This holds on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A script
     compares the two texts.

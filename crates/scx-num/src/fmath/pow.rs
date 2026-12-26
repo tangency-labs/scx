@@ -6,10 +6,11 @@
 //! [`powf`] first tries [`fast_power`], which joins the fast paths of `ln` and `exp`. MEASURED
 //! 2026-12-26, off the repository, on a Ryzen 9 3900X, one core pinned, before and after:
 //! 59 ns and 26 ns for `x` in `[0, 10]` and `y` in `[-10, 10]` (wasm32: 88 ns and 36 ns). The
-//! slowest call seen: 32 µs, as before (research note 70, section 4.6). `powf` is slower than
-//! before where the fast path gives nothing, for example for `x = 1`, for `y = 0`, and for an
-//! overflow or an underflow: 45 ns (before: 35 ns) for the last two. The figures for `powf` in the
-//! docs of `fmath` are of the function before.
+//! slowest call seen: 32 µs, as before (research note 70, section 4.6). `y = 0` and `x = 1` have
+//! their result at once, in 3 ns (before: 2 ns). `powf` is slower than before where the fast path
+//! gives nothing: 64 ns for a negative `x` with a whole `y` (before: 61 ns), and 35 ns for an
+//! overflow or an underflow (before: 24 ns). The figures for `powf` in the docs of `fmath` are of
+//! the function before.
 
 use super::accurate;
 use super::dd::{self, pow2, round_scaled_or};
@@ -147,9 +148,13 @@ fn fast_power(x: f64, y: f64) -> Option<f64> {
     None
 }
 
-/// `x^y`, with C99's special values: that of [`fast_power`], else [`powf_rare`].
+/// `x^y`, with C99's special values: 1 at once for `y = 0` and for `x = 1`, else that of
+/// [`fast_power`], else [`powf_rare`].
 #[inline]
 pub(super) fn powf(x: f64, y: f64) -> f64 {
+    if y == 0.0 || x == 1.0 {
+        return 1.0;
+    }
     if let Some(v) = fast_power(x, y) {
         return v;
     }
