@@ -2,7 +2,7 @@
 //! Prepare one selection and require every carried blend on the new supports.
 use super::{
     AskSize, BlendWhy, Brep, Carried, Cx, Done, EdgeShape, FaceId, Length, Moves, OffsetError,
-    Picks, Section, Surface, flat_end, found, rebuild, unsupported,
+    Picks, Section, Surface, Walls, flat_end, found, rebuild, unsupported,
 };
 use scx_blend::MixedPatch;
 use scx_curve::Curve;
@@ -304,7 +304,7 @@ fn meeting_rounds(
         return None;
     }
     let supports = |c: &Carried| {
-        let [x, y] = c.supports;
+        let [x, y] = c.supports.pair()?;
         match (body.face(x)?.surface(), body.face(y)?.surface()) {
             (Surface::Cylinder(_), Surface::Plane(_)) => Some((x, y)),
             (Surface::Plane(_), Surface::Cylinder(_)) => Some((y, x)),
@@ -392,7 +392,7 @@ fn swept_ends(body: &Brep, carried: &[Carried]) -> Vec<FaceId> {
                 if peers.len() != 3 || !peers.contains(&c.face) {
                     continue;
                 }
-                for &cap in &c.supports {
+                for cap in c.supports.faces() {
                     if !peers.contains(&cap)
                         || !body
                             .face(cap)
@@ -403,7 +403,7 @@ fn swept_ends(body: &Brep, carried: &[Carried]) -> Vec<FaceId> {
                     let paired = peers.iter().any(|&id| {
                         id != c.face
                             && id != cap
-                            && faces.get(&id).is_some_and(|other| other.supports.contains(&cap))
+                            && faces.get(&id).is_some_and(|other| other.supports.contains(cap))
                             && body.face(id).is_some_and(|g| {
                                 matches!(g.surface(), Surface::Cylinder(s) if s.radius() == side.radius())
                             })
@@ -524,7 +524,7 @@ fn apply_turn<K>(
             let Some(face) = out.body.face(id) else {
                 continue;
             };
-            for support in c.supports {
+            for support in c.supports.faces() {
                 let peers = out.changes.faces.kept(support);
                 if !face.uses().any(|u| {
                     u.edge()
@@ -606,7 +606,7 @@ fn bevel(body: &Brep, id: FaceId, picks: &[FaceId]) -> Option<Carried> {
             }
             result = Some(Carried {
                 face: id,
-                supports: [a, b],
+                supports: [a, b].into(),
                 size: AskSize::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(left))),
                 section: Section::Chord,
                 route: super::Route::Reblend,
@@ -694,7 +694,7 @@ pub(crate) fn heal(
         let mut ends = turn
             .carried
             .iter()
-            .filter(|c| c.supports.contains(&wall) && c.supports.contains(&cap));
+            .filter(|c| c.supports.contains(wall) && c.supports.contains(cap));
         let end = ends.next().ok_or_else(lost)?;
         if ends.next().is_some()
             || !faces.contains(&end.face)

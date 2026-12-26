@@ -31,16 +31,16 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::{
-    AskSize, BlendWhy, Carried, OffsetError, Route, at_an_angle, rail_middle, rail_normal,
+    AskSize, BlendWhy, Carried, OffsetError, Route, Walls, at_an_angle, rail_middle, rail_normal,
     unsupported,
 };
 use crate::margin::outward_sign;
 use crate::round_left::Left;
 
 /// A net read as a round between two faces that meet at an angle.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Round {
-    supports: [FaceId; 2],
+    supports: Walls,
     radius: f64,
     /// One of a chain of net rounds of its radius.
     chained: bool,
@@ -112,20 +112,21 @@ pub(super) fn picked(
         }
         let follows = match asked.get(&f) {
             Some(&d) => {
-                if d.mm() == 0.0 || both_asked(first, d, asked) {
+                if d.mm() == 0.0 || both_asked(&first, d, asked) {
                     continue;
                 }
                 false
             }
             // one that only ends on an asked face stays
-            None if first.supports.iter().any(|s| asked.contains_key(s)) => true,
+            None if first.supports.faces().any(|s| asked.contains_key(&s)) => true,
             None => continue,
         };
         let mut group = vec![(f, first)];
         taken.insert(f);
         let mut next = 0;
-        while let Some(&(g, r)) = group.get(next) {
+        while let Some((g, r)) = group.get(next) {
             next += 1;
+            let g = *g;
             for n in at_its_ends(body, g, r) {
                 if taken.contains(&n) || on_cap.contains(&n) {
                     continue;
@@ -134,7 +135,7 @@ pub(super) fn picked(
                 if matches!(face.surface(), Surface::Nurbs(_)) {
                     // a round with this end no rail of its own
                     if let Some(other) = round(body, n, &mut read, cx)?
-                        && !other.supports.contains(&g)
+                        && !other.supports.contains(g)
                     {
                         taken.insert(n);
                         group.push((n, other));
@@ -156,7 +157,7 @@ pub(super) fn picked(
         // A round alone beside a moved face is followed by [`super::sampled`]. So is one that ends
         // on rounds of other sizes, where none of them rolls on a moved face: they stay, and it
         // goes back up to them.
-        let rolls = |r: &Round| r.supports.iter().any(|s| asked.contains_key(s));
+        let rolls = |r: &Round| r.supports.faces().any(|s| asked.contains_key(&s));
         if follows
             && group.iter().all(|(_, r)| !r.chained)
             && group.iter().filter(|(_, r)| rolls(r)).count() == 1
@@ -171,19 +172,19 @@ pub(super) fn picked(
 }
 
 /// Whether both the faces `r` rolls on are asked by `d`.
-fn both_asked(r: Round, d: Length, asked: &BTreeMap<FaceId, Length>) -> bool {
+fn both_asked(r: &Round, d: Length, asked: &BTreeMap<FaceId, Length>) -> bool {
     r.supports
-        .iter()
-        .all(|s| asked.get(s).is_some_and(|e| e.mm() == d.mm()))
+        .faces()
+        .all(|s| asked.get(&s).is_some_and(|e| e.mm() == d.mm()))
 }
 
 /// The faces across the edges of `f` that are none of its rails.
-fn at_its_ends(body: &Brep, f: FaceId, r: Round) -> BTreeSet<FaceId> {
+fn at_its_ends(body: &Brep, f: FaceId, r: &Round) -> BTreeSet<FaceId> {
     body.face(f)
         .into_iter()
         .flat_map(|x| x.uses().flat_map(|u| u.edge().fins()))
         .map(|n| n.face)
-        .filter(|n| *n != f && !r.supports.contains(n))
+        .filter(|n| *n != f && !r.supports.contains(*n))
         .collect()
 }
 
@@ -196,17 +197,24 @@ fn carried(
     (asked, linked): (&BTreeMap<FaceId, Length>, bool),
     cx: &Cx<'_>,
 ) -> Result<Carried, OffsetError> {
+    if !r.supports.asked_alike(asked) {
+        return Err(unsupported(f, BlendWhy::Supports));
+    }
     let (route, picked) = match asked.get(&f) {
         Some(&d) if d.mm() != 0.0 => {
-            let other = |s: &FaceId| asked.get(s).is_some_and(|e| e.mm() != d.mm());
-            if r.supports.iter().any(other) {
+            let other = |s: FaceId| asked.get(&s).is_some_and(|e| e.mm() != d.mm());
+            if r.supports.faces().any(other) {
                 return Err(unsupported(f, BlendWhy::Distance));
             }
             // Its outward normals point away from its section's centre on a convex edge. Moved
             // with both its faces it goes out about its own axis; else it goes the way it is
             // dragged between them (the pin's `picked_rounds`).
-            let away = away_from_centre(body, f, r.supports[0], cx)?;
-            let less = if both_asked(r, d, asked) { -away } else { away };
+            let away = away_from_centre(body, f, r.supports.first()[0], cx)?;
+            let less = if both_asked(&r, d, asked) {
+                -away
+            } else {
+                away
+            };
             let left = Left::plain(r.radius, less * d.mm())
                 .radius(body.resolution().zone().mm())
                 .ok_or_else(|| unsupported(f, BlendWhy::NotExact))?;
@@ -241,8 +249,8 @@ fn round(
     if !net(f) {
         return Ok(None);
     }
-    if let Some(&known) = read.get(&f) {
-        return Ok(known);
+    if let Some(known) = read.get(&f) {
+        return Ok(known.clone());
     }
     if !may_roll(body, f, cx) {
         read.insert(f, None);
@@ -260,9 +268,10 @@ fn round(
         if !net(g) || read.contains_key(&g) {
             continue;
         }
-        let mut on = on.iter().copied();
-        let found = match (radius, on.next(), on.next(), on.next()) {
-            (Some(radius), Some(a), Some(b), None) => {
+        let found = match radius {
+            Some(radius) if on.len() > 1 => {
+                let on = Walls::of(body, g, on, cx)?;
+                let [a, b] = on.first();
                 // two faces smooth with each other have no edge to blend: the net and one of them
                 // are pieces of one wall
                 let one_wall =
@@ -270,7 +279,7 @@ fn round(
                 let angle = !one_wall
                     && at_an_angle([rail_normal(body, g, a, cx)?, rail_normal(body, g, b, cx)?]);
                 angle.then_some(Round {
-                    supports: [a, b],
+                    supports: on,
                     radius,
                     chained: chain.faces().len() > 1,
                 })
@@ -279,7 +288,7 @@ fn round(
         };
         read.insert(g, found);
     }
-    Ok(read.get(&f).copied().flatten())
+    Ok(read.get(&f).cloned().flatten())
 }
 
 /// Whether the net `f` may be smooth with two faces, as a round is with those it rolls on: `false`

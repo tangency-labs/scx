@@ -70,7 +70,7 @@ pub(crate) fn read(
                     scx_surface::blend::Section::Chord => true,
                     scx_surface::blend::Section::Smooth { .. } => matches!(
                         crate::blends::stored(body, f, b),
-                        Ok(Some((supports, ..))) if supports.iter().all(|&g| ask(g) == ask(f))
+                        Ok(Some((supports, ..))) if supports.faces().all(|g| ask(g) == ask(f))
                     ),
                     _ => false,
                 };

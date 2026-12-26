@@ -74,10 +74,10 @@ fn round(b: &Brep, id: FaceId) -> Option<([FaceId; 2], Length)> {
             let Definition::Blend(net) = p.definition() else {
                 return None;
             };
-            let (pair, AskSize::Radius(r), Section::Circle) = stored(b, id, net).ok()?? else {
+            let (on, AskSize::Radius(r), Section::Circle) = stored(b, id, net).ok()?? else {
                 return None;
             };
-            Some((pair, r))
+            Some((on.pair()?, r))
         }
         _ => None,
     }
@@ -385,7 +385,7 @@ pub(in crate::blends) fn cylinder(
             _ => return Ok(None),
         }
     }
-    Ok(Some((pair, AskSize::Radius(r), Section::Circle)))
+    Ok(Some((pair.into(), AskSize::Radius(r), Section::Circle)))
 }
 
 impl Corner {

@@ -94,7 +94,7 @@ use crate::round_left::Left;
 #[derive(Debug, Clone)]
 struct Carried {
     face: FaceId,
-    supports: [FaceId; 2],
+    supports: Walls,
     /// The recorded size, as the blend asks it.
     size: AskSize,
     section: Section,
@@ -293,7 +293,7 @@ fn found(
                         for g in pieces {
                             out.push(Carried {
                                 face: g,
-                                supports,
+                                supports: supports.into(),
                                 size: AskSize::Law(Arc::clone(&law)),
                                 section: Section::Circle,
                                 route,
@@ -307,7 +307,7 @@ fn found(
                         for g in balls {
                             out.push(Carried {
                                 face: g,
-                                supports: [g, g],
+                                supports: [g, g].into(),
                                 size: AskSize::Law(Arc::clone(&law)),
                                 section: Section::Circle,
                                 route: Route::Exact(None),
@@ -348,7 +348,7 @@ fn found(
                 let (supports, route) = ball(body, f, &asked, &linked)?;
                 out.push(Carried {
                     face: f,
-                    supports,
+                    supports: supports.into(),
                     size: AskSize::Radius(s.radius()),
                     section: Section::Circle,
                     route,
@@ -368,19 +368,25 @@ fn found(
                 let read = sampled(body, f, &asked, cx)?;
                 if moves == Moves::Turned
                     && let Some((supports, ..)) = &read
-                    && ends_on_a_blend(body, f, *supports)
+                    && ends_on_a_blend(body, f, supports)
                 {
                     return Err(unsupported(f, BlendWhy::Chain));
                 }
-                read
+                // a net beside a wall in pieces is turned as the face it is, as before
+                read.filter(|(on, ..)| moves == Moves::Offset || on.pair().is_some())
             }
             _ => None,
         };
         let Some((supports, size, section)) = read else {
             continue;
         };
-        let d = |g: FaceId| asked.get(&g).map_or(0.0, |l| l.mm());
-        let (d1, d2) = (d(supports[0]), d(supports[1]));
+        // A wall in pieces is followed under an offset, where they move together.
+        if !supports.asked_alike(&asked) || (moves == Moves::Turned && supports.pair().is_none()) {
+            return Err(unsupported(f, BlendWhy::Supports));
+        }
+        let [d1, d2] = supports
+            .first()
+            .map(|g| asked.get(&g).map_or(0.0, |l| l.mm()));
         if let Some(db) = asked.get(&f)
             && (db.mm() != d1 || db.mm() != d2)
         {
@@ -597,20 +603,28 @@ fn picked(
         },
         _ => return Ok(None),
     };
+    // A round whose walls are not two, or not whole, can't be put back; moved as a face it would
+    // leave them (row PF10106).
+    if let Err(e @ OffsetError::Unsupported(OffsetUnsupported::Blend { why, .. })) = &read
+        && *why == BlendWhy::Supports
+        && sides_of(body, f).len() > 2
+    {
+        return Err(e.clone());
+    }
     // (a face the read refuses is not proven a round: it is read by the routes)
     let Ok(Some((supports, AskSize::Radius(r), Section::Circle))) = read else {
         return Ok(None);
     };
-    let at = |g: FaceId| asked.get(&g).map(|e| e.mm());
-    let [a1, a2] = supports.map(at);
+    if !supports.asked_alike(asked) {
+        return Err(unsupported(f, BlendWhy::Supports));
+    }
+    let [s1, s2] = supports.first();
+    let [a1, a2] = [s1, s2].map(|g| asked.get(&g).map(|e| e.mm()));
     if (a1.is_some() && a2.is_some()) || [a1, a2].iter().flatten().any(|&e| e != d.mm()) {
         return Ok(None);
     }
     // The pin's `at_an_angle`, as `sampled` reads it.
-    let (n1, n2) = match (
-        rail_normal(body, f, supports[0], cx),
-        rail_normal(body, f, supports[1], cx),
-    ) {
+    let (n1, n2) = match (rail_normal(body, f, s1, cx), rail_normal(body, f, s2, cx)) {
         (Ok(n1), Ok(n2)) => (n1, n2),
         (Err(OffsetError::Stopped), _) | (_, Err(OffsetError::Stopped)) => {
             return Err(OffsetError::Stopped);
@@ -651,6 +665,21 @@ fn picked(
     }))
 }
 
+/// The faces along the round `f`: across the rulings of a cylinder or torus, or across every edge
+/// of another face.
+fn sides_of(body: &Brep, f: FaceId) -> BTreeSet<FaceId> {
+    let Some(face) = body.face(f) else {
+        return BTreeSet::new();
+    };
+    let surface = face.surface();
+    let ruled = matches!(surface, Surface::Cylinder(_) | Surface::Torus(_));
+    face.uses()
+        .filter(|u| !ruled || rules(surface, u.edge().shape()))
+        .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
+        .filter(|&g| g != f && body.face(g).is_some_and(|n| n.surface() != surface))
+        .collect()
+}
+
 /// How a round moved alike with its supports is offset in place ([`in_place`]).
 enum InPlace {
     /// A cylinder or torus: offset as an ordinary face, its offset the same kind at `r'`.
@@ -660,7 +689,7 @@ enum InPlace {
     /// net ([`crate::moved_round`]), its rails the moved edges, as a round with no closed form
     /// is. Any other is remade exactly at `r'` instead.
     Moved {
-        supports: [FaceId; 2],
+        supports: Walls,
         size: AskSize,
         d: Length,
     },
@@ -708,10 +737,10 @@ fn in_place(
                     // meets another round (a corner of a chain), or runs over a crease of a
                     // wall's offset, is moved in place.
                     stored(body, f, b)?
-                        .filter(|(supports, _, _)| supports.iter().all(|&g| at_d(g)))
+                        .filter(|(supports, _, _)| supports.faces().all(at_d))
                         .filter(|(supports, _, _)| {
-                            meets_round(body, f, *supports, at_d)
-                                || supports.iter().any(|&g| crosses_crease(body, f, g))
+                            meets_round(body, f, supports, at_d)
+                                || supports.faces().any(|g| crosses_crease(body, f, g))
                         })
                         .map(|(supports, size, _)| InPlace::Moved { supports, size, d })
                 } else {
@@ -768,18 +797,13 @@ fn crosses_crease(body: &Brep, f: FaceId, g: FaceId) -> bool {
 /// Whether the round `f` meets, across an edge to a face other than its `supports`, a round
 /// asked at the same distance (`at_d`): a cylinder, a torus or a stored blend. Read from the
 /// faces' surface kinds and the asks.
-fn meets_round(
-    body: &Brep,
-    f: FaceId,
-    supports: [FaceId; 2],
-    at_d: impl Fn(FaceId) -> bool,
-) -> bool {
+fn meets_round(body: &Brep, f: FaceId, supports: &Walls, at_d: impl Fn(FaceId) -> bool) -> bool {
     let Some(face) = body.face(f) else {
         return false;
     };
     face.uses()
         .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
-        .filter(|g| *g != f && !supports.contains(g) && at_d(*g))
+        .filter(|g| *g != f && !supports.contains(*g) && at_d(*g))
         .any(|g| {
             body.face(g).is_some_and(|n| match n.surface() {
                 Surface::Cylinder(_) | Surface::Torus(_) => true,
@@ -793,7 +817,7 @@ pub(crate) fn unsupported(face: FaceId, why: BlendWhy) -> OffsetError {
     OffsetError::Unsupported(OffsetUnsupported::Blend { face, why })
 }
 
-pub(crate) type Read = Option<([FaceId; 2], AskSize, Section)>;
+pub(crate) type Read = Option<(Walls, AskSize, Section)>;
 
 /// A law round's pieces (the faces of stored blends of a size law between `supports`, in that
 /// order, row `PF4819`), each with its law, in the order of the spine: one law of the round as
@@ -818,7 +842,9 @@ fn law_pieces(body: &Brep, supports: [FaceId; 2]) -> Result<Vec<(FaceId, Law)>, 
         let Size::Law(law) = blend.size() else {
             continue;
         };
-        if blend.section() == Section::Circle && supports_of(body, g.id(), b)? == Some(supports) {
+        if blend.section() == Section::Circle
+            && supports_of(body, g.id(), b)? == Some(supports.into())
+        {
             let own = b.scale_bounds();
             if *scale.get_or_insert(own) != own {
                 return Err(unsupported(g.id(), BlendWhy::Size));
@@ -1089,7 +1115,7 @@ fn law_run_on(body: &Brep, piece: FaceId, moved: &Brep, e: EdgeId) -> Option<Edg
         return None;
     };
     let (spine, place) = (b.base().blend().spine(), b.place());
-    let supports = supports_of(body, piece, b).ok()??;
+    let supports = supports_of(body, piece, b).ok()??.pair()?;
     let pieces = law_pieces(body, supports).ok()?;
     let (first, last) = (&pieces.first()?.1, &pieces.last()?.1);
     let (t0, t1) = (first.origin(), last.origin() + 1.0 / last.scale());
@@ -1180,7 +1206,7 @@ fn law_stations_kept(
     };
     let spine = b.base().blend().spine();
     let place = b.place();
-    let supports = supports_of(body, piece, b).ok()??;
+    let supports = supports_of(body, piece, b).ok()??.pair()?;
     let pieces = law_pieces(body, supports).ok()?;
     let (first, last) = (&pieces.first()?.1, &pieces.last()?.1);
     let (t0, t1) = (first.origin(), last.origin() + 1.0 / last.scale());
@@ -1240,9 +1266,12 @@ fn law_in_place(
     blend: &BlendSurface,
     asked: &BTreeMap<FaceId, Length>,
 ) -> Result<Option<LawAsk>, OffsetError> {
-    let Some([s1, s2]) = supports_of(body, f, blend)? else {
+    let Some(on) = supports_of(body, f, blend)? else {
         return Ok(None);
     };
+    let [s1, s2] = on
+        .pair()
+        .ok_or_else(|| unsupported(f, BlendWhy::Supports))?;
     let at = |g: FaceId| asked.get(&g).copied();
     let (d, d1, d2) = (at(f), at(s1), at(s2));
     if let Some(d) = d
@@ -1261,7 +1290,7 @@ fn law_in_place(
 /// surfaces, one face each) and its size as the blend asks it, in the body's lengths: the
 /// definition's scaled as its placement scales (row `PF8767`).
 pub(crate) fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Result<Read, OffsetError> {
-    let (Some([s1, s2]), Some(k)) = (supports_of(body, f, b)?, b.scale()) else {
+    let (Some(on), Some(k)) = (supports_of(body, f, b)?, b.scale()) else {
         return Ok(None);
     };
     let blend = b.base().blend();
@@ -1274,7 +1303,7 @@ pub(crate) fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Result<Read, O
         Size::Chords([a, b]) if a == b => AskSize::Chamfer(Chamfer::Equal(placed(a))),
         _ => return Err(unsupported(f, BlendWhy::Size)),
     };
-    Ok(Some(([s1, s2], size, blend.section())))
+    Ok(Some((on, size, blend.section())))
 }
 
 /// A stored blend's supports: the faces across its edges on the definition's support
@@ -1285,7 +1314,7 @@ fn supports_of(
     body: &Brep,
     f: FaceId,
     surface: &BlendSurface,
-) -> Result<Option<[FaceId; 2]>, OffsetError> {
+) -> Result<Option<Walls>, OffsetError> {
     let Some(face) = body.face(f) else {
         return Ok(None);
     };
@@ -1334,14 +1363,13 @@ fn supports_of(
         }
     }
     let [a, b] = on;
-    let (Some(&s1), Some(&s2)) = (a.first(), b.first()) else {
+    if a.is_empty() || b.is_empty() {
         // Its supports are not beside it: not this body's blend; an ordinary face.
         return Ok(None);
-    };
-    if a.len() != 1 || b.len() != 1 || s1 == s2 {
-        return Err(unsupported(f, BlendWhy::Supports));
     }
-    Ok(Some([s1, s2]))
+    Walls::on_surfaces(body, [a, b])
+        .map(Some)
+        .ok_or_else(|| unsupported(f, BlendWhy::Supports))
 }
 
 /// An analytic round (`LO6`, a chain of this one cylinder or torus) when a face across one of
@@ -1555,11 +1583,8 @@ fn analytic(
             linked.extend(members.iter().copied());
         }
     }
-    let mut it = across.iter().copied();
-    let (Some(s1), Some(s2), None) = (it.next(), it.next(), it.next()) else {
-        return Err(unsupported(f, BlendWhy::Supports));
-    };
-    Ok(Some(([s1, s2], AskSize::Radius(radius), Section::Circle)))
+    let on = Walls::of(body, f, &across, cx)?;
+    Ok(Some((on, AskSize::Radius(radius), Section::Circle)))
 }
 
 /// The ball `f` where rounds of a chain meet, taken off with those that are `linked`: its
@@ -1610,9 +1635,10 @@ fn nearly_round(
     across: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<bool, OffsetError> {
-    let mut sides = across.iter().copied();
-    let (Some(s1), Some(s2), None) = (sides.next(), sides.next(), sides.next()) else {
-        return Ok(false);
+    let [s1, s2] = match Walls::of(body, f, across, cx) {
+        Ok(on) => on.first(),
+        Err(OffsetError::Unsupported(_)) => return Ok(false),
+        Err(e) => return Err(e),
     };
     let Some(face) = body.face(f) else {
         return Ok(false);
@@ -1693,13 +1719,11 @@ fn sampled(
     let ([g], [Some(radius)], [on]) = (chain.faces(), chain.circles(), chain.supports()) else {
         return Ok(None);
     };
-    let mut on = on.iter().copied();
-    let (Some(s1), Some(s2), None) = (on.next(), on.next(), on.next()) else {
-        return Ok(None);
-    };
-    if *g != f || !(asked.contains_key(&s1) || asked.contains_key(&s2)) {
+    if *g != f || on.len() < 2 || !on.iter().any(|s| asked.contains_key(s)) {
         return Ok(None);
     }
+    let on = Walls::of(body, f, on, cx)?;
+    let [s1, s2] = on.first();
     // Two supports that are smooth with each other have no edge to blend: the net and one of
     // them are pieces of one wall (a bar of two nets) that the other all but touches.
     if scx_local::blend::smooth_between(body, s1, s2, cx).map_err(OffsetError::Local)? {
@@ -1709,7 +1733,7 @@ fn sampled(
         return Ok(None);
     }
     Ok(Some((
-        [s1, s2],
+        on,
         AskSize::Radius(Length::from_mm(*radius)),
         Section::Circle,
     )))
@@ -1719,11 +1743,11 @@ fn sampled(
 /// a torus or a net, which one can be written as. What stands on a net is not read as a blend
 /// (`turn::stop` reads those on a cylinder), and left in place while its round comes off it is
 /// joined to the wrong round (row `PF8350`: 4584.275 for 4584.138).
-fn ends_on_a_blend(body: &Brep, f: FaceId, supports: [FaceId; 2]) -> bool {
+fn ends_on_a_blend(body: &Brep, f: FaceId, supports: &Walls) -> bool {
     body.face(f)
         .into_iter()
         .flat_map(|x| x.uses().flat_map(|u| u.edge().fins()))
-        .filter(|n| n.face != f && !supports.contains(&n.face))
+        .filter(|n| n.face != f && !supports.contains(n.face))
         .filter_map(|n| body.face(n.face))
         .any(|g| match g.surface() {
             Surface::Cone(_) | Surface::Torus(_) | Surface::Nurbs(_) => true,
@@ -2037,13 +2061,14 @@ fn passes_opening(body: &Brep, asks: &[(FaceId, Length)], c: &Carried) -> bool {
     let Some(face) = body.face(c.face) else {
         return false;
     };
-    let (Surface::Cylinder(round), [Some(a), Some(b)]) =
-        (face.surface(), c.supports.map(|s| plane_of(body, s)))
-    else {
+    let (Surface::Cylinder(round), [Some(a), Some(b)]) = (
+        face.surface(),
+        c.supports.first().map(|s| plane_of(body, s)),
+    ) else {
         return false;
     };
     let moved = |s: FaceId| asks.iter().find(|k| k.0 == s).map_or(0.0, |k| k.1.mm());
-    let [d1, d2] = c.supports.map(moved);
+    let [d1, d2] = c.supports.first().map(moved);
     let (n1, n2, axis) = (a.outward, b.outward, round.frame().z().as_vec());
     let g = n1.dot(n2);
     let det = 1.0 - g * g;
@@ -2071,7 +2096,7 @@ fn passes_opening(body: &Brep, asks: &[(FaceId, Length)], c: &Carried) -> bool {
     let ends: BTreeSet<FaceId> = face
         .uses()
         .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
-        .filter(|g| *g != c.face && !c.supports.contains(g))
+        .filter(|g| *g != c.face && !c.supports.contains(*g))
         .collect();
     ends.into_iter()
         .flat_map(|g| openings_of(body, g))
@@ -2284,7 +2309,7 @@ pub(crate) fn turned_rounds(
                 (Section::Circle, AskSize::Radius(r)) => Some(r.mm()),
                 _ => None,
             };
-            (c.face, c.supports, r)
+            (c.face, c.supports.first(), r)
         })
         .collect())
 }
@@ -2313,8 +2338,10 @@ mod flat_end;
 mod link;
 mod nets;
 mod turn;
+mod walls;
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
 pub(crate) use turn::{Turn, a_round_stops, heal, prepare_turn};
+use walls::Walls;
 
 // When two old round faces share an edge they meet directly. A swept
 // turn would put a new face between them. Recover that choice only at
@@ -2394,7 +2421,7 @@ fn rebuild<K>(
         gone: &gone,
         stretches: carried
             .iter()
-            .map(|c| stretches_of(body, &removed, carried, c.supports))
+            .map(|c| stretches_of(body, &removed, carried, &c.supports))
             .collect(),
     };
     let Done {
@@ -2421,9 +2448,7 @@ fn rebuild<K>(
         let no_edge = || unsupported(c.face, BlendWhy::NoEdge);
         // Blends between the same two faces left their edges there together: alike, one blend
         // goes on all of them; else each goes on its own piece.
-        let mut beside = carried.iter().enumerate().filter(|(_, o)| {
-            o.supports == c.supports || o.supports == [c.supports[1], c.supports[0]]
-        });
+        let mut beside = (carried.iter().enumerate()).filter(|(_, o)| o.supports.same(&c.supports));
         let alike = beside
             .clone()
             .all(|(_, o)| o.size == c.size && o.section == c.section && o.route == c.route);
@@ -2435,7 +2460,7 @@ fn rebuild<K>(
         let size = match (c.route, &c.size) {
             // a law round's law starts at the moved edge's vertex, where it keeps the stations
             (Route::Reblend, AskSize::Law(law)) => {
-                let edges = left_by(&was, &moved, &changes, c.supports).ok_or_else(no_edge)?;
+                let edges = left_by(&was, &moved, &changes, &c.supports).ok_or_else(no_edge)?;
                 let [e] = edges.as_slice() else {
                     return Err(no_edge());
                 };
@@ -2467,7 +2492,7 @@ fn rebuild<K>(
                 AskSize::Law(Arc::new(law.starting_at(from)))
             }
             (Route::RunOn, _) => {
-                let edges = left_by(&was, &moved, &changes, c.supports).ok_or_else(no_edge)?;
+                let edges = left_by(&was, &moved, &changes, &c.supports).ok_or_else(no_edge)?;
                 let [e] = edges.as_slice() else {
                     return Err(no_edge());
                 };
@@ -2481,11 +2506,11 @@ fn rebuild<K>(
             // moves in place out.
             (Route::Exact(None) | Route::Moved(_), _) => continue,
         };
-        let mut edges = left_by(&was, &moved, &changes, c.supports).ok_or_else(no_edge)?;
+        let mut edges = left_by(&was, &moved, &changes, &c.supports).ok_or_else(no_edge)?;
         if !alike {
             let rivals: Vec<FaceId> = carried
                 .iter()
-                .filter(|o| o.supports.iter().all(|s| c.supports.contains(s)))
+                .filter(|o| o.supports.within(&c.supports))
                 .map(|o| o.face)
                 .collect();
             edges = own_piece(body, &moved, (c, &rivals), &gone, &edges).ok_or_else(no_edge)?;
@@ -2541,12 +2566,7 @@ fn rebuild<K>(
                 sharp.extend(
                     carried
                         .iter()
-                        .filter(|o| {
-                            o.face == c.face
-                                || (alike
-                                    && (o.supports == c.supports
-                                        || o.supports == [c.supports[1], c.supports[0]]))
-                        })
+                        .filter(|o| o.face == c.face || (alike && o.supports.same(&c.supports)))
                         .map(|o| o.face),
                 );
                 continue;
@@ -2556,9 +2576,7 @@ fn rebuild<K>(
         // the edge it left, all of them on every piece where the pieces are not told apart.
         let peers: Vec<&Carried> = carried
             .iter()
-            .filter(|o| {
-                o.face == c.face || (alike && o.supports.iter().all(|s| c.supports.contains(s)))
-            })
+            .filter(|o| o.face == c.face || (alike && o.supports.within(&c.supports)))
             .collect();
         let ids: Vec<FaceId> = peers.iter().map(|o| o.face).collect();
         if ids.len() > 1 {
@@ -2586,8 +2604,7 @@ fn rebuild<K>(
         }
         asks_linked.push(linked);
         // (alike rounds between the same two faces share this ask)
-        let shared =
-            |o: &&Carried| o.supports == c.supports || o.supports == [c.supports[1], c.supports[0]];
+        let shared = |o: &&Carried| o.supports.same(&c.supports);
         asks_sampled.push(ribs(c) || (alike && carried.iter().filter(shared).any(ribs)));
         blend_asks.push(BlendAsk {
             edges,
@@ -2853,9 +2870,8 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[(FaceId, Vec<FaceId>)], o
             carried
                 .iter()
                 .filter(|c| {
-                    c.supports
-                        .iter()
-                        .all(|&s| now(s).iter().any(|g| on.contains(g)))
+                    (c.supports.each().iter())
+                        .all(|w| w.iter().any(|&s| now(s).iter().any(|g| on.contains(g))))
                 })
                 .collect()
         };
@@ -2877,7 +2893,7 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[(FaceId, Vec<FaceId>)], o
             }
             // Pieces of one blend (a law round's): it is each of them. Blends of different
             // edges: not told, it keeps what the blend gave it.
-            let pair = |c: &Carried| BTreeSet::from(c.supports);
+            let pair = |c: &Carried| c.supports.faces().collect::<BTreeSet<_>>();
             if let Some(a) = found.first().map(|c| pair(c))
                 && found.iter().any(|c| pair(c) != a)
             {
@@ -2921,11 +2937,11 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[(FaceId, Vec<FaceId>)], o
                                 // ends run out on that face
                                 now(*h).contains(g)
                                     && !other_end(
-                                        rails_round(old, o, |f| {
-                                            c.supports.iter().position(|&s| s == f)
-                                        }),
+                                        rails_round(old, o, |f| c.supports.side(f)),
                                         rails_round(face, e, |f| {
-                                            c.supports.iter().position(|&s| now(s).contains(&f))
+                                            c.supports.each().iter().position(|w| {
+                                                w.iter().any(|&s| now(s).contains(&f))
+                                            })
                                         }),
                                     )
                             }
@@ -3029,13 +3045,15 @@ fn other_end(old: Option<[usize; 2]>, new: Option<[usize; 2]>) -> bool {
 /// The edges of `moved` between the two faces that taking the blends off `body` made: several
 /// where a cut or a carried seam leaves the meeting in pieces (#23106 marks each sharp). An edge
 /// the faces already met in, or one that came from such an edge, had no blend and is left out.
-fn made_between(body: &Brep, moved: &Brep, changes: &Changes, [a, b]: [FaceId; 2]) -> Vec<EdgeId> {
+fn made_between(body: &Brep, moved: &Brep, changes: &Changes, on: &Walls) -> Vec<EdgeId> {
     let was = |e: EdgeId| {
         body.edge(e)
-            .is_some_and(|e| e.fins().any(|n| n.face == a) && e.fins().any(|n| n.face == b))
+            .is_some_and(|e| (on.each().iter()).all(|w| e.fins().any(|n| w.contains(&n.face))))
     };
-    let now = |f: FaceId| went_to(moved, changes, f);
-    let (a_now, b_now) = (now(a), now(b));
+    let [a_now, b_now] = on.each().each_ref().map(|w| {
+        let now = w.iter().flat_map(|&f| went_to(moved, changes, f));
+        now.collect::<BTreeSet<_>>()
+    });
     let mut found = Vec::new();
     for u in a_now
         .iter()
@@ -3121,12 +3139,12 @@ fn stretches_of<K>(
     body: &Brep,
     removed: &Done<K>,
     carried: &[Carried],
-    supports: [FaceId; 2],
+    supports: &Walls,
 ) -> Vec<Run> {
     let edges = made_between(body, &removed.body, &removed.changes, supports);
     let blends = carried
         .iter()
-        .filter(|c| c.supports.iter().all(|s| supports.contains(s)))
+        .filter(|c| c.supports.within(supports))
         .count();
     if end_to_end(&removed.body, &edges).is_none_or(|runs| runs.len() > blends) {
         return Vec::new();
@@ -3148,7 +3166,7 @@ fn left_by(
     was: &Stood<'_>,
     moved: &Brep,
     changes: &Changes,
-    supports: [FaceId; 2],
+    supports: &Walls,
 ) -> Option<Vec<EdgeId>> {
     let mut told = true;
     let mut edges = made_between(was.body, moved, changes, supports);
@@ -3157,7 +3175,7 @@ fn left_by(
             .carried
             .iter()
             .zip(&was.stretches)
-            .filter(|(c, _)| c.supports.iter().all(|s| supports.contains(s)))
+            .filter(|(c, _)| c.supports.within(supports))
             .map(|(c, runs)| at_own_end(was, moved, changes, (c, runs), e))
             .collect();
         if own.contains(&Some(true)) {
@@ -3205,7 +3223,9 @@ fn at_own_end(
             _ => None,
         }
     };
-    match c.supports.map(own) {
+    // (a piece of a wall tells of the edges beside it alone)
+    let told = |w: &BTreeSet<FaceId>| w.iter().find_map(|&s| own(s));
+    match c.supports.each().each_ref().map(told) {
         [Some(a), Some(b)] => (a == b).then_some(a),
         [None, None] => beside_own(moved, runs, e).then_some(true),
         [a, b] => a.or(b),
@@ -3497,7 +3517,7 @@ fn own_piece(
             .face(round)?
             .uses()
             .flat_map(|u| u.edge().fins().map(|f| f.face))
-            .filter(|f| !c.supports.contains(f) && !gone.contains(f))
+            .filter(|f| !c.supports.contains(*f) && !gone.contains(f))
             .collect();
         let mut on = (0..ends.len()).filter(|&i| {
             !caps.is_empty() && ends.get(i).is_some_and(|faces| caps.is_subset(faces))
@@ -3639,7 +3659,7 @@ mod pf7052 {
             let face = flat(&body, 0, x(0.0), x(0.0));
             let old = Carried {
                 face,
-                supports,
+                supports: supports.into(),
                 size: AskSize::Radius(Length::from_mm(1.0)),
                 section: Section::Circle,
                 route: Route::Reblend,

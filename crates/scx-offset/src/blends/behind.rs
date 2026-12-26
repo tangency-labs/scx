@@ -55,7 +55,7 @@ pub(super) fn passed(
             .collect();
         for f in beside {
             if carried.iter().chain(&out).any(|o| o.face == f)
-                || c.supports.contains(&f)
+                || c.supports.contains(f)
                 || asked.contains_key(&f)
                 || open.contains(&f)
                 || !passes(body, f, &corners, &ends)
@@ -108,7 +108,7 @@ fn corners(
         return None;
     };
     let axis = round.frame().z().as_vec();
-    let [s1, s2] = c.supports;
+    let [s1, s2] = c.supports.first();
     let [(p1, n1), (p2, n2)] = [
         outward_plane(body.face(s1)?)?,
         outward_plane(body.face(s2)?)?,
@@ -131,7 +131,7 @@ fn corners(
     let ends: BTreeSet<FaceId> = face
         .uses()
         .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
-        .filter(|g| *g != c.face && !c.supports.contains(g))
+        .filter(|g| *g != c.face && !c.supports.contains(*g))
         .collect();
     Some((
         [meet(0.0, 0.0), meet(by(s1), by(s2))],

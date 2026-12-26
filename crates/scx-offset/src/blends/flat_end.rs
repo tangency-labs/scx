@@ -10,20 +10,30 @@
 
 use super::{
     BTreeMap, BTreeSet, BlendWhy, BodyqError, Brep, Carried, Cx, Done, EdgeId, FaceId, Length,
-    NotHonoured, OffsetError, Origin, Section, Surface, Warning, WarningKind, made_between, rules,
-    unsupported,
+    NotHonoured, OffsetError, Origin, Section, Surface, Walls, Warning, WarningKind, made_between,
+    rules, unsupported,
 };
 use scx_blend::{BlendAsk, Blended, EdgeExtension, EndsShown, FlatEnd};
 use scx_brep::{Entity, Origins};
 
 /// The flat ends of the blend `c` of `body`.
 pub(super) fn of(body: &Brep, c: &Carried, cx: &Cx<'_>) -> Result<Vec<FlatEnd>, OffsetError> {
-    let [a, b] = c.supports;
+    let [a, b] = c.supports.first();
     // a corner's ball, or a blend that is gone for good with no supports of its own
     if a == b {
         return Ok(Vec::new());
     }
-    read(body, c.face, c.supports, cx)
+    // read on each two faces of the walls; a wall's other piece ends nothing
+    let [one, two] = c.supports.each();
+    let mut out: Vec<FlatEnd> = Vec::new();
+    for (&a, &b) in one.iter().flat_map(|a| two.iter().map(move |b| (a, b))) {
+        for end in read(body, c.face, [a, b], cx)? {
+            if !c.supports.contains(end.face) && !out.contains(&end) {
+                out.push(end);
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn read(
@@ -130,17 +140,19 @@ pub(super) fn shown<K>(
     carried: &[Carried],
     cx: &Cx<'_>,
 ) -> Result<Option<Shown>, OffsetError> {
-    if c.section == Section::Chord || c.supports[0] == c.supports[1] {
+    if c.section == Section::Chord || {
+        let [a, b] = c.supports.first();
+        a == b
+    } {
         return Ok(None);
     }
     let flats: Vec<FaceId> = of(body, c, cx)?.iter().map(|x| x.face).collect();
-    let [a, b] = c.supports;
     let others: Vec<FaceId> = (carried.iter())
-        .filter(|o| o.face != c.face && (o.supports == [a, b] || o.supports == [b, a]))
+        .filter(|o| o.face != c.face && o.supports.same(&c.supports))
         .map(|o| o.face)
         .collect();
     let ask = BlendAsk {
-        edges: made_between(body, &sharp.body, &sharp.changes, c.supports)
+        edges: made_between(body, &sharp.body, &sharp.changes, &c.supports)
             .into_iter()
             .collect(),
         size: c.size.clone(),
@@ -273,15 +285,21 @@ pub(super) fn name<K>(
         if was.is_empty() {
             continue;
         }
-        let [a, b] = c.supports.map(|s| out.changes.faces.kept(s));
-        let (&[a], &[b]) = (a.as_slice(), b.as_slice()) else {
+        // each face of the walls still one
+        let one = |s: FaceId| match out.changes.faces.kept(s).as_slice() {
+            &[now] => Some(now),
+            _ => None,
+        };
+        let [a, b] = (c.supports.each().each_ref())
+            .map(|w| w.iter().map(|&s| one(s)).collect::<Option<BTreeSet<_>>>());
+        let Some(walls) = a.zip(b).and_then(|(a, b)| Walls::new([a, b])) else {
             continue;
         };
         let mut now = Vec::new();
         for (f, _) in new.iter().filter(|(_, of)| of.contains(&c.face)) {
             let again = Carried {
                 face: *f,
-                supports: [a, b],
+                supports: walls.clone(),
                 ..c.clone()
             };
             now.extend(of(&out.body, &again, cx)?);

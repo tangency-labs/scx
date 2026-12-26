@@ -32,7 +32,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use super::{Carried, at_an_angle, rail_normal, rules, unsupported};
+use super::{Carried, Walls, at_an_angle, rail_normal, rules, unsupported};
 use crate::error::{BlendWhy, OffsetError};
 
 /// The two faces the cylinder or torus `f` of `radius` rolls on where cuts run along it too, one
@@ -62,7 +62,7 @@ pub(super) fn read(
     radius: Length,
     asked: &BTreeMap<FaceId, Length>,
     cx: &mut Cx<'_>,
-) -> Result<Option<[FaceId; 2]>, OffsetError> {
+) -> Result<Option<Walls>, OffsetError> {
     let Some(face) = body.face(f) else {
         return Ok(None);
     };
@@ -99,11 +99,9 @@ pub(super) fn read(
     if let Some(edge) = unsure {
         return Err(unsupported(f, BlendWhy::NotTangent { edge }));
     }
-    let mut it = on.into_iter();
-    let (Some(a), Some(b), None) = (it.next(), it.next(), it.next()) else {
-        return Err(unsupported(f, BlendWhy::Supports));
-    };
-    Ok(at_an_angle([rail_normal(body, f, a, cx)?, rail_normal(body, f, b, cx)?]).then_some([a, b]))
+    let on = Walls::of(body, f, &on, cx)?;
+    let [a, b] = on.first();
+    Ok(at_an_angle([rail_normal(body, f, a, cx)?, rail_normal(body, f, b, cx)?]).then_some(on))
 }
 
 /// The faces along the rulings of the round `c` that it does not roll on: the walls of cuts that run
@@ -118,7 +116,7 @@ pub(super) fn walls(body: &Brep, c: &Carried) -> BTreeSet<FaceId> {
     face.uses()
         .filter(|u| rules(face.surface(), u.edge().shape()))
         .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
-        .filter(|g| *g != c.face && !c.supports.contains(g))
+        .filter(|g| *g != c.face && !c.supports.contains(*g))
         .filter(|g| body.face(*g).is_some_and(|h| h.surface() != face.surface()))
         .collect()
 }
@@ -356,9 +354,9 @@ pub(super) fn held(
             false
         };
         let beside: BTreeSet<FaceId> = made.iter().flat_map(|f| around(out, *f)).collect();
-        let on: BTreeSet<FaceId> = c.supports.iter().flat_map(|s| now(*s)).collect();
+        let on: BTreeSet<FaceId> = c.supports.faces().flat_map(now).collect();
         for w in around(body, c.face) {
-            if c.supports.contains(&w) || carried.iter().any(|o| o.face == w) {
+            if c.supports.contains(w) || carried.iter().any(|o| o.face == w) {
                 continue;
             }
             let is = now(w);

@@ -4,7 +4,9 @@
 //! face both touch the same two supports. Take them off together
 //! and distinguish their histories when the rails are put back.
 
-use super::{AskSize, BlendWhy, Brep, Carried, Done, FaceId, OffsetError, Surface, unsupported};
+use super::{
+    AskSize, BlendWhy, Brep, Carried, Done, FaceId, OffsetError, Surface, Walls, unsupported,
+};
 use scx_brep::{EdgeId, EdgeShape, Origin, Origins};
 use scx_curve::Curve;
 use std::borrow::Cow;
@@ -110,8 +112,8 @@ fn read(b: &Brep, bevel: FaceId, supports: [FaceId; 2], patch: FaceId) -> Option
     })
 }
 
-fn ends(b: &Brep, id: FaceId, supports: [FaceId; 2]) -> Vec<End> {
-    let Some(f) = b.face(id) else {
+fn ends(b: &Brep, id: FaceId, supports: &Walls) -> Vec<End> {
+    let (Some(f), Some(supports)) = (b.face(id), supports.pair()) else {
         return Vec::new();
     };
     if f.loops().len() != 1 || f.uses().take(5).count() != 4 {
@@ -140,7 +142,7 @@ pub(super) fn include(
 ) -> Result<(), OffsetError> {
     for c in carried {
         if matches!(c.size, AskSize::Chamfer(_)) {
-            for end in ends(b, c.face, c.supports) {
+            for end in ends(b, c.face, &c.supports) {
                 if picked.contains(&end.face) || gone.contains(&end.face) {
                     return Err(unsupported(c.face, BlendWhy::Supports));
                 }
@@ -155,12 +157,12 @@ pub(super) fn restore<K>(b: &Brep, c: &Carried, out: &mut Done<K>) -> Result<(),
     if !matches!(c.size, AskSize::Chamfer(_)) {
         return Ok(());
     }
-    let old = ends(b, c.face, c.supports);
+    let old = ends(b, c.face, &c.supports);
     if old.is_empty() {
         return Ok(());
     }
     let bad = || unsupported(c.face, BlendWhy::Supports);
-    let [a, z] = c.supports.map(|id| out.changes.faces.kept(id));
+    let [a, z] = c.supports.first().map(|id| out.changes.faces.kept(id));
     let ([a], [z]) = (a.as_slice(), z.as_slice()) else {
         return Err(bad());
     };
@@ -169,7 +171,7 @@ pub(super) fn restore<K>(b: &Brep, c: &Carried, out: &mut Done<K>) -> Result<(),
         .faces
         .kept(c.face)
         .into_iter()
-        .flat_map(|id| ends(&out.body, id, [*a, *z]))
+        .flat_map(|id| ends(&out.body, id, &[*a, *z].into()))
         .collect::<Vec<_>>();
     for from in old {
         let walls = out.changes.faces.kept(from.wall);
@@ -247,7 +249,7 @@ fn unread_second(body: &Brep, round: FaceId, carried: &[Carried]) -> Option<Face
 /// The cylindrical rounds of `carried` that the named chamfer `c` ends on, at a triangular stop
 /// or at an arc.
 fn end_rounds<'a>(body: &Brep, c: &Carried, carried: &'a [Carried]) -> Vec<&'a Carried> {
-    let mut walls: Vec<_> = ends(body, c.face, c.supports)
+    let mut walls: Vec<_> = ends(body, c.face, &c.supports)
         .iter()
         .map(|end| end.wall)
         .collect();
@@ -414,7 +416,10 @@ pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'
     // supports are planar, but it needs the end of the cylinder
     // before its trim or its triangular termination can be rebuilt.
     // A rim round stands on the wider upright round it stops at ([`stops`]).
-    let rounds: Vec<_> = carried.iter().map(|c| (c.face, c.supports)).collect();
+    let rounds: Vec<_> = carried
+        .iter()
+        .map(|c| (c.face, c.supports.first()))
+        .collect();
     let stops = stops(body, &rounds);
     if carried.len() > 1
         && carried.iter().any(|c| {
@@ -428,7 +433,7 @@ pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'
     {
         let ids: BTreeSet<_> = carried.iter().map(|c| c.face).collect();
         let supported = |c: &Carried, on: &BTreeSet<FaceId>| {
-            c.supports.iter().any(|&f| f != c.face && on.contains(&f))
+            c.supports.faces().any(|f| f != c.face && on.contains(&f))
         };
         // Whether `c` stands on a face of `on`: on a support, or, as a named chamfer, on a
         // carried round it ends on. A chamfer planned to come off with its rounds
@@ -505,7 +510,7 @@ pub(super) fn uncover(
     if !matches!(bevel.size, AskSize::Chamfer(_)) {
         return Ok(());
     }
-    let stops = ends(b, bevel.face, bevel.supports);
+    let stops = ends(b, bevel.face, &bevel.supports);
     if stops.is_empty() {
         return Ok(());
     }
@@ -603,7 +608,7 @@ fn end_blend(b: &Brep, round: &Carried, id: FaceId) -> Option<Carried> {
         let EdgeShape::Curve { curve, .. } = edge.shape() else {
             return None;
         };
-        if let Some(i) = round.supports.iter().position(|&f| f == other) {
+        if let Some(i) = round.supports.side(other) {
             if (section == super::Section::Chord && !matches!(curve, Curve::Hyperbola(_)))
                 || !matches!(b.face(other)?.surface(), Surface::Plane(_))
             {
@@ -663,7 +668,7 @@ fn end_blend(b: &Brep, round: &Carried, id: FaceId) -> Option<Carried> {
     // just like a stored chord when a tilt changes the wedge.
     Some(Carried {
         face: id,
-        supports: [round.face, cap],
+        supports: [round.face, cap].into(),
         size: AskSize::Radius(super::Length::from_mm(d)),
         section,
         route: super::super::Route::Reblend,
