@@ -50,6 +50,11 @@ work on a local `Aabb`. The closed signed `range` is in mm, negative inside.
 A zero crossing alone does not establish contact. The field graph and
 `distance_range_with` keep their usual one-unit native enclosure.
 
+The cell report requires the same [trim domain check](#undecided-distances)
+as the point reports. If a domain is unproved, even the body box can be
+clipped. A valid cell then costs one unit and returns `Error::Unsupported`
+before the query uses any boxes.
+
 `padding` is the largest one-sided margin used by an analytic bound that
 tightened the range. This is the resolution for recognized primitives or
 the resolution plus recorded rim accuracy for a retained patch or edge.

@@ -51,7 +51,7 @@ pub struct BrepSolid {
     boxes: Option<Vec<Extent3d>>,
     index: Option<index::FaceIndex>,
     legacy_limit: Option<u64>,
-    // Point reports rely on the domain used to enclose each trimmed face.
+    // Point and cell reports rely on the domain enclosing each trimmed face.
     report_domains: bool,
     bounds: Aabb,
     primitive: Option<Primitive>,

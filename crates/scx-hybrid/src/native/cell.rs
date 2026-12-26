@@ -122,12 +122,21 @@ impl BrepSolid {
     ///
     /// # Errors
     /// Invalid input, cancellation, exhausted work or kernel failure.
+    /// An unproved procedural or sphere trim domain costs one unit and
+    /// returns [`Error::Unsupported`].
     pub fn cell_report(
         &self,
         cell: Aabb,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<CellReport, Error> {
+        // The body box itself can omit part of a clipped face. Check
+        // the same domain proof as the point reports before using it.
+        if !self.report_domains {
+            cell.validate()?;
+            charge(budget, stop, 1)?;
+            return Err(Error::Unsupported);
+        }
         let mut report = CellReport {
             range: self.distance_range_with(cell, budget, stop)?,
             padding: self

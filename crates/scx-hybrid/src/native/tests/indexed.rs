@@ -408,7 +408,7 @@ fn point_bounds_use_the_region_even_when_outer_planes_allow_both_signs() -> Resu
 // The circular arc reaches y=5 between the samples taken by finish.
 // Restate the cap with exactly the same affine map (u,v,8), changing
 // only its stated V domain. The trims and all 3D edges are unchanged.
-fn procedural_cap(end: f64) -> Result<BrepSolid, String> {
+pub(super) fn procedural_cap(end: f64) -> Result<BrepSolid, String> {
     use scx_curve::{Curve, Line};
     use scx_num::extent1d::Extent1d;
     use scx_surface::{Extrusion, Procedural, Surface};
