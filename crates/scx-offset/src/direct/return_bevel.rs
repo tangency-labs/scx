@@ -528,6 +528,18 @@ pub(super) fn restore(
     let Some(a) = super::end::scan(cx, &mut budget, |tick| plan(b, id, p, n, d, tick))? else {
         return Ok(None);
     };
+    // When a straight wall parts two mouths, the patch union would
+    // splice its rim into the old one. Recut the stationary ball on
+    // the moved stock instead, as for a group of selected walls.
+    if a.closed.is_none()
+        && let Some(mut made) = super::feature::ridge::recut(b, &[id], request, cx, &mut budget)?
+    {
+        made.report = scx_brep::op::Report {
+            work: budget.used(),
+            ..made.report
+        };
+        return Ok(Some(made));
+    }
     let invalid = || super::topology(&[id]);
     let profile = Region::new(a.boundary, Vec::new(), b.resolution()).map_err(|_| invalid())?;
     let prism = cx
