@@ -15,8 +15,8 @@ use scx_qif::{
 use scx_step::pmi::{
     AffectedPlane, Bound, Compartment, Datum, DatumModifier, DatumRef, Dimension,
     DimensionModifier, Format, General, Item, Limit, Limits, Location, Material, Measured, Note,
-    NoteOn, On, PerUnit, Pmi, Principle, Projection, Qualifier, Range, Record, Size, Standard,
-    Target, TargetKind, TargetShape, Tolerance, ToleranceKind, ToleranceModifier, Zone,
+    NoteOn, On, PerUnit, Placements, Pmi, Principle, Projection, Qualifier, Range, Record, Size,
+    Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind, ToleranceModifier, Zone,
 };
 use scx_surface::Surface;
 
@@ -1719,6 +1719,10 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
         (
             sized(&|d| d.modifiers = vec![DimensionModifier::Other("between".to_owned())]),
             Unsaid::DimensionModifier,
+        ),
+        (
+            sized(&|d| d.placements = Some(Placements::default())),
+            Unsaid::Placements,
         ),
     ];
     let shown = sized(&|d| d.formats.value = Format::of("NR2 1.3"));

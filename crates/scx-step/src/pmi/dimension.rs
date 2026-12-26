@@ -304,11 +304,29 @@ pub struct Formats {
     pub lower: Option<Format>,
 }
 
+/// Where the two ends of a distance or an angle in an assembly are (RP 4.1 §9.3.4). The items of
+/// an end are those of the component's own part, which may be placed many times: this is the way to
+/// the placement meant, from the assembly the dimension is of down to the component. Each is a
+/// `NEXT_ASSEMBLY_USAGE_OCCURRENCE` by its entity id, as in [`Use::entity`](crate::Use::entity),
+/// the outermost first; [`instances_along`](crate::callouts::instances_along) finds the end in the
+/// product tree.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Placements {
+    /// The way to the one end; empty where it is on the assembly itself.
+    pub from: Vec<u64>,
+    /// The way to the other end; empty where it is on the assembly itself.
+    pub to: Vec<u64>,
+}
+
 /// A dimension.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dimension<I> {
     /// What it measures.
     pub measured: Measured<I>,
+    /// Where its ends are, for a distance or an angle with one on a component of an assembly; none
+    /// for a dimension of one part, whose items are where that part is. Such a dimension is read and
+    /// not written.
+    pub placements: Option<Placements>,
     /// The way it is measured along (RP 4.1 §5.1.7), the items of one feature; empty for a
     /// straight one. Only a size of one length or a distance has one.
     pub path: Vec<I>,
@@ -340,6 +358,7 @@ impl<I> Dimension<I> {
     pub const fn new(measured: Measured<I>, value: f64) -> Self {
         Self {
             measured,
+            placements: None,
             path: Vec::new(),
             value: Some(value),
             bound: None,
