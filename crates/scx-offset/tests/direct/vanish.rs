@@ -2070,6 +2070,41 @@ fn a_lid_edge_whose_corner_a_flip_takes_does_not_pass_its_end() {
             no_tool(&out.changes);
         }
     }
+    // Stop exactly where the lid, the wall, the stop and the bevel
+    // meet. Re-select the bevels on this body, with no edge to flip.
+    // Reversing the motion and continuing it open different diagonals.
+    let touch = 0.00555011562069;
+    let by = |factor: f64| Motion::Offset(mm(-factor * width / 2f64.sqrt()));
+    let at = direct::move_faces(&cut, &ids, by(touch), cx)
+        .unwrap()
+        .body
+        .compact()
+        .0;
+    assert_eq!(at.edges().len() + 1, cut.edges().len());
+    assert!((valid(&at, cx) - 497.163313).abs() < 1e-5);
+    let mut again: Vec<_> = at.faces().filter(sloped).map(scx_brep::Face::id).collect();
+    assert_eq!(again.len(), 2);
+    for target in [0., 0.1] {
+        let reference = if target == 0. {
+            cut.clone()
+        } else {
+            direct::move_faces(&cut, &ids, by(target), cx).unwrap().body
+        };
+        for _ in 0..2 {
+            again.reverse();
+            let out = direct::move_faces(&at, &again, by(target - touch), cx).unwrap();
+            assert_eq!(out.body.edges().len(), reference.edges().len());
+            assert!((valid(&out.body, cx) - valid(&reference, cx)).abs() < 1e-7);
+            for p in reference.vertices() {
+                assert!(
+                    out.body
+                        .vertices()
+                        .any(|q| q.point().distance(p.point()) < 1e-7)
+                );
+            }
+            no_tool(&out.changes);
+        }
+    }
 }
 
 /// Two wide bevels of a prism 2^30 tall whose walls lean by about 2e-14, inside what counts as
