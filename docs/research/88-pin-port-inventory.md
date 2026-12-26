@@ -171143,6 +171143,9 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
   a round and moves as a face. A 4 x 4 wire at radius 20, its outer upper edge rounded 0.5, the round moved by 0.1 in Sample:
   1004.4406 for about 1002.891 (pitch 30, half a turn) and 2511.1545 for about 2507.355 (pitch 8, 1.25 turns), by the length
   of the round's own helix. The stored blend itself is refused there. Why `identify` turns the net down wasn't looked at.
+- **Still wrong, as before, and not only on nets:** a round one of whose faces is split in two, asked itself. A block
+  40 x 30 x 20 with a round of 3 on a top edge, the lid in two faces across it: moved by 1 the plain cylinder and the net
+  give 23997.595 for 23965.664, and by -1 the cylinder gives 23765.664 for 23862.655.
 - **Unsettled (`PF10091`), the same before and after:** where the helix runs through the rim, two asks give different volumes
   by the way the body is stored, and there is no exact volume yet. (a) A thread of pitch 6 on the plain body, round and top
   moved by 0.1: 9899.536; pitch 15 and the nets give 9903.309. (b) A groove of pitch 3 or 6 with every face a net, the top
