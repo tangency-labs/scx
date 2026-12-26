@@ -446,10 +446,14 @@ impl Curve {
         }
     }
 
-    /// A point of the curve over `domain` near `p`, its parameter, found without any search:
+    /// A point of the curve over `domain` near `p`, its parameter, found by a local or bounded calculation:
     /// on a NURBS curve by Newton from `start` alone (a local nearest only, or no nearest
-    /// where Newton stops early), on an analytic kind the nearest point over `domain`
+    /// where Newton stops early), on a line, circle or ellipse the nearest point over `domain`
     /// ([`Curve::invert`] and [`Curve::foot_within`]). `None` where Newton finds no point.
+    ///
+    /// For a parabola or hyperbola the nearer end is only an upper bound when
+    /// the unrestricted foot is outside the interval. An ellipse can require
+    /// a second bounded projection, charged by [`Curve::foot_within_metered`].
     ///
     /// Any point of the curve bounds the nearest distance above, so a caller that wants an
     /// upper bound (a contact search's witness) needs no certified foot.
@@ -486,6 +490,11 @@ impl Curve {
     /// ends, unless an ellipse's second local minimum on the arc is nearer.
     /// This gives the nearest point for lines, circles and ellipses. On an open
     /// conic an end gives only an upper bound (row `PF1492`).
+    ///
+    /// The extra ellipse projection has a fixed iteration bound. This
+    /// unmetered entry point neither charges work nor polls a stop flag.
+    /// [`Curve::foot_within_metered`] charges one unit and checks for a
+    /// stop before that projection.
     #[must_use]
     pub fn foot_within(&self, domain: &Extent1d, p: Point3, inversion: Inversion) -> Foot {
         match inversion {
