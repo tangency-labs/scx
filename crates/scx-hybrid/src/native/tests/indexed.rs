@@ -550,6 +550,132 @@ fn indexed_bounds_agree_with_a_full_scan() -> Result<(), Error> {
     Ok(())
 }
 
+#[test]
+fn threshold_on_closed_balls_preserves_ties_and_shared_work() -> Result<(), Error> {
+    let src = motor(&Frame::WORLD, 3.)?;
+    let stop = Stop::new();
+    let check = |p, r, n| {
+        src.distance_threshold_at(
+            Point3::from(p),
+            Length::from_mm(r),
+            &mut Budget::new(n),
+            &stop,
+        )
+    };
+    assert_eq!(check([0., 2., 3.], 0., 30)?, Threshold::Within);
+    assert_eq!(check([0., 4., 3.], 0.99, 30)?, Threshold::Farther);
+    assert_eq!(check([0., 4., 3.], 1.01, 30)?, Threshold::Within);
+    assert_ne!(check([0., 4., 3.], 1., 30)?, Threshold::Farther);
+    assert_eq!(check([0., 2., 3.], 0.5, 1), Err(Error::Limit));
+    for r in [-1., f64::NAN, f64::INFINITY] {
+        assert_eq!(check([0., 4., 3.], r, 30), Err(Error::Invalid));
+    }
+    assert_eq!(check([0., f64::INFINITY, 3.], 1., 30), Err(Error::Invalid));
+    stop.set();
+    assert_eq!(check([0., 4., 3.], 0.5, 30), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn threshold_matches_point_bounds_in_one_walk() -> Result<(), Error> {
+    let stop = Stop::new();
+    for side in [32, 64, 128, 256] {
+        let src = BrepSolid::metered_only(plate_of_side(side)?.body)?;
+        let mut direct = Budget::unlimited();
+        let mut compared = Budget::unlimited();
+        for i in 0..512 {
+            let p = Point3::new(
+                f64::from(i * 17 % (side + 17)) - 8.,
+                f64::from(i * 31 % (side + 15)) - 7.,
+                f64::from(i * 11 % 25) - 8.,
+            );
+            let r = match i % 4 {
+                0 => 0.,
+                1 => 0.05,
+                2 => 0.5,
+                _ => 2.,
+            };
+            let b = src.distance_bounds_at(p, &mut direct, &stop)?;
+            let expected = if b.lo > r {
+                Threshold::Farther
+            } else if b.hi <= r {
+                Threshold::Within
+            } else {
+                Threshold::Undecided
+            };
+            let got = src.distance_threshold_at(p, Length::from_mm(r), &mut compared, &stop)?;
+            assert_eq!(got, expected, "{side} {p:?} {r}");
+        }
+        eprintln!(
+            "threshold side {side} one walk {} bounds {}",
+            compared.used(),
+            direct.used()
+        );
+        if side == 256 {
+            assert!(compared.used() < direct.used());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn threshold_agrees_with_known_plate_distances() -> Result<(), Error> {
+    let mut src = drilled_plate()?;
+    let stop = Stop::new();
+    let mut yes = 0;
+    let mut no = 0;
+    let mut open = 0;
+    for i in 0..512 {
+        // The web between bores has a radial distance given by the
+        // nearest centre. Keep probes within one pitch of a central bore.
+        let x = f64::from(i * 17 % 33) / 4. - 4.;
+        let y = f64::from(i * 11 % 31) / 4. - 3.75;
+        let z = f64::from(i * 13 % 29) / 2. - 3.;
+        let bore = 1. - hypot(x, y);
+        let slab = (-z).max(z - 7.);
+        let d = hypot(bore.max(0.), slab.max(0.)) + bore.max(slab).min(0.);
+        let p = Point3::new(28. + x, 28. + y, z);
+        let r = f64::from(i % 13) / 4.;
+        let radius = Length::from_mm(r);
+        let run =
+            |s: &BrepSolid, work: &mut Budget| s.distance_threshold_at(p, radius, work, &stop);
+        let mut budget = Budget::unlimited();
+        let got = run(&src, &mut budget)?;
+        let tree = src.index.take().ok_or(Error::Defect)?;
+        assert_eq!(run(&src, &mut Budget::unlimited())?, got);
+        src.index = Some(tree);
+        match got {
+            Threshold::Farther => {
+                assert!(d > r, "{p:?} {d} {r}");
+                yes += 1;
+            }
+            Threshold::Within => {
+                assert!(d <= r, "{p:?} {d} {r}");
+                no += 1;
+            }
+            Threshold::Undecided => open += 1,
+        }
+        assert_eq!(run(&src, &mut Budget::new(budget.used())), Ok(got));
+        assert_eq!(
+            run(&src, &mut Budget::new(budget.used() - 1)),
+            Err(Error::Limit)
+        );
+    }
+    eprintln!("threshold plate: {yes} farther, {no} within, {open} undecided");
+    assert!(yes > 0 && no > 0 && open > 0);
+    src.report_domains = false;
+    assert_eq!(
+        src.distance_threshold_at(
+            Point3::new(1., 1., 100.),
+            Length::ZERO,
+            &mut Budget::unlimited(),
+            &stop
+        )?,
+        Threshold::Undecided
+    );
+    Ok(())
+}
+
 // The circular arc reaches y=5 between the samples taken by finish.
 // Restate the cap with exactly the same affine map (u,v,8), changing
 // only its stated V domain. The trims and all 3D edges are unchanged.

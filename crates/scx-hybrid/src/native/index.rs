@@ -65,6 +65,34 @@ impl Search {
 }
 
 impl FaceIndex {
+    pub(super) fn test_ball(
+        &self,
+        boxes: &[Extent3d],
+        ball: &mut super::threshold::Ball,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), Error> {
+        let walked = self.0.visit_pruned(
+            ball,
+            |_, _| false,
+            |ball, b| {
+                if let Err(e) = scx_field::charge(budget, stop, 1) {
+                    return Break(Err(e));
+                }
+                Continue(ball.keep(b))
+            },
+            |ball, i| match boxes.get(i) {
+                None => Break(Err(Error::Defect)),
+                Some(b) if ball.visit(b) => Break(Ok(())),
+                Some(_) => Continue(()),
+            },
+        );
+        match walked {
+            Break(result) => result,
+            Continue(()) => Ok(()),
+        }
+    }
+
     pub(super) fn new(boxes: &[Extent3d]) -> Option<Self> {
         if boxes.len() <= 16 {
             return None;

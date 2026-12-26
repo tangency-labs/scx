@@ -5,6 +5,7 @@ mod index;
 mod primitive;
 mod report;
 mod support;
+mod threshold;
 use crate::kernel_error;
 use crate::{NativeSolid, finite, point};
 use primitive::Primitive;
@@ -23,6 +24,7 @@ use scx_num::fmath::hypot;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
+pub use threshold::Threshold;
 
 /// Boundary witness in the source's local frame. Ties select one member in
 /// kernel order and do not imply a unique closest point or normal.
