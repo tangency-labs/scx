@@ -208,3 +208,59 @@ fn two_unlike_tapers_past_the_side_are_refused() {
         done.map(|b| volume(&b))
     );
 }
+
+/// Row `PF9703`: one upright alone, or the two upper ones, on either side of the size whose rail
+/// reaches the cube's side (1.7745). The edge below runs on from it within 10 degrees, so the
+/// round ends on the plane through the waist's vertex square to it, at every size alike.
+///
+/// The volumes are half a mitred pair's quadrature and that of what lies between `z = 0` and the
+/// square plane (0.0204499 at 2); the pin's are the same. Tapers of 5 and 3 degrees take the
+/// same away: the lower half has no part in it.
+#[test]
+fn a_lone_upright_past_the_side_ends_square_at_the_waist() {
+    let doc = Document::default();
+    for (down, r, truth) in [
+        (5.0, 1.77, 6_013.683_617_4),
+        (5.0, 1.78, 6_013.634_239_0),
+        (5.0, 2.0, 6_012.505_726_5),
+        (5.0, 2.4, 6_010.276_843_0),
+        (3.0, 2.0, 6_056.404_080_6),
+    ] {
+        let body = bored(doc, 7.5, [5.0, down], &Frame::WORLD);
+        let edges = uprights(&body, 7.5, [5.0, down], &Frame::WORLD);
+        let sharp = volume(&body);
+        for (picks, sides) in [(vec![edges[0]], 1.0), (vec![edges[0], edges[2]], 2.0)] {
+            let done = round(doc, &body, &picks, r, &Settings::new())
+                .unwrap_or_else(|e| panic!("{down} degrees r {r}, {sides}: {e}"));
+            let v = volume(&done);
+            let truth = sharp - sides * (sharp - truth);
+            assert!(
+                (v - truth).abs() < 1e-6,
+                "{down} degrees r {r}: {v}, {truth}"
+            );
+            // the round and its cap, for each
+            assert_eq!(done.faces().count(), if sides < 2.0 { 11 } else { 13 });
+        }
+    }
+}
+
+/// A bore widest in the middle: the lower half cuts back under a square end, which would leave a
+/// step in its wall. Refused on either side of the size whose rail reaches the side (1.6 at 5
+/// degrees), never built with the step. The pin refuses it below 5 degrees; at just 5 it reads the
+/// 10 degrees of turn as sharp and runs the round out on the lower half.
+#[test]
+fn a_lone_upright_of_a_bore_widest_in_the_middle_is_refused() {
+    let doc = Document::default();
+    for a in [-5.0, -4.0] {
+        let body = bored(doc, 8.5, [a; 2], &Frame::WORLD);
+        let edges = uprights(&body, 8.5, [a; 2], &Frame::WORLD);
+        for r in [1.0, 2.0] {
+            let done = round(doc, &body, &edges[..1], r, &Settings::new());
+            assert!(
+                done.is_err(),
+                "{a} degrees r {r}: {:?}",
+                done.map(|b| volume(&b))
+            );
+        }
+    }
+}
