@@ -264,6 +264,7 @@ mod sweep_laws;
 mod sweep_meeting;
 mod sweep_on_its_edge;
 mod sweep_open;
+mod sweep_opposite_arcs;
 mod sweep_profiles;
 mod sweep_revolved;
 mod sweep_round_walls;

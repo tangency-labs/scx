@@ -8882,6 +8882,22 @@ fn pairs<'o>(
             if clear((sa, &ua), &ta, (sb, ub)) || clear((sb, &ub), &tb, (sa, ua)) {
                 continue;
             }
+            // Two walls either side of a plane that the rims of both lie on, as two runs of a sweep
+            // cut at a mitre are (issue 753): a common point is beside a rim within the reach of the
+            // other wall, which stage 2 answers. Their surfaces cross past the plane, where neither
+            // face is.
+            // perf: the cells of two faces for a pair of analytic walls about to be traced; a disc
+            // swept over two arcs at a corner of 0.1 rad 6.8 s -> 0.14 s, at 0.001 rad refused after
+            // 92 s -> built in 0.35 s.
+            match scx_bodyq::meet_at_rims_on_a_plane(face_a, face_b, reach, budget, stop) {
+                Ok(Some(_)) => continue,
+                Err(BodyqError::Exhausted { limit }) => {
+                    return Err(BooleanError::Exhausted { limit });
+                }
+                Err(BodyqError::Cancelled) => return Err(BooleanError::Cancelled),
+                // what it cannot read is not proved
+                Ok(None) | Err(_) => {}
+            }
             let answer = if spindles.is_some() {
                 None
             } else {
