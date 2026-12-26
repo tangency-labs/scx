@@ -3,7 +3,7 @@ use super::*;
 use scx_num::{frame::Sense, vector2d::Point2};
 use scx_planar::{Region, Segment};
 
-fn drilled_plate() -> Result<BrepSolid, Error> {
+fn plate() -> Result<scx_make::Made<scx_make::ExtrudeFaces>, Error> {
     let doc = Document::default();
     let p = Point2::new;
     let (a, b, c, d) = (p(0., 0.), p(64., 0.), p(64., 64.), p(0., 64.));
@@ -29,9 +29,79 @@ fn drilled_plate() -> Result<BrepSolid, Error> {
         start: Length::ZERO,
         end: Length::from_mm(7.),
     };
-    let made = scx_make::extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
-        .map_err(|_| Error::Invalid)?;
-    BrepSolid::metered_only(made.body)
+    scx_make::extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+        .map_err(|_| Error::Invalid)
+}
+
+fn drilled_plate() -> Result<BrepSolid, Error> {
+    BrepSolid::metered_only(plate()?.body)
+}
+
+#[test]
+fn keeping_the_overrun_face_still_misses_the_nearest_point() -> Result<(), Error> {
+    use scx_num::extent2d::Extent2d;
+    let made = plate()?;
+    let cap = made.faces.end;
+    let wall = *made
+        .faces
+        .walls
+        .first()
+        .and_then(|w| w.get(1))
+        .ok_or(Error::Defect)?;
+    // On the analytic plate the cap is 15 steps away and the x=64
+    // wall is 16 steps away. All offsets are exactly representable.
+    let step = 1. / 8_388_608.; // 2^-23 mm
+    let end = 64. - 32. * step;
+    let p = Point3::new(64. - 16. * step, 32., 7. - 15. * step);
+    let stop = Stop::new();
+    let mut budget = Budget::unlimited();
+    let original = BrepSolid::metered_only(made.body)?;
+    assert!(original.index.is_some());
+    let nearest = original.closest_with(p, &mut budget, &stop)?;
+    assert!(nearest.exact);
+    assert_eq!(nearest.member, Entity::Face(cap));
+    assert_eq!(nearest.point, Point3::new(p.x, p.y, 7.));
+    assert_eq!(nearest.distance.mm(), 15. * step);
+
+    // Replace only the supporting plane by the same bilinear surface
+    // with an earlier end knot. Its continuation contains that same foot.
+    let mut draft = original.body.edit();
+    let top = draft.face_mut(cap).ok_or(Error::Defect)?;
+    let uv = Extent2d::from_bounds(0., 0., end, 64.).ok_or(Error::Defect)?;
+    top.surface = top
+        .surface
+        .to_nurbs(&uv)
+        .map_err(|_| Error::Invalid)?
+        .into();
+    let (body, _) = draft
+        .finish(&Document::default())
+        .map_err(|_| Error::Defect)?;
+    let face = body.face(cap).ok_or(Error::Defect)?;
+    let uv = Point2::new(p.x, p.y);
+    assert!(face.uv_box().ok_or(Error::Defect)?.x_max() < uv.x);
+    assert_eq!(face.contains_uv(uv), Some(UvSide::Inside));
+    assert_eq!(face.surface().point(uv), nearest.point);
+
+    // Characterize the reason for refusing this snapshot. Even passing
+    // every face to the kernel leaves the cap's interior foot unsearched.
+    // Revisit the refusal when inversion covers the continuation.
+    let ids = body.faces().map(Face::id).collect::<Vec<_>>();
+    assert_eq!(ids.len(), 70);
+    let foot = face_uv(&body, cap, p, &mut budget, &stop).map_err(query_error)?;
+    assert_eq!(foot.uv.x, end);
+    assert_eq!(foot.side, Some(UvSide::Inside));
+    assert!(foot.gap.mm() > 16. * step);
+    let hit = closest_to_point(&body, &ids, &[], p, &mut budget, &stop)
+        .map_err(query_error)?
+        .ok_or(Error::Defect)?;
+    assert_eq!(hit.member, Entity::Face(wall));
+    assert_eq!(hit.distance.mm(), 16. * step);
+    assert!(hit.exact && hit.distance > nearest.distance);
+    assert!(matches!(
+        BrepSolid::metered_only(body),
+        Err(Error::Unsupported)
+    ));
+    Ok(())
 }
 
 #[test]

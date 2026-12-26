@@ -27,6 +27,9 @@ the entire trim fits that box. A missing proof or a possible continuation
 past a clipped end returns `Error::Unsupported` before exposing any
 spatial bounds. An outward rounding at a knot is harmless when the
 stored trim data prove that the face stops at the knot.
+Even [passing every face to the kernel](../../docs/research/113-field-body-round-trip.md#why-retaining-an-overrun-face-does-not-suffice)
+can miss the nearest point on a continuation and report a farther wall
+as exact.
 
 The STEP reader belongs higher in the workspace layers. Resolve assembly placement and units before querying. The adapter rechecks orientation when the source skipped it and rejects sheets, wires, unbounded bodies and faces that do not separate solid from void. The caller must establish geometric validity including absence of self-intersections.
 

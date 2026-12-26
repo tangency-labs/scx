@@ -172,6 +172,36 @@ The ungrown surface box misses the last strip. On this unit plane the
 resolution of 0.00001 mm happens to cover that gap. The check requires
 coverage before padding. The same cap ending at u = 1 is admitted.
 
+### Why retaining an overrun face does not suffice
+
+Run `cargo test -p scx-hybrid --lib keeping_the_overrun_face`. On the
+70-face drilled plate above, take s = 2⁻²³ mm and query
+(64 − 16s, 32, 7 − 15s). The projection onto the top at z = 7 lies in
+the material between the bores and the outer wall. Its distance is 15s.
+The wall at x = 64 is the next closest face at 16s. The indexed plate
+with a planar top returns the top projection.
+
+Replace the top support by the same bilinear plane (u, v, 7) with its
+last u knot at 64 − 32s. The outer trim still reaches 64. The regression
+checks that the original projection lies inside that trim and that the
+continued surface evaluates there to the original point.
+
+With all 70 face IDs supplied, `scx_bodyq::closest_to_point` returns the
+wall at 16s with `exact = true`. Its call through `face_uv` and
+`geom::surface_foot` passes the clipped UV box to inversion. The spline
+search in `scx_surface::nurbs_invert::nearest` searches the net's natural
+domain. It stops at the last knot, giving a top candidate at √481 s
+because the horizontal and vertical offsets are 16s and 15s. The
+candidate is inside the trim, so the kernel treats that face as solved.
+Both true distances lie within the default coincidence zone. This test
+checks the unsigned witness independently of sign classification.
+
+Always retaining the face, widening the tree box or scanning every face
+would still use that same inversion. The adapter would accept the wall
+without a second pass. Registration therefore keeps returning
+`Unsupported` for the entire snapshot until the search covers the
+continuation and the spatial bounds can enclose it.
+
 ## Spherical meridians
 
 **Read.** A numerical inverse on a sphere can land at the periodic seam.
