@@ -406,9 +406,47 @@ fn a_rational_section_can_pinch_again_beyond_a_flat_end() {
         index: 1,
     };
     assert!(nurbs_health(&pinched).flaws.contains(&flaw));
-    // The same tiny step across instead of along the edge reverses the section
-    // near the side: the middle ordinate starts as -3 d u, the width as 3 u².
-    assert!(nurbs_health(&strip(1.0, [0.0, -d])).flaws.contains(&flaw));
+    // A step across instead of along the edge reverses the section near the side: the
+    // middle ordinate starts as -3 d u, the width as 3 u². Within the rounding of the
+    // stored points it is no step; past it the row keeps its flag, along the edge too.
+    assert!(nurbs_health(&strip(1.0, [0.0, -d])).is_healthy());
+    for offset in [[0.0, -1e-12], [0.0, 1e-12], [1e-12, 0.0]] {
+        assert!(nurbs_health(&strip(1.0, offset)).flaws.contains(&flaw));
+    }
+}
+
+/// Row `PF9975`: a net whose iso lines' outer ends part one way while a span between them is one
+/// point: at u = 1/2 the whole middle span across, `v` in [1/4, 3/4], is (1/8, 1, h), a millimetre from
+/// the pole. A height `h` that has nothing to do with it does not hide the step of `d`.
+#[test]
+fn a_span_between_the_ends_of_a_flat_ended_net_can_pinch() {
+    let strip = |d: f64, h: f64| {
+        let rows = [
+            [0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, -d, 0.0],
+            [0.0, 0.5, 0.5 + 2.0 * d, 1.0],
+        ];
+        surface(clamped(2, &[]), clamped(1, &[0.25, 0.75]), |i, j| {
+            [rows[i][j], i as f64, h]
+        })
+    };
+    let flaw = Flaw::DegenerateRow {
+        axis: ParamAxis::U,
+        index: 1,
+    };
+    for h in [0.0, scx_num::fmath::powi(2.0, 30)] {
+        for d in [
+            scx_num::fmath::powi(2.0, -51),
+            scx_num::fmath::powi(2.0, -21),
+        ] {
+            let s = strip(d, h);
+            let at = |v: f64| s.point([0.5, v], [Approach::Above; 2]).unwrap();
+            assert_eq!(at(0.25), [0.125, 1.0, h]);
+            assert_eq!([at(0.5), at(0.75)], [at(0.25); 2]);
+            let flaws = nurbs_health(&s).flaws;
+            assert!(flaws.contains(&flaw), "d {d:e} h {h:e}: {flaws:?}");
+        }
+    }
 }
 
 /// Row `PF8076` (t2 1278V): a cubic span, every weight 1.5, whose first row's two stored numerators

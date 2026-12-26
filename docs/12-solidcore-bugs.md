@@ -6785,6 +6785,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Leaning (row PF7084, the second bore tipped to `lean` degrees from z): where `(R + r) cot(lean / 2)` passes the cube's top at 10 and `R cot(lean / 2)` does not, the blend takes the neck the bores leave under the top and bottom faces. Truth by slices `x = const` (four lines and the ball's envelope, or a chamfer's chord, clipped to the cube's square; no kernel): lean 63.5 rounded 1.5, 4510.406146; lean 67.5 rounded 1.5, 4521.35207; lean 63.5 chamfered 1.5, 4461.653717 (row PF8082: each foot 1.5 along its wall, or on the wall's ruling by the touch, where the chamfers meet in an edge; 4496.844443, given here before, was the law of one station). solidcore (pin 6fc7c8262c): CornerUnsupported at each. A second bore of 5.9 or 5.99: it builds where one contact passes the face (5.9 rounded 0.5, 5.5 rounded 1) and refuses TooLarge where the neck goes (5.9 rounded 1 and 1.5, 5.99 rounded 1.5), though the part stays whole round it. scx builds all of these.
 - Row: none for the pin's refusal (scx right). Evidence: scx-blend `tests/crossed_bores.rs` `equal_bores_rounded_half_builds` and `tests/crossed_bores_lean.rs`.
 
+### `flat-zero-end-small-round-refused`
+
+**solidcore refuses a small round whose radius runs to zero with a flat slope.**
+- Input (PF9975): the cube 100, one edge rounded by the cubic law with radii p, p, 0, 0.
+- Truth: the round takes `100 (1 - pi/4) p^2 13/35` by cross sections.
+- solidcore (pin e5dbdcde30, run): p 1 and 2 refused, `NotSolidBecause(Invalid)`; p 10, 20 and 30 build a valid body.
+- scx: builds all five, Full clean, the volume of the integral.
+- Row: none (scx right). Evidence: scx-blend `tests/law.rs`.
+
 ### `rotated-boxes-crossing-rounds-refused`
 
 **solidcore refuses to round the edges where two cubes joined at a turn meet (CornerUnsupported), at the turn where their edges cross and at turns a hair off it. The 20 edges between the cubes are lines between planes; where the join merges each pair of crossings into one vertex (off 0 to 1e-4) the rounds meet at setback corners, each of four rounds and the cube edges through the crossing, and are well defined; scx builds them.**

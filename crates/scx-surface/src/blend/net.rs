@@ -3039,6 +3039,10 @@ const MEET_ROUNDING: f64 = 1024.0 * f64::EPSILON;
 /// another in every coordinate are one point ([`meet_within`]).
 const ONE_POINT: f64 = 16.0 * f64::EPSILON;
 
+/// As [`ONE_POINT`], for the rows of a tip ([`flat_tip`]): the rounding of a point's two copies,
+/// since a row beside the tip carries a step of the sections' derivative too.
+const POINT_ROW: f64 = MEET_ROUNDING;
+
 /// [`meet_at_ends`] on one row of homogeneous control points.
 fn meet_at_end(q: &mut [Hom<f64>], tolerance: f64) {
     meet_within(q, tolerance, true);
@@ -3117,12 +3121,52 @@ fn coefs(a: &Knot, b: &Knot) -> [Vec<Hom<f64>>; 4] {
             })
             .collect()
     };
-    [
+    let mut rows = [
         a.q.clone(),
         step(&a.q, &a.after.dq, h3),
         step(&b.q, &b.below().dq, -h3),
         b.q.clone(),
-    ]
+    ];
+    flat_tip(rows.iter_mut());
+    flat_tip(rows.iter_mut().rev());
+    rows
+}
+
+/// The rows from a tip on that are points themselves (`rows`, the tip's own first), each stored as
+/// one. A round whose size runs to zero with its slope leaves its tip with no width, so two or
+/// three of a span's rows there are points, wide by their solve's rounding alone ([`POINT_ROW`]). A
+/// width of rounding is not the round's: it can point back across and pinch the surface again a
+/// hair off its tip. Each such row's control points go to its first foot, their weights kept; the
+/// ends of its arcs, whose weights are the first's to rounding, become the first. The span's
+/// certificate is taken of these very rows, the ones laid, so what it bounds holds with the move in
+/// it; nothing is claimed of a point row of another net. It stops at the first row with a width.
+fn flat_tip<'a>(rows: impl Iterator<Item = &'a mut Vec<Hom<f64>>>) {
+    let point = |&[x, y, z, w]: &Hom<f64>| [x / w, y / w, z / w];
+    for row in rows {
+        let (Some(&first), Some(&[.., last])) = (row.first(), row.last()) else {
+            return;
+        };
+        let [.., w] = first;
+        let at = point(&first);
+        let one = row.iter().all(|h| {
+            point(h)
+                .iter()
+                .zip(at)
+                .all(|(x, to)| (x - to).abs() <= POINT_ROW * (1.0 + to.abs()))
+        });
+        if !one || (last - w).abs() > MEET_ROUNDING * w {
+            return;
+        }
+        let p = Point3::from_array(at) - Point3::ORIGIN;
+        for h in row.iter_mut() {
+            let [.., own] = *h;
+            *h = if (own - w).abs() <= MEET_ROUNDING * w {
+                first
+            } else {
+                hom(p, own)
+            };
+        }
+    }
 }
 
 /// Whether the control points `beside` the section `q`, read over `t`, are as many as its own:
