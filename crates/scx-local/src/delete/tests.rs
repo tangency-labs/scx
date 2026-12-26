@@ -2414,3 +2414,50 @@ fn a_point_of_a_far_cylinder_is_not_shown_clear_of_it() {
         }
     }
 }
+
+/// Row PF9763: the first of two pieces holds both points. Where the budget runs out, or the
+/// caller stops, while it is read, it is not passed over for the second, nor for none.
+#[test]
+fn a_piece_not_read_out_is_not_passed_over() {
+    let arch = |top: f64| {
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[0.0, 0.0, 0.0], [1.0, top, 0.0], [2.0, 0.0, 0.0]];
+        let c = Curve::Nurbs(Arc::new(NurbsCurve::new(kv, pts, None).unwrap()));
+        IntersectionCurve::new(c, Extent1d::new(0.0, 1.0).unwrap(), Contact::Transversal)
+    };
+    let pieces = [arch(1.0), arch(-1.0)];
+    let on = [0.3, 0.6].map(|t| (pieces[0].curve.point(t), 1e-9));
+    let doc = Document::default();
+    let side = Length::from_mm(10.0);
+    let body = scx_make::block(&Frame::WORLD, [side; 3], &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let face = body.faces().next().unwrap().id();
+    let ask = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let mut work = crate::replace::reach_extent_tests::beside_open(
+            &body,
+            BTreeMap::new(),
+            face,
+            &mut budget,
+            stop,
+        );
+        let first = super::piece_through(&mut work, &pieces, &on).map(|found| {
+            found.is_some_and(|pc| core::ptr::from_ref(pc) == core::ptr::from_ref(&pieces[0]))
+        });
+        (first, budget.used())
+    };
+    let (first, all) = ask(u64::MAX, &Stop::new());
+    assert!(first.unwrap());
+    for limit in [0, all / 2, all - 1] {
+        let e = ask(limit, &Stop::new()).0.unwrap_err();
+        assert_eq!(
+            e.kind(),
+            scx_num::error::ErrorKind::Exhausted,
+            "{limit}: {e:?}"
+        );
+    }
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(ask(u64::MAX, &stop).0, Err(LocalError::Stopped));
+}

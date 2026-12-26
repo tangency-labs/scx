@@ -6066,13 +6066,9 @@ impl Work<'_, '_> {
             let mut d = [f64::INFINITY; 2];
             let mut on = [f64::NAN; 2];
             for ((dk, tk), &p) in d.iter_mut().zip(&mut on).zip(&ends) {
-                match self.feet.invert(&pc.curve, p, None, self.budget, self.stop) {
-                    Ok(i) => (*dk, *tk) = (i.foot().distance, i.foot().at),
-                    Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => {
-                        return Err(e.into());
-                    }
-                    // A piece with no foot misses the end.
-                    Err(_) => {}
+                // A piece with no foot misses the end.
+                if let Some(f) = self.feet.nearest(&pc.curve, p, self.budget, self.stop)? {
+                    (*dk, *tk) = (f.distance, f.at);
                 }
             }
             let [d0, d1] = d;
@@ -6123,12 +6119,13 @@ impl Work<'_, '_> {
     /// section winds round more than once (a helix on a cylinder, a thread's flank moved
     /// against its root, row PF3146: one piece per turn, the edge running over several). Each
     /// joint is C0 at the shared point; the joined curve's deviation is the largest of its
-    /// pieces' where they were sampled. `None` where no such run holds both ends.
+    /// pieces' where they were sampled. `None` where no such run holds both ends; a stop or
+    /// a spent budget while a piece is read is an error, not a run that does not hold.
     fn across_joint(
         &mut self,
         pieces: &[IntersectionCurve],
         ends: [Point3; 2],
-    ) -> Option<(Curve, Option<Taken>)> {
+    ) -> Result<Option<(Curve, Option<Taken>)>, LocalError> {
         let tol = self.tol;
         // A clamped NURBS piece whose span is its whole domain.
         let whole = |pc: &IntersectionCurve| -> Option<Arc<NurbsCurve<3>>> {
@@ -6140,10 +6137,9 @@ impl Work<'_, '_> {
                 && (d.max() - pc.span.max()).abs() <= f64::EPSILON * (1.0 + d.max().abs()))
             .then(|| Arc::clone(n))
         };
-        let holds = |w: &mut Self, c: &Curve, p: Point3| -> bool {
-            w.feet
-                .invert(c, p, None, w.budget, w.stop)
-                .is_ok_and(|i| i.foot().distance <= tol)
+        let holds = |w: &mut Self, c: &Curve, p: Point3| -> Result<bool, LocalError> {
+            let foot = w.feet.nearest(c, p, w.budget, w.stop)?;
+            Ok(foot.is_some_and(|f| f.distance <= tol))
         };
         // Whether piece `x`'s end runs into piece `y`'s start.
         let runs_into = |x: &IntersectionCurve, y: &IntersectionCurve| {
@@ -6176,7 +6172,7 @@ impl Work<'_, '_> {
                 continue;
             }
             for (end, held) in ends.iter().zip(&mut at) {
-                if holds(self, &pc.curve, *end) {
+                if holds(self, &pc.curve, *end)? {
                     held.push(k);
                 }
             }
@@ -6231,7 +6227,7 @@ impl Work<'_, '_> {
                     .try_fold(NurbsCurve::clone(first), |acc, n| acc.joined(n, tol));
                 let Ok(one) = one else { continue };
                 let joint = Curve::Nurbs(Arc::new(one));
-                if !(holds(self, &joint, ends[0]) && holds(self, &joint, ends[1])) {
+                if !(holds(self, &joint, ends[0])? && holds(self, &joint, ends[1])?) {
                     continue;
                 }
                 let dev = self.sampled.as_ref().and_then(|s| {
@@ -6244,10 +6240,10 @@ impl Work<'_, '_> {
                         })
                         .reduce(Taken::join)
                 });
-                return Some((joint, dev));
+                return Ok(Some((joint, dev)));
             }
         }
-        None
+        Ok(None)
     }
 
     /// The run across the cuts of `pieces` ([`Self::across_joint`]) from `ends[0]` to
@@ -6266,7 +6262,7 @@ impl Work<'_, '_> {
         if !matches!(through, Curve::Nurbs(_)) || closure(through, self.tol).is_some() {
             return Ok(None);
         }
-        let Some((joint, dev)) = self.across_joint(pieces, ends) else {
+        let Some((joint, dev)) = self.across_joint(pieces, ends)? else {
             return Ok(None);
         };
         let Some(whole) = closure(&joint, self.tol) else {
@@ -6523,26 +6519,11 @@ impl Work<'_, '_> {
                     let mut fits = |pc: &IntersectionCurve, r: [f64; 2]| {
                         let mut feet = [0.0; 2];
                         for ((p, r), at) in [p0, p1].into_iter().zip(r).zip(&mut feet) {
-                            let (d, t) = match self.feet.invert(
-                                &pc.curve,
-                                p,
-                                None,
-                                self.budget,
-                                self.stop,
-                            ) {
-                                Ok(i) => {
-                                    let f = i.foot();
-                                    (f.distance, f.at)
-                                }
-                                Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => {
-                                    return Err(e.into());
-                                }
-                                Err(_) => return Ok(false),
-                            };
-                            if d > r {
+                            let foot = self.feet.nearest(&pc.curve, p, self.budget, self.stop)?;
+                            let Some(f) = foot.filter(|f| f.distance <= r) else {
                                 return Ok(false);
-                            }
-                            *at = t;
+                            };
+                            *at = f.at;
                         }
                         Ok(
                             !(goes_on_at_both_ends(all, &pc.curve, OTHER_PIECE_END * tol)
@@ -6580,13 +6561,8 @@ impl Work<'_, '_> {
                         let Some((c, _)) = two.get(k) else {
                             return Ok(None);
                         };
-                        match self.feet.invert(c, p, None, self.budget, self.stop) {
-                            Ok(i) => Ok(Some(i.foot().distance)),
-                            Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => {
-                                Err(e.into())
-                            }
-                            Err(_) => Ok(None),
-                        }
+                        let foot = self.feet.nearest(c, p, self.budget, self.stop)?;
+                        Ok(foot.map(|f| f.distance))
                     })?;
                     match nearer.and_then(|k| two.get(k)) {
                         Some(&(c, _)) => Ok(Some(c.clone())),
@@ -6621,7 +6597,7 @@ impl Work<'_, '_> {
                         sampled.touches.insert(e);
                     }
                     Some(pc.curve.clone())
-                } else if let Some((joint, dev)) = self.across_joint(sure, [p0, p1]) {
+                } else if let Some((joint, dev)) = self.across_joint(sure, [p0, p1])? {
                     if let (Some(sampled), Some(dev)) = (self.sampled.as_mut(), dev) {
                         sampled.edges.insert(e, dev);
                     }
@@ -7950,7 +7926,7 @@ mod riding_tests {
 }
 
 #[cfg(test)]
-mod reach_extent_tests {
+pub(crate) mod reach_extent_tests {
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
@@ -8099,7 +8075,7 @@ mod reach_extent_tests {
     }
 
     /// The work of moving the faces `new` of `body` beside a shell's open face `open`.
-    pub(super) fn beside_open<'a, 'b>(
+    pub(crate) fn beside_open<'a, 'b>(
         body: &'a Brep,
         new: BTreeMap<FaceId, Surface>,
         open: FaceId,
