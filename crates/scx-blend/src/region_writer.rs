@@ -7,7 +7,8 @@
 //! vertices) and every face's loop, each use with its pcurve where the caller knows it (a
 //! rail's own on its support, an iso-line on the round's net) or none, where the exact
 //! writer's closed form is asked ([`pcurve_of`]: a line or conic on a plane, a ruling or a
-//! curve through an analytic surface's chart). Nothing is fitted here.
+//! curve through an analytic surface's chart). Nothing is fitted here. A loop that runs over its
+//! surface's seam is closed in uv by whole periods.
 //!
 //! The caller need not orient anything: each loop is turned to run counter-clockwise in its
 //! surface's uv (the face's front on the side of the normal), read from the signed area of
@@ -18,6 +19,7 @@
 
 use std::sync::Arc;
 
+use scx_brep::pcurve::shifted;
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FinishCause,
     LoopRecord, RegionId, ShellRecord, TableFull, UseGeom, VertexId, VertexRecord,
@@ -70,25 +72,70 @@ pub(crate) struct RegionFace {
 /// pcurve and its record.
 type Placed = (EdgeId, Extent1d, Sense, Curve2, Option<Arc<Recorded>>);
 
-/// A use's pcurve and record: `given` with its own `bound`, else the exact writer's form
-/// with its gap ([`crate::insert::form_bound`]); `None` where the curve has no form there.
-fn placed(
-    given: Option<Curve2>,
-    bound: Option<Arc<Recorded>>,
-    curve: &Curve,
+/// The uses of one loop, in order, each with its pcurve and record: a given pcurve with its own
+/// bound, else the exact writer's form with its gap ([`crate::insert::form_bound`]).
+///
+/// Each pcurve is asked for by itself, so on a surface that closes in uv each may come back on
+/// its own copy of the turn, a given one (a rail's from its trace) included. A use that starts
+/// half a period or more from where the one before it ends is therefore moved by the whole
+/// periods between ([`shifted`]): a loop that runs over its surface's seam closes in uv, and one
+/// that already closes keeps every pcurve as it came (row `PF9920`). A net that is closed but
+/// not periodic has no other copy to move to, and stays as it is.
+///
+/// # Errors
+///
+/// [`RegionError::Index`] for a use that names no edge, [`RegionError::Pcurve`] where the curve
+/// has no form on the surface or no exact move by a period.
+fn placed_loop(
+    face: usize,
     surface: &Surface,
-    over: Extent1d,
+    uses: Vec<RegionUse>,
+    edges: &[(EdgeId, Extent1d, Curve)],
     res: Resolution,
-) -> Option<(Curve2, Option<Arc<Recorded>>)> {
-    if let Some(pc) = given {
-        return Some((pc, bound));
+) -> Result<Vec<Placed>, RegionError> {
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
+    let mut out: Vec<Placed> = Vec::with_capacity(uses.len());
+    let mut end: Option<Point2> = None;
+    for u in uses {
+        let (id, over, curve) = edges.get(u.edge).ok_or(RegionError::Index)?;
+        let (id, over) = (*id, *over);
+        let none = RegionError::Pcurve { face, edge: u.edge };
+        let given = u.pcurve.is_some();
+        let pcurve = match u.pcurve {
+            Some(pc) => Some(pc),
+            None => pcurve_of(curve, surface, over, res).ok(),
+        };
+        let Some(mut pcurve) = pcurve else {
+            return Err(none);
+        };
+        let [from, to] = match u.sense {
+            Sense::Forward => [over.min(), over.max()],
+            Sense::Reversed => [over.max(), over.min()],
+        };
+        if let Some(end) = end {
+            let gap = end - pcurve.point(from);
+            let turns = |gap: f64, period: Option<f64>| period.map_or(0.0, |p| (gap / p).round());
+            let by = [turns(gap.x, periods[0]), turns(gap.y, periods[1])];
+            if by != [0.0, 0.0] {
+                let Some(moved) = shifted(&pcurve, by, periods) else {
+                    return Err(none);
+                };
+                pcurve = moved;
+            }
+        }
+        end = Some(pcurve.point(to));
+        let bound = if given || u.bound.is_some() {
+            u.bound
+        } else {
+            let Ok(gap) = crate::insert::form_bound(surface, &pcurve, curve, over, res) else {
+                return Err(none);
+            };
+            gap
+        };
+        out.push((id, over, u.sense, pcurve, bound));
     }
-    let pc = pcurve_of(curve, surface, over, res).ok()?;
-    let bound = match bound {
-        Some(b) => Some(b),
-        None => crate::insert::form_bound(surface, &pc, curve, over, res).ok()?,
-    };
-    Some((pc, bound))
+    Ok(out)
 }
 
 /// Why a [`closed_region`] is not written: a region valid input can fail to make (a
@@ -228,18 +275,7 @@ fn solid(
     let mut out = Vec::with_capacity(faces.len());
     for (i, f) in faces.into_iter().enumerate() {
         // each use with its pcurve, given or the exact writer's
-        let mut uses: Vec<Placed> = Vec::with_capacity(f.uses.len());
-        for u in f.uses {
-            let (id, over, curve) = ids.get(u.edge).ok_or(RegionError::Index)?;
-            let (id, over) = (*id, *over);
-            let (pcurve, bound) = placed(u.pcurve, u.bound, curve, &f.surface, over, res).ok_or(
-                RegionError::Pcurve {
-                    face: i,
-                    edge: u.edge,
-                },
-            )?;
-            uses.push((id, over, u.sense, pcurve, bound));
-        }
+        let uses = placed_loop(i, &f.surface, f.uses, &ids, res)?;
         let turn = RegionError::Turn { face: i };
         let (uses, at) = counter_clockwise(uses).ok_or_else(|| turn.clone())?;
         // the front is the outside where the surface's normal points away from `inside`, read
@@ -334,16 +370,7 @@ pub(crate) fn open_sheet(
     let res = doc.resolution();
     let mut out = Vec::with_capacity(faces.len());
     for (i, face) in faces.into_iter().enumerate() {
-        let mut uses: Vec<Placed> = Vec::with_capacity(face.uses.len());
-        for u in face.uses {
-            let (id, over, curve) = ids.get(u.edge).ok_or(RegionError::Index)?;
-            let (pcurve, bound) = placed(u.pcurve, u.bound, curve, &face.surface, *over, res)
-                .ok_or(RegionError::Pcurve {
-                    face: i,
-                    edge: u.edge,
-                })?;
-            uses.push((*id, *over, u.sense, pcurve, bound));
-        }
+        let uses = placed_loop(i, &face.surface, face.uses, &ids, res)?;
         let (uses, _) = counter_clockwise(uses).ok_or(RegionError::Turn { face: i })?;
         let records = uses
             .into_iter()
