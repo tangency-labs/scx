@@ -183,6 +183,13 @@ nonzero multiple of a fixed unit. So `atan(y/x)` rounds as `y/x` does. The comme
 branch in `inverse.rs` gives the proof. The worst-case counter-example was `y =
 5.13067100162297e-290`, `x = 2.305843009213694e18`.
 
+**12-26: the fallback had an error for the same quotients.** `accurate::atan2` rounded
+`t (1 - 2^-100)` for a tiny ratio `t`. A subnormal quotient can be above a midpoint by only a part in
+`2^105` of itself, and then the result was one unit too low: `y = 0x0353a0aae43eab44`,
+`x = 0x4333c5fd414c343d` (as bits) is an example. The factor is now `1 - 2^-115`. It is between the
+least distance from a midpoint (`2^-107`) and `t^2/3` (`2^-123`). A test in `accurate.rs` has 12
+such ratios.
+
 ### 4.5 `hypot`, `cbrt`
 
 | path | bound | radius |
