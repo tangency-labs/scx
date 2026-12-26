@@ -54,6 +54,21 @@ impl Seat {
         self.origin + self.x * p.x + self.y * p.y + self.z * h
     }
 
+    /// Its directions, enclosed, each a unit and square to the others: `z` as it is stored, and
+    /// `x` where it is square to that. So lengths and heights read along them are true ones.
+    pub(super) fn axes(&self) -> [[Ivl; 3]; 3] {
+        let unit = |v: [Ivl; 3]| {
+            let long = ivl_length(&v);
+            v.map(|c| c / long)
+        };
+        let z = unit(enclosed(self.z));
+        let [a, b, c] = enclosed(self.x);
+        let lean = ivl_dot(&[a, b, c], &z);
+        let [i, j, k] = z;
+        let x = unit([a - i * lean, b - j * lean, c - k * lean]);
+        [x, ivl_cross(&z, &x), z]
+    }
+
     /// The height of `p` along the axes.
     pub(super) fn height(&self, p: Point3) -> f64 {
         (p - self.origin).dot(self.z)
@@ -114,6 +129,8 @@ pub(super) struct Rim {
     across: FaceId,
     /// The height, a lid's at the ground's middle.
     pub(super) height: f64,
+    /// The height of an arc square to the axes, enclosed.
+    pub(super) level: Ivl,
     /// The surface it lies on, where that is no plane square to the axes.
     pub(super) lid: Option<Lid>,
     /// The arc's span about the axis: where it starts and how far it turns, up to `2 pi`.
@@ -355,7 +372,7 @@ impl<'a> Wall<'a> {
                 };
                 let (lo, hi) = (interval.min(), interval.max());
                 let at = curve.point(interval.mid());
-                if let (Some(across), Some((height, span))) =
+                if let (Some(across), Some((level, span))) =
                     (other, rim(&edge, seat, strip, zone * STRAY))
                 {
                     let lid = if tilted(body, across, seat) {
@@ -367,7 +384,8 @@ impl<'a> Wall<'a> {
                     let rim = Rim {
                         edge: edge.id(),
                         across,
-                        height,
+                        height: level.mid(),
+                        level,
                         lid,
                         span,
                     };
@@ -441,6 +459,7 @@ impl<'a> Wall<'a> {
                         edge: edge.id(),
                         across,
                         height: lid.height(ground.middle),
+                        level: Ivl::whole(),
                         lid: Some(lid),
                         span: turned([lo, interval.mid(), hi].map(|t| {
                             let d = curve.point(t) - centre;
@@ -682,12 +701,12 @@ impl Axis {
     }
 }
 
-fn enclosed(v: Vec3) -> [Ivl; 3] {
+pub(super) fn enclosed(v: Vec3) -> [Ivl; 3] {
     [v.x, v.y, v.z].map(Ivl::from)
 }
 
 /// The way from `p` to `q`, enclosed.
-fn between(p: Point3, q: Point3) -> [Ivl; 3] {
+pub(super) fn between(p: Point3, q: Point3) -> [Ivl; 3] {
     [
         Ivl::difference(q.x, p.x),
         Ivl::difference(q.y, p.y),
@@ -870,7 +889,7 @@ fn tilted(body: &Brep, face: FaceId, seat: &Seat) -> bool {
 
 /// `edge` as an arc of the strip's circle square to the axes, within `tol`: its height, and
 /// where it starts about the axis and how far it turns.
-fn rim(edge: &Edge<'_>, seat: &Seat, strip: &Strip, tol: f64) -> Option<(f64, [f64; 2])> {
+fn rim(edge: &Edge<'_>, seat: &Seat, strip: &Strip, tol: f64) -> Option<(Ivl, [f64; 2])> {
     let EdgeShape::Curve {
         curve: Curve::Circle(circle),
         interval,
@@ -896,8 +915,9 @@ fn rim(edge: &Edge<'_>, seat: &Seat, strip: &Strip, tol: f64) -> Option<(f64, [f
         interval.max()
     };
     let from = circle.point(start) - seat.at(strip.centre, height);
+    let [_, _, up] = seat.axes();
     Some((
-        height,
+        ivl_dot(&between(seat.origin, circle.frame().origin()), &up),
         [
             fmath::atan2(from.dot(seat.y), from.dot(seat.x)),
             interval.length().min(TAU),
@@ -1045,8 +1065,7 @@ pub(super) fn together(
     seat: &Seat,
     ground: &Ground,
     [mut a, mut b]: [Read; 2],
-    work: &mut Work<'_>,
-) -> Result<[Read; 2], BetweenError> {
+) -> [Read; 2] {
     // where walls that touch cross by a hair, the end of the lower one also meets the other
     // wall, within the touch: that is no end of the other wall. Anything else there is
     let across = |r: &Read| r.rims.iter().map(|r| r.across).collect::<Vec<_>>();
@@ -1065,7 +1084,7 @@ pub(super) fn together(
     for (read, lids) in [&mut a, &mut b].into_iter().zip(lids) {
         for rim in read.rims.iter_mut().filter(|r| r.lid.is_none()) {
             for lid in &lids {
-                if lid.holds(body, rim.across, (seat, ground), work)? {
+                if lid.holds(body, rim.across, (seat, ground)) {
                     rim.height = lid.height(ground.middle);
                     rim.lid = Some(lid.at((rim.edge, rim.across)));
                     break;
@@ -1074,7 +1093,7 @@ pub(super) fn together(
         }
         read.sort();
     }
-    Ok([a, b])
+    [a, b]
 }
 
 /// The heights both walls stand over, and what closes each end.

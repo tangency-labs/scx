@@ -622,7 +622,7 @@ impl Place<'_> {
             budget,
             stop: cx.stop,
         };
-        let [read_a, read_b] = wall::together(body, seat, &ground, [read_a, read_b], &mut work)?;
+        let [read_a, read_b] = wall::together(body, seat, &ground, [read_a, read_b]);
         let reads = [&read_a, &read_b];
         let reach = wall::reach(body, seat, reads, (&strips, &ground), zone, &mut work)?;
         // the faces each round starts on
@@ -1194,30 +1194,17 @@ fn placed(
         .collect();
     let zone = body.resolution().zone().mm();
     // whether a face lies at an end of the filling, facing as that end's surface does
-    let lies_at = |f: FaceId, level: &Level, work: &mut Work<'_>| {
-        if level.on.contains(&f) {
-            return Ok(true);
-        }
-        if let Some(lid) = &level.lid {
-            let holds = lid.holds(body, f, (seat, ground), work)?;
-            return Ok(holds && lid.faces_up == level.faces_up());
-        }
-        let start = body.face(f).and_then(|f| f.uses().next());
-        Ok::<_, BetweenError>(start.is_some_and(|u| {
-            let h = seat.height(u.edge().start().point());
-            (h - level.height).abs() <= zone
-                && wall::level_face(body, f, seat) == Some(level.faces_up())
-        }))
+    let lies_at = |f: FaceId, level: &Level| {
+        level.on.contains(&f)
+            || match &level.lid {
+                Some(lid) => lid.faces_up == level.faces_up() && lid.holds(body, f, (seat, ground)),
+                None => lid::on_level(body, f, (level.height, level.faces_up()), (seat, ground)),
+            }
     };
     let [start, end] = filling.ends;
     for (level, end) in [(&reach.lower, start), (&reach.upper, end)] {
         if level.end == End::Floor && !from(end).is_empty() {
-            let mut face = None;
-            for &f in &touched {
-                if face.is_none() && lies_at(f, level, work)? {
-                    face = Some(f);
-                }
-            }
+            let face = touched.iter().copied().find(|&f| lies_at(f, level));
             return Err(
                 face.map_or(BetweenError::NotPlaced, |face| BetweenError::NoFloor {
                     face,
@@ -1233,7 +1220,7 @@ fn placed(
         for level in [&reach.lower, &reach.upper] {
             // a face that draws in from a wall's rim is met along that rim alone
             at_end = at_end
-                || lies_at(face, level, work)?
+                || lies_at(face, level)
                 || level.drawn_in.contains(&face)
                     && met_at(
                         after,
