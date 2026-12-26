@@ -123,7 +123,11 @@ pub fn move_faces(
 /// Delete the selected faces and heal the opening. A complete corner
 /// round with both its end patches is removed between the two rims.
 /// A bevel across the end arc of a round takes both of its
-/// triangular ends with it when they close on the tangent walls.
+/// triangular ends with it when they close on the tangent walls. Each
+/// one not picked is said ([`scx_brep::op::WarningKind::FaceUsedUp`]).
+/// An end not shown to be closed over whole (a hole or an edge more of
+/// its own, a part that reaches past the round) is not taken, and where
+/// the heal fails there the refusal names it.
 ///
 /// # Errors
 ///
@@ -135,7 +139,7 @@ pub fn delete_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
     validate(body, faces, cx)?;
-    evaluate(cx, |cx| crate::blends::heal(body, faces, cx))
+    evaluate(cx, |cx| crate::blends::heal_picked(body, faces, cx))
 }
 
 /// Replace supports together. A hinge edit supplies the new plane through

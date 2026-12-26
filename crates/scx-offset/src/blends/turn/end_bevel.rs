@@ -3,10 +3,31 @@
 //! radial faces have no area once the cylinder meets the cap again.
 //! They are not tangent extensions of the round: their edges continue
 //! its two tangent rails, not its surface.
+//!
+//! So a pick of the bevel takes them too, and says so, one
+//! [`WarningKind::FaceUsedUp`] each.
+//!
+//! **What is shown of an end first, each by itself ([`end`]).** Its
+//! three edges are straight and its corners are A on the round, B on
+//! the cap nearer the axis, and P, A moved along the axis onto the cap.
+//! So none is farther from the axis than the round's radius, or past the
+//! cap ([`covers`]), and as both bounds are convex the whole flat lies
+//! within the round run on to the cap. The bevel is on one side of it and the
+//! material behind the tangent wall on the other: filled, no part of it
+//! is on the skin. A plane through the axis alone would not do, as a
+//! triangle on it can reach past the round or the cap.
+//!
+//! An end not shown to go so (a hole or an edge more of its own, a
+//! corner elsewhere) is not taken, nor is the other one. Where the heal
+//! then fails there, the refusal names it.
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId};
+use scx_brep::op::{Done, Mm, Warning, WarningKind};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId};
 use scx_curve::Curve;
-use scx_local::{TANGENT_ANGLE, outward_normal};
+use scx_local::{
+    DeleteRefusal, DeleteUnsupported, Deleted, LocalCause, LocalError, LocalRefusal, TANGENT_ANGLE,
+    covers, outward_normal,
+};
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
@@ -27,6 +48,24 @@ fn line(edge: Edge<'_>) -> bool {
     )
 }
 
+/// An end the pick takes with it.
+struct Taken {
+    face: FaceId,
+    /// Its corner on the cap and the tangent wall, where the round's
+    /// rail meets the cap again: the healed body closes over it here.
+    at: Point3,
+    /// How far `at` is from the end's plane.
+    clear: f64,
+}
+
+/// What a selection holds besides the faces picked.
+#[derive(Default)]
+pub(super) struct Ends {
+    taken: Vec<Taken>,
+    /// Flats not shown to go, each with its bevel.
+    kept: Vec<(FaceId, FaceId)>,
+}
+
 struct Rim<'a> {
     edge: Edge<'a>,
     on: FaceId,
@@ -37,7 +76,12 @@ struct Rim<'a> {
 // In a meridian plane the bevel joins A on the cylinder to B on
 // the cap. The third vertex P must be A projected onto the cap,
 // with AP continuing the round's rail and BP a radius of the cap.
-fn end(body: &Brep, side: (EdgeId, FaceId), wall: &Rim<'_>, cap: &Rim<'_>) -> Option<FaceId> {
+fn end(
+    body: &Brep,
+    side: (EdgeId, FaceId),
+    wall: &Rim<'_>,
+    cap: &Rim<'_>,
+) -> Option<(FaceId, Taken)> {
     let (base, id) = side;
     let face = body.face(id)?;
     let Surface::Plane(plane) = face.surface() else {
@@ -107,10 +151,31 @@ fn end(body: &Brep, side: (EdgeId, FaceId), wall: &Rim<'_>, cap: &Rim<'_>) -> Op
     {
         return None;
     }
-    Some(tangent)
+    let at = p.point();
+    let corners = [a, b, p].map(scx_brep::Vertex::point);
+    if ![wall.on, cap.on]
+        .iter()
+        .all(|&on| covers(body, on, &corners, at) == Some(true))
+    {
+        return None;
+    }
+    let clear = (at - plane.frame().origin()).dot(n).abs();
+    let face = id;
+    Some((tangent, Taken { face, at, clear }))
 }
 
-fn ends(body: &Brep, id: FaceId) -> Option<[FaceId; 2]> {
+/// Whether the flat face `id` stands where an end does: off the round.
+/// A side that shares an edge with the round (a sector's flat side)
+/// runs on with it and is no end.
+fn off_round(body: &Brep, id: FaceId, wall: &Rim<'_>) -> Option<bool> {
+    let face = body.face(id)?;
+    let flat = matches!(face.surface(), Surface::Plane(_));
+    Some(flat && face.uses().all(|u| across(u.edge(), id) != Some(wall.on)))
+}
+
+/// The two ends of the bevel `id` where both are shown to go with it,
+/// else what stands in their places and is not.
+fn ends(body: &Brep, id: FaceId) -> Option<Ends> {
     let face = body.face(id)?;
     let Surface::Cone(c) = face.surface() else {
         return None;
@@ -176,34 +241,90 @@ fn ends(body: &Brep, id: FaceId) -> Option<[FaceId; 2]> {
         || (rise.length() * c.slope().abs() - inset).abs() > zone
         || outside(id)?.dot(normal) <= 0.
         || left.1 == right.1
-        || end(body, left, &wall, &cap)? == end(body, right, &wall, &cap)?
     {
         return None;
     }
-    Some([left.1, right.1])
+    let found = [left, right].map(|side| (side.1, end(body, side, &wall, &cap)));
+    if let [(_, Some((on, first))), (_, Some((other, second)))] = found {
+        return (on != other).then(|| Ends {
+            taken: vec![first, second],
+            kept: Vec::new(),
+        });
+    }
+    let mut kept = Vec::new();
+    for (side, shown) in found {
+        if shown.is_none() && off_round(body, side, &wall)? {
+            kept.push((side, id));
+        }
+    }
+    Some(Ends {
+        taken: Vec::new(),
+        kept,
+    })
 }
 
 /// Complete only pairs of proved ends. Explicitly picked ends
-/// stay in their original positions in the selection.
+/// stay in their original positions in the selection, and are not
+/// among the ends given back.
 pub(super) fn include(
     body: &Brep,
     picks: &mut Vec<FaceId>,
     stop: &scx_num::budget::Stop,
-) -> Result<(), super::OffsetError> {
-    let mut added = std::collections::BTreeSet::new();
+) -> Result<Ends, super::OffsetError> {
+    let mut all = Ends::default();
     for &id in picks.iter() {
         if stop.is_set() {
             return Err(super::OffsetError::Stopped);
         }
-        if let Some(pair) = ends(body, id) {
-            added.extend(pair);
+        if let Some(mut found) = ends(body, id) {
+            all.taken.append(&mut found.taken);
+            all.kept.append(&mut found.kept);
         }
     }
-    if !added.is_empty() {
-        for id in picks.iter() {
-            added.remove(id);
-        }
-        picks.extend(added);
+    let picked: std::collections::BTreeSet<FaceId> = picks.iter().copied().collect();
+    all.taken.sort_by_key(|t| t.face);
+    all.taken.dedup_by_key(|t| t.face);
+    all.taken.retain(|t| !picked.contains(&t.face));
+    all.kept.retain(|(face, _)| !picked.contains(face));
+    picks.extend(all.taken.iter().map(|t| t.face));
+    Ok(all)
+}
+
+impl Ends {
+    /// The healed body with every end taken said.
+    pub(super) fn say(&self, mut done: Done<Deleted>) -> Done<Deleted> {
+        let warnings = &mut done.report.warnings;
+        warnings.extend(self.taken.iter().map(|t| Warning {
+            entity: Entity::Face(t.face),
+            kind: WarningKind::FaceUsedUp {
+                at: [t.at.x, t.at.y, t.at.z].map(Mm::new),
+                after: None,
+                clear: Some(Mm::new(t.clear)),
+                others: 0,
+            },
+        }));
+        warnings.sort();
+        done
     }
-    Ok(())
+
+    /// `error`, or the refusal that names the end which stopped the
+    /// heal: the gap failed at a corner of that end's bevel, or did
+    /// not close round it.
+    pub(super) fn name(&self, body: &Brep, error: LocalError) -> LocalError {
+        let at_fault = |&&(_, by): &&(FaceId, FaceId)| match &error {
+            LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::Junction { vertex })) => {
+                body.face(by)
+                    .is_some_and(|f| f.uses().any(|u| u.edge().ends().contains(vertex)))
+            }
+            LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+                faces,
+                ..
+            })) => faces.contains(&by),
+            _ => false,
+        };
+        match self.kept.iter().find(at_fault) {
+            Some(&(face, by)) => DeleteUnsupported::BevelEndStays { face, by }.into(),
+            None => error,
+        }
+    }
 }

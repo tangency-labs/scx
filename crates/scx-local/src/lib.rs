@@ -87,7 +87,7 @@ mod turns;
 mod untrim;
 mod wedge;
 
-pub use beyond::{BEYOND_PIECES, beyond_surface, outward_normal};
+pub use beyond::{BEYOND_PIECES, beyond_surface, covers, outward_normal};
 pub use crevice::split_lobes;
 pub use crossing::{
     Cavity, Resolved, cut_past_opening, resolve_crossing_loops,

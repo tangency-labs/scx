@@ -5,14 +5,14 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use scx_blend::{BlendAsk, Chamfer, Size};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Changes, Document, EdgeId, FaceId, FaceSide};
-use scx_local::Motion;
+use scx_brep::op::{Cx, Mm, NoTrace, Proofs, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Changes, Document, EdgeId, Entity, FaceId, FaceSide};
+use scx_local::{DeleteUnsupported, Motion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, direct, offset_faces};
+use scx_offset::{Join, OffsetError, direct, offset_faces};
 use scx_surface::{Surface, blend::Section};
 
 fn mm(x: f64) -> Length {
@@ -370,5 +370,157 @@ fn healing_a_bevel_leaves_the_bevel_at_the_other_end() {
             let together = direct::delete_faces(&both, &picks, cx).unwrap();
             holds(&together.body, want, cx);
         }
+    });
+}
+
+/// The faces said to be used up, each with the place, by id.
+fn used_up(done: &scx_brep::op::Done<scx_local::Deleted>) -> Vec<(FaceId, Point3)> {
+    let said = done.report.warnings.iter().filter_map(|w| {
+        let (
+            Entity::Face(f),
+            WarningKind::FaceUsedUp {
+                at,
+                after,
+                clear,
+                others,
+            },
+        ) = (w.entity, &w.kind)
+        else {
+            return None;
+        };
+        assert!(after.is_none() && *others == 0 && clear.unwrap().mm() < 1e-12);
+        let [x, y, z] = at.map(Mm::mm);
+        Some((f, Point3::new(x, y, z)))
+    });
+    said.collect()
+}
+
+/// The bevelled round of [`rounded_stock`], its cone and the flats at the cone's ends.
+fn bevelled(cx: &mut Cx<'_>) -> (Brep, FaceId, [FaceId; 2], f64) {
+    let (round, wall, want) = rounded_stock(cx);
+    let cap = facing(&round, Vec3::Y);
+    let (cut, _) = blend(&round, between(&round, wall, cap), chamfer(0.5), cx);
+    let cone = cut
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cone(_)))
+        .unwrap()
+        .id();
+    let flats: Vec<_> = cut
+        .faces()
+        .filter(|f| f.uses().count() == 3)
+        .map(scx_brep::Face::id)
+        .collect();
+    let &[a, b] = flats.as_slice() else { panic!() };
+    (cut, cone, [a, b], want)
+}
+
+/// A flat that goes with the bevel though it was not picked is said, at its own end of the
+/// restored arc. One that was picked is not. The body is the one before the bevel each time.
+#[test]
+fn a_flat_taken_with_its_bevel_is_said() {
+    modes(|cx| {
+        let (cut, cone, [a, b], want) = bevelled(cx);
+        for (picks, said) in [
+            (vec![cone], vec![a, b]),
+            (vec![cone, a], vec![b]),
+            (vec![a, cone], vec![b]),
+            (vec![cone, b], vec![a]),
+            (vec![b, cone], vec![a]),
+            (vec![cone, a, b], vec![]),
+            (vec![b, a, cone], vec![]),
+        ] {
+            let healed = direct::delete_faces(&cut, &picks, cx).unwrap();
+            holds(&healed.body, want, cx);
+            for f in [cone, a, b] {
+                assert!(healed.changes.faces.removed.contains(&f));
+            }
+            let used = used_up(&healed);
+            assert_eq!(used.iter().map(|u| u.0).collect::<Vec<_>>(), said);
+            for (f, at) in used {
+                // the round of 3 on the edge x = z = 10 touches the sides at 7; the flat's own
+                // corner, and a corner of the healed body
+                let rails = [Point3::new(7., 10., 10.), Point3::new(10., 10., 7.)];
+                assert!(rails.iter().any(|r| r.distance(at) < 1e-9), "{at:?}");
+                let mut own = cut.face(f).unwrap().uses().map(|u| u.start().point());
+                assert!(own.any(|p| p.distance(at) < 1e-9), "{at:?}");
+                let mut corners = healed.body.vertices();
+                assert!(corners.any(|v| v.point().distance(at) < 1e-9), "{at:?}");
+            }
+        }
+    });
+}
+
+/// `body` with `tool` joined or cut, and what the faces `of` are in it.
+fn with_tool<const N: usize>(
+    (body, tool, op): (&Brep, &Brep, scx_boolean::BooleanOp),
+    of: [FaceId; N],
+    cx: &mut Cx<'_>,
+) -> (Brep, [FaceId; N]) {
+    let done = scx_boolean::boolean(body, tool, op, cx).unwrap();
+    let now = of.map(|f| one(&done.changes, f));
+    (done.body, now)
+}
+
+/// The bevel `cone` of `b` is refused by the name of `own`, alone and with the other flat `bare`.
+fn stays(b: &Brep, [cone, own, bare]: [FaceId; 3], cx: &mut Cx<'_>) {
+    for picks in [vec![cone], vec![bare, cone], vec![cone, bare]] {
+        let error = direct::delete_faces(b, &picks, cx).unwrap_err();
+        let named = DeleteUnsupported::BevelEndStays {
+            face: own,
+            by: cone,
+        };
+        assert_eq!(error, OffsetError::Local(named.into()));
+    }
+}
+
+/// The flats on `x = 7` and on `z = 7`, in that order.
+fn top_first(b: &Brep, flats: [FaceId; 2]) -> [FaceId; 2] {
+    let [a, z] = flats;
+    let on_x = normal(b, a).unwrap().x.abs() > 0.5;
+    if on_x { [a, z] } else { [z, a] }
+}
+
+/// A hole in a flat is the flat's own: the bevel is refused, and the refusal names the flat.
+#[test]
+fn a_flat_with_a_hole_of_its_own_stops_the_bevel_and_is_named() {
+    modes(|cx| {
+        let (cut, cone, flats, _) = bevelled(cx);
+        let [top, side] = top_first(&cut, flats);
+        let at = Point3::new(8., 9.875, 9.875);
+        let frame = Frame::new(at, -Vec3::X, Vec3::Y).unwrap();
+        let pin = scx_make::cylinder(&frame, mm(0.05), mm(3.), cx)
+            .unwrap()
+            .body;
+        let cut = (&cut, &pin, scx_boolean::BooleanOp::Subtract);
+        let (holed, now) = with_tool(cut, [cone, top, side], cx);
+        assert_eq!(holed.face(now[1]).unwrap().loops().len(), 2);
+        stays(&holed, now, cx);
+    });
+}
+
+/// A wedge on the top beside the flat makes it a larger triangle, still plain and on a plane
+/// through the round's axis: it stands 0.2 over the round, which can't cover that part.
+#[test]
+fn a_plain_flat_that_reaches_past_the_round_stops_the_bevel_and_is_named() {
+    modes(|cx| {
+        let (cut, cone, flats, _) = bevelled(cx);
+        let [top, side] = top_first(&cut, flats);
+        let points: Vec<Point3> = [-10., 7.]
+            .iter()
+            .flat_map(|&x| [(9.5, 10.), (10., 10.), (10., 10.2)].map(|(y, z)| Point3::new(x, y, z)))
+            .collect();
+        let rings = [
+            vec![2, 1, 0],
+            vec![3, 4, 5],
+            vec![0, 1, 4, 3],
+            vec![1, 2, 5, 4],
+            vec![2, 0, 3, 5],
+        ];
+        let wedge = scx_make::polyhedron(&points, &rings, cx).unwrap().body;
+        let joined = (&cut, &wedge, scx_boolean::BooleanOp::Union);
+        let (raised, now) = with_tool(joined, [cone, top, side], cx);
+        let flat = raised.face(now[1]).unwrap();
+        assert_eq!((flat.loops().len(), flat.uses().count()), (1, 3));
+        stays(&raised, now, cx);
     });
 }

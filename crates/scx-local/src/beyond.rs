@@ -8,7 +8,7 @@
 use scx_brep::{Brep, FaceId, FaceSide};
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
-use scx_num::vector3d::{Axis, Vec3};
+use scx_num::vector3d::{Axis, Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::general::Implicit;
 use scx_ssi::general::axial::{self, Axial};
@@ -195,4 +195,33 @@ pub fn outward_normal(body: &Brep, f: FaceId) -> Option<(Vec3, Vec3)> {
     let s = face.surface();
     let n = s.normal(uv, [Approach::Above, Approach::Above])?;
     Some((s.point(uv).to_vec(), n.as_vec() * out))
+}
+
+/// Whether a flat with straight edges on `corners` lies in the material once the face `support`
+/// is carried on over it, to the resolution (rows `PF9798`, `PF9761`): what a closure over the
+/// flat has to show of each face it carries on before the flat may go with a deleted one. `None`
+/// for a support that is neither plane nor cylinder, or has no outward normal.
+///
+/// Behind a plane, and inside a cylinder with its material inside, the material is convex, so
+/// the whole flat is where its corners are. Outside a hollow cylinder it is not: there the
+/// corners must be past the tangent plane at `tip`, the flat's corner on the support.
+#[must_use]
+pub fn covers(body: &Brep, support: FaceId, corners: &[Point3], tip: Point3) -> Option<bool> {
+    let zone = body.resolution().zone().mm();
+    let (on, out) = outward_normal(body, support)?;
+    let on = Point3::ORIGIN + on;
+    let behind = |n: Vec3, at: Point3| corners.iter().all(|&v| (v - at).dot(n) <= zone);
+    match body.face(support)?.surface() {
+        Surface::Plane(_) => Some(behind(out, on)),
+        Surface::Cylinder(c) => {
+            let (o, axis) = (c.frame().origin(), c.frame().z().as_vec());
+            let radial = |p: Point3| (p - o) - axis * (p - o).dot(axis);
+            if out.dot(radial(on)) > 0.0 {
+                let r = c.radius().mm() + zone;
+                return Some(corners.iter().all(|&v| radial(v).length() <= r));
+            }
+            Some(behind(-radial(tip).normalized()?.as_vec(), tip))
+        }
+        _ => None,
+    }
 }

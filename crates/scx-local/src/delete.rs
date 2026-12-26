@@ -179,6 +179,7 @@ impl scx_brep::Located for DeleteUnsupported {
             | Self::LoopSense { face }
             | Self::Interacting { face }
             | Self::BlendSideUnextended { face, .. } => face.loci(),
+            Self::BevelEndStays { face, by } => [face.loci(), by.loci()].concat(),
             Self::Junction { vertex } | Self::Pinched { vertex } => vertex.loci(),
         }
     }
@@ -430,6 +431,16 @@ pub enum DeleteUnsupported {
         face: FaceId,
         /// The extension's cause, by its stable name ([`SurfaceError::name`]).
         cause: &'static str,
+    },
+    /// A flat at an end of a deleted bevel across a round's end arc goes with the bevel only
+    /// where the round, run on to the cap, is shown to cover the whole of it. This one is not
+    /// picked and is not shown so: it has a hole or an edge more of its own, or reaches past the
+    /// round (row `PF9798`).
+    BevelEndStays {
+        /// The flat.
+        face: FaceId,
+        /// The bevel.
+        by: FaceId,
     },
 }
 

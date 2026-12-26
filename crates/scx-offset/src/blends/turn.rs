@@ -671,14 +671,30 @@ fn upright(body: &Brep, faces: &[FaceId]) -> Option<(FaceId, [FaceId; 2])> {
     Some((wall, [*caps.first()?, *caps.last()?]))
 }
 
+/// [`heal`] of a user's pick: the bare ends of a bevel across a round's
+/// end arc go with it and are said ([`end_bevel`]). A step inside another
+/// operation asks [`heal`] itself, which takes and says nothing more.
+pub(crate) fn heal_picked(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Done<scx_local::Deleted>, OffsetError> {
+    let mut picks = faces.to_vec();
+    let ends = end_bevel::include(body, &mut picks, cx.stop)?;
+    match heal(body, &picks, cx) {
+        Ok(done) => Ok(ends.say(done)),
+        Err(OffsetError::Local(error)) => Err(OffsetError::Local(ends.name(body, error))),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn heal(
     body: &Brep,
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
     let Some((wall, caps)) = upright(body, faces) else {
-        let mut faces = scx_blend::with_flat_ends(body, faces, cx).map_err(OffsetError::Local)?;
-        end_bevel::include(body, &mut faces, cx.stop)?;
+        let faces = scx_blend::with_flat_ends(body, faces, cx).map_err(OffsetError::Local)?;
         return scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local);
     };
     let lost = || unsupported(wall, BlendWhy::Supports);

@@ -171107,3 +171107,17 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+## PF9798 as built (12-26): a bevel across a round's end arc comes off with its two flats
+
+- PR #668 (voki6). A straight round ends on a plane and its end arc is chamfered: a cone with a flat triangle at each end. Delete Face of the cone, alone or with one triangle, was refused `Junction`; all three together healed.
+- `scx_offset` `blends/turn/end_bevel.rs` recognises the cone by its two coaxial rims, the round and the cap they lie on, and each triangle by its three corners, and takes the triangles into the deletion. Each stands on a plane through
+  the round's axis, square to the tangent wall: once the round runs on to the cap it is inside the material, so nothing of it is left.
+- **Said, not silent:** each triangle taken and not picked is a `FaceUsedUp`, at its corner on the cap, where the healed body closes over it. `after` is `None`, as nothing moved.
+- **Shown before anything is built, each end by itself:** three straight edges, and corners on the round, on the cap nearer the axis, and on the round's rail at the cap. An arc or a spline there is not recognised, as corners alone would not hold it. Within the round's radius and under the cap at its corners, so all over.
+- **An end not shown so** (a hole, an edge more, a corner past the round or the cap) is not taken, nor the other end. The heal is then refused by the face's name and its bevel's (`DeleteUnsupported::BevelEndStays`). No larger pick is tried.
+- The proof that a face carried on covers a straight-edged flat is `scx_local::covers`, for a plane, a bar and a hole, shared with PF9761.
+- Only the public Delete Face takes and says them. `blends::heal`, which a pull asks as a step of its own, is as before.
+- On NURBS copies of the round and cone nothing is recognised: the cone alone is refused as before, and all three together heal.
+- The pin (0b976da3bc) refuses every one of these picks, all three together too, and its grown pick adds nothing.
+- Tests: scx-offset `blend_history.rs`, five; scx-local `covers.rs`. sampled: none. retries: none. slow-downs: none measured; each picked face that is no cone costs one look at its surface.
