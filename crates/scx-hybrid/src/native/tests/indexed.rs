@@ -520,7 +520,7 @@ fn threshold_agrees_with_known_plate_distances() -> Result<(), Error> {
     }
     eprintln!("threshold plate: {yes} farther, {no} within, {open} undecided");
     assert!(yes > 0 && no > 0 && open > 0);
-    src.threshold_boxes = false;
+    src.report_domains = false;
     assert_eq!(
         src.distance_threshold_at(
             Point3::new(1., 1., 100.),
@@ -530,5 +530,90 @@ fn threshold_agrees_with_known_plate_distances() -> Result<(), Error> {
         )?,
         Threshold::Undecided
     );
+    Ok(())
+}
+
+// The circular arc reaches y=5 between the samples taken by finish.
+// Restate the cap with exactly the same affine map (u,v,8), changing
+// only its stated V domain. The trims and all 3D edges are unchanged.
+fn procedural_cap(end: f64) -> Result<BrepSolid, String> {
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_surface::{Extrusion, Procedural, Surface};
+    use std::sync::Arc;
+
+    fn explain(e: impl std::fmt::Debug) -> String {
+        format!("{e:?}")
+    }
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(10_000_000);
+    let a = Point2::new(4., 3.);
+    let b = Point2::new(-3., 4.);
+    let profile = Region::new(
+        vec![
+            Segment::Arc {
+                centre: Point2::ORIGIN,
+                start: a,
+                end: b,
+                sense: Sense::Forward,
+            },
+            Segment::line(b, a),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .map_err(explain)?;
+    let block = scx_make::extrude(
+        &profile,
+        &Frame::WORLD,
+        scx_make::Span::new(Length::ZERO, Length::from_mm(8.)),
+        &mut plain.cx(&doc),
+    )
+    .map_err(explain)?;
+    let top = block.faces.end;
+    let mut draft = block.body.into_draft();
+    let curve = Curve::Line(Line::new(Point3::new(0., 0., 8.), Axis::X).map_err(explain)?);
+    let cap = Extrusion::new(
+        &curve,
+        Extent1d::new(-10., 10.).ok_or("u")?,
+        Axis::Y,
+        Extent1d::new(-10., end).ok_or("v")?,
+    )
+    .map_err(explain)?;
+    let surface = Surface::Procedural(Arc::new(Procedural::new(cap).map_err(explain)?));
+    draft.restate_surface(top, surface, 0.).ok_or("replace")?;
+    let (body, _) = draft.finish(&doc).map_err(|e| explain(e.cause))?;
+    let checked = scx_check::contract(&body, &mut plain.cx(&doc), scx_check::Contacts::Manifold)
+        .map_err(explain)?;
+    BrepSolid::metered_only(checked.into_body()).map_err(explain)
+}
+
+#[test]
+fn shortened_procedural_cap_does_not_certify_a_gap() -> Result<(), String> {
+    let full = procedural_cap(10.)?;
+    let short = procedural_cap(4.999)?;
+    // The cap is 0.0003 mm above the point. The cylindrical wall is
+    // 0.0005 mm away. Previously the report named the wall and returned
+    // a positive value, while the bounds excluded every negative value.
+    let p = Point3::new(0., 4.9995, 7.9997);
+    let stop = Stop::new();
+    let range = full
+        .distance_bounds_at(p, &mut Budget::unlimited(), &stop)
+        .map_err(|e| format!("{e:?}"))?;
+    let d = p.z - 8.;
+    assert!(range.lo <= d && d <= range.hi);
+    assert_eq!(
+        short.distance_threshold_at(p, Length::ZERO, &mut Budget::new(1), &stop),
+        Ok(Threshold::Undecided)
+    );
+    let run = |n| short.distance_bounds_at(p, &mut Budget::new(n), &stop);
+    assert_eq!(run(0), Err(Error::Limit));
+    assert_eq!(run(1), Err(Error::Unsupported));
+    assert_eq!(
+        short.distance_report_at(p, &mut Budget::new(1), &stop),
+        Err(Error::Unsupported)
+    );
+    stop.set();
+    assert_eq!(run(1), Err(Error::Cancelled));
     Ok(())
 }

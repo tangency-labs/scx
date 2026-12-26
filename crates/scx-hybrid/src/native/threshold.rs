@@ -1,12 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! A directed comparison with the signed distance to one stored solid.
-use super::{BrepSolid, Budget, Error, Extent3d, Face, Ivl, Length, Point3, Stop, point};
-use scx_brep::UseGeom;
-use scx_curve::{AngleAxis, Curve2};
-use scx_num::{domain::ParamDomain, extent1d::Extent1d};
-use scx_nurbs_surface::ParamAxis;
-use scx_surface::Surface;
-
+use super::{BrepSolid, Budget, Error, Extent3d, Ivl, Length, Point3, Stop, point};
 /// Comparison of signed distance d to a nonnegative radius r.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -49,7 +43,7 @@ impl BrepSolid {
             return Err(Error::Invalid);
         }
         scx_field::charge(budget, stop, 1)?;
-        if !self.threshold_boxes {
+        if !self.report_domains || self.boxes.is_none() {
             return Ok(Threshold::Undecided);
         }
         // An entire ball beyond one outer plane needs no face walk.
@@ -92,49 +86,6 @@ impl BrepSolid {
         }
         Ok(true)
     }
-}
-
-// If an enclosing box clips off a continuation, testing even one of
-// its ancestor boxes could prune part of the boundary. Check once in
-// the immutable snapshot. The constructor already checked spline reach.
-pub(super) fn covered(face: Face<'_>) -> bool {
-    let s = face.surface();
-    if !matches!(s, Surface::Procedural(_) | Surface::Sphere(_)) {
-        return true;
-    }
-    let d = s.domain();
-    let axes = [(ParamAxis::U, d.u), (ParamAxis::V, d.v)];
-    let inside = face.uses().all(|u| {
-        axes.into_iter().all(|(axis, domain)| match domain {
-            ParamDomain::Bounded(span) => within(u.geom(), axis, span),
-            _ => true,
-        })
-    });
-    inside
-        || (matches!(s, Surface::Sphere(_))
-            && face.uv_box().is_some_and(|b| {
-                b.y_min() <= 0.
-                    && b.y_max() >= 1.
-                    && Ivl::from(b.x_max()).sub_ulp(Ivl::from(b.x_min())).lo >= 1.
-            }))
-}
-
-// An angle line with constant height often lies at the end of a
-// revolution. Its general interval enclosure widens across that end.
-fn within(geom: &UseGeom, axis: ParamAxis, span: Extent1d) -> bool {
-    if let UseGeom::Pcurve {
-        curve: Curve2::AngleLine(line),
-        ..
-    } = geom
-        && line.rate() == 0.
-        && matches!(
-            (line.axis(), axis),
-            (AngleAxis::U, ParamAxis::V) | (AngleAxis::V, ParamAxis::U)
-        )
-    {
-        return span.min() <= line.other() && line.other() <= span.max();
-    }
-    geom.stays(axis, span.min(), true) && geom.stays(axis, span.max(), false)
 }
 
 // The two bits per axis denote rays from p that no visited box has
