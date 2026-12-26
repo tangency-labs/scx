@@ -7070,10 +7070,13 @@ mod tests {
         }
     }
 
-    /// Whether the first region holds a rim of `parts`: the two vertices of each by number, its curve and
-    /// range, and whether that region holds it, another one does (`Some(false)`), or it is not told.
+    /// One stretch of a rim: its two vertices by number, its curve and range, and whether the first region
+    /// holds it, another one does (`Some(false)`), or it is not told.
+    type Part<'a> = ([usize; 2], &'a Curve, [f64; 2], Option<bool>);
+
+    /// Whether the first region holds a rim of `parts`.
     fn held_all(
-        parts: &[([usize; 2], &Curve, [f64; 2], Option<bool>)],
+        parts: &[Part<'_>],
         budget: &mut scx_num::budget::Budget,
         stop: &scx_num::budget::Stop,
     ) -> Result<bool, InsertError> {
@@ -7097,7 +7100,7 @@ mod tests {
     }
 
     /// [`held_all`] with no limit.
-    fn held_free(parts: &[([usize; 2], &Curve, [f64; 2], Option<bool>)]) -> bool {
+    fn held_free(parts: &[Part<'_>]) -> bool {
         let (mut budget, stop) = (
             scx_num::budget::Budget::unlimited(),
             scx_num::budget::Stop::new(),
