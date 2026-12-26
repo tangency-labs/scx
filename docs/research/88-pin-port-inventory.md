@@ -171433,3 +171433,19 @@ stood there, up to 4e-3 mm off either ruling at radius 4, clean at Full, without
 - Still refused by name, as on main: a bore leaning by 1e-13 to 0.05, by either sign, two bores in the bevel, a bore that crosses the bevel's end, one whose floor the bevel cuts, a boss, a second solid in the body, spline faces with promotion on or off, and a stop that leaves a width of 1e-7 or 1e-9 at the edge.
 - Not touched: two bores that overlap, whose web is lifted over the top (PF9669, 10 rows, the same on main and in solidcore); a ball touched in one point, which cannot be closed from there.
 - Tests: scx-offset `direct/vanish.rs`, four, and three beside the plan. sampled: none. retries: none. slow-downs: none; the corners of the bevel are looked at only where no recess was found on its edges.
+
+## PF9821 as built (2026-12-26): the walk to a tangent end, from nearer the origin
+- Was: two unlike rounds meet in a cut that ends on a tangency, and at 1e5 mm from the origin the blend was refused (`Mitre`, `Untraced`). Lost with PF9032's test of where a cut may close (67564f6668; f9875a5a99 before it is clean). PF9620 mended it from about 140 m only.
+- Why: PF9620 takes the walk beside the end where the rounding itself reaches the length a march's step settles to (1e-4 of the tolerance). The walk is touchier than a step: it reads the gap at the end to that rounding, and beside a tangency the cut goes off by its root. At 1e5 mm the rounding is 3.6e-10 and its root 1.9e-5, past the tolerance.
+- Now: the walk is taken beside the end where that root, `sqrt(2 e way / angle)` (the angle falls from `angle` to none over the way left), passes a tenth of the tolerance. For the bodies below that is from 14.6 to 16.6 mm. The steps of the march keep PF9620's distance.
+- Table: PF9620's 96 bodies (the edit that keeps the rail and the two sizes in one blend) at 13 distances from 0 to 1000 m, straight and turned two ways, 3,744 rows on main ab25196efe and here. No clean body is lost; the volumes are within 1.1e-7 mm3 of the origin's. Where the two differ:
+
+  | from the origin | turned | main ab25196efe | with this row |
+  |---|---|---|---|
+  | 45 m | no | 94 of 96 | 96 |
+  | 100 m | no / once / other | 90 / 94 / 96 | 96 / 96 / 96 |
+  | 140 m | no / once / other | 66 / 79 / 95 | 92 / 96 / 96 |
+
+- Left: 4 of the 96 straight ones at 140 m, still `Untraced`. They are of the march's own step, whose distance is not changed here: with it at 0.3 of what it is, all 96 are clean. A step's rounding is magnified by the small angle, which that distance does not ask.
+- Tests: scx-blend `far_tangent_mitre` (its four bodies at about 1e5, off the grid, and turned), scx-offset `far_unlike_rounds.rs` (lid and one round put down, 3e4 to 1e6). Both fail without this. sampled: none new. retries: none.
+- Cost: the 96 bodies' instructions are within 0.1 % of main's at 0, 30 mm, 0.3, 3 and 30 m.
