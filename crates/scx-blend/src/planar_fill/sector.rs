@@ -92,6 +92,8 @@ pub(crate) struct SectorRows {
     free: usize,
     slots: usize,
     patches: Vec<SectorPatch>,
+    /// One more row after them, `C t >= b` ([`Self::hold`]).
+    held: Option<(Vec<f64>, f64)>,
     built: AtomicUsize,
 }
 
@@ -114,6 +116,7 @@ impl SectorRows {
             free,
             slots: 0,
             patches: Vec::with_capacity(patches.len()),
+            held: None,
             built: AtomicUsize::new(0),
         };
         for ((patch, curv), &kernel) in patches.iter().zip(curvatures).zip(kernel) {
@@ -164,6 +167,21 @@ impl SectorRows {
         Ok(())
     }
 
+    /// Asks `row . t >= b` too, a condition apart from the patches' bend; nothing where `row`
+    /// has no free height.
+    pub(crate) fn hold(&mut self, mut row: Vec<f64>, b: f64) {
+        let most = row.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        let free = row.len() == self.free && most > 0.0;
+        if !free || self.held.is_some() {
+            return;
+        }
+        for x in &mut row {
+            *x /= most;
+        }
+        self.held = Some((row, b / most));
+        self.slots += 1;
+    }
+
     /// The patch holding `slot`, and the piece, coefficient and weights it names.
     fn locate(&self, slot: usize) -> Option<(&SectorPatch, usize, usize, [f64; 3])> {
         let patch = self
@@ -203,6 +221,11 @@ impl QpRows for SectorRows {
     }
 
     fn row(&self, slot: usize, scratch: &mut Vec<f64>) -> Option<f64> {
+        if let Some((row, b)) = self.held.as_ref().filter(|_| slot + 1 == self.slots) {
+            scratch.clear();
+            scratch.extend_from_slice(row);
+            return Some(*b);
+        }
         let (patch, piece, i, w) = self.locate(slot)?;
         self.built.fetch_add(1, Ordering::Relaxed);
         let mut cst = 0.0;
@@ -331,6 +354,13 @@ impl QpRows for SectorRows {
                         }
                     }
                 }
+            }
+        }
+        if let Some((row, b)) = &self.held {
+            let current = self.slots - 1;
+            let slack = row.iter().zip(y).map(|(c, t)| c * t).sum::<f64>() - b;
+            if !taken.get(current).copied().ok_or(QpError::Defect)? && slack < -tol {
+                out.push((slack, current));
             }
         }
         Ok(out)

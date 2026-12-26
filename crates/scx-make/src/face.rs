@@ -769,6 +769,7 @@ fn loop_vertices(
             how: Removal::Collapsed,
             area,
             bound: area * reach,
+            owed: None,
         });
     }
     vertices

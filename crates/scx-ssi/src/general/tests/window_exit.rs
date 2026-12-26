@@ -15,6 +15,7 @@ use scx_num::vector2d::Point2;
 use scx_surface::Contact;
 
 use super::super::loops::Side;
+use super::super::march::Rule;
 use super::super::rim_curves::trace;
 use super::super::rims::{Kind, RimPoint, is_an_end, ordered, rims};
 use super::rims::{Patch, TOL, floor, frames, line, patch, place, res};
@@ -95,8 +96,7 @@ fn a_start_that_leaves_a_stretch_s_end_behind_is_no_part_of_it() {
             );
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let zone = Length::from_mm(TOL);
-            let prove = scx_num::cert::Proofs::Prove;
-            let found = rims(s, e, res(), zone, prove, &mut budget, &stop)
+            let found = rims(s, e, res(), zone, Rule::CERTIFIED, &mut budget, &stop)
                 .unwrap()
                 .unwrap();
             let [stretch] = &found.stretches[..] else {
@@ -166,8 +166,7 @@ fn a_second_curve_beside_a_stretch_s_end_is_its_own() {
             );
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let zone = Length::from_mm(TOL);
-            let prove = scx_num::cert::Proofs::Prove;
-            let found = rims(s, e, res(), zone, prove, &mut budget, &stop)
+            let found = rims(s, e, res(), zone, Rule::CERTIFIED, &mut budget, &stop)
                 .unwrap()
                 .unwrap();
             let [stretch] = &found.stretches[..] else {
@@ -236,8 +235,8 @@ fn crossed(f: &scx_num::frame::Frame, wide: f64) -> [Patch; 2] {
     [wall, flat]
 }
 
-/// The wall leans from the floor by so little that all of it is within the tolerance, and the sides
-/// found on it are not its foot's alone; so the foot's stretch is given to the rule here.
+/// The wall leans from the floor by so little that all of it is within the tolerance, and its foot is
+/// no stretch, for the two surfaces cross far from it; so the foot's is made up for the rule here.
 ///
 /// t2 1271V: the wall and the floor meet once at each `x`, along `v = rising(x)`, and that curve
 /// starts on the floor's side at `x = -1000`, within the tolerance of the wall's foot and going to
@@ -256,12 +255,17 @@ fn a_curve_that_leaves_by_the_far_side_before_the_stretch_is_not_its() {
                 );
                 let (mut budget, stop) = (Budget::unlimited(), Stop::new());
                 let zone = Length::from_mm(TOL);
-                let prove = scx_num::cert::Proofs::Prove;
-                let found = rims(s, e, res(), zone, prove, &mut budget, &stop)
-                    .unwrap()
-                    .unwrap();
-                // the foot's stretch as the rule reads it: its side, range, kind and ends
-                let mut stretch = found.stretches[0].clone();
+                let mut rims_of = |s, e| {
+                    let found = rims(s, e, res(), zone, Rule::CERTIFIED, &mut budget, &stop);
+                    found.unwrap().unwrap().stretches
+                };
+                // the meeting runs off from the foot, so the foot is no stretch (row PF7890)
+                let foot = (own, Side::VLow);
+                assert!(rims_of(s, e).iter().all(|found| found.on != foot));
+                // a stretch of another pair, given all that the rule reads of the foot's: its
+                // side, range, kind and ends
+                let [a, b] = walls(&f);
+                let mut stretch = rims_of([&a.0, &b.0], [&a.1, &b.1])[0].clone();
                 stretch.on = (own, Side::VLow);
                 stretch.kind = Kind::Crossing;
                 stretch.over = Extent1d::new(0.0, 1200.0 * TOL).unwrap();

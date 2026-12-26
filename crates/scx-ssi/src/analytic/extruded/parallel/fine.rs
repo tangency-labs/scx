@@ -10,6 +10,7 @@
 //! the curve's algorithm (de Boor's, as a blossom) runs on pairs of doubles with a bound on what
 //! is lost, so the dip is proved and the touch is known to some 1e-16 along the wall.
 
+use scx_num::budget::Budget;
 use scx_num::eft::{two_prod, two_sum};
 use scx_num::interval::{Ivl, round_up};
 use scx_num::vector3d::{Point3, Vec3};
@@ -27,8 +28,17 @@ struct Ball {
 /// `2^-53` of a term counted in its bound.
 const LOW: f64 = 4.0 * f64::EPSILON;
 
-/// Above what a product may lose to underflow.
+/// The share of a span a turn of the height is found to.
+const TURN: f64 = 1.0 / 1_099_511_627_776.0;
+
+/// Above what a product may lose to underflow. A product of two doubles as large as this loses
+/// nothing: its last bit is over `2^-1074`.
 const LEAST: f64 = 1e-290;
+
+/// Whether `x y` loses nothing to underflow.
+fn kept(x: f64, y: f64) -> bool {
+    x == 0.0 || y == 0.0 || (x * y).abs() >= LEAST
+}
 
 impl Ball {
     const ZERO: Self = Self {
@@ -43,6 +53,17 @@ impl Ball {
             l: 0.0,
             r: 0.0,
         }
+    }
+
+    /// `x`, exactly.
+    fn whole(x: u64) -> Self {
+        let (h, l) = two_sum((x >> 32) as f64 * 4_294_967_296.0, (x & 0xffff_ffff) as f64);
+        Self { h, l, r: 0.0 }
+    }
+
+    /// Zero, and known to be.
+    fn is_zero(self) -> bool {
+        self.h == 0.0 && self.l == 0.0 && self.r == 0.0
     }
 
     /// `x - y`, exactly.
@@ -91,7 +112,14 @@ impl Ball {
         }
         let (h, e) = two_prod(self.h, o.h);
         let lost = (self.l * o.l).abs() + self.mag() * o.r + o.mag() * self.r;
-        let r = lost * (1.0 + LOW) + LEAST;
+        let whole = kept(self.h, o.h)
+            && kept(self.h, o.l)
+            && kept(self.l, o.h)
+            && kept(self.l, o.l)
+            && kept(self.mag(), o.r)
+            && kept(o.mag(), self.r);
+        // two numbers whose product is a pair are multiplied exactly: a zero after it is one
+        let r = lost * (1.0 + LOW) + if whole { 0.0 } else { LEAST };
         Self::summed(h, [e, self.h * o.l, self.l * o.h], r)
     }
 
@@ -163,6 +191,13 @@ pub(super) fn one_point(c: &NurbsCurve<3>, i: usize, j: usize) -> bool {
     stored(c, i).is_some_and(|p| stored(c, j) == Some(p))
 }
 
+/// `n` over `k`, exactly, or `None` where it does not fit.
+fn choose(n: usize, k: usize) -> Option<u64> {
+    (0..k).try_fold(1_u64, |c, i| {
+        Some(c.checked_mul((n - i) as u64)? / (i + 1) as u64)
+    })
+}
+
 /// The generator's heights over a plane as a rational curve: at each control point its weight times
 /// its height, and the weight.
 pub(in crate::analytic) struct Fine<'a> {
@@ -185,30 +220,45 @@ impl<'a> Fine<'a> {
         })
     }
 
-    /// The control heights of the span from knot `i` on over `[a, b]` in it: the blossom's values at
-    /// `a` as many times as is left and `b` the others. The span's heights over `[a, b]` lie in
-    /// their hull.
-    fn hull_in(&self, i: usize, [a, b]: [f64; 2]) -> Option<Ivl> {
+    /// The weighted control heights, and weights, of the span from knot `i` on over `[a, b]` in it:
+    /// the blossom's values at `a` as many times as is left and `b` the others.
+    fn control(&self, i: usize, [a, b]: [f64; 2]) -> Option<Vec<[Ball; 2]>> {
         let p = self.degree;
         let from = i.checked_sub(p)?;
-        let mut all: Option<Ivl> = None;
         let most = if a < b { p } else { 0 };
+        let mut all = Vec::with_capacity(most + 1);
         for later in 0..=most {
             let mut d = self.points.get(from..=i)?.to_vec();
             for r in 1..=p {
                 let t = if r <= later { b } else { a };
                 for j in (r..=p).rev() {
                     let (lo, hi) = (*self.knots.get(from + j)?, *self.knots.get(i + 1 + j - r)?);
-                    let over = Self::inverse(Ball::between(hi, lo))?;
-                    let up = Ball::between(t, lo).mul(over);
-                    let down = Ball::between(hi, t).mul(over);
+                    let [down, up] = Self::shares([lo, hi], t)?;
                     let (x, y) = (*d.get(j - 1)?, *d.get(j)?);
                     let ([hx, wx], [hy, wy]) = (x, y);
                     let mix = |x: Ball, y: Ball| x.mul(down).add(y.mul(up));
                     *d.get_mut(j)? = [mix(hx, hy), mix(wx, wy)];
                 }
             }
-            let [height, weight] = *d.get(p)?;
+            all.push(*d.get(p)?);
+        }
+        Some(all)
+    }
+
+    /// How much of `hi` and how much of `lo` is in `t`, `lo` first: `(hi - t) / (hi - lo)` and
+    /// `(t - lo) / (hi - lo)`.
+    fn shares([lo, hi]: [f64; 2], t: f64) -> Option<[Ball; 2]> {
+        let over = Self::inverse(Ball::between(hi, lo))?;
+        Some([
+            Ball::between(hi, t).mul(over),
+            Ball::between(t, lo).mul(over),
+        ])
+    }
+
+    /// The hull of the span's control heights over `[a, b]`: the heights there lie in it.
+    fn hull_in(&self, i: usize, over: [f64; 2]) -> Option<Ivl> {
+        let mut all: Option<Ivl> = None;
+        for [height, weight] in self.control(i, over)? {
             let weight = weight.enclosed();
             if weight.lo <= 0.0 {
                 return None;
@@ -217,6 +267,114 @@ impl<'a> Fine<'a> {
             all = Some(all.map_or(h, |x| x.hull(h)));
         }
         all
+    }
+
+    /// The Bernstein coefficients over `[a, b]`, in the span from knot `i` on, of the height's
+    /// derivative times what is positive all over it: the steps of the control heights, or of a
+    /// rational curve's `H / W` the numerator `H' W - H W'`. `None` for a rational one of so high a
+    /// degree that its binomials do not fit 64 bits.
+    fn slopes(&self, i: usize, over: [f64; 2]) -> Option<Vec<Ball>> {
+        let net = self.control(i, over)?;
+        let step = |k: usize, of: usize| -> Option<Ball> {
+            Some(net.get(k + 1)?.get(of)?.add(net.get(k)?.get(of)?.neg()))
+        };
+        let p = self.degree;
+        let from = i.checked_sub(p)?;
+        let first = self.points.get(from)?[1].h;
+        if self.points.get(from..=i)?.iter().all(|[_, w]| w.h == first) {
+            return (0..p).map(|k| step(k, 0)).collect();
+        }
+        let mut all = vec![Ball::ZERO; 2 * p];
+        for k in 0..p {
+            let (dh, dw) = (step(k, 0)?, step(k, 1)?);
+            for (j, &[h, w]) in net.iter().enumerate() {
+                let ways = choose(p - 1, k)?.checked_mul(choose(p, j)?)?;
+                let share =
+                    Ball::whole(ways).mul(Self::inverse(Ball::whole(choose(2 * p - 1, k + j)?))?);
+                let term = dh.mul(w).add(h.mul(dw).neg()).mul(share);
+                let sum = all.get_mut(k + j)?;
+                *sum = sum.add(term);
+            }
+        }
+        Some(all)
+    }
+
+    /// The Bernstein coefficients `d` over `[a, b]`, over `[a, m]` and over `[m, b]`.
+    fn split(d: &[Ball], over: [f64; 2], m: f64) -> Option<[Vec<Ball>; 2]> {
+        let [down, up] = Self::shares(over, m)?;
+        let mut row = d.to_vec();
+        let (mut low, mut high) = (Vec::with_capacity(d.len()), Vec::with_capacity(d.len()));
+        while let (Some(&x), Some(&y)) = (row.first(), row.last()) {
+            low.push(x);
+            high.push(y);
+            row = row
+                .windows(2)
+                .filter_map(|w| match w {
+                    [x, y] => Some(x.mul(down).add(y.mul(up))),
+                    _ => None,
+                })
+                .collect();
+        }
+        high.reverse();
+        Some([low, high])
+    }
+
+    /// The stretches of `[a, b]` outside which the height is proved to rise or to fall all the way
+    /// from one knot or stretch to the next, in order: each no longer than [`TURN`] of its span, or
+    /// one where nothing is told of the height's slope, as where the height is the same all along
+    /// it. `None` where `budget` runs out first.
+    pub(super) fn turns(&self, [a, b]: [f64; 2], budget: &mut Budget) -> Option<Vec<[f64; 2]>> {
+        let mut flat: Vec<[f64; 2]> = Vec::new();
+        for i in self.degree..self.points.len() {
+            let (lo, hi) = (*self.knots.get(i)?, *self.knots.get(i + 1)?);
+            if lo >= hi || b <= lo || a >= hi {
+                continue;
+            }
+            let over = [a.max(lo), b.min(hi)];
+            let mut open = vec![(over, self.slopes(i, over)?)];
+            // Where the last stretch told ends, and whether the height rises over it.
+            let mut last: Option<(f64, bool)> = None;
+            while let Some(([s, t], d)) = open.pop() {
+                budget.charge(1).ok()?;
+                // An enclosure widens zero, so one known to be zero is told first. Any other that may
+                // be on either side leaves the slope's sign open, however small it is.
+                let side = |x: &Ball| {
+                    if x.is_zero() {
+                        Ivl::from(0.0)
+                    } else {
+                        x.enclosed()
+                    }
+                };
+                let sides: Vec<Ivl> = d.iter().map(side).collect();
+                let (up, down) = (
+                    sides.iter().any(|x| x.lo > 0.0),
+                    sides.iter().any(|x| x.hi < 0.0),
+                );
+                // One coefficient off zero and none on the other side of it: the slope has that
+                // sign all over the inside.
+                let rises = up && sides.iter().all(|x| x.lo >= 0.0);
+                if rises || (down && sides.iter().all(|x| x.hi <= 0.0)) {
+                    // Rising up to where it falls from: it turns at that very point.
+                    if last.is_some_and(|(end, rose)| end == s && rose != rises) {
+                        flat.push([s, s]);
+                    }
+                    last = Some((t, rises));
+                    continue;
+                }
+                let m = 0.5 * (s + t);
+                if !(up || down) || t - s <= TURN * (hi - lo) || m <= s || m >= t {
+                    match flat.last_mut() {
+                        Some(before) if before[1] == s => before[1] = t,
+                        _ => flat.push([s, t]),
+                    }
+                    continue;
+                }
+                let [low, high] = Self::split(&d, [s, t], m)?;
+                open.push(([m, t], high));
+                open.push(([s, m], low));
+            }
+        }
+        Some(flat)
     }
 
     /// `1 / x`, by one step of Newton's method on the pair, its own residual the bound.
@@ -234,7 +392,11 @@ impl<'a> Fine<'a> {
         (least > 0.0).then(|| Ball {
             h,
             l,
-            r: off / least * (1.0 + LOW),
+            r: if off == 0.0 {
+                0.0
+            } else {
+                round_up(off / least * (1.0 + LOW))
+            },
         })
     }
 
@@ -294,6 +456,132 @@ mod tests {
         assert!(h.hi < 0.0 && h.lo <= -0.25 * d * d, "{h:?}");
         assert!(fine.over([d, d]).unwrap().mag() <= 1e-28);
         assert!(fine.over([0.0, 0.0]).unwrap().mag() <= 1e-280);
+    }
+
+    /// A height that leaves zero as a cube rises from there on, with no turn. Of the same cube and
+    /// one rounding of a coordinate, `+-3 r t (1 - t)^2 + t^3 / 100`, the falling one turns once, at
+    /// `sqrt(100 r)` or so, where a double's height is flat for 1e-5.
+    #[test]
+    fn a_cubic_start_turns_where_its_rounding_does_or_nowhere() {
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let r = 1.0_f64 / 562_949_953_421_312.0;
+        for (off, want) in [(0.0, None), (r, None), (-r, Some((100.0 * r).sqrt()))] {
+            let points = vec![
+                [0.0, 10.0, 0.0],
+                [1.0, 10.0 + off, 0.0],
+                [2.0, 10.0, 0.0],
+                [3.0, 10.01, 0.0],
+            ];
+            let c = NurbsCurve::new(knots.clone(), points, None).unwrap();
+            let fine = Fine::new(&c, Point3::new(0.0, 10.0, 0.0), Vec3::Y).unwrap();
+            let mut budget = Budget::new(400);
+            let flat = fine.turns([0.0, 1.0], &mut budget).unwrap();
+            match (want, &flat[..]) {
+                (None, []) => {}
+                (Some(t), &[[a, b]]) => {
+                    assert!((a - t).abs() <= 1e-5 * t && b - a <= 1e-11, "{t}: {flat:?}");
+                }
+                _ => panic!("{off} {want:?}: {flat:?}"),
+            }
+        }
+    }
+
+    /// A height that turns at the very middle of its span, where the search halves it: the turn is
+    /// that point.
+    #[test]
+    fn a_turn_where_the_search_halves_is_kept() {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[-1.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 1.0, 0.0]];
+        let c = NurbsCurve::new(knots, points, None).unwrap();
+        let fine = Fine::new(&c, Point3::ORIGIN, Vec3::Y).unwrap();
+        let flat = fine.turns([0.0, 1.0], &mut Budget::new(400)).unwrap();
+        assert_eq!(flat, [[0.5, 0.5]]);
+    }
+
+    /// The same dip whatever its weights' size is: with all three `2^-940` the slope's coefficients
+    /// are some 1e-283, of either sign, and the turn at the middle is not lost (t2's control,
+    /// PF8063). With `2^-1000` products underflow, and the whole span is left open.
+    #[test]
+    fn a_dip_under_tiny_weights_still_turns() {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let two_to = |e: i64| f64::from_bits(((1023 + e) as u64) << 52);
+        for (weight, want) in [
+            (1.0, [0.5, 0.5]),
+            (two_to(-940), [0.5, 0.5]),
+            (two_to(-1000), [0.0, 1.0]),
+        ] {
+            let points = vec![[0.0, 0.0, 0.0], [0.5, -1.0, 0.0], [1.0, 0.0, 0.0]];
+            let c = NurbsCurve::new(knots.clone(), points, Some(vec![weight; 3])).unwrap();
+            let fine = Fine::new(&c, Point3::ORIGIN, Vec3::Y).unwrap();
+            let flat = fine.turns([0.0, 1.0], &mut Budget::new(400)).unwrap();
+            assert_eq!(flat, [want], "{weight:e}");
+        }
+    }
+
+    /// A binomial past 2^53 is not the nearest double's: 61 over 30, and one that does not fit is
+    /// refused (t2's control, PF8063).
+    #[test]
+    fn a_binomial_is_exact_or_refused() {
+        assert_eq!(choose(61, 30), Some(232_714_176_627_630_544));
+        let b = Ball::whole(232_714_176_627_630_544 + 1);
+        assert_eq!((b.h, b.l, b.r), (232_714_176_627_630_560.0, -15.0, 0.0));
+        assert_eq!(choose(81, 40), None);
+    }
+
+    /// At degree 31 the slope's coefficients of a rational height in whole numbers enclose what exact
+    /// integers give, `sum C(30, k) C(31, j) (h'_k w_j - h_j w'_k) / C(61, k + j)`.
+    #[test]
+    fn a_slope_of_degree_31_encloses_its_exact_coefficients() {
+        let p = 31;
+        let mut knots = vec![0.0; p + 1];
+        knots.extend(vec![1.0; p + 1]);
+        let w: Vec<i128> = (0..=p).map(|i| [1, 2, 4, 2, 1][i % 5]).collect();
+        let y: Vec<i128> = (0..=p).map(|i| [3, -5, 7, 0, -2, 11, -4][i % 7]).collect();
+        let h: Vec<i128> = y.iter().zip(&w).map(|(y, w)| y * w).collect();
+        let points = y.iter().map(|&y| [0.0, y as f64, 0.0]).collect();
+        let weights = w.iter().map(|&w| w as f64).collect();
+        let knots = KnotVector::new(p, knots).unwrap();
+        let c = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+        let fine = Fine::new(&c, Point3::ORIGIN, Vec3::Y).unwrap();
+        let slopes = fine.slopes(p, [0.0, 1.0]).unwrap();
+        assert_eq!(slopes.len(), 2 * p);
+        for (m, got) in slopes.iter().enumerate() {
+            let mut want = 0_i128;
+            for k in 0..p {
+                let Some(j) = m.checked_sub(k).filter(|&j| j <= p) else {
+                    continue;
+                };
+                let ways = i128::from(choose(p - 1, k).unwrap() * choose(p, j).unwrap());
+                want += ways * ((h[k + 1] - h[k]) * w[j] - h[j] * (w[k + 1] - w[k]));
+            }
+            let size = Ball::whole(u64::try_from(want.abs()).unwrap());
+            let want = if want < 0 { size.neg() } else { size };
+            let all = Ball::whole(choose(2 * p - 1, m).unwrap());
+            let off = got.mul(all).add(want.neg());
+            assert!(
+                (off.h + off.l).abs() <= off.r && off.r <= 1e-25 * all.h,
+                "{m}: {off:?}"
+            );
+        }
+    }
+
+    /// A rational curve's turn is its own, not its numerator's: a quarter circle from `(1, 0)` past
+    /// its top is highest at the angle of 90 degrees.
+    #[test]
+    fn a_rational_height_turns_at_its_top() {
+        // the half circle's x = (1 - t^2) / (1 + t^2), y = 2 t / (1 + t^2) over [0, 2], top at 1
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 2.0, 2.0, 2.0]).unwrap();
+        let points = vec![[1.0, 0.0, 0.0], [1.0, 2.0, 0.0], [-0.6, 0.8, 0.0]];
+        let c = NurbsCurve::new(knots, points, Some(vec![1.0, 1.0, 5.0])).unwrap();
+        let fine = Fine::new(&c, Point3::ORIGIN, Vec3::Y).unwrap();
+        let flat = fine.turns([0.0, 2.0], &mut Budget::new(400)).unwrap();
+        let [[a, b]] = flat[..] else {
+            panic!("{flat:?}");
+        };
+        assert!(
+            a <= 1.0 + 1e-14 && 1.0 - 1e-14 <= b && b - a <= 1e-11,
+            "{a} {b}"
+        );
     }
 
     /// A rational curve is read from the numerators it is evaluated from, not from its control points

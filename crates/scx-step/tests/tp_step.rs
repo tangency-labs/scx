@@ -1534,30 +1534,203 @@ fn a_ball_bounded_by_vertex_loops_at_its_poles_is_a_ball() {
     }
 }
 
-/// A `VERTEX_LOOP` at a point of a sphere that is not a pole: no seam the read adds reaches
-/// it, so the face waits by name.
-#[test]
-fn a_vertex_loop_off_the_poles_waits() {
+/// A ball of radius 5 about (1, 2, 3) whose one face is bounded by a `VERTEX_LOOP` at each of
+/// `points`, given from its centre.
+fn ball_bounded_by_points(points: &[[f64; 3]], same_sense: bool) -> Exchange {
     let mut w = W::default();
-    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let centre = [1.0, 2.0, 3.0];
+    let a = w.axis(centre, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let sphere = w.add(format!("SPHERICAL_SURFACE('',#{a},5.)"));
-    let p = w.vertex([5.0, 0.0, 0.0]);
-    let lp = w.add(format!("VERTEX_LOOP('',#{p})"));
-    let bp = w.add(format!("FACE_OUTER_BOUND('',#{lp},.T.)"));
-    let face = w.face(&[bp], sphere, true);
+    let bounds: Vec<u64> = points
+        .iter()
+        .map(|p| {
+            let v = w.vertex([centre[0] + p[0], centre[1] + p[1], centre[2] + p[2]]);
+            let lp = w.add(format!("VERTEX_LOOP('',#{v})"));
+            w.add(format!("FACE_BOUND('',#{lp},.T.)"))
+        })
+        .collect();
+    let face = w.face(&bounds, sphere, same_sense);
     let shell = closed_shell(&mut w, &[face]);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('ball',#{shell})"));
-    let e = try_built(&w.file(&[solid])).unwrap_err();
+    w.file(&[solid])
+}
+
+/// A whole sphere's face may be bounded by any one point of it, not only a pole of its frame: it
+/// is the ball, a pole at the point, as it is by two points opposite each other, and in either
+/// sense of the face.
+#[test]
+fn a_ball_bounded_by_a_vertex_loop_anywhere_is_a_ball() {
+    for p in [
+        [0.0, 0.0, 5.0],
+        [0.0, 0.0, -5.0],
+        [5.0, 0.0, 0.0],
+        [0.0, -5.0, 0.0],
+        [2.4, 3.0, 3.2],
+        [-2.4, 3.0, -3.2],
+    ] {
+        let opposite = p.map(|x: f64| -x);
+        for (points, same_sense) in [
+            (&[p][..], true),
+            (&[p][..], false),
+            (&[p, opposite][..], true),
+            (&[p, opposite][..], false),
+        ] {
+            let s = built(&ball_bounded_by_points(points, same_sense));
+            let [regions, shells, faces, _, vertices] = counts(&s);
+            assert_eq!(
+                [regions, shells, faces, vertices],
+                [2, 2, 1, 2],
+                "{points:?} {same_sense}"
+            );
+            near(vol(&s), 4.0 / 3.0 * PI * 125.0);
+            near(sheet_area(&s), 4.0 * PI * 25.0);
+        }
+    }
+}
+
+/// Half a ball of radius 5 on the plane z = 0, its sphere's axis along `axis`, the round face
+/// bounded by its rim where `rim` and by a `VERTEX_LOOP` at `point`.
+fn half_ball_with_a_point(axis: V, rim: bool, point: V) -> Exchange {
+    let (x, z) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let mut w = W::default();
+    let v = w.vertex([3.0, 4.0, 0.0]);
+    let k = w.circle([0.0; 3], z, [0.6, 0.8, 0.0], 5.0);
+    let e = w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"));
+    let plane = w.plane([0.0; 3], [0.0, 0.0, -1.0], x);
+    let o = w.oe(e, false);
+    let bx = w.bound(&[o], true, true);
+    let flat = w.face(&[bx], plane, true);
+    let a = w.axis([0.0; 3], axis, [0.0, 1.0, 0.0]);
+    let sphere = w.add(format!("SPHERICAL_SURFACE('',#{a},5.)"));
+    let mut bounds = Vec::new();
+    if rim {
+        let o = w.oe(e, true);
+        bounds.push(w.bound(&[o], true, true));
+    }
+    let p = w.vertex(point);
+    let lp = w.add(format!("VERTEX_LOOP('',#{p})"));
+    bounds.push(w.add(format!("FACE_BOUND('',#{lp},.T.)")));
+    let dome = w.face(&bounds, sphere, true);
+    let shell = closed_shell(&mut w, &[flat, dome]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('half',#{shell})"));
+    w.file(&[solid])
+}
+
+/// Only a face with no other bound is the whole sphere. Beside its rim a `VERTEX_LOOP` off the
+/// poles takes nothing from the dome where it lies on it, `2/3 pi r^3` (row PF8777); on the half
+/// cut off it leaves the face waiting by name; and a dome whose rim the file left out is no ball
+/// either, its flat's edge then bounding one face alone.
+#[test]
+fn a_half_ball_with_a_stray_vertex_loop_is_never_the_whole_ball() {
+    for axis in [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]] {
+        for point in [[2.4, 3.2, 3.0], [-2.4, 3.2, 3.0], [2.4, 3.2, -3.0]] {
+            let half = try_built(&half_ball_with_a_point(axis, true, point));
+            if point[2] > 0.0 {
+                let half = half.unwrap_or_else(|e| panic!("{axis:?} {point:?}: {e:?}"));
+                assert!(half.findings.list.is_empty(), "{:?}", half.findings.list);
+                near(vol(&half), 250.0 * PI / 3.0);
+            } else {
+                waits_for_a_point(half, &format!("{axis:?} {point:?}"));
+            }
+            if let Ok(s) = try_built(&half_ball_with_a_point(axis, false, point)) {
+                panic!("{axis:?} {point:?}: {:?} {:?}", s.kind, counts(&s));
+            }
+        }
+    }
+}
+
+#[track_caller]
+fn waits_for_a_point(got: Result<Built, BuildError>, what: &str) {
     assert!(
         matches!(
-            e,
-            BuildError::Pending {
+            got,
+            Err(BuildError::Pending {
                 waits: Waits::VertexLoop,
                 ..
-            }
+            })
         ),
-        "{e:?}"
+        "{what}: {:?}",
+        got.map(|b| counts(&b))
     );
+}
+
+/// A box with `VERTEX_LOOP`s on its top, as scx writes a flat face that a ball touches at one
+/// point (row PF8777). Each inside the face is a loop of its own and the box is whole; one beside
+/// the face, on the middle of its edge or off its plane leaves the face waiting by name.
+#[test]
+fn a_flat_face_with_points_something_touches_it_at_is_whole() {
+    let (lo, hi) = ([0.0; 3], [10.0, 20.0, 30.0]);
+    let with = |points: &[V]| {
+        let mut w = W::default();
+        let mut inner = |w: &mut W, side: f64| {
+            let on: &[V] = if side > 0.0 { points } else { &[] };
+            on.iter()
+                .map(|&p| {
+                    let v = w.vertex(p);
+                    let l = w.add(format!("VERTEX_LOOP('',#{v})"));
+                    w.add(format!("FACE_BOUND('',#{l},.T.)"))
+                })
+                .collect()
+        };
+        let faces = box_faces(&mut w, lo, hi, BoxStyle::default(), &mut inner);
+        let shell = closed_shell(&mut w, &faces);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('box',#{shell})"));
+        w.file(&[solid])
+    };
+    let (one, two) = ([5.0, 5.0, 30.0], [2.0, 17.0, 30.0]);
+    for points in [&[one][..], &[one, two]] {
+        let s = built(&with(points));
+        near(vol(&s), 6000.0);
+        near(sheet_area(&s), 2200.0);
+        let n = points.len();
+        assert_eq!(counts(&s), [2, 2, 6, 12 + n, 8 + n], "{points:?}");
+    }
+    for off in [[5.0, 25.0, 30.0], [5.0, 0.0, 30.0], [5.0, 5.0, 29.0]] {
+        waits_for_a_point(try_built(&with(&[one, off])), &format!("{off:?}"));
+    }
+}
+
+/// The same box and a point 1.15e-5 over its top, past the resolution, both moved along the top as
+/// far as a file may hold (1e9): the point waits wherever they lie, and one on the top never does.
+#[test]
+fn a_point_off_a_flat_face_waits_however_far_along_it_the_part_lies() {
+    for x in [0.0, 1_048_576.0, 536_870_912.0] {
+        for (z, on) in [(30.0, true), (30.000_011_5, false)] {
+            let mut w = W::default();
+            let mut inner = |w: &mut W, side: f64| {
+                if side < 0.0 {
+                    return Vec::new();
+                }
+                let v = w.vertex([x + 5.0, 5.0, z]);
+                let l = w.add(format!("VERTEX_LOOP('',#{v})"));
+                vec![w.add(format!("FACE_BOUND('',#{l},.T.)"))]
+            };
+            let (lo, hi) = ([x, 0.0, 0.0], [x + 10.0, 20.0, 30.0]);
+            let faces = box_faces(&mut w, lo, hi, BoxStyle::default(), &mut inner);
+            let shell = closed_shell(&mut w, &faces);
+            let solid = w.add(format!("MANIFOLD_SOLID_BREP('box',#{shell})"));
+            let got = try_built(&w.file(&[solid]));
+            if on {
+                assert_eq!(counts(&got.unwrap()), [2, 2, 6, 13, 9], "{x}");
+            } else {
+                waits_for_a_point(got, &format!("{x}"));
+            }
+        }
+    }
+}
+
+/// Two `VERTEX_LOOP`s not opposite each other: no one seam reaches both, so each stays a point on
+/// the whole ball, its seam between the poles of its own frame, with a vertex at each.
+#[test]
+fn two_vertex_loops_no_axis_holds_stay_on_the_whole_ball() {
+    for same_sense in [true, false] {
+        let points = [[5.0, 0.0, 0.0], [0.0, 5.0, 0.0]];
+        let s = built(&ball_bounded_by_points(&points, same_sense));
+        let [regions, shells, faces, _, vertices] = counts(&s);
+        assert_eq!([regions, shells, faces, vertices], [2, 2, 1, 4]);
+        near(vol(&s), 4.0 / 3.0 * PI * 125.0);
+        near(sheet_area(&s), 4.0 * PI * 25.0);
+    }
 }
 
 /// A cylinder radius 3, height 5, about `z`, whose side is bounded by its two rim circles and
@@ -1565,6 +1738,11 @@ fn a_vertex_loop_off_the_poles_waits() {
 /// the bottom vertex up the ruling; where the top has no vertex there, the top circle is split
 /// where the ruling meets it.
 fn band(w: &mut W, top_angle: f64, outward: bool) -> u64 {
+    band_touched(w, top_angle, outward, true, None)
+}
+
+/// [`band`], its side bounded by its rims where `rims` and by a `VERTEX_LOOP` at `point`.
+fn band_touched(w: &mut W, top_angle: f64, outward: bool, rims: bool, point: Option<V>) -> u64 {
     let (r, h) = (3.0, 5.0);
     let (c, s) = (fmath::cos(top_angle), fmath::sin(top_angle));
     let (vb, vt) = (w.vertex([r, 0.0, 0.0]), w.vertex([r * c, r * s, h]));
@@ -1577,7 +1755,17 @@ fn band(w: &mut W, top_angle: f64, outward: bool) -> u64 {
     let surface = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
     let (b, t) = (w.oe(eb, outward), w.oe(et, !outward));
     let (bound_b, bound_t) = (w.bound(&[b], true, true), w.bound(&[t], false, true));
-    let wall = w.face(&[bound_b, bound_t], surface, outward);
+    let mut bounds = if rims {
+        vec![bound_b, bound_t]
+    } else {
+        Vec::new()
+    };
+    if let Some(p) = point {
+        let v = w.vertex(p);
+        let l = w.add(format!("VERTEX_LOOP('',#{v})"));
+        bounds.push(w.add(format!("FACE_BOUND('',#{l},.T.)")));
+    }
+    let wall = w.face(&bounds, surface, outward);
     let ob = w.oe(eb, false);
     let bottom_bound = w.bound(&[ob], true, true);
     let bottom_plane = w.plane([0.0; 3], z, [1.0, 0.0, 0.0]);
@@ -1607,6 +1795,33 @@ fn a_band_round_its_axis_with_no_seam_edge_is_its_cylinder() {
         assert_eq!(s.edges.len(), pieces, "{top_angle}");
         near(vol(&s), PI * 9.0 * 5.0);
         near(sheet_area(&s), 2.0 * PI * 3.0 * 8.0);
+    }
+}
+
+/// The same band with a point something touches its side at, as a `VERTEX_LOOP` beside the two rims:
+/// the seam keeps clear of it, on the ruling of a rim's vertex too, and the cylinder is whole. A
+/// point off the side, or past a rim, waits by name, and so does a side bounded by the point alone.
+#[test]
+fn a_band_with_no_seam_edge_and_a_point_on_its_side_is_its_cylinder() {
+    let at = |a: f64, z: f64| [3.0 * fmath::cos(a), 3.0 * fmath::sin(a), z];
+    let read = |top_angle, outward, rims, p| {
+        let mut w = W::default();
+        let solid = band_touched(&mut w, top_angle, outward, rims, Some(p));
+        try_built(&w.file(&[solid]))
+    };
+    for (top_angle, outward) in [(0.0, true), (0.0, false), (2.0, false)] {
+        for a in [0.0, 1.0, 2.0, 4.0] {
+            let what = format!("{top_angle} {outward} {a}");
+            let s = read(top_angle, outward, true, at(a, 2.5))
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert!(s.findings.list.is_empty(), "{what}: {:?}", s.findings.list);
+            near(vol(&s), PI * 9.0 * 5.0);
+            near(sheet_area(&s), 2.0 * PI * 3.0 * 8.0);
+        }
+        for p in [at(1.0, 7.0), [2.9, 0.0, 2.5]] {
+            waits_for_a_point(read(top_angle, outward, true, p), &format!("{p:?}"));
+        }
+        waits_for_a_point(read(top_angle, outward, false, at(1.0, 2.5)), "no rims");
     }
 }
 
@@ -2074,11 +2289,12 @@ fn a_closed_spline_edge_between_two_vertices_at_one_point_is_its_one_vertex_edge
     );
 }
 
-/// The pin's `a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge`
-/// (PF1122): a LINE edge between two vertices at one point is the closed LINE edge on one
-/// vertex, refused as that is: joining its ends never makes an edge of no length.
+/// A LINE edge between two vertices at one point, or from a vertex to itself, has no length: it
+/// is left out of the loop and noted, and the unit square is the unit square (issue 418). It
+/// was refused as a closed LINE edge until then (PF1122), as the pin refuses the one on a
+/// single vertex.
 #[test]
-fn a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge() {
+fn a_line_edge_between_two_vertices_at_one_point_is_left_out_of_its_loop() {
     for twin_ends in [false, true] {
         let mut w = W::default();
         let q = |x: f64, y: f64| [x, y, 0.0];
@@ -2102,10 +2318,13 @@ fn a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge() {
         let face = w.face(&[bound], plane, true);
         let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
         let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
-        let e = try_built(&w.file(&[model])).unwrap_err();
+        let one = built(&w.file(&[model]));
+        near(sheet_area(&one), 1.0);
+        assert_eq!(one.body.edges().len(), 4, "twin ends {twin_ends}");
         assert!(
-            matches!(e, BuildError::Degenerate { edge } if edge == closed),
-            "twin ends {twin_ends}: {e:?}"
+            matches!(*one.notes, [Note::EdgeCollapsed { edge, .. }] if edge == closed),
+            "twin ends {twin_ends}: {:?}",
+            one.notes
         );
     }
 }
@@ -7949,6 +8168,17 @@ fn box_corner(c: usize) -> V {
 /// its outward normal, with its plane's x and y axes; line edges between consecutive
 /// corners, one `EDGE_CURVE` to each pair. Uncertainty `uncertainty` mm.
 fn planar_solid(points: &[V], faces: &[(Vec<usize>, V, V)], uncertainty: f64) -> Exchange {
+    // A line from a point to itself: written along z, as a writer gives any line a direction.
+    planar_solid_along(points, faces, uncertainty, [0.0, 0.0, 1.0])
+}
+
+/// [`planar_solid`], a line from a point to itself written with the direction `still`.
+fn planar_solid_along(
+    points: &[V],
+    faces: &[(Vec<usize>, V, V)],
+    uncertainty: f64,
+    still: V,
+) -> Exchange {
     let mut w = W::default();
     let vs: Vec<(u64, V)> = points.iter().map(|&p| (w.vertex(p), p)).collect();
     let mut edges: std::collections::BTreeMap<(usize, usize), u64> = Default::default();
@@ -7962,9 +8192,7 @@ fn planar_solid(points: &[V], faces: &[(Vec<usize>, V, V)], uncertainty: f64) ->
                 Some(e) => *e,
                 None => {
                     let e = if points[key.0] == points[key.1] {
-                        // A line from a point to itself: written along z, as a writer gives
-                        // any line a direction.
-                        let (o, d) = (w.pt(points[key.0]), w.dir([0.0, 0.0, 1.0]));
+                        let (o, d) = (w.pt(points[key.0]), w.dir(still));
                         let v = w.add(format!("VECTOR('',#{d},1.)"));
                         let l = w.add(format!("LINE('',#{o},#{v})"));
                         w.add(format!(
@@ -8148,6 +8376,168 @@ fn a_face_of_no_size_that_cannot_be_read_is_left_out_and_named() {
     assert_eq!(counts(&point), [2, 2, 6, 12, 8], "{:?}", point.notes);
     assert_eq!(slivers_dropped(&point), [0], "{:?}", point.notes);
     near(vol(&point), 6000.0);
+}
+
+/// The box with its corner 0 cut off by nothing (a triangle of three lines from a point to
+/// itself, with the direction `still`) and a sliver of `width` at the edge from corner 6 to 7;
+/// the triangle listed `first` or the sliver.
+fn box_with_a_cut_of_no_size_and_a_sliver(width: f64, first: bool, still: V) -> Exchange {
+    let mut points: Vec<V> = (0..8).map(box_corner).collect();
+    points.extend([[0.0; 3]; 3]);
+    for c in [6, 7] {
+        let mut p = box_corner(c);
+        p[2] -= width;
+        points.push(p);
+    }
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let (s6, s2) = (6f64.sqrt(), 2f64.sqrt());
+    let (u, v) = ([1.0 / s6, 1.0 / s6, -2.0 / s6], [1.0 / s2, -1.0 / s2, 0.0]);
+    let mut faces: Vec<(Vec<usize>, V, V)> = vec![
+        (vec![8, 9, 2, 3, 1], y, x),
+        (vec![4, 5, 7, 6], x, y),
+        (vec![8, 1, 5, 4, 10], x, z),
+        (vec![2, 11, 12, 3], z, x),
+        (vec![10, 4, 6, 11, 2, 9], z, y),
+        (vec![1, 3, 12, 7, 5], y, z),
+        (vec![9, 8, 10], u, v),
+        (vec![12, 11, 6, 7], z, x),
+    ];
+    if !first {
+        faces.swap(6, 7);
+    }
+    planar_solid_along(&points, &faces, 1e-6, still)
+}
+
+/// Lines of no length are left for the face they bound to be left out with them: a face of
+/// nothing else, wherever the file lists it, takes no part in whether a sliver elsewhere in the
+/// shell goes. Both go, and the box is the box, whatever direction such a line is given.
+#[test]
+fn a_sliver_beside_a_face_of_no_size_is_left_out_with_it() {
+    for still in [[0.0, 0.0, 1.0], [0.0; 3]] {
+        for (width, first) in [(1e-7, false), (0.0, false), (1e-7, true), (0.0, true)] {
+            let s = built(&box_with_a_cut_of_no_size_and_a_sliver(width, first, still));
+            let what = format!("width {width}, cut first {first}, along {still:?}");
+            assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{what}: {:?}", s.notes);
+            let pairs = if first { [0, 1] } else { [1, 0] };
+            assert_eq!(slivers_dropped(&s), pairs, "{what}: {:?}", s.notes);
+            assert!(s.findings.list.is_empty(), "{what}: {:?}", s.findings.list);
+            near(vol(&s), 6000.0);
+        }
+    }
+}
+
+/// The box with its corners 0 and 7 cut off, `sizes` wide, each cut one triangle or, where
+/// `parted`, two that share the line from its first corner to the middle of its opposite side.
+/// The cuts are the last faces, the one at corner 0 before the one at corner 7 or, where not
+/// `first`, after it. A line from a point to itself has the direction `still`.
+fn box_with_two_corners_cut(sizes: [f64; 2], parted: bool, first: bool, still: V) -> Exchange {
+    let mut points: Vec<V> = (0..8).map(box_corner).collect();
+    for (c, size, way) in [(0, sizes[0], 1.0), (7, sizes[1], -1.0)] {
+        let cut: [V; 3] = std::array::from_fn(|k| {
+            let mut p = box_corner(c);
+            p[k] += way * size;
+            p
+        });
+        points.extend(cut);
+        points.push(std::array::from_fn(|k| 0.5 * (cut[1][k] + cut[2][k])));
+    }
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let (s6, s2) = (6f64.sqrt(), 2f64.sqrt());
+    let (u, v) = ([1.0 / s6, 1.0 / s6, -2.0 / s6], [1.0 / s2, -1.0 / s2, 0.0]);
+    // Points 8 to 11 cut corner 0 and 12 to 15 corner 7: on x, on y, on z and the middle.
+    let mut faces: Vec<(Vec<usize>, V, V)> = vec![
+        (vec![8, 9, 2, 3, 1], y, x),
+        (vec![4, 5, 13, 12, 6], x, y),
+        (vec![8, 1, 5, 4, 10], x, z),
+        (vec![2, 6, 12, 14, 3], z, x),
+    ];
+    let (low, high) = if parted {
+        faces.push((vec![10, 4, 6, 2, 9, 11], z, y));
+        faces.push((vec![1, 3, 14, 15, 13, 5], y, z));
+        (
+            vec![vec![8, 10, 11], vec![8, 11, 9]],
+            vec![vec![12, 13, 15], vec![12, 15, 14]],
+        )
+    } else {
+        faces.push((vec![10, 4, 6, 2, 9], z, y));
+        faces.push((vec![1, 3, 14, 13, 5], y, z));
+        (vec![vec![9, 8, 10]], vec![vec![12, 13, 14]])
+    };
+    let low: Vec<_> = low.into_iter().map(|l| (l, u, v)).collect();
+    let high: Vec<_> = high.into_iter().map(|l| (l, v, u)).collect();
+    let cuts = if first { [low, high] } else { [high, low] };
+    faces.extend(cuts.into_iter().flatten());
+    planar_solid_along(&points, &faces, 1e-6, still)
+}
+
+/// Faces of no size in one shell do not hold each other back: each is left out whatever else is
+/// one and wherever the file lists it, be its edges lines from a point to itself or shorter than
+/// the zone, and where two share an edge. The box is the box.
+#[test]
+fn faces_of_no_size_are_left_out_in_any_order() {
+    for sizes in [[0.0, 0.0], [0.0, 1e-7], [1e-7, 0.0], [1e-7, 1e-7]] {
+        for (parted, first) in [(false, true), (false, false), (true, true), (true, false)] {
+            for still in [[0.0, 0.0, 1.0], [0.0; 3]] {
+                let what = format!("{sizes:?}, parted {parted}, first {first}, along {still:?}");
+                let ex = box_with_two_corners_cut(sizes, parted, first, still);
+                let s = try_built(&ex).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{what}: {:?}", s.notes);
+                let cuts = if parted { 4 } else { 2 };
+                assert_eq!(slivers_dropped(&s), vec![0; cuts], "{what}: {:?}", s.notes);
+                assert!(s.findings.list.is_empty(), "{what}: {:?}", s.findings.list);
+                near(vol(&s), 6000.0);
+            }
+        }
+    }
+}
+
+/// A hole of no size in the box's top, three lines of 1e-7 mm or none, closed by a face of no
+/// size: that face goes, but the top is no sliver and its hole is left without an edge. The body
+/// is refused by an edge of the hole, not built as if the file had none.
+#[test]
+fn a_hole_of_no_size_is_refused_by_its_edge() {
+    for size in [0.0, 1e-7] {
+        let mut w = W::default();
+        let corners = [[0.0, 0.0], [size, 0.0], [0.0, size]].map(|[x, y]| [5.0 + x, 5.0 + y, 30.0]);
+        let vs = corners.map(|p| (w.vertex(p), p));
+        let rim: Vec<u64> = (0..3)
+            .map(|k| {
+                let (a, z) = (vs[k], vs[(k + 1) % 3]);
+                let (o, d) = (w.pt(a.1), w.dir([1.0, 0.0, 0.0]));
+                if size == 0.0 {
+                    let v = w.add(format!("VECTOR('',#{d},1.)"));
+                    let l = w.add(format!("LINE('',#{o},#{v})"));
+                    w.add(format!("EDGE_CURVE('',#{},#{},#{l},.T.)", a.0, z.0))
+                } else {
+                    w.line_edge(a, z, true)
+                }
+            })
+            .collect();
+        let mut faces = box_faces(
+            &mut w,
+            [0.0; 3],
+            [10.0, 20.0, 30.0],
+            BoxStyle::default(),
+            &mut |w, sign| {
+                if sign < 0.0 {
+                    return Vec::new();
+                }
+                let oes: Vec<u64> = rim.iter().rev().map(|&e| w.oe(e, false)).collect();
+                vec![w.bound(&oes, false, true)]
+            },
+        );
+        let oes: Vec<u64> = rim.iter().map(|&e| w.oe(e, true)).collect();
+        let bound = w.bound(&oes, true, true);
+        let lid = w.plane(corners[0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        faces.push(w.face(&[bound], lid, true));
+        let shell = closed_shell(&mut w, &faces);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('box',#{shell})"));
+        let e = try_built(&w.file_in(&[solid], 1e-6, false)).expect_err("a hole with no edge");
+        assert!(
+            matches!(e, BuildError::Degenerate { edge } if rim.contains(&edge)),
+            "{size}: {e:?}"
+        );
+    }
 }
 
 /// A face of two pairs of coincident long edges and no width (an L out and back) is left out,
@@ -10199,7 +10589,7 @@ fn a_grooved_cone_with_apex_cap_and_band_in_one_face_splits_and_closes() {
 /// `cone_band_rims_same_winding.step` and `cone_band_split_rim_same_winding.step`): a capped
 /// cone band from r = 3 to r = 5, height 2, whose two rims both run +u in the cone's face (the
 /// upper one whole or as two half circles), and the same files with both bounds turned to
-/// run -u. The rim written backwards is turned (`bands::turn_cone_rim`), so each is one
+/// run -u. The rim written backwards is turned (`bands::turn_band_rim`), so each is one
 /// closed frustum of three faces: volume `98 pi / 3` and area `(34 + 16 sqrt 2) pi`.
 #[test]
 fn a_cone_band_with_two_rims_winding_alike_imports_closed() {
@@ -10507,7 +10897,6 @@ fn a_ball_less_a_wedge_through_its_spheres_poles_keeps_its_part() {
 /// wherever it lies: the whole ball, 4/3 pi r^3 (area 4 pi r^2). The pin took the seam's circle
 /// for a round rim and refused the ball unless the point was on a pole.
 #[test]
-#[ignore = "PF4987: the reader waits on a VERTEX_LOOP bound off the poles (step_waits_vertex_loop); the pin reads the whole ball"]
 fn a_ball_bounded_by_its_seam_and_a_point_it_touches_at() {
     let r = 5.0;
     let mut misses = Vec::new();
@@ -11937,4 +12326,164 @@ fn a_rod_bent_through_three_to_five_torus_faces_reads_whole_whichever_loops_disa
         failed.len(),
         &failed[..failed.len().min(8)]
     );
+}
+
+/// A ball of radius `r` cut flat at `x = cut`, what lies below the cut, its sphere in `n` patches
+/// between great circles through the far point, on a sphere whose axis is `z`, its frame turned
+/// about it by `spin`.
+fn ball_cut_flat_in_patches(r: f64, cut: f64, n: usize, z: V, spin: f64) -> Exchange {
+    let mut w = W::default();
+    let x = [1.0, 0.0, 0.0];
+    let rho = (r * r - cut * cut).sqrt();
+    let way = |k: usize| {
+        let a = TAU * k as f64 / n as f64;
+        [0.0, fmath::cos(a), fmath::sin(a)]
+    };
+    let ends: Vec<u64> = (0..n)
+        .map(|k| {
+            let d = way(k);
+            w.vertex([cut, rho * d[1], rho * d[2]])
+        })
+        .collect();
+    let far = w.vertex([-r, 0.0, 0.0]);
+    let ring = w.circle([cut, 0.0, 0.0], x, [0.0, 1.0, 0.0], rho);
+    let rim: Vec<u64> = (0..n)
+        .map(|k| {
+            w.add(format!(
+                "EDGE_CURVE('',#{},#{},#{ring},.T.)",
+                ends[k],
+                ends[(k + 1) % n]
+            ))
+        })
+        .collect();
+    // From the rim through `way(k)` to the far point: about `way(k) x -x`.
+    let down: Vec<u64> = (0..n)
+        .map(|k| {
+            let d = way(k);
+            let c = w.circle([0.0; 3], cross3(d, neg(x)), d, r);
+            w.add(format!("EDGE_CURVE('',#{},#{far},#{c},.T.)", ends[k]))
+        })
+        .collect();
+    let side = cross3(z, x);
+    let up = cross3(side, z);
+    let (c, s) = (fmath::cos(spin), fmath::sin(spin));
+    let f = w.axis([0.0; 3], z, [0, 1, 2].map(|i| c * up[i] + s * side[i]));
+    let sphere = w.add(format!("SPHERICAL_SURFACE('',#{f},{})", real(r)));
+    let mut faces: Vec<u64> = (0..n)
+        .map(|k| {
+            let uses = [(rim[k], false), (down[k], true), (down[(k + 1) % n], false)]
+                .map(|(e, way)| w.oe(e, way));
+            let bound = w.bound(&uses, true, true);
+            w.face(&[bound], sphere, true)
+        })
+        .collect();
+    let uses: Vec<u64> = rim.iter().map(|&e| w.oe(e, true)).collect();
+    let bound = w.bound(&uses, true, true);
+    let plane = w.plane([cut, 0.0, 0.0], x, [0.0, 1.0, 0.0]);
+    faces.push(w.face(&[bound], plane, true));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    w.file(&[solid])
+}
+
+/// A ball cut flat in four patches, one of its edges passing its sphere's pole at `off` radians,
+/// measures as asked and is off by no more than it states (row PF8596). The trim turns half a
+/// round about the pole within about `off` of it, and the quadrature's nodes all missed the turn:
+/// r 5 at 1e-5 came out 4.8e-4 low of 410.5 with 1.2e-6 stated, r 80 at 1e-6 a sixth of its
+/// volume off. The body was right.
+///
+/// Near the middle of the great circle `G` all but vanished at every node of the piece that missed
+/// the turn: weighed by what was read, 1.2e-6 of r 80's volume was lost at 1e-6 off with a quarter
+/// of that stated.
+///
+/// The edge is a great circle between two patches, or the cut's rim, with either pole of the sphere
+/// on either side of it. Beside the rim `u` goes out about the pole at once and comes back along
+/// the rest of the arc, so a piece's run may be near none: the nodes read the way back and miss
+/// the way out, and the two do not cancel.
+///
+/// Volume `pi (r + h)^2 (2 r - h) / 3`; area `2 pi r (r + h) + pi (r^2 - h^2)`; first moment
+/// `-pi (r^2 - h^2)^2 / 4` along the cut's normal, that of the cap cut off with its sign changed.
+#[test]
+fn a_ball_cut_flat_with_a_trim_beside_its_pole_measures_as_asked() {
+    let origin = scx_num::vector3d::Point3::new(0.0, 0.0, 0.0);
+    let mut failed = Vec::new();
+    for (r, cut) in [(0.5_f64, 0.4_f64), (5.0, 0.4), (80.0, 0.4), (5.0, -0.98)] {
+        let h = cut * r;
+        let want_v = PI * (r + h) * (r + h) * (2.0 * r - h) / 3.0;
+        let want_a = 2.0 * PI * r * (r + h) + PI * (r * r - h * h);
+        let want_x = -PI * fmath::powi(r * r - h * h, 2) / 4.0;
+        let rim = fmath::acos(cut);
+        // Nearer than this the reader itself takes the trim through the pole, or can't tell.
+        let clear = |off: &f64| off.abs() * r > 4e-5;
+        for off in [1e-4_f64, 1e-5, 1e-6, -1e-5].into_iter().filter(clear) {
+            // How far along the great circle from the rim to the far point the pole stands, or,
+            // none, beside the rim.
+            for along in [Some(0.3), Some(0.4718), None] {
+                let z = if let Some(along) = along {
+                    let a: f64 = rim + along * (PI - rim);
+                    [
+                        fmath::cos(a) * fmath::cos(off),
+                        fmath::sin(a) * fmath::cos(off),
+                        fmath::sin(off),
+                    ]
+                } else {
+                    let (a, b) = (rim + off, 0.7_f64);
+                    [
+                        fmath::cos(a),
+                        fmath::sin(a) * fmath::cos(b),
+                        fmath::sin(a) * fmath::sin(b),
+                    ]
+                };
+                for (spin, z) in [(0.0, z), (0.6, z), (0.0, neg(z)), (2.0, neg(z))] {
+                    let s = built(&ball_cut_flat_in_patches(r, h, 4, z, spin));
+                    let case = format!(
+                        "r {r}, cut {cut}, {off:e} off the pole, {along:?}, axis {z:?}, turned {spin}"
+                    );
+                    assert!(s.findings.list.is_empty(), "{case}: {:?}", s.findings.list);
+                    for asked in [1e-6, 1e-8] {
+                        let v = volume(
+                            &s.body,
+                            RelAccuracy::new(asked).unwrap(),
+                            &mut Scratch::default(),
+                            &mut Budget::unlimited(),
+                            &Stop::new(),
+                        )
+                        .unwrap();
+                        let gap = (v.value - want_v).abs();
+                        if gap > asked * want_v || gap > v.error {
+                            failed.push(format!(
+                                "{case}, asked {asked:e}: volume off {gap:e}, stated {:e}",
+                                v.error
+                            ));
+                        }
+                    }
+                    // The moments go the same way: one frame is enough.
+                    if spin != 2.0 {
+                        continue;
+                    }
+                    let mut spec = scx_mass::MassSpec::new(RelAccuracy::new(1e-8).unwrap());
+                    spec.about = Some(origin);
+                    let m = scx_mass::mass(
+                        &s.body,
+                        &spec,
+                        &mut Scratch::default(),
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap();
+                    let gaps = [
+                        (m.volume - want_v).abs() / want_v,
+                        (m.area - want_a).abs() / want_a,
+                        (m.first.x - want_x).abs() / (r * want_v),
+                        m.first.y.abs() / (r * want_v),
+                        m.first.z.abs() / (r * want_v),
+                    ];
+                    if gaps.iter().any(|&g| g > 1e-8) {
+                        failed.push(format!("{case}: volume, area, moments off {gaps:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }

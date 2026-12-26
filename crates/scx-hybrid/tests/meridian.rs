@@ -122,6 +122,32 @@ fn imported_spherical_walls_resolve_the_retained_meridian() -> Result<(), Error>
 }
 
 #[test]
+fn an_enclosed_void_is_not_an_exterior_anchor() -> Result<(), Error> {
+    use scx_hybrid::sweep::{BallSweep, Separation};
+    let solid = round_trip(4., 1.5, 8.)?;
+    let stop = Stop::new();
+    let mut work = Budget::new(1_000_000);
+    let mut path = |points: &[Point3]| {
+        BallSweep::path_against_brep(points, Length::from_mm(0.25), &solid, &mut work, &stop)
+    };
+    let centre = Point3::new(6., 6., 4.);
+    let inside_void = Point3::new(6., 6., 4.5);
+    // Both centres are clear of material but inside the body's outer box.
+    assert_eq!(path(&[centre, inside_void])?, Separation::NoExteriorAnchor);
+    // The bore example is open. Here the same approach crosses a wall.
+    let above = Point3::new(6., 6., 10.);
+    assert!(matches!(
+        path(&[above, inside_void, centre])?,
+        Separation::Unresolved(_)
+    ));
+    assert_eq!(
+        path(&[above, Point3::new(7., 6., 10.)])?,
+        Separation::Separated
+    );
+    Ok(())
+}
+
+#[test]
 fn a_proved_meridian_keeps_cell_refinement_after_step_import() -> Result<(), Error> {
     use scx_field::Aabb;
 

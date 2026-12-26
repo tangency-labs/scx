@@ -219,7 +219,7 @@ fn closing(
                     if plane_moves && sphere_moves {
                         continue;
                     }
-                    let a = super::rigid(by)?;
+                    let a = by.rigid()?;
                     if plane_moves {
                         (q, m) = a.apply_line(p, n);
                     } else {
@@ -573,7 +573,7 @@ fn ways(
         };
         let (q, m) = match request {
             Request::Motion(Motion::Offset(d)) => (p + n * d.mm(), n),
-            Request::Motion(by) => match super::rigid(by) {
+            Request::Motion(by) => match by.rigid() {
                 Some(map) => map.apply_line(p, n),
                 None => continue,
             },
@@ -747,7 +747,7 @@ fn reach(base: &Brep, ids: &[FaceId], id: FaceId, request: Request<'_>) -> Optio
         Request::Motion(Motion::Offset(d)) => {
             return Some(Reach::Balls([(c, r + d.mm().abs()); 2]));
         }
-        Request::Motion(by) => (super::rigid(by)?.apply(c), r),
+        Request::Motion(by) => (by.rigid()?.apply(c), r),
         Request::Supports(with) => match &with.iter().find(|w| w.0 == id)?.1 {
             Surface::Sphere(t) => (t.frame().origin(), t.radius().mm()),
             _ => return None,
@@ -979,6 +979,9 @@ pub(super) fn local(
     }
     if !ball {
         return supports(body, ids, request, Sweep::Taken, cx, budget);
+    }
+    if let Some(done) = super::feature::ridge::recut(body, ids, request, cx, budget)? {
+        return Ok(done);
     }
     let invalid = || super::topology(ids);
     let mut old = BTreeMap::new();

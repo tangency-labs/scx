@@ -101,6 +101,25 @@ const fn idx(side: Side) -> usize {
     }
 }
 
+/// The edges of `side`'s `face` that part nothing but its surface: those its loops use twice, and
+/// those a split of the face left, with the same material either side ([`crate::mouth::split_of`],
+/// PF8231).
+///
+/// perf: a look at each edge's fins, only for a held touch's face.
+fn parting(ops: Operands<'_>, side: Side, face: Face<'_>) -> Result<Vec<EdgeId>, BooleanError> {
+    let mut out = seams_of(face);
+    let edges = face
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .map(scx_brep::Use::edge);
+    for edge in edges {
+        if !out.contains(&edge.id()) && crate::mouth::split_of(ops.of(side), edge, face)? {
+            out.push(edge.id());
+        }
+    }
+    Ok(out)
+}
+
 /// The seam edges of `face`: those its loops use twice.
 fn seams_of(face: Face<'_>) -> Vec<EdgeId> {
     let mut used: Vec<EdgeId> = face
@@ -167,7 +186,11 @@ pub(crate) fn seam_strips(
             let Some(face) = ops.of(side).face(own) else {
                 continue;
             };
-            let seams = seams_of(face);
+            let seams = if held {
+                parting(ops, side, face)?
+            } else {
+                seams_of(face)
+            };
             for (li, l) in lying.filter(|(_, l)| seams.contains(&l.edge)) {
                 let used = |i: usize| joins.iter().any(|j| j.from == i || j.into == i);
                 if inside.contains(&li) || [r0, r1, l.ends[0], l.ends[1]].into_iter().any(used) {
@@ -204,7 +227,12 @@ pub(crate) fn seam_strips(
             }
         }
     }
-    seam_lines(ops, points, ff, &mut inside);
+    seam_lines(ops, points, ff, &mut inside)?;
+    let parted: Vec<(Side, EdgeId, [usize; 2])> = inside
+        .iter()
+        .filter_map(|&i| ff.lying.get(i))
+        .map(|l| (l.side, l.edge, l.ends))
+        .collect();
     // A held touch's seam beside its line, and the pieces from the line's ends to the seam's,
     // lie inside the touch: no contact of their own (PF3445, [`touch_strip`]).
     if !inside.is_empty() {
@@ -215,10 +243,15 @@ pub(crate) fn seam_strips(
             keep
         });
     }
-    if joins.is_empty() {
+    let gone = left_over(points, ff, &joins, &parted);
+    if joins.is_empty() && gone.is_empty() {
         return Ok(());
     }
-    apply(points, ff, &joins, &dropped);
+    ff.left_over = gone
+        .iter()
+        .filter_map(|&i| points.get(i).cloned())
+        .collect();
+    apply(points, ff, &joins, &dropped, &gone);
     Ok(())
 }
 
@@ -404,7 +437,12 @@ fn touch_strip(
         return None;
     }
     let (fo, fx) = (ops.of(side).face(own)?, ops.of(side.other()).face(other)?);
-    let Surface::Cylinder(c) = fo.surface() else {
+    // The strip is the cylinder's: `own`'s, or, where `own` is the plane it lies on (a seam that
+    // parts a block's side, PF8231), the other's. A place of the plane between the two lines
+    // stands no farther from the wall than the wall's place over it, square to the plane, from it.
+    let ((Surface::Cylinder(c), against) | (against @ Surface::Plane(_), Surface::Cylinder(c))) =
+        (fo.surface(), fx.surface())
+    else {
         return None;
     };
     // The cylinder's uv box over the four ends, each `u` taken the short way from the seam
@@ -425,7 +463,7 @@ fn touch_strip(
             at.y,
         ));
     }
-    let (gap, _) = crate::classify::strip_gap(c, &Extent2d::hull(corners)?, fx.surface())?;
+    let (gap, _) = crate::classify::strip_gap(c, &Extent2d::hull(corners)?, against)?;
     if gap > ops.coincidence(fo.accuracy(), fx.accuracy()) {
         return None;
     }
@@ -536,9 +574,14 @@ fn stretch(lying: &[Lying], a: usize, b: usize) -> Vec<usize> {
 /// perf: a pass over the lying pieces only where a pair is held; for each lying edge of a
 /// held pair, its face's loops (the seams) and two ruling reads, and a [`touch_strip`] for a
 /// seam of the other side lying beside it.
-fn seam_lines(ops: Operands<'_>, points: &[Point], ff: &FaceFace, inside: &mut BTreeSet<usize>) {
+fn seam_lines(
+    ops: Operands<'_>,
+    points: &[Point],
+    ff: &FaceFace,
+    inside: &mut BTreeSet<usize>,
+) -> Result<(), BooleanError> {
     if ff.touching.is_empty() {
-        return;
+        return Ok(());
     }
     for (li, line) in ff.lying.iter().enumerate() {
         if inside.contains(&li) {
@@ -564,7 +607,7 @@ fn seam_lines(ops: Operands<'_>, points: &[Point], ff: &FaceFace, inside: &mut B
         let Some(theirs) = ops.of(line.side.other()).face(line.face) else {
             continue;
         };
-        let seams = seams_of(theirs);
+        let seams = parting(ops, line.side.other(), theirs)?;
         for f in held {
             for (k, l) in ff.lying.iter().enumerate() {
                 if l.side == line.side
@@ -589,6 +632,7 @@ fn seam_lines(ops: Operands<'_>, points: &[Point], ff: &FaceFace, inside: &mut B
             }
         }
     }
+    Ok(())
 }
 
 /// Whether the middle of the lying piece `l`, an edge of the cylinder face `own`, lies on
@@ -604,13 +648,16 @@ fn on_ruling(ops: Operands<'_>, l: &Lying, own: FaceId) -> Option<bool> {
     let EdgeShape::Curve { curve, .. } = ops.of(l.side).edge(l.edge)?.shape() else {
         return None;
     };
-    let Surface::Cylinder(a) = ops.of(l.side).face(own)?.surface() else {
-        return None;
-    };
-    let Surface::Cylinder(k) = ops.of(l.side.other()).face(l.face)?.surface() else {
-        return None;
-    };
     let p = curve.point(l.t.mid());
+    let mine = ops.of(l.side).face(own)?.surface();
+    let theirs = ops.of(l.side.other()).face(l.face)?.surface();
+    let (a, k) = match (mine, theirs) {
+        (Surface::Cylinder(a), Surface::Cylinder(k)) => (a, k),
+        (Surface::Cylinder(c), Surface::Plane(q)) | (Surface::Plane(q), Surface::Cylinder(c)) => {
+            return Some(on_plane_ruling(c, q, p));
+        }
+        _ => return None,
+    };
     let (ra, rk) = (a.radius().mm(), k.radius().mm());
     let (oa, ok) = (a.frame().origin(), k.frame().origin());
     let (za, zk) = (a.frame().z().as_vec(), k.frame().z().as_vec());
@@ -646,6 +693,27 @@ fn on_ruling(ops: Operands<'_>, l: &Lying, own: FaceId) -> Option<bool> {
         0.0
     };
     Some(standoff - depth <= rounding + lean)
+}
+
+/// [`on_ruling`] for a cylinder `c` along the plane `q`, `p` on either: across the axis the ruling
+/// stands straight from it to the plane, and off it by the angle `t` the two part by
+/// `r (1 - cos t)` more, held to the rounding of the closed forms as there.
+fn on_plane_ruling(c: &scx_surface::Cylinder, q: &scx_surface::Plane, p: Point3) -> bool {
+    let (o, z, n) = (
+        c.frame().origin(),
+        c.frame().z().as_vec(),
+        q.frame().z().as_vec(),
+    );
+    let d = p - o;
+    let across = d - z * d.dot(z);
+    let toward = n - z * n.dot(z);
+    let (off, lean) = (across.length(), toward.length());
+    let origin = |x: Point3| (x - Point3::ORIGIN).length();
+    let rounding = crate::guard::coords_rounding(
+        origin(p) + c.radius().mm(),
+        origin(o) + origin(q.frame().origin()),
+    );
+    off - (across.dot(toward) / lean).abs() <= rounding
 }
 
 /// Whether every entity `from` passes through is one `into` passes through, or bounded by
@@ -952,9 +1020,61 @@ impl Wall<'_> {
     }
 }
 
-/// Joins the points of `joins` (each `from` into its `into`), drops the sections `dropped`,
-/// and renumbers every index in `ff`; pieces both of whose ends join into one point go.
-fn apply(points: &mut Vec<Point>, ff: &mut FaceFace, joins: &[Join], dropped: &[usize]) {
+/// The points that stood only for the pieces dropped inside a held touch, each the side, edge and
+/// ends of one: where an edge that runs on past the other body's rim passed that rim, beside the
+/// touch and no contact of its own (PF8231). Left, they would part both edges and the two solids
+/// would share them. A point at a vertex of either side, on a further edge, or that anything kept
+/// ends at stays. They are
+/// kept in [`FaceFace::left_over`] for a second ask that opens the touch, whose mouth they bound.
+fn left_over(
+    points: &[Point],
+    ff: &FaceFace,
+    joins: &[Join],
+    parted: &[(Side, EdgeId, [usize; 2])],
+) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    for &(side, edge, ends) in parted {
+        for i in ends {
+            let Some(p) = points.get(i) else {
+                continue;
+            };
+            let [mine, theirs] = [side, side.other()].map(|s| p.on.get(idx(s)));
+            // One edge of the side, the dropped piece's for its own, and no vertex.
+            let crosses = |on: &Vec<On>, of: Option<EdgeId>| {
+                let mut edges = on.iter().filter(|x| !matches!(x, On::Face { .. }));
+                let one = edges.next().is_some_and(
+                    |x| matches!(x, On::Edge { edge, .. } if of.is_none_or(|e| e == *edge)),
+                );
+                one && edges.next().is_none()
+            };
+            let crossed = mine.is_some_and(|on| crosses(on, Some(edge)))
+                && theirs.is_some_and(|on| crosses(on, None));
+            let used = joins.iter().any(|j| j.from == i || j.into == i)
+                || ff.lying.iter().any(|l| l.ends.contains(&i))
+                || ff
+                    .sections
+                    .iter()
+                    .any(|s| s.ends.is_some_and(|e| e.contains(&i)))
+                || ff.touches.iter().any(|t| t.point == Some(i))
+                || ff.dips.iter().any(|d| d.point == i);
+            if crossed && !used {
+                out.insert(i);
+            }
+        }
+    }
+    out
+}
+
+/// Joins the points of `joins` (each `from` into its `into`), drops the sections `dropped` and the
+/// points `gone`, which nothing in `ff` ends at, and renumbers every index in `ff`; pieces both of
+/// whose ends join into one point go.
+fn apply(
+    points: &mut Vec<Point>,
+    ff: &mut FaceFace,
+    joins: &[Join],
+    dropped: &[usize],
+    gone: &BTreeSet<usize>,
+) {
     let mut into: BTreeMap<usize, usize> = BTreeMap::new();
     for j in joins {
         into.insert(j.from, j.into);
@@ -973,7 +1093,7 @@ fn apply(points: &mut Vec<Point>, ff: &mut FaceFace, joins: &[Join], dropped: &[
     let mut renumber = vec![None; points.len()];
     let mut n = 0;
     for (i, slot) in renumber.iter_mut().enumerate() {
-        if !into.contains_key(&i) {
+        if !into.contains_key(&i) && !gone.contains(&i) {
             *slot = Some(n);
             n += 1;
         }
@@ -1009,9 +1129,14 @@ fn apply(points: &mut Vec<Point>, ff: &mut FaceFace, joins: &[Join], dropped: &[
     for t in &mut ff.touches {
         t.point = t.point.and_then(to);
     }
+    for d in &mut ff.dips {
+        if let Some(i) = to(d.point) {
+            d.point = i;
+        }
+    }
     let mut i = 0;
     points.retain(|_| {
-        let keep = !into.contains_key(&i);
+        let keep = !into.contains_key(&i) && !gone.contains(&i);
         i += 1;
         keep
     });

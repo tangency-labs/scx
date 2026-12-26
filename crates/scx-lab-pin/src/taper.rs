@@ -2,10 +2,10 @@
 //! The lab's tapered extrusion (PF5979, [`scx_lab::taper`]) on the pin: the profile's pieces
 //! ([`Profile::pieces`], the same points scx gets; a cubic as its one-span degree-3 NURBS) as
 //! `solidcore_ops::sweep::Curve`s in the `x, y` plane, extruded along z by `solidcore_ops::sweep::extrude` with the draft in radians
-//! (positive inward, as the lab signs it), `DraftCorner::Curvature` (scx's `Corner::Extend`)
-//! and both caps; the caller places it by the frame.
+//! (positive inward, as the lab signs it), its corner rule (`DraftCorner::Curvature` for scx's
+//! `Corner::Extend`) and both caps; the caller places it by the frame.
 
-use scx_lab::taper::{Piece, Profile, Tapered};
+use scx_lab::taper::{CornerRule, Piece, Profile, Tapered};
 use solidcore_ops as ops;
 use solidcore_ops::Body;
 use solidcore_ops::sweep::{Curve, DraftCorner};
@@ -104,7 +104,10 @@ pub fn make(t: &Tapered) -> ops::Result<Body> {
         [0.0, 0.0, 1.0],
         t.height,
         t.draft.to_radians(),
-        DraftCorner::Curvature,
+        match t.corner {
+            CornerRule::Extend => DraftCorner::Curvature,
+            CornerRule::Tangent => DraftCorner::Tangent,
+        },
         true,
     )
 }

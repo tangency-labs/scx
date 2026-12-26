@@ -118,6 +118,7 @@ fn an_oblique_wall_meets_the_ball_in_its_end_circle_and_half_the_mirrored_one() 
                         res.approx(),
                         true,
                         proofs,
+                        scx_ssi::general::SideReach::Half,
                         &mut Budget::unlimited(),
                         &Stop::new(),
                     )
@@ -226,6 +227,7 @@ fn a_rim_a_rounding_off_the_other_surface_claims_no_crossing() {
                 res.approx(),
                 true,
                 proofs,
+                scx_ssi::general::SideReach::Half,
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )

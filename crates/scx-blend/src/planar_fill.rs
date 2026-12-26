@@ -164,9 +164,9 @@ impl core::fmt::Display for PlanarFillRefusal {
             Self::BaseSidesParallel => {
                 "two sides of the fill's base polygon run parallel at a corner"
             }
-            Self::NotCertified => "no graph fill up to degree 9 is certified to bend one way",
+            Self::NotCertified => "no fill of the corner up to degree 9 is found to bend one way",
             Self::MinimumVariationNotCertified => {
-                "the minimum-variation fill is not certified to bend one way"
+                "the minimum-variation fill is not found to bend one way"
             }
             Self::RoundOffFaces => "a round's end section is off the faces it runs between",
         })
@@ -191,7 +191,8 @@ impl FacePlane {
 #[derive(Debug, Clone)]
 pub(crate) struct FillSide {
     /// The round's end section, a one-span Bezier's homogeneous points `(w P, w)`, from `face`
-    /// to the next side's face.
+    /// to the next side's face; one point where a sharp edge ends in the fill, a round of
+    /// radius 0 (row `PF8521`).
     pub section: Vec<[f64; 4]>,
     /// The unit direction along the round's edge into the corner.
     pub toward: Vec3,
@@ -608,8 +609,11 @@ fn edge_adds(
     Ok(out)
 }
 
-/// A homogeneous Bezier curve raised to degree `q`.
+/// A homogeneous Bezier curve raised to degree `q`; a point stays one exactly.
 fn raised(row: &[[f64; 4]], q: usize) -> Result<Vec<[f64; 4]>, FillError> {
+    if let &[point] = row {
+        return Ok(vec![point; q + 1]);
+    }
     let net = HomNet {
         p: 0,
         q: row.len().saturating_sub(1),

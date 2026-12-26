@@ -762,16 +762,18 @@ fn swept(
     // pin's sheet sweep joins free-form pieces only).
     let merged;
     let (profile, mut kept) = match profile {
-        Carried::Region(region) => match scx_make::merged_straight(region, joins, true)? {
-            Some(m) => {
-                merged = m;
-                (
-                    Carried::Region(&merged.region),
-                    scx_make::skin_runs(&merged.region, &merged.joins),
-                )
+        Carried::Region(region) => {
+            match scx_make::merged_straight(region, joins, true, || enlarged(&segs, frame, res))? {
+                Some(m) => {
+                    merged = m;
+                    (
+                        Carried::Region(&merged.region),
+                        scx_make::skin_runs(&merged.region, &merged.joins),
+                    )
+                }
+                None => (profile, scx_make::skin_runs(region, joins)),
             }
-            None => (profile, scx_make::skin_runs(region, joins)),
-        },
+        }
         Carried::Chain(chain) => {
             let joins = joins.first().map_or(&[][..], Vec::as_slice);
             (profile, vec![scx_make::chain_skin_runs(chain, joins)])
@@ -1859,6 +1861,36 @@ fn least_along(segs: &[PathSeg], d: Vec3) -> Result<f64, PathSweepCause> {
         least = least.min(here - gamma(8));
     }
     Ok(least.max(-1.0))
+}
+
+/// The most `frame` enlarges a profile in a section along `segs` ([`scx_make::enlarged`]). Each
+/// section, a mitre's too, is the profile's image by one linear map. No point of the path is farther
+/// from its start than its segments are long, a span no longer than its control polygon.
+fn enlarged(segs: &[PathSeg], frame: &PathFrame, res: Resolution) -> Option<f64> {
+    let far = segs.iter().try_fold(0.0, |sum, s| {
+        let long = match s {
+            PathSeg::Bezier(b) => {
+                let at = |h: &[f64; 4]| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+                let ctrl = b.ctrl().iter().map(at);
+                ctrl.clone()
+                    .zip(ctrl.skip(1))
+                    .map(|(p, q)| p.distance(q))
+                    .sum()
+            }
+            _ => s.length()?,
+        };
+        Some(sum + long)
+    })?;
+    let (first, last) = (segs.first()?, segs.last()?);
+    let closes = first.start().distance(last.end()) <= res.zone().mm();
+    let next = segs.iter().skip(1).chain(closes.then_some(first));
+    let corners = segs
+        .iter()
+        .zip(next)
+        .map(|(a, b)| Some((a.tangents()?.1.normalized()?, b.tangents()?.0.normalized()?)))
+        .collect::<Option<Vec<_>>>()?;
+    let start = (first.start(), first.tangents()?.0.normalized()?);
+    scx_make::enlarged(frame, &corners, start, far, res)
 }
 
 /// A free-form path's segments with their lengths, its corners, and whether it ends where it

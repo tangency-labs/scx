@@ -366,7 +366,7 @@ sweeps/cov-rib-in-plane-gusset-in-a-corner#6 built truth+pin pin=built
 sweeps/cov-web-normal-two-walls-reach-the-block#9 built truth+pin pin=built
 sweeps/cov-web-two-gussets-in-a-channel#9 built truth+pin pin=built
 tessellation/1263-concave-arc-knife-edge-plate#6 built truth+pin pin=built
-tessellation/1615-crossed-lofted-tubes#6 built truth+pin pin=built
+tessellation/1615-crossed-lofted-tubes#6 built sampled owed=NetGap pin=built
 tessellation/1648-sphere-touches-box-edge-union#6 built truth+pin pin=built
 tessellation/1753-bowl-rim-cut-by-cylinder#6 built truth+pin pin=built
 tessellation/1813-sphere-lens-thinner-than-tolerance#6 built truth+pin pin=built

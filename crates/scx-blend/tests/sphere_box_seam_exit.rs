@@ -161,6 +161,70 @@ fn the_same_body_proved() {
     one_body(&[0.0, 15.0, 20.0, 45.0, 285.0], 0.0, Proofs::Prove);
 }
 
+/// Rows `PF7311` and `PF7559`: the body's NURBS twin, geometry promotion disabled. The ball's net
+/// closes and records no period; its seam is a seam all the same, and leaves across the rail it
+/// crosses. (Read as a slit, it was left out: `Trim` at 15 and 285 degrees, `Loop` at 20 and 290.)
+/// 26 faces, the body's own still nets, Full-clean, and the one volume.
+fn twin(angles: &[f64], proofs: Proofs) {
+    let run = |f: &mut dyn FnMut(&mut Cx<'_>) -> Brep| {
+        let doc = Document::default();
+        let settings = Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(true);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    };
+    for &deg in angles {
+        let name = format!("{deg} degrees, {proofs:?}");
+        let sharp = body(deg, 0.0, false, proofs);
+        let sharp = scx_bodyq::nurbs_twin(&sharp, &[]).unwrap().body;
+        let asks = [BlendAsk {
+            edges: edges(&sharp),
+            size: Size::Radius(mm(3.0)),
+            section: Section::Circle,
+        }];
+        let out = run(&mut |cx| {
+            let out = blend_with(&sharp, &asks, &BlendOptions::default(), cx)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+                .done
+                .body;
+            let found = scx_check::check(&out, cx, Scope::Full).unwrap();
+            assert!(found.list.is_empty(), "{name}: {:?}", found.list);
+            assert!(found.undecided.is_empty(), "{name}: {:?}", found.undecided);
+            out
+        });
+        assert_eq!(out.faces().count(), 26, "{name}");
+        assert!(
+            sharp.faces().all(|f| out
+                .face(f.id())
+                .is_none_or(|g| matches!(g.surface(), Surface::Nurbs(_)))),
+            "{name}: a face was promoted"
+        );
+        let got = volume(
+            &out,
+            RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        // every round is a net within the resolution, 1e-5, of the rolling ball's surface, over
+        // no more than the body's whole area of 1424 mm2
+        assert!((got - TRUTH).abs() <= 1424.0 * 1e-5, "{name}: {got}");
+    }
+}
+
+#[test]
+fn the_seam_of_the_nurbs_twin_leaves_across_the_rail_it_crosses() {
+    twin(&[14.0, 15.0, 20.0, 285.0, 290.0], Proofs::Sample);
+}
+
+#[test]
+fn the_seam_of_the_nurbs_twin_under_a_corner() {
+    twin(&[25.0, 45.0, 60.0], Proofs::Sample);
+}
+
 /// What a bore of radius 1 along +X from x 3, its mouth on the ball rounded 1, takes: a solid of
 /// revolution. The rolling ball's middle is 2 from the axis, at height `h`, and touches the ball
 /// where its radius from the axis is `2 R / (R - 1)`.

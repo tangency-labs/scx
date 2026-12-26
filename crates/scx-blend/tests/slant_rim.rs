@@ -35,6 +35,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, face_area};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -51,9 +52,13 @@ fn mm(x: f64) -> Length {
 }
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    with_settings(&Settings::new(), f)
+}
+
+fn with_settings<T>(settings: &Settings, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
 }
 
@@ -130,12 +135,16 @@ fn rims(body: &Brep, slanted: bool) -> Vec<EdgeId> {
 }
 
 fn rounded(body: &Brep, edges: Vec<EdgeId>, r: f64) -> Brep {
+    rounded_under(body, edges, r, &Settings::new())
+}
+
+fn rounded_under(body: &Brep, edges: Vec<EdgeId>, r: f64, settings: &Settings) -> Brep {
     let asks = [BlendAsk {
         edges,
         size: Size::Radius(mm(r)),
         section: Section::Circle,
     }];
-    let done = with_cx(|cx| {
+    let done = with_settings(settings, |cx| {
         blend_with(body, &asks, &BlendOptions::default(), cx)
             .unwrap()
             .done
@@ -241,6 +250,56 @@ fn a_concave_slanted_rim_rounds_to_a_solid() {
     for r in [1.0, 1.5, 2.0, 2.5] {
         let done = rounded(&body, edges.clone(), r);
         assert_eq!(done.faces().count(), body.faces().count() + 1);
+    }
+}
+
+/// Row PF8635: the cut cylinder with its base at `z = 4.7`, 0.3 below the lowest point of the
+/// slanted rim (`z = 5` at `y = -5`), and that rim rounded. The round's foot on the wall would
+/// stand below the base there, so the round runs over the base's rim and is cut off by the
+/// base (from `r` 0.724 on: the wedge is 135 degrees there, the foot `r tan 22.5` down); the
+/// chain is one closed edge. Truth, apart from the kernel: the wedge past the ball,
+/// integrated over the normal planes of the ball's centre curve ([`centre`]) and cut off at
+/// `z = 4.7`, off the volume `25 pi 5.3`. Doubling the stations moves it by less than 2e-7.
+#[test]
+fn a_round_of_a_slanted_rim_runs_past_the_base_s_rim() {
+    let below = scx_make::block(
+        &Frame::new(
+            Point3::new(-20.0, -20.0, -35.3),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        [mm(40.0); 3],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let body = with_cx(|cx| {
+        boolean(&cut(), &below, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    for (r, want) in [(1.0, 402.372_756_3), (0.8, 407.303_688_9)] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let done = rounded_under(
+                &body,
+                rims(&body, true),
+                r,
+                &Settings::new().with_proofs(proofs),
+            );
+            // the round, and the wall in two: it is no ring any more, so its seam divides it
+            assert_eq!(done.faces().count(), body.faces().count() + 2);
+            let got = scx_mass::volume(
+                &done,
+                RelAccuracy::new(1e-10).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            close(&format!("volume, r {r}, {proofs:?}"), got, want);
+        }
     }
 }
 

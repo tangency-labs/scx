@@ -143,7 +143,11 @@ pub fn trim_by(
     keep: &[Point3],
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    cx.own_budget(|budget, cx| trim_by_on(target, tool, keep, Touch::Passes, budget, cx))
+    let mark = cx.scratch.owed_mark();
+    let mut done =
+        cx.own_budget(|budget, cx| trim_by_on(target, tool, keep, Touch::Passes, budget, cx))?;
+    done.settle(cx.scratch, mark);
+    Ok(done)
 }
 
 /// `target` stopped at `tool`: [`trim_by`] for a target made to run up to the tool, such as a
@@ -160,7 +164,11 @@ pub fn trim_to(
     keep: &[Point3],
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    cx.own_budget(|budget, cx| trim_by_on(target, tool, keep, Touch::Stops, budget, cx))
+    let mark = cx.scratch.owed_mark();
+    let mut done =
+        cx.own_budget(|budget, cx| trim_by_on(target, tool, keep, Touch::Stops, budget, cx))?;
+    done.settle(cx.scratch, mark);
+    Ok(done)
 }
 
 /// What a line the tool only touches the target along is to it.
@@ -243,7 +251,13 @@ pub fn split_sheet(
     tool: &Brep,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Done<NoItems>>, BooleanError> {
-    cx.own_budget(|budget, cx| split_sheet_on(target, tool, budget, cx))
+    let mark = cx.scratch.owed_mark();
+    let mut pieces = cx.own_budget(|budget, cx| split_sheet_on(target, tool, budget, cx))?;
+    // Every piece rests on the one cut, so each owes what it does.
+    for piece in &mut pieces {
+        piece.settle(cx.scratch, mark);
+    }
+    Ok(pieces)
 }
 
 /// [`split_sheet`] on `budget`.
@@ -474,13 +488,14 @@ fn query(e: BodyqError) -> BooleanError {
     match e {
         BodyqError::Exhausted { limit } => BooleanError::Exhausted { limit },
         BodyqError::Cancelled => BooleanError::Cancelled,
-        BodyqError::Unsupported(BodyqUnsupported::Nurbs { at }) => {
-            BooleanError::Unsupported(BooleanUnsupported::Nurbs {
-                operand: Operand::from_raw(0),
-                at,
-                site: crate::error::NurbsSite::Trim,
-            })
-        }
+        // an open conic with no foot found is a gap too, not a defect
+        BodyqError::Unsupported(
+            BodyqUnsupported::Nurbs { at } | BodyqUnsupported::EdgeFoot { at },
+        ) => BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+            operand: Operand::from_raw(0),
+            at,
+            site: crate::error::NurbsSite::Trim,
+        }),
         e => BooleanError::Defect(BooleanDefect::Query(e)),
     }
 }

@@ -205,11 +205,12 @@ fn left_open(
     open
 }
 
-/// Nothing is left open on the creased post with a strip of `gap`, but at `theta` 0.1 where the strip
-/// is the resolution high and the crease only narrows it: there, in each mode, at most the one pair
-/// of the strip's own two edges, at the allowance.
+/// Nothing is left open on the creased post with a strip of `gap`, but where the strip is the
+/// resolution high and the crease only narrows it: there, in each mode, at most the one pair of the
+/// strip's own two edges, at the allowance, which lies in the gap's bracket.
 fn at_most_the_limit(theta: f64, gap: f64, crease: f64) {
-    let at_limit = theta < 0.5 && gap <= 1e-5 && crease > 0.0;
+    let zone = 1e-5;
+    let at_limit = (gap - zone).abs() < 1e-15 && crease > 0.0;
     for (proofs, body, open) in left_open(theta, gap, 0.0, Some(crease), true) {
         let what = format!("theta {theta}, gap {gap:e}, crease {crease:e}, {proofs:?}: {open:?}");
         // the height of an edge that runs round the wall at the strip, to twice the resolution
@@ -236,7 +237,7 @@ fn at_most_the_limit(theta: f64, gap: f64, crease: f64) {
                     ..
                 },
             ] if at_limit => {
-                assert!(found.lower() <= gap && gap <= found.upper(), "{what}");
+                assert!(found.lower() <= zone && zone <= found.upper(), "{what}");
                 assert!(found.upper() - found.lower() < 1e-12, "{what}");
                 // the foot's edge at the bottom, the round's rail a strip above it
                 let (low, high) = (height(*a).min(height(*b)), height(*a).max(height(*b)));
@@ -258,7 +259,7 @@ fn at_most_the_limit(theta: f64, gap: f64, crease: f64) {
 #[test]
 fn a_strip_wider_than_the_resolution_somewhere_stays() {
     for theta in [0.1, 1.0] {
-        for gap in [1e-5, 1.5e-5] {
+        for gap in [1e-5, 1.0001e-5, 1.5e-5] {
             for crease in [5e-8, -5e-8] {
                 at_most_the_limit(theta, gap, crease);
             }

@@ -93,3 +93,11 @@ fn a_rim_past_the_resolution_by_the_walls_crossing_records_it() {
 fn a_rim_four_thousandths_past_the_resolution_records_it() {
     meets(4.374253e-6, 2.2260e-7, -0.3923846, 565.484_589_699);
 }
+
+/// PF8569: the thinner rod's rim is 1.0006e-5 off the other's end at its middle, and its crossing with
+/// that end is a merged point 1.8e-7 wide. Its half turn does not lie on the end, whichever rod is first.
+#[test]
+fn a_thinner_rods_rim_past_the_resolution_does_not_lie_on_the_end_in_either_order() {
+    meets(4.357931e-6, -3.5892e-7, 0.3941047, 565.484_487_112);
+    meets(4.358625e-6, -4.2224e-8, 0.3937292, 565.484_547_999);
+}

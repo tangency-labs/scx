@@ -236,7 +236,7 @@ impl Solid {
                         }
                         BodyError::Boolean(key, Box::new(e))
                     })?;
-                    charge(budget, stop, done.report.work)?;
+                    charge_completed(budget, stop, done.report.work)?;
                     operations.push((key, done.report));
                     for child in [a, b] {
                         if last.get(&child) == Some(&key) {
@@ -254,6 +254,30 @@ impl Solid {
             operations,
         })
     }
+}
+
+// The operation already spent this work. Cancellation can prevent
+// publication of the result, but it cannot refund the operation.
+fn charge_completed(budget: &mut Budget, stop: &Stop, work: u64) -> Result<(), Error> {
+    budget.record(work);
+    charge(budget, stop, 0)
+}
+
+#[test]
+fn completed_work_survives_late_cancellation() {
+    let mut budget = Budget::new(10);
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(
+        charge_completed(&mut budget, &stop, 8),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(budget.remaining(), 2);
+    assert_eq!(
+        charge_completed(&mut budget, &Stop::new(), 3),
+        Err(Error::Limit)
+    );
+    assert_eq!(budget.used(), 11);
 }
 
 mod fit;

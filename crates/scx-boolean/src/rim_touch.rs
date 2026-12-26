@@ -84,6 +84,7 @@ pub(crate) fn walls(
         b.accuracy(),
         analytic::Rims::default(),
         lens,
+        analytic::Beyond::default(),
     )?;
     Ok(match met {
         Closed::Solved(met) => read(met),

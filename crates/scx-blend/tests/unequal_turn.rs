@@ -229,7 +229,7 @@ fn mitred(at: &Placed, c: usize, r: [f64; 2], swap: bool, tol: f64) -> Brep {
     let got = run(&body, &asks).unwrap_or_else(|e| panic!("{c} {r:?} {swap}: {e:?}"));
     let out = got.done.body.clone();
     assert_eq!(
-        (out.faces().len(), got.fills.len()),
+        (out.faces().len(), got.fills().len()),
         (8, 0),
         "{c} {r:?} {swap}"
     );
@@ -321,7 +321,7 @@ fn unequal_rounds_beside_a_reflex_angle_are_mitred() {
             }
             let got = run(&body, &asks).unwrap_or_else(|e| panic!("{r:?}: {e:?}"));
             let out = &got.done.body;
-            assert_eq!((out.faces().len(), got.fills.len()), (10, 0), "{r:?}");
+            assert_eq!((out.faces().len(), got.fills().len()), (10, 0), "{r:?}");
             let (v, want) = (vol(out), step_truth(r));
             assert!((v - want).abs() <= 1e-11 * want, "{r:?}: {v} {want}");
             if !swap {
@@ -362,7 +362,7 @@ fn rounds_near_the_faces_size_are_the_pins() {
     for (r, pin) in LARGE_STEP {
         let got = run(&body, &[ask(x, r[0]), ask(z, r[1])]).unwrap();
         let out = &got.done.body;
-        assert_eq!((out.faces().len(), got.fills.len()), (10, 0), "{r:?}");
+        assert_eq!((out.faces().len(), got.fills().len()), (10, 0), "{r:?}");
         assert!((vol(out) - pin).abs() <= 1e-11 * pin, "{r:?}: {}", vol(out));
     }
 }

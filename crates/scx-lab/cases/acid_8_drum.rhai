@@ -30,7 +30,7 @@
 // off the void at once. Before, the ring went hole by hole and took about twice the pin's time, and
 // the five rings with the bosses were refused as if no wall of 2 fitted.
 
-describe("acid_8_drum", "Acid test 8: a drum with rings of 24 blind bores and seven bosses, shelled closed. Fails today: nurbs on with two bores or more, or with bosses (PF7739, PF7742, PF7835, PF7836)");
+describe("acid_8_drum", "Acid test 8: a drum with rings of 24 blind bores and seven bosses, shelled closed. Fails today: nurbs on with bosses (PF7742, PF7836)");
 
 let holes  = choice("holes", "one", ["none", "one", "two", "three", "every_second", "ring", "five_rings"]);
 let bosses = choice("bosses", "no", ["no", "yes"]);
@@ -62,8 +62,8 @@ expect(out, #{ check: "clean" });
 show(out);
 
 if wall > 0.0 {
-    // PF7739: with nurbs on, two or more neighbouring bores are refused; PF7742: the bosses alone are.
-    // PF7836: the five rings with nurbs on, refused. PF7835: the time the ring with nurbs on takes to refuse.
+    // With nurbs on, two or more neighbouring bores build since PF7739. PF7742: the bosses alone are refused.
+    // PF7836: the five rings with the bosses, nurbs on, refused.
     out = shell(out, [], wall);
     let truth = switch `${holes} ${bosses} ${wall}` {
         "one no 2.0" => 103844.003,

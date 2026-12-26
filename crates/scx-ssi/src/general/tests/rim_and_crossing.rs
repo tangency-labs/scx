@@ -80,6 +80,7 @@ fn curves(d: &[Term]) -> [(Found, Option<Owed>); 2] {
             mm(1e-3),
             true,
             Proofs::Sample,
+            super::super::SideReach::Half,
             &mut budget,
             &Stop::new(),
         );

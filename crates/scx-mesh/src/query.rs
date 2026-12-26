@@ -130,6 +130,15 @@ impl Scan {
     }
 }
 
+/// The largest coordinate the walk is taken at. The scan refuses a mesh with a face whose
+/// distance overflows (from about 1e154), which a skipped face could not do. At this size the
+/// products of four differences a distance is made of stay under 1e243.
+const OVERFLOW_FREE: f64 = 1e60;
+
+fn overflow_free(p: Point3) -> bool {
+    p.to_array().iter().all(|x| x.abs() <= OVERFLOW_FREE)
+}
+
 /// An immutable mesh and its box tree, for repeated signed point queries.
 /// Small shells (up to 32 faces) keep the direct scan and its work counts.
 pub struct ShellIndex {
@@ -149,7 +158,9 @@ impl ShellIndex {
         if mesh.triangles().is_empty() {
             return Err(MeshError::Refused(MeshRefusal::Empty));
         }
-        let tree = if mesh.triangles().len() <= 32 {
+        let tree = if mesh.triangles().len() <= 32
+            || !mesh.positions().iter().copied().all(overflow_free)
+        {
             None
         } else {
             let mut boxes = Vec::with_capacity(mesh.triangles().len());
@@ -178,6 +189,11 @@ impl ShellIndex {
     /// per item box tested, including rejected boxes. Each accepted item
     /// evaluates its triangle once. Worst-case work remains linear.
     ///
+    /// Against the scan the side, the upper end and every refusal are the same. A skipped face
+    /// is proved farther than the upper end, but the scan's own enclosure of its distance may
+    /// still reach below that by rounding. So the lower end can be tighter here, and a normal
+    /// can be given that the scan leaves out; never the other way round.
+    ///
     /// # Errors
     ///
     /// Cancellation or exhaustion leaves no partial result.
@@ -187,7 +203,7 @@ impl ShellIndex {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<ShellSample>, MeshError> {
-        let Some(tree) = &self.tree else {
+        let Some(tree) = self.tree.as_ref().filter(|_| overflow_free(p)) else {
             return self.mesh.sample_shell(p, budget, stop);
         };
         stop.check()?;

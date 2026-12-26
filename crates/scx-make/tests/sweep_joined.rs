@@ -26,13 +26,14 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_make::{
-    Made, Orientation, Path, PathFrame, Piece, Rail, RailFit, Rails, Shape, SweepFaces, Wall,
-    merged_straight, sweep, sweep_joined, sweep_open_joined,
+    Made, Orientation, Path, PathFrame, Piece, Rail, RailFit, Rails, Shape, Span, SweepFaces, Wall,
+    extrude_joined, merged_straight, straight_runs, sweep, sweep_joined, sweep_open_joined,
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Polycurve, Region, Segment};
@@ -876,7 +877,7 @@ fn polygon(at: &[Point2]) -> Region {
 /// `r`'s outer loop with what is one line or one circle made one, unasked; as given where
 /// nothing is.
 fn unasked(r: &Region) -> Vec<Segment> {
-    let merged = merged_straight(r, &[], true).unwrap();
+    let merged = merged_straight(r, &[], true, || Some(1.0)).unwrap();
     merged.map_or_else(
         || r.outer().segments().to_vec(),
         |m| m.region.outer().segments().to_vec(),
@@ -901,6 +902,265 @@ fn a_shallow_run_of_lines_is_not_its_chord() {
     for far in [0.0, f64::from(1_u32 << 19)] {
         assert_eq!(unasked(&side(far, sag)).len(), 131, "at {far}");
         assert_eq!(unasked(&side(far, 0.0)).len(), 4, "at {far}");
+    }
+}
+
+/// A side of 128 lines each `long`, `deep i (i - 128)` deep, closed by a rectangle `long` high,
+/// drawn either way round, and the joints inside the side asked to join.
+fn shallow_side(long: f64, deep: f64, back: bool) -> (Region, Vec<Vec<bool>>) {
+    let mut at: Vec<Point2> = (0..=128)
+        .map(f64::from)
+        .map(|i| p(long * i, deep * i * (i - 128.0)))
+        .collect();
+    at.extend([p(128.0 * long, long), p(0.0, long)]);
+    let mut asked: Vec<bool> = (0..131).map(|i| (1..128).contains(&i)).collect();
+    if back {
+        // the corners back from the first one: the side is the last 128 lines
+        at[1..].reverse();
+        asked = (0..131).map(|i| i > 3).collect();
+    }
+    (polygon(&at), vec![asked])
+}
+
+/// The same side asked to be one wall (PF8291). Each pair of neighbours is straight to `2^-28`, the
+/// pin's bar, but the one line over all 128 misses the middle joint by `4096 deep`: 1.5 zones for
+/// lines 16 long, 24 for lines 256 long. The line made of `m` of them misses the middle one by
+/// `deep m^2 / 4`, so at most 103 and 25 of them stay within the zone: two lines, and six. Half as
+/// deep, the side of the short lines is one line within the zone, and is made one.
+///
+/// Swept to twice the size, the line may miss the joints by half the zone in the profile: at most
+/// 103 of the half as deep lines, 73 and 18 of the others.
+#[test]
+fn a_side_asked_to_be_one_wall_is_one_only_where_one_line_follows_it() {
+    let turn = 1.0 / f64::from(1_u32 << 28);
+    let scaled = PathFrame::Shaped(Shape {
+        end_scale: 2.0,
+        ..Shape::PLAIN
+    });
+    for (long, deep, lines, twice) in [
+        (16.0, 0.5 * turn, 1, 2),
+        (16.0, turn, 2, 2),
+        (256.0, 16.0 * turn, 6, 8),
+    ] {
+        for back in [false, true] {
+            let (r, asked) = shallow_side(long, deep, back);
+            let name = format!("{long} long, {deep:e} deep, back {back}");
+            for (lines, k) in [(lines, 1.0), (twice, 2.0)] {
+                let made = merged_straight(&r, &asked, false, || Some(k))
+                    .unwrap()
+                    .unwrap();
+                let out = made.region.outer().segments();
+                assert_eq!(out.len(), lines + 3, "{name}, {k} times");
+                holds_the_joints(&times(out, k), &times(r.outer().segments(), k), &name);
+            }
+            let taper = straight_runs(&r, &asked).unwrap().region;
+            assert_eq!(taper.outer().segments().len(), lines + 3, "{name}");
+            holds_the_joints(taper.outer().segments(), r.outer().segments(), &name);
+
+            let span = Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+            let pulled = extrude_joined(
+                &r,
+                &asked,
+                &at_origin(),
+                span,
+                &mut PlainCx::new().cx(&doc()),
+            );
+            for (body, lines, k, by) in [
+                (
+                    joined(&r, &asked, &up(10.0), &plain()).body,
+                    lines,
+                    1.0,
+                    1.0,
+                ),
+                (pulled.unwrap().body, lines, 1.0, 1.0),
+                (
+                    joined(&r, &asked, &up(10.0), &scaled).body,
+                    twice,
+                    2.0,
+                    7.0 / 3.0,
+                ),
+            ] {
+                assert_eq!(body.faces().len(), lines + 5, "{name}, {k} times");
+                holds_the_joints(&top(&body), &times(r.outer().segments(), k), &name);
+                let off = (volume(&body) - 10.0 * by * r.area()).abs();
+                let most = 10.0 * 128.0 * long * doc().resolution().zone().mm();
+                assert!(off <= by * most, "{name}, {k} times: {off} off");
+                // The full check of the long side at two sizes takes minutes, and leaves walls
+                // undecided.
+                if k == 1.0 || long < 100.0 {
+                    clean(&body, Class::Solid);
+                }
+            }
+        }
+    }
+}
+
+/// The outline `out`, `k` times as large.
+fn times(out: &[Segment], k: f64) -> Vec<Segment> {
+    let at = |q: Point2| p(k * q.x, k * q.y);
+    let line = |s: &Segment| Segment::line(at(s.start()), at(s.end()));
+    out.iter().map(line).collect()
+}
+
+/// The outline of straight edges `body` ends in at `z = 10`.
+fn top(body: &Brep) -> Vec<Segment> {
+    body.edges()
+        .map(|e| [e.start().point(), e.end().point()])
+        .filter(|ends| ends.iter().all(|q| (q.z - 10.0).abs() < 1e-9))
+        .map(|[a, b]| Segment::line(p(a.x, a.y), p(b.x, b.y)))
+        .collect()
+}
+
+/// Every joint of `given` is within the zone of the outline `out`.
+#[track_caller]
+fn holds_the_joints(out: &[Segment], given: &[Segment], name: &str) {
+    let zone = doc().resolution().zone().mm();
+    for q in given.iter().map(Segment::start) {
+        let off = out.iter().map(|l| off_line(q, l)).fold(f64::MAX, f64::min);
+        assert!(off <= 1.000_001 * zone, "{name}: {q:?} is {off:e} off");
+    }
+}
+
+/// Along a rail to three times the size a line may miss the joints by a third of the zone, less
+/// what the rail's bound is over: at most 59 of the lines, so three.
+///
+/// Up to 65,536 times across the guide (t2 1276G): two lines 5000 long that meet `2^-32` off the
+/// line between their ends, far less than the pin's bar and than rounding along `x`, end `2^-16` off
+/// it. Both stay. Cut on one line exactly they are one.
+#[test]
+fn a_side_sized_by_a_rail_keeps_its_joints_at_the_size_it_gets() {
+    let railed = |from: Point3, to: Point3, fit| PathFrame::Railed {
+        rails: Rails::One(Rail::Line { from, to }),
+        fit,
+    };
+    let thrice = railed(
+        Point3::new(2048.0, 0.0, 0.0),
+        Point3::new(6144.0, 0.0, 10.0),
+        RailFit::Scale,
+    );
+    let wide = railed(
+        Point3::new(0.0, 1.0, 0.0),
+        Point3::new(0.0, 65536.0, 10.0),
+        RailFit::Stretch,
+    );
+    for back in [false, true] {
+        let (r, asked) = shallow_side(16.0, 1.0 / f64::from(1_u32 << 28), back);
+        let body = joined(&r, &asked, &up(10.0), &thrice).body;
+        assert_eq!(body.faces().len(), 8, "back {back}");
+        holds_the_joints(&top(&body), &times(r.outer().segments(), 3.0), "thrice");
+
+        for (dip, faces) in [(1.0 / 65536.0 / 65536.0, 7), (0.0, 6)] {
+            let mut at = vec![
+                p(0.0, 0.0),
+                p(5000.0, -dip),
+                p(10000.0, 0.0),
+                p(10000.0, 1.0),
+                p(0.0, 1.0),
+            ];
+            let mut asked = vec![false, true, false, false, false];
+            if back {
+                at[1..].reverse();
+                asked = vec![false, false, false, false, true];
+            }
+            let r = polygon(&at);
+            let body = joined(&r, &[asked], &up(10.0), &wide).body;
+            assert_eq!(body.faces().len(), faces, "dip {dip:e}, back {back}");
+            let stretched = |q: Point2| p(q.x, 65536.0 * q.y);
+            let want: Vec<Segment> = (r.outer().segments().iter())
+                .map(|s| Segment::line(stretched(s.start()), stretched(s.end())))
+                .collect();
+            holds_the_joints(&top(&body), &want, "wide");
+        }
+    }
+}
+
+/// How far `q` is from the line segment `l`.
+fn off_line(q: Point2, l: &Segment) -> f64 {
+    let (a, b) = (l.start(), l.end());
+    let (u, w) = (b - a, q - a);
+    let t = ((u.x * w.x + u.y * w.y) / (u.x * u.x + u.y * u.y)).clamp(0.0, 1.0);
+    q.distance(lerp(a, b, t))
+}
+
+/// The side of short lines carried round a right angle, asked to be one wall. The mitre stretches it
+/// by `sqrt(2)` the way it bends, so a line may miss the joints by the zone over that: at most 87 of
+/// them, two walls a leg. Every joint is held at the mitre, where 103 lines were 1.4 zones off. With
+/// the second leg an arc the mitre is bounded where the profile is small beside the arc, and a side
+/// that dips by 6e-9 is one line there. Beside a tight arc nothing bounds it, and the dip stays.
+#[test]
+fn a_side_that_turns_too_far_for_one_wall_goes_round_a_corner() {
+    let zone = doc().resolution().zone().mm();
+    let corner = Point3::new(0.0, 0.0, 100.0);
+    let leg = Piece::Line {
+        from: Point3::ORIGIN,
+        to: corner,
+    };
+    let bend = path(&[
+        leg,
+        Piece::Line {
+            from: corner,
+            to: Point3::new(0.0, -100.0, 100.0),
+        },
+    ]);
+    for back in [false, true] {
+        let (r, asked) = shallow_side(16.0, 1.0 / f64::from(1_u32 << 28), back);
+        let made = joined(&r, &asked, &bend, &plain());
+        assert_eq!(made.body.faces().len(), 12, "back {back}");
+        clean(&made.body, Class::Solid);
+        let want = volume(&apart(&r, &bend, &plain()).body);
+        assert!((volume(&made.body) - want).abs() <= 250.0 * 2048.0 * zone);
+        // the mitre plane is z = 100 + y; read across it, y is sqrt(2) as long
+        let steep = core::f64::consts::SQRT_2;
+        let mitre: Vec<Segment> = (made.body.edges())
+            .map(|e| [e.start().point(), e.end().point()])
+            .filter(|ends| ends.iter().all(|q| (q.z - 100.0 - q.y).abs() < 1e-9))
+            .map(|[a, b]| Segment::line(p(a.x, steep * a.y), p(b.x, steep * b.y)))
+            .collect();
+        assert_eq!(mitre.len(), 5, "back {back}");
+        let given: Vec<Segment> = (r.outer().segments().iter())
+            .map(|s| [s.start(), s.end()].map(|q| p(q.x, steep * q.y)))
+            .map(|[a, b]| Segment::line(a, b))
+            .collect();
+        holds_the_joints(&mitre, &given, "mitre");
+    }
+    // an arc of radius `sqrt(2) off` from the corner on
+    let turned = |off: f64, way: Vec3, axis: UnitVec3| {
+        path(&[
+            leg,
+            Piece::Arc {
+                centre: corner + way * off + Vec3::new(0.0, 0.0, off),
+                axis,
+                start: corner,
+                angle: 0.5,
+            },
+        ])
+    };
+    // 6e-9 over 16 turns by less than the 1e-9 a run carries on through
+    let cut = |dip: f64| {
+        polygon(&[
+            p(0.0, 0.0),
+            p(16.0, -dip),
+            p(32.0, 0.0),
+            p(32.0, 16.0),
+            p(0.0, 16.0),
+        ])
+    };
+    let asked = [vec![false, true, false, false, false]];
+    for (way, to, axis) in [
+        ("in", Vec3::new(0.0, -1.0, 0.0), UnitVec3::X),
+        ("out", Vec3::new(0.0, 1.0, 0.0), -UnitVec3::X),
+        ("side", Vec3::new(1.0, 0.0, 0.0), UnitVec3::Y),
+    ] {
+        for (off, one) in [(400.0, true), (40.0, false)] {
+            let bent = turned(off, to, axis);
+            let made = joined(&cut(6e-9), &asked, &bent, &plain());
+            clean(&made.body, Class::Solid);
+            let level = volume(&joined(&cut(0.0), &asked, &bent, &plain()).body);
+            // the dip is 9.6e-8 of area, over at least 90 of path
+            let dip = volume(&made.body) - level;
+            assert_eq!(dip < 1e-6, one, "{way} {off}: {dip:e}");
+            assert!(one || dip > 8e-6, "{way} {off}: {dip:e}");
+        }
     }
 }
 
@@ -969,7 +1229,9 @@ fn a_line_made_unasked_is_not_carried_on_through_an_asked_turn() {
             joins[0][joint] = true;
             let r = polygon(&at);
             let lines = |own: bool| -> Vec<[Point2; 2]> {
-                let m = merged_straight(&r, &joins, own).unwrap().unwrap();
+                let m = merged_straight(&r, &joins, own, || Some(1.0))
+                    .unwrap()
+                    .unwrap();
                 let segs = m.region.outer().segments();
                 segs.iter().map(|s| [s.start(), s.end()]).collect()
             };

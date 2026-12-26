@@ -12,11 +12,13 @@
 //!
 //! Where the narrow end's own bottom edges are chamfered or rounded first, no corner is left there
 //! to keep. That blend ends on the slanted wall's plane, and so does the round, on its other side: the
-//! two cuts share no volume.
+//! two cuts share no volume. The same body with every face a net and every edge a NURBS curve gives the
+//! same (row `PF8606`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_bodyq::nurbs_twin;
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_check::{Class, Scope};
@@ -285,4 +287,50 @@ fn a_round_beside_a_rounded_narrow_end_ends_on_the_slant_s_plane_on_either_side(
             holds_on(&body, &[e], r, want);
         }
     }
+}
+
+/// The chamfered and the rounded narrow end with every surface a net and every edge a NURBS curve,
+/// under a round and under a chamfer of the long edges: what the stored planes give.
+#[test]
+fn a_blend_beside_a_blended_narrow_end_of_nets_ends_on_the_slant_s_plane() {
+    let bar = bar();
+    for (size, section) in [
+        (Size::Chamfer(Chamfer::Equal(mm(1.0))), Section::Chord),
+        (Size::Radius(mm(1.0)), Section::Circle),
+    ] {
+        let ask = BlendAsk {
+            edges: bottom_edges_between(&bar, NARROW, [-LENGTH, SLANT_TO]),
+            size,
+            section,
+        };
+        let body = with_cx(|cx| blend(&bar, &[ask], cx)).unwrap().done.body;
+        let nets = nurbs_twin(&body, &[]).unwrap().body;
+        for r in [5.5, 6.0, 8.5] {
+            holds(&nets, r, taken_to_the_slants(r, -LENGTH));
+            chamfer_holds(&nets, r);
+        }
+    }
+}
+
+/// Chamfers both bottom edges of `body` by `d` and holds what they take to the closed form, each
+/// ended by its slanted wall's plane: past the edge's end `t` in from the side, at `x = -40 - t`, the
+/// section `(d - t)^2 / 2`, down to the bar's end.
+fn chamfer_holds(body: &Brep, d: f64) {
+    let past = (d - (LENGTH + SLANT_FROM)).max(0.0);
+    let want = 2.0 * (-SLANT_FROM * d * d / 2.0 + (d * d * d - past * past * past) / 6.0);
+    let ask = BlendAsk {
+        edges: bottom_edges(body),
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    };
+    let got = with_cx(|cx| blend(body, &[ask], cx))
+        .unwrap_or_else(|err| panic!("chamfer {d}: {err:?}"))
+        .done
+        .body;
+    assert_eq!(class(&got), Class::Solid, "chamfer {d}");
+    let took = vol(body) - vol(&got);
+    assert!(
+        (took - want).abs() < 1e-6,
+        "chamfer {d}: took {took}, not {want}"
+    );
 }

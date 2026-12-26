@@ -1359,6 +1359,7 @@ const NECK: Removed = Removed {
     how: Removal::Collapsed,
     area: 0.3,
     bound: 3.0e-6,
+    owed: None,
 };
 
 /// The straight edge `e`, end to end.
@@ -1390,6 +1391,7 @@ fn what_a_body_left_out_is_scaled_with_it() {
         how: Removal::Rounded,
         area: 2.0,
         bound: 0.0,
+        owed: None,
     });
     let b = d.finish(&doc()).unwrap().0;
     let up = |x: f64, exact: f64| exact <= x && x <= exact * (1.0 + 1.0e-13);

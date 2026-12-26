@@ -38,6 +38,26 @@
 //! what lies above `F`'s plane taken away; where the crease is picked, then the sliver past its
 //! own band.
 //!
+//! **`F`'s own rim picked too**, by a chamfer (row `PF8677`; the tangent chain takes it along where
+//! it leaves the corners within ten degrees): its band is the chord from `d` in along `F` to `d`
+//! down the wall, a cone about the wall's axis, exact on both faces. Each band run on past its
+//! corners, what is left is under all of them: at a corner between two of them on the wall that is
+//! their mitre, and past it the band run on lies outside the other. So [`ring`] is cut by that cone
+//! last ([`WholeRim::own_band`]). The whole of the rim is picked or none of it, and `d` is less than
+//! its radius: the chord's foot on `F` does not reach the axis. A round's corners are the ball's,
+//! not the bands' mitres: such picks keep the corners' own path. The cone's tool runs on past both
+//! feet, deeper than the prism and beside the wall: a face of the same solid that may stand in it is
+//! refused by name before anything is built ([`WholeRim::beside`]).
+//!
+//! **One solid.** Where all else in the body stands clear of the prism and of the cone's tool, the
+//! ring is built on the body as it is. Where another solid stands in their way ([`WholeRim::clear`]),
+//! the ring is built on the picked post's own solid ([`stock_of`]: with the solids it shares a face,
+//! an edge or a vertex with); the body's others are set aside first and joined back as they were, so
+//! no tool takes from them. Solids alone can be set aside so. With a wire, a vertex in space or a
+//! sheet in the body too ([`loose`]), or in the way itself, the picks are refused by name; where
+//! `F`'s own rim is not picked and it is a face that stands in the way, they keep the corners' own
+//! path.
+//!
 //! **The largest size.** The band's foot on `S` is the centre's ellipse moved along `S`'s
 //! normal. `S` is used up where that ellipse no longer reaches past the crease (past the
 //! crease's own foot on `S` where it is picked), or where it closes to a point (a round's `A = 0`),
@@ -53,7 +73,7 @@
 //! **Left to the other paths:** an end where `F`'s rim continues the picked edge within the
 //! pin's fillet tangency and the crease is not picked (the square end of
 //! [`crate::EndKind::AtSmooth`]), at every size; a wall that is not a cylinder or cone about `F`'s
-//! normal; any other face of the body reaching into the prism.
+//! normal; any other face of the same solid reaching into the prism.
 
 // `!(x < bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -64,10 +84,11 @@ use std::sync::Arc;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{
-    Brep, Changes, Draft, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Operand, Origin, VertexId,
+    Brep, Changes, Draft, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Operand, Origin, RegionId,
+    VertexId,
 };
 use scx_curve::Curve;
-use scx_make::{Span, extrude};
+use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -108,12 +129,18 @@ pub(crate) struct WholeRim {
     end: FaceId,
     /// The slanted plane face `S`.
     slant: FaceId,
+    /// The solid they are on, with those that touch it.
+    stock: BTreeSet<RegionId>,
+    /// Whether another solid stands in the tools' way: the others are set aside for the ring.
+    aside: bool,
     /// The picked arc's edges.
     rim: Vec<EdgeId>,
     /// The rim's ask, and the crease's where it is picked.
     asks: (usize, Option<usize>),
     /// The crease's edge.
     crease: EdgeId,
+    /// `F`'s own rim where it is picked, with the ask of its first edge.
+    own: Option<(Vec<EdgeId>, usize)>,
     /// On the crease, on the plane through the axis square to it.
     at: Point3,
     /// `y` on `F` toward `S`, square to the crease, and `z` out of `F`.
@@ -262,6 +289,62 @@ fn flat(body: &Brep, f: FaceId) -> Option<Flat> {
     })
 }
 
+/// The solid behind `f` and every one that touches it, one by another.
+fn stock_of(body: &Brep, f: FaceId) -> Option<BTreeSet<RegionId>> {
+    let face = body.face(f)?;
+    let own = (FaceSide::BOTH.iter())
+        .map(|&s| face.shell(s).region())
+        .find(|r| r.is_solid())?;
+    let mut stock = BTreeSet::from([own.id()]);
+    // perf: PF8677: the contacts only of a body of several solids
+    if body.lumps().nth(1).is_none() {
+        return Some(stock);
+    }
+    let contacts = body.region_contacts();
+    loop {
+        let more: Vec<RegionId> = contacts
+            .iter()
+            .filter(|c| c.regions.iter().any(|r| stock.contains(r)))
+            .flat_map(|c| c.regions)
+            .filter(|r| !stock.contains(r))
+            .collect();
+        if more.is_empty() {
+            return Some(stock);
+        }
+        stock.extend(more);
+    }
+}
+
+/// The corners of the boxes of the body's faces that no solid has, `None` for one with no box.
+fn sheets(body: &Brep) -> impl Iterator<Item = Option<[Point3; 8]>> + '_ {
+    let solid = |f: &scx_brep::Face<'_>| {
+        FaceSide::BOTH
+            .iter()
+            .any(|&s| f.shell(s).region().is_solid())
+    };
+    body.faces()
+        .filter(move |f| !solid(f))
+        .map(|f| f.bounding_box().map(corners))
+}
+
+/// The corners of the boxes of the body's wires and lone vertices in space, `None` for one with
+/// no box.
+fn lines(body: &Brep) -> impl Iterator<Item = Option<[Point3; 8]>> + '_ {
+    let space = || body.shells().filter(|s| !s.region().is_solid());
+    let wires = space()
+        .flat_map(scx_brep::Shell::wires)
+        .map(scx_brep::Edge::bounding_box);
+    let points = space()
+        .flat_map(scx_brep::Shell::lone_vertices)
+        .map(scx_brep::Vertex::bounding_box);
+    wires.chain(points).map(|b| b.map(corners))
+}
+
+/// Whether the body has a sheet, a wire or a vertex in space.
+fn loose(body: &Brep) -> bool {
+    sheets(body).chain(lines(body)).next().is_some()
+}
+
 fn faces_of(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
     let fs: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
     <[FaceId; 2]>::try_from(fs).ok()
@@ -314,6 +397,9 @@ fn size_of(asks: &[BlendAsk]) -> Option<&Size> {
 /// # Errors
 ///
 /// [`InsertError::TooLarge`] where the bands take the whole slanted face;
+/// [`InsertError::WholeRim`] where another face of the solid may stand in what the band of the
+/// flat's own rim takes ([`KeepError::Beside`]), or what is no solid is in the body with something
+/// in the tools' way ([`KeepError::Loose`]);
 /// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 pub(crate) fn ahead(
     body: &Brep,
@@ -331,7 +417,8 @@ pub(crate) fn ahead(
         return Ok(None);
     };
     let mut budget = cx.budget();
-    for &e in found.rim.iter().chain([&found.crease]) {
+    let own = found.own.iter().flat_map(|(es, _)| es);
+    for &e in found.rim.iter().chain([&found.crease]).chain(own) {
         match character(body, e, size.scale().mm(), &mut budget, cx.stop) {
             Ok(Character::Sharp(Bend::Convex)) => {}
             Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
@@ -356,8 +443,23 @@ pub(crate) fn ahead(
     if !(used_up || gone) || !found.alone(body, size) {
         return Ok(None);
     }
+    let clear = |ps: Option<[Point3; 8]>| ps.is_some_and(|ps| found.clear(&ps, size, tol));
+    let a_face = !found.others_of(body).chain(sheets(body)).all(clear);
+    found.aside = a_face || !lines(body).all(clear);
+    let mixed = found.aside && loose(body);
+    if mixed && a_face && found.own.is_none() {
+        return Ok(None);
+    }
     if used_up {
         return found.used_up(size, tol).map_or(Ok(None), Err);
+    }
+    if found.own.is_some()
+        && let Some(face) = found.beside(body, size.scale().mm(), tol)
+    {
+        return Err(found.refuse(KeepError::Beside { face }));
+    }
+    if mixed {
+        return Err(found.refuse(KeepError::Loose));
     }
     Ok(Some(found))
 }
@@ -374,35 +476,71 @@ fn plain(opts: &BlendOptions) -> bool {
 /// The shape: the topology, then the surfaces.
 fn shape(body: &Brep, asks: &[BlendAsk], size: &Size, tol: f64) -> Option<WholeRim> {
     let picked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    // S is beside the first pick, or the first pick is F's own and S is across the crease from F
+    let near = faces_of(body, *picked.first()?)?;
+    let across = near.into_iter().filter_map(|f| {
+        flat(body, f)?;
+        let beside = loop_edges(body, f)?;
+        let mut flats = beside.iter().filter_map(|&e| {
+            let g = faces_of(body, e)?.into_iter().find(|g| *g != f)?;
+            flat(body, g).map(|_| g)
+        });
+        let s = flats.next()?;
+        flats.next().is_none().then_some(s)
+    });
+    let mut seen: Vec<FaceId> = Vec::with_capacity(4);
+    for s in near.into_iter().chain(across) {
+        if !seen.contains(&s) {
+            seen.push(s);
+        }
+    }
+    seen.into_iter()
+        .find_map(|s| shape_on(body, asks, &picked, s, size, tol))
+}
+
+/// [`shape`] with `slant` for `S`.
+fn shape_on(
+    body: &Brep,
+    asks: &[BlendAsk],
+    picked: &BTreeSet<EdgeId>,
+    slant: FaceId,
+    size: &Size,
+    tol: f64,
+) -> Option<WholeRim> {
     let ask_of = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e));
     // S: a plane face of one loop, all of it picked but at most its one edge onto a plane
-    let first = *picked.first()?;
-    let (slant, crease, end) = faces_of(body, first)?.into_iter().find_map(|s| {
-        flat(body, s)?;
-        let around = loop_edges(body, s)?;
-        if around.len() < 2 || !picked.iter().all(|e| around.contains(e)) {
-            return None;
-        }
-        let mut across = around.iter().filter_map(|&e| {
-            let g = faces_of(body, e)?.into_iter().find(|g| *g != s)?;
-            flat(body, g).map(|_| (e, g))
-        });
-        let (crease, end) = across.next()?;
-        let rest =
-            across.next().is_none() && around.iter().all(|e| *e == crease || picked.contains(e));
-        rest.then_some((s, crease, end))
-    })?;
-    let rim: Vec<EdgeId> = picked.iter().copied().filter(|e| *e != crease).collect();
+    flat(body, slant)?;
+    let around = loop_edges(body, slant)?;
+    if around.len() < 2 {
+        return None;
+    }
+    let mut across = around.iter().filter_map(|&e| {
+        let g = faces_of(body, e)?.into_iter().find(|g| *g != slant)?;
+        flat(body, g).map(|_| (e, g))
+    });
+    let (crease, end) = across.next()?;
+    if across.next().is_some() || !around.iter().all(|e| *e == crease || picked.contains(e)) {
+        return None;
+    }
+    let rim: Vec<EdgeId> = (picked.iter().copied())
+        .filter(|e| *e != crease && around.contains(e))
+        .collect();
     let rim_ask = ask_of(*rim.first()?)?;
     let crease_ask = ask_of(crease);
     // F: one loop, the crease and its own rim with the wall
     let top = loop_edges(body, end)?;
     let own: Vec<EdgeId> = top.iter().copied().filter(|e| *e != crease).collect();
-    if own.is_empty() {
+    let own_ask = ask_of(*own.first()?);
+    // nothing else is picked, and F's own rim whole or not at all; a round's corners there are the
+    // ball's, not the bands' mitres
+    if !picked.iter().all(|e| around.contains(e) || own.contains(e))
+        || !own.iter().all(|e| picked.contains(e) == own_ask.is_some())
+        || (own_ask.is_some() && !matches!(size, Size::Chamfer(_)))
+    {
         return None;
     }
     // the picks and the ends first: a square end stays one at every size
-    if crease_ask.is_none() && ends_square(body, &rim, &own) {
+    if crease_ask.is_none() && own_ask.is_none() && ends_square(body, &rim, &own) {
         return None;
     }
     let mut walls: BTreeSet<FaceId> = BTreeSet::new();
@@ -418,7 +556,16 @@ fn shape(body: &Brep, asks: &[BlendAsk], size: &Size, tol: f64) -> Option<WholeR
     };
     let (on, along) = line_of(curve, *interval, tol)?;
     let wall = wall_of(body, &walls, f, tol)?;
+    // the wall stands about F's normal, not S's: the picks round F's whole edge are S's own where
+    // the two are read the other way about
+    if !(wall.tilt * wall.radius <= tol) {
+        return None;
+    }
     let (centre, radius, k) = (wall.at, wall.radius, wall.k);
+    // the chord's foot on F stands clear of the axis
+    if own_ask.is_some() && !(size.scale().mm() < radius - tol) {
+        return None;
+    }
     let y = Vec3::from(along.cross(f.out).normalized()?);
     let y = y * y.dot(s.out).signum();
     let (fall, rise) = (s.out.dot(y), s.out.dot(f.out));
@@ -433,9 +580,12 @@ fn shape(body: &Brep, asks: &[BlendAsk], size: &Size, tol: f64) -> Option<WholeR
     Some(WholeRim {
         end,
         slant,
+        stock: stock_of(body, end)?,
+        aside: false,
         rim,
         asks: (rim_ask, crease_ask),
         crease,
+        own: own_ask.map(|ask| (own, ask)),
         at,
         axes: [y, f.out],
         wall,
@@ -653,11 +803,12 @@ impl WholeRim {
         }
     }
 
-    /// Whether no other face of the body reaches into the prism.
-    fn alone(&self, body: &Brep, size: &Size) -> bool {
-        let reach = self.reach(size);
-        let [y, z] = self.axes;
-        let x = y.cross(z);
+    /// The boxes' corners of the stock's faces but `F`, `S` and the walls; `None` for a face with
+    /// no box.
+    fn others<'a>(
+        &self,
+        body: &'a Brep,
+    ) -> impl Iterator<Item = (FaceId, Option<[Point3; 8]>)> + use<'a> {
         let mut own: BTreeSet<FaceId> = [self.end, self.slant].into_iter().collect();
         for e in self
             .rim
@@ -667,17 +818,175 @@ impl WholeRim {
         {
             own.extend(faces_of(body, e).into_iter().flatten());
         }
-        body.faces().filter(|f| !own.contains(&f.id())).all(|f| {
-            f.bounding_box().is_some_and(|b| {
-                let ps = corners(b).map(|p| p - self.at);
-                let apart = |d: Vec3, lo: f64, hi: f64| {
-                    ps.iter().all(|p| p.dot(d) < lo) || ps.iter().all(|p| p.dot(d) > hi)
-                };
-                apart(x, -reach.half, reach.half)
-                    || apart(y, -reach.far, reach.near.x)
-                    || apart(z, -reach.setback, reach.top)
+        let stock = self.stock.clone();
+        body.faces()
+            .filter(move |f| {
+                !own.contains(&f.id())
+                    && FaceSide::BOTH
+                        .iter()
+                        .any(|&s| stock.contains(&f.shell(s).region().id()))
             })
-        })
+            .map(|f| (f.id(), f.bounding_box().map(corners)))
+    }
+
+    /// Whether no other face of the solid reaches into the prism.
+    fn alone(&self, body: &Brep, size: &Size) -> bool {
+        self.others(body)
+            .all(|(_, ps)| ps.is_some_and(|ps| self.off_prism(&ps, size)))
+    }
+
+    /// Whether the box of these corners is off the prism.
+    fn off_prism(&self, ps: &[Point3; 8], size: &Size) -> bool {
+        let reach = self.reach(size);
+        let deep = match self.own {
+            Some(_) => reach.setback.max(size.scale().mm()),
+            None => reach.setback,
+        };
+        let [y, z] = self.axes;
+        let x = y.cross(z);
+        let ps = ps.map(|p| p - self.at);
+        let apart = |d: Vec3, lo: f64, hi: f64| {
+            ps.iter().all(|p| p.dot(d) < lo) || ps.iter().all(|p| p.dot(d) > hi)
+        };
+        apart(x, -reach.half, reach.half)
+            || apart(y, -reach.far, reach.near.x)
+            || apart(z, -deep, reach.top)
+    }
+
+    /// Whether the box of these corners is clear of the prism and, where `F`'s own rim is picked, of
+    /// all that [`Self::own_band`] takes.
+    fn clear(&self, ps: &[Point3; 8], size: &Size, tol: f64) -> bool {
+        self.off_prism(ps, size)
+            && (self.own.is_none() || self.off_band(ps, size.scale().mm(), tol))
+    }
+
+    /// The corners of the boxes of the faces of the solids that are not in the stock.
+    fn others_of<'a>(&self, body: &'a Brep) -> impl Iterator<Item = Option<[Point3; 8]>> + use<'a> {
+        let stock = self.stock.clone();
+        body.faces()
+            .filter(move |f| {
+                let on = FaceSide::BOTH.map(|s| f.shell(s).region());
+                on.iter().any(|r| r.is_solid()) && !on.iter().any(|r| stock.contains(&r.id()))
+            })
+            .map(|f| f.bounding_box().map(corners))
+    }
+
+    /// The section of what the band of `F`'s own rim takes, of the chamfer `d`, in `x` from the
+    /// wall's axis and `y` out of `F`: the feet's chord run on past both, its end over `F` first,
+    /// then its end under the wall's foot, and round the edge outside the wall and over `F`.
+    fn own_section(&self, d: f64) -> [Point2; 4] {
+        let Wall { radius, k, .. } = self.wall;
+        let a = (1.0 + k * k).sqrt();
+        let (on_flat, on_wall) = (
+            Point2::new(radius - d, 0.0),
+            Point2::new(radius + d * k / a, -d / a),
+        );
+        let chord = on_wall - on_flat;
+        let past = PAST.min(0.5 * on_flat.x / chord.x);
+        let (inner, outer) = (on_flat - chord * past, on_wall + chord * PAST);
+        let wide = outer.x.max(radius) + d;
+        [
+            inner,
+            outer,
+            Point2::new(wide, outer.y),
+            Point2::new(wide, inner.y),
+        ]
+    }
+
+    /// A face of the solid, none of the bands' own, that is not proved clear of all that
+    /// [`Self::own_band`] takes.
+    fn beside(&self, body: &Brep, d: f64, tol: f64) -> Option<FaceId> {
+        self.others(body)
+            .find(|(_, ps)| !ps.is_some_and(|ps| self.off_band(&ps, d, tol)))
+            .map(|(f, _)| f)
+    }
+
+    /// Whether the box of these corners is clear of all that [`Self::own_band`] takes: over, under,
+    /// outside or within the turned section.
+    fn off_band(&self, ps: &[Point3; 8], d: f64, tol: f64) -> bool {
+        let [inner, outer, wide, _] = self.own_section(d);
+        let out = self.axes[1];
+        let ps = ps.map(|p| {
+            let v = p - self.wall.at;
+            let z = v.dot(out);
+            (v - out * z, z)
+        });
+        let highest = ps.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+        if highest < outer.y - tol || ps.iter().all(|p| p.1 > inner.y + tol) {
+            return true;
+        }
+        // beyond a plane along the axis, outside the turned section
+        let sum = ps.iter().fold(Vec3::ZERO, |s, p| s + p.0);
+        if let Some(way) = sum.normalized() {
+            let way = Vec3::from(way);
+            if ps.iter().all(|p| p.0.dot(way) > wide.x + tol) {
+                return true;
+            }
+        }
+        // nearer the axis than the chord, which stands nearest at the box's highest place
+        let at = highest.min(inner.y);
+        let chord = inner.x + (inner.y - at) * (outer.x - inner.x) / (inner.y - outer.y);
+        ps.iter().all(|p| p.0.length() < chord - tol)
+    }
+
+    /// What the band of `F`'s own rim takes, turned about the wall's axis, its face on the band and
+    /// the band's definition: the blend of the whole rim of the post under `F`.
+    fn own_band(
+        &self,
+        ask: &BlendAsk,
+        cx: &mut Cx<'_>,
+    ) -> Result<(Brep, FaceId, Option<MadeBlend>), InsertError> {
+        let make = |e| self.refuse(KeepError::Make(e));
+        let d = ask.size.scale().mm();
+        let Wall {
+            at: centre,
+            radius,
+            k,
+            seam,
+            ..
+        } = self.wall;
+        let out = self.axes[1];
+        let up = Frame::new(centre, out, seam).ok_or(InsertError::Full)?;
+        let radial = Vec3::from(up.x());
+        let turns = self.own_section(d);
+        let sides = (0..4)
+            .filter_map(|i| Some(Segment::line(*turns.get(i)?, *turns.get((i + 1) % 4)?)))
+            .collect();
+        let region =
+            Region::new(sides, Vec::new(), cx.doc.resolution()).map_err(|e| make(e.into()))?;
+        let half = Frame::new(centre, radial.cross(out), radial).ok_or(InsertError::Full)?;
+        let turned = revolve(&region, &half, Turn::Full, cx).map_err(make)?;
+        let Some(&scx_make::Wall::Face(face)) = turned.faces.walls.first().and_then(|w| w.first())
+        else {
+            return Err(InsertError::Full);
+        };
+        // the post under F, its narrow end on F
+        let deep = 2.0 * d;
+        let foot = Frame::new(centre - out * deep, out, seam).ok_or(InsertError::Full)?;
+        let post = if k == 0.0 {
+            scx_make::cylinder(&foot, Length::from_mm(radius), Length::from_mm(deep), cx)
+                .map_err(make)?
+                .body
+        } else {
+            let radii = [radius + k * deep, radius].map(Length::from_mm);
+            scx_make::cone(&foot, radii, Length::from_mm(deep), cx)
+                .map_err(make)?
+                .body
+        };
+        let top = |e: &scx_brep::Edge<'_>| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                matches!(curve, Curve::Circle(_))
+                    && (curve.point(interval.mid()) - centre).dot(out).abs() < 0.5 * deep
+            }
+            EdgeShape::Collapsed => false,
+        };
+        let alone = BlendAsk {
+            edges: post.edges().filter(top).map(scx_brep::Edge::id).collect(),
+            size: ask.size.clone(),
+            section: ask.section,
+        };
+        let made = blend_step(&post, &[alone], &BlendOptions::default(), cx)?.made;
+        Ok((turned.body, face, made.first().map(|m| m.blend.clone())))
     }
 
     fn refuse(&self, cause: KeepError) -> InsertError {
@@ -814,13 +1123,86 @@ impl WholeRim {
     }
 }
 
-/// The blend of `body` with the whole rim's band (module docs).
+/// The blend of `body` with the whole rim's band (module docs): of the body as it is or, where
+/// another solid stands in the way, of the picked post's solid alone, the others joined to it as
+/// they are.
+///
+/// # Errors
+///
+/// Those of [`ring_alone`], and [`InsertError::WholeRim`] where the others are not set aside or
+/// joined back, or something of the body is on neither side ([`KeepError::Loose`]).
+// perf: PF8677: with another solid in the way, two parts and one Boolean more than the post alone
+pub(crate) fn ring(
+    body: &Brep,
+    asks: &[BlendAsk],
+    found: &WholeRim,
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    if !found.aside {
+        return ring_alone(body, asks, found, opts, cx);
+    }
+    let others: Vec<RegionId> = body.lumps().filter(|r| !found.stock.contains(r)).collect();
+    let own: Vec<RegionId> = found.stock.iter().copied().collect();
+    let aside = |e: scx_brep::PartError| found.refuse(KeepError::Others(e.kind()));
+    let (post, apart) = body.part(&own, cx.doc).map_err(aside)?;
+    let (rest, _) = body.part(&others, cx.doc).map_err(aside)?;
+    // a part keeps what bounds its solids: all else would go with no word
+    let carried = body
+        .faces()
+        .all(|f| post.face(f.id()).is_some() || rest.face(f.id()).is_some())
+        && body
+            .edges()
+            .all(|e| post.edge(e.id()).is_some() || rest.edge(e.id()).is_some())
+        && body
+            .vertices()
+            .all(|v| post.vertex(v.id()).is_some() || rest.vertex(v.id()).is_some());
+    if !carried {
+        return Err(found.refuse(KeepError::Loose));
+    }
+    // what the body left out before is on the post's list: the join adds its operands' lists
+    let mut rest = rest.edit();
+    rest.retain_removed(|_| false);
+    let (rest, _) = rest
+        .finish(cx.doc)
+        .map_err(crate::pole_fault::unfinished(cx.doc.resolution()))?;
+    let Blended {
+        done,
+        mut made,
+        mut corners,
+    } = ring_alone(&post, asks, found, opts, cx)?;
+    let joined = boolean(&done.body, &rest, BooleanOp::Union, cx)
+        .map_err(|e| found.refuse(KeepError::Boolean(e)))?;
+    let work = done.report.work + joined.report.work;
+    // the join's changes of the post alone: a face of the others is no piece of a made one
+    let own = operand_origins(joined.changes.clone(), |_| vec![Origin::Free]);
+    carry_made(&mut made, &mut corners, &own, &joined.body);
+    // the others left with the part and come back from the join, whose operand keeps their ids
+    let changes =
+        apart
+            .then(done.changes, &done.body, |o| o)
+            .then(joined.changes, &joined.body, |o| o);
+    let changes = operand_origins(changes, |x| match x {
+        Entity::Face(f) => vec![Origin::Face(f)],
+        Entity::Edge(e) => vec![Origin::Edge(e)],
+        Entity::Vertex(v) => vec![Origin::Vertex(v)],
+        _ => vec![Origin::Free],
+    });
+    let report = reported(&joined.body, work);
+    Ok(Blended::new(
+        Done::new(joined.body, changes, report),
+        made,
+        corners,
+    ))
+}
+
+/// [`ring`] of a body of one solid.
 ///
 /// # Errors
 ///
 /// [`InsertError::WholeRim`] where a step does not finish, and [`blend_step`]'s errors of the
 /// body run on over the flat end face.
-pub(crate) fn ring(
+fn ring_alone(
     body: &Brep,
     asks: &[BlendAsk],
     found: &WholeRim,
@@ -833,7 +1215,8 @@ pub(crate) fn ring(
     let reach = found.reach(&ask.size);
     let free = |c| operand_origins(c, |_| vec![Origin::Free]);
     // perf: PF7156: a cap and its union, the ring's blend and one cut, where the corners refused
-    // before; where the crease is picked, its band alone on a wedge and a second cut too
+    // before; where the crease is picked, its band alone on a wedge and a second cut too, and the same for
+    // F's own rim on a post
     let cap = found.cap(&reach, cx)?;
     let open = boolean(body, &cap, BooleanOp::Union, cx).map_err(failed)?;
     let mut work = open.report.work;
@@ -861,8 +1244,9 @@ pub(crate) fn ring(
     let Blended {
         done,
         mut made,
-        mut fills,
-    } = blend_step(&whole_body, &[whole], opts, cx).map_err(|e| found.off_planes(e))?;
+        corners,
+    } = crate::insert::step_within(&whole_body, &[whole], opts, cx)
+        .map_err(|e| found.off_planes(e))?;
     work += done.report.work;
     for m in &mut made {
         if !found.rim.contains(&m.edge) {
@@ -889,14 +1273,27 @@ pub(crate) fn ring(
         Entity::Face(f) if f == flat => vec![Origin::Face(found.end)],
         _ => vec![Origin::Free],
     });
-    carry_made(&mut made, &mut fills, &mapped, &cut.body);
+    let mut corners = crate::made_corner::traced(corners, &opened);
+    carry_made(&mut made, &mut corners, &mapped, &cut.body);
     let mut changes = opened
         .then(done.changes, &done.body, |o| o)
         .then(mapped, &cut.body, |o| o);
     let mut at = cut.body;
+    // the picked bands the ring does not hold: each stands for its edges, as their own blend
+    // names it
+    let mut bands = Vec::with_capacity(2);
     if let Some(crease_ask) = crease_ask {
-        let (sliver, face, blend) = found.sliver(ask, &reach, cx)?;
-        let cut = boolean(&at, &sliver, BooleanOp::Subtract, cx).map_err(failed)?;
+        bands.push((
+            found.sliver(ask, &reach, cx)?,
+            vec![found.crease],
+            crease_ask,
+        ));
+    }
+    if let Some((own, own_ask)) = &found.own {
+        bands.push((found.own_band(ask, cx)?, own.clone(), *own_ask));
+    }
+    for ((tool, face, blend), stands_for, band_ask) in bands {
+        let cut = boolean(&at, &tool, BooleanOp::Subtract, cx).map_err(failed)?;
         work += cut.report.work;
         let from = Origin::Operand(Operand::from_raw(1), Entity::Face(face));
         let chain = made.iter().map(|m| m.chain + 1).max().unwrap_or(0);
@@ -908,18 +1305,18 @@ pub(crate) fn ring(
             .filter(|(p, os)| cut.body.face(*p).is_some() && os.contains(from))
             .map(|(p, _)| *p)
             .collect();
-        // the band stands for the crease, as the crease's own blend names it
         let mapped = operand_origins(cut.changes, |e| match e {
-            Entity::Face(f) if f == face => vec![Origin::Edge(found.crease)],
+            Entity::Face(f) if f == face => stands_for.iter().map(|e| Origin::Edge(*e)).collect(),
             _ => vec![Origin::Free],
         });
-        carry_made(&mut made, &mut fills, &mapped, &cut.body);
+        carry_made(&mut made, &mut corners, &mapped, &cut.body);
+        let edge = *stands_for.first().ok_or(InsertError::Full)?;
         for (face, blend) in band.into_iter().filter_map(|f| Some((f, blend.clone()?))) {
             made.push(MadeFace {
                 face,
-                edge: found.crease,
+                edge,
                 chain,
-                ask: crease_ask,
+                ask: band_ask,
                 blend,
             });
         }
@@ -927,7 +1324,7 @@ pub(crate) fn ring(
         at = cut.body;
     }
     let report = reported(&at, work);
-    Ok(Blended::new(Done::new(at, changes, report), made, fills))
+    Ok(Blended::new(Done::new(at, changes, report), made, corners))
 }
 
 /// `body` with each vertex of `parted` that ends two edges only taken out, the two joined into

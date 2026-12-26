@@ -477,6 +477,55 @@ pub(crate) fn continues_straight(a: &Segment, b: &Segment) -> bool {
         && (u.x * v.y - u.y * v.x).abs() <= STRAIGHT_ON * lu * lv
 }
 
+/// Clears those of `joins` (in loop order) that would carry a run of lines on past the one line it
+/// becomes: the line from the run's first start to its last end passes every joint inside it
+/// within `zone`. Neighbours straight to [`STRAIGHT_ON`] can turn the same way all along a run,
+/// and the line made of 129 of them then misses the middle ones by more than that (PF8291); the
+/// pin holds each only to the one before it. A run with a piece that is no line is left: its wall
+/// is made of the pieces themselves.
+///
+/// Along the first line, a joint `s` on and `t` across lets the line's slope be from
+/// `(t - zone) / s` to `(t + zone) / s`; the slopes all the joints let are kept as the run goes.
+pub(crate) fn hold_straight(joins: &mut [bool], segments: &[Segment], zone: f64) {
+    for run in runs_of(joins, segments.len()) {
+        let lines: Option<Vec<(usize, Point2, Point2)>> = run
+            .iter()
+            .map(|&i| match segments.get(i) {
+                Some(&Segment::Line { start, end }) => Some((i, start, end)),
+                _ => None,
+            })
+            .collect();
+        let mut lines = lines.unwrap_or_default().into_iter();
+        let Some((_, mut from, mut to)) = lines.next() else {
+            continue;
+        };
+        let mut slopes = [f64::NEG_INFINITY, f64::INFINITY];
+        for (i, joint, end) in lines {
+            let u = to - from;
+            let long = u.length();
+            let off = |p: Point2| {
+                let w = p - from;
+                [
+                    (u.x * w.x + u.y * w.y) / long,
+                    (u.x * w.y - u.y * w.x) / long,
+                ]
+            };
+            let ([s, t], [far, across]) = (off(joint), off(end));
+            let held = [slopes[0].max((t - zone) / s), slopes[1].min((t + zone) / s)];
+            let slope = across / far;
+            if s > 0.0 && far > s && held[0] <= slope && slope <= held[1] {
+                slopes = held;
+                continue;
+            }
+            if let Some(j) = joins.get_mut(i) {
+                *j = false;
+            }
+            (from, to) = (joint, end);
+            slopes = [f64::NEG_INFINITY, f64::INFINITY];
+        }
+    }
+}
+
 /// Whether lines that carry on straight join ([`cut_where_pin_parts`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lines {
@@ -504,8 +553,9 @@ fn straight_span(before: &Segment, here: &Segment) -> bool {
 
 /// `joins` (in loop order) kept only where the pin's extrusion keeps one wall across the
 /// joint (`kernel-solidcore`'s `whole_side_pieces`, then `p3::sweeps::joined_free_form`): two
-/// lines that carry on straight ([`continues_straight`]), which the run's wall sweeps as the
-/// one line they are, into one plane (only for [`Lines::Merge`]); two free-form pieces of one degree
+/// lines that carry on straight ([`continues_straight`]), as far as one line follows them
+/// ([`hold_straight`]), which the run's wall sweeps as that line, into one plane (only for
+/// [`Lines::Merge`]); two free-form pieces of one degree
 /// ([`one_curve_kinds`]), or a spline's straight span and its neighbour ([`straight_span`]),
 /// where one wall goes on across the joint ([`scx_planar::one_wall_across`]). Every other
 /// joint is cut, so a line keeps its plane and an arc its cylinder, also between arcs of one
@@ -537,6 +587,9 @@ pub(crate) fn cut_where_pin_parts(
         *joined = (lines == Lines::Merge && continues_straight(before, here))
             || ((one_curve_kinds(before, here) || straight_span(before, here))
                 && scx_planar::one_wall_across(before, here, zone));
+    }
+    if lines == Lines::Merge {
+        hold_straight(joins, segments, zone);
     }
 }
 
@@ -1138,14 +1191,16 @@ fn ring_plan<'s>(
     if !closed && let Some(first) = joins.first_mut() {
         *first = false;
     }
-    let zone = doc.resolution().zone().mm();
-    cut_where_pin_parts(&mut joins, segments, zone, lines, cuts);
+    let mut cuts = cuts.to_vec();
+    cuts.resize(segments.len(), false);
     // a pinch's vertex starts a run: its upright is shared with the other loops there
-    for (j, s) in joins.iter_mut().zip(segments) {
+    for ((j, c), s) in joins.iter_mut().zip(&mut cuts).zip(segments) {
         if pins.is(s.start()) {
-            *j = false;
+            (*j, *c) = (false, false);
         }
     }
+    let zone = doc.resolution().zone().mm();
+    cut_where_pin_parts(&mut joins, segments, zone, lines, &cuts);
     // Each run of arcs of one circle as its one arc or whole circle, by the run's first
     // segment (`Arcs::Join`). The pin cuts no arc joint above, so these runs meet no other.
     let mut arc_runs: Vec<Option<Segment>> = vec![None; segments.len()];

@@ -1,7 +1,8 @@
 1207-fillet-straight-edge-ending-on-boss#3 built sampled pin=built owed=TraceMargin
+14283-chamfer-tangent-bore-edges#3 built sampled pin=built owed=PinRetry differs=1e-3
 14755-round-between-cone-and-plane-chamfers#0 built sampled pin=built owed=EndBallGrown
-15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 built sampled pin=built owed=BandCutSections differs=1e-4
-15505-chamfer-end-cap-on-one-cylinder-face#3 built sampled pin=built owed=BandCutSections differs=1e-4
+15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 built sampled pin=built owed=BandCutSections
+15505-chamfer-end-cap-on-one-cylinder-face#3 built sampled pin=built owed=BandCutSections
 18823-chamfer-slot-wall-edge-running-on-into-a-round#3 built sampled pin=built owed=BandCutSections differs=1e-4
 21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2#2 unsupported - pin=refused BL16: blend_unrolled NotLine
 24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc#5 built sampled pin=built owed=NurbsEdgeFoot
@@ -33,4 +34,4 @@ report-peg-concave-round-then-front-round-r2#3 built sampled pin=built owed=EndB
 report-round-branch-tube-under-flange-ledge#20 built sampled pin=built owed=RailMeetings
 report-round-inside-corner-ending-on-coves#13 built sampled pin=built owed=TraceMargin
 report-round-wider-than-a-round-the-edge-ends-on#5 built sampled pin=built owed=TraceMargin
-t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1 unsupported - pin=built geom_joint_past_rail
+t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1 failed - pin=built blend_corner_solve

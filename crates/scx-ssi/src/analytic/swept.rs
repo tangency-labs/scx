@@ -60,7 +60,10 @@
 //!   is, a higher derivative's zero no more than a small depth (t2 1267N), and the sample
 //!   stands; so it does where the extremum is shallower than the sample. Where the
 //!   parameter's own steps are wider than the resolution there, the form is left. The surfaces
-//!   part there by no more than the tolerance. Contact: `Tangent`.
+//!   part there by no more than the tolerance. Contact: `Tangent`. Where the run passes the
+//!   other surface and comes back (a cylinder), the two rulings it crosses at stand beside the
+//!   tangent one, and are the answer where the extents keep some of them and not of it ([`lost`],
+//!   row PF8112).
 //! - **A run that reaches an end of the window** is a crossing only when `d` at that end is
 //!   clearly (past `w`) on the side opposite the run's other neighbour; otherwise it is one
 //!   ruling at its deepest point, a crossing (`Transversal`) where the normals there stand
@@ -114,10 +117,10 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Cylinder, Plane, Surface, net_revolution};
 
-use super::clip::{Axes, Clip, Part, Raw, Shape};
+use super::clip::{Axes, Clip, Over, Part, Raw, Shape};
 use super::extruded::parallel::fine::Fine;
 use super::section::Order;
-use super::{Contact, Intersection, IntersectionCurve, IntersectionPoint, TANGENT_SINE};
+use super::{Beyond, Contact, Intersection, IntersectionCurve, IntersectionPoint, TANGENT_SINE};
 use crate::one_place;
 
 /// The relative rounding allowed each bound's terms, as [`super::extruded`]'s.
@@ -151,6 +154,9 @@ struct Ruling {
     at: f64,
     contact: Contact,
     run: [f64; 2],
+    /// A tangent ruling's run that passes the other surface and comes back: the two crossings,
+    /// against a cylinder. Against a plane one ruling stands for all of its run ([`one_each`]).
+    passes: Option<[(f64, Contact); 2]>,
 }
 
 fn pt(p: [f64; 3]) -> Point3 {
@@ -434,13 +440,21 @@ pub(super) fn cylinder(
     n: &NurbsSurface<3>,
     ne: &Extent2d,
     (s, c): (&Surface, &Cylinder),
-    ce: &Extent2d,
+    (ce, beyond): (&Extent2d, Beyond<'_>),
     tol: f64,
     res: f64,
     nurbs_first: bool,
 ) -> Option<Intersection> {
     let part = Part::of(s, ce)?;
-    meet(n, ne, Other::Cylinder(c), part, tol, res, nurbs_first)
+    meet(
+        n,
+        ne,
+        Other::Cylinder(c),
+        (part, beyond),
+        tol,
+        res,
+        nurbs_first,
+    )
 }
 
 /// The NURBS net `n` (the surface `ns`) over `ne`, proved a revolution
@@ -606,6 +620,7 @@ pub(super) fn plane(
 ) -> Option<Intersection> {
     let part = Part::plane(plane, pe);
     let first = order == Order::PlaneSecond;
+    let part = (part, Beyond::default());
     meet(n, ne, Other::Plane(plane), part, tol, res, first)
 }
 
@@ -628,7 +643,7 @@ fn meet(
     n: &NurbsSurface<3>,
     ne: &Extent2d,
     other: Other<'_>,
-    part: Part<'_>,
+    (part, beyond): (Part<'_>, Beyond<'_>),
     tol: f64,
     res: f64,
     nurbs_first: bool,
@@ -669,15 +684,9 @@ fn meet(
     let mut curves = Vec::new();
     let mut points = Vec::new();
     let clip = Clip::new(part, part, tol);
-    // A closed profile (its ends one point) finds a root at its seam from both ends: one
-    // ruling.
-    let mut seen: Vec<Point3> = Vec::new();
-    for (p, contact) in rulings {
+    // The ruling at the profile's `p`: its point and its spans inside both extents.
+    let cut_to = |clip: &Clip<'_>, p: f64| -> Option<(Point3, Vec<[f64; 2]>)> {
         let o = pt(sw.profile.point(p, Approach::Above).ok()?);
-        if seen.iter().any(|&q| (q - o).length() <= tol) {
-            continue;
-        }
-        seen.push(o);
         let mut cuts = vec![l0, l1];
         for (wv, c) in clip.sides() {
             let along = wv.dot(sw.e);
@@ -701,6 +710,54 @@ fn meet(
                 _ => spans.push([t0, t1]),
             }
         }
+        Some((o, spans))
+    };
+    let mut read = Vec::new();
+    for mut ruling in rulings {
+        // A tangent ruling's run is proved within the tolerance all along: a touch to that caller.
+        if beyond.is_untold() {
+            ruling.passes = None;
+        }
+        let (o, spans) = cut_to(&clip, ruling.at)?;
+        // What the faces hold of the tangent ruling, over the other face's seams too.
+        let mut on = Vec::new();
+        if ruling.passes.is_some() {
+            for &run in &spans {
+                on.extend(beyond.held(None, (o, sw.e), run));
+            }
+            for (i, part) in Over::of(beyond.0[1]).parts() {
+                for run in cut_to(&Clip::new(part, part, tol), ruling.at)?.1 {
+                    on.extend(beyond.held(Some(i), (o, sw.e), run));
+                }
+            }
+        }
+        let mut beside = Vec::new();
+        let mut gone = false;
+        for (p, contact) in ruling.passes.into_iter().flatten() {
+            let (q, runs) = cut_to(&clip, p)?;
+            let apart = (q - o).length();
+            // Past a face's rim there is nothing to lose.
+            let mut on = on.clone();
+            for &run in &spans {
+                on.extend(beyond.clear((o, sw.e), run, apart + tol));
+            }
+            gone |= lost(apart, &on, &runs, tol);
+            beside.push((p, contact, q, runs));
+        }
+        if gone {
+            read.extend(beside);
+        } else {
+            read.push((ruling.at, ruling.contact, o, spans));
+        }
+    }
+    // A closed profile (its ends one point) finds a root at its seam from both ends: one
+    // ruling.
+    let mut seen: Vec<Point3> = Vec::new();
+    for (p, contact, o, spans) in read {
+        if seen.iter().any(|&q| (q - o).length() <= tol) {
+            continue;
+        }
+        seen.push(o);
         for [t0, t1] in spans {
             let at = o + sw.e * (0.5 * (t0 + t1));
             if t1 - t0 <= tol {
@@ -729,6 +786,26 @@ fn meet(
         }
     }
     Some(Intersection::pieces(curves, points))
+}
+
+/// Whether a tangent ruling the extents leave `kept` of loses some of a crossing `apart` from it
+/// along one sweep, of which they leave `runs`: one that is not the same line and has a place more
+/// than `tol` past every run kept (row PF8112).
+pub(super) fn lost(apart: f64, kept: &[[f64; 2]], runs: &[[f64; 2]], tol: f64) -> bool {
+    apart > tol && !runs.iter().all(|&run| covers(kept.to_vec(), run, tol))
+}
+
+/// Whether every place of `run` is within `tol` of one of the runs `over`.
+pub(super) fn covers(mut over: Vec<[f64; 2]>, [from, to]: [f64; 2], tol: f64) -> bool {
+    over.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut upto = None;
+    for [lo, hi] in over {
+        let at = upto.unwrap_or(from);
+        if lo - tol <= at && at <= hi + tol {
+            upto = Some(hi + tol);
+        }
+    }
+    upto.is_some_and(|at| at >= to)
 }
 
 /// The side a derivative of the profile is read from at `p` in the window `[p0, p1]`: from
@@ -928,20 +1005,21 @@ fn one_each(
     curve: &NurbsCurve<3>,
     shift: Vec3,
     other: Other<'_>,
-    found: Vec<Ruling>,
+    mut found: Vec<Ruling>,
     close: f64,
     tol: f64,
-) -> Option<Vec<(f64, Contact)>> {
+) -> Option<Vec<Ruling>> {
     if let Other::Plane(k) = other
         && !found.is_empty()
     {
         let f = k.frame();
         let fine = Fine::new(curve, f.origin() - shift, *f.z())?;
-        for r in &found {
+        for r in &mut found {
             one_meeting(curve, &fine, r, close, tol).then_some(())?;
+            r.passes = None;
         }
     }
-    Some(found.into_iter().map(|r| (r.at, r.contact)).collect())
+    Some(found)
 }
 
 /// Whether all of the run of `r` not proved off the plane is within `tol` of its ruling.
@@ -1148,13 +1226,24 @@ fn rulings(
             _ => return None,
         };
         let run = [a, b];
+        let mut passes = None;
         let (at, contact) = if let Some((a, b)) = crossing {
             crossing_at(a, b)?
         } else {
+            // Clear of one side at both its ends, on the other between them.
+            let band = pieces.get(start..i)?;
+            if let (Some(from), Some(to)) = (clearly(a), clearly(b))
+                && from == to
+            {
+                let m = farthest(band, f, !from)?;
+                if clearly(m) == Some(!from) {
+                    passes = Some([crossing_at(a, m)?, crossing_at(m, b)?]);
+                }
+            }
             // Every point of the run is a contact within the tolerance; the ruling is placed
             // at the touch, the extremum of `d` beside the deepest of the run's samples.
             let positive = left.or(right)?;
-            let q = touch_at(deepest(pieces.get(start..i)?, f, positive)?, positive)?;
+            let q = touch_at(deepest(band, f, positive)?, positive)?;
             // A run at the window's end the surfaces cross at with their normals apart (past
             // the tangent angle, read from inside the window) is a crossing there, on the end
             // (row `PF5879`: an offset cubic starting square to the floor's offset, met at its
@@ -1165,7 +1254,12 @@ fn rulings(
                 (q, Contact::Tangent)
             }
         };
-        out.push(Ruling { at, contact, run });
+        out.push(Ruling {
+            at,
+            contact,
+            run,
+            passes,
+        });
     }
     Some(out)
 }
@@ -1260,6 +1354,46 @@ fn deepest(
     let p = *at.get(i)?;
     let beside = |k: Option<usize>| k.and_then(|k| at.get(k)).copied().unwrap_or(p);
     Some([beside(i.checked_sub(1)), p, beside(i.checked_add(1))])
+}
+
+/// Where `f` is farthest to one side over the run: from the farthest of its piece ends and
+/// middles, narrowed between that one's neighbours. A dip that starts and ends between two of them
+/// is found where `f` turns once there, as beside a tangent ruling it does. That is not proved
+/// (PF8379): where a dip is missed the tangent ruling stands, and an `Empty` that rests on it is a
+/// sampled answer, no proof that the faces do not meet.
+fn farthest(
+    run: &[([f64; 2], Class)],
+    f: &dyn Fn(f64) -> Option<f64>,
+    positive: bool,
+) -> Option<f64> {
+    let up = |p: f64| f(p).map(|d| if positive { d } else { -d });
+    let mut at = Vec::with_capacity(2 * run.len() + 1);
+    at.extend(run.first().map(|&([a, _], _)| a));
+    for &([a, b], _) in run {
+        at.extend([0.5 * (a + b), b]);
+    }
+    let mut best: Option<(usize, f64, f64)> = None;
+    for (i, &p) in at.iter().enumerate() {
+        let d = up(p)?;
+        if best.is_none_or(|(_, _, bd)| d > bd) {
+            best = Some((i, p, d));
+        }
+    }
+    let (i, at_best, _) = best?;
+    let beside = |j: Option<usize>| j.and_then(|j| at.get(j)).copied().unwrap_or(at_best);
+    let (mut a, mut b) = (beside(i.checked_sub(1)), beside(i.checked_add(1)));
+    for _ in 0..BISECTIONS {
+        let (x, y) = (a + (b - a) / 3.0, b - (b - a) / 3.0);
+        if !(a < x && x < y && y < b) {
+            break;
+        }
+        if up(x)? < up(y)? {
+            a = x;
+        } else {
+            b = y;
+        }
+    }
+    Some(0.5 * (a + b))
 }
 
 mod pair;

@@ -24,6 +24,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{Built, ClosedModels, ReadOptions, SolidOrSheet, import};
 
+#[path = "closed_surfaces/sides.rs"]
+mod sides;
+
 fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
     let mut scratch = Scratch::default();

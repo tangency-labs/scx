@@ -396,6 +396,101 @@ fn a_face_on_a_nurbs_surface_is_unsettled() {
     );
 }
 
+/// A wedge 5 high over `(0, 0)`, `(6, 0)`, `(0, 6)`, its slanted wall held as a NURBS surface.
+fn net_wedge() -> Brep {
+    let corners = [(0.0, 0.0), (6.0, 0.0), (0.0, 6.0)].map(|(x, y)| Point2::new(x, y));
+    let outline = (0..3)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 3]))
+        .collect();
+    let region = Region::new(outline, Vec::new(), doc().resolution()).unwrap();
+    let wedge = extrude(
+        &region,
+        &at(0.0, 0.0, 0.0),
+        Span::new(mm(0.0), mm(5.0)),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let slant = wedge
+        .faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let z = p.frame().z().as_vec();
+                z.x.abs() > 0.5 && z.y.abs() > 0.5
+            }
+            _ => false,
+        })
+        .unwrap();
+    let image = slant.surface().to_nurbs(&slant.uv_box().unwrap()).unwrap();
+    let slant = slant.id();
+    let mut draft = wedge.edit();
+    draft
+        .edit_face(slant, |r| r.surface = Surface::Nurbs(Arc::new(image)))
+        .unwrap();
+    draft.finish(&doc()).unwrap().0
+}
+
+/// A wedge's slanted wall held as a NURBS surface, and a box whose upright edge stands before
+/// it, inside the wall's box: apart from it the pair is not flush, though no closed form reads
+/// the surface; with the edge on the wall it stays unsettled.
+#[test]
+fn a_nurbs_face_proved_apart_from_a_face_in_its_box_is_not_flush() {
+    let wedge = net_wedge();
+    // the wall is x + y = 6: the box's edge at (c, c) is (2 c - 6) / sqrt(2) before it
+    for (c, apart) in [(3.05, true), (3.0, false)] {
+        let post = boxed([c, c, 1.0], [2.0, 2.0, 3.0]);
+        let f = flush_contact(&wedge, &post, &mut budget(), &Stop::new()).unwrap();
+        assert!(f.flush.is_empty(), "{c}: {f:?}");
+        assert_eq!(f.unsettled.is_empty(), apart, "{c}: {f:?}");
+    }
+}
+
+/// The same wall and boxes that near it at one point, a corner turned toward it: on the wall or
+/// nearer it than the coincidence the pair stays unsettled, past the coincidence it is not flush.
+/// Under a budget too small for the search, or a set stop, the call ends with that, and never
+/// with the pair left out.
+#[test]
+fn a_corner_near_a_nurbs_face_is_settled_only_past_the_coincidence() {
+    let wedge = net_wedge();
+    let coin = doc().resolution().zone().mm();
+    let n = Vec3::new(1.0, 1.0, 0.0);
+    let n = n * (1.0 / n.length());
+    // the box's diagonal along the wall's normal, its nearest corner `gap` before the wall
+    let turned = |gap: f64| {
+        let foot = Point3::new(3.0, 3.0, 2.5) + n * gap;
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let side = n.cross(up);
+        let s = 1.0 / 3.0_f64.sqrt();
+        let (a, b) = (2.0 / 6.0_f64.sqrt(), 1.0 / 2.0_f64.sqrt());
+        let z = n * s + side * a;
+        let x = n * s - side * (0.5 * a) - up * b;
+        let f = Frame::new(foot, z, x).unwrap();
+        block(&f, [mm(1.0); 3], &doc()).unwrap().body
+    };
+    for (gap, clear) in [
+        (0.0, false),
+        (0.5 * coin, false),
+        (3.0 * coin, true),
+        (1e-3, true),
+        (0.2, true),
+    ] {
+        let f = flush_contact(&wedge, &turned(gap), &mut budget(), &Stop::new()).unwrap();
+        assert!(f.flush.is_empty(), "{gap}: {f:?}");
+        assert_eq!(f.unsettled.is_empty(), clear, "{gap}: {f:?}");
+    }
+    let near = turned(1e-3);
+    let mut spent = budget();
+    flush_contact(&wedge, &near, &mut spent, &Stop::new()).unwrap();
+    for limit in 0..spent.used() {
+        let got = flush_contact(&wedge, &near, &mut Budget::new(limit), &Stop::new());
+        assert_eq!(got.unwrap_err(), BodyqError::Exhausted { limit });
+    }
+    let stop = Stop::new();
+    stop.set();
+    let got = flush_contact(&wedge, &near, &mut budget(), &stop);
+    assert_eq!(got.unwrap_err(), BodyqError::Cancelled);
+}
+
 /// Pin #33702 (`issue_33609_flush_contact_requires_face_overlap`): faces on one plane turned
 /// over each other are flush only over a positive area. On a 10 mm cube's top: boxes 10 and
 /// 100 to the side, one touching along an edge and one at a corner, a box standing in a

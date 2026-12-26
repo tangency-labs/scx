@@ -56,7 +56,7 @@ use scx_num::math::PI;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_ssi::analytic::{self, Contact, Intersection};
+use scx_ssi::analytic::{Contact, Intersection};
 use scx_surface::{Aim, Closed, GapError, Short, Surface, curve_surface_gap, grown_to_hold};
 
 use super::{Corner, Halt, Item, Target};
@@ -322,7 +322,7 @@ fn touching(
         return Ok(false);
     };
     budget.charge(1).map_err(|_| Halt::Exhausted)?;
-    let met = analytic::intersect(w.surface(), &we, g.surface(), &ge, [reach; 2], res);
+    let met = super::over_faces(w.surface(), &we, g.surface(), &ge, [reach; 2], res);
     Ok(match met {
         Closed::Solved(Intersection::Pieces { curves, .. }) => {
             !curves.is_empty() && curves.iter().all(|c| c.contact == Contact::Tangent)

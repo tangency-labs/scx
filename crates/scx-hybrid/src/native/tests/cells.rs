@@ -455,3 +455,16 @@ fn an_unproved_meridian_keeps_only_the_whole_sphere_enclosure() -> Result<(), Er
     );
     Ok(())
 }
+
+#[test]
+fn cell_gap_includes_a_corner_outside_the_faces_own_boxes() -> Result<(), Error> {
+    for (x, second, record) in [(28e-6, 26e-6, None), (0.0075, 0.00503, Some(0.005))] {
+        let solid = pruned::loose_corner(x, second, record)?;
+        // The narrow cell misses the wall and the edge boxes. Its centre
+        // is the stored vertex, so even a tiny positive gap would be false.
+        let cell = cube([x, 2., 2.], 1e-6);
+        let range = report(&solid, cell)?.range;
+        assert!(range.lo <= 0. && range.hi >= 0., "{range:?}");
+    }
+    Ok(())
+}

@@ -24,7 +24,7 @@
 //   round + bosses + draft        23112.094   (the acid test's own stage 5)
 //   the same, vented              22816.784   (each bore takes pi (4 - 2.25) 10 + pi 4 1.5)
 
-describe("acid_2_spline_tray", "Acid test 2: a spline outline extruded, its top rounded, its side drafted outward, shelled 1.5 from below. Fails today: rounded with lean and wall, nurbs on (PF7836)");
+describe("acid_2_spline_tray", "Acid test 2: a spline outline extruded, its top rounded, its side drafted outward, shelled 1.5 from below.");
 
 let rounded = choice("rounded", "no", ["yes", "no"]);
 let bosses  = choice("bosses", "no", ["no", "yes"]);
@@ -66,8 +66,7 @@ if lean > 0.0 {
     show(out);
 }
 if wall > 0.0 {
-    // The round and the draft together build since PF7687. PF7836: with nurbs on scx refuses them here
-    // (offset_unsupported_join).
+    // The round and the draft together build since PF7687, with nurbs on since PF7836.
     out = shell(out, [[0.0, 0.0, 0.0]], wall);
     let truth = switch `${rounded} ${bosses} ${lean} ${wall}` {
         "no no 0.0 1.5" => 22028.963,

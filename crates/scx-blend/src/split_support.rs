@@ -451,13 +451,17 @@ pub(crate) fn blend_merged(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let Blended { done, made, fills } =
-        cx.metered(budget, |cx| blend_placed(&on.body, &on.asks, opts, cx))?;
+    let Blended {
+        done,
+        made,
+        corners,
+    } = cx.metered(budget, |cx| blend_placed(&on.body, &on.asks, opts, cx))?;
     let report = reported(&done.body, budget.used());
+    let corners = crate::made_corner::traced(corners, &on.changes);
     let changes = on.changes.then(done.changes, &done.body, |o| o);
     Ok(Blended::new(
         Done::new(done.body, changes, report),
         made,
-        fills,
+        corners,
     ))
 }

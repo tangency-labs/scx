@@ -14,14 +14,15 @@
 // `Writer::add_complex` (now `Instance::complex` passed to `Writer::add`) build a
 // `DataSection` of `Instance` values, `Writer::finish` in place of `Writer::data` and
 // `Writer::file`; the shared-instance map hashes with `FixedState` (was the seeded default).
-// `write`, `write_into`, `instance`, `record`, `checked`, `section` and `raw` are new: the
-// whole exchange is written, every section and HEADER record as read.
+// `write`, `write_into`, `instance`, `entity`, `record`, `checked`, `section` and `raw` are new:
+// the whole exchange is written, every section and HEADER record as read.
 // `Writer::len` and `Writer::is_empty` count the instances added; `Writer::next_id`,
-// `Writer::get` and `at` are new.
+// `Writer::get` and `at` are new. An entity's short name is refused (scx#292): it reads back long.
 //! Writing an exchange structure (ISO 10303-21:2016 §5 to §11).
 //!
 //! What [`write`] gives reads back as the same [`Exchange`]: `parse(write(x)) == x` for
-//! every exchange `write` accepts. One record or instance per line.
+//! every exchange `write` accepts and the parser's default limits of size and count
+//! ([`Limits`](crate::parse::Limits)) take. One record or instance per line.
 
 use std::collections::HashMap;
 
@@ -45,8 +46,24 @@ fn checked(name: &str, o: &mut String) -> Result<(), Unwritable> {
     Ok(())
 }
 
-fn param(p: &Param, o: &mut String) -> Result<(), Unwritable> {
+/// The bytes a parameter takes at least in a text of [`write`]: what solidcore's reader asks. The
+/// parser here reads any that follows the grammar.
+const BYTES_PER_PARAM: usize = 4;
+
+/// How the parameters are laid out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    /// With nothing between them but the commas.
+    Close,
+    /// With blanks after each that is shorter than [`BYTES_PER_PARAM`].
+    Wide,
+}
+
+/// Writes `p` and says how many parameters it is, as the parser counts them: itself and all in it.
+fn param(p: &Param, how: Layout, o: &mut String) -> Result<usize, Unwritable> {
     use core::fmt::Write as _;
+    let start = o.len();
+    let mut count = 1;
     match p {
         Param::Int(i) => {
             write!(o, "{i}").ok();
@@ -66,13 +83,13 @@ fn param(p: &Param, o: &mut String) -> Result<(), Unwritable> {
         }
         Param::List(v) => {
             o.push('(');
-            params(v, o)?;
+            count += params(v, how, o)?;
             o.push(')');
         }
         Param::Typed { name, value } => {
             checked(name, o)?;
             o.push('(');
-            param(value, o)?;
+            count += param(value, how, o)?;
             o.push(')');
         }
         Param::Binary(b) => {
@@ -86,41 +103,59 @@ fn param(p: &Param, o: &mut String) -> Result<(), Unwritable> {
         Param::Unset => o.push('$'),
         Param::Derived => o.push('*'),
     }
-    Ok(())
+    if how == Layout::Wide {
+        let short = (count * BYTES_PER_PARAM).saturating_sub(o.len() - start);
+        o.extend(core::iter::repeat_n(' ', short));
+    }
+    Ok(count)
 }
 
-fn params(v: &[Param], o: &mut String) -> Result<(), Unwritable> {
+/// Writes `v` and says how many parameters they are ([`param`]).
+fn params(v: &[Param], how: Layout, o: &mut String) -> Result<usize, Unwritable> {
+    let mut count = 0;
     for (i, p) in v.iter().enumerate() {
         if i > 0 {
             o.push(',');
         }
-        param(p, o)?;
+        count += param(p, how, o)?;
     }
-    Ok(())
+    Ok(count)
 }
 
-fn record(r: &Record, o: &mut String) -> Result<(), Unwritable> {
+fn record(r: &Record, how: Layout, o: &mut String) -> Result<usize, Unwritable> {
     checked(&r.name, o)?;
     o.push('(');
-    params(&r.params, o)?;
+    let count = params(&r.params, how, o)?;
     o.push(')');
-    Ok(())
+    Ok(count)
+}
+
+/// A record of an instance. A HEADER record is no entity and keeps a short name, as it is read.
+fn entity(r: &Record, how: Layout, o: &mut String) -> Result<usize, Unwritable> {
+    if let Some(long) = text::short_for(&r.name) {
+        return Err(Unwritable::ShortName {
+            name: r.name.clone(),
+            long,
+        });
+    }
+    record(r, how, o)
 }
 
 /// An instance's text after `#id=`, without its `;`.
-fn instance(e: &Instance, o: &mut String) -> Result<(), Unwritable> {
+fn instance(e: &Instance, how: Layout, o: &mut String) -> Result<usize, Unwritable> {
     match e {
-        Instance::Simple(r) => record(r, o),
+        Instance::Simple(r) => entity(r, how, o),
         Instance::Complex(parts) => {
             if parts.is_empty() {
                 return Err(Unwritable::EmptyComplex);
             }
+            let mut count = 0;
             o.push('(');
             for r in parts {
-                record(r, o)?;
+                count += entity(r, how, o)?;
             }
             o.push(')');
-            Ok(())
+            Ok(count)
         }
     }
 }
@@ -133,25 +168,30 @@ fn raw(name: &str, body: &str, o: &mut String) {
     o.push_str("ENDSEC;\n");
 }
 
-fn section(s: &DataSection, o: &mut String) -> Result<(), P21Error> {
+fn section(s: &DataSection, how: Layout, o: &mut String) -> Result<usize, P21Error> {
     use core::fmt::Write as _;
+    let mut count = 0;
     o.push_str("DATA");
     if let Some(p) = &s.params {
         o.push('(');
-        params(p, o).map_err(at(None))?;
+        count += params(p, how, o).map_err(at(None))?;
         o.push(')');
     }
     o.push_str(";\n");
     for (id, e) in s.instances() {
         write!(o, "#{id}=").ok();
-        instance(e, o).map_err(at(Some(*id)))?;
+        count += instance(e, how, o).map_err(at(Some(*id)))?;
         o.push_str(";\n");
     }
     o.push_str("ENDSEC;\n");
-    Ok(())
+    Ok(count)
 }
 
 /// `ex` as Part 21 text.
+///
+/// solidcore's reader, and this one's before it read two-byte parameters, take no more parameters
+/// than one for every four bytes. A text with more, such as a mesh of short numbers, is written
+/// with blanks after its short parameters, so that they read it.
 pub fn write(ex: &Exchange) -> Result<String, P21Error> {
     let mut o = String::new();
     write_into(ex, &mut o)?;
@@ -160,9 +200,22 @@ pub fn write(ex: &Exchange) -> Result<String, P21Error> {
 
 /// [`write`] appending to `o`. On an error, `o` holds what was written before it.
 pub fn write_into(ex: &Exchange, o: &mut String) -> Result<(), P21Error> {
+    let start = o.len();
+    let count = laid_out(ex, Layout::Close, o)?;
+    // perf: a text that dense, and no other, is written twice.
+    if count > (o.len() - start) / BYTES_PER_PARAM {
+        o.truncate(start);
+        laid_out(ex, Layout::Wide, o)?;
+    }
+    Ok(())
+}
+
+/// Writes `ex` and says how many parameters it has ([`param`]).
+fn laid_out(ex: &Exchange, how: Layout, o: &mut String) -> Result<usize, P21Error> {
+    let mut count = 0;
     o.push_str("ISO-10303-21;\nHEADER;\n");
     for r in &ex.header.records {
-        record(r, o).map_err(at(None))?;
+        count += record(r, how, o).map_err(at(None))?;
         o.push_str(";\n");
     }
     o.push_str("ENDSEC;\n");
@@ -173,13 +226,13 @@ pub fn write_into(ex: &Exchange, o: &mut String) -> Result<(), P21Error> {
         raw("REFERENCE", r, o);
     }
     for s in &ex.sections {
-        section(s, o)?;
+        count += section(s, how, o)?;
     }
     o.push_str("END-ISO-10303-21;\n");
     for s in &ex.signatures {
         raw("SIGNATURE", s, o);
     }
-    Ok(())
+    Ok(count)
 }
 
 /// A DATA section under construction. Instances are numbered from 1 in the order they are
@@ -210,7 +263,7 @@ impl Writer {
     pub fn add(&mut self, e: Instance) -> Result<u64, P21Error> {
         let id = self.next_id();
         self.text.clear();
-        instance(&e, &mut self.text).map_err(at(Some(id)))?;
+        instance(&e, Layout::Close, &mut self.text).map_err(at(Some(id)))?;
         if let Some(&old) = self.shared.get(self.text.as_str()) {
             return Ok(old);
         }
@@ -224,7 +277,7 @@ impl Writer {
     pub fn add_distinct(&mut self, e: Instance) -> Result<u64, P21Error> {
         let id = self.next_id();
         self.text.clear();
-        instance(&e, &mut self.text).map_err(at(Some(id)))?;
+        instance(&e, Layout::Close, &mut self.text).map_err(at(Some(id)))?;
         self.instances.push((id, e));
         Ok(id)
     }

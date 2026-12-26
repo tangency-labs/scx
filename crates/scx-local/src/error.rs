@@ -29,7 +29,7 @@ use crate::edge_edit::EdgeEditRefusal;
 use crate::extend::{ExtendRefusal, ExtendUnsupported, MeetRefusal, MeetUnsupported};
 use crate::fans::{FanRefusal, FanUnsupported};
 use crate::motion::{MoveRefusal, MoveUnsupported};
-use crate::replace::{ReplaceRefusal, ReplaceUnsupported};
+use crate::replace::{GapCause, ReplaceRefusal, ReplaceUnsupported};
 use crate::untrim::LoopId;
 use scx_boolean::BooleanError;
 use scx_stitch::StitchError;
@@ -186,6 +186,13 @@ pub enum LocalDefect {
         /// The stage that failed.
         cause: Box<LocalDefect>,
     },
+    /// A face's surface could not be continued past its sides ([`scx_surface::extend_sides`]).
+    Extension {
+        /// The face.
+        face: FaceId,
+        /// The surface's refusal.
+        cause: SurfaceError,
+    },
     /// The body has no box.
     NoBox,
     /// A part of the dome failed.
@@ -206,6 +213,9 @@ pub enum LocalDefect {
     Corner(BodyqError),
     /// An offset field's sum the surface refused for its own reason ([`crate::field_face`]).
     Field(FieldError),
+    /// A later round taken off and put back about a deletion failed inside, by this cause's stable
+    /// name (`scx_blend::delete_faces_past_later_round`).
+    LaterRound(&'static str),
 }
 
 impl LocalError {
@@ -246,6 +256,17 @@ impl LocalError {
     #[must_use]
     pub(crate) const fn spent(&self) -> bool {
         matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
+    }
+}
+
+impl LocalError {
+    /// `cause`, of continuing `face`'s surface past its sides: [`LocalDefect::Extension`]
+    /// naming the face; a spent budget or a stop as itself.
+    pub(crate) fn extension(face: FaceId, cause: SurfaceError) -> Self {
+        match cause {
+            SurfaceError::Stopped | SurfaceError::Exhausted(_) => cause.into(),
+            cause => Self::Defect(LocalDefect::Extension { face, cause }),
+        }
     }
 }
 
@@ -601,6 +622,9 @@ impl fmt::Display for LocalDefect {
             Self::Cap { face, cause } => {
                 write!(f, "{face}: could not be run on over its flats: {cause}")
             }
+            Self::Extension { face, cause } => {
+                write!(f, "{face}: could not be continued past its sides: {cause}")
+            }
             Self::NoBox => f.write_str("the body has no box"),
             Self::Dome(d) => write!(f, "a part of the dome failed: {d}"),
             Self::Tangency(e) => write!(f, "a tangency proof failed on a valid body: {e}"),
@@ -611,6 +635,7 @@ impl fmt::Display for LocalDefect {
             Self::Corner(e) => write!(f, "a side's corner could not be read: {e}"),
             Self::Reverse(e) => write!(f, "a region inside out could not be turned: {e}"),
             Self::Field(e) => write!(f, "an offset field's sum was refused: {e}"),
+            Self::LaterRound(why) => write!(f, "the later round put back failed inside: {why}"),
         }
     }
 }
@@ -742,6 +767,10 @@ impl fmt::Display for DeleteRefusal {
                 "a deleted round ends in the corner of a round made after it, which could not \
                  be rebuilt for a sharp edge; take off the later round first"
             }
+            Self::LeavesUnderside { .. } => {
+                "the faces hang over the edge of a face and their underside is not among them; \
+                 delete the underside too"
+            }
         })
     }
 }
@@ -843,7 +872,7 @@ impl fmt::Display for DraftUnsupported {
                 f.write_str("the fold check of a swept face's drafted wall did not decide")
             }
             Self::WallNotCertified { .. } => {
-                f.write_str("a swept face's drafted wall's net is not certified")
+                f.write_str("a swept face's drafted wall is not fitted within the tolerance")
             }
             Self::WallNet { cause, .. } => {
                 write!(f, "a swept face's drafted wall's net was not made: {cause}")
@@ -1068,6 +1097,36 @@ impl fmt::Display for ExtendUnsupported {
     }
 }
 
+impl fmt::Display for GapCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EdgeVanishes { edge } => {
+                write!(f, "edge {edge}'s new ends meet or pass each other")
+            }
+            Self::FaceCloses { face } => {
+                write!(
+                    f,
+                    "face {face} closes to nothing between the faces beside it"
+                )
+            }
+            Self::NoCurve { edge } => write!(
+                f,
+                "the new surfaces of edge {edge}'s two faces have no one curve through its new ends"
+            ),
+            Self::NoPoint { vertex } => {
+                write!(
+                    f,
+                    "the new surfaces round vertex {vertex} have no point in common"
+                )
+            }
+            Self::OffSurface { vertex, face } => write!(
+                f,
+                "vertex {vertex}'s new place is off the new surface of face {face}"
+            ),
+        }
+    }
+}
+
 impl fmt::Display for ReplaceRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -1075,7 +1134,12 @@ impl fmt::Display for ReplaceRefusal {
             Self::ConePastApex { .. } => "a vertex of a face would lie at or past its new cone's apex",
             Self::SeamOpens { .. } => "a face has a seam and its new surface does not close around it",
             Self::ClosesBand { .. } => "a closed edge between two faces would shrink to a point",
-            Self::GapDoesNotClose { .. } => "the new surfaces do not meet the faces' neighbours where the edges and vertices can follow",
+            Self::GapDoesNotClose { cause, .. } => {
+                return write!(
+                    f,
+                    "the new surfaces do not meet the faces' neighbours where the edges and vertices can follow: {cause}"
+                );
+            }
             Self::LoopsCross { .. } => "two loops of a face cross or touch on the new surface",
             Self::LoopCrossesItself { .. } => "a loop of a face crosses or touches itself on the new surface",
             Self::LoopsUnchecked { .. } => "a curved face's loops could not be told apart within the check's budget",
@@ -1146,6 +1210,7 @@ impl scx_brep::Located for LocalDefect {
             Self::Reverse(c0) => c0.loci(),
             Self::Editable(c0) => c0.loci(),
             Self::Cap { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::Extension { face, .. } => face.loci(),
             Self::Full(..)
             | Self::Boundary
             | Self::Curve(..)
@@ -1153,7 +1218,8 @@ impl scx_brep::Located for LocalDefect {
             | Self::NoBox
             | Self::Offset(..)
             | Self::NetEdit(..)
-            | Self::Field(..) => Vec::new(),
+            | Self::Field(..)
+            | Self::LaterRound(..) => Vec::new(),
         }
     }
 }
@@ -1194,5 +1260,29 @@ impl scx_brep::Located for LocalRefusal {
             | Self::Fans(..)
             | Self::EdgeEdit(..) => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_brep::Located;
+    use scx_num::budget::Exhausted;
+    use scx_num::error::ErrorKind;
+
+    use super::*;
+
+    /// A surface that cannot be continued names its face; a spent budget and a stop stay what
+    /// they are, so no caller takes them for a geometric answer.
+    #[test]
+    fn a_surface_not_continued_names_its_face_and_a_spent_budget_stays_one() {
+        let face = FaceId::from_raw(4);
+        let e = LocalError::extension(face, SurfaceError::SideNotAtFormEnd { at: 0.5, end: 1.0 });
+        assert_eq!((e.kind(), e.loci()), (ErrorKind::Defect, face.loci()));
+        assert!(e.to_string().contains("f4: "), "{e}");
+        let spent = SurfaceError::Exhausted(Exhausted { limit: 0 });
+        let e = LocalError::extension(face, spent);
+        assert_eq!(e.kind(), ErrorKind::Exhausted);
+        let e = LocalError::extension(face, SurfaceError::Stopped);
+        assert_eq!(e, LocalError::Stopped);
     }
 }

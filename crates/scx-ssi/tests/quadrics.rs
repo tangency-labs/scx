@@ -969,6 +969,7 @@ fn a_union_reads_a_hair_leaning_lens_as_a_crossing() {
                 res,
                 analytic::Rims::default(),
                 lens,
+                analytic::Beyond::default(),
             )
         };
         let touch = |ans: &Closed<Intersection>| match ans {
@@ -1009,6 +1010,7 @@ fn a_chamfer_past_a_rim_that_closes_a_lens_is_no_touch() {
                     res,
                     analytic::Rims::default(),
                     lens,
+                    analytic::Beyond::default(),
                 )
             };
             for alone in [analytic::ThinLens::Touch, analytic::ThinLens::Cross] {

@@ -26,12 +26,14 @@
 use std::collections::BTreeMap;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{
+    Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind, decided, deferred, sampled_warnings,
+};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_check::{Class, Scope, Undecided};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::units::Length;
 use scx_ssi::SsiError;
 use scx_surface::Surface;
@@ -143,7 +145,7 @@ fn chamfered(b: &Brep, rim: &[EdgeId], d: f64, proofs: Proofs) -> (Brep, scx_che
 /// face's cut ended 3.65e-6 off its vertex), and by 0.05, 0.1 and 0.3: its new edges end on
 /// their vertices, and the body has four faces (the sphere, the two flanks, the chamfer).
 /// Sample's Full check is clean and a solid; Prove's is
-/// [`each_rims_chamfer_is_full_clean_under_prove`], the volume
+/// [`each_rims_chamfer_owes_one_pair_under_prove`], the volume
 /// [`each_rims_chamfer_takes_off_its_held_distances_volume`].
 #[test]
 fn each_rims_chamfer_ends_its_feet_on_their_vertices() {
@@ -274,18 +276,19 @@ fn each_rims_chamfer_takes_off_its_held_distances_volume() {
     }
 }
 
-/// Each rim alone chamfered by 0.2 under Prove: a solid, its Full check clean, the groove tip's
-/// corner decided since the cut and the rails meet on the round (PF5970).
+/// Each rim alone chamfered by 0.2 under Prove: a solid, nothing found, the groove tip's
+/// corner decided since the cut and the rails meet on the round (PF5970) but for one pair.
 #[test]
-fn each_rims_chamfer_is_full_clean_under_prove() {
+fn each_rims_chamfer_owes_one_pair_under_prove() {
     let b = body();
     for (i, rim) in rims(&b).iter().enumerate() {
         let (out, found) = chamfered(&b, rim, 0.2, Proofs::Prove);
-        // row `PF8080`: the proof of the two flanks against each other at the groove's tip is
-        // owed: the intersector leaves a place under the tolerance's size undecided at the end of
-        // their common edge, where the chamfer's cut now ends. Nothing is found there, the
-        // volume is the held distances' ([`each_rims_chamfer_takes_off_its_held_distances_volume`])
-        // and Sample's check is clean ([`each_rims_chamfer_ends_its_feet_on_their_vertices`]).
+        // the two flanks against each other at the groove's tip are left open (a debt, row
+        // `PF8708`): the chamfer's rail on a flank stands 1.22e-6 off its edge but records 9.24e-6,
+        // its run's own bound, and the ends of the flanks' common edge with it, which leaves
+        // no ball there under the 1e-5 allowed. Nothing is found, the volume is the held
+        // distances' ([`each_rims_chamfer_takes_off_its_held_distances_volume`]) and Sample's
+        // check is clean ([`each_rims_chamfer_ends_its_feet_on_their_vertices`]).
         let owed = |u: &Undecided| {
             let Undecided::SsiRefused { a, b: c, cause } = u else {
                 return false;
@@ -304,11 +307,32 @@ fn each_rims_chamfer_is_full_clean_under_prove() {
             old(a) && old(c) && tip && size.mm() <= 1e-5
         };
         assert!(
-            found.list.is_empty() && found.undecided.iter().all(owed),
+            found.list.is_empty() && found.undecided.len() <= 1 && found.undecided.iter().all(owed),
             "rim {i}: {:?} undecided {:?}",
             found.list,
             found.undecided
         );
         assert_eq!(found.class, Class::Solid, "rim {i}");
+        // what the body says it owes, and nothing else: `ChamferAlong` is what the open pair
+        // rests on, the others are the ribs' and the rails' ends
+        let mut kinds: Vec<Owed> = sampled_warnings(&out)
+            .iter()
+            .map(|w| match w.kind {
+                WarningKind::Sampled { owed } => owed,
+                ref other => panic!("rim {i}: {other:?}"),
+            })
+            .collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        let mut known = vec![Owed::ChamferAlong, Owed::RailEnd, Owed::RibTrace];
+        if i == 1 {
+            known.push(Owed::TraceOnFoundCurve);
+        }
+        known.sort_unstable();
+        assert_eq!(kinds, known, "rim {i}");
+        assert!(
+            deferred(&out).is_empty() && decided(&out).is_empty(),
+            "rim {i}"
+        );
     }
 }

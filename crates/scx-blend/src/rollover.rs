@@ -41,10 +41,10 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use crate::{Bend, BlendAsk, InsertError, MadeFace, MadeFill, Plan};
+use crate::{Bend, BlendAsk, InsertError, MadeCorner, MadeFace, Plan};
 
 /// What [`concave`] answers: the body, its changes, the made faces and fills (none).
-type Rolled = (Brep, scx_brep::Changes, Vec<MadeFace>, Vec<MadeFill>);
+type Rolled = (Brep, scx_brep::Changes, Vec<MadeFace>, Vec<MadeCorner>);
 
 /// The chain's plane `E`, cylinder `C`, the side the round lies on and its radius.
 struct Roll {

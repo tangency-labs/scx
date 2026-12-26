@@ -1186,6 +1186,13 @@ pub(crate) enum Proof {
 /// a third of their cost on edges whose angle is the one asked all along.
 const PROBE: u8 = 1;
 
+/// The width, relative to the whole edge, below which a piece whose middle holds is split no
+/// further once the claim is undecided somewhere (row `PF8521`). Splitting on can only find a
+/// witness; beside a pole, whose normal falls off with the distance to it, the middles hold
+/// where no enclosure does, and each piece there would be split to the floor of the
+/// arithmetic.
+const SETTLED: f64 = 1.0 / 4096.0;
+
 /// Runs the claim over `pieces`, depth first and left to right: a piece whose enclosure
 /// decides is done; otherwise its middle is bracketed, and a failing bracket ends the proof
 /// with a witness, and a holding one splits the piece in two. A straddling one marks the place
@@ -1198,6 +1205,10 @@ const PROBE: u8 = 1;
 /// the point's rounding) is split down to adjacent floats, one piece per float, and the
 /// proof never ends (PF2390). Each enclosure and each bracket charges one unit to
 /// `budget`.
+///
+/// At the first piece narrower than [`SETTLED`] the edge's two ends are read, two units: one
+/// with no reading at all (a pole) is in no piece that could decide, so the claim is undecided
+/// there, and such pieces are split no further.
 ///
 /// The ranking among undecided places is by the bracket's upper end, then by parameter, so
 /// the same edge gives the same place.
@@ -1223,6 +1234,12 @@ pub(crate) fn prove(
             *open = Some((t, b));
         }
     };
+    let ends = pieces
+        .first()
+        .zip(pieces.last())
+        .map(|(&(lo, _), &(_, hi))| [lo, hi]);
+    let narrow = ends.map_or(0.0, |[lo, hi]| SETTLED * (hi - lo));
+    let mut ends_unread = ends;
     while let Some((lo, hi, probe)) = stack.pop() {
         stop.check()?;
         budget.charge(1)?;
@@ -1230,10 +1247,22 @@ pub(crate) fn prove(
             hull = Some(hull.map_or(r, |h| h.hull(r)));
             continue;
         }
+        let settled = hi - lo < narrow;
+        if settled && let Some(ends) = ends_unread.take() {
+            for t in ends {
+                budget.charge(1)?;
+                if let AtPoint::Open(b) = at_point(t)
+                    && b.hi == f64::INFINITY
+                {
+                    note(t, b, &mut open);
+                }
+            }
+        }
         let m = 0.5 * (lo + hi);
         budget.charge(1)?;
         let verdict = at_point(m);
-        let splits = !resolved(lo, hi);
+        let floor = resolved(lo, hi);
+        let splits = !(floor || settled && open.is_some());
         // The halves' probe depth, or `None` where they are not searched: a straddle starts
         // (or deepens) a probe, a hold keeps the piece's own, past the depth a probe stops.
         let below = match (&verdict, probe) {
@@ -1245,7 +1274,7 @@ pub(crate) fn prove(
         match verdict {
             AtPoint::Fails(b) => return Ok(Proof::Fails(m, b)),
             AtPoint::Open(b) => note(m, b, &mut open),
-            AtPoint::Holds if !splits && probe.is_none() => note(m, Ivl::whole(), &mut open),
+            AtPoint::Holds if floor && probe.is_none() => note(m, Ivl::whole(), &mut open),
             AtPoint::Holds => {}
         }
         if let (true, Some(depth)) = (splits, below) {

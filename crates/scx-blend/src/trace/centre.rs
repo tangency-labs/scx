@@ -38,7 +38,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_surface::blend::{Size, Support};
-use scx_surface::{Surface, SurfaceError};
+use scx_surface::{Cylinder, Surface, SurfaceError};
 
 use super::{ABOVE, Run, TraceEnd};
 use crate::TraceError;
@@ -183,6 +183,10 @@ pub(super) fn folds(edge: &Curve, centres: &Curve, [a, b]: [f64; 2]) -> bool {
 /// or where the offset cylinders have no radius left (the still ball's lune,
 /// [`crate::closed::still`]).
 ///
+/// Row `PF8757`: a round stored as a NURBS face is the cylinder it was proved to stand for
+/// ([`cylinder`]) where the operation promotes geometry (`promotes`, row `PF6194`); with
+/// promotion disabled only a stored cylinder is read, since the reading chooses the spine.
+///
 /// The conic is the spine only: every station on it is solved and certified as on any spine,
 /// so `tol` decides the route, not the result.
 pub(super) fn mitre(
@@ -191,15 +195,14 @@ pub(super) fn mitre(
     size: &Size,
     offsets: [f64; 2],
     tol: f64,
+    promotes: bool,
 ) -> Option<Curve> {
     let (Curve::Ellipse(_) | Curve::Nurbs(_), Size::Constant(_) | Size::Offsets(_)) = (edge, size)
     else {
         return None;
     };
     let [s0, s1] = supports;
-    let (Surface::Cylinder(a), Surface::Cylinder(b)) = (s0.surface(), s1.surface()) else {
-        return None;
-    };
+    let ((a, out_a), (b, out_b)) = (cylinder(s0, promotes)?, cylinder(s1, promotes)?);
     let r = a.radius().mm();
     if !((r - b.radius().mm()).abs() <= tol) {
         return None;
@@ -209,9 +212,9 @@ pub(super) fn mitre(
         _ => crate::closed::mitre::axes_meet(a, b, tol)?,
     };
     let mut drawn = [0.0; 2];
-    for ((s, c), (o, k)) in [s0, s1]
+    for ((s, (c, outward)), (o, k)) in [s0, s1]
         .into_iter()
-        .zip([a, b])
+        .zip([(a, out_a), (b, out_b)])
         .zip(offsets.into_iter().zip(&mut drawn))
     {
         let (at, axis) = (c.frame().origin(), c.frame().z().as_vec());
@@ -219,8 +222,6 @@ pub(super) fn mitre(
         if !((off - axis * off.dot(axis)).length() <= tol) {
             return None;
         }
-        let facing = c.normal(Point2::ORIGIN).as_vec();
-        let outward = facing.dot(c.point(Point2::ORIGIN) - at).signum();
         *k = 1.0 + o * s.side().sign() * outward / c.radius().mm();
     }
     let [k0, k1] = drawn;
@@ -255,6 +256,28 @@ pub(super) fn mitre(
     }
 }
 
+/// The cylinder `support` is, or, where the operation `promotes` geometry (row `PF6194`), was
+/// proved to stand for ([`Support::standing_for`]), and
+/// whether its surface's own normal points away from the axis (`1.0`) or to it (`-1.0`).
+pub(super) fn cylinder(support: &Support, promotes: bool) -> Option<(&Cylinder, f64)> {
+    let (c, uv) = match (support.surface(), support.stand_in()) {
+        (Surface::Cylinder(c), _) => (c, Point2::ORIGIN),
+        (_, Some(claim)) if promotes => match claim.surface() {
+            Surface::Cylinder(c) => {
+                let over = claim.over();
+                (c, over.mid())
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let (at, axis) = (c.frame().origin(), c.frame().z().as_vec());
+    let from = support.surface().point(uv) - at;
+    let normal = support.surface().normal(uv, ABOVE)?.as_vec();
+    let outward = normal.dot(from - axis * from.dot(axis));
+    (outward != 0.0).then(|| (c, outward.signum()))
+}
+
 /// The ball of `run` at its edge's end `i` (0 its start), with the station's bound, where
 /// both its rails reach the join there; `None` where either does not.
 pub(super) fn end_ball(
@@ -267,7 +290,7 @@ pub(super) fn end_ball(
     if !(matches!(a, Some(TraceEnd::Join { .. })) && matches!(b, Some(TraceEnd::Join { .. }))) {
         return Ok(None);
     }
-    let (_, ts) = curve_of(body, run.sole())?;
+    let (_, ts) = run.along(body)?.curve(body)?;
     let t = if i == 0 { ts[0] } else { ts[1] };
     let blend = run.blend();
     budget.charge(1)?;
@@ -356,10 +379,11 @@ pub(super) fn crossing_ball(
     // the seam the rail rolls over is an edge at the joint between the crossed face and
     // `next`'s face across (the pin's `rolled_sides`), read before the certified crossing is
     // (its cost)
-    let edge = body
-        .edge(run.sole())
-        .ok_or_else(|| TraceError::NoEdge { edge: run.lead() })?;
-    let vertex = if i == 0 { edge.start() } else { edge.end() };
+    let missing = || TraceError::NoEdge { edge: run.lead() };
+    let [start, end] = run.along(body)?.ends(body)?;
+    let vertex = body
+        .vertex(if i == 0 { start } else { end })
+        .ok_or_else(missing)?;
     let seam =
         |faces: Vec<FaceId>| faces.len() == 2 && faces.contains(&off) && faces.contains(&onto);
     let seams: Vec<EdgeId> = vertex
@@ -383,8 +407,24 @@ pub(super) fn crossing_ball(
         Err(TraceError::NoCrossing { .. } | TraceError::Grazing { .. }) => return Ok(None),
         Err(cause) => return Err(cause),
     };
-    if !l.smooth() || l.onto() != onto {
+    if l.onto() != onto {
         return Ok(None);
+    }
+    // row PF7802 (the pin's #36947): the seam may be a slight crease. Two chamfer faces of one
+    // chain, one along a line and one along the arc it runs on into, are square to the edge on one
+    // section but turn along it at unlike rates between their rails (about 1e-4 radians on a wall
+    // leaning 3 degrees). A ball of one radius rolls over it where it swings within the body's zone,
+    // as round a closed chain (row PF2075): the section's line may stand no farther off either face.
+    // Twice that, the budget of a join across a side edge, left an edge 1.05e-5 off its face. The
+    // other sizes state no radius (a chord's width is less than its ball's): a smooth seam only
+    if !l.smooth() {
+        let Size::Constant(radius) = run.blend().size() else {
+            return Ok(None);
+        };
+        let swing = crate::plan::swing_over(body, &l, radius.mm(), budget, stop)?;
+        if swing > body.resolution().zone().mm() {
+            return Ok(None);
+        }
     }
     let [a, b] = l.t();
     let t = 0.5 * (a + b);

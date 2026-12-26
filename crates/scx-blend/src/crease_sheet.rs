@@ -176,6 +176,9 @@ pub struct CreaseSheet {
     /// The wall the chain takes whole, out of the body the sheet is cut by and sewn into
     /// (row `PF5548`).
     spent: Option<SpentWall>,
+    /// The body with the opening the chain's wall makes in its floor filled, where the wall is
+    /// left in part ([`spent_wall::floor_filled`], row `PF7665`): what the sheet is cut by.
+    filled: Option<Brep>,
     /// Whether a rail stops along its net and could not be written on its own length: a sheet
     /// that keeps that place is refused, one cut short of it is not (row `PF5548`).
     stops: bool,
@@ -383,7 +386,13 @@ impl CreaseSheet {
                 }
                 s.body.without_faces(&held, cx.doc)
             }
-            None => body.without_faces(&held, cx.doc),
+            None => match &self.filled {
+                Some(b) => {
+                    held.retain(|&f| b.face(f).is_some());
+                    b.without_faces(&held, cx.doc)
+                }
+                None => body.without_faces(&held, cx.doc),
+            },
         };
         let Ok(walls) = walls else {
             return Ok(None);
@@ -583,10 +592,11 @@ impl CreaseSheet {
             let mid = curve.point(interval.mid());
             let mut held = Vec::new();
             for s in sf.faces {
-                // over a wall taken whole the foot rail is on the floor
-                let s = match &self.spent {
-                    Some(w) if w.wall == s => w.floor,
-                    _ => s,
+                // over a wall taken whole the foot rail is on the floor, or short of it by no
+                // more than the resolution
+                let (s, tol) = match &self.spent {
+                    Some(w) if w.wall == s => (w.floor, cx.doc.resolution().zone().mm()),
+                    _ => (s, tol),
                 };
                 let Some((_, surface)) = faces.iter().find(|(g, _)| *g == s) else {
                     return Ok(None);
@@ -1178,11 +1188,12 @@ impl Imprint {
 pub(crate) fn sheet_trim(
     body: &Brep,
     asks: &[BlendAsk],
+    reads: crate::Reads<'_>,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
     let tolerance = cx.doc.resolution().approx();
-    match crease_sheet(body, asks, tolerance, budget, cx)? {
+    match crease_sheet(body, asks, reads, tolerance, budget, cx)? {
         Some(sheet) => trimmed_in(body, &sheet, cx),
         None => Ok(None),
     }
@@ -1221,8 +1232,27 @@ pub(crate) fn wall_taken_whole(
     let Some([wall, floor]) = spent_wall::reaches_floor(body, trace, budget, cx)? else {
         return Ok(None);
     };
+    // a chamfer whose faces are straight lines turned about its rim's axis (a low boss's) is a
+    // cone, however many edges the rim is in, and keeps that closed form: a sampled sheet is for
+    // a chamfer that has none (row PF8635)
+    let tol = cx.doc.resolution().approx().mm();
+    let mut turned = true;
+    for r in trace.runs() {
+        let [lo, hi] = crate::trace::station_span(r);
+        turned = turned
+            && match crate::meridian::section(r.blend(), 0.5 * (lo + hi), tol, budget, cx.stop) {
+                Ok(s) => s.is_some(),
+                Err(crate::TraceError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
+                Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => false,
+            };
+    }
+    if turned {
+        return Ok(None);
+    }
     let tolerance = cx.doc.resolution().approx();
-    let Some(sheet) = crease_sheet(body, asks, tolerance, budget, cx)? else {
+    let reads = plan.reads(cx.settings.proofs);
+    let Some(sheet) = crease_sheet(body, asks, reads, tolerance, budget, cx)? else {
         return Ok(None);
     };
     if sheet.spent.is_none() {
@@ -1458,6 +1488,7 @@ pub(crate) fn record_sampled(
 pub fn crease_sheet(
     body: &Brep,
     asks: &[BlendAsk],
+    reads: crate::Reads<'_>,
     tolerance: Length,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -1468,7 +1499,7 @@ pub fn crease_sheet(
         tolerance,
         budget,
         cx.stop,
-        cx.settings.proofs,
+        reads,
         cx.promotes(),
     ) {
         Ok(p) => p,
@@ -1605,6 +1636,130 @@ impl Placed {
     }
 }
 
+/// Whether `run` of `trace`, its pieces placed as `these`, may run off a face it is traced past
+/// onto another that continues it smoothly, one no link of the chain runs along (a link's own
+/// face is that link's to follow): there the foot rolls on onto that face, which the sheet on the
+/// first face's surface, run on past it, does not follow (row PF8635: a hole's rim in the flat of
+/// a plate, its chamfer 12 past the flat onto the round beside it, came out the cone of the flat
+/// run on, 125 of 19072 too large). An edge proved farther from the run's edge than the feet
+/// reach ([`reach_of_feet`]) is no exit; any other that is smooth, or is not read, may be. That
+/// is a sample, not a proof: an edge is read at five places, and one smooth only between them is
+/// taken for a crease, so an exit there is not seen and the sheet is run on past it.
+fn may_leave_smoothly(
+    body: &Brep,
+    trace: &crate::Trace,
+    run: &crate::Run,
+    these: &[Placed],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    if run.past() == [false; 2] {
+        return Ok(false);
+    }
+    let rim = body.edge(run.sole()).map(scx_brep::Edge::shape);
+    let Some(EdgeShape::Curve {
+        curve: rim,
+        interval: over,
+    }) = rim
+    else {
+        return Ok(true);
+    };
+    let Some(reach) = reach_of_feet(body, run.sole(), these, budget, cx)? else {
+        return Ok(true);
+    };
+    let in_chain = |g: FaceId| trace.runs().iter().any(|r| r.faces().contains(&g));
+    let scale = run.blend().size().length().mm();
+    for (&f, past) in run.faces().iter().zip(run.past()) {
+        if !past {
+            continue;
+        }
+        let edges = (body.face(f).into_iter())
+            .flat_map(scx_brep::Face::loops)
+            .flat_map(|lp| lp.uses().map(|u| u.record().edge));
+        for e in edges {
+            let Some(edge) = body.edge(e) else {
+                return Ok(true);
+            };
+            // the face's own seam leads back to it
+            if edge.fins().all(|fin| in_chain(fin.face)) {
+                continue;
+            }
+            // a collapsed edge is a point, which no foot runs off over
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                continue;
+            };
+            cx.stop.check()?;
+            budget.charge(1)?;
+            if matches!(
+                rim.proved_apart(*over, curve, *interval, reach, cx.stop),
+                Ok(true)
+            ) {
+                continue;
+            }
+            for k in [0.125, 0.3, 0.5, 0.7, 0.875] {
+                let t = interval.min() + k * interval.length();
+                let sharp = crate::chain::read(body, e, t, budget, cx.stop)
+                    .and_then(|r| crate::chain::decide_sides(body, e, &r, scale));
+                match sharp {
+                    Ok(_) => {}
+                    Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                    Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+                    Err(_) => return Ok(true),
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// No less than any foot of the pieces `these` stands from the edge `rim`: each foot lies in the
+/// hull of the neighbouring points of its net's row, so it is no farther than the farthest of
+/// them from the edge and the widest such hull. `None` where a row is not read or a weight is
+/// not positive.
+fn reach_of_feet(
+    body: &Brep,
+    rim: EdgeId,
+    these: &[Placed],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Length>, InsertError> {
+    let mut reach = 0.0_f64;
+    for p in these {
+        let Surface::Procedural(net) = &p.surface else {
+            return Ok(None);
+        };
+        for v in p.v {
+            let Ok(row) = net.net().iso(ParamAxis::V, v) else {
+                return Ok(None);
+            };
+            if row.weights().is_some_and(|w| w.iter().any(|w| *w <= 0.0)) {
+                return Ok(None);
+            }
+            let points: Vec<Point3> = row
+                .points()
+                .iter()
+                .map(|&[x, y, z]| Point3::new(x, y, z))
+                .collect();
+            let (mut far, mut wide) = (0.0_f64, 0.0_f64);
+            for (i, a) in points.iter().enumerate() {
+                match scx_bodyq::edge_distance(body, rim, *a, budget, cx.stop) {
+                    Ok(d) => far = far.max(d.mm()),
+                    Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+                        return Err(InsertError::Exhausted(Exhausted { limit }));
+                    }
+                    Err(scx_bodyq::BodyqError::Cancelled) => return Err(InsertError::Stopped),
+                    Err(_) => return Ok(None),
+                }
+                for b in points.iter().skip(i + 1).take(row.degree()) {
+                    wide = wide.max(a.distance(*b));
+                }
+            }
+            reach = reach.max(far + wide + p.bound);
+        }
+    }
+    Ok(reach.is_finite().then(|| Length::from_mm(reach)))
+}
+
 /// The sheet of `plan`'s one chain (the module docs).
 pub(crate) fn sheet_of(
     body: &Brep,
@@ -1651,15 +1806,21 @@ pub(crate) fn sheet_of(
         for p in pieces {
             // a piece whose stretch of the spine (the link's edge) is one place, within the
             // zone (a support swap at the run's reach, within rounding of it: the next link's
-            // run carries on from there), makes no face
+            // run carries on from there), makes no face. A closed edge's whole turn ends where
+            // it starts and is no such piece: its middle stands off (row PF8635)
             let [a, b] = p.over;
-            if (spine.point(b) - spine.point(a)).length() <= zone {
+            let from = spine.point(a);
+            let near = |t: f64| (spine.point(t) - from).length() <= zone;
+            if near(b) && near(0.5 * (a + b)) {
                 continue;
             }
             let Some(one) = place(&p, run.sole(), link.is_forward(), tol, budget, cx)? else {
                 return Ok(None);
             };
             these.push(one);
+        }
+        if may_leave_smoothly(body, trace, run, &these, budget, cx)? {
+            return Ok(None);
         }
         if !link.is_forward() {
             these.reverse();
@@ -1691,6 +1852,10 @@ pub(crate) fn sheet_of(
     sheet.ask = planned.ask();
     sheet.spent = spent;
     if closed {
+        if sheet.spent.is_none() {
+            let chain: Vec<EdgeId> = sheet.faces.iter().map(SheetFace::edge).collect();
+            sheet.filled = spent_wall::floor_filled(body, &chain, budget, cx)?;
+        }
         return Ok(Some(sheet));
     }
     // each end of the chain's end face and its plane, kept toward the sheet's middle
@@ -2113,7 +2278,11 @@ fn written(
             });
         }
         // the loop in turn: start section, one rail, end section, the other rail back
-        let order = loop_order(&uses, &edges);
+        let order = if closed && n == 1 {
+            ring_order(&uses, &edges, rising)
+        } else {
+            loop_order(&uses, &edges)
+        };
         let Some(uses) = order else {
             return Ok(None);
         };
@@ -2147,6 +2316,7 @@ fn written(
         blends,
         ask: 0,
         spent: None,
+        filled: None,
         stops,
     }))
 }
@@ -2178,6 +2348,36 @@ fn loop_order(uses: &[RegionUse], edges: &[RegionEdge]) -> Option<Vec<RegionUse>
         at = next;
     }
     (at == s).then_some(out)
+}
+
+/// The loop of a ring of one piece (a chain of one closed edge, row `PF8635`): its section is
+/// both its end and its start, and each rail comes back to its own vertex, so the vertices
+/// alone don't tell which way a rail runs ([`loop_order`]). `uses` as [`written`] makes them:
+/// the section at the net's end, at its start, the rail on the low `v` side and on the high
+/// one, each rail's edge on the net's own `u`, which rises along the chain where `rising`. The
+/// loop runs up the end section, back along the high rail, down the start section and out
+/// along the low rail; `None` where a rail does not close at the section's vertex on its side.
+fn ring_order(uses: &[RegionUse], edges: &[RegionEdge], rising: bool) -> Option<Vec<RegionUse>> {
+    let [end, start, low, high] = uses else {
+        return None;
+    };
+    let ends = |u: &RegionUse| edges.get(u.edge).map(|e| e.ends);
+    let [v0, v1] = ends(end)?;
+    if start.edge != end.edge || ends(low)? != [v0; 2] || ends(high)? != [v1; 2] {
+        return None;
+    }
+    let (out, back) = if rising {
+        (Sense::Forward, Sense::Reversed)
+    } else {
+        (Sense::Reversed, Sense::Forward)
+    };
+    let turned = |u: &RegionUse, sense: Sense| RegionUse { sense, ..u.clone() };
+    Some(vec![
+        turned(end, Sense::Forward),
+        turned(high, back),
+        turned(start, Sense::Reversed),
+        turned(low, out),
+    ])
 }
 
 #[cfg(test)]
@@ -2260,6 +2460,7 @@ mod tests {
             blends: Vec::new(),
             ask: 0,
             spent: None,
+            filled: None,
             stops: false,
         };
         let inside = |of: Vec<(FaceId, usize)>| Inside {

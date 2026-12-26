@@ -59,9 +59,10 @@
 //! a corner of planes, eliminated once the corner's inset ridge is in the inset ball ([`ball`]).
 //!
 //! **Short walls** (the pin's #37233, solidcraft#37004; row `PF7861`): a wall between a pocket's
-//! corner and a hole it runs into, one corner reentrant and the other convex ([`short`]).
+//! corner and a hole it runs into, one corner reentrant and the other convex ([`short`]). Two of
+//! them beside each other between parallel walls do not both go ([`last_between_parallels`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId};
@@ -108,10 +109,12 @@ pub(crate) fn eliminated(
     let mut faces = BTreeSet::new();
     let mut cylinders = BTreeSet::new();
     let mut bands: Vec<(FaceId, [FaceId; 2])> = Vec::new();
+    let mut mated = BTreeMap::new();
     for &(f, along) in asks.iter().filter(|&&(_, along)| along.mm() < 0.0) {
         match rails(body, f, -along.mm(), tol, &asked) {
-            Some(Eliminated::Mated) => {
+            Some(Eliminated::Mated(beside)) => {
                 faces.insert(f);
+                mated.insert(f, (beside, -along.mm()));
             }
             Some(Eliminated::WithItsCylinder(c)) => {
                 faces.insert(f);
@@ -126,6 +129,9 @@ pub(crate) fn eliminated(
             }
         }
     }
+    for f in last_between_parallels(body, &mated, tol, &asked) {
+        faces.remove(&f);
+    }
     // Two bands that close beside each other are not decided here (the pin's
     // `eliminate_closed_bands`): each is offset as any other face.
     for &(f, beside) in &bands {
@@ -134,6 +140,87 @@ pub(crate) fn eliminated(
         }
     }
     Ok((faces, cylinders))
+}
+
+/// Steps of the bisection for the distance a strip closes at: as many as halve an interval of
+/// doubles down to its rounding.
+const CLOSING_STEPS: usize = 60;
+
+/// Of each two strips of `mated` beside each other (each with its rails' other faces and its
+/// distance) between two parallel planes, the one that closes last. Each was read with the other
+/// in place; but once one is gone the other spans what is between those planes, and it closes only
+/// where they do. So it stays: until then its inset is a wall of the hollow, and past that, where
+/// two planes that face apart have crossed, there is no hollow between them for the offset to
+/// keep.
+///
+/// Two that close at one distance close with their planes. Where the planes are one from the start
+/// (a ridge's flanks on a flat side) both go. Else the planes face apart and have crossed, and
+/// both stay for the offset to trim. So no choice hangs on a face's number.
+///
+/// A longer run may lose any of its walls first; that is not decided here, and all its strips go
+/// as each was read.
+///
+/// The pin takes both out, is refused, and makes the shell again with every such wall left in
+/// (`shell_brep_simple_reporting`, #38105, row `PF8061`); here it is decided before.
+fn last_between_parallels(
+    body: &Brep,
+    mated: &BTreeMap<FaceId, ([FaceId; 2], f64)>,
+    tol: f64,
+    moved: &BTreeSet<FaceId>,
+) -> Vec<FaceId> {
+    let parallel = scx_num::fmath::sin(TANGENT_ANGLE);
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for (&f, &(beside, _)) in mated {
+        if !seen.insert(f) {
+            continue;
+        }
+        let mut run = vec![f];
+        let ends = beside.map(|mut at| {
+            let mut from = f;
+            while let Some(&([a, b], _)) = mated.get(&at) {
+                if (a != from && b != from) || !seen.insert(at) {
+                    break;
+                }
+                run.push(at);
+                (from, at) = (at, if a == from { b } else { a });
+            }
+            at
+        });
+        let [Some(a), Some(b)] = ends.map(|e| plane_of(body, e)) else {
+            continue;
+        };
+        let &[g, h] = run.as_slice() else {
+            continue;
+        };
+        let one_way = a.outward.dot(b.outward) > 0.0;
+        if a.outward.cross(b.outward).length() > parallel
+            || (one_way && (b.origin - a.origin).dot(a.outward).abs() <= tol)
+        {
+            continue;
+        }
+        // perf: a bisection of the section test, only for two strips between parallel planes
+        let closing = |g: FaceId| {
+            let (mut open, mut shut) = (0.0, mated.get(&g).map_or(0.0, |m| m.1));
+            for _ in 0..CLOSING_STEPS {
+                let d = f64::midpoint(open, shut);
+                if rails(body, g, d, tol, moved).is_some() {
+                    shut = d;
+                } else {
+                    open = d;
+                }
+            }
+            shut
+        };
+        let (first, second) = (closing(g), closing(h));
+        if first >= second - tol {
+            out.push(g);
+        }
+        if second >= first - tol {
+            out.push(h);
+        }
+    }
+    out
 }
 
 /// The two neighbours of face `p` where it is a whole band of revolution (every edge but its
@@ -192,8 +279,8 @@ fn neighbour(body: &Brep, p: FaceId, e: EdgeId) -> Option<FaceId> {
 /// What an inward offset makes of a face ([`rails`]) that is empty between its rails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Eliminated {
-    /// The neighbours' offsets meet across it.
-    Mated,
+    /// These neighbours' offsets meet across it.
+    Mated([FaceId; 2]),
     /// A sector beside a cylinder (this face) as thin as the wall, which has no inset either:
     /// the corner is the cylinder's other neighbours' (module docs, "Sectors of a band").
     WithItsCylinder(FaceId),
@@ -228,7 +315,7 @@ fn rails(body: &Brep, p: FaceId, d: f64, tol: f64, moved: &BTreeSet<FaceId>) -> 
             continue;
         }
         if short::closes(body, p, [ea, eb], d, tol, parallel) {
-            return Some(Eliminated::Mated);
+            return Some(Eliminated::Mated([f1, f2]));
         }
         let (Some(strip), Some(n1), Some(n2)) =
             (plane_of(body, p), plane_of(body, f1), plane_of(body, f2))
@@ -237,7 +324,7 @@ fn rails(body: &Brep, p: FaceId, d: f64, tol: f64, moved: &BTreeSet<FaceId>) -> 
                 continue;
             };
             if ridge > tol {
-                return Some(Eliminated::Mated);
+                return Some(Eliminated::Mated([f1, f2]));
             }
             // past the axis only a cylinder is gone; a cone goes on above its new apex
             if let Some(&c) = [f1, f2].iter().find(|&&f| is_cylinder(body, f)) {
@@ -263,7 +350,7 @@ fn rails(body: &Brep, p: FaceId, d: f64, tol: f64, moved: &BTreeSet<FaceId>) -> 
             continue;
         };
         if rail_1 < -tol && rail_2 < -tol && ridge <= tol {
-            return Some(Eliminated::Mated);
+            return Some(Eliminated::Mated([f1, f2]));
         }
     }
     None

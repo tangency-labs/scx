@@ -254,9 +254,12 @@ impl Groove {
             Some(if a < b { [a, b] } else { [b, a] })
         };
         let links = chain.links();
-        let faces = faces_at(links.first()?.sole())?;
-        let at = body.edge(links.first()?.sole())?.start().point();
-        if !links.iter().all(|l| faces_at(l.sole()) == Some(faces)) {
+        // any edge of the rim will do for its faces and its side of the tube
+        let first = links.first()?.lead();
+        let faces = faces_at(first)?;
+        let at = body.edge(first)?.start().point();
+        let mut edges = links.iter().flat_map(|l| l.pieces().iter());
+        if !edges.all(|e| faces_at(e) == Some(faces)) {
             return None;
         }
         let read = |f: FaceId| Some((f, read(f, body.face(f)?.surface())));
@@ -554,7 +557,10 @@ pub(crate) fn too_wide(
         let (Some(g), Some(link)) = (groove, chain.links().first()) else {
             return Ok(vec![None; chains.len()]);
         };
-        let off = body.edge(link.sole()).map_or(f64::INFINITY, |e| {
+        // every edge of the chain lies between the wall and the ball ([`Groove::on`]), on one
+        // circle about the axis, so the first one's faces and middle answer for the whole rim
+        let edge = link.lead();
+        let off = body.edge(edge).map_or(f64::INFINITY, |e| {
             let of = |f: FaceId| body.face(f).map(|x| read(f, x.surface()).1);
             e.fins()
                 .map(|f| of(f.face).unwrap_or(f64::INFINITY))
@@ -565,8 +571,8 @@ pub(crate) fn too_wide(
             Some(crate::Size::Radius(r)) => g.holds_none(r.mm(), off),
             _ => false,
         };
-        let none = wide && g.is_void(body, link.sole(), budget, stop)?;
-        out.push(none.then_some((link.sole(), g.face)));
+        let none = wide && g.is_void(body, edge, budget, stop)?;
+        out.push(none.then_some((edge, g.face)));
     }
     Ok(out)
 }

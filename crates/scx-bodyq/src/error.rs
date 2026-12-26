@@ -81,6 +81,8 @@ pub enum BodyqRefusal {
     NoDirection,
     /// A radius, thickness or length that is not above zero (BW11).
     NotPositive,
+    /// A distance cap below zero. A cap of zero is valid.
+    NegativeCap,
     /// A point on the axis, where no direction leads away from it (BW11).
     OnAxis,
     /// A line that does not lie in the polygon's plane (BW11).
@@ -232,12 +234,26 @@ pub enum BodyqRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BodyqUnsupported {
+    /// A face outside the scope of [`trimmed_spline_distance`](crate::trimmed_spline_distance).
+    TrimmedSpline {
+        /// The face asked about.
+        face: FaceId,
+        /// The first condition that prevents the search.
+        reason: SplineDistanceUnsupported,
+    },
     /// A NURBS or procedural face or edge a query came near that it does not read: a
     /// procedural face with no net within the zone, or a free-form face where a query has no
     /// certified form yet (the tangent and G2 fields of
     /// [`tangent_all_along`](crate::tangent_all_along), 88 PT400 open).
     Nurbs {
         /// The face or edge.
+        at: Entity,
+    },
+    /// The nearest point of a parabola's or hyperbola's edge, where the whole curve's is off
+    /// the edge, was not found by the point solver
+    /// ([`edge_closest_point`](crate::edge_closest_point)).
+    EdgeFoot {
+        /// The edge.
         at: Entity,
     },
     /// The certified search of a ray against a NURBS or procedural face, or a NURBS edge,
@@ -259,7 +275,7 @@ pub enum BodyqUnsupported {
     Probe,
     /// A probe curve whose nearest point search fails
     /// ([`curve_contact`](crate::curve_contact)): a NURBS curve with a weight that is not
-    /// positive.
+    /// positive, or a parabola or hyperbola whose kept arc the point solver does not resolve.
     ProbeCurve,
     /// No side of `face` could be read where `other` meets it (BQ2): the crossing is too
     /// shallow at every sample, the surfaces agree to second order across the curve or
@@ -308,10 +324,61 @@ pub enum BodyqUnsupported {
     },
 }
 
+/// Why a trimmed spline distance search could not start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SplineDistanceUnsupported {
+    /// The surface is not a NURBS net.
+    NotSpline,
+    /// The face has no trimming edges.
+    NoTrim,
+    /// No UV box is known to cover the full trim.
+    NoCover,
+    /// The net evaluates on a different chart's formula.
+    CopiedChart,
+    /// The trim cover extends beyond the natural knot spans.
+    OutsideDomain,
+    /// An axis has a period.
+    Periodic,
+    /// An axis has an unclamped knot vector.
+    Unclamped,
+    /// A degree exceeds seven.
+    Degree,
+    /// A knot vector has more than 8192 entries.
+    KnotLimit,
+    /// The multiplicity of an interior knot exceeds the degree.
+    Discontinuous,
+    /// The initial grid cannot fit into 8192 cells.
+    GridLimit,
+}
+
+impl fmt::Display for SplineDistanceUnsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotSpline => "the surface is not a NURBS net",
+            Self::NoTrim => "the face has no trimming edges",
+            Self::NoCover => "the full trim has no known UV box",
+            Self::CopiedChart => "the net uses another chart's formula",
+            Self::OutsideDomain => "the trim cover extends outside the knot domain",
+            Self::Periodic => "the net has a periodic axis",
+            Self::Unclamped => "a knot vector is unclamped",
+            Self::Degree => "a degree exceeds seven",
+            Self::KnotLimit => "a knot vector exceeds 8192 entries",
+            Self::Discontinuous => "an interior knot has multiplicity above the degree",
+            Self::GridLimit => "the initial grid exceeds 8192 cells",
+        })
+    }
+}
+
 /// The query's own failure on a valid body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BodyqDefect {
+    /// A capped distance search produced invalid bounds.
+    DistanceBracket {
+        /// The face searched.
+        face: FaceId,
+    },
     /// A face of a finished body with no box: it reaches infinity, or cannot be enclosed.
     NoFaceBox {
         /// The face.
@@ -408,6 +475,7 @@ impl BodyqError {
             Self::Refused(BodyqRefusal::Collapsed { .. }) => "collapsed",
             Self::Refused(BodyqRefusal::NoDirection) => "no_direction",
             Self::Refused(BodyqRefusal::NotPositive) => "not_positive",
+            Self::Refused(BodyqRefusal::NegativeCap) => "negative_cap",
             Self::Refused(BodyqRefusal::OnAxis) => "on_axis",
             Self::Refused(BodyqRefusal::OffPlane) => "off_plane",
             Self::Refused(BodyqRefusal::Unplaced) => "unplaced",
@@ -439,6 +507,8 @@ impl BodyqError {
             Self::Unsupported(BodyqUnsupported::ExtentUndecided { .. }) => "extent_undecided",
             Self::Defect(BodyqDefect::Gap { .. }) => "gap",
             Self::Unsupported(BodyqUnsupported::Nurbs { .. }) => "nurbs",
+            Self::Unsupported(BodyqUnsupported::EdgeFoot { .. }) => "edge_foot",
+            Self::Unsupported(BodyqUnsupported::TrimmedSpline { .. }) => "trimmed_spline",
             Self::Unsupported(BodyqUnsupported::RayUndecided { .. }) => "ray_undecided",
             Self::Unsupported(BodyqUnsupported::NonManifold { .. }) => "non_manifold",
             Self::Unsupported(BodyqUnsupported::NoClearSide { .. }) => "no_clear_side",
@@ -451,6 +521,7 @@ impl BodyqError {
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
             Self::Defect(BodyqDefect::NoFaceBox { .. }) => "no_face_box",
+            Self::Defect(BodyqDefect::DistanceBracket { .. }) => "distance_bracket",
             Self::Defect(BodyqDefect::NoUvBox { .. }) => "no_uv_box",
             Self::Defect(BodyqDefect::NoUvSide { .. }) => "no_uv_side",
             Self::Defect(BodyqDefect::Surface { .. }) => "surface",
@@ -501,6 +572,7 @@ impl fmt::Display for BodyqError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Self::Refused(BodyqRefusal::NotFinite) => f.write_str("the point is not finite"),
+            Self::Refused(BodyqRefusal::NegativeCap) => f.write_str("the distance cap is negative"),
             Self::Refused(BodyqRefusal::NoShell { shell }) => write!(f, "{shell}: no such shell"),
             Self::Refused(BodyqRefusal::NoEntity { entity }) => {
                 write!(f, "{entity}: no such entity")
@@ -626,6 +698,15 @@ impl fmt::Display for BodyqError {
             Self::Unsupported(BodyqUnsupported::Nurbs { at }) => {
                 write!(f, "{at}: NURBS geometry is not queried yet")
             }
+            Self::Unsupported(BodyqUnsupported::EdgeFoot { at }) => {
+                write!(f, "{at}: the nearest point of its kept arc was not found")
+            }
+            Self::Unsupported(BodyqUnsupported::TrimmedSpline { face, reason }) => {
+                write!(
+                    f,
+                    "{face}: cannot bracket the trimmed spline distance ({reason})"
+                )
+            }
             Self::Unsupported(BodyqUnsupported::RayUndecided { at }) => {
                 write!(f, "{at}: the ray's meeting with it could not be proved")
             }
@@ -674,6 +755,9 @@ impl fmt::Display for BodyqError {
             Self::Exhausted { limit } => write!(f, "the budget of {limit} ran out"),
             Self::Cancelled => f.write_str("stopped"),
             Self::Defect(BodyqDefect::NoFaceBox { face }) => write!(f, "{face}: no box"),
+            Self::Defect(BodyqDefect::DistanceBracket { face }) => {
+                write!(f, "{face}: invalid distance bounds")
+            }
             Self::Defect(BodyqDefect::NoUvBox { face }) => write!(f, "{face}: no uv box"),
             Self::Defect(BodyqDefect::NoUvSide { face }) => {
                 write!(f, "{face}: the boundary cannot say which side a uv is on")
@@ -720,6 +804,7 @@ impl scx_brep::Located for BodyqDefect {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::NoFaceBox { face }
+            | Self::DistanceBracket { face }
             | Self::NoUvSide { face }
             | Self::NoUvBox { face }
             | Self::Surface { face }
@@ -770,6 +855,7 @@ impl scx_brep::Located for BodyqRefusal {
             | Self::Tolerance
             | Self::NoDirection
             | Self::NotPositive
+            | Self::NegativeCap
             | Self::OnAxis
             | Self::OffPlane
             | Self::Unplaced
@@ -796,9 +882,13 @@ impl scx_brep::Located for BodyqRefusal {
 impl scx_brep::Located for BodyqUnsupported {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::Nurbs { at } | Self::RayUndecided { at } | Self::NonManifold { at } => at.loci(),
+            Self::Nurbs { at }
+            | Self::EdgeFoot { at }
+            | Self::RayUndecided { at }
+            | Self::NonManifold { at } => at.loci(),
             Self::NoClearSide { face, other } => [face.loci(), other.loci()].concat(),
             Self::NeedsFitter { face, .. }
+            | Self::TrimmedSpline { face, .. }
             | Self::Fitter { face, .. }
             | Self::ExtentUndecided { face }
             | Self::NotSettled { face } => face.loci(),

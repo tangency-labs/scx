@@ -31,7 +31,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{DraftWall, Procedural, Surface};
 
 use super::super::rim_curves::first_touch_is_whole;
-use super::super::{SsiError, Traced, intersect_crossing_under};
+use super::super::{SsiError, Traced, intersect_crossing_under, refit};
 
 const RES: f64 = 1e-5;
 const HIGH: f64 = 20.0;
@@ -69,6 +69,7 @@ fn asked(
         Length::from_mm(1e-3),
         true,
         proofs,
+        super::super::SideReach::Half,
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -391,6 +392,350 @@ fn a_line_that_leaves_the_touch_over_a_short_span_is_seen() {
                         assert_eq!(got, want, "{wide} {near:e} {high} {band:?}");
                     }
                 }
+            }
+        }
+    }
+}
+
+/// A line that leaves the touch and comes back to it is in the answer beside the touch, though
+/// neither of its ends is on a side but at the touch (row PF8220): `g` is 0 but for the rise, so
+/// the walls touch along the whole of `s = 0`, and meet again along `s = g(z)` over the rise.
+#[test]
+fn a_line_that_leaves_the_touch_and_comes_back_is_answered() {
+    for wide in [10.0, 1.0, 0.12] {
+        let flat = |z: f64| [[0.0, 0.0, z], [0.5 * wide, 0.0, z], [wide, 0.0, z]];
+        let b = ruled(2, &flat(0.0), &flat(HIGH));
+        for high in [0.05, 0.11] {
+            let a = sheet_with_a_rise([0.0, high], wide);
+            let g = |z: f64| {
+                let u = ((z - 10.02) / 0.27).clamp(0.0, 1.0);
+                high * 16.0 * scx_num::fmath::powi(u * (1.0 - u), 2)
+            };
+            for [p, q] in [[&a, &b], [&b, &a]] {
+                for gaps in [[p.2, q.2], [Length::ZERO; 2]] {
+                    for proofs in MODES {
+                        let what = format!("{wide} wide, {high} high, {gaps:?}, {proofs:?}");
+                        let t =
+                            asked([p, q], gaps, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                        let (mut touch, mut line) = (0.0, 0);
+                        for b in &t.branches {
+                            let (lo, hi) = b.curve.knot_vector().ends();
+                            let c = Curve::Nurbs(Arc::clone(&b.curve));
+                            let at = |i: u32| c.point(lo + (hi - lo) * f64::from(i) / 1000.0);
+                            let most = (0..=1000).map(|i| at(i).x).fold(0.0, f64::max);
+                            if most < RES {
+                                touch += (at(1000).z - at(0).z).abs();
+                                continue;
+                            }
+                            line += 1;
+                            assert!((most - high).abs() < 1e-3 * high, "{what}: {most}");
+                            for i in 0..=1000 {
+                                let p = at(i);
+                                assert!((p.x - g(p.z)).abs() < RES, "{what}: {p:?}");
+                            }
+                        }
+                        assert_eq!(line, 1, "{what}: the line beside the touch");
+                        assert!(
+                            (touch - HIGH).abs() < RES,
+                            "{what}: the touch is {touch} long"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The second line of [`sheet_with_a_rise`], `5e-6` beside the touch but for its rise, is followed
+/// over the rise by a march that samples (row PF8424): its steps are longer than the rise, and the
+/// touch line runs under a step that passes it by, so each sample of that step is on both walls. A
+/// span re-traced from the line is held to it the same way. Neither is farther from the line
+/// than it states.
+#[test]
+fn a_sampled_line_beside_a_touch_follows_its_rise() {
+    let (near, tol) = (5e-6, Length::from_mm(RES));
+    for wide in [10.0, 1.0, 0.12] {
+        let flat = |z: f64| [[0.0, 0.0, z], [0.5 * wide, 0.0, z], [wide, 0.0, z]];
+        let b = ruled(2, &flat(0.0), &flat(HIGH));
+        for high in [0.05, 0.11] {
+            let a = sheet_with_a_rise([near, high], wide);
+            let g = |z: f64| {
+                let u = ((z - 10.02) / 0.27).clamp(0.0, 1.0);
+                near + (high - near) * 16.0 * scx_num::fmath::powi(u * (1.0 - u), 2)
+            };
+            for [p, q] in [[&a, &b], [&b, &a]] {
+                for proofs in MODES {
+                    let what = format!("{wide} wide, {high} high, {proofs:?}");
+                    let t = asked([p, q], [p.2, q.2], proofs)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    let follows = |c: &scx_nurbs::NurbsCurve<3>, stated: f64, what: &str| {
+                        let (lo, hi) = c.knot_vector().ends();
+                        let c = Curve::Nurbs(Arc::new(c.clone()));
+                        let mut most = 0.0_f64;
+                        for i in 0..=4000 {
+                            let p = c.point(lo + (hi - lo) * f64::from(i) / 4000.0);
+                            most = most.max(p.x);
+                            // within the coincidence of the touch the two lines are one
+                            let within = if g(p.z) > RES { RES } else { 2.0 * RES };
+                            assert!((p.x - g(p.z)).abs() < within, "{what}: {p:?}");
+                            if g(p.z) > 2.0 * RES {
+                                // the nearest of the line's points at 401 heights about it
+                                let off = (-200..=200)
+                                    .map(|k| {
+                                        let z = p.z + f64::from(k) * 5e-8;
+                                        (p - Point3::new(g(z), 0.0, z)).length()
+                                    })
+                                    .fold(f64::INFINITY, f64::min);
+                                // the heights are 5e-8 apart
+                                let far = off - 5e-8;
+                                assert!(far <= stated, "{what}: {off:e} off, {stated:e} stated");
+                            }
+                        }
+                        assert!((most - high).abs() < 1e-3 * high, "{what}: {most}");
+                    };
+                    let line: Vec<_> = t
+                        .branches
+                        .iter()
+                        .filter(|b| {
+                            let (lo, hi) = b.curve.knot_vector().ends();
+                            let c = Curve::Nurbs(Arc::clone(&b.curve));
+                            let at = |i: u32| c.point(lo + (hi - lo) * f64::from(i) / 1000.0);
+                            (0..=1000).any(|i| at(i).x > RES)
+                        })
+                        .collect();
+                    let [line] = line.as_slice() else {
+                        panic!("{what}: {} lines leave the touch", line.len());
+                    };
+                    follows(
+                        &line.curve,
+                        line.certificate.curve.to_surfaces().mm(),
+                        &what,
+                    );
+                    let again = refit(
+                        &line.curve,
+                        &line.pcurves,
+                        line.contact(),
+                        [&p.0, &q.0],
+                        0.5 * tol.mm(),
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    );
+                    let (c, _, taken) = again
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                        .unwrap_or_else(|| panic!("{what}: not re-traced"));
+                    follows(&c, taken.dev, &format!("{what}, re-traced"));
+                }
+            }
+        }
+    }
+}
+
+/// `x = s`, `y = s (s^2 - g(z)^2)` over `0 <= s <= wide`, a net of the polynomial or, by `weight`
+/// other than 1, of the same sheet with rational parameters across: `g` is `near` but over each of
+/// `over`, where `g^2` rises to `high^2` in the middle.
+fn cubic_with_rises(
+    [near, high]: [f64; 2],
+    over: &[[f64; 2]],
+    (wide, weight): (f64, f64),
+) -> (Surface, Extent2d, Length) {
+    let [low, top] = [near * near, high * high];
+    let inner = over.iter().flatten().flat_map(|&z| [z; 3]);
+    let up: Vec<f64> = [0.0; 5].into_iter().chain(inner).chain([HIGH; 5]).collect();
+    let rows: Vec<(f64, f64)> = up[1..up.len() - 1]
+        .windows(4)
+        .enumerate()
+        .map(|(i, z)| {
+            let rises = i % 6 == 5;
+            let g = low + if rises { 16.0 / 6.0 * (top - low) } else { 0.0 };
+            (z.iter().sum::<f64>() / 4.0, g)
+        })
+        .collect();
+    let across = |i: i32| {
+        let s = f64::from(i) / 3.0;
+        let cube = if i == 3 { wide * wide * wide } else { 0.0 };
+        let row = move |&(z, g): &(f64, f64)| [s * wide, cube - s * wide * g, z];
+        rows.iter().map(row).collect::<Vec<_>>()
+    };
+    let pts = (0..4).flat_map(across).collect();
+    let weights = (0..4).flat_map(|i| rows.iter().map(move |_| scx_num::fmath::powi(weight, i)));
+    let weights = (weight != 1.0).then(|| Net::new(4, rows.len(), weights.collect()).unwrap());
+    let ends = KnotVector::new(3, [[0.0; 4], [1.0; 4]].concat()).unwrap();
+    let up = KnotVector::new(4, up).unwrap();
+    let net = Net::new(4, rows.len(), pts).unwrap();
+    let n = NurbsSurface::new(ends, up, net, weights).unwrap();
+    let e = n.domain();
+    (Surface::Nurbs(Arc::new(n)), e, Length::from_mm(1e-6))
+}
+
+/// `x = s`, `y = s^3 ((s - 0.6)^2 + (z - 10)^2 / 625 - 0.2^2)` over `0 <= s <= 1`: it meets
+/// `y = 0` along `s = 0` and round the ellipse of semi-axes 0.2 and 5 about (0.6, 10).
+fn sheet_with_a_loop() -> (Surface, Extent2d, Length) {
+    let rows =
+        [0.0, 1.0, 2.0].map(|j: f64| (0.5 * HIGH * j, if j == 1.0 { -100.0 } else { 100.0 }));
+    // The coefficients of s^3, s^4 and s^5; then a power's part in each Bernstein coefficient.
+    let pts = [0, 1, 2, 3, 4, 5].map(|i: i32| {
+        let part = [
+            i * (i - 1) * (i - 2),
+            i * (i - 1) * (i - 2) * (i - 3),
+            i / 5,
+        ];
+        let part = [
+            f64::from(part[0]) / 60.0,
+            f64::from(part[1]) / 120.0,
+            f64::from(part[2]),
+        ];
+        rows.map(|(z, away)| {
+            let of = [0.36 - 0.04 + away / 625.0, -1.2, 1.0];
+            let y = part.iter().zip(of).map(|(p, c)| p * c).sum();
+            [f64::from(i) / 5.0, y, z]
+        })
+    });
+    let bezier = |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat());
+    let net = Net::new(6, 3, pts.concat()).unwrap();
+    let n = NurbsSurface::new(bezier(5).unwrap(), bezier(2).unwrap(), net, None).unwrap();
+    let e = n.domain();
+    (Surface::Nurbs(Arc::new(n)), e, Length::from_mm(1e-6))
+}
+
+/// The flat `y = 0` over `0 <= x <= wide`.
+fn flat(wide: f64) -> (Surface, Extent2d, Length) {
+    let row = |z: f64| [[0.0, 0.0, z], [0.5 * wide, 0.0, z], [wide, 0.0, z]];
+    ruled(2, &row(0.0), &row(HIGH))
+}
+
+/// Every branch of `t`: its points at 4000 even steps.
+fn drawn(t: &Traced) -> Vec<Vec<Point3>> {
+    let steps = |b: &super::super::Branch| {
+        let (lo, hi) = b.curve.knot_vector().ends();
+        let c = Curve::Nurbs(Arc::clone(&b.curve));
+        let at = |i| c.point(lo + (hi - lo) * f64::from(i) / 4000.0);
+        (0..=4000).map(at).collect()
+    };
+    t.branches.iter().map(steps).collect()
+}
+
+/// Whether the drawn lines hold `x = 0` over the whole height, piece by piece, end on end.
+fn holds_the_side(lines: &[Vec<Point3>]) -> bool {
+    let side = |l: &&Vec<Point3>| l.iter().all(|p| p.x.abs() <= RES && p.y.abs() <= RES);
+    let span =
+        |l: &Vec<Point3>| (l.first().zip(l.last())).map(|(p, q)| [p.z.min(q.z), p.z.max(q.z)]);
+    let mut spans: Vec<[f64; 2]> = lines.iter().filter(side).filter_map(span).collect();
+    spans.sort_by(|p, q| p[0].total_cmp(&q[0]));
+    let mut to = 0.0;
+    for [lo, hi] in spans {
+        if (lo - to).abs() > 1e-9 {
+            return false;
+        }
+        to = hi;
+    }
+    (to - HIGH).abs() <= 1e-9
+}
+
+/// Row PF8689. A sheet meets the flat along its side `s = 0`, alike to the second order, and
+/// again along `s = g(z)`: 4e-5 to 5e-4 apart between, over a short part of the height. That line
+/// leaves the side and comes back to it, so no other side has a start of it, and the search beside
+/// the first left it out: the answer was the side alone. Now both lines, or a refusal where the
+/// march does not come back onto the side: beside lines that run `near` apart, and on some sheets
+/// with rational parameters.
+#[test]
+fn a_line_that_leaves_a_coincident_side_and_comes_back_is_never_lost() {
+    let (one, two) = ([[10.02, 10.29]], [[4.1, 4.6], [10.02, 10.29]]);
+    let b = [1.0, 0.12].map(|wide| (wide, flat(wide)));
+    let apart = [0.0, 5e-6, 2e-5, 1e-3];
+    for (over, weight, nears) in [
+        (&one[..], 1.0, &apart[..]),
+        (&two[..], 1.0, &apart[..]),
+        (&one[..], 1.5, &apart[..1]),
+        (&one[..], 0.7, &apart[..1]),
+    ] {
+        let mut built = 0;
+        for (wide, b) in &b {
+            for &near in nears {
+                for high in [0.05, 0.11] {
+                    let a = cubic_with_rises([near, high], over, (*wide, weight));
+                    for [p, q] in [[&a, b], [b, &a]] {
+                        for proofs in MODES {
+                            let name = format!("{over:?} {weight} {wide} {near} {high} {proofs:?}");
+                            let t = match asked([p, q], [Length::ZERO; 2], proofs) {
+                                Ok(t) => t,
+                                Err(SsiError::Unresolved { .. }) if near > 0.0 || weight != 1.0 => {
+                                    continue;
+                                }
+                                Err(e) => panic!("{name}: {e:?}"),
+                            };
+                            built += 1;
+                            let lines = drawn(&t);
+                            assert!(holds_the_side(&lines), "{name}: {t:?}");
+                            for &[from, to] in over {
+                                let off = |p: &&Point3| p.z > from && p.z < to;
+                                let far = lines.iter().flatten().filter(off).map(|p| p.x);
+                                let far = far.fold(0.0, f64::max);
+                                assert!((far - high).abs() < 1e-4, "{name}: {far} at {from}");
+                            }
+                            // On both surfaces.
+                            for p in lines.iter().flatten() {
+                                let g = |z: f64| {
+                                    let rise = |&[lo, hi]: &[f64; 2]| {
+                                        let s = ((z - lo) / (hi - lo)).clamp(0.0, 1.0);
+                                        16.0 * s * s * (1.0 - s) * (1.0 - s)
+                                    };
+                                    let up: f64 = over.iter().map(rise).sum();
+                                    near * near + (high * high - near * near) * up
+                                };
+                                let y = p.x * (p.x * p.x - g(p.z));
+                                assert!(p.y.abs() <= RES && y.abs() <= 2.0 * RES, "{name}: {p:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(built > 0, "{over:?} {weight}: every sheet refused");
+    }
+}
+
+/// Row PF8689. A closed line away from every side, beside one along which the walls are alike to
+/// the second order, is part of the answer.
+#[test]
+fn a_loop_away_from_a_coincident_side_is_found() {
+    let (a, b) = (sheet_with_a_loop(), flat(1.0));
+    for [p, q] in [[&a, &b], [&b, &a]] {
+        for proofs in MODES {
+            let t = asked([p, q], [Length::ZERO; 2], proofs).unwrap();
+            let lines = drawn(&t);
+            assert!(holds_the_side(&lines), "{proofs:?}: {t:?}");
+            let round: Vec<&Point3> = lines.iter().flatten().filter(|p| p.x > 0.1).collect();
+            let reach = |of: fn(&Point3) -> f64| {
+                let at = || round.iter().map(|p| of(p));
+                [at().fold(f64::MAX, f64::min), at().fold(f64::MIN, f64::max)]
+            };
+            let (x, z) = (reach(|p| p.x), reach(|p| p.z));
+            for (got, want) in x.into_iter().chain(z).zip([0.4, 0.8, 5.0, 15.0]) {
+                assert!((got - want).abs() < 1e-3, "{proofs:?}: {x:?} {z:?}");
+            }
+            for p in round {
+                let (x, z) = ((p.x - 0.6) / 0.2, (p.z - 10.0) / 5.0);
+                let off = x * x + z * z;
+                assert!((off - 1.0).abs() < 2e-2, "{proofs:?}: {p:?}");
+            }
+        }
+    }
+}
+
+/// Row PF8689, the depth rule (docs/04 11-27): `y = s (s^2 - gap^2)` meets the flat along `s = 0`
+/// and `s = gap` and parts from it by `2 gap^3 / 27^(1/2)` between. Where that is within the
+/// resolution the two are one contact, and lines where it is not.
+#[test]
+fn two_lines_are_one_contact_by_the_depth_between_them() {
+    let b = flat(1.0);
+    for (gap, lines) in [(0.0, 1), (0.005, 1), (0.01, 1), (0.05, 2), (0.1, 2)] {
+        let depth = 2.0 * gap * gap * gap / 27.0_f64.sqrt();
+        assert_eq!(depth > RES, lines == 2);
+        let a = cubic_with_rises([gap, gap], &[[10.02, 10.29]], (1.0, 1.0));
+        for [p, q] in [[&a, &b], [&b, &a]] {
+            for proofs in MODES {
+                let t = asked([p, q], [Length::ZERO; 2], proofs).unwrap();
+                assert_eq!(t.branches.len(), lines, "{gap} {proofs:?}: {t:?}");
             }
         }
     }

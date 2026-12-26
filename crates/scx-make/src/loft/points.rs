@@ -25,7 +25,7 @@
 use scx_brep::op::Cx;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_planar::Segment;
 
@@ -319,6 +319,82 @@ pub(super) fn side(c: &NurbsCurve<3>, u: f64) -> Approach {
 /// sides; a fixed amount of work). `None` for a curve with no span or no finite point.
 pub(super) fn nearest_on_curve(c: &NurbsCurve<3>, p: Point3) -> Option<(f64, f64)> {
     nearest_within(c, [f64::NEG_INFINITY, f64::INFINITY], p)
+}
+
+/// How much nearer to a direction (the cosine between them) another place of a curve must go to be
+/// the pass that is meant.
+pub(super) const CLEARLY: f64 = 1e-6;
+
+/// How much farther from `p` than the nearest place another may be and be as near.
+pub(super) fn tie(p: Point3) -> f64 {
+    NEAR * p.to_vec().length().max(1.0)
+}
+
+/// The unit direction of `point_at` at `t`, by the points a little either side, held to `[from,
+/// to]`; `None` where they are one point.
+pub(super) fn heading_at(
+    [from, to]: [f64; 2],
+    t: f64,
+    point_at: impl Fn(f64) -> Option<Point3>,
+) -> Option<Vec3> {
+    let h = (to - from) * 1e-6;
+    let way = point_at((t + h).min(to))? - point_at((t - h).max(from))?;
+    way.normalized().map(Vec3::from)
+}
+
+/// The place `found` (parameter and gap) of `p` on a curve whose points are `point_at` over `on`,
+/// or the other place where the curve passes `p` as near, going more nearly along `along`:
+/// a curve that crosses itself is at one point twice, and only its direction there tells which
+/// pass is meant, either way round (the pin's `same_pass`, solidcore #38429). `found` where no
+/// other place goes clearly nearer that way.
+///
+/// As near is within [`NEAR`] of `p`'s size, the rounding of the points: the pin takes any place
+/// within the bar a partner is accepted at, 1e-5 of that size, and far out a worse place
+/// then takes an exact one's (0.14 off at 32768, review 1289J).
+///
+/// The passes are the least gaps of `32 spans` even samples, each narrowed by golden section, as
+/// the pin's: two passes nearer each other than a sample are read as one.
+// perf: another `32 spans` points of each curve paired, and 80 narrowings for each least gap.
+pub(super) fn same_pass(
+    found: (f64, f64),
+    on: [f64; 2],
+    spans: usize,
+    p: Point3,
+    along: Option<Vec3>,
+    point_at: impl Fn(f64) -> Option<Point3>,
+) -> (f64, f64) {
+    let Some(along) = along else { return found };
+    let [from, to] = on;
+    let gap = |t: f64| point_at(t).map_or(f64::INFINITY, |q| q.distance(p));
+    let share = |t: f64| heading_at(on, t, &point_at).map_or(0.0, |d| d.dot(along).abs());
+    let count = 32 * u32::try_from(spans.max(1)).unwrap_or(u32::MAX / 64);
+    let step = (to - from) / f64::from(count);
+    let at = |i: u32| (from + step * f64::from(i)).min(to);
+    let gaps: Vec<f64> = (0..=count).map(|i| gap(at(i))).collect();
+    let mut best = (found, share(found.0));
+    for (i, k) in (0..=count).zip(0_usize..) {
+        let Some(&d) = gaps.get(k) else { break };
+        let before = k.checked_sub(1).and_then(|k| gaps.get(k));
+        if before.is_some_and(|&b| b < d) || gaps.get(k + 1).is_some_and(|&a| a < d) {
+            continue;
+        }
+        let (mut lo, mut hi) = (at(i.saturating_sub(1)), at(i + 1));
+        let g = 0.5 * (5f64.sqrt() - 1.0);
+        for _ in 0..80 {
+            let (x, y) = (hi - g * (hi - lo), lo + g * (hi - lo));
+            if gap(x) < gap(y) {
+                hi = y;
+            } else {
+                lo = x;
+            }
+        }
+        let t = 0.5 * (lo + hi);
+        let (d, s) = (gap(t), share(t));
+        if d <= found.1 + tie(p) && s > best.1 + CLEARLY {
+            best = ((t, d), s);
+        }
+    }
+    best.0
 }
 
 /// [`nearest_on_curve`] over the knot spans of `c` inside `within`.

@@ -659,3 +659,41 @@ fn corner_boss_cut_from_the_stepped_case_is_sound() {
     let (case, boss) = case_and_corner_boss();
     sound("cut", &cut(&case, &boss));
 }
+
+/// Row PF8798: all twelve edges of a cube of 20 and of a 20 x 20 x 30 block rounded by nearly 10,
+/// square and turned: Steiner's volume, and the room check and the full check do no more work the
+/// nearer the size is to 10 (the corner balls' centres come within `20 - 2 r`).
+#[test]
+fn rounds_of_nearly_half_the_width_take_no_more_work_the_nearer_they_are() {
+    let turned = crate::sc::frame([3.0, -7.0, 11.0], [1.0, 2.0, 3.0], [3.0, 0.0, -1.0]);
+    let square = crate::sc::frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    for (frame, h) in [(&square, 20.0), (&turned, 20.0), (&square, 30.0)] {
+        let size = [20.0, 20.0, h].map(crate::sc::mm);
+        let b = crate::sc::with_cx(|cx| scx_make::block(frame, size, cx).unwrap().body);
+        let ask = |r: f64| scx_blend::BlendAsk {
+            edges: all_edges(&b),
+            size: scx_blend::Size::Radius(crate::sc::mm(r)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let work = [9.0, 9.9, 9.99, 9.999, 9.9999].map(|r| {
+            let (f, made) = crate::sc::with_cx(|cx| {
+                let f = scx_blend::blend(&b, &[ask(r)], cx).unwrap().done.body;
+                (f, cx.scratch.charged())
+            });
+            let (report, checked) = crate::sc::with_cx(|cx| {
+                let report = scx_check::check(&f, cx, scx_check::Scope::Full).unwrap();
+                (report, cx.scratch.charged())
+            });
+            assert!(report.is_clean(), "{r}: {report:?}");
+            // the block shrunk by `r` all round, `p` and `q` its sides, grown by a ball of `r`
+            let (p, q) = (20.0 - 2.0 * r, h - 2.0 * r);
+            let v = p * p * q
+                + 2.0 * r * (p * p + 2.0 * p * q)
+                + PI * r * r * (2.0 * p + q)
+                + 4.0 / 3.0 * PI * r * r * r;
+            assert!(rel(vol(&f), v) < 1e-9, "{r}: {} vs {v}", vol(&f));
+            made + checked
+        });
+        assert!(work.iter().all(|w| *w <= 2 * work[0]), "{h}: {work:?}");
+    }
+}

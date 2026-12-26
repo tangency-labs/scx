@@ -53,13 +53,14 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 
 use super::strays::{Bends, Motion, Strip, part_strays};
 use super::{
-    Contact, CurveSurfaceHit, Event, Kind, Map, OnSurface, Shape, SidePlane, Target, classify,
-    in_order,
+    Contact, CurveSurfaceHit, Event, Kind, Map, OnSurface, ROUNDING, Shape, SidePlane, Target,
+    Unresolved, classify, in_order,
 };
 use crate::certificate::{
     curve_spans, curve_spans_at, curve_spans_sharp, level, max_ratio, ordinary,
@@ -402,7 +403,7 @@ pub(super) fn isolate(
             }
         } else if let Some((t, contact)) = classify(run, false) {
             let point = c.point(t);
-            if let Some(uv) = target.uv_near(point, se, tol) {
+            if let Some(uv) = uv_near(target, point, t, se, tol)? {
                 hits.push(CurveSurfaceHit::Point {
                     t,
                     uv,
@@ -415,7 +416,7 @@ pub(super) fn isolate(
             if let Some(r) = passed_crossing(c, target, run).filter(|&r| r != t) {
                 let at = c.point(r);
                 if (at - point).length() > tol
-                    && let Some(uv) = target.uv_near(at, se, tol)
+                    && let Some(uv) = uv_near(target, at, r, se, tol)?
                 {
                     hits.push(CurveSurfaceHit::Point {
                         t: r,
@@ -1041,6 +1042,25 @@ fn merge_ends(hits: &mut Vec<CurveSurfaceHit>, ce: &Extent1d) {
         }
         hits.remove(j);
     }
+}
+
+/// [`Target::uv_near`] of the curve's point `p` at `t`, whose own rounding goes with its place in
+/// the model.
+fn uv_near(
+    target: &Target,
+    p: Point3,
+    t: f64,
+    se: &Extent2d,
+    tol: f64,
+) -> Result<Option<Point2>, SurfaceError> {
+    let placed = || {
+        let (l, err) = target.axes.local_within(p);
+        let own = ROUNDING * (p.x.abs() + p.y.abs() + p.z.abs());
+        (l, err.map(|e| e + own))
+    };
+    target
+        .uv_near(p, &placed, se, tol, tol)
+        .map_err(|Unresolved| SurfaceError::Undecided { t })
 }
 
 /// The pieces of `[a, b]` whose uv lies in `se`, sorted by `t` (as the analytic clip): cut

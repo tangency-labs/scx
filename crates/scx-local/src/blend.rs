@@ -406,6 +406,35 @@ fn read_chain(
     }))
 }
 
+/// Whether `a` and `b` share an edge along the whole of which they are proved tangent within
+/// the pin's 5 degrees (module `nurbs`), as [`identify`] proves a rail beside a net. Two faces
+/// that share no edge are not.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`], and [`crate::LocalError::SeamProofExhausted`] where a proof runs
+/// out of work.
+pub fn smooth_between(
+    body: &Brep,
+    a: FaceId,
+    b: FaceId,
+    cx: &mut Cx<'_>,
+) -> Result<bool, LocalError> {
+    let face = body.face(a).ok_or(LocalRefusal::NoFace(a))?;
+    let mut budget = cx.budget();
+    let mut smooth = Ok(false);
+    for e in face.uses().map(scx_brep::Use::edge) {
+        if a != b && e.fins().any(|x| x.face == b) {
+            smooth = nurbs::tangent(body, e.id(), &mut budget, cx.stop);
+            if !matches!(smooth, Ok(false)) {
+                break;
+            }
+        }
+    }
+    cx.scratch.note_charged(budget.used());
+    smooth
+}
+
 /// `body` with every face of `chains` deleted and the gap closed by their supports: `LO5`'s
 /// [`delete_faces`](crate::delete_faces) over the union of the chains' faces. The chains are
 /// [`identify`]'s on this body.
@@ -993,8 +1022,10 @@ fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Local {
         return Local::Not(NotAFillet::SupportsNotBeside);
     }
     let [a, c] = sides;
+    // the definition's radius is in the lengths it was made in (row PF8767); under a map that
+    // is no similarity the section is no circle
     let radius = match blend.size() {
-        Size::Constant(r) => Some(r.mm()),
+        Size::Constant(r) => b.scale().map(|k| k * r.mm()),
         _ => None,
     };
     Local::Round(Box::new(Round {

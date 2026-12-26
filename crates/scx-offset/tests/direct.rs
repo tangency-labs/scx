@@ -21,10 +21,15 @@ mod apex;
 mod arc;
 mod bar;
 mod carry;
+mod end_round;
 mod flats;
 mod lip;
 mod meet;
 mod mixed;
+mod nested;
+mod net_end;
+mod notch;
+mod parting;
 mod post;
 mod rim;
 mod ringed;
@@ -4177,7 +4182,7 @@ fn carry_both_rounds_across_a_mixed_corner() {
         direct::prepare(&other, &[pick], cx),
         Err(scx_offset::OffsetError::Unsupported(
             scx_offset::OffsetUnsupported::Blend {
-                why: scx_offset::BlendWhy::NotExact,
+                why: scx_offset::BlendWhy::OtherPatch,
                 ..
             }
         ))
@@ -4434,7 +4439,7 @@ fn carry_a_mixed_corner_on_a_post() {
         direct::prepare(&other, &[FaceId::from_raw(8)], cx),
         Err(scx_offset::OffsetError::Unsupported(
             scx_offset::OffsetUnsupported::Blend {
-                why: scx_offset::BlendWhy::NotExact,
+                why: scx_offset::BlendWhy::OtherPatch,
                 ..
             }
         ))
@@ -4931,7 +4936,12 @@ fn a_tread_raised_past_two_shoulders_leaves_both() {
             if rise < 5. {
                 assert_eq!(made.report.warnings, []);
             } else {
-                let [w] = &made.report.warnings[..] else {
+                // The middle step is left standing once it is passed; the highest is not beside
+                // the lowest and is not said (row PF8520).
+                let (left, used) = vanish::left_and_rest(&made);
+                let want: &[f64] = if rise > 5. { &[5. - rise] } else { &[] };
+                assert_eq!(left, want, "{rise}");
+                let [w] = &used[..] else {
                     panic!("{rise}: {:?}", made.report.warnings)
                 };
                 let WarningKind::FaceUsedUp {
@@ -5312,18 +5322,22 @@ fn a_pocket_wall_pushed_on_past_a_gap_cuts_the_arm_beyond_it() {
     let start = 3310.;
     assert!((valid(&b, cx) - start).abs() < 1e-7);
     let open = start - 6. * 5. * 16.;
-    pushed(
-        &b,
-        wall_at_14(&b),
-        &[
-            (17., 0, 1, open),
-            // Flush with the arm.
-            (22., 1, 1, open),
-            (23., 1, 1, open - 6. * 5.),
-            (26., 0, 2, open - 6. * 5. * 4.),
-            (50., 0, 2, open - 6. * 5. * 4.),
-        ],
-    );
+    // The same with every face a net, which is read as its plane (row PF8453).
+    let nets = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    for b in [&b, &nets] {
+        pushed(
+            b,
+            wall_at_14(b),
+            &[
+                (17., 0, 1, open),
+                // Flush with the arm.
+                (22., 1, 1, open),
+                (23., 1, 1, open - 6. * 5.),
+                (26., 0, 2, open - 6. * 5. * 4.),
+                (50., 0, 2, open - 6. * 5. * 4.),
+            ],
+        );
+    }
 }
 
 /// The outside wall leans by 1 in 5, or is round. The push takes what lies between the wall and
@@ -5672,6 +5686,613 @@ fn a_pocket_opens_exact_rim_contacts() {
                         scx_record::read_text(&text, &doc, scx_record::Limits::default()).unwrap();
                     assert!((valid(&read, cx) - volume).abs() < 1e-7);
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pocket_stays_open_at_a_bore_that_consumes_the_whole_wall() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = channel_stock(-1., false, false, cx);
+    let tool = scx_make::cylinder(&frame(22., 10., -1.), mm(4.), mm(7.), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&stock, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let old = channel_wall(&b, Vec3::X, 14.);
+    let far = channel_wall(&b, Vec3::X, 30.);
+    let plan = direct::prepare(&b, &[old], cx).unwrap();
+    let mut volume = None;
+    for d in [5.5, 6., 8.] {
+        let result = plan.apply(Motion::Offset(mm(-d)), cx).unwrap();
+        let v = valid(&result.body, cx);
+        assert!((v - *volume.get_or_insert(v)).abs() < 1e-7);
+        assert!(result.changes.faces.kept(old).is_empty());
+        assert_eq!(result.changes.faces.kept(far), [far]);
+        no_tool(&result.changes);
+    }
+    // A fixed extrusion cuts the stock beyond the bore too.
+    let cutter = scx_make::block(&frame(14., 7., 0.), [mm(18.), mm(6.), mm(5.)], cx)
+        .unwrap()
+        .body;
+    let cut = scx_boolean::boolean(&b, &cutter, scx_boolean::BooleanOp::Subtract, cx).unwrap();
+    assert!(valid(&cut.body, cx) < volume.unwrap() - 100.);
+}
+
+#[test]
+fn a_pocket_does_not_return_a_pinched_vertex_at_the_end_of_a_cone() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = channel_stock(-1., false, false, cx);
+    let cone = scx_make::cone(&frame(22., 10., -1.), [mm(0.8), mm(2.2)], mm(7.), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&stock, &cone, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let old = channel_wall(&b, Vec3::X, 14.);
+    let plan = direct::prepare(&b, &[old], cx).unwrap();
+    for d in [6.999, 7., 7.001] {
+        let result = plan.apply(Motion::Offset(mm(-d)), cx);
+        if (d - 7.).abs() < f64::EPSILON && result.is_err() {
+            continue;
+        }
+        let out = result.unwrap();
+        valid(&out.body, cx);
+        no_tool(&out.changes);
+    }
+}
+
+/// The pocket of [`channel_stock`] with its wall pushed in to `x`, and an opening of `round` in
+/// its way at x = 22: what a first push leaves, cut whole.
+fn split_wall(tool: &Brep, x: f64, cx: &mut Cx<'_>) -> Brep {
+    let base = channel_stock(-1., false, false, cx);
+    let cut = |b: &Brep, tool: &Brep, cx: &mut Cx<'_>| {
+        scx_boolean::boolean(b, tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    let b = cut(&base, tool, cx);
+    let more = scx_make::block(&frame(13., 7., -1.), [mm(x - 13.), mm(6.), mm(7.)], cx)
+        .unwrap()
+        .body;
+    cut(&b, &more, cx)
+}
+
+/// The faces of `b` that lie at `x`, planes or nets.
+fn walls_at(b: &Brep, x: f64) -> Vec<FaceId> {
+    let zone = b.resolution().zone().mm();
+    let on = |p: Point3| (p.x - x).abs() < zone;
+    b.faces()
+        .filter(|f| {
+            f.uses().all(|u| match u.edge().shape() {
+                scx_brep::EdgeShape::Curve { curve, interval } => {
+                    on(u.start().point()) && on(curve.point(interval.mid()))
+                }
+                scx_brep::EdgeShape::Collapsed => false,
+            })
+        })
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// A bore of radius 4 leaves two slivers of a pocket's wall, each between the pocket's side and
+/// the bore. Pushed on, a sliver closes 0.254 on, where the bore comes to that side, and its plane
+/// meets both again past the bore's middle: a body closed there has the bore's flanks filled up,
+/// and a push into the stock adds material (row PF8431). It is refused by name.
+#[test]
+fn a_sliver_beside_a_bore_does_not_come_back_on_the_far_side() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let bore = scx_make::cylinder(&frame(22., 10., -1.), mm(4.), mm(7.), cx)
+        .unwrap()
+        .body;
+    let plain = split_wall(&bore, 19.1, cx);
+    let nets = scx_bodyq::nurbs_twin(&plain, &[]).unwrap().body;
+    for (b, what) in [(&plain, "plain"), (&nets, "nets")] {
+        let before = valid(b, cx);
+        let slivers = walls_at(b, 19.1);
+        assert_eq!(slivers.len(), 2, "{what}");
+        for picks in [&slivers[..], &slivers[..1], &slivers[1..]] {
+            // Before it closes the sliver runs on, and takes stock away.
+            for d in [0.1, 0.2] {
+                let made = direct::move_faces(b, picks, Motion::Offset(mm(-d)), cx).unwrap();
+                let v = valid(&made.body, cx);
+                assert!(v < before, "{what}, {d}: {v} for {before}");
+            }
+            for d in [0.5, 3., 5.5, 5.6, 6., 6.5, 9.] {
+                let n = picks.len();
+                let moved = direct::move_faces(b, picks, Motion::Offset(mm(-d)), cx)
+                    .map(|m| valid(&m.body, cx));
+                assert!(moved.is_err(), "{what}, {n}, {d}: {moved:?} for {before}");
+                let asks: Vec<_> = picks.iter().map(|&f| (f, mm(-d))).collect();
+                let offset = scx_offset::offset_faces(b, &asks, scx_offset::Join::Extend, cx)
+                    .map(|m| valid(&m.body, cx));
+                assert!(offset.is_err(), "{what}, {n}, {d}: {offset:?} for {before}");
+            }
+        }
+    }
+}
+
+/// The rest of what pull request #412 asks: past an opening that takes the wall whole the push
+/// goes on by the distance asked for, and past a landing it met it keeps the width picked (D129).
+#[test]
+fn a_pocket_wall_pushed_past_an_opening_keeps_its_width_and_distance() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let base = channel_stock(-1., false, false, cx);
+    let cut = |tool: &Brep, cx: &mut Cx<'_>| {
+        scx_boolean::boolean(&base, tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    let bore = scx_make::cylinder(&frame(22., 10., -1.), mm(4.), mm(7.), cx)
+        .unwrap()
+        .body;
+    // The part of the bore between the pocket's sides, 3 off its axis.
+    let within = 2. * (3. * 7_f64.sqrt() + 16. * scx_num::fmath::asin(0.75));
+    let start = 2820. - 80. * core::f64::consts::PI;
+    let b = cut(&bore, cx);
+    pushed(
+        &b,
+        wall_at_14(&b),
+        &[
+            (8., 0, 1, start - 5. * (48. - within / 2.)),
+            (14., 1, 1, start - 5. * (84. - within)),
+            (16., 0, 1, start - 5. * (96. - within)),
+            (30., 0, 1, start - 5. * (96. - within)),
+        ],
+    );
+    // An opening from the pocket's middle line out past its side, 19 to 25.
+    let wide = scx_make::block(&frame(19., 10., -1.), [mm(6.), mm(6.), mm(7.)], cx)
+        .unwrap()
+        .body;
+    let b = cut(&wide, cx);
+    pushed(
+        &b,
+        wall_at_14(&b),
+        &[
+            (8., 1, 1, 2445.),
+            (11., 1, 1, 2400.),
+            (12., 1, 1, 2370.),
+            (16., 0, 1, 2250.),
+        ],
+    );
+}
+
+/// A slot 4 wide leaves a pocket's wall in two strips of 1. Picked again, together or alone, each
+/// cuts its own strip by the distance asked for, past the slot's end and out through the plate, and
+/// the stock between them that nobody picked stays: at the end as a piece of its own (row PF8425).
+#[test]
+fn the_pieces_of_a_split_wall_each_cut_their_own_strip() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = channel_stock(-1., true, false, cx);
+    let wall = wall_at_14(&b);
+    let first = direct::move_faces(&b, &[wall], Motion::Offset(mm(-8.)), cx).unwrap();
+    let start = 2560.;
+    assert!((valid(&first.body, cx) - start).abs() < 1e-7);
+    let saved = scx_record::write_text(&first.body).unwrap();
+    let read = scx_record::read_text(&saved, &doc, scx_record::Limits::default()).unwrap();
+    let nets = scx_bodyq::nurbs_twin(&first.body, &[]).unwrap().body;
+    for (b, what) in [(&first.body, "made"), (&read, "read"), (&nets, "nets")] {
+        let [one, two] = walls_at(b, 22.)[..] else {
+            panic!("{what}: two strips");
+        };
+        for picks in [&[one, two][..], &[two, one], &[one], &[two]] {
+            // Flush with the slot's end at 1, and through the outside at 8.
+            for d in [0.5_f64, 1., 1.5, 6., 7.9, 8., 9.] {
+                let tag = format!("{what}, {} picked, {d}", picks.len());
+                let volume = start - 5. * d.min(8.) * picks.len() as f64;
+                let lumps = if d >= 8. && picks.len() == 2 { 2 } else { 1 };
+                let moved = direct::move_faces(b, picks, Motion::Offset(mm(-d)), cx)
+                    .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+                let asks: Vec<_> = picks.iter().map(|&f| (f, mm(-d))).collect();
+                let offset = scx_offset::offset_faces(b, &asks, scx_offset::Join::Extend, cx)
+                    .unwrap_or_else(|e| panic!("offset, {tag}: {e:?}"));
+                for (body, changes) in [
+                    (&moved.body, &moved.changes),
+                    (&offset.body, &offset.changes),
+                ] {
+                    let got = valid(body, cx);
+                    assert!((got - volume).abs() < 1e-6, "{tag}: {got} for {volume}");
+                    assert_eq!(body.lumps().count(), lumps, "{tag}");
+                    for &f in picks {
+                        assert_eq!(changes.faces.kept(f).is_empty(), d >= 8., "{tag}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A bevel or a second round on the arc at the end of a round uses
+/// that cylinder as one support. Moving the floor carries both.
+#[test]
+fn a_blend_on_a_round_follows_the_floor_of_a_notch() {
+    let mut plain = PlainCx::new();
+    let doc = Document::default();
+    let cx = &mut plain.cx(&doc);
+    let base = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    let blank_at = |lean: f64, y: f64, cx: &mut Cx<'_>| {
+        let at = Frame::new(
+            Point3::new(12., y, -2.),
+            Vec3::new(-lean, 0., 1.),
+            Vec3::new(1., 0., lean),
+        )
+        .unwrap();
+        let tool = scx_make::block(&at, [mm(25.); 3], cx).unwrap().body;
+        scx_boolean::boolean(&base, &tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    for (lean, section, by) in [
+        (0.06, Section::Chord, Motion::Offset(mm(0.125))),
+        (
+            0.06,
+            Section::Circle,
+            Motion::Rotate {
+                point: Point3::new(12., 12., 0.),
+                axis: Vec3::Y.normalized().unwrap(),
+                angle: 0.025,
+            },
+        ),
+        (
+            0.,
+            Section::Chord,
+            Motion::Rotate {
+                point: Point3::new(12., 12., 0.),
+                axis: Vec3::Y.normalized().unwrap(),
+                angle: -0.025,
+            },
+        ),
+    ] {
+        let blank = blank_at(lean, 12., cx);
+        let floor = blank
+            .faces()
+            .find(|f| {
+                let Surface::Plane(p) = f.surface() else {
+                    return false;
+                };
+                p.frame().z().as_vec().z.abs() > 0.99 && p.frame().origin().z.abs() < 1e-8
+            })
+            .unwrap()
+            .id();
+        let dress = |b: &Brep, size: Size, y: f64, cx: &mut Cx<'_>| {
+            let put = |b: &Brep, id: EdgeId, size, section, cx: &mut Cx<'_>| {
+                let ask = BlendAsk {
+                    edges: vec![id],
+                    size,
+                    section,
+                };
+                scx_blend::blend(b, &[ask], cx).unwrap().done.body
+            };
+            let edge = b
+                .face(floor)
+                .unwrap()
+                .uses()
+                .map(scx_brep::Use::edge)
+                .find(|e| {
+                    [e.start(), e.end()]
+                        .iter()
+                        .all(|v| (v.point().y - y).abs() < 1e-8)
+                })
+                .unwrap()
+                .id();
+            let round = put(b, edge, Size::Radius(mm(0.15)), Section::Circle, cx);
+            let arc = round
+                .edges()
+                .find(|e| {
+                    [e.start(), e.end()]
+                        .iter()
+                        .all(|v| (v.point() - Point3::new(12., y, 0.)).length() < 0.5)
+                })
+                .unwrap()
+                .id();
+
+            put(&round, arc, size, section, cx)
+        };
+        let ask = if section == Section::Chord {
+            Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.1)))
+        } else {
+            Size::Radius(mm(0.025))
+        };
+        let before = dress(&blank, ask.clone(), 12., cx);
+        let expected = if lean == 0. {
+            Size::Radius(mm(0.1))
+        } else {
+            ask
+        };
+        let shifted = direct::move_faces(&blank, &[floor], by, cx).unwrap();
+        let reference = dress(&shifted.body, expected, 12., cx);
+        let edit = direct::move_faces(&before, &[floor], by, cx).unwrap();
+        let result = &edit.body;
+        assert!((valid(result, cx) - valid(&reference, cx)).abs() < 1e-6);
+        assert_eq!(result.faces().len(), reference.faces().len());
+        assert_eq!(result.edges().len(), reference.edges().len());
+        assert_eq!(result.vertices().len(), reference.vertices().len());
+        for v in reference.vertices() {
+            assert!(
+                result
+                    .vertices()
+                    .any(|w| (w.point() - v.point()).length() < doc.resolution().zone().mm())
+            );
+        }
+        for f in before.faces().filter(|f| {
+            matches!(
+                f.surface(),
+                Surface::Cylinder(_) | Surface::Procedural(_) | Surface::Cone(_)
+            )
+        }) {
+            let ids = edit.changes.faces.kept(f.id());
+            let [id] = ids.as_slice() else {
+                panic!("lost blend {:?}", f.id())
+            };
+            let new = result.face(*id).unwrap();
+            if matches!(f.surface(), Surface::Cylinder(_)) {
+                assert!(matches!(new.surface(), Surface::Cylinder(_)));
+            } else {
+                assert!(matches!(new.surface(), Surface::Procedural(_)));
+            }
+        }
+        no_tool(&edit.changes);
+        // A named straight bevel stops on the other end of the same
+        // round. Both ends need the round to exist before trimming.
+        if lean > 0. && section == Section::Circle {
+            let far = |b: &Brep, y: f64, cx: &mut Cx<'_>| {
+                let edge = b
+                    .edges()
+                    .find(|e| {
+                        [e.start(), e.end()].iter().all(|v| {
+                            let p = v.point();
+                            (p.x - 20.).abs() < 1e-7 && (p.y - y).abs() < 1e-7
+                        })
+                    })
+                    .unwrap()
+                    .id();
+                let ask = BlendAsk {
+                    edges: vec![edge],
+                    size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.1))),
+                    section: Section::Chord,
+                };
+                scx_blend::blend(b, &[ask], cx).unwrap().done.body
+            };
+            let stock = far(&before, 12., cx);
+            let wall = stock
+                .faces()
+                .find(|f| {
+                    let Surface::Plane(p) = f.surface() else {
+                        return false;
+                    };
+                    p.frame().z().as_vec().y.abs() > 0.99
+                        && (p.frame().origin().y - 12.).abs() < 1e-7
+                })
+                .unwrap()
+                .id();
+            let named = stock
+                .faces()
+                .find(|f| {
+                    let Surface::Plane(p) = f.surface() else {
+                        return false;
+                    };
+                    let n = p.frame().z().as_vec();
+                    n.x.abs() > 0.6 && n.y.abs() > 0.6
+                })
+                .unwrap()
+                .id();
+            let drag = direct::prepare_with_chamfers(&stock, &[wall], &[named], cx).unwrap();
+            let done = drag.apply(Motion::Offset(mm(0.1)), cx).unwrap();
+            let next = dress(&blank_at(lean, 12.1, cx), Size::Radius(mm(0.025)), 12.1, cx);
+            let fresh = far(&next, 12.1, cx);
+            no_tool(&done.changes);
+            assert_eq!(done.changes.faces.kept(named).len(), 1);
+            assert_eq!(done.body.faces().len(), fresh.faces().len());
+            assert!((valid(&done.body, cx) - valid(&fresh, cx)).abs() < 1e-6);
+            for v in fresh.vertices() {
+                assert!(
+                    done.body
+                        .vertices()
+                        .any(|w| (w.point() - v.point()).length() < doc.resolution().zone().mm())
+                );
+            }
+        }
+        // The cone became a procedural chord. On returning to the
+        // right angle it must recover the original setback.
+        if lean == 0.
+            && let Motion::Rotate { point, axis, angle } = by
+        {
+            let back = direct::move_faces(
+                result,
+                &[floor],
+                Motion::Rotate {
+                    point,
+                    axis,
+                    angle: -angle,
+                },
+                cx,
+            )
+            .unwrap();
+            assert!((valid(&back.body, cx) - valid(&before, cx)).abs() < 1e-6);
+            for v in before.vertices() {
+                assert!(
+                    back.body
+                        .vertices()
+                        .any(|w| (w.point() - v.point()).length() < doc.resolution().zone().mm())
+                );
+            }
+        }
+    }
+}
+
+/// The last chamfer ends on a round which itself sits on the first
+/// chamfer. Moving both side walls must keep all three in that order.
+#[test]
+fn a_round_on_a_chamfer_can_support_a_second_chamfer() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let edge = |body: &Brep, test: &dyn Fn(Point3) -> bool| {
+        body.edges()
+            .find(|e| [e.start(), e.end()].iter().all(|v| test(v.point())))
+            .unwrap()
+            .id()
+    };
+    let dress = |s: f64, d: f64, cx: &mut Cx<'_>| {
+        let b = scx_make::block(&frame(s, s, 0.), [mm(20. - s), mm(20. - s), mm(20.)], cx)
+            .unwrap()
+            .body;
+        let bevel = |x| Size::Chamfer(scx_blend::Chamfer::Equal(mm(x)));
+        let put = |b: &Brep, id, size, section, cx: &mut Cx<'_>| {
+            scx_blend::blend(
+                b,
+                &[BlendAsk {
+                    edges: vec![id],
+                    size,
+                    section,
+                }],
+                cx,
+            )
+            .unwrap()
+            .done
+            .body
+        };
+        let id = edge(&b, &|p| (p.x - s).abs() < 1e-7 && (p.z - 20.).abs() < 1e-7);
+        let b = put(&b, id, bevel(4.), Section::Chord, cx);
+        let id = edge(&b, &|p| {
+            (p.y - s).abs() < 1e-7 && (p.z - p.x + s - 16.).abs() < 1e-7
+        });
+        let b = put(&b, id, Size::Radius(mm(1.)), Section::Circle, cx);
+        let id = edge(&b, &|p| (p.y - s).abs() < 1e-7 && (p.z - 20.).abs() < 1e-7);
+        put(&b, id, bevel(d), Section::Chord, cx)
+    };
+    for d in [0.5, 1., 2.] {
+        let b = dress(0., d, cx);
+        let expected = dress(-0.1, d, cx);
+        let mut walls = Vec::new();
+        let mut bevels = Vec::new();
+        for face in b.faces() {
+            let Surface::Plane(p) = face.surface() else {
+                continue;
+            };
+            let n = p.frame().z().as_vec();
+            if n.z.abs() > 0.6 && n.z.abs() < 0.9 {
+                bevels.push(face.id());
+            } else if n.z.abs() < 1e-7 && (p.frame().origin() - Point3::ORIGIN).dot(n).abs() < 1e-7
+            {
+                walls.push(face.id());
+            }
+        }
+        let [a, b2] = bevels[..] else {
+            panic!("two bevels")
+        };
+        assert_eq!(walls.len(), 2);
+        for order in [[a, b2], [b2, a]] {
+            let edit = direct::prepare_with_chamfers(&b, &walls, &order, cx)
+                .unwrap()
+                .apply(Motion::Translate(Vec3::new(-0.1, -0.1, 0.)), cx)
+                .unwrap();
+            let got = &edit.body;
+            assert!((valid(got, cx) - valid(&expected, cx)).abs() < 1e-7);
+            assert_eq!(got.faces().len(), expected.faces().len());
+            assert_eq!(got.edges().len(), expected.edges().len());
+            assert_eq!(got.vertices().len(), expected.vertices().len());
+            for v in expected.vertices() {
+                assert!(
+                    got.vertices()
+                        .any(|w| (v.point() - w.point()).length() < doc.resolution().zone().mm())
+                );
+            }
+            for f in order {
+                assert_eq!(edit.changes.faces.kept(f).len(), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn heal_posts_at_the_stock_rim_keeps_the_other_posts() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let add = |b: &Brep, x, y, cx: &mut Cx<'_>| {
+        let tool = scx_make::block(&frame(x, y, 10.), [mm(4.), mm(4.), mm(3.)], cx).unwrap();
+        scx_boolean::boolean(b, &tool.body, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    };
+    let base = add(&cube(cx), -8., -6., cx);
+    for (x, y) in [(6., 0.), (8., 0.), (8., 8.)] {
+        let b = add(&base, x, y, cx);
+        for underside in [false, true] {
+            let ids = b
+                .faces()
+                .filter(|f| {
+                    let all = f.uses().all(|u| {
+                        let p = u.start().point();
+                        p.x >= x - 1e-8 && p.y >= y - 1e-8 && p.z >= 10. - 1e-8
+                    });
+                    all && (underside || f.uses().any(|u| u.start().point().z > 10. + 1e-8))
+                })
+                .map(scx_brep::Face::id)
+                .collect::<Vec<_>>();
+            assert!(ids.len() >= 4);
+            // A missing cap must not authorize removing the entire post.
+            if x == 8. && y == 0. && !underside {
+                let walls: Vec<_> = ids
+                    .iter()
+                    .copied()
+                    .filter(|&id| {
+                        b.face(id)
+                            .unwrap()
+                            .uses()
+                            .any(|u| u.start().point().z < 12.)
+                    })
+                    .collect();
+                assert_eq!(walls.len() + 1, ids.len());
+                assert!(direct::delete_faces(&b, &walls, cx).is_err());
+            }
+            let mut draft = b.edit();
+            let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.51).unwrap();
+            draft.transform(&turn, &doc).unwrap();
+            let tilted = draft.finish(&doc).unwrap().0;
+            for target in [&b, &tilted] {
+                // The underside of a post over the rim goes only when it is picked.
+                if x == 8. && !underside {
+                    let refused = direct::delete_faces(target, &ids, cx).unwrap_err();
+                    let scx_offset::OffsetError::Local(scx_local::LocalError::Refused(
+                        scx_local::LocalRefusal::Delete(
+                            scx_local::DeleteRefusal::LeavesUnderside { faces },
+                        ),
+                    )) = refused
+                    else {
+                        panic!("{refused:?}");
+                    };
+                    assert_eq!(faces.len(), 1);
+                    continue;
+                }
+                let out = direct::delete_faces(target, &ids, cx).unwrap();
+                no_tool(&out.changes);
+                assert!(ids.iter().all(|&id| out.changes.faces.kept(id).is_empty()));
+                for f in b
+                    .faces()
+                    .filter(|f| f.uses().all(|u| u.start().point().x < -1.))
+                {
+                    assert_eq!(out.changes.faces.kept(f.id()), [f.id()]);
+                }
+                assert_eq!(out.body.faces().len(), base.faces().len());
+                assert_eq!(out.body.edges().len(), base.edges().len());
+                assert_eq!(out.body.vertices().len(), base.vertices().len());
+                assert!((valid(&out.body, cx) - 8048.).abs() < 1e-6);
             }
         }
     }

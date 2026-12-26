@@ -11,8 +11,11 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, RollWhy, Size, blend};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, Chamfer, EdgeOverflow, InsertError, RollWhy, Size, blend,
+    blend_with,
+};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
@@ -20,11 +23,28 @@ use scx_planar::{Segment, nurbs_segments};
 use scx_surface::blend::Section;
 
 use crate::sc::{
-    block, chamfer, chamfer_cut_under, cut, cylinder, edge_at, extrude_in, extrude_xy, frame, mm,
-    p2, polygon, round, sound, union, vol,
+    blended_past, block, chamfer, chamfer_cut_under, cut, cylinder, edge_at, extrude_in,
+    extrude_xy, frame, mm, p2, polygon, round, sound, union, vol,
 };
 
 type By = fn(&Brep, &[EdgeId], f64) -> Result<Brep, InsertError>;
+
+/// A chamfer and a round rolled past the foot of the wall, so stopped on the wall: by default a
+/// foot that runs along the whole edge is kept (row `PF7858`), on the net twin too.
+fn chamfer_past(b: &Brep, edges: &[EdgeId], d: f64) -> Result<Brep, InsertError> {
+    let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+    blended_past(b, edges, size, Section::Chord)
+}
+
+fn round_past_foot(b: &Brep, edges: &[EdgeId], r: f64) -> Result<Brep, InsertError> {
+    blended_past(b, edges, Size::Radius(mm(r)), Section::Circle)
+}
+
+/// How much lower than its top a ball of 1, tangent to the edge's side, stands where it passes
+/// through a foot 0.5 in from the edge.
+fn lowered() -> f64 {
+    1.0 - 0.75_f64.sqrt()
+}
 
 /// `by` 1 on the edge at `at`, on `body` and on its net twin, takes `takes`.
 fn each_form_takes(what: &str, body: &Brep, at: [f64; 3], by: By, takes: f64) {
@@ -115,11 +135,28 @@ fn slab() -> Brep {
 #[test]
 fn a_step_s_front_edge_stops_on_the_riser() {
     let step = union(&slab(), &block([0.0, 0.5, 0.0], [60.0, 29.5, 10.0]));
-    each_form_takes("chamfer", &step, FRONT, chamfer, 60.0 * 0.375);
+    each_form_takes("chamfer", &step, FRONT, chamfer_past, 60.0 * 0.375);
+    each_form_takes("chamfer kept", &step, FRONT, chamfer, 60.0 * 0.25);
     each_form_takes("cut under", &step, FRONT, chamfer_cut_under, 60.0 * 0.5);
-    each_form_takes("round", &step, FRONT, round, 60.0 * round_to_the_wall());
-    as_nets_refused("chamfer", &step, FRONT, false, false);
-    as_nets_refused("round", &step, FRONT, true, false);
+    each_form_takes(
+        "round",
+        &step,
+        FRONT,
+        round_past_foot,
+        60.0 * round_to_the_wall(),
+    );
+    let kept = 60.0 * (round_to_the_wall() - 0.5 * lowered());
+    each_form_takes("round kept", &step, FRONT, round, kept);
+    // and with no net read as a plane anywhere: the section stands on the nets' own corners
+    let net = scx_bodyq::nurbs_twin(&step, &[]).unwrap().body;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (is_round, want) in [(false, 60.0 * 0.25), (true, kept)] {
+            let ask = ask_of(&net, FRONT, is_round);
+            let took = takes_with(&net, ask, (proofs, false), EdgeOverflow::KeepEdges);
+            let took = took.unwrap_or_else(|e| panic!("{proofs:?}, round {is_round}: {e:?}"));
+            assert!((took - want).abs() < 1e-7, "{proofs:?}: {took}, not {want}");
+        }
+    }
 }
 
 /// The wall is a block's, 20 long in the middle of the edge.
@@ -198,47 +235,209 @@ fn a_net_wall_bowed_away_is_not_cut_under_at_its_ends() {
     as_made_takes("round", &body, FRONT, (round, true), takes);
 }
 
-/// The wall is a cylinder: a disc of radius 20 with a boss of 19.5 on it, its rim's chamfer
-/// `2 pi rho (rho - 19)` over `rho` in 19.5..20, its round `2 pi (19 + t) (1 - sqrt(1 - t^2))`
-/// over `t` in 0.5..1, and its net twin the same (row PF7037).
+/// A disc of radius `rim` with a boss of radius `boss` on it, both about one axis, and a blend of
+/// `size` on the disc's rim, wider than the ledge between the two.
+struct Ledge {
+    rim: f64,
+    boss: f64,
+    size: f64,
+}
+
+impl Ledge {
+    /// What a blend rolled past the foot takes from the radius `from` out, by the turn. A chamfer
+    /// is `x - a` deep at `x`, `a = rim - size`; a round `size (1 - sqrt(1 - t^2))` at
+    /// `x = a + size t`.
+    fn past(&self, round: bool, from: f64) -> f64 {
+        let (a, r) = (self.rim - self.size, self.size);
+        let at = |x: f64| {
+            if !round {
+                return x * x * x / 3.0 - a * x * x / 2.0;
+            }
+            let t = (x - a) / r;
+            let s = (1.0 - t * t).max(0.0).sqrt();
+            let flat = a * (t - 0.5 * (t * s + scx_num::fmath::asin(t)));
+            r * r * (flat + r * (0.5 * t * t + s * s * s / 3.0))
+        };
+        at(self.rim) - at(from)
+    }
+
+    /// What the blend takes that rests on the foot: a chamfer `size (x - boss) / (rim - boss)`
+    /// deep at `x`, or the ball lowered to pass through the foot.
+    fn kept(&self, round: bool) -> f64 {
+        let (r, w) = (self.size, self.rim - self.boss);
+        if round {
+            let lowered = r - (r * r - (r - w) * (r - w)).sqrt();
+            let ring = 0.5 * (self.rim * self.rim - self.boss * self.boss);
+            return 2.0 * PI * (self.past(true, self.boss) - lowered * ring);
+        }
+        let at = |x: f64| x * x * x / 3.0 - self.boss * x * x / 2.0;
+        2.0 * PI * r / w * (at(self.rim) - at(self.boss))
+    }
+
+    /// The part with its rim's centre at `o` and its boss moved `off` along x, as made and as nets.
+    fn forms(&self, o: [f64; 3], axis: [f64; 3], off: f64) -> [(&'static str, Brep); 2] {
+        let [x, y, z] = o;
+        let [i, j, k] = axis.map(|a| 10.0 * a);
+        let body = union(
+            &cylinder([x - i, y - j, z - k], axis, self.rim, 10.0),
+            &cylinder([x + off, y, z], axis, self.boss, 5.0),
+        );
+        let net = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        [("as made", body), ("net", net)]
+    }
+
+    /// The blend of the rim at `at` takes `truth` of `body` under Prove and Sample, and says of
+    /// its foot what `said` holds.
+    fn takes(
+        &self,
+        what: &str,
+        body: &Brep,
+        at: [f64; 3],
+        (round, law): (bool, EdgeOverflow),
+        (truth, said): (f64, &[NotHonoured]),
+    ) {
+        let mut ask = ask_of(body, at, round);
+        ask.size = if round {
+            Size::Radius(mm(self.size))
+        } else {
+            Size::Chamfer(Chamfer::Equal(mm(self.size)))
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("{what}, round {round}, {law:?}, {proofs:?}");
+            let made = made_with(body, ask.clone(), (proofs, true), law);
+            let done = made.unwrap_or_else(|e| panic!("{what}: {e:?}")).done;
+            sound(&what, &done.body);
+            let took = vol(body) - vol(&done.body);
+            assert!((took - truth).abs() < 1e-7, "{what}: {took}, not {truth}");
+            let told: Vec<NotHonoured> = done
+                .report
+                .warnings
+                .iter()
+                .filter_map(|w| match w.kind {
+                    WarningKind::PickNotHonoured { why } => Some(why),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(told, said, "{what}");
+        }
+    }
+}
+
+/// The boss is as round as the disc, 0.5 smaller, and a blend of 1 on the disc's rim is wider than
+/// the ledge. By default it rests on the boss's foot, on the net twin too, whose faces are read as
+/// the plane and cylinder they are (rows `PF7858` and `PF8422`); rolled past, it is cut where the
+/// boss stands. The same of a leaning part and of other widths. With no net read as a plane or
+/// cylinder the wall is named.
 #[test]
 fn a_disc_s_rim_stops_on_the_boss() {
     let up = [0.0, 0.0, 1.0];
-    let body = union(
-        &cylinder([0.0, 0.0, -10.0], up, 20.0, 10.0),
-        &cylinder([0.0; 3], up, 19.5, 5.0),
-    );
-    let at = |x: f64| x * x * x / 3.0 - 19.0 * x * x / 2.0;
-    let takes = 2.0 * PI * (at(20.0) - at(19.5));
-    as_made_takes("chamfer", &body, [-20.0, 0.0, 0.0], (chamfer, false), takes);
-    let at = |t: f64| {
-        let s = (1.0 - t * t).sqrt();
-        19.0 * (t - 0.5 * (t * s + scx_num::fmath::asin(t))) + 0.5 * t * t + s * s * s / 3.0
+    for (rim, boss, size, o, axis) in [
+        (20.0, 19.5, 1.0, [0.0; 3], up),
+        (20.0, 18.0, 3.0, [0.0; 3], up),
+        (12.0, 11.0, 1.7, [31.0, -17.0, 4.0], [0.0, 0.6, 0.8]),
+    ] {
+        let ledge = Ledge { rim, boss, size };
+        let at = |x: f64| [o[0] - x, o[1], o[2]];
+        for (form, body) in &ledge.forms(o, axis, 0.0) {
+            let what = format!("{rim} by {boss}, {size}, {form}");
+            let foot = edge_at(body, at(boss));
+            for round in [false, true] {
+                // a chamfer's distance is cut short, which is said
+                let stops = [NotHonoured::DistanceStopsAtEdge { edge: foot }];
+                let said = if round { &[][..] } else { &stops[..] };
+                let kept = (ledge.kept(round), said);
+                let past = (2.0 * PI * ledge.past(round, boss), &[][..]);
+                for (law, want) in [
+                    (EdgeOverflow::KeepEdges, kept),
+                    (EdgeOverflow::RollPast, past),
+                ] {
+                    ledge.takes(&what, body, at(rim), (round, law), want);
+                }
+            }
+        }
+    }
+    let ledge = Ledge {
+        rim: 20.0,
+        boss: 19.5,
+        size: 1.0,
     };
-    let takes = 2.0 * PI * (at(1.0) - at(0.5));
-    as_made_takes("round", &body, [-20.0, 0.0, 0.0], (round, true), takes);
+    let [(_, body), _] = ledge.forms([0.0; 3], up, 0.0);
+    as_nets_refused("chamfer", &body, [-20.0, 0.0, 0.0], false, false);
+    as_nets_refused("round", &body, [-20.0, 0.0, 0.0], true, false);
+}
+
+/// The boss 0.2 off the disc's axis: its foot is no circle about the rim's, so there is no one
+/// section that rests on it, and by default too the blend rolls past, and says so, on nets as on
+/// the part as made. The ledge is then 0.3 to 0.7 wide; what is taken is integrated round the turn, periodic
+/// and smooth, to rounding.
+#[test]
+fn a_disc_s_rim_rolls_past_a_boss_off_its_axis() {
+    let (off, n) = (0.2, 256);
+    let ledge = Ledge {
+        rim: 20.0,
+        boss: 19.5,
+        size: 1.0,
+    };
+    let forms = ledge.forms([0.0; 3], [0.0, 0.0, 1.0], off);
+    for round in [false, true] {
+        let truth = (0..n)
+            .map(|i| {
+                let turn = 2.0 * PI * f64::from(i) / f64::from(n);
+                let (s, c) = (scx_num::fmath::sin(turn), scx_num::fmath::cos(turn));
+                let wall = off * c + (19.5_f64 * 19.5 - off * off * s * s).sqrt();
+                ledge.past(round, wall)
+            })
+            .sum::<f64>()
+            * 2.0
+            * PI
+            / f64::from(n);
+        for (form, body) in &forms {
+            for (law, said) in [
+                (EdgeOverflow::KeepEdges, &[NotHonoured::EdgeRolledPast][..]),
+                (EdgeOverflow::RollPast, &[]),
+            ] {
+                let at = [-20.0, 0.0, 0.0];
+                ledge.takes(form, body, at, (round, law), (truth, said));
+            }
+        }
+    }
 }
 
 /// What `ask` takes of `body` under `proofs`, or the refusal.
 fn takes(body: &Brep, ask: BlendAsk, proofs: Proofs) -> Result<f64, InsertError> {
-    takes_with(body, ask, (proofs, true))
+    takes_with(body, ask, (proofs, true), EdgeOverflow::KeepEdges)
 }
 
 /// [`takes`], geometry promoted or not.
 fn takes_with(
     body: &Brep,
     ask: BlendAsk,
-    (proofs, promote): (Proofs, bool),
+    modes: (Proofs, bool),
+    edge_overflow: EdgeOverflow,
 ) -> Result<f64, InsertError> {
+    let out = made_with(body, ask, modes, edge_overflow)?.done.body;
+    sound("blended", &out);
+    Ok(vol(body) - vol(&out))
+}
+
+/// `ask` made of `body`, geometry promoted or not.
+fn made_with(
+    body: &Brep,
+    ask: BlendAsk,
+    (proofs, promote): (Proofs, bool),
+    edge_overflow: EdgeOverflow,
+) -> Result<Blended, InsertError> {
     let doc = Document::default();
     let settings = Settings::new()
         .with_proofs(proofs)
         .with_geometry_promotion_disabled(!promote);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let out = blend(body, &[ask], &mut cx)?.done.body;
-    sound("blended", &out);
-    Ok(vol(body) - vol(&out))
+    let opts = BlendOptions {
+        edge_overflow,
+        ..BlendOptions::default()
+    };
+    blend_with(body, &[ask], &opts, &mut cx)
 }
 
 fn is_the_wall_s(e: &InsertError) -> bool {
@@ -424,7 +623,7 @@ fn a_boss_elsewhere_costs_the_net_twin_no_blend() {
                         size: size.clone(),
                         section,
                     };
-                    takes_with(b, ask, (proofs, promote))
+                    takes_with(b, ask, (proofs, promote), EdgeOverflow::KeepEdges)
                 };
                 let what = format!("{proofs:?}, promote {promote}, {section:?}");
                 match (took(&plain), took(&with)) {
@@ -448,6 +647,7 @@ fn stops_or_is_refused(
     (at, size): ([f64; 3], f64),
     want: [f64; 2],
     builds: bool,
+    overflow: EdgeOverflow,
 ) {
     let net = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
     let [chamfer, round] = want;
@@ -471,7 +671,7 @@ fn stops_or_is_refused(
                         section: *section,
                     };
                     let must = !nets || (builds && promote);
-                    match takes_with(b, ask, (proofs, promote)) {
+                    match takes_with(b, ask, (proofs, promote), overflow) {
                         Ok(got) => {
                             assert!((got - want).abs() < 1e-6, "{what}: {got}, not {want}");
                         }
@@ -510,7 +710,14 @@ fn a_blend_wider_than_a_tread_is_not_cut_under_the_riser_on_nets() {
         );
         let want = [20.0 * (3.0 * d - 4.5), 20.0 * round];
         let what = format!("bar {d}");
-        stops_or_is_refused(&what, &bar, ([10.0, 5.0, 10.0], d), want, true);
+        stops_or_is_refused(
+            &what,
+            &bar,
+            ([10.0, 5.0, 10.0], d),
+            want,
+            true,
+            EdgeOverflow::RollPast,
+        );
     }
 }
 
@@ -546,5 +753,12 @@ fn a_bar_s_edge_over_a_pin_is_not_cut_under_the_pin_on_nets() {
         (vol(&body) - want[0] - 35_583.962_404).abs() < 1e-5,
         "{want:?}"
     );
-    stops_or_is_refused("pin", &body, ([0.0, -10.0, 30.0], 3.0), want, false);
+    stops_or_is_refused(
+        "pin",
+        &body,
+        ([0.0, -10.0, 30.0], 3.0),
+        want,
+        false,
+        EdgeOverflow::KeepEdges,
+    );
 }

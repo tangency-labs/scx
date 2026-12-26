@@ -3,6 +3,8 @@
 //! moved onto each other (row PF7810). Every expected value is a closed form worked out here.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use core::f64::consts::PI;
+
 use scx_boolean::{BooleanOp, Tool, boolean, split};
 use scx_brep::op::{NotHonoured, WarningKind};
 use scx_brep::{Brep, Document, FaceId, RegionId};
@@ -10,7 +12,7 @@ use scx_make::{Span, extrude_sheet};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
-use scx_offset::{Join, OffsetError, offset_sheets, shell};
+use scx_offset::{Join, OffsetError, offset_faces, offset_sheets, shell};
 use scx_planar::{Polycurve, Segment};
 
 use crate::sc_b11::{block, cut, face_at, frame, mm, rel, sound, vol, with_cx};
@@ -349,7 +351,6 @@ fn a_plate_whose_two_holes_meet_shells_where_one_grown_wall_dips_under_the_openi
 /// The discs together cover their areas less their lens, less the segments past the sides.
 #[test]
 fn a_plate_whose_blind_hole_breaks_into_a_through_hole_is_hollowed_whole() {
-    use core::f64::consts::PI;
     // the part of the disc of radius `r` past a line `d` from its centre
     let segment = |r: f64, d: f64| r * r * fmath::acos(d / r) - d * (r * r - d * d).sqrt();
     let discs = |a: f64, b: f64, d: f64| {
@@ -397,5 +398,144 @@ fn a_plate_whose_blind_hole_breaks_into_a_through_hole_is_hollowed_whole() {
             4.0,
             cavity,
         );
+    }
+}
+
+/// The area two circles of radii `a` and `b` share, their centres `d` apart.
+fn lens(a: f64, b: f64, d: f64) -> f64 {
+    let seg = |r: f64, a: f64| r * r * fmath::acos(a / r) - a * (r * r - a * a).sqrt();
+    let k = (d * d + a * a - b * b) / (2.0 * d);
+    seg(a, k) + seg(b, d - k)
+}
+
+/// The cylinder of radius 20, 60 high, its seam at the angle `seam`, solid and hollow with walls
+/// 2.4 thick.
+fn rods(seam: f64) -> (Brep, Brep) {
+    let (s, c) = fmath::sin_cos(seam);
+    let rod = turned([0.0; 3], [0.0, 0.0, 1.0], [c, s, 0.0], 20.0, 60.0);
+    let hollow = with_cx(|cx| shell(&rod, &[], mm(-2.4), Join::Extend, cx))
+        .unwrap()
+        .body;
+    (rod, hollow)
+}
+
+/// Rows PF8251, #37044: a blind hole of radius 2.4, 20 deep, cut from the top of a cylinder of
+/// radius 20, 60 high, its axis `x` off the cylinder's. The wall left beside the hole is `wall`
+/// thick along one line. As thick as the 1e-5 resolution or thinner, it is closed along the line
+/// into an edge of four fins, and said so; a hair thicker, it stands. The top then moves by `d`,
+/// the hole's line with it. The cylinder is solid, or hollow with walls 2.4 thick, which the hole
+/// opens.
+///
+/// With the top at `h` the solid cylinder holds `pi (400 h - 2.4^2 (h - 40))`, and the hollow one
+/// `pi 17.6^2 55.2` less, but for the hole's part of the cavity, the lens the two circles share
+/// over the heights 40 to 57.6. The pin builds the cut at 21473.6302896 and moved by 16 at
+/// 41290.2940936, solid at 94852.9760165.
+#[test]
+fn a_top_moves_over_a_hole_whose_wall_is_as_thick_as_the_resolution() {
+    let (rod, hollow) = rods(0.6131);
+    for (x, pinched) in [
+        (17.59999, true),
+        (-17.59999, true),
+        (17.599_991, true),
+        (17.599_995, true),
+        (17.599_988, false),
+    ] {
+        let hole = turned([x, 0.0, 40.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 2.4, 20.0);
+        for (what, part) in [("solid", &rod), ("hollow", &hollow)] {
+            let case = format!("{what}, hole at {x}");
+            let lost = if what == "solid" {
+                0.0
+            } else {
+                PI * 17.6 * 17.6 * 55.2 - lens(17.6, 2.4, f64::abs(x)) * 17.6
+            };
+            let want = |h: f64| PI * (400.0 * h - 2.4 * 2.4 * (h - 40.0)) - lost;
+            let done = with_cx(|cx| boolean(part, &hole, BooleanOp::Subtract, cx))
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &done.body);
+            let v = vol(&done.body);
+            assert!(rel(v, want(60.0)) < 1e-12, "{case}: {v}");
+            assert_eq!(!done.report.warnings.is_empty(), pinched, "{case}");
+            let top = face_at(&done.body, [0.0, 10.0, 60.0]);
+            for d in [1.0, -1.0, 16.0] {
+                let moved =
+                    with_cx(|cx| offset_faces(&done.body, &[(top, mm(d))], Join::Extend, cx))
+                        .unwrap_or_else(|e| panic!("{case}, moved {d}: {e:?}"))
+                        .body;
+                sound(&format!("{case}, moved {d}"), &moved);
+                let v = vol(&moved);
+                assert!(rel(v, want(60.0 + d)) < 1e-12, "{case}, moved {d}: {v}");
+            }
+        }
+    }
+}
+
+/// Row PF8251: the hollow cylinder of the test above, its top moved down past the roof of the
+/// cavity: 0.5 short of the hole's floor, 0.5 past it and 10 past it. A move is right or refused,
+/// never another body, whether the wall beside the hole is pinched to a line or stands, with the
+/// cylinder's seam on that line or off it, in both proof modes. The cavity stays where it is, so
+/// the top at `h` leaves `pi (400 h - 17.6^2 (h - 2.4))`, less what the hole takes of the wall over
+/// its floor at 40. Short of the floor, a wall that stands is built.
+#[test]
+fn a_top_moved_past_a_hole_s_floor_is_right_or_refused() {
+    use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+    use scx_local::{LocalDefect, LocalError};
+    use scx_num::budget::Stop;
+    use scx_num::error::ErrorKind;
+    use scx_num::vector3d::Vec3;
+    fn run<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    }
+    for seam in [0.6131, 0.0] {
+        let (_, hollow) = rods(seam);
+        for (x, stands) in [
+            (17.0, true),
+            (17.599_988, true),
+            (17.599_991, false),
+            (17.599_995, false),
+        ] {
+            let hole = turned([x, 0.0, 40.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 2.4, 20.0);
+            let body = cut(&hollow, &hole);
+            let top = face_at(&body, [0.0, 10.0, 60.0]);
+            let gone = PI * 2.4 * 2.4 - lens(17.6, 2.4, x);
+            for d in [-19.5, -20.5, -30.0] {
+                let h: f64 = 60.0 + d;
+                let want = PI * (400.0 * h - 17.6 * 17.6 * (h - 2.4)) - gone * (h - 40.0).max(0.0);
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let case = format!("seam {seam}, hole at {x}, moved {d}, {proofs:?}");
+                    let right = |b: &Brep| {
+                        sound(&case, b);
+                        assert!(rel(vol(b), want) < 1e-12, "{case}: {}", vol(b));
+                    };
+                    let asks = [(top, mm(d))];
+                    match run(proofs, |cx| offset_faces(&body, &asks, Join::Extend, cx)) {
+                        Ok(done) => right(&done.body),
+                        Err(e) => {
+                            assert!(!stands || h < 40.0, "{case}: {e:?}");
+                            assert!(
+                                matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+                                "{case}: {e:?}"
+                            );
+                        }
+                    }
+                    let by = scx_local::Motion::Translate(Vec3::new(0.0, 0.0, d));
+                    match run(proofs, |cx| scx_local::move_faces(&body, &[top], by, cx)) {
+                        Ok(done) => right(&done.body),
+                        // PF8871, a known fault: short of the floor a pinched body ends in the
+                        // defect `Finish` (a shell inside out), not in a refusal by name.
+                        Err(LocalError::Defect(LocalDefect::Finish(_))) if !stands && h > 40.0 => {}
+                        Err(e) => {
+                            assert!(!stands || h < 40.0, "{case}: {e:?}");
+                            assert!(
+                                matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+                                "{case}: {e:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

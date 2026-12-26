@@ -397,6 +397,7 @@ pub(crate) fn imprint_kept(
                 stated: None,
                 gaps: [None, None],
                 near: Length::ZERO,
+                near_faces: false,
             })
             .collect(),
         feet,

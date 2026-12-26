@@ -142,7 +142,7 @@ fn the_pins(got: &Blended, want: f64) {
     let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
     scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
-    assert_eq!(got.fills.len(), 1);
+    assert_eq!(got.fills().len(), 1);
     hook_free(&walls(got), "the corner");
     let v = vol(b);
     assert!((v - want).abs() <= 1e-9 * want, "{v:.9} against {want:.9}");

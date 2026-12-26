@@ -36,7 +36,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::{EdgeId, FaceRecord, ShellId, VertexId};
+use scx_brep::{EdgeId, VertexId};
 use scx_curve::arcs::Arcs;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::UnitVec3;
@@ -570,7 +570,7 @@ impl Assembler<'_> {
 
     /// The number of uses in every face's loops of each edge of `of`: one scan of the body's
     /// loops, charged to the work's budget, after a check of its stop.
-    fn uses_of(
+    pub(super) fn uses_of(
         &self,
         of: &BTreeSet<EdgeId>,
         work: &mut Work<'_>,
@@ -615,19 +615,7 @@ impl Assembler<'_> {
         l: &[(EdgeId, Sense)],
         work: &mut Work<'_>,
     ) -> Result<bool> {
-        let one = [l.to_vec()];
-        let near = self.near_proofs(surface, &one, work)?;
-        let Ok(written) = self
-            .draft
-            .exact_loops_proved(surface, &one, &near, self.doc)
-        else {
-            return Ok(false);
-        };
-        let sides = [ShellId::from_raw(0); 2];
-        Ok(
-            FaceRecord::new(surface.clone(), sides, written.records).is_bounded_region()
-                == Some(false),
-        )
+        Ok(self.region(surface, &[l.to_vec()], work)? == Some(false))
     }
 
     /// Leave the slit edges `gone` out of face `fi` and of the body, with the vertices only
@@ -635,7 +623,12 @@ impl Assembler<'_> {
     /// check's `Finding::Slit`). Each edge of `gone` has no use but its two along its slit
     /// ([`Self::inner_slits`]). One pass over the edges, the loops and the vertices, charged to
     /// the work's budget after a check of its stop; one [`Note::SlitDropped`] for the face.
-    fn drop_slit(&mut self, fi: usize, gone: &BTreeSet<EdgeId>, work: &mut Work<'_>) -> Result<()> {
+    pub(super) fn drop_slit(
+        &mut self,
+        fi: usize,
+        gone: &BTreeSet<EdgeId>,
+        work: &mut Work<'_>,
+    ) -> Result<()> {
         if gone.is_empty() {
             return Ok(());
         }

@@ -177,15 +177,13 @@ fn a_cylinder_snapped_onto_an_axis_is_one_surface_only_within_the_tolerance_less
     }
 }
 
-/// PF5236 (the pin's `coaxial_cones_agree`): two coaxial frusta (`tan a = 3/10`, the inner `w`
-/// in from the outer at every height) are one surface under a 1e-5 resolution where their
-/// radii gap `w` is within it at both ends along the axis (9.9e-6), two where it is past
-/// (1.04e-5), though that pair stands `w cos a` = 9.96e-6 apart square to the walls. Two cones
-/// to one apex the same at their base (9.9e-6 one; 1.01e-5 two, 9.0e-6 square to the walls).
-/// Either way round. The pin on the walls between them: 9.9e-6 gives an empty result (one
-/// surface), 1.01e-5 and 1.04e-5 build the wall to its closed form (two).
+/// D138 (PF8382; PF3843 before PF5236): two coaxial frusta (`tan a = 3/10`, the inner `w` in from
+/// the outer at every height) stand `w cos a` apart square to their walls: one surface under a
+/// 1e-5 resolution where that is within it (`w` 1.04e-5, 9.96e-6 apart), two where it is past
+/// (1.05e-5, 1.0057e-5 apart). Two cones to one apex the same at their base (`tan a = 1/2`:
+/// 1.11e-5, 9.93e-6 apart; 1.13e-5, 1.011e-5 apart). Either way round.
 #[test]
-fn coaxial_cones_are_one_by_their_radii_gap() {
+fn coaxial_cones_are_one_by_their_gap_square_to_the_walls() {
     let t = Accuracy::new(mm(1e-9)).unwrap();
     let res = Resolution::new(mm(1e-5)).unwrap();
     let at = |a: &Surface, b: &Surface| {
@@ -195,7 +193,7 @@ fn coaxial_cones_are_one_by_their_radii_gap() {
         ab
     };
     let outer = frustum(0.0, 5.0, 2.0, 10.0);
-    for (w, one) in [(9.9e-6, true), (1.04e-5, false)] {
+    for (w, one) in [(9.9e-6, true), (1.04e-5, true), (1.05e-5, false)] {
         let inner = frustum(0.0, 5.0 - w, 2.0 - w, 10.0);
         assert_eq!(
             matches!(at(&outer, &inner), Kind::Coincident(_)),
@@ -204,7 +202,7 @@ fn coaxial_cones_are_one_by_their_radii_gap() {
         );
     }
     let outer = frustum(0.0, 5.0, 0.0, 10.0);
-    for (w, one) in [(9.9e-6, true), (1.01e-5, false)] {
+    for (w, one) in [(1.01e-5, true), (1.11e-5, true), (1.13e-5, false)] {
         let inner = frustum(0.0, 5.0 - w, 0.0, 10.0);
         assert_eq!(
             matches!(at(&outer, &inner), Kind::Coincident(_)),
@@ -214,31 +212,63 @@ fn coaxial_cones_are_one_by_their_radii_gap() {
     }
 }
 
-/// PF8381: two coaxial cones of one slope whose radii part by more than the tolerance never
-/// meet, however little their walls stand apart square to them: apart in closed form at once,
-/// never handed to the general intersector.
+/// PF8381, D138: two coaxial cones of one slope are one within the resolution square to their
+/// walls and apart past it, by one measure: answered at once at every gap, never handed to the
+/// general intersector to look for a crossing that is not there.
 #[test]
-fn coaxial_cones_of_one_slope_past_the_radii_gap_are_apart_in_closed_form() {
+fn coaxial_cones_of_one_slope_are_one_or_apart_in_closed_form() {
     let t = Accuracy::new(mm(1e-9)).unwrap();
     let res = Resolution::new(mm(1e-5)).unwrap();
     let e = ext([0.0, 1.0], [0.0, 3.0]);
-    // slope (tan of the half angle), then the gap square to the walls, in resolutions
-    for (k, square) in [
-        (1.0_f64, [0.72, 0.9, 1.0]),
-        (0.2, [0.99, 1.0, 1.01]),
-        (3.0, [0.5, 0.9, 1.0]),
-    ] {
-        for g in square {
+    // slope (tan of the half angle); the gap square to the walls, in resolutions
+    for k in [0.2_f64, 1.0, 3.0] {
+        for (g, one) in [
+            (0.5, true),
+            (0.72, true),
+            (0.99, true),
+            (1.01, false),
+            (1.5, false),
+        ] {
             let w = g * 1e-5 * (1.0 + k * k).sqrt();
             let outer = frustum(0.0, 5.0, 5.0 + 3.0 * k, 3.0);
             let inner = frustum(0.0, 5.0 - w, 5.0 - w + 3.0 * k, 3.0);
             for (a, b) in [(&outer, &inner), (&inner, &outer)] {
                 let got = intersect(a, &e, b, &e, [t, t], res);
-                assert!(
-                    matches!(got, Closed::Solved(Intersection::Empty)),
-                    "slope {k} gap {g}: {got:?}"
-                );
+                let right = match &got {
+                    Closed::Solved(Intersection::Coincident(_)) => one,
+                    Closed::Solved(Intersection::Empty) => !one,
+                    _ => false,
+                };
+                assert!(right, "slope {k} gap {g}: {got:?}");
             }
+        }
+    }
+}
+
+/// D138: two coaxial cones of unequal slopes are one only where they stand within the resolution
+/// at both ends of the heights they share, square to the walls.
+#[test]
+fn coaxial_cones_of_unequal_slopes_are_one_by_their_widest_gap() {
+    let t = Accuracy::new(mm(1e-9)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let e = ext([0.0, 1.0], [0.0, 3.0]);
+    let level = 1e-5 * 2.0_f64.sqrt();
+    let outer = frustum(0.0, 5.0, 8.0, 3.0);
+    // the gaps at the foot and at the top, in resolutions
+    for (g, one) in [
+        ([0.5, 0.99], true),
+        ([0.99, 0.1], true),
+        ([0.5, 1.01], false),
+        ([1.01, 0.5], false),
+    ] {
+        let inner = frustum(0.0, 5.0 - g[0] * level, 8.0 - g[1] * level, 3.0);
+        for (a, b) in [(&outer, &inner), (&inner, &outer)] {
+            let got = intersect(a, &e, b, &e, [t, t], res);
+            assert_eq!(
+                matches!(got, Closed::Solved(Intersection::Coincident(_))),
+                one,
+                "{g:?}: {got:?}"
+            );
         }
     }
 }
@@ -246,8 +276,8 @@ fn coaxial_cones_of_one_slope_past_the_radii_gap_are_apart_in_closed_form() {
 /// PF8381 (review 1268M): two cones of one slope, 5, whose radii part by 2e-5, cross where the
 /// second is turned 6e-7 rad about their shared origin: its walls at height 0.05 stand 1.08e-5
 /// outside the first on one side and 5.08e-5 inside on the other. Snapped onto one axis the two
-/// are parallel and past the tolerance in radii; that says nothing of the pair, whichever is
-/// asked first. On one axis, or turned too little to reach each other, they are apart.
+/// are parallel, 3.9e-6 apart square to the walls; that says nothing of the pair, whichever is
+/// asked first. Ten times farther in, the turn does not reach across and they are apart.
 #[test]
 fn steep_cones_that_cross_by_a_tilt_are_not_answered_as_apart() {
     let t = Accuracy::new(mm(1e-9)).unwrap();
@@ -267,8 +297,8 @@ fn steep_cones_that_cross_by_a_tilt_are_not_answered_as_apart() {
             .into()
     };
     let outer = at(10.0, 0.0);
-    for (tilt, apart) in [(6e-7, false), (0.0, true), (1e-9, true)] {
-        let inner = at(10.0 - 2e-5, tilt);
+    for (by, tilt, apart) in [(2e-5, 6e-7, false), (2e-4, 6e-7, true), (2e-4, 0.0, true)] {
+        let inner = at(10.0 - by, tilt);
         let field = |x: f64, z: f64| x.abs() - 10.0 - 5.0 * z;
         let ends = [0.0, 0.5].map(|u| {
             let Surface::Cone(k) = &inner else {
@@ -281,7 +311,7 @@ fn steep_cones_that_cross_by_a_tilt_are_not_answered_as_apart() {
         for (a, b) in [(&outer, &inner), (&inner, &outer)] {
             let got = intersect(a, &e, b, &e, [t, t], res);
             let empty = matches!(got, Closed::Solved(Intersection::Empty));
-            assert_eq!(empty, apart, "tilt {tilt:e}: {got:?}");
+            assert_eq!(empty, apart, "by {by:e} tilt {tilt:e}: {got:?}");
         }
     }
 }

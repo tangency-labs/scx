@@ -1072,23 +1072,14 @@ fn a_cone_reaching_its_apex_through_a_vertex_loop_is_a_third_of_its_cylinder() {
     near(vol(&s), PI * 25.0 * 10.0 / 3.0);
 }
 
-/// A `VERTEX_LOOP` at a point of the cone that is not its apex bounds nothing the read can
-/// join to a seam: it waits, by name.
+/// A `VERTEX_LOOP` at a point of the cone that is not its apex takes nothing from the cone (row
+/// PF8777), and the seam keeps clear of it: the point is on the ruling at the circle's vertex.
 #[test]
-fn a_vertex_loop_off_the_apex_waits() {
+fn a_vertex_loop_off_the_apex_takes_nothing_from_the_cone() {
     let mut w = W::default();
     let solid = cone_with(&mut w, Some([2.5, 0.0, 5.0]));
-    let e = try_built(&w.file(&[solid])).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            BuildError::Pending {
-                waits: Waits::VertexLoop,
-                ..
-            }
-        ),
-        "{e:?}"
-    );
+    let s = built(&w.file(&[solid]));
+    near(vol(&s), PI * 25.0 * 10.0 / 3.0);
 }
 
 fn plate(marked: bool) -> Exchange {
@@ -1537,7 +1528,8 @@ fn import_builds_each_body_once_and_lists_the_rest() {
     let faces = box_faces(&mut w, [0.0; 3], [1.0; 3], BoxStyle::default(), none);
     let shell = closed_shell(&mut w, &faces);
     let good = w.add(format!("MANIFOLD_SOLID_BREP('good',#{shell})"));
-    let bad = cone_with(&mut w, Some([2.5, 0.0, 5.0]));
+    // A point bound that is not on its cone.
+    let bad = cone_with(&mut w, Some([4.0, 0.0, 5.0]));
     let ex = w.part(&[good, bad]);
     let doc = Document::default();
     let (settings, stop) = (Settings::new(), Stop::new());

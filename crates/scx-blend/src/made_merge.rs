@@ -63,6 +63,7 @@ use scx_num::units::Length;
 use scx_surface::Surface;
 
 use crate::insert::{InsertError, MadeFace};
+use crate::made_corner::MadeCorner;
 use crate::own_splits::{BUDGET, farther, one_point_set, put, round_off, side_alike};
 use crate::pole_fault::unfinished;
 
@@ -78,7 +79,7 @@ pub(crate) fn merged(
     input: &Brep,
     out: Brep,
     changes: Changes,
-    made: &mut [MadeFace],
+    (made, corners): (&mut [MadeFace], &mut [MadeCorner]),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<(Brep, Changes), InsertError> {
@@ -201,16 +202,22 @@ pub(crate) fn merged(
     if into.is_empty() {
         return Ok((out, changes));
     }
-    for m in made.iter_mut() {
-        while let Some(&s) = into.get(&m.face) {
-            m.face = s;
-        }
-    }
+    survivors(&into, made, corners);
     let (body, next) = draft
         .finish(cx.doc)
         .map_err(unfinished(cx.doc.resolution()))?;
     let changes = changes.then(next, &body, |o| o);
     Ok((body, changes))
+}
+
+/// Every face of `made` and `corners` that a merge took named by the one it went `into`.
+fn survivors(into: &BTreeMap<FaceId, FaceId>, made: &mut [MadeFace], corners: &mut [MadeCorner]) {
+    let of_corners = corners.iter_mut().flat_map(|c| c.faces.iter_mut());
+    for face in made.iter_mut().map(|m| &mut m.face).chain(of_corners) {
+        while let Some(&s) = into.get(face) {
+            *face = s;
+        }
+    }
 }
 
 /// What `work` gives on an allowance of its own: `cap` units, or what `budget` has left where
@@ -440,6 +447,7 @@ pub(crate) fn across_shared_nets(
     joined: &[EdgeId],
     planar: &[(EdgeId, (usize, usize))],
     made: &mut [MadeFace],
+    corners: &mut [MadeCorner],
     cx: &Cx<'_>,
 ) {
     let mut into: BTreeMap<FaceId, FaceId> = BTreeMap::new();
@@ -508,11 +516,7 @@ pub(crate) fn across_shared_nets(
             }
         }
     }
-    for m in made.iter_mut() {
-        while let Some(&s) = into.get(&m.face) {
-            m.face = s;
-        }
-    }
+    survivors(&into, made, corners);
 }
 
 #[cfg(test)]

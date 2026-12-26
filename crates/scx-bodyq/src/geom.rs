@@ -12,12 +12,23 @@ use scx_num::interval::{round_down, round_up};
 use scx_num::units::{Accuracy, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::span_tree::{SpanBox, span_box};
 use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqUnsupported};
 
 /// The pieces an analytic normal is read from: every analytic kind's is the same on both.
 pub(crate) const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
+
+/// How far `uv` is to be taken for a place on `face`, to rank the places of one hit
+/// ([`Turns::hits`](scx_surface::Turns::hits)): inside its loops, not settled or on one, outside.
+pub(crate) fn uv_rank(face: Face<'_>, uv: Point2) -> u8 {
+    match face.contains_uv(uv) {
+        Some(UvSide::Inside) => 2,
+        Some(UvSide::Outside) => 0,
+        _ => 1,
+    }
+}
 
 /// The coincidence distance of an entity with accuracy `acc` on `body`, in mm.
 pub(crate) fn coincidence(body: &Brep, acc: Option<Accuracy>) -> f64 {
@@ -159,7 +170,9 @@ pub(crate) fn rim_reach(
 
 /// The edge's foot of `p` inside its interval: its parameter, point and distance; `None`
 /// for a collapsed edge or a foot outside the interval (the nearest point is then an end).
-/// One unit of work, and for a NURBS edge one more for each span the interval meets plus
+/// One unit of work, another for a second ellipse projection, the
+/// point solver's work for an outside foot on an open conic, and for a
+/// NURBS edge one more for each span the interval meets plus
 /// the search's own.
 pub(crate) fn edge_foot(
     edge: Edge<'_>,
@@ -170,8 +183,10 @@ pub(crate) fn edge_foot(
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(None);
     };
-    let unread = BodyqError::Unsupported(BodyqUnsupported::Nurbs {
-        at: Entity::Edge(edge.id()),
+    let at = Entity::Edge(edge.id());
+    let unread = BodyqError::Unsupported(match curve {
+        Curve::Parabola(_) | Curve::Hyperbola(_) => BodyqUnsupported::EdgeFoot { at },
+        _ => BodyqUnsupported::Nurbs { at },
     });
     curve_foot(curve, interval, p, unread, budget, stop)
 }
@@ -189,22 +204,86 @@ pub(crate) fn curve_foot(
 ) -> Result<Option<(f64, Point3, f64)>, BodyqError> {
     // A NURBS edge's foot is a certified search charged to `budget` (RY4) for each piece it
     // takes, after it has enclosed every span the interval meets: those are charged here,
-    // one unit each. An analytic edge's foot is a closed form and takes neither.
+    // one unit each. A trimmed conic can need a second projection.
     let spans = match curve {
         Curve::Nurbs(n) => spans_meeting(n, interval),
         _ => 0,
     };
     budget.charge(1 + spans)?;
+    let error = |e| match e {
+        CurveError::Exhausted(x) => BodyqError::of_budget(x),
+        CurveError::Stopped => BodyqError::Cancelled,
+        _ => unread,
+    };
     let inv = curve
         .invert_within(p, Some(interval), budget, stop)
-        .map_err(|e| match e {
-            CurveError::Exhausted(x) => BodyqError::of_budget(x),
-            CurveError::Stopped => BodyqError::Cancelled,
-            _ => unread,
-        })?;
-    Ok(inv.is_inside().then(|| {
-        let f = inv.foot();
-        (f.at, f.point, f.distance)
+        .map_err(error)?;
+    if inv.is_inside() {
+        let f = inv.into_foot();
+        return Ok(Some((f.at, f.point, f.distance)));
+    }
+    let at = match curve {
+        Curve::Ellipse(_) => {
+            curve
+                .foot_within_metered(interval, p, inv, budget, stop)
+                .map_err(error)?
+                .at
+        }
+        Curve::Parabola(_) | Curve::Hyperbola(_) if interval.min() < interval.max() => {
+            use scx_curve::{PointQuery, PropertyError, Zero};
+            // The unrestricted minimum is on the removed branch of
+            // the trim. The other local minimum can beat both ends.
+            // Solve in the conic frame. Neither moving the edge far
+            // from the origin nor extending its remote end should
+            // enlarge the tolerance at a nearby minimum.
+            use scx_curve::{Hyperbola, Parabola};
+            use scx_num::frame::Frame;
+            let (local, q) = match curve {
+                Curve::Parabola(c) => (
+                    Curve::Parabola(
+                        Parabola::new(Frame::WORLD, c.focal(), c.sense()).map_err(|_| unread)?,
+                    ),
+                    c.frame().to_local(p),
+                ),
+                Curve::Hyperbola(c) => (
+                    Curve::Hyperbola(
+                        Hyperbola::new(Frame::WORLD, c.semi_x(), c.semi_y(), c.sense())
+                            .map_err(|_| unread)?,
+                    ),
+                    c.frame().to_local(p),
+                ),
+                _ => return Err(unread),
+            };
+            let close = local
+                .point(interval.min())
+                .distance(q)
+                .min(local.point(interval.max()).distance(q));
+            let size = q.to_vec().length().max(close).max(1.);
+            let near = local
+                .point_solve(
+                    *interval,
+                    PointQuery::Nearest(q),
+                    1e-12 * size,
+                    budget,
+                    stop,
+                )
+                .map_err(|e| match e {
+                    PropertyError::Exhausted(x) => BodyqError::of_budget(x),
+                    PropertyError::Stopped => BodyqError::Cancelled,
+                    _ => unread,
+                })?;
+            match near.first().map(|a| a.at) {
+                Some(Zero::At(t) | Zero::Near(t)) => t,
+                Some(Zero::Along(span)) => span.mid(),
+                None => return Err(unread),
+            }
+        }
+        _ => return Ok(None),
+    };
+    // Callers compare the stored vertices separately.
+    Ok((interval.min() < at && at < interval.max()).then(|| {
+        let q = curve.point(at);
+        (at, q, q.distance(p))
     }))
 }
 
@@ -255,8 +334,8 @@ const SPANS_PER_UNIT: u64 = 32;
 /// positive by construction). Any other curve may reach (`true`): the caller asks the exact
 /// question.
 ///
-/// The boxes are built from the stored points by `min`/`max` and grown with outward
-/// rounding, so they hold the exact grown hull; `near` must accept every box that holds a
+/// The boxes hold the control points and the curve as it is stored ([`span_box`], row PF8573)
+/// and are grown with outward rounding, so they hold the exact grown hull; `near` must accept every box that holds a
 /// point it is after. One unit of work for each [`SPANS_PER_UNIT`] spans scanned, at least
 /// one for a NURBS curve; nothing for any other.
 ///
@@ -273,14 +352,12 @@ pub(crate) fn may_reach(
     let Curve::Nurbs(n) = curve else {
         return Ok(true);
     };
-    let (p, knots, points) = (n.degree(), n.knots(), n.points());
+    let (p, knots) = (n.degree(), n.knots());
     let grow = round_up(reach.max(0.0));
     let mut scanned = 0_u64;
     let mut hit = false;
-    for s in p..points.len() {
-        let (Some(&a), Some(&b), Some(ctrl)) =
-            (knots.get(s), knots.get(s + 1), points.get(s - p..=s))
-        else {
+    for s in p..n.points().len() {
+        let (Some(&a), Some(&b)) = (knots.get(s), knots.get(s + 1)) else {
             hit = true;
             break;
         };
@@ -290,13 +367,7 @@ pub(crate) fn may_reach(
             continue;
         }
         scanned += 1;
-        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for c in ctrl {
-            for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(c) {
-                *l = l.min(x);
-                *h = h.max(x);
-            }
-        }
+        let SpanBox { lo, hi } = span_box(n, s);
         let bx = Extent3d::from_bounds(
             round_down(lo[0] - grow),
             round_down(lo[1] - grow),
@@ -344,6 +415,23 @@ mod tests {
     use scx_nurbs::KnotVector;
 
     use super::*;
+
+    /// Control points `2^-16` off the origin whose stored numerators are zero there, at a
+    /// weight of `2^-1060`: the curve passes through the origin, and its span is asked about
+    /// (row PF8573).
+    #[test]
+    fn a_curve_whose_numerators_underflow_may_reach() {
+        let y = 1.0 / 65_536.0;
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[-1.0, y, 0.0], [0.0, y, 0.0], [1.0, y, 0.0]];
+        let c = NurbsCurve::new(k, points, Some(vec![f64::from_bits(1 << 14); 3])).unwrap();
+        assert_eq!(c.point(0.5, Approach::Above).unwrap(), [0.0; 3]);
+        let over = c.domain();
+        let holds = |b: &Extent3d| b.contains_point(Point3::ORIGIN, 0.0);
+        let mut budget = Budget::unlimited();
+        let c = Curve::Nurbs(Arc::new(c));
+        assert!(may_reach(&c, &over, y / 4.0, &mut budget, holds).unwrap());
+    }
 
     /// A degree-1 NURBS polyline along x through `n + 1` points, `y` and `z` zero, its
     /// knots `0..=n` with clamped ends.

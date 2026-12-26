@@ -31,26 +31,52 @@ use scx_surface::{Aim, curve_curve_gap};
 use super::Reading;
 
 mod hairpins;
-use crate::ImportedBody;
 use crate::import::Note;
+use crate::{FacePlan, ImportedBody};
 
 /// One use of an `EDGE_CURVE` in a face's `EDGE_LOOP`: the edge and its `ORIENTED_EDGE`
 /// orientation.
 type Use = (u64, bool);
 
-/// A face of the body as the file lists it: the face and its `EDGE_LOOP`s (a `VERTEX_LOOP`
+/// A face of the body as the file writes it: the face and its `EDGE_LOOP`s (a `VERTEX_LOOP`
 /// bound is not one, and a face with one is never a sliver).
 struct FileFace {
     entity: u64,
     /// Its surface entity and that entity's type.
     surface: u64,
     kind: String,
-    loops: Vec<Vec<Use>>,
+    /// Its loops, by their places in [`FileFaces::loops`].
+    loops: Vec<usize>,
     /// Each of `loops`' `FACE_BOUND` orientations, in the same order.
     loop_senses: Vec<bool>,
     /// The face's `same_sense`: its normal is its surface's (true) or turned.
     same_sense: bool,
     points: bool,
+}
+
+/// An `EDGE_LOOP` of the file.
+struct FileLoop {
+    uses: Vec<Use>,
+    /// How many bounds of the body's faces it is, those of a face listed again counted again;
+    /// none for a loop only faces left out have.
+    bounds: usize,
+    /// A face it bounds, by its place in [`FileFaces::faces`]: the one, where `bounds` is one.
+    face: usize,
+}
+
+/// The faces of a body. A file may list one face many times, and bound many faces by one
+/// `EDGE_LOOP`, in a few bytes each: every face and every loop is held once, so that all of this
+/// takes memory in proportion to the file and not to its faces times its edges.
+#[derive(Default)]
+pub(super) struct FileFaces {
+    /// Each face once, in the order the body first lists them.
+    faces: Vec<FileFace>,
+    /// The body's list of faces, by their places in `faces`, in the file's order.
+    listed: Vec<usize>,
+    /// Each `EDGE_LOOP` once.
+    loops: Vec<FileLoop>,
+    /// Every use of an edge in a loop that bounds a face: the edge and the loop, sorted.
+    by_edge: Vec<(u64, usize)>,
 }
 
 /// Two long edges of a sliver made one: the one kept, the one made it, and whether that one
@@ -71,74 +97,230 @@ struct Collapse {
     pairs: Vec<Pair>,
 }
 
-/// The faces of `body`, each with its edge loops, in the file's order. A reference the walk
-/// cannot follow leaves the face out (the build reads it and refuses it).
-fn file_faces(ex: &scx_p21::Exchange, body: &ImportedBody) -> Vec<FileFace> {
-    let list = |p: &[scx_p21::Param], i: usize| {
-        p.get(i)
-            .and_then(scx_p21::Param::as_list)
-            .into_iter()
-            .flatten()
-            .filter_map(scx_p21::Param::as_ref_id)
-            .collect::<Vec<_>>()
-    };
-    let mut out = Vec::new();
-    'faces: for plan in body.shells.iter().flat_map(|s| &s.faces) {
-        let Some(fp) = ex.get(plan.entity).and_then(|f| {
-            f.record("ADVANCED_FACE")
-                .or_else(|| f.record("FACE_SURFACE"))
-        }) else {
-            continue;
-        };
-        let Some(same_sense) = fp.get(3).and_then(scx_p21::Param::as_bool) else {
-            continue;
-        };
+/// What an entity a `FACE_BOUND` names bounds its face by.
+#[derive(Clone, Copy)]
+enum Bound {
+    /// A `VERTEX_LOOP`.
+    Point,
+    /// An `EDGE_LOOP`, by its place in [`FileFaces::loops`].
+    Loop(usize),
+}
+
+/// The entity references in the list `p[i]`.
+fn refs(p: &[scx_p21::Param], i: usize) -> impl Iterator<Item = u64> {
+    p.get(i)
+        .and_then(scx_p21::Param::as_list)
+        .into_iter()
+        .flatten()
+        .filter_map(scx_p21::Param::as_ref_id)
+}
+
+/// The faces of `body` with their edge loops. A reference the walk cannot follow leaves the face
+/// out (the build reads it and refuses it).
+pub(super) fn file_faces(ex: &scx_p21::Exchange, body: &ImportedBody) -> FileFaces {
+    let mut out = FileFaces::default();
+    // Every face and every loop entity read so far; `None` where the walk could not follow it.
+    let mut faces: BTreeMap<u64, Option<usize>> = BTreeMap::new();
+    let mut bounds: BTreeMap<u64, Option<Bound>> = BTreeMap::new();
+    for plan in body.shells.iter().flat_map(|s| &s.faces) {
+        let at = *faces.entry(plan.entity).or_insert_with(|| {
+            let face = out.face(ex, plan, &mut bounds)?;
+            out.faces.push(face);
+            Some(out.faces.len() - 1)
+        });
+        out.listed.extend(at);
+    }
+    let mut times = vec![0_usize; out.faces.len()];
+    for &k in &out.listed {
+        if let Some(n) = times.get_mut(k) {
+            *n += 1;
+        }
+    }
+    for (k, (face, n)) in out.faces.iter().zip(times).enumerate() {
+        for &l in &face.loops {
+            if let Some(l) = out.loops.get_mut(l) {
+                l.bounds = l.bounds.saturating_add(n);
+                l.face = k;
+            }
+        }
+    }
+    for (at, l) in out.loops.iter().enumerate().filter(|(_, l)| l.bounds > 0) {
+        out.by_edge.extend(l.uses.iter().map(|&(e, _)| (e, at)));
+    }
+    out.by_edge.sort_unstable();
+    out
+}
+
+impl FileFaces {
+    /// The face `plan` plans, its loops added to `self` where no face before had them.
+    fn face(
+        &mut self,
+        ex: &scx_p21::Exchange,
+        plan: &FacePlan,
+        bounds: &mut BTreeMap<u64, Option<Bound>>,
+    ) -> Option<FileFace> {
+        let f = ex.get(plan.entity)?;
+        let fp = f
+            .record("ADVANCED_FACE")
+            .or_else(|| f.record("FACE_SURFACE"))?;
         let mut face = FileFace {
             entity: plan.entity,
             surface: plan.surface,
             kind: plan.surface_kind.clone(),
             loops: Vec::new(),
             loop_senses: Vec::new(),
-            same_sense,
+            same_sense: fp.get(3)?.as_bool()?,
             points: false,
         };
-        for bid in list(fp, 1) {
-            let Some((lid, sense)) = ex.get(bid).and_then(|be| {
-                let bp = be
-                    .record("FACE_OUTER_BOUND")
-                    .or_else(|| be.record("FACE_BOUND"))?;
-                Some((bp.get(1)?.as_ref_id()?, bp.get(2)?.as_bool()?))
-            }) else {
-                continue 'faces;
-            };
-            let Some(le) = ex.get(lid) else {
-                continue 'faces;
-            };
-            if le.record("VERTEX_LOOP").is_some() {
-                face.points = true;
+        for bid in refs(fp, 1) {
+            let be = ex.get(bid)?;
+            let bp = be
+                .record("FACE_OUTER_BOUND")
+                .or_else(|| be.record("FACE_BOUND"))?;
+            let (lid, sense) = (bp.get(1)?.as_ref_id()?, bp.get(2)?.as_bool()?);
+            let bound = *bounds
+                .entry(lid)
+                .or_insert_with(|| self.bound(ex.get(lid)?, ex));
+            match bound? {
+                Bound::Point => face.points = true,
+                Bound::Loop(l) => {
+                    face.loops.push(l);
+                    face.loop_senses.push(sense);
+                }
+            }
+        }
+        Some(face)
+    }
+
+    /// What `e` bounds a face by, an `EDGE_LOOP` added to `self`.
+    fn bound(&mut self, e: &scx_p21::Instance, ex: &scx_p21::Exchange) -> Option<Bound> {
+        if e.record("VERTEX_LOOP").is_some() {
+            return Some(Bound::Point);
+        }
+        let uses = refs(e.record("EDGE_LOOP")?, 1)
+            .map(|oid| {
+                let oe = ex.get(oid)?;
+                let op = oe
+                    .record("ORIENTED_EDGE")
+                    .or_else(|| oe.record("SEAM_EDGE"))?;
+                Some((op.get(3)?.as_ref_id()?, op.get(4)?.as_bool()?))
+            })
+            .collect::<Option<Vec<Use>>>()?;
+        self.loops.push(FileLoop {
+            uses,
+            bounds: 0,
+            face: 0,
+        });
+        Some(Bound::Loop(self.loops.len() - 1))
+    }
+
+    /// The one loop of `face`, by its place, and its uses. `None` where it has another bound, or
+    /// where the loop is a bound more than twice: each of its edges is then used more than
+    /// twice, and no face of it is a sliver or a lens. One that is a bound twice may be a dot's
+    /// ([`Reading::sliver`]); no two of its edges part two other faces.
+    fn only_loop(&self, face: &FileFace) -> Option<(usize, &[Use])> {
+        let &[l] = face.loops.as_slice() else {
+            return None;
+        };
+        let lp = self.loops.get(l)?;
+        (!face.points && lp.bounds <= 2).then_some((l, lp.uses.as_slice()))
+    }
+
+    /// The loops that use `edge`, each as often as it does.
+    fn loops_of(&self, edge: u64) -> impl Iterator<Item = usize> + '_ {
+        let from = self.by_edge.partition_point(|&(e, _)| e < edge);
+        self.by_edge
+            .iter()
+            .skip(from)
+            .take_while(move |&&(e, _)| e == edge)
+            .map(|&(_, l)| l)
+    }
+
+    /// Whether the faces of the body, as it lists them, use `edge` twice in all.
+    fn used_twice(&self, edge: u64) -> bool {
+        let bounds = |l: usize| self.loops.get(l).map_or(0, |l| l.bounds);
+        // Each loop here is a bound: three of them settle it.
+        self.loops_of(edge).take(3).map(bounds).sum::<usize>() == 2
+    }
+
+    /// The loops of the two uses of `edge`; `None` where the faces of the body use it once or
+    /// more than twice.
+    fn twice(&self, edge: u64) -> Option<[usize; 2]> {
+        let mut loops = self.loops_of(edge);
+        let two = [loops.next()?, loops.next()?];
+        let once = |l: usize| self.loops.get(l).is_some_and(|l| l.bounds == 1);
+        (loops.next().is_none() && two.into_iter().all(once)).then_some(two)
+    }
+
+    /// The face, by its place, on the other side of `edge` of loop `l`, where it is used
+    /// [`Self::twice`]: the loop's own face where the loop itself uses it again.
+    fn across(&self, edge: u64, l: usize) -> Option<usize> {
+        let other = self.twice(edge)?.into_iter().find(|&m| m != l);
+        Some(self.loops.get(other.unwrap_or(l))?.face)
+    }
+}
+
+/// The edges of a body under their vertices, kept up to date with each collapse, so that the next
+/// face is judged by the edges at its own vertices and not by every edge of the body.
+#[derive(Default)]
+struct Left {
+    /// The edges that run between two vertices, under each of the two as the joins have it.
+    at: BTreeMap<u64, Vec<u64>>,
+    /// Whether the ends of an edge of the body cannot be read.
+    unread: bool,
+}
+
+impl Left {
+    /// What the edges `collapsed` leave of `body`, `ends` giving an edge's vertices as the joins
+    /// have them.
+    fn new(
+        body: &FileFaces,
+        collapsed: &BTreeSet<u64>,
+        ends: impl Fn(u64) -> Option<[u64; 2]>,
+    ) -> Self {
+        let mut left = Self::default();
+        let mut last = None;
+        for &(e, _) in &body.by_edge {
+            if last.replace(e) == Some(e) || collapsed.contains(&e) {
                 continue;
             }
-            let Some(lp) = le.record("EDGE_LOOP") else {
-                continue 'faces;
-            };
-            let mut uses = Vec::new();
-            for oid in list(lp, 1) {
-                let Some(u) = ex.get(oid).and_then(|oe| {
-                    let op = oe
-                        .record("ORIENTED_EDGE")
-                        .or_else(|| oe.record("SEAM_EDGE"))?;
-                    Some((op.get(3)?.as_ref_id()?, op.get(4)?.as_bool()?))
-                }) else {
-                    continue 'faces;
-                };
-                uses.push(u);
+            match ends(e) {
+                Some([a, z]) if a != z => {
+                    left.at.entry(a).or_default().push(e);
+                    left.at.entry(z).or_default().push(e);
+                }
+                Some(_) => {}
+                None => left.unread = true,
             }
-            face.loops.push(uses);
-            face.loop_senses.push(sense);
         }
-        out.push(face);
+        left
     }
-    out
+
+    /// The vertices `was` made the one vertex `now`.
+    fn join(&mut self, was: [u64; 2], now: u64) {
+        let [a, z] = was.map(|v| self.at.remove(&v).unwrap_or_default());
+        // The shorter list moves, so no edge moves more often than the lists can double.
+        let (mut long, mut short) = if a.len() < z.len() { (z, a) } else { (a, z) };
+        long.append(&mut short);
+        self.at.insert(now, long);
+    }
+
+    /// Whether the collapse of the edges `short`, their vertices made one as `parent` says,
+    /// leaves another edge of the body running from a vertex to itself; true as well where an
+    /// edge's ends cannot be read. `ends` gives an edge's vertices as the joins have them, and
+    /// is asked of the edges at `parent`'s only: no other can come to run so.
+    fn broken_by(
+        &self,
+        short: &BTreeSet<u64>,
+        parent: &BTreeMap<u64, u64>,
+        collapsed: &BTreeSet<u64>,
+        mut ends: impl FnMut(u64) -> Option<[u64; 2]>,
+    ) -> bool {
+        self.unread
+            || (parent.keys().filter_map(|v| self.at.get(v)).flatten())
+                .filter(|e| !short.contains(e) && !collapsed.contains(e))
+                .any(|&e| ends(e).is_none_or(|[a, z]| a != z && root(parent, a) == root(parent, z)))
+    }
 }
 
 /// Union-find root of `v` in `parent` (a vertex not in it is its own).
@@ -156,33 +338,54 @@ impl Reading<'_> {
     /// Leaves out each sliver of `body` ([`Self::sliver`]), decided over the whole body before
     /// any edge is made, after the joins of edges no longer than the zone: its short edges
     /// collapsed, its vertices joined, its face dropped and each of its pairs made one edge
-    /// ([`Joins::merged`](super::Joins)), each noted ([`Note::SliverDropped`]).
+    /// ([`Joins::merged`](super::Joins)), each noted ([`Note::SliverDropped`]). `wrong` is what
+    /// [`Self::left_by_loops`] says of the file.
     pub(super) fn slivers(
         &mut self,
-        body: &ImportedBody,
+        body: &FileFaces,
+        wrong: &BTreeMap<u64, BTreeSet<u64>>,
         zone: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) {
-        let faces = file_faces(self.ex, body);
-        let mut uses: BTreeMap<u64, usize> = BTreeMap::new();
-        for u in faces.iter().flat_map(|f| f.loops.iter().flatten()) {
-            *uses.entry(u.0).or_default() += 1;
-        }
-        for k in 0..faces.len() {
-            let Some(c) = self.sliver(&faces, k, &uses, zone, budget, stop) else {
+        // Read once a face first needs it: most bodies have no face that does.
+        let mut left = None;
+        // As the body lists them: two dots may share one loop, or be one face listed twice.
+        for face in body.listed.iter().filter_map(|&k| body.faces.get(k)) {
+            let Some(c) = self.sliver(body, face, &mut left, zone, budget, stop) else {
                 continue;
             };
             for &e in &c.short {
-                self.joins.collapsed.insert(e);
+                if !self.joins.collapsed.insert(e) {
+                    continue;
+                }
                 // A zero-length edge between two vertices at one point was read as closed on
                 // its one vertex; in a sliver it is no edge.
                 self.joins
                     .notes
                     .retain(|n| !matches!(n, Note::EndsJoined { edge, .. } if *edge == e));
             }
-            for [a, z] in &c.joined {
-                self.joins.join(*a, *z);
+            // An edge of no length that goes with this face, though the loop of another face
+            // does not run on without it or cannot be read there: the body is whole without
+            // the edge, and the note says that the file has it wrong.
+            for &e in &c.short {
+                let elsewhere = |at: &BTreeSet<u64>| at.iter().any(|&face| face != c.face);
+                if wrong.get(&e).is_some_and(elsewhere)
+                    && let Some(vertices) = self.file_ends(e)
+                {
+                    let note = Note::EdgeCollapsed { edge: e, vertices };
+                    if !self.joins.notes.contains(&note) {
+                        self.joins.notes.push(note);
+                    }
+                }
+            }
+            for &[a, z] in &c.joined {
+                let was = [self.joins.find(a), self.joins.find(z)];
+                if self.joins.join(a, z)
+                    && let Some(left) = &mut left
+                {
+                    left.join(was, self.joins.find(a));
+                }
             }
             for p in &c.pairs {
                 self.joins.merged.insert(p.gone, (p.kept, p.against));
@@ -197,13 +400,13 @@ impl Reading<'_> {
     }
 
     /// The `EDGE_CURVE`'s two `VERTEX_POINT`s as the file writes them.
-    fn file_ends(&self, edge: u64) -> Option<[u64; 2]> {
+    pub(super) fn file_ends(&self, edge: u64) -> Option<[u64; 2]> {
         let p = self.ex.get(edge)?.record("EDGE_CURVE")?;
         Some([p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?])
     }
 
     /// The `EDGE_CURVE`'s two `VERTEX_POINT`s, each as the joins have it.
-    fn ends_of(&self, edge: u64) -> Option<[u64; 2]> {
+    pub(super) fn ends_of(&self, edge: u64) -> Option<[u64; 2]> {
         self.file_ends(edge).map(|v| v.map(|x| self.joins.find(x)))
     }
 
@@ -216,23 +419,27 @@ impl Reading<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Option<(Curve, Extent1d)> {
-        let (curve, [s, t]) = self.edge_feet(edge, budget, stop)?;
+        let (curve, [s, t], _) = self.edge_feet(edge, budget, stop)?;
         Some((curve, Extent1d::new(s.min(t), s.max(t))?))
     }
 
-    /// [`Self::edge_span`]'s curve and the feet of its first and last point.
+    /// [`Self::edge_span`]'s curve, the feet of the edge's first and last point along it, and
+    /// whether the edge runs the curve's way.
     fn edge_feet(
         &mut self,
         edge: u64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Option<(Curve, [f64; 2])> {
+    ) -> Option<(Curve, [f64; 2], bool)> {
         let p = self.ex.get(edge)?.record("EDGE_CURVE")?;
         let (a, z) = (p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?);
         let same = p.get(4)?.as_bool()?;
         let read = self.reader.curve(p.get(3)?.as_ref_id()?).ok()?;
         let (curve, _) = crate::geom::edge_curve(&read).ok()?;
         let [pa, pz] = [self.vertex_at(a)?, self.vertex_at(z)?];
+        let near = self.asm.allowance();
+        let run = crate::geom::trims::run(&read, &curve, [pa, pz], same, near, budget, stop);
+        let same = run.ok()?.same;
         let (from, to) = if same { (pa, pz) } else { (pz, pa) };
         let foot = |q: Point3, budget: &mut Budget| {
             curve
@@ -264,7 +471,7 @@ impl Reading<'_> {
                 return None;
             }
         }
-        Some((curve, [s, t]))
+        Some((curve, [s, t], same))
     }
 
     /// Whether `edge`, whose two `VERTEX_POINT`s are written at one point, is a line from that
@@ -273,39 +480,42 @@ impl Reading<'_> {
     /// excursion between samples), so its feet prove nothing.
     fn zero_length(&mut self, edge: u64, budget: &mut Budget, stop: &Stop) -> bool {
         self.edge_feet(edge, budget, stop)
-            .is_some_and(|(c, [s, t])| matches!(c, Curve::Line(_)) && s == t)
+            .is_some_and(|(c, [s, t], _)| matches!(c, Curve::Line(_)) && s == t)
     }
 
-    /// How face `k` collapses, where it is a sliver: one loop of edges, the long ones in pairs,
+    /// How `face` collapses, where it is a sliver: one loop of edges, the long ones in pairs,
     /// each edge used by one other face (not the same one for the two of a pair), the two of
     /// a pair certified within the zone of each other both ways, and the rest short (no edge
     /// at the zone: collapsed by the joins, or a zero-length line between two vertices at one
     /// point), their vertices made one leaving each pair between the same two vertices; or a
     /// loop of short edges alone (a dot), its vertices within the zone of each other; and
-    /// where that leaves every other loop with an edge and no other edge running from a
-    /// vertex to itself. The pin's `Assembly::sliver`, at the zone.
+    /// where that leaves no other edge running from a vertex to itself. The pin's
+    /// `Assembly::sliver`, at the zone.
+    ///
+    /// The pin also keeps a sliver whose short edges are all another loop has. Here a short edge
+    /// is no edge whether the face goes or not, so such a loop bounds nothing either way: its
+    /// face is a sliver itself, or the build refuses it ([`Reading::face`]). Asking for it only
+    /// made slivers hold each other back, by the order the file lists them in.
     fn sliver(
         &mut self,
-        faces: &[FileFace],
-        k: usize,
-        uses: &BTreeMap<u64, usize>,
+        body: &FileFaces,
+        face: &FileFace,
+        left: &mut Option<Left>,
         zone: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Option<Collapse> {
-        let face = faces.get(k)?;
-        let [es] = face.loops.as_slice() else {
-            return None;
-        };
-        if face.points || es.len() < 2 {
+        let (own, es) = body.only_loop(face)?;
+        if es.len() < 2 {
             return None;
         }
         let mut short = Vec::new();
         let mut long = Vec::new();
         for &(e, forward) in es {
             let [a, z] = self.ends_of(e)?;
-            let is_short =
-                self.joins.collapsed.contains(&e) || (a == z && self.zero_length(e, budget, stop));
+            let is_short = self.joins.collapsed.contains(&e)
+                || self.joins.no_length.contains(&e)
+                || (a == z && self.zero_length(e, budget, stop));
             if is_short {
                 short.push(e);
             } else {
@@ -328,41 +538,38 @@ impl Reading<'_> {
         let class = |v: u64| root(&parent, v);
         // The long edges run in pairs between the same two vertices, once those are made one,
         // and not round to where they start: two edges to each pair of vertices, no more.
-        let mut ends: Vec<([u64; 2], u64)> = Vec::new();
-        for &(e, _) in &long {
+        let mut ends: Vec<([u64; 2], u64, usize)> = Vec::new();
+        for (at, &(e, _)) in long.iter().enumerate() {
             let [a, z] = self.ends_of(e)?;
             let (p, q) = (class(a), class(z));
             if p == q {
                 return None;
             }
-            ends.push(([p.min(q), p.max(q)], e));
+            ends.push(([p.min(q), p.max(q)], e, at));
         }
         ends.sort_unstable();
-        let from = |e: u64| {
-            let (_, forward) = long.iter().find(|(x, _)| *x == e)?;
+        let from = |at: usize| {
+            let &(e, forward) = long.get(at)?;
             let [a, z] = self.ends_of(e)?;
-            Some(class(if *forward { a } else { z }))
+            Some(class(if forward { a } else { z }))
         };
-        let mut matched: Vec<(u64, u64)> = Vec::new();
+        // Each pair, the one the loop meets first ahead: it is the one kept, and its use's
+        // orientation goes with it.
+        let mut matched: Vec<(Use, u64)> = Vec::new();
         let mut at = 0;
         while at < ends.len() {
             match (ends.get(at), ends.get(at + 1), ends.get(at + 2)) {
-                (Some((ka, a)), Some((kb, b)), after)
-                    if ka == kb && a != b && after.is_none_or(|(kc, _)| kc != ka) =>
+                (Some((ka, a, i)), Some((kb, b, j)), after)
+                    if ka == kb && a != b && after.is_none_or(|(kc, ..)| kc != ka) =>
                 {
                     // The two of a pair run opposite ways round the loop: from different
                     // vertices.
-                    match (from(*a), from(*b)) {
+                    match (from(*i), from(*j)) {
                         (Some(x), Some(y)) if x != y => {}
                         _ => return None,
                     }
-                    // The one the loop meets first is the one kept.
-                    let first = |e: u64| long.iter().position(|(x, _)| *x == e);
-                    matched.push(if first(*a) <= first(*b) {
-                        (*a, *b)
-                    } else {
-                        (*b, *a)
-                    });
+                    let (first, gone) = if i <= j { (i, b) } else { (j, a) };
+                    matched.push((*long.get(*first)?, *gone));
                     at += 2;
                 }
                 _ => return None,
@@ -388,49 +595,28 @@ impl Reading<'_> {
         }
         // Each long edge bounds one other face, and not the same one for the two of a pair,
         // which would then run along one edge twice.
-        let bounding = |e: u64| {
-            faces
-                .iter()
-                .enumerate()
-                .position(|(gi, g)| gi != k && g.loops.iter().flatten().any(|u| u.0 == e))
-        };
-        for &(a, b) in &matched {
-            if uses.get(&a) != Some(&2) || uses.get(&b) != Some(&2) || bounding(a) == bounding(b) {
+        for &((a, _), b) in &matched {
+            if body.across(a, own)? == body.across(b, own)? {
                 return None;
             }
         }
         // A dot's edges each join it to one other face, none more: the shell is manifold
         // there.
-        if matched.is_empty() && short.iter().any(|e| uses.get(e) != Some(&2)) {
+        if matched.is_empty() && short.iter().any(|&e| !body.used_twice(e)) {
             return None;
         }
-        // No other edge is made to run from a vertex to itself, and no other loop is left
-        // without an edge.
+        // No other edge is made to run from a vertex to itself.
         let short_set: BTreeSet<u64> = short.iter().copied().collect();
-        for &e in uses.keys() {
-            if short_set.contains(&e) || self.joins.collapsed.contains(&e) {
-                continue;
-            }
-            let [a, z] = self.ends_of(e)?;
-            if a != z && class(a) == class(z) {
-                return None;
-            }
-        }
-        for (gi, g) in faces.iter().enumerate() {
-            if gi == k {
-                continue;
-            }
-            if g.loops.iter().any(|l| {
-                l.iter()
-                    .all(|(e, _)| short_set.contains(e) || self.joins.collapsed.contains(e))
-            }) {
-                return None;
-            }
+        let ends = |e: u64| self.ends_of(e);
+        let collapsed = &self.joins.collapsed;
+        let left = left.get_or_insert_with(|| Left::new(body, collapsed, ends));
+        if left.broken_by(&short_set, &parent, collapsed, ends) {
+            return None;
         }
         // The two long edges of a pair lie within the zone of each other, both ways: certified
         // over their whole spans. Where that is not proved, the face is kept.
         let mut pairs = Vec::new();
-        for &(a, b) in &matched {
+        for &((a, forward), b) in &matched {
             let (ca, ia) = self.edge_span(a, budget, stop)?;
             let (cb, ib) = self.edge_span(b, budget, stop)?;
             let within =
@@ -445,11 +631,10 @@ impl Reading<'_> {
             }
             // On a closed surface the loop bounds the strip or all the rest of the surface
             // round it, as its sense says: the rest is no sliver.
-            if CLOSED_KINDS.contains(&face.kind.as_str()) {
-                let (_, forward) = long.iter().find(|(x, _)| *x == a)?;
-                if self.bounds_the_rest(face, a, *forward, b, budget, stop) == Some(true) {
-                    return None;
-                }
+            if CLOSED_KINDS.contains(&face.kind.as_str())
+                && self.bounds_the_rest(face, a, forward, b, budget, stop) == Some(true)
+            {
+                return None;
             }
             let ([ka, _], [kb, _]) = (self.ends_of(a)?, self.ends_of(b)?);
             pairs.push(Pair {
@@ -496,8 +681,7 @@ impl Reading<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Option<bool> {
-        let same = self.ex.get(a)?.record("EDGE_CURVE")?.get(4)?.as_bool()?;
-        let (curve, [s, t]) = self.edge_feet(a, budget, stop)?;
+        let (curve, [s, t], same) = self.edge_feet(a, budget, stop)?;
         // The curve runs from the edge's start to its end where `same`; the loop runs the
         // edge's way where `forward`, and its bound's where the bound's sense is true.
         let along = (same == forward) == *face.loop_senses.first()?;
@@ -523,7 +707,7 @@ impl Reading<'_> {
         } else {
             run.cross(*normal)
         };
-        let (cb, [sb, tb]) = self.edge_feet(b, budget, stop)?;
+        let (cb, [sb, tb], _) = self.edge_feet(b, budget, stop)?;
         let over = Extent1d::new(sb.min(tb), sb.max(tb))?;
         let q = match cb.invert_within(m, Some(&over), budget, stop).ok()? {
             scx_num::invert::Inversion::Inside(f) => cb.point(f.at),
@@ -549,24 +733,22 @@ impl Reading<'_> {
     /// since PF2816, only within the wider of their reaches: `EdgesWithinCoincidence`).
     pub(super) fn lenses(
         &mut self,
-        body: &ImportedBody,
+        body: &FileFaces,
         allowance: f64,
         zone: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) {
-        let faces = file_faces(self.ex, body);
-        let mut uses: BTreeMap<u64, usize> = BTreeMap::new();
-        for u in faces.iter().flat_map(|f| f.loops.iter().flatten()) {
-            *uses.entry(u.0).or_default() += 1;
-        }
-        for k in 0..faces.len() {
-            let Some(c) = self.lens(&faces, k, &uses, allowance, zone, budget, stop) else {
+        // The edges another was made one with.
+        let mut kept: BTreeSet<u64> = self.joins.merged.values().map(|(e, _)| *e).collect();
+        for face in &body.faces {
+            let Some(c) = self.lens(body, face, &kept, allowance, zone, budget, stop) else {
                 continue;
             };
             let Some(p) = c.pairs.first() else {
                 continue;
             };
+            kept.insert(p.kept);
             self.joins.merged.insert(p.gone, (p.kept, p.against));
             self.joins.dropped.insert(c.face);
             self.joins.notes.push(Note::LensDropped {
@@ -577,7 +759,7 @@ impl Reading<'_> {
         }
     }
 
-    /// How face `k` collapses, where it is a lens: on a plane, a cylinder or a cone (where its
+    /// How `face` collapses, where it is a lens: on a plane, a cylinder or a cone (where its
     /// loop bounds only what lies between its edges), one loop of two uses of two edges
     /// between the same two vertices, running opposite ways round it, neither made one with
     /// another or collapsed already, each used by one other face (not the same one); the two
@@ -591,16 +773,15 @@ impl Reading<'_> {
     #[allow(clippy::too_many_arguments)]
     fn lens(
         &mut self,
-        faces: &[FileFace],
-        k: usize,
-        uses: &BTreeMap<u64, usize>,
+        body: &FileFaces,
+        face: &FileFace,
+        kept: &BTreeSet<u64>,
         allowance: f64,
         zone: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Option<Collapse> {
-        let face = faces.get(k)?;
-        if self.joins.dropped.contains(&face.entity) || face.points {
+        if self.joins.dropped.contains(&face.entity) {
             return None;
         }
         if !matches!(
@@ -609,16 +790,13 @@ impl Reading<'_> {
         ) {
             return None;
         }
-        let [es] = face.loops.as_slice() else {
-            return None;
-        };
-        let &[(a, fa), (b, fb)] = es.as_slice() else {
+        let (own, &[(a, fa), (b, fb)]) = body.only_loop(face)? else {
             return None;
         };
         let taken = |e: u64| {
             self.joins.collapsed.contains(&e)
                 || self.joins.merged.contains_key(&e)
-                || self.joins.merged.values().any(|(x, _)| *x == e)
+                || kept.contains(&e)
         };
         if a == b || taken(a) || taken(b) {
             return None;
@@ -638,14 +816,9 @@ impl Reading<'_> {
             return None;
         }
         // Each bounds one other face, not the same one.
-        let across = |e: u64| {
-            faces
-                .iter()
-                .enumerate()
-                .position(|(gi, g)| gi != k && g.loops.iter().flatten().any(|u| u.0 == e))
-        };
-        let (ga, gb) = (across(a)?, across(b)?);
-        if uses.get(&a) != Some(&2) || uses.get(&b) != Some(&2) || ga == gb {
+        let (ga, gb) = (body.across(a, own)?, body.across(b, own)?);
+        let itself = body.loops.get(own)?.face;
+        if ga == gb || ga == itself || gb == itself {
             return None;
         }
         let against = a0 != b0;
@@ -663,7 +836,7 @@ impl Reading<'_> {
         for (kept, run, faces_kept, gone) in [(a, &ra, [ga, gb], b), (b, &rb, [gb, ga], a)] {
             let mut gap = 0.0_f64;
             for gi in faces_kept {
-                let g = faces.get(gi)?;
+                let g = body.faces.get(gi)?;
                 match self.gap_to_surface(run, g.surface, allowance, zone, budget, stop) {
                     Some(d) => gap = gap.max(d),
                     None => gap = f64::INFINITY,
@@ -688,8 +861,7 @@ impl Reading<'_> {
 
     /// The `EDGE_CURVE` as it runs ([`Run`]).
     fn run(&mut self, edge: u64, budget: &mut Budget, stop: &Stop) -> Option<Run> {
-        let same = self.ex.get(edge)?.record("EDGE_CURVE")?.get(4)?.as_bool()?;
-        let (curve, [s, t]) = self.edge_feet(edge, budget, stop)?;
+        let (curve, [s, t], same) = self.edge_feet(edge, budget, stop)?;
         Run::new(curve, [s, t], same)
     }
 
@@ -727,3 +899,6 @@ impl Reading<'_> {
         (gap.upper() <= allowance).then_some(gap.upper())
     }
 }
+
+#[cfg(test)]
+mod tests;

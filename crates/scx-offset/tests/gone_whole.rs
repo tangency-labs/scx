@@ -463,6 +463,7 @@ fn a_bar_drafted_beside_a_lump_lists_an_older_removal_once() {
         how: Removal::Collapsed,
         area: 2.0,
         bound: 3e-6,
+        owed: None,
     };
     d.note_removed(noted);
     let b = d.finish(&Document::default()).unwrap().0;

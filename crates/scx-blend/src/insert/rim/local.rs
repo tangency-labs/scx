@@ -557,7 +557,7 @@ pub(super) fn over(
         cx,
         budget,
     )?;
-    if !first.done.report.is_clean() || !first.fills.is_empty() {
+    if !first.done.report.is_clean() || first.corners.iter().any(crate::MadeCorner::is_filled) {
         return Err(lost());
     }
     let [wall] = first.made.as_slice() else {
@@ -606,7 +606,7 @@ pub(super) fn over(
         });
     }
     let last = roll(support, &asks, opts, cx, budget)?;
-    if !last.done.report.is_clean() || !last.fills.is_empty() {
+    if !last.done.report.is_clean() || last.corners.iter().any(crate::MadeCorner::is_filled) {
         return Err(lost());
     }
     let Some(id) = one(last.done.changes.faces.kept(wall.face).into_iter()) else {

@@ -11,11 +11,16 @@
 )]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, blend_with};
-use scx_brep::Brep;
+use scx_brep::op::WarningKind;
+use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Scope};
+use scx_curve::Curve;
 use scx_num::fmath;
+use scx_num::vector3d::Vec3;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::blend::Section;
 
 use crate::sc::{
@@ -310,56 +315,344 @@ fn strip_corner(b: &Brep) -> [f64; 2] {
         .unwrap()
 }
 
-/// Beside a curved side a round's foot does not go linearly with its radius: inside a cylinder of
-/// radius 24 a round of `r` stands `d` in from the edge, `r = d - d^2 / 48`. So no ring with
-/// such a side is taken at a limit read from one ball: a strip that is there stays where the
-/// radius puts it, however thin. The top is 30 x 20, its short sides curved (it closes at 10) or
-/// its long ones (at `95 / 12`).
+/// Half the width a side of [`round_sided`]'s top has lost `z` down, its top edge blended by `size`: the wall
+/// is `24 - sqrt(576 - z^2)` in there (curved) or 0. A round's ball stands `foot` in and leaves the
+/// wall on the line from its axis; a chamfer's line runs from `size` in on the top to the point
+/// `size` round the wall. With it, how far down the blend reaches, and its foot on the top.
+fn side(curved: bool, chamfered: bool, size: f64) -> (impl Fn(f64) -> f64, f64, f64) {
+    let foot = match (curved, chamfered) {
+        (true, false) => 24.0 - (576.0 - 48.0 * size).sqrt(),
+        _ => size,
+    };
+    let down = match (curved, chamfered) {
+        (true, false) => size * 24.0 / (24.0 - size),
+        (true, true) => 24.0 * fmath::sin(size / 24.0),
+        _ => size,
+    };
+    let wall = move |z: f64| {
+        if curved {
+            24.0 - (576.0 - z * z).sqrt()
+        } else {
+            0.0
+        }
+    };
+    let at = move |z: f64| {
+        if z >= down {
+            wall(z)
+        } else if chamfered {
+            foot + (wall(down) - foot) * z / down
+        } else {
+            foot - (size * size - (z - size) * (z - size)).max(0.0).sqrt()
+        }
+    };
+    (at, down, foot)
+}
+
+/// The volume of [`round_sided`] with its top's edges blended by `size`, the section over the 18 of
+/// its height, and where the feet stand in `x` and `y`. Each side's blend runs along its edge, so the
+/// section at any height is a rectangle. `z = s^2` is smooth where a round leaves the top.
+fn round_sided_blended(ends: bool, chamfered: bool, size: f64) -> (f64, [f64; 2]) {
+    let (x, down_x, foot_x) = side(ends, chamfered, size);
+    let (y, down_y, foot_y) = side(!ends, chamfered, size);
+    let section = |z: f64| (30.0 - 2.0 * x(z)) * (20.0 - 2.0 * y(z));
+    let over = |a: f64, b: f64| {
+        let (a, b) = (a.sqrt(), b.sqrt());
+        let n = 2000;
+        let step = (b - a) / f64::from(n);
+        (0..n)
+            .map(|i| {
+                let s = a + step * (f64::from(i) + 0.5);
+                let d = step * 0.5 * 0.6_f64.sqrt();
+                let g = |s: f64| section(s * s) * 2.0 * s;
+                (5.0 * g(s - d) + 8.0 * g(s) + 5.0 * g(s + d)) / 18.0
+            })
+            .sum::<f64>()
+            * step
+    };
+    let (near, far) = (down_x.min(down_y), down_x.max(down_y));
+    let volume = over(0.0, near) + over(near, far) + over(far, 18.0);
+    (volume, [foot_x, foot_y])
+}
+
+/// A 30 x 20 top, its ends or its long sides curved, blended all round up to where its long sides'
+/// bands meet. Inside a cylinder of radius 24 a round of `r` stands `d` in, `r = d - d^2 / 48`, so
+/// between such long sides rounds meet at `95 / 12`; else they meet at 10, and chamfers at 10 in
+/// both. Within the edges' accuracy of that the ridge itself is built, with a warning
+/// where the strip that goes is wider than the zone; past it the strip stays where the size puts it.
+/// Rows `PF7857` and `PF8426`: 0.9e-5 under 10 the strip's short ends closed on one vertex, a body
+/// with `VertexNotManifold`, then the refusal `blend_pinched`.
 #[test]
-fn a_ring_beside_a_curved_side_is_never_moved_to_its_limit() {
-    let curved = |r: f64| 24.0 - (576.0 - 48.0 * r).sqrt();
-    let mut wrong = Vec::new();
-    // (the last strip of the first kind, 1.8e-5 wide, has a short side that closes on one vertex,
-    // where the faces round it are not connected, `VertexNotManifold`: such a body is refused by
-    // name, row PF7932)
-    for (ends, size, sound) in [
-        (true, 9.0, true),
-        (true, 10.0 - 3e-5, true),
-        (true, 10.0 - 0.9e-5, false),
-        (false, 7.5, true),
-        (false, 95.0 / 12.0 - 0.9e-5, true),
+fn a_top_beside_curved_sides_closes_to_its_ridge() {
+    let mut cases = Cases::default();
+    let turned = 95.0 / 12.0;
+    for (ends, chamfered, limit, offs) in [
+        (true, false, 10.0, [-1.2e-5, -0.9e-5]),
+        (true, true, 10.0, [-1.2e-5, -0.9e-5]),
+        (false, true, 10.0, [-1.2e-5, -0.9e-5]),
+        // the feet go 24 / 14 as fast as the radius
+        (false, false, turned, [-0.9e-5, -0.5e-5]),
     ] {
-        let b = round_sided(ends);
-        let top = edges_at(&b, &ring([30.0, 20.0, 0.0], 0.0));
-        let what = format!("ends curved {ends}, {size}");
-        match round(&b, &top, size) {
-            Err(InsertError::Pinched { .. }) if !sound => {}
-            Err(e) => wrong.push(format!("{what}: refused: {e:.260}")),
-            Ok(o) => {
-                let want = if ends {
-                    [curved(size), size]
+        let [kept, gone] = offs;
+        for (off, strip, warned) in [
+            (-1.0, true, false),
+            (-3e-5, true, false),
+            (kept, true, false),
+            (gone, false, true),
+            (-1e-6, false, false),
+            (-1e-9, false, false),
+            (0.0, false, false),
+            (0.5e-5, false, false),
+        ] {
+            // chamfers that leave a strip beside a curved side are refused at their corners (row
+            // `BL9`): not this test's
+            if chamfered && strip {
+                continue;
+            }
+            let b = round_sided(ends);
+            let top = edges_at(&b, &ring([30.0, 20.0, 0.0], 0.0));
+            let size: f64 = limit + off;
+            let section = if chamfered {
+                Section::Chord
+            } else {
+                Section::Circle
+            };
+            let ask = BlendAsk {
+                edges: top,
+                size: if chamfered {
+                    Size::Chamfer(Chamfer::Equal(mm(size)))
                 } else {
-                    [size, curved(size)]
-                };
-                let at = strip_corner(&o);
-                let off = (at[0] - want[0]).abs().max((at[1] - want[1]).abs());
-                let report = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
-                println!("{what}: {at:?}, clean {}", report.is_clean());
-                if off > 1e-7 || !report.is_clean() {
-                    wrong.push(format!("{what}: {at:?}, not {want:?}; {report:.200?}"));
+                    Size::Radius(mm(size))
+                },
+                section,
+            };
+            let what = format!("ends curved {ends}, chamfered {chamfered}, {off:e}");
+            let made = with_cx(|cx| blend_with(&b, &[ask], &BlendOptions::default(), cx));
+            let (want, feet) =
+                round_sided_blended(ends, chamfered, if strip { size } else { limit });
+            let feet = if strip { feet } else { [feet[0], 10.0] };
+            if let Ok(o) = &made {
+                let at = strip_corner(&o.done.body);
+                let off = (at[0] - feet[0]).abs().max((at[1] - feet[1]).abs());
+                if off > 1e-7 {
+                    cases
+                        .0
+                        .push(format!("{what}: a corner at {at:?}, not {feet:?}"));
                 }
+                let said = (o.done.report.warnings.iter())
+                    .filter(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }))
+                    .count();
+                // the volume the ridge takes past the size asked is within what is recorded
+                let moved = (round_sided_blended(ends, chamfered, size).0 - want).abs();
+                let held: f64 = o.done.body.removed().iter().map(|r| r.bound).sum();
+                if warned && !(moved <= held && held <= 0.1) {
+                    cases
+                        .0
+                        .push(format!("{what}: {moved} moved, {held} recorded"));
+                }
+                // so is the strip's area, a rectangle within the feet at the size asked
+                let [x, y] = round_sided_blended(ends, chamfered, size).1;
+                let rest = (30.0 - 2.0 * x) * (20.0 - 2.0 * y);
+                let area: f64 = o.done.body.removed().iter().map(|r| r.area).sum();
+                if warned && !(rest <= area * (1.0 + 1e-9) && area <= rest * (1.0 + 1e-3)) {
+                    cases
+                        .0
+                        .push(format!("{what}: a strip of {rest}, {area} recorded"));
+                }
+                if said != usize::from(warned) || o.done.body.removed().len() != said {
+                    let w = &o.done.report.warnings;
+                    cases.0.push(format!("{what}: warned {w:.300?}"));
+                }
+            }
+            cases.built(&what, made.map(|o| o.done.body), want, 1e-9);
+        }
+    }
+    cases.done();
+}
+
+/// What is recorded of a top that goes is no less than what was there, on shapes a rectangle's
+/// width and length do not measure: a right triangle 30, 40, 50, whose rest `d` short of its
+/// inradius 10 is `6 d^2`, and a top 30 x 20 with ends that flare out by 3/4 a unit down, so its
+/// blends run on past its own edges. Chamfers of `s` keep of the triangle's prism
+/// `600 (20 - s) + s (600 + A + sqrt(600 A)) / 3`, `A = 6 (10 - s)^2`.
+#[test]
+fn what_goes_with_a_top_is_recorded_whole() {
+    let mut cases = Cases::default();
+    let d = 9e-6;
+    let size = 10.0 - d;
+    let triangle = extrude_xy(
+        polygon(&[[0.0, 0.0], [30.0, 0.0], [0.0, 40.0]]),
+        vec![],
+        0.0,
+        20.0,
+    );
+    let prism = |s: f64| {
+        let top = 6.0 * (10.0 - s) * (10.0 - s);
+        600.0 * (20.0 - s) + s * (600.0 + top + (600.0 * top).sqrt()) / 3.0
+    };
+    let outline = [[-15.0, 0.0], [45.0, 0.0], [30.0, 20.0], [0.0, 20.0]];
+    let flared = extrude_xy(polygon(&outline), vec![], 0.0, 20.0);
+    // the ends' chamfers leave their walls at `0.8 s` down, the long sides' at `s`
+    let house = |s: f64| {
+        let section = |z: f64| {
+            let end = (s - 2.0 * z).max(-0.75 * z);
+            (30.0 - 2.0 * end) * (20.0 - 2.0 * (s - z).max(0.0))
+        };
+        // Simpson's rule, exact on each quadratic piece
+        let over = |a: f64, b: f64| {
+            (b - a) * (section(a) + 4.0 * section(0.5 * (a + b)) + section(b)) / 6.0
+        };
+        let turn = s / 1.25;
+        over(0.0, turn) + over(turn, s) + over(s, 20.0)
+    };
+    let tops = [
+        (
+            "triangle",
+            triangle,
+            vec![[15.0, 0.0, 20.0], [15.0, 20.0, 20.0], [0.0, 20.0, 20.0]],
+            [prism(size), prism(10.0)],
+            6.0 * d * d,
+        ),
+        (
+            "flared",
+            flared,
+            vec![
+                [15.0, 20.0, 0.0],
+                [15.0, 20.0, 20.0],
+                [0.0, 20.0, 10.0],
+                [30.0, 20.0, 10.0],
+            ],
+            [house(size), house(10.0)],
+            2.0 * d * (10.0 + 2.0 * d),
+        ),
+    ];
+    for (what, b, picks, [asked, built], strip) in tops {
+        let ask = BlendAsk {
+            edges: edges_at(&b, &picks),
+            size: Size::Chamfer(Chamfer::Equal(mm(size))),
+            section: Section::Chord,
+        };
+        let made = with_cx(|cx| blend_with(&b, &[ask], &BlendOptions::default(), cx));
+        if let Ok(o) = &made {
+            let removed = o.done.body.removed();
+            println!(
+                "{what}: {removed:?}, a strip of {strip}, {} moved",
+                (asked - built).abs()
+            );
+            let warned = (o.done.report.warnings.iter())
+                .filter(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }))
+                .count();
+            let [one] = removed else {
+                cases.0.push(format!("{what}: {removed:?}"));
+                continue;
+            };
+            if warned != 1
+                || !(one.area >= strip && one.area <= strip * (1.0 + 1e-3))
+                || !(one.bound >= (asked - built).abs() && one.bound < 0.1)
+            {
+                cases
+                    .0
+                    .push(format!("{what}: {one:?}, {strip}, {asked}, {built}"));
+            }
+        }
+        cases.built(what, made.map(|o| o.done.body), built, 1e-9);
+    }
+    cases.done();
+}
+
+/// `body` with the straight edge over `at` moved to `by` beside itself, its ends' vertices and its
+/// faces' surfaces where they were, and no accuracy on record.
+fn drawn_beside(body: &Brep, at: [f64; 3], by: Vec3) -> Brep {
+    let id = edges_at(body, &[at])[0];
+    let mut draft = body.edit();
+    let EdgeShape::Curve { curve, interval } = &mut draft.edge_mut(id).unwrap().shape else {
+        panic!("a straight edge")
+    };
+    let [a, b] = [interval.min(), interval.max()];
+    let ends = [a, b].map(|t| {
+        let p = curve.point(t) + by;
+        [p.x, p.y, p.z]
+    });
+    let knots = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+    let net = NurbsCurve::new(knots, ends.to_vec(), None).unwrap();
+    *curve = Curve::Nurbs(Arc::new(net));
+    let doc = Document::with_resolution(body.resolution());
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The long side that sets a top's bound drawn 6e-6 off where its faces meet, either way, less than
+/// the resolution: the top closes at the size its faces say, 10 for a 30 x 20 between planes and
+/// `95 / 12` for rounds between cylinders of radius 24, and builds the same ridge there. The bound
+/// was read 1.5e-3 off: a chamfer of 10 was refused, or one of 10.001 built.
+#[test]
+fn a_top_closes_where_its_faces_say_not_its_edges() {
+    let mut cases = Cases::default();
+    for (curved, chamfered, limit) in [
+        (false, false, 10.0),
+        (false, true, 10.0),
+        (true, false, 95.0 / 12.0),
+        (true, true, 10.0),
+    ] {
+        let whole = if curved {
+            round_sided(false)
+        } else {
+            block([0.0, 0.0, -18.0], [30.0, 20.0, 18.0])
+        };
+        let want = if curved {
+            round_sided_blended(false, chamfered, limit).0
+        } else if chamfered {
+            // `(10 + 2 z) (2 z)` over the 10 down
+            600.0 * 8.0 + 1000.0 + 4000.0 / 3.0
+        } else {
+            rounded_top([30.0, 20.0, 18.0], 10.0)
+        };
+        for off in [0.0, 6e-6, -6e-6] {
+            let b = drawn_beside(&whole, [15.0, 0.0, 0.0], Vec3::new(0.0, off, 0.0));
+            let ring = edges_at(&b, &ring([30.0, 20.0, 0.0], 0.0));
+            let at = |size: f64| {
+                let ask = BlendAsk {
+                    edges: ring.clone(),
+                    size: if chamfered {
+                        Size::Chamfer(Chamfer::Equal(mm(size)))
+                    } else {
+                        Size::Radius(mm(size))
+                    },
+                    section: if chamfered {
+                        Section::Chord
+                    } else {
+                        Section::Circle
+                    },
+                };
+                with_cx(|cx| blend_with(&b, &[ask], &BlendOptions::default(), cx))
+            };
+            let what = format!("curved {curved}, chamfered {chamfered}, {off:e}");
+            cases.built(&what, at(limit).map(|o| o.done.body), want, 1e-9);
+            // past it: the size named is the bound less the fit margin of a thousand zones
+            match at(limit + 1e-3) {
+                Err(InsertError::TooLarge { fits, .. }) if (fits + 0.01 - limit).abs() < 1e-9 => {}
+                other => cases.0.push(format!(
+                    "{what}, 1e-3 past: {:.300?}",
+                    other.map(|o| vol(&o.done.body))
+                )),
             }
         }
     }
-    // past the long sides' own limit, short of the size one ball read off it (9.99375): no body
+    cases.done();
+}
+
+/// Past where the rounds of curved long sides meet (`95 / 12`) nothing is built, and the size named
+/// is that one's: read off one ball near the edge it was 9.98.
+#[test]
+fn a_size_past_curved_sides_names_where_they_meet() {
     let b = round_sided(false);
     let top = edges_at(&b, &ring([30.0, 20.0, 0.0], 0.0));
-    for size in [9.0, 9.99374, 9.99375] {
-        if let Ok(o) = round(&b, &top, size) {
-            wrong.push(format!("{size} on the long sides: volume {}", vol(&o)));
+    for size in [7.93, 9.0, 9.99374, 9.99375, 11.0] {
+        match round(&b, &top, size) {
+            Err(InsertError::TooLarge { fits, .. }) => {
+                assert!(fits > 7.9 && fits < 95.0 / 12.0, "{size}: {fits}");
+            }
+            other => panic!("{size}: {:?}", other.map(|o| vol(&o))),
         }
     }
-    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Two blocks in one part, their tops chamfered by two asks of one size within the accuracy of the
@@ -392,7 +685,10 @@ fn a_ring_beside_one_at_its_limit_keeps_its_own_size() {
     assert!((kept - size).abs() <= 1e-9, "{kept}, not {size}");
     let both: Vec<[f64; 3]> = first.into_iter().chain(second).collect();
     match with_cx(|cx| blend_with(&b, &[ask(&both)], &BlendOptions::default(), cx)) {
-        Err(InsertError::TooLarge { fits, .. }) => assert!(fits < size && fits > 9.99, "{fits}"),
+        Err(InsertError::TooLarge { fits, .. }) => {
+            // the bound, 10, less the fit margin of a thousand zones
+            assert!((fits - 9.99).abs() < 1e-9, "{fits}");
+        }
         other => panic!("{:?}", other.map(|_| "built")),
     }
 }

@@ -223,6 +223,24 @@ impl Rail {
         }
     }
 
+    /// Balls (centre and radius) whose convex hull holds the rail: a line's ends, an arc's whole
+    /// circle, a NURBS rail's control points (its weights are positive).
+    pub(crate) fn within(&self) -> Vec<(Point3, f64)> {
+        match self {
+            Self::Line { from, to } => vec![(*from, 0.0), (*to, 0.0)],
+            Self::Arc { .. } => self
+                .radial()
+                .map(|(foot, r)| (foot, r.length()))
+                .into_iter()
+                .collect(),
+            Self::Nurbs(c) => c
+                .points()
+                .iter()
+                .map(|p| (Point3::from_array(*p), 0.0))
+                .collect(),
+        }
+    }
+
     /// An arc's foot of the start on the axis and its radius vector there.
     fn radial(&self) -> Option<(Point3, Vec3)> {
         let Self::Arc {

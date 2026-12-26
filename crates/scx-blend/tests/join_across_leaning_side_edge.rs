@@ -72,19 +72,36 @@ fn vol(b: &Brep) -> f64 {
 /// The plate turning `k` degrees at `v` with its top at `z = TOP + s x`, its two top arcs,
 /// and their length.
 fn plate(k: f64, s: f64) -> (Brep, [EdgeId; 2], f64) {
+    plate_or_mirror(k, s, false)
+}
+
+/// [`plate`], or with `mirrored` its image in the plane `x = 0`, the same solid but for the
+/// hand: the top then falls along the arcs where it rose.
+fn plate_or_mirror(k: f64, s: f64, mirrored: bool) -> (Brep, [EdgeId; 2], f64) {
     let k = k.to_radians();
-    let p = Point2::new;
+    let hand = if mirrored { -1.0 } else { 1.0 };
+    let s = hand * s;
+    let p = |x: f64, y: f64| Point2::new(hand * x, y);
     let v = p(0.0, 0.0);
     let (c1, c2) = (p(0.0, 50.0), p(-40.0 * fmath::sin(k), 40.0 * fmath::cos(k)));
-    let a = c1 + (v - c1).rotate(-PI / 3.0);
-    let e = c2 + (v - c2).rotate(PI / 3.0);
+    let a = c1 + (v - c1).rotate(hand * -PI / 3.0);
+    let e = c2 + (v - c2).rotate(hand * PI / 3.0);
     let doc = Document::default();
-    let segs = vec![
+    let mut segs = vec![
         Segment::arc(c1, a, v, Sense::Forward),
         Segment::arc(c2, v, e, Sense::Forward),
         Segment::line(e, p(0.0, 60.0)),
         Segment::line(p(0.0, 60.0), a),
     ];
+    if mirrored {
+        // the loop the other way, counter-clockwise again
+        segs = vec![
+            Segment::arc(c2, e, v, Sense::Forward),
+            Segment::arc(c1, v, a, Sense::Forward),
+            Segment::line(a, p(0.0, 60.0)),
+            Segment::line(p(0.0, 60.0), e),
+        ];
+    }
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
     let plate = scx_make::extrude(
         &region,
@@ -210,6 +227,48 @@ fn rounds_joined_across_a_side_edge_leaning_to_the_second_link_share_its_section
             assert!(
                 lost > 0.9 * square && lost < 1.05 * square,
                 "{what}: lost {lost} of {square}"
+            );
+        }
+    }
+}
+
+/// Row PF6129: the side edge leaning over either link of the chain. On the plate and on its
+/// mirror image, with its two arcs asked in either order, the rail that crosses the side edge
+/// short of the joint is the chain's first link's in one and its second link's in the other
+/// (it refused `JoinUncrossed` there). The solid is the same but for its hand, so each builds
+/// Full-clean, takes off what the plate as made does, and the shared section is at the same
+/// station: the volumes agree within the rails' tolerance (`1e-5`) over the rounds' band
+/// (`r` times a quarter turn wide).
+#[test]
+fn rounds_share_the_section_whichever_link_the_side_edge_leans_over() {
+    for (k, s, r) in [(0.005, 0.01, 0.2), (0.001, 0.01, 0.3)] {
+        let mut lost = Vec::new();
+        for (mirrored, swapped) in [(false, false), (false, true), (true, false), (true, true)] {
+            let what = format!("k {k} s {s} r {r} mirrored {mirrored} swapped {swapped}");
+            let (body, mut edges, along) = plate_or_mirror(k, s, mirrored);
+            if swapped {
+                edges.reverse();
+            }
+            let ask = BlendAsk {
+                edges: edges.to_vec(),
+                size: Size::Radius(Length::from_mm(r)),
+                section: Section::Circle,
+            };
+            let out = with_cx(|cx| blend(&body, &[ask], cx))
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .done
+                .body;
+            let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
+            assert!(found.is_clean(), "{what}: {:?}", found.list);
+            assert_eq!(found.class, Class::Solid, "{what}");
+            assert_eq!(out.faces().count(), 8, "{what}");
+            lost.push((what, vol(&body) - vol(&out), 1e-5 * r * PI / 2.0 * along));
+        }
+        let (_, first, _) = lost[0];
+        for (what, l, within) in &lost {
+            assert!(
+                (l - first).abs() <= *within,
+                "{what}: lost {l} against {first}"
             );
         }
     }

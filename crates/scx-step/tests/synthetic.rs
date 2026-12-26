@@ -12,7 +12,7 @@
 
 use scx_num::error::ErrorKind;
 use scx_p21::protocol::{Ap242Edition, Doubt, Protocol};
-use scx_p21::units::Units;
+use scx_p21::units::{UndefinedPrefix, UnitKind, Units};
 use scx_p21::{Exchange, parse};
 use scx_step::{
     ImportWarning, MissingUnits, ReadOptions, ShellRole, SkipReason, SolidOrSheet, StepError,
@@ -223,9 +223,13 @@ fn a_length_unit_with_a_prefix_step_does_not_define_is_named_in_the_warnings() {
         got.report.warnings,
         vec![ImportWarning::UnknownPrefix {
             representation: Some(50),
-            unit: 1,
-            prefix: Some("WIBBLE".to_owned()),
-            mm: 1000.0,
+            undefined: UndefinedPrefix {
+                unit: 1,
+                kind: UnitKind::Length,
+                si: 1,
+                prefix: Some("WIBBLE".to_owned()),
+                size: 1000.0,
+            },
         }]
     );
     let said = got.report.warnings[0].to_string();

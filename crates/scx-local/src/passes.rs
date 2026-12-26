@@ -698,6 +698,7 @@ fn step_records(
                     how: Removal::Collapsed,
                     area,
                     bound: area * s.left * (1.0 + gamma(1)),
+                    owed: None,
                 },
             ))
         })

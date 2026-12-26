@@ -33,6 +33,7 @@ const NOTED: Removed = Removed {
     how: Removal::Opened,
     area: 4.0,
     bound: 4e-5,
+    owed: None,
 };
 
 /// The block [0, 2]^3 carrying [`NOTED`], and its top face.

@@ -5,10 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use scx_lab::run::{Scope, final_inputs};
+use scx_lab::run::{NotMade, Scope, final_inputs};
 use scx_lab::{Mode, Point, Value, load};
 use scx_lab_view::CASES;
-use scx_lab_view::job::{Request, check, show};
+use scx_lab_view::job::{Request, check, failed_inputs, show};
 use scx_lab_view::scene::{Scene, norm};
 use scx_num::budget::Stop;
 
@@ -357,7 +357,7 @@ fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
     // The round's input: the sphere and box united, before the round (6 faces: the sphere's
     // and five of the box's, its bottom inside the sphere).
     let blend = node(|n| matches!(n, Node::Blend { .. }));
-    let at = |node: usize| scx_lab::run::NotMade {
+    let at = |node: usize| NotMade {
         node,
         kind: "refused".into(),
         name: "test".into(),
@@ -726,4 +726,32 @@ fn curvature_at_the_mesh_vertices_is_the_closed_forms() {
             "{kind} not drawn: {seen:?}"
         );
     }
+}
+
+/// PF8551: a refused Boolean's drawn inputs are the converted ones too, though each is a
+/// primitive the switch does not reach where it is built.
+#[test]
+fn a_refused_boolean_s_nurbs_inputs_are_drawn_as_nurbs() {
+    let point: Point = [
+        ("blend".to_string(), Value::Text("none".to_string())),
+        ("nurbs".to_string(), Value::Text("on".to_string())),
+    ]
+    .into_iter()
+    .collect();
+    let case =
+        load(source("two_cylinders"), &point).unwrap_or_else(|e| unreachable!("{}", e.message));
+    let (node, _) = case
+        .final_operation()
+        .unwrap_or_else(|| unreachable!("no union"));
+    let refused = NotMade {
+        node,
+        kind: "refused".to_string(),
+        name: "a_test".to_string(),
+        entities: Vec::new(),
+    };
+    let (s, _, marks) = failed_inputs(&case, &refused, Mode::Sample)
+        .unwrap_or_else(|| unreachable!("no inputs drawn"));
+    assert_eq!(s.faces.len(), 6);
+    assert!(s.faces.iter().all(|f| f.kind == "nurbs"));
+    assert!(marks.contains("every face as NURBS"), "{marks}");
 }

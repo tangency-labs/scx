@@ -11,30 +11,64 @@
 //
 // Expected (one closed form for every r): the whole edge rounded, less the pocket. The round
 // adds (1 - pi/4) r^2 20, less what of it stands in the pocket; tests/step_edge_pocket.rs.
+//
+// `feature` puts something else on the floor beside the wall, whole in the strip the blend fills,
+// and `lean` is the wall's angle to the floor (PF8695, PF8696):
+//   "hole": radius a, its axis `off` from the wall's foot, through the floor and up to `high`
+//           over it, so under a wall that leans over it (lean < 90) it may cut into the wall too;
+//   "bored pin": radius a, `high` over the floor, with two bores of radius 0.3 a through it and
+//           the block, their axes a / 2 either side of the pin's along the foot.
+// Expected: the whole blend, less all of it straight over a hole's mouth, less what of it the
+// pin stands in.
 
-describe("step_edge_pocket", "A step's floor edge parted by a round pocket, both spans rounded: ending on the pocket's wall or running on past it");
+describe("step_edge_pocket", "A step's floor edge parted by a round pocket, both spans rounded: ending on the pocket's wall or running on past it; or a hole or a bored pin on the floor, the wall leaning");
 
 let a = param("a", 1.3, #{ min: 0.5, max: 4.0, unit: "mm" });
 let d = param("d", 1.0, #{ min: 0.0, max: 3.0, unit: "mm" });
 let r = param("r", 0.6, #{ min: 0.1, max: 4.0, unit: "mm" });
-let blend = choice("blend", "round", ["none", "round"]);
+let blend = choice("blend", "round", ["none", "round", "chamfer"]);
+let feature = choice("feature", "pocket", ["pocket", "hole", "bored pin"]);
+let lean = param("lean", 90.0, #{ min: 40.0, max: 130.0, unit: "deg" });
+let off  = param("off", 1.25, #{ min: 0.5, max: 5.0, unit: "mm" });
+let high = param("high", 1.0, #{ min: 0.02, max: 5.0, unit: "mm" });
 
 let up = [0.0, 0.0, 1.0];
 let across = [1.0, 0.0, 0.0];
 let block = box(frame([0.0, 0.0, 0.0], up, across), 20.0, 20.0, 12.0);
-let step = box(frame([8.0, -1.0, 6.0], up, across), 13.0, 22.0, 7.0);
-let pocket = cylinder(frame([8.0 - d, 10.0, 2.0], up, across), a, 11.0);
-let body = subtract(subtract(block, step), pocket);
+let step = if lean == 90.0 {
+    box(frame([8.0, -1.0, 6.0], up, across), 13.0, 22.0, 7.0)
+} else {
+    let top = 8.0 + 7.0 * cos_deg(lean) / sin_deg(lean);
+    extruded(frame([0.0, 21.0, 0.0], [0.0, -1.0, 0.0], across),
+        polygon([[8.0, 6.0], [21.0, 6.0], [21.0, 13.0], [top, 13.0]]), 22.0)
+};
+let body = subtract(block, step);
+let at = 8.0 + off;
+if feature == "pocket" {
+    body = subtract(body, cylinder(frame([8.0 - d, 10.0, 2.0], up, across), a, 11.0));
+} else if feature == "hole" {
+    body = subtract(body, cylinder(frame([at, 10.0, -1.0], up, across), a, 7.0 + high));
+} else {
+    body = union(body, cylinder(frame([at, 10.0, 5.0], up, across), a, 1.0 + high));
+    for y in [10.0 - a / 2.0, 10.0 + a / 2.0] {
+        body = subtract(body, cylinder(frame([at, y, -1.0], up, across), 0.3 * a, 8.0 + high));
+    }
+}
 // a pocket wider than d parts the step's wall and its floor edge
-if a > d + 0.001 {
+if feature == "pocket" && lean == 90.0 && a > d + 0.001 {
     expect(body, #{ check: "clean", faces: 11 });
 } else {
     expect(body, #{ check: "clean" });
 }
 show(body);
 
-if blend == "round" {
-    let out = round(body, between(face(step, "-x"), face(step, "-z")), r);
+if blend != "none" {
+    let foot = if feature == "pocket" && lean == 90.0 {
+        between(face(step, "-x"), face(step, "-z"))
+    } else {
+        edges_at([[8.0, 1.0, 6.0]])
+    };
+    let out = if blend == "round" { round(body, foot, r) } else { chamfer(body, foot, r) };
     expect(out, #{ check: "clean" });
     show(out);
 }
@@ -48,3 +82,5 @@ gate(#{ blend: "none" });
 gate(#{});
 gate(#{ r: 0.25 });
 gate(#{ r: 1.0 });
+gate(#{ feature: "hole", a: 0.5, lean: 50.0, blend: "chamfer", r: 2.0 });
+gate(#{ feature: "bored pin", a: 0.6, lean: 110.0, off: 1.85, high: 0.05, r: 3.6 });

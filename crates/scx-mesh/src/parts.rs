@@ -59,8 +59,8 @@ use scx_brep::{Brep, Changes};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use scx_boolean::{BooleanError, BooleanOp, boolean_all};
-use scx_brep::op::{Cx, Outcome, Warning};
+use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean_all};
+use scx_brep::op::{Cx, Done, Outcome, Warning};
 use scx_make::{Made, PrismFaces, Span};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::frame::Frame;
@@ -907,22 +907,42 @@ pub(crate) fn combined(
     if rest.is_empty() {
         return Ok(((*first).clone(), Vec::new()));
     }
+    let d = join_on(cx, budget, |step| boolean_all(first, rest, op, step))?
+        .map_err(MeshError::Boolean)?;
+    Ok((d.body, d.report.warnings))
+}
+
+/// A failed join may only rule out one form. Transfer what it spent before
+/// another form can try, leaving earlier failures in the scratch untouched.
+pub(crate) fn join_on(
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    join: impl FnOnce(&mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>,
+) -> Result<Result<Done<NoItems>, BooleanError>, MeshError> {
     let settings = cx.settings.with_budget(budget.remaining());
-    let done = {
-        let mut step = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
-        boolean_all(first, rest, op, &mut step)
-    };
-    match done {
-        Ok(d) => {
-            budget.charge(d.report.work).map_err(MeshError::Exhausted)?;
-            Ok((d.body, d.report.warnings))
-        }
-        Err(BooleanError::Exhausted { .. }) => Err(MeshError::Exhausted(Exhausted {
-            limit: budget.limit(),
-        })),
-        Err(BooleanError::Cancelled) => Err(MeshError::Stopped),
-        Err(e) => Err(MeshError::Boolean(e)),
+    let before = cx.scratch.unreported();
+    let overruns = cx.scratch.overruns();
+    let done = join(&mut Cx::new(
+        cx.doc, &settings, cx.scratch, cx.stop, cx.trace,
+    ));
+    let lost = cx.scratch.take_unreported(before);
+    budget.record(lost);
+    if let Ok(d) = &done {
+        budget.record(d.report.work);
     }
+    if matches!(done, Err(BooleanError::Cancelled)) {
+        return Err(MeshError::Stopped);
+    }
+    if matches!(done, Err(BooleanError::Exhausted { .. })) || cx.scratch.overruns() != overruns {
+        if budget.used() <= budget.limit() {
+            budget.record(budget.remaining().saturating_add(1));
+        }
+        return Err(MeshError::Exhausted(Exhausted {
+            limit: budget.limit(),
+        }));
+    }
+    budget.charge(0).map_err(MeshError::Exhausted)?;
+    Ok(done)
 }
 
 #[cfg(test)]
@@ -949,6 +969,52 @@ mod tests {
             made,
             frame: Frame::WORLD,
             span,
+        }
+    }
+
+    #[test]
+    fn a_missed_join_spends_before_the_next_form() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        cx.scratch.note_unreported(13);
+        // A's short edge meets a corner of B within resolution of both endpoints.
+        // A union or subtraction can refuse after real interference work.
+        let block = |lo: [f64; 3], hi: [f64; 3]| {
+            let frame = Frame::new(
+                Point3::from(lo),
+                Vec3::new(0., 0., 1.),
+                Vec3::new(1., 0., 0.),
+            )
+            .unwrap();
+            let size = [0, 1, 2].map(|i| Length::from_mm(hi[i] - lo[i]));
+            scx_make::block(&frame, size, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body
+        };
+        let r = doc.resolution().zone().mm();
+        let a = block([0.; 3], [1., 1., 1.5 * r]);
+        let b = block([1., 1., 0.75 * r], [2., 2., 1.]);
+        for op in [BooleanOp::Union, BooleanOp::Subtract] {
+            let attempt = |step: &mut Cx<'_>| scx_boolean::boolean(&a, &b, op, step);
+            let mut standalone = PlainCx::new();
+            let mut step = standalone.cx(&doc);
+            let refusal = attempt(&mut step).unwrap_err();
+            let spent = step.scratch.unreported();
+            assert!(spent > 2);
+            let limit = spent + 5;
+            let mut budget = Budget::new(limit);
+            budget.record(3);
+            assert_eq!(
+                join_on(&mut cx, &mut budget, attempt).unwrap().unwrap_err(),
+                refusal
+            );
+            assert_eq!(budget.remaining(), 2);
+            assert_eq!(cx.scratch.unreported(), 13);
+            let next = combined(&[&a, &b], op, &mut cx, &mut budget);
+            assert!(matches!(next, Err(MeshError::Exhausted(e)) if e.limit == limit));
+            assert!(budget.used() > limit);
+            assert_eq!(cx.scratch.unreported(), 13);
         }
     }
 

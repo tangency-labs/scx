@@ -712,3 +712,108 @@ point flat_left_cylinder_round_2_27_nurbs
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":6,"outcome":"blend_via_setback","rank":0,"volume":null}
   twin scx PF7257 verdict right=analytic
   equivalence required the two hold the same faces, so the blend is one solid
+
+point past_base_rim_round_2
+  note The cut comes down to 0.5 above the base's rim and the round 2 runs past the rim: the base cuts it off, tangent to the rim at both ends. Volume by an integral apart from either kernel: 11211.68868.
+  row PF8635
+  mode sample
+  param angle 20.0
+  param blend round
+  param edges both
+  param h 12.0
+  param kind cone
+  param nurbs off
+  param r 2.0
+  param seam 0.0
+  param t 0.575
+  pin {"area":3424.48466481524,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":11211.688680167681}
+  expect match
+
+point past_base_rim_round_2_nurbs
+  note NURBS twin of past_base_rim_round_2: The cut comes down to 0.5 above the base's rim and the round 2 runs past the rim: the base cuts it off, tangent to the rim at both ends. Volume by an integral apart from either kernel: 11211.68868.
+  row PF8923
+  mode sample
+  param angle 20.0
+  param blend round
+  param edges both
+  param h 12.0
+  param kind cone
+  param nurbs on
+  param r 2.0
+  param seam 0.0
+  param t 0.575
+  pin {"area":3424.484538938619,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":11211.688680167677}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":6,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF8923 verdict right=analytic
+  equivalence required the two hold the same faces, so the blend is one solid
+
+point past_base_rim_round_1
+  note The same with the cut 0.25 above the rim and a round of 1. Volume by an integral apart from either kernel: 11214.02155. The pin refuses it.
+  row PF8635
+  mode sample
+  param angle 20.0
+  param blend round
+  param edges both
+  param h 12.0
+  param kind cone
+  param nurbs off
+  param r 1.0
+  param seam 0.0
+  param t 0.5875
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":6,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect ahead
+
+point past_base_rim_round_1_nurbs
+  note NURBS twin of past_base_rim_round_1: The same with the cut 0.25 above the rim and a round of 1. Volume by an integral apart from either kernel: 11214.02155. The pin refuses it.
+  row PF8923
+  mode sample
+  param angle 20.0
+  param blend round
+  param edges both
+  param h 12.0
+  param kind cone
+  param nurbs on
+  param r 1.0
+  param seam 0.0
+  param t 0.5875
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":6,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect match
+  twin scx PF8923 verdict right=analytic
+  equivalence required the two hold the same faces, so the blend is one solid
+
+point past_base_rim_chamfer_2
+  note The cut 0.25 above the rim, chamfered 2 past it: each foot 2 along its face at every section. Volume by an integral apart from either kernel: 11045.27199. The pin holds the distance at one station.
+  row PF8635
+  mode sample
+  param angle 20.0
+  param blend chamfer
+  param edges both
+  param h 12.0
+  param kind cone
+  param nurbs off
+  param r 2.0
+  param seam 0.0
+  param t 0.5875
+  pin {"area":3377.3370228377976,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":11046.532819142154}
+  expect truth 11045.27199 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
+
+point past_base_rim_chamfer_2_nurbs
+  note NURBS twin of past_base_rim_chamfer_2: The cut 0.25 above the rim, chamfered 2 past it: each foot 2 along its face at every section. Volume by an integral apart from either kernel: 11045.27199. The pin holds the distance at one station. scx refuses the twin (blend_unrolled).
+  row PF8923
+  mode sample
+  param angle 20.0
+  param blend chamfer
+  param edges both
+  param h 12.0
+  param kind cone
+  param nurbs on
+  param r 2.0
+  param seam 0.0
+  param t 0.5875
+  pin {"area":3377.3368440105905,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":11046.532819142041}
+  pin_wrong equal-chamfer-distance-held-at-one-station truth 11045.27199
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":6,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF8923 verdict right=analytic
+  equivalence required the two hold the same faces, so the blend is one solid

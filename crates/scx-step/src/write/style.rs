@@ -114,8 +114,8 @@ impl fmt::Display for BadColour {
 impl std::error::Error for BadColour {}
 
 /// Styles `item` with `colour`: a `STYLED_ITEM` over a shared chain of `COLOUR_RGB`, fill
-/// area, surface side style (with `SURFACE_STYLE_TRANSPARENT` when not opaque) and style
-/// assignment (the pin's `style`). The IGES reader styles its restated faces and solids with
+/// area, surface side style (with a `SURFACE_STYLE_TRANSPARENT` rendering when not opaque) and
+/// style assignment (the pin's `style`). The IGES reader styles its restated faces and solids with
 /// it too.
 ///
 /// # Errors
@@ -143,9 +143,19 @@ pub fn style(w: &mut Writer, item: u64, colour: &Colour) -> Result<u64, P21Error
     let ssfa = w.add(Instance::simple("SURFACE_STYLE_FILL_AREA", vec![r(fas)]))?;
     let mut sides = vec![ssfa];
     if colour.opacity < 1.0 {
-        sides.push(w.add(Instance::simple(
+        // A transparency is a rendering property (ISO 10303-46): a side style takes it only
+        // through a rendering (the pin's #34028).
+        let through = w.add(Instance::simple(
             "SURFACE_STYLE_TRANSPARENT",
             vec![Param::Real(1.0 - colour.opacity)],
+        ))?;
+        sides.push(w.add(Instance::simple(
+            "SURFACE_STYLE_RENDERING_WITH_PROPERTIES",
+            vec![
+                Param::Enum("NORMAL_SHADING".into()),
+                r(rgb),
+                refs(&[through]),
+            ],
         ))?);
     }
     let sss = w.add(Instance::simple(

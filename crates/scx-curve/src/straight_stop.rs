@@ -10,10 +10,12 @@
 //! on one line and says how far that moves them; it changes no curve that is not such a stop.
 
 use scx_num::expansion::Expansion;
-use scx_num::interval::round_up;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
+
+use crate::shape_check::{add, cross_ivl, scale};
 
 /// The first four control points inward from end `end` (0: start, 1: end), and where they are.
 fn first_four(points: &[[f64; 3]], end: usize) -> Option<([usize; 4], [[f64; 3]; 4])> {
@@ -61,6 +63,106 @@ pub(crate) fn stops_straight(c: &NurbsCurve<3>, end: usize) -> bool {
         return at(0) == at(1) && at(1) != at(2);
     }
     in_line(c.points(), end)
+}
+
+/// Whether end `end` (0: start, 1: end) of `c`, clamped there, stands for a stop along a straight
+/// line as far as its control points were rounded (row `PF9038`): whether points no farther from
+/// the stored ones than [`rounding`] can have `A` and `A' x A''` zero at the end (`A = w P' - w' P`,
+/// `P` the weighted points about the end's). `false` is proved: no such points stop straight there,
+/// so the speed or the turn left is the curve's own. `true` proves nothing: it may be real and that small, so
+/// no caller may pass the end on it.
+///
+/// The derivatives at a clamped end are differences of the first control points inward over
+/// the knots' spans. Read on the points widened to intervals, a difference is as wide as the
+/// sum of what its points can move it, so the turn is held to the rounding by the curve's
+/// degree, its size, its place and its weights together, and by no fixed number.
+pub(crate) fn rounds_to_straight(c: &NurbsCurve<3>, end: usize) -> bool {
+    let (p, n) = (c.degree(), c.points().len());
+    if p < 2 || !clamped_at(c, end) {
+        return false;
+    }
+    let knots = c.knots();
+    let inward = |k: usize, len: usize| {
+        if end == 0 {
+            Some(k)
+        } else {
+            len.checked_sub(k + 1)
+        }
+    };
+    let point = |k: usize| c.points().get(inward(k, n)?);
+    let knot = |k: usize| knots.get(inward(k, knots.len())?).copied();
+    let (Some(&o), Some(t)) = (point(0), knot(0)) else {
+        return false;
+    };
+    // the homogeneous points about the end's, each as wide as its rounding
+    let read = p.min(3) + 1;
+    let mut rows = Vec::with_capacity(read);
+    for k in 0..read {
+        let Some(q) = point(k) else { return false };
+        let w = match c.weights() {
+            None => 1.0,
+            Some(w) => match inward(k, n).and_then(|k| w.get(k)) {
+                Some(&w) => w,
+                None => return false,
+            },
+        };
+        let r = rounding(c, q);
+        let apart = |(&q, &o): (&f64, &f64)| Ivl::from(q) + Ivl::new(-r, r) - Ivl::from(o);
+        let mut from_end = q.iter().zip(&o).map(apart);
+        let (Some(x), Some(y), Some(z)) = (from_end.next(), from_end.next(), from_end.next())
+        else {
+            return false;
+        };
+        let w = Ivl::from(w);
+        rows.push((scale(Vec3::new(x, y, z), w), w));
+    }
+    // the first of the k-th differences is the k-th derivative at the end, along the distance
+    let zero = Ivl::from(0.0);
+    let mut at = [(Vec3::new(zero, zero, zero), zero); 4];
+    for (k, slot) in at.iter_mut().enumerate().take(read) {
+        if let Some(&row) = rows.first() {
+            *slot = row;
+        }
+        let mut next = Vec::with_capacity(read);
+        for (i, pair) in rows.windows(2).enumerate() {
+            let (&[(a, aw), (b, bw)], Some(u)) = (pair, knot(i + p + 1)) else {
+                return false;
+            };
+            let rate = Ivl::from((p - k) as f64) / (Ivl::from(u) - Ivl::from(t));
+            // the sign of the knots read from the far end, taken out
+            let rate = if end == 0 { rate } else { zero - rate };
+            next.push((
+                scale(add(b, scale(a, Ivl::from(-1.0))), rate),
+                (bw - aw) * rate,
+            ));
+        }
+        rows = next;
+    }
+    // A = w P' - w' P, A' = w P'' - w'' P, A'' = w P''' + w' P'' - w'' P' - w''' P
+    let [(h0, w0), (h1, w1), (h2, w2), (h3, w3)] = at;
+    let less = |a: Vec3<Ivl>, b: Vec3<Ivl>| add(a, scale(b, Ivl::from(-1.0)));
+    let a0 = less(scale(h1, w0), scale(h0, w1));
+    let a1 = less(scale(h2, w0), scale(h0, w2));
+    let a2 = less(
+        add(scale(h3, w0), scale(h2, w1)),
+        add(scale(h1, w2), scale(h0, w3)),
+    );
+    // a reading that is no number is not one proved off zero
+    let may_vanish = |v: Vec3<Ivl>| [v.x, v.y, v.z].iter().all(|x| !(x.lo > 0.0 || x.hi < 0.0));
+    may_vanish(a0) && may_vanish(cross_ivl(a1, a2))
+}
+
+/// How far each coordinate of the stored control point `q` of `c` may be from the number it was
+/// rounded from: a unit roundoff of the point's size (its greatest coordinate: a small one is
+/// often what is left of larger ones) for each rounding on its way there. A control point of a
+/// curve of degree `p` comes of `p` blends of two points (de Casteljau's steps, the raises and
+/// the products alike), the quotient by its weight where it has one, and a placement, whose
+/// coordinate is a product and three sums: `p + 4`, and one more for a rational curve. Of
+/// `PF2421`'s rib edges none is more than two such units off a straight stop.
+pub(crate) fn rounding(c: &NurbsCurve<3>, q: &[f64; 3]) -> f64 {
+    let size = q.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let steps = c.degree() + 4 + usize::from(c.weights().is_some());
+    round_up(steps as f64 * (0.5 * f64::EPSILON) * size)
 }
 
 /// Whether the `p + 1` knots at end `end` are one, so the curve is at its control point there

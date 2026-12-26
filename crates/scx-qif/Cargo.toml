@@ -1,0 +1,33 @@
+# Written for solidcorex.
+[package]
+name = "scx-qif"
+description = "solidcorex layer 8: QIF 3.0 (ISO 23952) documents, a part's boundary representation with persistent identifiers"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Issue 434: the geometry and the division into solids and sheets are scx-step's, as for
+# scx-iges, so the three formats share one mapping.
+[dependencies]
+scx-brep = { path = "../scx-brep" }
+scx-curve = { path = "../scx-curve" }
+scx-num = { path = "../scx-num" }
+scx-p21 = { path = "../scx-p21" }
+scx-step = { path = "../scx-step" }
+scx-surface = { path = "../scx-surface" }
+# QIF is XML (decision D140, docs/01-architecture.md §1.6).
+quick-xml = { version = "0.43", default-features = false }
+
+[dev-dependencies]
+scx-blend = { path = "../scx-blend" }
+scx-bodyq = { path = "../scx-bodyq" }
+scx-boolean = { path = "../scx-boolean" }
+scx-make = { path = "../scx-make" }
+scx-mass = { path = "../scx-mass" }
+scx-nurbs = { path = "../scx-nurbs" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
+
+[lints]
+workspace = true

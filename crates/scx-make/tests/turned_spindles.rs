@@ -238,10 +238,10 @@ fn a_spindles_net_turned_about_its_own_axis_is_one_body() {
     };
     let want = spindle_volume();
     let one = |flip: f64, spin: f64| spindle(o, flip, 0.0, spin, doc);
-    let star = flat(&[0.0, 45.0, 90.0, 135.0], doc);
+    let star = flat(&[0.0, 45.0, 90.0, 135.0], Settings::new().proofs, doc);
     let two = op(&star, &turned(&star, 45.0, doc), BooleanOp::Union, doc);
     let three = op(&two, &turned(&star, 90.0, doc), BooleanOp::Union, doc);
-    let cross = flat(&[0.0, 90.0], doc);
+    let cross = flat(&[0.0, 90.0], Settings::new().proofs, doc);
     let (union, common) = (BooleanOp::Union, BooleanOp::Intersect);
     // the case lab's seven spindles whose copies' seams stand elsewhere
     let cases = [
@@ -340,6 +340,18 @@ fn a_spindles_parts_join_along_both_their_sides() {
     assert!((got - want).abs() <= 1e-7 * whole, "{got}, want {want}");
 }
 
+/// `a` less `b` is empty, which `scx_check::contract` does not take ([`tried`]).
+fn leaves_nothing(a: &Brep, b: &Brep, doc: Document, what: &str) {
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let left = boolean(a, b, BooleanOp::Subtract, &mut cx);
+    assert!(
+        left.as_ref().is_ok_and(|d| d.body.faces().count() == 0),
+        "{what}: {:?}",
+        left.map(|d| volume(&d.body)).map_err(|e| e.to_string())
+    );
+}
+
 /// Nothing is left of a spindle less itself turned.
 #[test]
 fn a_spindle_less_itself_turned_is_nothing() {
@@ -348,14 +360,7 @@ fn a_spindle_less_itself_turned_is_nothing() {
         spindle(Point3::ORIGIN, 0.0, 0.0, 0.0, doc),
         spindle(Point3::ORIGIN, 0.0, 0.0, 45.0, doc),
     );
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let left = boolean(&a, &b, BooleanOp::Subtract, &mut cx);
-    assert!(
-        left.as_ref().is_ok_and(|d| d.body.faces().count() == 0),
-        "{:?}",
-        left.map(|d| volume(&d.body)).map_err(|e| e.to_string())
-    );
+    leaves_nothing(&a, &b, doc, "turned 45");
 }
 
 /// What two spindles on one axis share, the second slid along it by `by`: over the overlap of
@@ -403,6 +408,57 @@ fn a_spindle_turned_and_slid_along_its_axis_crosses_itself() {
     }
 }
 
+/// PF8463: the same by a hair. A slide under the resolution (1e-5) leaves one spindle, whose seam
+/// stands beside its twin's by the slide, and nothing of the one less the other; past it the two
+/// cross in a circle at half the slide, though their walls are nowhere farther apart than the
+/// slide. Turned, the other way up, and off the origin about an axis that leans, both orders.
+/// Not here: slides from 1.1e-5 to 3e-3, refused by name (a seam runs within the resolution of
+/// the other wall for a stretch, which no exact reading answers yet).
+#[test]
+fn a_spindle_slid_by_a_hair_along_its_axis_joins_itself() {
+    let doc = Document::default();
+    let one = spindle_volume();
+    let off = Point3::new(31.0, -17.0, 8.5);
+    let (sin, cos) = fmath::sin_cos(33.0_f64.to_radians());
+    let (st, ct) = fmath::sin_cos(20.0_f64.to_radians());
+    let leaning = Vec3::new(sin * ct, sin * st, cos);
+    for (at, axis, lean, flip, spin) in [
+        (Point3::ORIGIN, Vec3::Z, 0.0, 0.0, 0.0),
+        (off, leaning, 33.0, 180.0, 137.0),
+    ] {
+        let a = spindle(at, lean, 20.0, 0.0, doc);
+        for by in [5e-6, 9e-6, 3e-2] {
+            let b = spindle(at + axis * by, lean + flip, 20.0, spin, doc);
+            for (p, q) in [(&a, &b), (&b, &a)] {
+                let what = |which| format!("{which:?} at {at:?} slid {by}");
+                let built = |which| (op(p, q, which, doc), what(which));
+                let (union, common) = (built(BooleanOp::Union), built(BooleanOp::Intersect));
+                if by < 1e-5 {
+                    is(&union.0, 1, one, &union.1);
+                    is(&common.0, 1, one, &common.1);
+                    leaves_nothing(p, q, doc, &what(BooleanOp::Subtract));
+                    continue;
+                }
+                let less = built(BooleanOp::Subtract);
+                // what each has alone, to the volumes' own rounding
+                let both = shared_volume(by);
+                for ((body, what), want) in [
+                    (&union, 2.0 * one - both),
+                    (&common, both),
+                    (&less, one - both),
+                ] {
+                    let got = volume(body);
+                    assert!(
+                        (got - want).abs() <= 1e-9 * one,
+                        "{what}: {got}, want {want}"
+                    );
+                    assert_eq!(body.faces().count(), 2, "{what}: faces");
+                }
+            }
+        }
+    }
+}
+
 /// `a` turned `deg` degrees about z.
 fn turned(a: &Brep, deg: f64, doc: Document) -> Brep {
     let turn = Affine::rotation(Point3::ORIGIN, Vec3::Z, deg.to_radians()).unwrap();
@@ -412,44 +468,119 @@ fn turned(a: &Brep, deg: f64, doc: Document) -> Brep {
 }
 
 /// Spindles in the plane y = 0 at these leans from z, joined.
-fn flat(leans: &[f64], doc: Document) -> Brep {
+fn flat(leans: &[f64], proofs: Proofs, doc: Document) -> Brep {
     leans
         .iter()
         .map(|&lean| spindle(Point3::ORIGIN, lean, 0.0, 0.0, doc))
-        .reduce(|s, next| op(&s, &next, BooleanOp::Union, doc))
+        .reduce(|s, next| op_in(proofs, &s, &next, BooleanOp::Union, doc))
         .unwrap()
 }
 
 /// Two crossed spindles joined with a turned copy of them: 6 faces.
+fn crossed(proofs: Proofs) {
+    let doc = Document::default();
+    let cross = flat(&[0.0, 90.0], proofs, doc);
+    for (turn, want) in [(45.0, 613.154_991_056), (90.0, 640.987_070_661)] {
+        let copy = turned(&cross, turn, doc);
+        let both = op_in(proofs, &cross, &copy, BooleanOp::Union, doc);
+        is(&both, 6, want, &format!("{proofs:?}, turned {turn}"));
+    }
+}
+
 #[test]
 fn crossed_spindles_share_the_one_they_turn_about() {
-    let doc = Document::default();
-    let cross = flat(&[0.0, 90.0], doc);
-    for (turn, want) in [(45.0, 613.154_991_056), (90.0, 640.987_070_661)] {
-        let both = op(&cross, &turned(&cross, turn, doc), BooleanOp::Union, doc);
-        is(&both, 6, want, &format!("turned {turn}"));
-    }
+    crossed(Proofs::Prove);
+}
+
+#[test]
+fn crossed_spindles_share_the_one_they_turn_about_sampled() {
+    crossed(Proofs::Sample);
 }
 
 /// Stars of four spindles in one plane, turned about the spindle they share: 14 faces for two
 /// of them, 26 for all four (13 different spindles, each showing its two tips).
+fn stars(proofs: Proofs) {
+    let doc = Document::default();
+    let star = flat(&[0.0, 45.0, 90.0, 135.0], proofs, doc);
+    is(&star, 8, 681.678_882_643, "one star");
+    let join =
+        |s: &Brep, turn: f64| op_in(proofs, s, &turned(&star, turn, doc), BooleanOp::Union, doc);
+    let two = join(&star, 45.0);
+    is(&two, 14, 958.578_016_785, "two stars");
+    let four = [90.0, 135.0].iter().fold(two, |s, &turn| join(&s, turn));
+    is(&four, 26, 1_420.839_188_280, "four stars");
+}
+
 #[test]
 fn stars_share_the_spindle_they_turn_about() {
+    stars(Proofs::Prove);
+}
+
+#[test]
+fn stars_share_the_spindle_they_turn_about_sampled() {
+    stars(Proofs::Sample);
+}
+
+/// The star with every seam 30 degrees round from the plane square to it, off the points where the
+/// spindles touch: the same body.
+#[test]
+fn a_star_joins_with_its_seams_off_the_touch() {
     let doc = Document::default();
-    let star = flat(&[0.0, 45.0, 90.0, 135.0], doc);
-    is(&star, 8, 681.678_882_643, "one star");
-    let two = op(&star, &turned(&star, 45.0, doc), BooleanOp::Union, doc);
-    is(&two, 14, 958.578_016_785, "two stars");
-    let four = [90.0, 135.0].iter().fold(two, |s, &turn| {
-        op(&s, &turned(&star, turn, doc), BooleanOp::Union, doc)
-    });
-    is(&four, 26, 1_420.839_188_280, "four stars");
+    let star = [0.0, 45.0, 90.0, 135.0]
+        .map(|lean| spindle(Point3::ORIGIN, lean, 0.0, 30.0, doc))
+        .into_iter()
+        .reduce(|s, next| op_in(Proofs::Sample, &s, &next, BooleanOp::Union, doc))
+        .unwrap();
+    is(&star, 8, 681.678_882_643, "the star");
+}
+
+/// Stars whose next spindle meets one already cut back to its valley, which ends there on its widest
+/// circle, through the point where they all touch: the crossing's node is on the end of that face's
+/// extent. The volumes are integrated outside the kernel: `r^3 / 3` over the directions nearest each
+/// axis (Simpson, 400 and 800 steps, extrapolated).
+#[test]
+fn a_star_joins_a_spindle_cut_back_to_the_touch() {
+    let doc = Document::default();
+    let stars: [(&[f64], f64, usize, f64); 3] = [
+        (&[0.0, 10.0, 20.0, 30.0], 30.0, 8, 444.404_816_5),
+        (&[0.0, 60.0, 120.0, 30.0], 20.0, 8, 660.417_946_6),
+        (
+            &[0.0, 30.0, 60.0, 90.0, 120.0, 150.0],
+            20.0,
+            12,
+            780.511_942_6,
+        ),
+    ];
+    for (leans, seam, faces, want) in stars {
+        let star = (leans.iter())
+            .map(|&lean| spindle(Point3::ORIGIN, lean, 0.0, seam, doc))
+            .reduce(|s, next| op_in(Proofs::Sample, &s, &next, BooleanOp::Union, doc))
+            .unwrap();
+        is(&star, faces, want, &format!("{leans:?}, seams at {seam}"));
+    }
+}
+
+/// Two crossed spindles, and a copy of them turned 10 degrees about the second: the copies of the
+/// first touch where each has been cut back to its tips, on the box of a tip and off the tip itself.
+/// The volume is integrated outside the kernel as the others here.
+#[test]
+fn crossed_spindles_leaned_about_the_one_they_share_join() {
+    let doc = Document::default();
+    let (proofs, union) = (Proofs::Sample, BooleanOp::Union);
+    let cross = flat(&[0.0, 90.0], proofs, doc);
+    let lean = Affine::rotation(Point3::ORIGIN, Vec3::X, 10f64.to_radians()).unwrap();
+    let mut draft = cross.edit();
+    draft.transform(&lean, &doc).unwrap();
+    let copy = draft.finish(&doc).unwrap().0;
+    let both = op_in(proofs, &cross, &copy, union, doc);
+    is(&both, 6, 524.430_147, "leaned 10 degrees");
 }
 
 /// Known, row PF7136: a star made where it stands at 45 degrees, not turned there as a copy.
 /// Its spindles all touch at (-3 / sqrt 2, 3 / sqrt 2, 0), off the coordinate axes, and the
-/// general intersector leaves a region there undecided once the third joins. When it builds,
-/// this becomes a star like the ones above: 8 faces, 681.678882643.
+/// general intersector, the proving arm's, leaves a region there undecided once the third joins.
+/// Under Sample it joins (the case lab's point `star_made_45`). When it builds here too, this
+/// becomes a star like the ones above: 8 faces, 681.678882643.
 #[test]
 fn a_star_made_at_45_degrees_is_refused_at_the_spindles_touch() {
     let doc = Document::default();

@@ -19,6 +19,7 @@ use std::sync::Arc;
 use scx_curve::Curve2;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::math::EFF_ZERO;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -342,6 +343,22 @@ pub(super) struct RunPt {
 
 pub(super) type Run = (Vec<RunPt>, [End; 2]);
 
+/// Whether a run ends at the walk's vertex `v` in place of its cut `q` beside it (row PF8586): where
+/// a span between them would have its first two poles in one place to a curve's check
+/// (`ShapeTest::StartPoles`: [`EFF_ZERO`] scaled by the place, the poles a third of the span apart;
+/// the fourth third is for their own rounding). No vertex of the walk goes: it may be where two
+/// stretches join, and no span's bound reaches over that. The check's measure grows with the place
+/// and is no leave to end short of the extent's side: `None` where `v` may stand farther from the cut
+/// than the bar, the two points' placement rounding included, and the pair is the general method's.
+fn ends_at(cx: &impl Walk, q: &Pt, v: &Pt) -> Option<bool> {
+    let (gap, size) = ((q.p - v.p).length(), 1.0 + v.p.max_dimension());
+    // the same point is `branches`' to drop
+    if gap == 0.0 || gap > 4.0 * EFF_ZERO * size {
+        return Some(false);
+    }
+    (up(gap + 32.0 * f64::EPSILON * size) <= cx.bar()).then_some(true)
+}
+
 /// The runs of `piece` inside both extents, cut where it leaves either (an end on that
 /// rim) and where it crosses a periodic seam of an extent one period wide (a seam node).
 pub(super) fn clip(
@@ -401,7 +418,9 @@ pub(super) fn clip(
                     let prev = seq.get(i - 1)?;
                     let (q, rim) = cut(cx, prev, v, &ins);
                     cur_start = End::Rim(rim);
-                    cur.push(to_rp_force(cx, &q, ext, periods));
+                    if !ends_at(cx, &q, v)? {
+                        cur.push(to_rp_force(cx, &q, ext, periods));
+                    }
                     cur.push(rp);
                 }
             }
@@ -467,7 +486,10 @@ pub(super) fn clip(
                 if let Some(l) = cur.last() {
                     rq.uv = align(rq.uv, l.uv, periods);
                 }
-                cur.push(rq);
+                // a run of one vertex keeps its cut: it has no other end
+                if !ends_at(cx, &q, prev)? || cur.len() < 2 {
+                    cur.push(rq);
+                }
                 runs.push((core::mem::take(&mut cur), [cur_start, End::Rim(rim)]));
             }
             (true, None) => {}
@@ -922,6 +944,7 @@ fn branch(
             walls,
             read: None,
             displaced: false,
+            stretch: None,
         },
     }))
 }

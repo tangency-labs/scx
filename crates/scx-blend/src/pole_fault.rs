@@ -141,7 +141,7 @@ fn in_draft(draft: &Draft, cause: &FinishCause, res: Resolution) -> Option<PoleF
 
 /// The pole whose line `v = const` the pcurve `on` crosses on the way from the end of `over`
 /// that lies on the chart to `off`, where it has left it; with the parameter there.
-fn crossed(ball: &Sphere, on: &Curve2, over: [f64; 2], off: f64) -> Option<(Pole, f64)> {
+pub(crate) fn crossed(ball: &Sphere, on: &Curve2, over: [f64; 2], off: f64) -> Option<(Pole, f64)> {
     let past = |t: f64| on.point(t).y;
     let pole = ball.poles().into_iter().find(|p| {
         if p.v > 0.5 {
@@ -303,7 +303,8 @@ impl Ball {
 /// face on the same surface may have it. The faces on both sides of an edge may use it the same
 /// way (a cut keeps its tool's faces turned): the witness's is then the one on its `ball`. Empty
 /// where the witness kept no use of `body`'s; `None` where an edge both have runs along another
-/// curve in each: the draft is no draft of `body`, and what its other ids say is chance.
+/// curve in each: the draft is no draft of `body`, and what its other ids say is chance. A seam in
+/// both is not asked.
 fn owners(body: &Brep, ball: Ball, rim: &[(EdgeId, Sense, EdgeShape)]) -> Option<Vec<FaceId>> {
     fn along(shape: &EdgeShape) -> Option<&Curve> {
         match shape {
@@ -311,9 +312,14 @@ fn owners(body: &Brep, ball: Ball, rim: &[(EdgeId, Sense, EdgeShape)]) -> Option
             EdgeShape::Collapsed => None,
         }
     }
+    // a face's own seam in both: the blend lays it again on a circle of its own (`pole_seat`)
+    let laid_again = |edge: EdgeId, e: scx_brep::Edge<'_>| {
+        let mut of = e.fins().map(|f| f.face);
+        of.next() == of.next() && rim.iter().filter(|(x, ..)| *x == edge).count() == 2
+    };
     let strange = |(edge, _, shape): &(EdgeId, Sense, EdgeShape)| {
         body.edge(*edge)
-            .is_some_and(|e| along(e.shape()) != along(shape))
+            .is_some_and(|e| along(e.shape()) != along(shape) && !laid_again(*edge, e))
     };
     if rim.iter().any(strange) {
         return None;

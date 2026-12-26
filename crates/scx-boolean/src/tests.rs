@@ -25,6 +25,7 @@ use crate::geom::{Operands, Side};
 use crate::{BooleanError, BooleanOp, BooleanRefusal, boolean};
 
 mod apart;
+mod bowed_wall;
 mod chains;
 mod cleanup;
 mod contacts;
@@ -32,9 +33,11 @@ mod corner_cut;
 mod end_cuts;
 mod face_face;
 mod films;
+mod flat_walls;
 mod imprint;
 mod joins;
 mod kept_patch;
+mod loss;
 mod nary;
 mod nonmanifold;
 mod own_crossing;
@@ -375,4 +378,24 @@ fn successful_empty_checks_report_their_work() {
     assert!(spent.used() > 0);
     assert_eq!(done.report.work, combined.report.work + spent.used());
     assert_eq!(proved.report.work, done.report.work);
+    for prove in [false, true] {
+        let total = done.report.work;
+        for limit in [total - 1, total] {
+            let mut plain = scx_brep::op::PlainCx::with_budget(limit);
+            let mut cx = plain.cx(&doc);
+            let result = if prove {
+                crate::boolean_proved(&a, &b, op, &mut cx).map(|(d, _)| d)
+            } else {
+                boolean(&a, &b, op, &mut cx)
+            };
+            if limit == total {
+                assert_eq!(result.unwrap().report.work, total);
+                assert_eq!(cx.scratch.unreported(), 0);
+            } else {
+                assert!(matches!(result, Err(BooleanError::Exhausted { .. })));
+                assert_eq!(cx.scratch.unreported(), total);
+                assert_eq!(cx.scratch.overruns(), 1);
+            }
+        }
+    }
 }

@@ -111,7 +111,8 @@ impl Old<'_> {
         }) {
             return Ok(RunsOut::Yes);
         }
-        let Some(uv) = face.uv_cover() else {
+        // The uv box is cut at an open end of a net, which a face with a recorded bound may pass.
+        let Some(uv) = face.net_reach().or_else(|| face.uv_cover()) else {
             return Ok(RunsOut::Unseen);
         };
         self.over(
@@ -179,8 +180,8 @@ impl Trim for CellSides<'_> {
     }
 }
 
-/// All of `surface` over `uv` (a face's [`Face::uv_cover`]) in pieces, and how far their nets are
-/// at most from it; `None` where its net has no certified pieces.
+/// All of `surface` over `uv` (a face's [`Face::net_reach`] or [`Face::uv_cover`]) in pieces, and
+/// how far their nets are at most from it; `None` where its net has no certified pieces.
 ///
 /// A net's Bézier pieces cover its domain alone. Where the face goes on past the end of an open
 /// direction they are the pieces of the net's exact continuation, which is what the surface is

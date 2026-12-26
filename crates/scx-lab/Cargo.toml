@@ -46,6 +46,9 @@ rhai = { version = "1.27", default-features = false, features = ["std", "no_time
 
 [dev-dependencies]
 scx-ssi = { path = "../scx-ssi" }
+# The lab's bodies written to STEP and read back (PF8600, tests/step_round_trip.rs).
+scx-step = { path = "../scx-step" }
+scx-p21 = { path = "../scx-p21" }
 
 # Its own workspace (root Cargo.toml `exclude`): the interpreter stays out of the kernel's lock file.
 [workspace]

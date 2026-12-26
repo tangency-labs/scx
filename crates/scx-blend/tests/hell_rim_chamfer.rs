@@ -242,71 +242,13 @@ fn f21_under(b: &Brep, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
     blend_with(b, &[ask], &BlendOptions::default(), &mut cx).map(|r| r.done.body)
 }
 
-/// Rows PF5308 and PF5347: F21 on ruling D59's F20 under `Proofs::Sample` is refused where
-/// its rails cross the chamfer's knot lines. Each End's cap through its vertex cuts the rails
-/// where they first cross its plane (the round of 134's hole-side rail 0.097 past the edge's
-/// end at V89, `roll_on::kept_to_end_plane`; E132's chamfer rail leaves F54 0.132 past the
-/// cap at V88, which the cap cuts first, `plan::within_cap`), and the body that then built
-/// removed the rolling ball's truth ([`TRUTH_F21_REMOVED`]) to 6.5e-6. But D59's chamfer
-/// turns across its knot lines, and at 14 of the 192 joins there a rail stepped 5.1e-6 to
-/// 2.35e-5 at one station against the 5e-6 traced to (the envelope within 1.3e-10): each
-/// edge carried those steps as corners and cusps, and Full read 15 findings and 2 undecided
-/// on that body, every one inside the faces' trims: 12 at such a join's station (folds of
-/// the rounds of 130 and 132 at t 18.384 and 1.232, sharp trims, radii and inner poles on
-/// edges 147 to 153), the sharp trims of edges 156 and 157 and the speed of 156 near the
-/// joins at t 13.959 and 15.679. A join past the tolerance is now a valley's change-over
-/// (`trace::joins_within`, `ValleyLune`), carried on the run until its lune is built (row
-/// PF5338), and the net over it is refused, the pin's Defect at a valley, where it is built:
-/// after the chain's assembly and cap cuts. The first net so refused is the round of 134's,
-/// its two valleys at t 13.95889 and 14.08752 both kept by the caps. s4c splits a run at a
-/// valley inside both its rails' spans (14.08752), one face per piece; the one at 13.95889
-/// is inside the end's cap (rail 1 starts at 13.99280). s4e2, the cap rule: V89's cap there
-/// cuts its lune in part (it keeps a sliver of sphere at `w`, the cap arc 2.2e-4 long between
-/// the two sections' cuts). s4e3c: geom builds that valley's pieces (the cap-side piece's
-/// cut, the far piece's section kept from `w` to its cut and the cap's cut of its net to its
-/// rail on the chamfer, which starts on the cap at 13.99280, each piece's net proved to cross
-/// the cap's plane once). s4e3c-2: the cap at end 1 cuts the lunes at t 15.67923 and
-/// 15.81116 both, and geom builds the two as one chain
-/// ([`e134s_end_cap_cuts_two_lunes_and_shares_the_second_ones_foot`]), so every chain's faces
-/// are built. The op is refused once they are, over E132's lunes whose feet stand within the
-/// resolution (D64's shared foot for a whole lune, not built yet), before insert reaches
-/// E134's clipped lunes (insert refuses those as `Uninserted`, s4e3c-3). t2 1218zzBI
-/// (interim B): 13.95889 is a ridge joint, not a valley; the plan refused E134's chain there
-/// (`KnotLine`, [`e134_alone_refuses_its_ridge_joint_past_the_tolerance`]) before any net.
-/// Row PF6113 (t2 1221zzNF design A) splits F20's chamfer at its spine joints' sections, so
-/// F21's picks end at the ribs' vertices (E128, 0.144, is E134's rail past the rib): F21 is
-/// refused first as too large, naming 0.203 its own build at that size shows to build
-/// (`TooLarge` on edge 130), and the picks at that size build; with the rails' pieces past
-/// the ribs it names no size.
+/// Row PF6113: F20's chamfer is split at its spine joints' sections, so F21's picks end at the
+/// ribs' vertices and E128 and E148, 0.144 long, are their rails' pieces past them. The picks
+/// alone build ([`f21_rounds_the_chamfers_inner_rim_on_the_new_f20`]); with those pieces the
+/// request is refused naming no size, none being shown to build.
 #[test]
-fn f21_under_sample_refuses_as_too_large_at_the_chamfers_ribs() {
+fn f21_with_its_rails_pieces_past_the_ribs_names_no_size() {
     let b = f20(&before_f20());
-    match f21_under(&b, Proofs::Sample) {
-        Ok(_) => panic!("F21 built"),
-        Err(scx_blend::InsertError::TooLarge { edge, fits, .. }) => {
-            assert_eq!(edge, EdgeId::from_raw(130));
-            assert!((fits - 0.203_018).abs() < 1e-6, "{fits}");
-            // t2 1221zzQH: the size named builds on the same picks
-            let ask = BlendAsk {
-                edges: F21_PICKS.iter().map(|p| edge_near(&b, *p)).collect(),
-                size: Size::Radius(Length::from_mm(fits)),
-                section: Section::Circle,
-            };
-            let doc = Document::default();
-            let mut settings = Settings::new();
-            settings.proofs = Proofs::Sample;
-            let (mut scratch, stop) = (Scratch::new(), Stop::new());
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let built = blend_with(&b, &[ask], &BlendOptions::default(), &mut cx)
-                .unwrap_or_else(|e| panic!("F21 at {fits}: {e} {e:?}"))
-                .done
-                .body;
-            assert!(vol(&built) < vol(&b), "{fits}");
-        }
-        Err(e) => panic!("{e} {e:?}"),
-    }
-    // t2 1221zzOZ: the whole selection, F21's picks with the rails' pieces past the ribs
-    // (E128 and E148), is refused naming no size: none is shown to build
     let mut edges: Vec<EdgeId> = F21_PICKS.iter().map(|p| edge_near(&b, *p)).collect();
     edges.extend([[-14.055, -13.093, 23.956], E148_PICK].map(|p| edge_near(&b, p)));
     assert_eq!(edges[3..], [EdgeId::from_raw(128), EdgeId::from_raw(148)]);
@@ -351,7 +293,7 @@ fn e134s_end_cap_cuts_two_lunes_and_shares_the_second_ones_foot() {
     let tol = Length::from_mm(5e-6);
     let res = 1e-5;
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample).unwrap();
+    let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample.into()).unwrap();
     let mut errs = Vec::new();
     let mut found = None;
     for c in 0..p.chains().len() {
@@ -436,13 +378,12 @@ const E148_PICK: [f64; 3] = [-14.055, -13.093, 13.644];
 /// knot line at t 29.59093 inside the one face, a valley, refused as the pin's Defect
 /// (`KnotLine`). Row PF6113 (t2 1221zzNF design A) splits F20's chamfer at that joint's
 /// section: E136 now ends at the rib's vertex on the hole wall (-14.104, -13.041, 13.641), the
-/// rail's last 0.144 its own edge E148. The round of E136, alone or with E148, is refused as too
-/// large at a fit of 0.228 its own build does not show, so it names no size (`TooLarge`, fits 0).
-/// On the chamfer held along the rim (row `PF1992`) its cut by the chamfer's face at the rib does
-/// not close (`RibTrace`), and with E148 the corner between the two is a turn no fill takes yet
-/// (`ViaSetback`): neither names a size.
+/// rail's last 0.144 its own edge E148. Alone, its round ends at one of the chamfer's faces, a
+/// blended surface it cannot be cut by yet, and says so of the edge picked (row PF7374); with
+/// E148 the corner between the two is a turn no fill takes yet (`ViaSetback`; the chamfer held
+/// along the rim, row PF1992). Neither names a size.
 #[test]
-fn e136_is_refused_at_the_chamfers_rib_naming_no_size() {
+fn e136_is_refused_at_the_chamfers_rib_naming_the_edge_and_no_size() {
     use scx_blend::InsertError;
     let b = f20(&before_f20());
     let (e136, e148) = (edge_near(&b, E136_PICK), edge_near(&b, E148_PICK));
@@ -460,14 +401,19 @@ fn e136_is_refused_at_the_chamfers_rib_naming_no_size() {
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         match blend_with(&b, &[ask], &BlendOptions::default(), &mut cx) {
             Ok(_) => panic!("{edges:?} built"),
-            Err(InsertError::TooLarge { edge, fits, .. }) => {
-                assert_eq!(edge, e136, "{edges:?}");
-                assert!(fits == 0.0, "{edges:?}: {fits}");
+            Err(
+                ref e @ InsertError::Geom {
+                    cause: scx_blend::GeomError::RibTrace { edge, .. },
+                    ..
+                },
+            ) if edges.len() == 1 => {
+                assert_eq!(edge, e136);
+                assert_eq!(
+                    e.to_string(),
+                    "the round along the edge ends at a face it cannot be cut by yet: a swept, \
+                     offset or blended face with no closed form (row BL7n)"
+                );
             }
-            Err(InsertError::Geom {
-                cause: scx_blend::GeomError::RibTrace { edge, .. },
-                ..
-            }) => assert_eq!(edge, e136, "{edges:?}"),
             Err(InsertError::ViaSetback { vertex, .. }) if edges.len() == 2 => {
                 assert!(b.edge(e148).unwrap().ends().contains(&vertex), "{vertex:?}");
             }
@@ -487,7 +433,6 @@ fn e136_is_refused_at_the_chamfers_rib_naming_no_size() {
 /// read under Sample, finds nothing wrong and leaves nothing undecided. The rails past the
 /// edges' ends are marked sampled. Under `Proofs::Prove` the op still refuses (row PF4461).
 #[test]
-#[ignore = "PF5347/PF5338: under Sample the rails step past the tolerance at the chamfer's knot lines and the join refuses; the valley station that splits the edge there is not built"]
 fn f21_rounds_the_chamfers_inner_rim_on_the_new_f20() {
     let b = f20(&before_f20());
     assert!(f21_under(&b, Proofs::Prove).is_err());
@@ -541,7 +486,7 @@ fn f20s_wall_link_is_traced_whole_under_prove() {
         Length::from_mm(5e-6),
         &mut Budget::unlimited(),
         &Stop::new(),
-        Proofs::Prove,
+        Proofs::Prove.into(),
     )
     .unwrap();
     let runs: Vec<_> = (plan.chains().iter())
@@ -657,7 +602,7 @@ fn e134_s_pieces_end_on_their_own_feet_both_ways_up_the_spine() {
     };
     let tol = Length::from_mm(5e-6);
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample).unwrap();
+    let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample.into()).unwrap();
     let mut seen = Vec::new();
     for c in 0..p.chains().len() {
         let faces = faces_under(

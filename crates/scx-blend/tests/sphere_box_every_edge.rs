@@ -696,8 +696,9 @@ fn post(x: f64, r: f64, op: BooleanOp) -> Brep {
 /// (lines, the cylinder's arcs, corner arcs tangent to both), the volume under the post over
 /// it by Green's theorem and the junction round's band integrated between the ball's two
 /// contacts along the outline, Gauss-Legendre at 20 and 32 points agreeing to 1e-12; the same
-/// integral gives the square post's own truth. The bitten post's twin under Prove is refused: the
-/// stations' planes fold along one of its edges. The solid exists, so that refusal is still open.
+/// integral gives the square post's own truth. The bitten post's twin under Prove was refused
+/// (`Folds`): the stations' planes fold at one edge's tightest bend, which the probe between their
+/// crossings missed (row `PF8471`).
 #[test]
 fn a_post_with_curved_sides_rounds_to_the_rolling_ball() {
     for (what, x, r, op, truth) in [
@@ -717,14 +718,13 @@ fn a_post_with_curved_sides_rounds_to_the_rolling_ball() {
         ),
         ("coaxial", 0.0, 30.0, BooleanOp::Intersect, 592_887.619_376),
     ] {
-        rounds_to(&post(x, r, op), 5.0, truth, what == "bitten", what);
+        rounds_to(&post(x, r, op), 5.0, truth, what);
     }
 }
 
 /// `analytic` and its NURBS twin, promotion disabled, with every edge but the top's (at z 75)
-/// rounded `fillet`, under both proofs: Full-clean and within [`ANALYTIC`] of `truth`. With
-/// `folds`, the twin under Prove is refused at the fold of its stations' planes instead.
-fn rounds_to(analytic: &Brep, fillet: f64, truth: f64, folds: bool, what: &str) {
+/// rounded `fillet`, under both proofs: Full-clean and within [`ANALYTIC`] of `truth`.
+fn rounds_to(analytic: &Brep, fillet: f64, truth: f64, what: &str) {
     let net = scx_bodyq::nurbs_twin(analytic, &[]).unwrap().body;
     for (body, name) in [(analytic, "analytic"), (&net, "net")] {
         let on_top = |v| (body.vertex(v).unwrap().point().z - 75.0).abs() < 1e-9;
@@ -746,21 +746,6 @@ fn rounds_to(analytic: &Brep, fillet: f64, truth: f64, folds: bool, what: &str) 
             let got = with_cx_on(proofs, false, |cx| {
                 blend_with(body, &asks, &BlendOptions::default(), cx).map(|x| x.done.body)
             });
-            if folds && name == "net" && proofs == Proofs::Prove {
-                use scx_blend::{InsertError, PlanError, TraceError};
-                assert!(
-                    matches!(
-                        got,
-                        Err(InsertError::Plan(PlanError::Trace {
-                            cause: TraceError::Folds { .. },
-                            ..
-                        }))
-                    ),
-                    "{what}: {:?}",
-                    got.map(|b| vol(&b))
-                );
-                continue;
-            }
             let out = got.unwrap_or_else(|e| panic!("{what}: {e}"));
             let found = with_cx_on(proofs, false, |cx| {
                 scx_check::check(&out, cx, Scope::Full).unwrap()
@@ -811,7 +796,7 @@ fn arc_ended_bar() -> Brep {
 #[test]
 fn a_bar_with_arc_ends_rounds_to_the_rolling_ball() {
     let bar = arc_ended_bar();
-    rounds_to(&bar, 2.0, 531_584.805_774_23, false, "arc-ended bar");
+    rounds_to(&bar, 2.0, 531_584.805_774_23, "arc-ended bar");
 }
 
 /// Row `PF6494`: a ball of radius 6.5 is wider than the bar's ends, arcs of radius 6: it cannot

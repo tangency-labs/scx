@@ -370,15 +370,29 @@ fn named_said(named: usize, found: usize) -> String {
     }
 }
 
+/// What the NURBS switch did to the drawn inputs `s` of the operation that failed: nothing to
+/// say with it off or where the operation is not the final one, else how many faces are left in
+/// another form (PF8551: a face drawn in its own kind's colour is one the switch kept).
+fn nurbs_said(switched: bool, s: &Scene) -> String {
+    let left = s.faces.iter().filter(|f| f.kind != "nurbs").count();
+    match (switched, left) {
+        (false, _) => String::new(),
+        (true, 0) => ", every face as NURBS".to_string(),
+        (true, n) => format!(", as NURBS but {n} faces left in their own form"),
+    }
+}
+
 /// The inputs of the node of `case` that was not made (`failed.node`), built under `mode`
 /// and merged into one scene: a blend's body (its whole input), a Boolean's, a trim's or a split's body and
 /// its tool (tinted [`TOOL_TINT`]); with what is shown ([`NoBody::shown`]) and which nodes and
 /// marks ([`NoBody::marks`]). The entities the kernel's error
-/// names ([`NotMade::entities`], row `PF5779`) are marked [`crate::scene::NAMED`]. `None`
-/// for a primitive, or where no input could be built.
+/// names ([`NotMade::entities`], row `PF5779`) are marked [`crate::scene::NAMED`]. With the
+/// NURBS switch on and the final operation refused, they are its inputs as converted, the
+/// bodies it was given (PF8551). `None` for a primitive, or where no input could be built.
 pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene, String, String)> {
     let node = failed.node;
     let named = failed.entities.len();
+    let switched = case.nurbs() && case.final_operation().is_some_and(|(n, _)| n == node);
     let inputs: Vec<(usize, &str, Option<[u8; 3]>)> = match case.nodes.get(node)? {
         Node::Blend { body, .. } => {
             // the input with the edges the blend took, by the build's own selection
@@ -390,14 +404,15 @@ pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene
             }
             let found = s.name(&input, &named_in(failed, *body));
             let n = ids.len();
-            let s = Scene::merge(vec![("input".to_string(), None, s)]);
+            let marks = format!(
+                "node {body}{}, the {n} edges it took marked{}",
+                nurbs_said(switched, &s),
+                named_said(named, found)
+            );
             return Some((
-                s,
+                Scene::merge(vec![("input".to_string(), None, s)]),
                 "Shown: the body before it".to_string(),
-                format!(
-                    "node {body}, the {n} edges it took marked{}",
-                    named_said(named, found)
-                ),
+                marks,
             ));
         }
         Node::Boolean { a, b, .. } => vec![(*a, "body", None), (*b, "tool", Some(TOOL_TINT))],
@@ -414,11 +429,29 @@ pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene
     let mut found = 0;
     // an input node in both slots (`subtract(a, a)`) is marked on both and counted once
     let mut counted = Vec::new();
+    let converted = if switched {
+        scx_lab::run::final_inputs(case, mode).ok()?
+    } else {
+        Vec::new()
+    };
     for (n, label, tint) in inputs {
-        let mut c = case.clone();
-        c.show = Some(n);
-        c.expects.clear();
-        let Ok(body) = shown_body(&c, mode) else {
+        let body = if switched {
+            converted
+                .iter()
+                .find(|(m, ..)| *m == n)
+                .map(|(_, b, _)| b.clone())
+        } else {
+            let mut c = case.clone();
+            c.show = Some(n);
+            c.expects.clear();
+            // the switch is the final operation's: an input is drawn as it was built
+            c.point.insert(
+                scx_lab::case::NURBS.to_string(),
+                scx_lab::case::Value::Text("off".to_string()),
+            );
+            shown_body(&c, mode).ok()
+        };
+        let Some(body) = body else {
             continue;
         };
         if let Ok(mut s) = Scene::of(&body, mode.proofs()) {
@@ -427,7 +460,7 @@ pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene
                 counted.push(n);
                 found += drawn;
             }
-            said.push(format!("{label} = node {n}"));
+            said.push(format!("{label} = node {n}{}", nurbs_said(switched, &s)));
             parts.push((label.to_string(), tint, s));
         }
     }

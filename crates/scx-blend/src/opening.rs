@@ -94,10 +94,10 @@ struct Seen {
 type Stretch<'a> = (&'a Curve, [f64; 2]);
 
 /// The use of an edge in a loop: the edge, and the vertices it runs from and to.
-type Use = (EdgeId, [VertexId; 2]);
+pub(crate) type Use = (EdgeId, [VertexId; 2]);
 
 /// The loop of `face` that holds the edge `pick`, its uses in order, and where `pick` is in it.
-fn ring_of(body: &Brep, face: FaceId, pick: EdgeId) -> Option<(Vec<Use>, usize)> {
+pub(crate) fn ring_of(body: &Brep, face: FaceId, pick: EdgeId) -> Option<(Vec<Use>, usize)> {
     body.face(face)?.loops().find_map(|l| {
         let uses: Vec<Use> = l
             .uses()

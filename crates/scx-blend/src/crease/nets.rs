@@ -69,6 +69,12 @@ impl Nets {
         Ok(())
     }
 
+    /// Reads `face` as `on`, the plane, cylinder or cone its net is proved to be
+    /// ([`crate::flat::read_as`]).
+    pub(crate) fn give(&mut self, face: FaceId, on: Surface) {
+        self.read.insert(face, on);
+    }
+
     /// Reads the net faces beside `edges`.
     ///
     /// # Errors
@@ -95,7 +101,7 @@ impl Nets {
         self.of(face).or_else(|| body.face(face).map(Face::surface))
     }
 
-    /// The plane or sphere a net `face` is read as.
+    /// The surface a net `face` is read as.
     pub(crate) fn of(&self, face: FaceId) -> Option<&Surface> {
         self.read.get(&face)
     }

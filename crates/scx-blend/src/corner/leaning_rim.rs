@@ -22,12 +22,18 @@
 //! or whose wall edge the picks join to its pair by another way too, so that no order of the
 //! two exists, keeps its setback.
 //!
+//! **Nets** (row `PF8694`): beside nets the corner is the same one, told by the edges' own
+//! directions at the vertex, as [`super::saddle`]'s is: no net is read as a plane. The mitre is
+//! read off the body the first pass built, and a corner it left without one is refused by name.
+//!
 //! Decided from the plan and the body before anything is built.
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_num::vector3d::Vec3;
 
-use super::saddle::{Along, SQUARE, Saddle, SaddleCorner, leaning_setbacks, roomy, shared_face};
+use super::saddle::{
+    Along, SQUARE, Saddle, SaddleCorner, across, leaning_setbacks, roomy, shared_face,
+};
 use super::{away, ball_round, bend_of, plane_round, same_radius, size_of};
 use crate::insert::MadeFace;
 use crate::plan::Plan;
@@ -113,6 +119,7 @@ pub(crate) fn leaning_rim(
         rolled: false,
         owed: Vec::new(),
         doubt: None,
+        in_turn: false,
     })
 }
 
@@ -130,12 +137,17 @@ fn rim_corner(
     if e0 == e1 || e1 == e2 || e0 == e2 {
         return None;
     }
+    let stored = blended.iter().all(|&e| plane_round(body, e));
     let read = |e: EdgeId| -> Option<(EdgeId, f64, Vec3, [FaceId; 2])> {
-        if !ball_round(plan, asks, e) || !plane_round(body, e) {
+        if !ball_round(plan, asks, e) {
             return None;
         }
         let r = size_of(plan, asks, e)?.mm();
-        let (dir, faces) = away(body, e, v).ok()?;
+        let (dir, faces) = if stored {
+            away(body, e, v).ok()?
+        } else {
+            across(body, e, v)?
+        };
         (r.is_finite() && r > 0.0).then_some((e, r, dir, faces))
     };
     let (x, y, z) = (read(e0)?, read(e1)?, read(e2)?);
@@ -182,7 +194,8 @@ fn rim_corner(
                 plane,
                 rim: [ea, eb],
             },
-            nets: false,
+            nets: !stored,
+            beside: false,
         },
         wall,
         pair: [ea, eb],

@@ -163,3 +163,56 @@ fn a_half_torus_rounded_on_both_rims_is_its_pappus_volume() {
     let (v, want) = (vol(&b), rounded_half_torus(0.8));
     assert!((v - want).abs() < 1e-9 * want, "{v} vs {want}");
 }
+
+/// Row `PF9453`: the outer rim and the notch's arc of the half torus, rounded on its NURBS twin at
+/// sizes either side of 0.8. The seam parts the rim, and since a round goes on past a support's seam
+/// as one face its net runs past a whole turn of the rim and lies over itself at the notch's corner.
+/// From 0.72 up the mitre there was looked for on the copy a turn away and refused. Each size is Full
+/// clean and has the volume of the round on the torus itself, which is under the closed form with no
+/// notch by no more than the notch's own cylinder and 1 mm3, room for what the round along the notch's
+/// arc takes.
+#[test]
+fn a_notched_half_torus_s_twin_rounds_past_the_rim_s_seam() {
+    let torus = with_cx(|cx| {
+        scx_make::torus(
+            &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            mm(30.0),
+            mm(8.0),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let half = cut(
+        &torus,
+        &crate::sc::block([-39.0, -39.0, -9.0], [78.0, 78.0, 9.0]),
+    );
+    let notched = cut(
+        &half,
+        &extrude_xy(circle([0.0, 38.0], 0.7), vec![], 0.0, 3.0),
+    );
+    let twin = scx_bodyq::nurbs_twin(&notched, &[]).unwrap().body;
+    let notch = PI * 0.7 * 0.7 * 3.0;
+    let picks = [[-22.0, 0.0, 0.0], [-38.0, 0.0, 0.0], [0.0, 37.3, 0.0]];
+    let mut wrong = Vec::new();
+    for r in [0.6, 0.8, 1.0] {
+        let [on_torus, on_net] = [&notched, &twin].map(|b| {
+            round(b, &chain(b, &edges_at(b, &picks)), r).map(|made| {
+                sound(&format!("r {r}"), &made);
+                vol(&made)
+            })
+        });
+        match (on_torus, on_net) {
+            (Ok(v), Ok(n)) => {
+                let whole = rounded_half_torus(r);
+                assert!(
+                    v < whole && v > whole - notch - 1.0,
+                    "r {r}: {v}, no notch {whole}"
+                );
+                assert!((v - n).abs() < 1e-7 * v, "r {r}: {v}, its twin {n}");
+            }
+            (v, n) => wrong.push(format!("r {r}: {v:?}, its twin {n:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

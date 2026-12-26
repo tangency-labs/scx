@@ -118,6 +118,46 @@ point rims_round_nurbs
   pin {"area":2065.276341200806,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5614.330337321243}
   expect match
 
+point close_rims_chamfer
+  note Row PF8640: a closer cylinder, a deeper chamfer; the bands meet at only 8.3 to 12.0 deg along the mitre. truth=5339.460781 tol=2e-4: 5443.700267 less 104.239486 (D59 at every station, mitred; tests/data/chamfer_wrap/groove_mitre_truth.py, which gives rims_chamfer's 59.30340 too). The pin is 9.73 over: docs/12 equal-chamfer-distance-held-at-one-station.
+  mode sample
+  param blend chamfer
+  param jblend none
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 10.5
+  param rim_side both
+  param rims both
+  param rj 1.0
+  param rs 0.0
+  param s 1.4
+  param seam 0.0
+  pin {"area":1944.2018174581472,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5349.186890532853}
+  expect truth 5339.460781 tol 0.0002 bug equal-chamfer-distance-held-at-one-station
+
+point close_rims_chamfer_nurbs
+  note NURBS twin of close_rims_chamfer: Row PF8640: a closer cylinder, a deeper chamfer; the bands meet at only 8.3 to 12.0 deg along the mitre. truth=5339.460781 tol=2e-4: 5443.700267 less 104.239486 (D59 at every station, mitred; tests/data/chamfer_wrap/groove_mitre_truth.py, which gives rims_chamfer's 59.30340 too). The pin is 28.33 over: docs/12 equal-chamfer-distance-held-at-one-station.
+  mode sample
+  param blend chamfer
+  param jblend none
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow default
+  param rc 10.5
+  param rim_side both
+  param rims both
+  param rj 1.0
+  param rs 0.0
+  param s 1.4
+  param seam 0.0
+  pin {"area":1950.594965472769,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5367.7883510042375}
+  expect truth 5339.460781 tol 0.0002 bug equal-chamfer-distance-held-at-one-station
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
+  equivalence required the shape exists on either input: scx builds both within 5e-5 mm3 of the derived 5339.460781; the pin's move 18.60 mm3 apart, both over it
+
 point flat_faces_chamfer
   note Only the arcs on the flat faces chamfered 1. truth=5589.15429 tol=3e-5 (D59 held at every station; derived, PF5934). The pin takes one station, at each edge's parametric middle (1.20 over): docs/12 equal-chamfer-distance-held-at-one-station.
   mode sample

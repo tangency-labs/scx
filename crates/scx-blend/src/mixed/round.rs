@@ -354,6 +354,7 @@ fn traced_at(
         t,
         rate: [(g22 * r1 - g12 * r2) / det, (g11 * r2 - g12 * r1) / det],
         s: 0.0,
+        stands: [0.0, g(p).abs()],
     })
 }
 
@@ -419,8 +420,8 @@ impl Pair<2> for RoundWall<'_> {
         refine(self.s, self.g, guess, q, t, tol)
     }
 
-    fn gap(&self, x: [f64; 2], c: Point3) -> Result<f64, MixedError> {
-        Ok(at(self.s, x[0], x[1])?.distance(c).max((self.g)(c).abs()))
+    fn gap(&self, x: [f64; 2], c: Point3) -> Result<[f64; 2], MixedError> {
+        Ok([at(self.s, x[0], x[1])?.distance(c), (self.g)(c).abs()])
     }
 
     fn clip(&self, prev: &Station<2>, h: f64) -> Result<Option<(f64, [f64; 2])>, MixedError> {
@@ -436,7 +437,7 @@ impl Pair<2> for RoundWall<'_> {
 /// traced as the pin traces it (its two-point surface intersection's `TraceCurve`,
 /// [`scx_ssi::two_point::trace`]), the step clipped to the `v = 1` rail. The pieces are
 /// cubic Hermite in the round's parameters on the chord-length parameter, normalised to
-/// `[0, 1]`; also the largest span distance.
+/// `[0, 1]`; also what the trace is recorded within ([`two_point::Trace::gap`]).
 ///
 /// Each step tried charges one unit of `budget` and polls `stop` (PF1442).
 fn trace_pin(

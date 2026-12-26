@@ -15,7 +15,11 @@ fn saddle() -> Result<BrepSolid, String> {
     // Two biquadratic 3 by 3 nets sampled from z=xy and z=xy-0.75.
     // Each centre weight is 1.5. Unit perimeter weights keep the wall
     // boundaries straight while the rational interiors change.
-    let parsed = scx_p21::parse(include_str!("data/rational-saddle.step")).map_err(explain)?;
+    import(include_str!("data/rational-saddle.step"))
+}
+
+fn import(step: &str) -> Result<BrepSolid, String> {
+    let parsed = scx_p21::parse(step).map_err(explain)?;
     assert!(parsed.warnings.is_empty());
     let doc = Document::default();
     let mut plain = PlainCx::with_budget(10_000_000);
@@ -106,5 +110,84 @@ fn near_cap_foot_does_not_hide_the_closer_inside_wall() -> Result<(), String> {
     let distance = 1. - almost_on[1];
     assert!(range.lo <= distance && distance <= range.hi);
     assert!(range.lo < 0. && range.hi > 0.);
+    Ok(())
+}
+
+#[test]
+fn a_rational_cap_with_a_full_multiplicity_knot_keeps_the_inside_wall() -> Result<(), String> {
+    // Reuse the same 3 by 3 nets but make each cap degree one in
+    // u with two spans. The perimeter still traces the same lines.
+    let step = include_str!("data/rational-saddle.step")
+        .replace("B_SPLINE_SURFACE(2,2,", "B_SPLINE_SURFACE(1,2,")
+        .replace(
+            "B_SPLINE_SURFACE_WITH_KNOTS((3,3),(3,3),(0.,1.),",
+            "B_SPLINE_SURFACE_WITH_KNOTS((2,1,2),(3,3),(0.,0.5,1.),",
+        );
+    assert_eq!(step.matches("B_SPLINE_SURFACE(1,2,").count(), 2);
+    let solid = import(&step)?;
+    // In the closed 1/32 ball, z >= x on the top net and
+    // z <= x + 2(y - 1) - 3/4 on the bottom net exclude both
+    // caps by their control points. The nearest wall is y=1.
+    let p = [1.5, 1.03125, 1.25];
+    let mut work = Budget::new(50_000);
+    let stop = Stop::new();
+    let d = solid.query(p, &mut work, &stop).map_err(explain)?;
+    assert_eq!(d.to_bits(), (-0.03125_f64).to_bits());
+    assert_eq!(
+        solid.query(p, &mut Budget::new(work.used() - 1), &stop),
+        Err(scx_field::Error::Limit)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_continuous_sweep_can_pass_inside_the_global_box() -> Result<(), String> {
+    use scx_hybrid::sweep::{BallSweep, Separation};
+    use scx_num::{units::Length, vector3d::Point3};
+    let solid = saddle()?;
+    let stop = Stop::new();
+    let sweep = |x0, x1, z| {
+        BallSweep::new(
+            Point3::new(x0, 1.5, z),
+            Point3::new(x1, 1.5, z),
+            Length::from_mm(0.0625),
+        )
+        .map_err(explain)
+    };
+    // Both endpoints outside. The top at y=1.5 reaches z=3 at x=2.
+    // The enclosing body box extends up to z=4.
+    let mut work = Budget::unlimited();
+    let clear = sweep(0.75, 2.25, 3.25)?;
+    assert_eq!(
+        clear
+            .against_brep(&solid, &mut work, &stop)
+            .map_err(explain)?,
+        Separation::Separated
+    );
+    let used = work.used();
+    assert_eq!(
+        clear.against_brep(&solid, &mut Budget::new(used - 1), &stop),
+        Err(scx_field::Error::Limit)
+    );
+    assert_eq!(
+        clear.against_brep(&solid, &mut Budget::new(used), &stop),
+        Ok(Separation::Separated)
+    );
+    // The same endpoints in XY also span material at z=1.875.
+    for z in [1.875, 3.] {
+        assert!(matches!(
+            sweep(2.25, 0.75, z)?.against_brep(&solid, &mut work, &stop),
+            Ok(Separation::Unresolved(_))
+        ));
+    }
+    assert_eq!(
+        sweep(1.4, 1.6, 1.875)?.against_brep(&solid, &mut work, &stop),
+        Ok(Separation::NoExteriorAnchor)
+    );
+    stop.set();
+    assert_eq!(
+        clear.against_brep(&solid, &mut work, &stop),
+        Err(scx_field::Error::Cancelled)
+    );
     Ok(())
 }
