@@ -325,8 +325,16 @@ distance to the rim image can use it as the cap to bracket D. Otherwise
 an unchanged cap need not be attained. An improved upper bound comes
 with a UV proved inside the trim. The pcurve image and the separate 3D
 edges can disagree within the model's recorded accuracy. Sign and any
-allowance for edge accuracy remain separate calculations. The scalar field adapter does
-not consume this bracket.
+allowance for edge accuracy remain separate calculations. The scalar
+field adapter does not consume this bracket.
+
+The query returns a bracket or a typed error. A negative cap gives
+`BodyqRefusal::NegativeCap`. Zero is valid and gives [0, 0] on a supported
+face. `BodyqUnsupported::TrimmedSpline` names the face and the first
+condition that prevents the search. For example, a degree above seven,
+a periodic axis and a trim cover outside the knot domain have separate
+reasons. `OutsideDomain` refers to the conservative cover. The trim
+itself need not reach every point in that box.
 
 Start with every knot span pair. Discard cells proved outside the trim
 and cells whose lower bound meets or exceeds the incumbent. Order the
@@ -347,11 +355,14 @@ Otherwise the queue can spend its entire budget approaching a hole from
 the discarded side while ignoring a nearby retained point. All these
 probes affect only the upper bound.
 
-Every unvisited candidate remains covered by a queued cell. On a stalled
-split, at depth 32 or with fewer than four visits left of 8192, retain
-the least queued lower bound capped at the incumbent. The interval may
-then exceed the requested tolerance. Caller cancellation and budget
-exhaustion propagate as errors.
+Every unvisited candidate remains covered by a queued cell. The
+`termination` field reports `Converged` for an empty queue or when the
+outward width meets the requested tolerance. Otherwise the search retains
+the least queued lower bound capped at the incumbent. It reports
+`DepthLimit` at depth 32, `CellLimit` with fewer than four visits left of
+8192 or `Stalled` if the next split has no representable interior midpoint.
+These intervals can exceed the requested width. Caller cancellation and
+budget exhaustion propagate as errors.
 
 For S = (x, y, (2x − 1)²) on the unit square and p = (61/128, 1/2, 89/128)
 write F* for F at (7/8, 1/2). Then
@@ -371,10 +382,10 @@ centre followed by the first 127 Halton pairs (bases 2, 3) in the cover.
 Keep the first eight UVs classified inside with a unit normal available,
 taking the span above a knot. Offset each surface point ±0.01 mm along
 that normal. With cap 1 mm, tolerance 1e−6 mm and a million units per
-query, 176 of 240 probes on 15 faces returned a retained witness within
-the requested width. Of those, 144 involved full-multiplicity rational
-knots. The remaining 64 probes on four faces including the degree (7, 2)
-face were unsupported. The median and maximum work over the 176 answers
+query, 176 of 240 probes on 15 faces returned `Converged` with a retained
+witness. Of those, 144 involved full-multiplicity rational knots. All 64
+remaining probes reported `OutsideDomain` on four faces, including the
+degree (7, 2) face. The median and maximum work over the 176 answers
 were 2078 and 4794 units. The nearest distance to the entire independently
 imported skin in Open CASCADE lay in each returned bracket and differed
 from 0.01 mm by less than 5.60e−13 mm. The whole-skin comparison checks

@@ -63,7 +63,7 @@ fn a_trim_past_an_open_end_needs_more_than_the_natural_spans() {
     let uv = scx_num::vector2d::Point2::new(end.midpoint(1.), 0.5);
     assert_eq!(face.contains_uv(uv), Some(UvSide::Inside));
     let p = face.surface().point(uv);
-    assert!(
+    assert_eq!(
         trimmed_spline_distance(
             face,
             p,
@@ -71,9 +71,11 @@ fn a_trim_past_an_open_end_needs_more_than_the_natural_spans() {
             Length::from_mm(1e-6),
             &mut Budget::unlimited(),
             &Stop::new()
-        )
-        .unwrap()
-        .is_none()
+        ),
+        Err(BodyqError::Unsupported(BodyqUnsupported::TrimmedSpline {
+            face: id,
+            reason: Reason::OutsideDomain,
+        }))
     );
     assert!(
         !excludes_interior_minimum(
@@ -310,7 +312,80 @@ fn bracket(body: &Brep, p: Point3, cap: f64, tol: f64) -> TrimmedSplineDistance 
         &Stop::new(),
     )
     .unwrap()
-    .unwrap()
+}
+
+#[test]
+fn a_negative_cap_is_refused_and_zero_is_a_valid_bound() {
+    let body = sheet(&saddle(), None);
+    let face = body.faces().next().unwrap();
+    let mut work = Budget::unlimited();
+    let stop = Stop::new();
+    let cap = Length::from_mm(-0.5);
+    let p = Point3::ORIGIN;
+    let err =
+        trimmed_spline_distance(face, p, cap, Length::from_mm(1e-6), &mut work, &stop).unwrap_err();
+    assert_eq!(err, BodyqError::Refused(BodyqRefusal::NegativeCap));
+    assert_eq!(err.name(), "negative_cap");
+    assert!(!excludes_interior_minimum(face, p, cap, &mut work, &stop).unwrap());
+    let result = bracket(&body, p, 0., 1e-6);
+    assert_eq!(result.distance.lower(), 0.);
+    assert_eq!(result.distance.upper(), 0.);
+    assert_eq!(result.witness, None);
+    assert_eq!(result.termination, SplineDistanceTermination::Converged);
+}
+
+#[test]
+fn degree_and_period_are_distinct_unsupported_faces() {
+    let check = |s: &NurbsSurface<3>, reason| {
+        let body = sheet(s, None);
+        let face = body.faces().next().unwrap();
+        let mut work = Budget::unlimited();
+        let stop = Stop::new();
+        let cap = Length::from_mm(1.);
+        let p = Point3::ORIGIN;
+        let err = trimmed_spline_distance(face, p, cap, Length::from_mm(1e-6), &mut work, &stop)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            BodyqError::Unsupported(BodyqUnsupported::TrimmedSpline {
+                face: face.id(),
+                reason
+            })
+        );
+        assert!(!excludes_interior_minimum(face, p, cap, &mut work, &stop).unwrap());
+    };
+    let u = KnotVector::new(8, [vec![0.; 9], vec![1.; 9]].concat()).unwrap();
+    let v = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+    let points = (0..=8)
+        .flat_map(|i| [0., 1.].map(|y| [f64::from(i) / 8., y, 0.]))
+        .collect();
+    let high = NurbsSurface::new(u, v.clone(), Net::new(9, 2, points).unwrap(), None).unwrap();
+    check(&high, Reason::Degree);
+
+    let u = KnotVector::new(1, vec![0., 0., 1., 2., 3., 3.]).unwrap();
+    let points = [(0., 0.), (1., 0.), (0., 1.), (0., 0.)]
+        .into_iter()
+        .flat_map(|(x, y)| [0., 1.].map(|z| [x, y, z]))
+        .collect();
+    let periodic = NurbsSurface::new(u, v, Net::new(4, 2, points).unwrap(), None)
+        .unwrap()
+        .with_period(U)
+        .unwrap();
+    check(&periodic, Reason::Periodic);
+}
+
+#[test]
+fn subdivision_stalls_when_the_u_interval_has_no_midpoint() {
+    // At 2^30 the unit interval runs out of binary64 midpoints at depth 22.
+    let a = 1_073_741_824.;
+    let u = KnotVector::new(1, vec![a, a, a + 1., a + 1.]).unwrap();
+    let v = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+    let ps = vec![[0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 1., 0.]];
+    let s = NurbsSurface::new(u, v, Net::new(2, 2, ps).unwrap(), None).unwrap();
+    let p = Point3::new(1. / 3., 0.5, 0.125);
+    let result = bracket(&sheet(&s, None), p, 0.5, 1e-30);
+    assert_eq!(result.termination, SplineDistanceTermination::Stalled);
+    assert!(result.distance.lower() <= 0.125 && 0.125 <= result.distance.upper());
 }
 
 #[test]
@@ -343,14 +418,15 @@ fn the_closer_untrimmed_foot_yields_to_a_retained_local_minimum() {
         )
     };
     let mut work = Budget::unlimited();
-    let result = ask(&mut work).unwrap().unwrap();
+    let result = ask(&mut work).unwrap();
+    assert_eq!(result.termination, SplineDistanceTermination::Converged);
     let uv = result.witness.unwrap();
     assert!(uv.x > 0.75);
     assert_eq!(face.contains_uv(uv), Some(UvSide::Inside));
     let d = result.distance;
     assert!(d.lower() <= expected && expected <= d.upper());
     assert!(d.width() <= tol);
-    assert_eq!(ask(&mut Budget::new(work.used())).unwrap(), Some(result));
+    assert_eq!(ask(&mut Budget::new(work.used())).unwrap(), result);
     assert!(matches!(
         ask(&mut Budget::new(work.used() - 1)),
         Err(BodyqError::Exhausted { .. })
@@ -364,6 +440,7 @@ fn the_closer_untrimmed_foot_yields_to_a_retained_local_minimum() {
     // A cap below the surviving minimum must not acquire a witness
     // from a midpoint or the closer foot in the hole.
     let small = bracket(&cut, p, 0.4, tol);
+    assert_eq!(small.termination, SplineDistanceTermination::Converged);
     assert_eq!(small.witness, None);
     assert_eq!(small.distance.lower(), 0.4);
     assert_eq!(small.distance.upper(), 0.4);
@@ -379,8 +456,10 @@ fn brackets_a_retained_crease_and_preserves_an_unresolved_lower_bound() {
         assert!(d.lower() <= 0.125 && 0.125 <= d.upper());
         assert!(result.witness.is_some());
         if tol == 1e-7 {
+            assert_eq!(result.termination, SplineDistanceTermination::Converged);
             assert!(d.width() <= tol);
         } else {
+            assert_eq!(result.termination, SplineDistanceTermination::DepthLimit);
             assert!(d.width() > tol);
         }
     }
@@ -398,6 +477,10 @@ fn minimum_on_a_hole_is_approached_from_the_retained_side() {
     let d = result.distance;
     assert!(d.lower() <= expected && expected <= d.upper());
     assert!(d.width() <= 1e-4);
+    let limited = bracket(&body, p, 0.5, 1e-12);
+    assert_eq!(limited.termination, SplineDistanceTermination::CellLimit);
+    assert!(limited.distance.lower() <= expected && expected <= limited.distance.upper());
+    assert!(limited.distance.width() > 1e-12);
     assert_eq!(
         body.faces()
             .next()

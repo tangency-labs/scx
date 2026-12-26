@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Exclude stationary feet in the retained interior of a trimmed face.
-use scx_brep::{CellSides, Face, UvSide};
+use scx_brep::{CellSides, Face, FaceId, UvSide};
 use scx_num::{
     budget::{Budget, Stop},
     extent2d::Extent2d,
@@ -12,11 +12,11 @@ use scx_nurbs_surface::ParamAxis::{U, V};
 use scx_surface::Surface;
 
 use crate::{
-    BodyqError,
+    BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported, SplineDistanceUnsupported as Reason,
     reach::{finite, finite_point},
 };
 mod distance;
-pub use distance::{TrimmedSplineDistance, trimmed_spline_distance};
+pub use distance::{SplineDistanceTermination, TrimmedSplineDistance, trimmed_spline_distance};
 #[cfg(test)]
 mod tests;
 
@@ -46,27 +46,20 @@ pub fn excludes_interior_minimum(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BodyqError> {
-    let Some((mut visit, cover)) = Search::begin(face, p, through, budget, stop)? else {
-        return Ok(false);
-    };
-    if let Surface::Sphere(s) = visit.surface {
-        if cover.min().y < 0. || cover.max().y > 1. || cover.min().x < -1. || cover.max().x > 2. {
-            return Ok(false);
-        }
-        return Ok(missing_pole(s, p, cover) || visit.check(cover, 0)?);
+    // The exclusion predicate treats an unsupported proof as inconclusive.
+    match Search::begin(face, p, through, budget, stop)
+        .and_then(|(mut visit, cover)| visit.excludes(p, cover))
+    {
+        Err(
+            BodyqError::Unsupported(BodyqUnsupported::TrimmedSpline { .. })
+            | BodyqError::Refused(BodyqRefusal::NegativeCap),
+        ) => Ok(false),
+        answer => answer,
     }
-    let Some(grid) = visit.grid(cover)? else {
-        return Ok(false);
-    };
-    for cell in grid.cells() {
-        let Some(cell) = cell else {
-            return Ok(false);
-        };
-        if !visit.check(cell, 0)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+}
+
+fn unsupported(face: FaceId, reason: Reason) -> BodyqError {
+    BodyqError::Unsupported(BodyqUnsupported::TrimmedSpline { face, reason })
 }
 
 struct Grid([Vec<f64>; 2]);
@@ -89,19 +82,22 @@ impl<'a> Search<'a> {
         through: Length,
         budget: &'a mut Budget,
         stop: &'a Stop,
-    ) -> Result<Option<(Self, Extent2d)>, BodyqError> {
+    ) -> Result<(Self, Extent2d), BodyqError> {
         stop.check()?;
         budget.charge(1)?;
         finite_point(p)?;
         let limit = finite(through.mm())?;
+        if limit < 0. {
+            return Err(BodyqError::Refused(BodyqRefusal::NegativeCap));
+        }
         let mut uses = 0;
         for _ in face.uses() {
             stop.check()?;
             budget.charge(1)?;
             uses += 1;
         }
-        if limit < 0. || uses == 0 {
-            return Ok(None);
+        if uses == 0 {
+            return Err(unsupported(face.id(), Reason::NoTrim));
         }
         // A finished trim may run beyond an open end within its recorded
         // accuracy. The natural knot spans do not cover that continuation.
@@ -109,11 +105,10 @@ impl<'a> Search<'a> {
             Surface::Nurbs(_) => face.net_reach(),
             _ => face.uv_cover(),
         };
-        let Some(cover) = cover else {
-            return Ok(None);
-        };
+        let cover = cover.ok_or_else(|| unsupported(face.id(), Reason::NoCover))?;
         let surface = face.surface();
         let visit = Self {
+            face: face.id(),
             surface,
             sides: face.cell_sides(),
             p: Vec3::from(p.to_array().map(Ivl::from)),
@@ -126,18 +121,22 @@ impl<'a> Search<'a> {
             stop,
         };
 
-        Ok(Some((visit, cover)))
+        Ok((visit, cover))
     }
 
-    fn grid(&mut self, cover: Extent2d) -> Result<Option<Grid>, BodyqError> {
+    fn grid(&mut self, cover: Extent2d) -> Result<Grid, BodyqError> {
+        let reject = |reason| unsupported(self.face, reason);
         let Surface::Nurbs(n) = self.surface else {
-            return Ok(None);
+            return Err(reject(Reason::NotSpline));
         };
         // Copies from periodic charts may carry their parent's
         // formula. Rounded knot positions need not be exact
         // joins of the two polynomials read on that formula.
-        if !core::ptr::eq(n.formula(), n.as_ref()) || !cover.is_contained_by(&n.domain(), 0.) {
-            return Ok(None);
+        if !core::ptr::eq(n.formula(), n.as_ref()) {
+            return Err(reject(Reason::CopiedChart));
+        }
+        if !cover.is_contained_by(&n.domain(), 0.) {
+            return Err(reject(Reason::OutsideDomain));
         }
         // Multiplicity p retains C0, sufficient for the one-sided
         // test below. At p + 1 even the values can differ.
@@ -147,12 +146,17 @@ impl<'a> Search<'a> {
             let kv = n.knot_vector(axis);
             // Stay within the degree-seven stack tables for
             // interval partials (scx-nurbs-surface::enclose).
-            if n.period(axis).is_some()
-                || !kv.is_clamped()
-                || kv.degree() > 7
-                || kv.knots().len() > MAX_CELLS
-            {
-                return Ok(None);
+            if n.period(axis).is_some() {
+                return Err(reject(Reason::Periodic));
+            }
+            if !kv.is_clamped() {
+                return Err(reject(Reason::Unclamped));
+            }
+            if kv.degree() > 7 {
+                return Err(reject(Reason::Degree));
+            }
+            if kv.knots().len() > MAX_CELLS {
+                return Err(reject(Reason::KnotLimit));
             }
             controls *= (kv.degree() + 1) as u64;
             for (t, mult) in kv.breakpoints() {
@@ -160,7 +164,7 @@ impl<'a> Search<'a> {
                 self.budget.charge(1)?;
                 if t > kv.domain().min() && t < kv.domain().max() {
                     if mult > kv.degree() {
-                        return Ok(None);
+                        return Err(reject(Reason::Discontinuous));
                     }
                     if mult == kv.degree() {
                         creases.push(t);
@@ -173,11 +177,33 @@ impl<'a> Search<'a> {
         // enclosure in units of a bicubic piece (16 controls).
         self.piece_work = (controls * controls).div_ceil(16 * 16);
         let [u, v] = axes;
-        if u.len() < 2 || v.len() < 2 || (u.len() - 1) * (v.len() - 1) > MAX_CELLS {
-            return Ok(None);
+        if u.len() < 2 || v.len() < 2 {
+            return Err(BodyqError::Defect(BodyqDefect::NoUvBox { face: self.face }));
+        }
+        if (u.len() - 1) * (v.len() - 1) > MAX_CELLS {
+            return Err(reject(Reason::GridLimit));
         }
 
-        Ok(Some(Grid([u, v])))
+        Ok(Grid([u, v]))
+    }
+
+    fn excludes(&mut self, p: Point3, cover: Extent2d) -> Result<bool, BodyqError> {
+        if let Surface::Sphere(s) = self.surface {
+            if cover.min().y < 0. || cover.max().y > 1. || cover.min().x < -1. || cover.max().x > 2.
+            {
+                return Ok(false);
+            }
+            return Ok(missing_pole(s, p, cover) || self.check(cover, 0)?);
+        }
+        for cell in self.grid(cover)?.cells() {
+            let Some(cell) = cell else {
+                return Ok(false);
+            };
+            if !self.check(cell, 0)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -199,6 +225,7 @@ fn missing_pole(s: &scx_surface::Sphere, p: Point3, cover: Extent2d) -> bool {
 }
 
 struct Search<'a> {
+    face: FaceId,
     surface: &'a Surface,
     sides: CellSides<'a>,
     p: Vec3<Ivl>,

@@ -4,7 +4,7 @@
 use core::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-use scx_brep::{Face, FaceId, UvSide};
+use scx_brep::{Face, UvSide};
 use scx_num::{
     budget::{Budget, Stop},
     extent2d::Extent2d,
@@ -16,7 +16,22 @@ use scx_num::{
 use scx_surface::Bracket;
 
 use super::{Search, quarters};
-use crate::{BodyqError, reach::positive};
+use crate::{BodyqDefect, BodyqError, reach::positive};
+
+/// Why the search returned its current bounds. All four outcomes enclose
+/// the capped distance, even if the requested width was not reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SplineDistanceTermination {
+    /// The bounds coincide or their outward width meets the tolerance.
+    Converged,
+    /// Visiting four children would exceed the 8192-cell limit.
+    CellLimit,
+    /// The cell with the lowest bound reached depth 32.
+    DepthLimit,
+    /// A midpoint is no longer strictly between the ends of its interval.
+    Stalled,
+}
 
 /// An enclosure of a capped distance on one trimmed spline.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -26,6 +41,8 @@ pub struct TrimmedSplineDistance {
     /// A UV proved inside the trim whose distance is at most the upper
     /// bound. Absent when the cap itself is still the upper bound.
     pub witness: Option<Point2>,
+    /// Whether the requested width was reached or what stopped refinement.
+    pub termination: SplineDistanceTermination,
 }
 
 /// Bracket the minimum distance from `p` to the closed UV trim of a
@@ -39,16 +56,16 @@ pub struct TrimmedSplineDistance {
 /// a trim check and outward point evaluation. No projection eliminates
 /// a cell. Every unresolved cell contributes to the lower bound.
 ///
-/// Inspect the bracket width. Stalled subdivision, missing enclosures,
-/// depth 32 or the 8192-cell cap may leave it wider than `tolerance`.
-/// Returns `None` for unsupported faces (including degree above seven,
-/// copied periodic charts, and trims extending outside the domain) or
-/// a negative cap.
+/// [`TrimmedSplineDistance::termination`] distinguishes convergence from
+/// a stalled split, depth 32 or the 8192-cell limit. These limits can
+/// leave a valid enclosure wider than `tolerance`.
 ///
 /// # Errors
 ///
-/// Nonfinite input, nonpositive tolerance, cancellation, exhaustion of
-/// the caller's budget or a surface evaluation error.
+/// A negative cap is refused ([`NegativeCap`](crate::BodyqRefusal::NegativeCap)).
+/// Unsupported faces report a [`SplineDistanceUnsupported`](crate::SplineDistanceUnsupported)
+/// reason and the face ID. Nonfinite input, nonpositive tolerance, cancellation,
+/// exhaustion of the caller's budget and surface evaluation errors also propagate.
 pub fn trimmed_spline_distance(
     face: Face<'_>,
     p: Point3,
@@ -56,53 +73,56 @@ pub fn trimmed_spline_distance(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<TrimmedSplineDistance>, BodyqError> {
+) -> Result<TrimmedSplineDistance, BodyqError> {
+    use SplineDistanceTermination::{CellLimit, Converged, DepthLimit, Stalled};
     let tolerance = positive(tolerance)?;
-    let Some((mut visit, cover)) = Search::begin(face, p, through, budget, stop)? else {
-        return Ok(None);
-    };
-    let Some(grid) = visit.grid(cover)? else {
-        return Ok(None);
-    };
+    let (mut visit, cover) = Search::begin(face, p, through, budget, stop)?;
+    let grid = visit.grid(cover)?;
     let mut search = Frontier {
         open: BinaryHeap::new(),
         witness: None,
         p,
-        face: face.id(),
         cover,
     };
     for cell in grid.cells() {
-        let Some(cell) = cell else { return Ok(None) };
+        let cell = cell.ok_or(BodyqError::Defect(BodyqDefect::NoUvBox {
+            face: visit.face,
+        }))?;
         search.enter(&mut visit, cell, 0)?;
     }
     // Before each pop every surviving point lies in a queued cell or
     // has distance at least the incumbent. Only split if we can visit
     // all four children. Otherwise retain the parent's lower bound.
-    let lower = loop {
+    let (lower, termination) = loop {
         visit.stop.check()?;
         let Some(first) = search.open.pop() else {
-            break visit.limit;
+            break (visit.limit, Converged);
         };
         let lower = first.lower.min(visit.limit);
-        if (Ivl::from(visit.limit) - Ivl::from(lower)).hi <= tolerance
-            || first.depth == 32
-            || visit.left < 4
-        {
-            break lower;
+        if (Ivl::from(visit.limit) - Ivl::from(lower)).hi <= tolerance {
+            break (lower, Converged);
+        }
+        if first.depth == 32 {
+            break (lower, DepthLimit);
+        }
+        if visit.left < 4 {
+            break (lower, CellLimit);
         }
         let Some(children) = quarters(first.cell) else {
-            break lower;
+            break (lower, Stalled);
         };
         for cell in children {
             search.enter(&mut visit, cell, first.depth + 1)?;
         }
     };
-    Ok(
-        Bracket::new(lower, visit.limit).map(|distance| TrimmedSplineDistance {
-            distance,
-            witness: search.witness,
-        }),
-    )
+    let distance = Bracket::new(lower, visit.limit).ok_or(BodyqError::Defect(
+        BodyqDefect::DistanceBracket { face: visit.face },
+    ))?;
+    Ok(TrimmedSplineDistance {
+        distance,
+        witness: search.witness,
+        termination,
+    })
 }
 
 struct Pending {
@@ -137,7 +157,6 @@ struct Frontier {
     open: BinaryHeap<Pending>,
     witness: Option<Point2>,
     p: Point3,
-    face: FaceId,
     cover: Extent2d,
 }
 
@@ -211,7 +230,7 @@ impl Frontier {
             && let Some(uv) = visit
                 .surface
                 .point_near(self.p, m, visit.budget, visit.stop)
-                .map_err(|e| BodyqError::of_surface(e, self.face))?
+                .map_err(|e| BodyqError::of_surface(e, visit.face))?
             && cell.contains_point(uv, 0.)
             && uv != m
         {
