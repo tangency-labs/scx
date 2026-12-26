@@ -872,6 +872,14 @@ pub enum InsertError {
         /// Why.
         cause: scx_local::LocalError,
     },
+    /// A face on both sides of a sharp edge asked was not parted for the blend, or not made one
+    /// again after it (row `PF9583`, `crate::one_face`).
+    OneFace {
+        /// The face.
+        face: FaceId,
+        /// Why.
+        cause: crate::one_face::OneFaceError,
+    },
     /// A cylinder's or cone's seam the blend's band ran across was not cut across the hole the band
     /// left (row `PF2138`, [`scx_brep::seam::cut_across_holes`]: the pin's `seams_back`).
     SeamAcross {
@@ -1708,6 +1716,7 @@ impl InsertError {
             | Self::FaceUsedUp { cause, .. } => cause.kind(),
             Self::Kept { cause, .. } | Self::WholeRim { cause, .. } => cause.kind(),
             Self::SplitBack { cause, .. } => cause.kind(),
+            Self::OneFace { cause, .. } => cause.kind(),
             Self::Flatten { cause, .. }
             | Self::Fans { cause, .. }
             | Self::RimRemoval { cause, .. }
@@ -1750,6 +1759,7 @@ impl InsertError {
             Self::FaceUsedUp { .. } => "blend_face_used_up",
             Self::KeptEdge { .. } => "blend_kept_edge",
             Self::SplitBack { .. } => "blend_split_back",
+            Self::OneFace { .. } => "blend_one_face",
             Self::Flatten { .. } => "blend_flatten",
             Self::Fans { .. } => "blend_fans",
             Self::RimTopology { .. } => "blend_rim_topology",
@@ -2152,6 +2162,9 @@ impl fmt::Display for InsertError {
                     f,
                     "a feature in a round's band is not kept: {cause} (row PT202)"
                 )
+            }
+            Self::OneFace { cause, .. } => {
+                write!(f, "one face is on both sides of a sharp edge: {cause}")
             }
             Self::SplitBack { cause, .. } => {
                 write!(
@@ -2756,6 +2769,15 @@ fn blend_run_whole(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // a face on both sides of a sharp edge asked, parted in two for the blend and one again
+    // after (row `PF9583`); before every other step, so that each reads the edges and faces it
+    // blends
+    if body.resolution() == cx.doc.resolution()
+        && let Some(parted) = crate::one_face::part(body, asks, opts, cx)?
+    {
+        let made = blend_run_whole(&parted.body, &parted.asks, &parted.opts, cx)?;
+        return crate::one_face::whole(parted, made, cx);
+    }
     if let [ask] = asks
         && ask.edges.len() > 1
         && body.resolution() == cx.doc.resolution()
@@ -37632,6 +37654,7 @@ impl scx_brep::Located for InsertError {
                 [face.loci(), cause.loci()].concat()
             }
             Self::SplitBack { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::OneFace { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::Flatten { vertex, cause } | Self::Fans { vertex, cause } => {
                 [vertex.loci(), cause.loci()].concat()
             }
@@ -37833,6 +37856,7 @@ impl InsertError {
             | Self::CappedFoot { face, .. }
             | Self::WholeRim { face, .. }
             | Self::SplitBack { face, .. }
+            | Self::OneFace { face, .. }
             | Self::SeamAcross { face, .. }
             | Self::BandSample { face, .. }
             | Self::RimRemoval { face, .. }
