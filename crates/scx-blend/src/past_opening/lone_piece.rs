@@ -43,7 +43,7 @@ use scx_surface::Surface;
 
 use super::{
     Columns, FIND, MARGIN, Made, Meter, Opened, PastOpening, Quadric, Support, alike, built,
-    columns, constant, end_onward, faces_at, faces_of, opened_at, plan_over_at, support,
+    columns, constant, end_onward, faces_at, faces_of, opened_at, plan_over_at, slot::Slot, support,
 };
 use crate::carry_on::{stopped, stops};
 use crate::insert::{Blended, InsertError};
@@ -142,7 +142,7 @@ pub(crate) struct LoneEnd {
 /// resolution, a millionth of the `span` the places lie over (a direction read off a short piece
 /// of an edge is no better), and the rounding of coordinates as far out as `at`. Not a share of
 /// the whole body's size, which a solid far off would raise past the opening itself.
-fn allowance(body: &Brep, at: Point3, span: f64, cx: &Cx<'_>) -> f64 {
+pub(super) fn allowance(body: &Brep, at: Point3, span: f64, cx: &Cx<'_>) -> f64 {
     let zone = cx.doc.resolution().zone().max(body.resolution().zone());
     zone.mm().max(FIND * span) + super::ROUNDING * at.to_vec().length()
 }
@@ -241,7 +241,7 @@ impl Notch {
 
 /// One of an edge's two faces cut square to it.
 #[derive(Debug, Clone, Copy)]
-enum Side {
+pub(super) enum Side {
     /// A line from the edge: its outward normal.
     Flat(Vec3),
     /// A circle: its centre from the edge, its radius, and 1 where the outward normal points
@@ -251,7 +251,7 @@ enum Side {
 
 impl Side {
     /// `q` as this side's cut; `None` for one that is no line or circle all along `e`.
-    fn of(q: &Quadric, e: Vec3, at: Point3, out: Vec3) -> Option<Self> {
+    pub(super) fn of(q: &Quadric, e: Vec3, at: Point3, out: Vec3) -> Option<Self> {
         match *q {
             Quadric::Plane { .. } => Some(Self::Flat(out)),
             Quadric::Cone {
@@ -317,7 +317,12 @@ fn ball(sides: &[Side; 2], e: Vec3, r: f64, bend: Bend) -> Option<Vec3> {
 /// The corners of a polygon that holds the section of the blend of `size` (its `reach`) along
 /// `e`: the edge, the rails, and on a curved side the point where its tangents at the edge and at
 /// the rail meet. `None` where the section is not read.
-fn about(sides: &[Side; 2], e: Vec3, (size, reach): (&Size, f64), bend: Bend) -> Option<Vec<Vec3>> {
+pub(super) fn about(
+    sides: &[Side; 2],
+    e: Vec3,
+    (size, reach): (&Size, f64),
+    bend: Bend,
+) -> Option<Vec<Vec3>> {
     let rails: [Vec3; 2] = if matches!(size, Size::Radius(_)) {
         let q = ball(sides, e, reach, bend)?;
         [sides[0].foot(q)?, sides[1].foot(q)?]
@@ -410,7 +415,7 @@ pub(crate) struct Forms {
 
 impl Forms {
     /// Whether the face is a spline one.
-    fn is_net(body: &Brep, f: FaceId) -> bool {
+    pub(super) fn is_net(body: &Brep, f: FaceId) -> bool {
         matches!(body.face(f).map(Face::surface), Some(Surface::Nurbs(_)))
     }
 
@@ -437,7 +442,7 @@ impl Forms {
     }
 
     /// The face as a plane, cylinder or cone.
-    fn quadric(
+    pub(super) fn quadric(
         &mut self,
         body: &Brep,
         f: FaceId,
@@ -1302,7 +1307,9 @@ fn rim_height(
     .then_some(h0)
 }
 
-/// The blend of `asks` that ends at `ends` ([`lone_ends`]) as the module says.
+/// The blend of `asks` that ends at `ends` ([`lone_ends`]) as the module says, and runs across
+/// `slots` ([`super::slot::slots`]). `None` where there is no such end and something stands in every
+/// slot: the ordinary blend is the answer, chosen before any was made.
 ///
 /// # Errors
 ///
@@ -1311,14 +1318,15 @@ pub(crate) fn beside_openings(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
-    (ends, mut forms): (Vec<LoneEnd>, Forms),
+    (ends, slots, mut forms): (Vec<LoneEnd>, Vec<Slot>, Forms),
     spent: u64,
     cx: &mut Cx<'_>,
-) -> Result<Blended, InsertError> {
-    let Some(first) = ends.first() else {
-        return Err(InsertError::Stopped);
+) -> Result<Option<Blended>, InsertError> {
+    let first = ends.first().map(|l| (l.edge, l.wall, l.v));
+    let Some((edge, wall, vertex)) = first.or_else(|| slots.first().map(|s| (s.edge, s.wall, s.v)))
+    else {
+        return Ok(None);
     };
-    let (edge, wall) = (first.edge, first.wall);
     let refuse = |why| InsertError::BesideOpening { edge, wall, why };
     // spline faces about the openings on the surfaces they are proved to be: the edges' own, the
     // walls and what the walls meet
@@ -1326,8 +1334,11 @@ pub(crate) fn beside_openings(
         .iter()
         .flat_map(|l| faces_of(body, l.edge).into_iter().chain([l.wall]))
         .collect();
-    for l in &ends {
-        let rim = body.face(l.wall).into_iter().flat_map(Face::loops);
+    let of_slots = slots.iter().flat_map(|s| s.faces().iter().copied());
+    about.extend(slots.iter().flat_map(|s| faces_of(body, s.edge)));
+    about.extend(of_slots.clone());
+    for wall in ends.iter().map(|l| l.wall).chain(of_slots) {
+        let rim = body.face(wall).into_iter().flat_map(Face::loops);
         let rim = rim.flat_map(scx_brep::Loop::uses).map(|u| u.edge().id());
         about.extend(rim.flat_map(|e| faces_of(body, e)));
     }
@@ -1347,11 +1358,10 @@ pub(crate) fn beside_openings(
         .filter_map(|(f, s)| Some((*f, s.clone()?)))
         .collect();
     if with.is_empty() {
-        return on_quadrics(body, asks, opts, &ends, &mut meter, cx)?
+        return on_quadrics(body, asks, opts, (&ends, &slots), &mut meter, cx)?
             .map_err(|(edge, wall, why)| InsertError::BesideOpening { edge, wall, why });
     }
     let tol = cx.doc.resolution().approx().mm();
-    let vertex = first.v;
     let flat = meter.run(
         cx,
         |cx| crate::flat::flatten(body, &with, tol, cx),
@@ -1367,8 +1377,9 @@ pub(crate) fn beside_openings(
             return Err(InsertError::Flatten { vertex, cause });
         }
     };
-    let made = on_quadrics(&flat, asks, opts, &ends, &mut meter, cx)?
+    let made = on_quadrics(&flat, asks, opts, (&ends, &slots), &mut meter, cx)?
         .map_err(|(edge, wall, why)| InsertError::BesideOpening { edge, wall, why })?;
+    let Some(made) = made else { return Ok(None) };
     let Blended {
         done,
         made,
@@ -1376,11 +1387,11 @@ pub(crate) fn beside_openings(
     } = made;
     let corners = crate::made_corner::traced(corners, &first);
     let changes = first.then(done.changes, &done.body, |o| o);
-    Ok(Blended::new(
+    Ok(Some(Blended::new(
         Done::new(done.body, changes, done.report),
         made,
         corners,
-    ))
+    )))
 }
 
 /// Sets that the opening of `wall` is filled by edges of this `bend`; `false`, and nothing set,
@@ -1448,19 +1459,35 @@ fn own_pieces(changes: &mut Changes, out: &Brep, body: &Brep, ends: &[LoneEnd]) 
 }
 
 /// [`beside_openings`] on a body whose faces about the openings are planes, cylinders and cones;
-/// the inner error, the end that is not built and why.
+/// `None` as there; the inner error, the end that is not built and why.
 #[allow(clippy::type_complexity)]
 fn on_quadrics(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
-    ends: &[LoneEnd],
+    (ends, slots): (&[LoneEnd], &[Slot]),
     meter: &mut Meter,
     cx: &mut Cx<'_>,
-) -> Result<Result<Blended, (EdgeId, FaceId, BesideWhy)>, InsertError> {
+) -> Result<Result<Option<Blended>, (EdgeId, FaceId, BesideWhy)>, InsertError> {
     let mark = cx.scratch.owed_mark();
-    let Some(first) = ends.first() else {
-        return Err(InsertError::Stopped);
+    // the slots both of whose pieces are picked, but one in which something stands: there each
+    // piece ends on its wall
+    // perf: PF7443: per such slot, a prism, its cuts and two Booleans before the blend
+    let mut run_on: Vec<(PastOpening, super::Column)> = Vec::with_capacity(slots.len());
+    for s in slots {
+        let Some(plan) = s.plan(body) else {
+            return Ok(Err((s.edge, s.wall, BesideWhy::NotBuilt)));
+        };
+        match columns(body, core::slice::from_ref(&plan), true, meter, cx)? {
+            Columns::Made(c) => run_on.extend(c.into_iter().map(|c| (plan.clone(), c))),
+            Columns::Inapplicable => {}
+            Columns::Failed => return Ok(Err((s.edge, s.wall, BesideWhy::NotBuilt))),
+        }
+    }
+    let lone = ends.first().map(|l| (l.edge, l.wall));
+    let slot = slots.first().filter(|_| !run_on.is_empty());
+    let Some((edge, wall)) = lone.or_else(|| slot.map(|s| (s.edge, s.wall))) else {
+        return Ok(Ok(None));
     };
     let ask_of = |e: EdgeId| asks.iter().find(|a| a.edges.contains(&e));
     let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
@@ -1537,7 +1564,7 @@ fn on_quadrics(
             Err(e) => meter.failed(e.kind(), || crate::insert::OverOpeningWhy::Plan(e), cx)?,
         };
         let Some(bend) = bend.filter(|b| bends_one_way(&mut bends, at.wall, *b)) else {
-            return Ok(Err((first.edge, at.wall, BesideWhy::MixedBends)));
+            return Ok(Err((edge, at.wall, BesideWhy::MixedBends)));
         };
         if planned(&plans, &[at.wall]) {
             continue;
@@ -1551,13 +1578,18 @@ fn on_quadrics(
             body, at, &walls, &across, reach, by, span, both, cx,
         ));
     }
-    let columns = match columns(body, &plans, true, meter, cx)? {
+    let mut columns = match columns(body, &plans, true, meter, cx)? {
         Columns::Made(c) => c,
         Columns::Inapplicable => {
-            return Ok(Err((first.edge, first.wall, BesideWhy::NotClear)));
+            return Ok(Err((edge, wall, BesideWhy::NotClear)));
         }
-        Columns::Failed => return Ok(Err((first.edge, first.wall, BesideWhy::NotBuilt))),
+        Columns::Failed => return Ok(Err((edge, wall, BesideWhy::NotBuilt))),
     };
+    for (plan, column) in run_on {
+        near = near.max(plan.tolerance);
+        plans.push(plan);
+        columns.push(column);
+    }
     let made = Made {
         picked: &picked,
         plans: &plans,
@@ -1573,9 +1605,9 @@ fn on_quadrics(
         Ok(done) => Ok(done
             .map(|mut d| {
                 own_pieces(&mut d.done.changes, &d.done.body, body, ends);
-                d
+                Some(d)
             })
-            .ok_or((first.edge, first.wall, BesideWhy::NotBuilt))),
+            .ok_or((edge, wall, BesideWhy::NotBuilt))),
         Err(InsertError::BesideOpening { edge, wall, why }) => Ok(Err((edge, wall, why))),
         Err(e) => Err(e),
     }

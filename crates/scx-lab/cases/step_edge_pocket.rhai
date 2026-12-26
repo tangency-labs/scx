@@ -21,6 +21,12 @@
 // Expected: the whole blend, less all of it straight over a hole's mouth, less what of it the
 // pin stands in.
 //
+// `feature` "slot" cuts a slot in the floor in place of the pocket, 2 a wide about y = 10, from
+// the step's wall to d off it, down to z = 2 (PF7443). Where r > d the round of both spans runs
+// across past the slot's far end, one face. Expected (one closed form for every r): the whole edge
+// rounded, less what of it stands over the slot, 2 a times the integral over u in [0, min(d, r)] of
+// r - sqrt(r^2 - (r - u)^2). With `spans` "one" the round stops square at the slot, y = 10 - a.
+//
 // `spans` "one" rounds the first span alone (PF7443): the round ends on the pocket's wall, and the
 // part of it that passes beside the pocket in one flat face through the pocket's axis, y = 10;
 // the other span stays sharp. It adds the integral over u in [0, r] (u off the step's wall) of
@@ -32,7 +38,7 @@ let a = param("a", 1.3, #{ min: 0.5, max: 4.0, unit: "mm" });
 let d = param("d", 1.0, #{ min: 0.0, max: 3.0, unit: "mm" });
 let r = param("r", 0.6, #{ min: 0.1, max: 4.0, unit: "mm" });
 let blend = choice("blend", "round", ["none", "round", "chamfer"]);
-let feature = choice("feature", "pocket", ["pocket", "hole", "bored pin"]);
+let feature = choice("feature", "pocket", ["pocket", "slot", "hole", "bored pin"]);
 let lean = param("lean", 90.0, #{ min: 40.0, max: 130.0, unit: "deg" });
 let off  = param("off", 1.25, #{ min: 0.5, max: 5.0, unit: "mm" });
 let high = param("high", 1.0, #{ min: 0.02, max: 5.0, unit: "mm" });
@@ -52,6 +58,8 @@ let body = subtract(block, step);
 let at = 8.0 + off;
 if feature == "pocket" {
     body = subtract(body, cylinder(frame([8.0 - d, 10.0, 2.0], up, across), a, 11.0));
+} else if feature == "slot" {
+    body = subtract(body, box(frame([8.0, 10.0 - a, 2.0], up, across), d, 2.0 * a, 11.0));
 } else if feature == "hole" {
     body = subtract(body, cylinder(frame([at, 10.0, -1.0], up, across), a, 7.0 + high));
 } else {
@@ -69,7 +77,11 @@ if feature == "pocket" && lean == 90.0 && a > d + 0.001 {
 show(body);
 
 if blend != "none" {
-    let foot = if feature == "pocket" && lean == 90.0 && spans == "one" {
+    let foot = if feature == "slot" && lean == 90.0 && spans == "both" {
+        edges_at([[8.0, 4.0, 6.0], [8.0, 16.0, 6.0]])
+    } else if feature == "slot" && lean == 90.0 {
+        edges_at([[8.0, 4.0, 6.0]])
+    } else if feature == "pocket" && lean == 90.0 && spans == "one" {
         edges_at([[8.0, 4.0, 6.0]])
     } else if feature == "pocket" && lean == 90.0 {
         between(face(step, "-x"), face(step, "-z"))
@@ -93,3 +105,4 @@ gate(#{ r: 1.0 });
 gate(#{ feature: "hole", a: 0.5, lean: 50.0, blend: "chamfer", r: 2.0 });
 gate(#{ feature: "bored pin", a: 0.6, lean: 110.0, off: 1.85, high: 0.05, r: 3.6 });
 gate(#{ r: 1.0, spans: "one" });
+gate(#{ feature: "slot", d: 0.5, r: 1.0 });

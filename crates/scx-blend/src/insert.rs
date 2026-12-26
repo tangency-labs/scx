@@ -5933,10 +5933,20 @@ fn blend_uncut(
     let before = cx.scratch.charged();
     let mut forms = crate::past_opening::lone_piece::Forms::default();
     let ends = crate::past_opening::lone_piece::lone_ends(body, asks, &mut forms, cx)?;
-    if !ends.is_empty() {
+    // two picked pieces of one edge parted by a slot the blend reaches past, under its floor or
+    // past its end: one blend with the slot cut through it, chosen likewise
+    // perf: PF7443: on two or more picks, the faces at their free ends; at two that face each
+    // other on flat walls, the forms of the faces about the slot; where the route is taken, the
+    // fill's Booleans, the blend on the filled part and the cut
+    let slots = crate::past_opening::slot::slots(body, asks, opts, &mut forms, cx)?;
+    if !(ends.is_empty() && slots.is_empty()) {
         let spent = cx.scratch.charged().saturating_sub(charged);
-        let at = (ends, forms);
-        return crate::past_opening::lone_piece::beside_openings(body, asks, opts, at, spent, cx);
+        let at = (ends, slots, forms);
+        let made =
+            crate::past_opening::lone_piece::beside_openings(body, asks, opts, at, spent, cx)?;
+        if let Some(made) = made {
+            return Ok(made);
+        }
     }
     // what the reading above charged, in the scratch already: the blend has the rest of the
     // operation's budget, and its report counts both

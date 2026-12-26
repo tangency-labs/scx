@@ -564,6 +564,7 @@ mod slanted_cut_flat_top;
 mod slanted_hole_pocket_rim;
 mod slight_turn_smooth_end;
 mod sliver_rim_spline_wall;
+mod slot_across_pieces;
 mod slot_beside_round;
 mod slot_by_wide_sheet;
 mod slot_in_revolved_body;

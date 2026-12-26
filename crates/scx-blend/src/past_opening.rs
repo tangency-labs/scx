@@ -71,6 +71,7 @@ pub(crate) mod lone_piece;
 pub(crate) mod past_bevel;
 pub(crate) mod past_face;
 mod shares;
+pub(crate) mod slot;
 
 /// How far the column reaches past the floor below and the end face above, and the support
 /// solids past the column, in radii of the round (the pin's `MARGIN`).

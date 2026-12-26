@@ -170866,3 +170866,46 @@ refuses (docs/12 `blend-of-one-piece-beside-an-opening-ends-square`).
 - Two neighbouring pieces across one bore in different sizes: measured at one body only (a bore of
   0.602 leaning 45 degrees, chamfers 2 and 1.5: refused, though each builds alone). Row PF9754 holds
   the rest.
+
+## PF7443 slice 3 as built (12-26): two pieces parted by a slot the blend reaches past
+
+Two picked pieces of one line or one circle, the same size and section, whose facing ends lie on
+two flat walls of one opening, are one blend where a line of it along the edge passes beside those
+walls: under the floor of a slot shallower than the blend, or past its end. One piece picked alone,
+or two asked in different sizes, stop at the slot (D161, D166, the coordinator's ruling of 12-26).
+
+- **Read before any blend** (`past_opening/slot.rs`). From one wall the reading walks over the
+  floors, each met in one straight edge of one direction, to the other wall. That gives the
+  opening as a prism: its section square to that direction, and where it ends along it (a flat
+  square to it, a face it comes out through, or half the blend's size past the blend, where the
+  filling stops). So square, leaning, turned and overhanging walls, stepped and hollow round
+  floors, blind slots, nicks and milled ends are read by one rule, beside a foot as at a top edge.
+  A flat face across from the floors, or leaning to the run, bounds the filling as a wall does, so
+  it does not matter where the slot ends. A round floor may be hollow or bulge up.
+- **A floor uneven under the blend**: one blend where any line of it passes under any part of the
+  opening's floors or behind such a face (each foot, each edge between two floors, the top of a
+  bulging one); two ends where it passes under none. Nothing in it is measured from one side.
+- **Through or blind is one rule, and differs from solidcore 0.71 on purpose** (D161). A cube of 20
+  with a corner cut 3 x 3, a box slot 3 x 1.5 right through it across one edge of the cut, both
+  edges chamfered 2.6, a hole of radius 1 clear of it: 7670.252044, the chamfer cut through by the
+  slot, and 67.5 more where the slot ends 5 in. solidcore 0.71 leaves the ear beside the slot
+  sharp, 7671.149852; its 0.70 gave 7670.252. Main had this one already.
+- **Built** by slice 2's route: filled, blended as one edge, cut again. Ends of slice 2 and openings
+  of PF8894 on the same blend are filled with it.
+- **Where the ordinary blend stays the answer**: every line of the blend meets both walls; something
+  stands in the slot (found by the filling's own Boolean, before the blend); the opening is not
+  such a prism (a hole through its floor within the blend's reach, a mouth already chamfered).
+- **Leaning walls.** Main and solidcore end each piece on the leaning wall down to the floor, then
+  square at the wall's foot: neither the walls' planes carried on nor one blend. There is no such
+  end now for two pieces picked alike; one piece alone ends on its wall's plane carried on (slice 2).
+- **A floor just over the blend's foot** (a round of 1 past a slot 0.999 deep): a square end there
+  closes on a triangle a thousandth high and 5e-7 wide, below the resolution, so main refuses it at
+  an edge (`geom_run_out`) and builds a faulted body at a foot. One blend has no end there.
+- **Free-form walls with promotion off** are refused by name (`BesideWhy::FreeForm`), as in slice 2:
+  the filling's planes may not be read from them. Main builds the two ends there.
+- **How near is near** in `parted_picks`, `plan` and `plan_over` was a millionth of the whole body's
+  size. A bite of radius 0.6 in a rim was refused (`RunsIntoUnpicked`) with a cube 1 km off, and the
+  round past the ring's pocket with one 6 km off. All three now read it off the opening
+  (`allowance`), as slice 2's ends do.
+- Not built: a law over two parted pieces (the lab refuses it before the kernel, and the kernel names
+  `LawChain`).
