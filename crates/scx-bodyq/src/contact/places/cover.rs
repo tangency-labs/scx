@@ -83,7 +83,7 @@ impl<'a> Rim<'a> {
 
     /// The parameter and the point of the foot of `p` on the whole line or circle, the parameter of
     /// a circle in the turn from the edge's start; `None` for another curve.
-    fn foot(&self, p: Point3) -> Option<(f64, Point3)> {
+    pub(super) fn foot(&self, p: Point3) -> Option<(f64, Point3)> {
         if let Curve::Circle(c) = self.curve {
             let q = c.frame().to_local(p);
             let t = fmath::atan2(q.y, q.x) * c.sense().sign();

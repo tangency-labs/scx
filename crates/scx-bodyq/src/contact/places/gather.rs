@@ -272,14 +272,13 @@ fn place(
     // a touch at an edge that lies in a face's or an area's own touch has its normal
     if tracks.is_empty() {
         tracks = bare;
-    } else if !bare.iter().all(|b| {
-        let tied = |t: &Track| b.tie.is_some() && b.tie == t.tie;
-        tracks.iter().any(tied)
-    }) {
-        // it may be nearest alone, where it is on those: any of their pairs may be
-        for t in &mut tracks {
-            t.tie = None;
-        }
+    } else {
+        // any other may be the only touch, and has no rate
+        bare.retain(|b| {
+            let tied = |t: &Track| t.sure && b.tie.is_some() && b.tie == t.tie;
+            !tracks.iter().any(tied)
+        });
+        tracks.append(&mut bare);
     }
     let spread = if !areas.is_empty() {
         areas.sort_unstable();
@@ -376,7 +375,7 @@ fn along(k: &Run, r: &Run, near: f64) -> Option<[f64; 2]> {
 
 impl Run {
     /// How long it is, on the longer of its curves.
-    fn length(&self) -> f64 {
+    pub(super) fn length(&self) -> f64 {
         self.a
             .length([self.from, self.to])
             .max(self.b.length([self.from, self.to]))

@@ -17,10 +17,11 @@ use scx_bodyq::{
     BodyqError, BodyqRefusal, ContactError, GapRate, NearestPlaces, Place, RateBracket, Run,
     SmallMotion, SomePlaces, Spread, closest_to_point, faces_contact, nearest_places, nurbs_twin,
 };
-use scx_brep::{Brep, Document, EdgeId, Entity, Face, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, Face, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -320,7 +321,8 @@ fn a_side_nearer_by_less_than_the_rounding_may_be_nearest_alone() {
                     let want = -off.signum() * sign;
                     for (r, want) in [(r.along, want), (r.against, -want)] {
                         assert!(r.lower() <= want && want <= r.upper(), "{want}: {r:?}");
-                        assert!((r.lower() + 1.0).abs() < 1e-6 && r.upper() < 1.0 + 1e-6);
+                        // (far out a direction over the 0.1 between them is read to 1e-6)
+                        assert!((r.lower() + 1.0).abs() < 1e-5 && r.upper() < 1.0 + 1e-5);
                     }
                 }
             }
@@ -394,6 +396,228 @@ fn a_corner_nearer_than_its_level_face_is_nearest_alone() {
                     );
                     assert!(r.lower() > -up - 1e-6 && r.upper() < up + 1e-6, "{r:?}");
                 }
+            }
+        }
+    }
+}
+
+/// The moves of the table: none, and three lengths along each axis.
+fn moves() -> Vec<Vec3> {
+    let mut all = vec![Vec3::ZERO];
+    for k in [10, 20, 30] {
+        let far = f64::from(1 << k);
+        all.extend([Vec3::X, Vec3::Y, Vec3::Z].map(|a| a * far));
+    }
+    all
+}
+
+/// What a mark is stored nearer by, 0 for not at all.
+const TABLE_BY: [f64; 9] = [0.0, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12, 1e-13];
+
+/// Checks the answer for `a` and `b`, nearest `gap` apart, and `m`, both ways and swapped. By `m`
+/// a mark nearer by `by` moves away at the rate `up`; at a `by` of 0 the gap closes both ways.
+/// `slack` is the rounding at the size of the coordinates.
+#[track_caller]
+fn check_mark(a: &Brep, b: &Brep, m: &SmallMotion, [gap, up, by, slack]: [f64; 4], case: &str) {
+    let holds = |lower: f64, upper: f64, want: f64| lower <= want && want <= upper;
+    for (x, y, sign) in [(a, b, 1.0), (b, a, -1.0)] {
+        let got = places(x, y, 0.001);
+        let g = got.gap();
+        assert!(
+            holds(g.lower(), g.upper(), gap),
+            "{case}: {gap} not in {g:?}"
+        );
+        assert!(g.width() <= 2.0 * by + slack, "{case}: {g:?}");
+        let of = |p: &Place| holds(p.gap.lower(), p.gap.upper(), gap);
+        assert!(got.nearest().any(of), "{case}: {:?}", got.places());
+        let r = got.rate(m).unwrap();
+        let wants = if by == 0.0 {
+            [-up, -up]
+        } else {
+            [up * sign, -up * sign]
+        };
+        for (r, want) in [(r.along, wants[0]), (r.against, wants[1])] {
+            // (the hand's own rates are exact: only the reach of the numbers read is let in)
+            assert!(
+                holds(r.lower() - 1e-12, r.upper() + 1e-12, want),
+                "{case}: {want}, {r:?}"
+            );
+            assert!(r.lower() >= -up - 1e-6 - slack, "{case}: {r:?}");
+            assert!(by > 0.0 || r.upper() <= -up + 1e-6 + slack, "{case}: {r:?}");
+        }
+    }
+}
+
+/// 1309V: the vertex where the rim of a pin closes, stored lower than the rim over a block. It is
+/// nearest alone wherever the two stand, however small the step is beside their coordinates; one
+/// stored on the rim leaves the tie as narrow as it is.
+#[test]
+fn a_closing_vertex_stored_nearer_is_nearest_alone_wherever_it_is() {
+    let doc = Document::default();
+    let mut told = 0;
+    for to in moves() {
+        let frame = |x: f64, y: f64, z: f64| {
+            Frame::new(Point3::new(x, y, z) + to, Vec3::Z, Vec3::X).unwrap()
+        };
+        let foot = Point3::new(5.0, 5.0, 7.0) + to;
+        let pin = cylinder(&frame(5.0, 5.0, 7.0), mm(2.0), mm(4.0), &doc)
+            .unwrap()
+            .body;
+        let tilt = SmallMotion::turned(-Vec3::Y, foot);
+        for (o, wide) in [(-2.0, 14.0), (0.0, 10.0)] {
+            let size = [mm(wide), mm(wide), mm(4.0)];
+            let a = block(&frame(o, o, 0.0), size, &doc).unwrap().body;
+            for want in TABLE_BY {
+                let rim = Point3::new(7.0, 5.0, 7.0) + to;
+                let b = lowered(&pin, rim, want);
+                let near = |p: &Point3| p.distance(rim) < 1e-5;
+                let low = b
+                    .vertices()
+                    .map(scx_brep::Vertex::point)
+                    .find(near)
+                    .unwrap();
+                // as the numbers have it: a step below their last digit is none
+                let by = foot.z - low.z;
+                told += usize::from(by > 0.0);
+                let slack = 1e-11 * (1.0 + to.length());
+                let case = format!("{to:?} {o} {want}");
+                check_mark(&a, &b, &tilt, [3.0 - by, 2.0, by, slack], &case);
+            }
+        }
+    }
+    // (moved along z the smallest steps are lost)
+    assert!(told > 130, "{told}");
+}
+
+/// `b` with the seam of its wall through `at` moved by `by` along x; its face and vertices stay.
+fn with_seam_moved(b: &Brep, at: Point3, by: f64) -> Option<Brep> {
+    let mut draft = b.edit();
+    for e in b.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape()
+            && curve.as_line().is_some()
+            && curve.point(interval.min()).to_vec().x == at.x
+        {
+            let map = Affine::translation(Vec3::new(by, 0.0, 0.0));
+            draft.edge_mut(e.id()).unwrap().shape = EdgeShape::Curve {
+                curve: curve.transformed(&map).unwrap().0,
+                interval: *interval,
+            };
+        }
+    }
+    draft.finish(&Document::default()).ok().map(|(b, _)| b)
+}
+
+/// The same of the seam of a pin in the middle of its bore: a seam stored nearer to the wall is
+/// nearest alone.
+#[test]
+fn a_seam_stored_nearer_is_nearest_alone_wherever_it_is() {
+    let doc = Document::default();
+    let mut told = 0;
+    for to in moves() {
+        let frame = Frame::new(Point3::ORIGIN + to, Vec3::Z, Vec3::X).unwrap();
+        let over = Frame::new(Point3::new(0.0, 0.0, -2.0) + to, Vec3::Z, Vec3::X).unwrap();
+        let pin = cylinder(&over, mm(2.0), mm(14.0), &doc).unwrap().body;
+        let x = SmallMotion::shifted(-Vec3::X);
+        for outline in [
+            [[-20.0, -20.0], [20.0, -20.0], [20.0, 20.0], [-20.0, 20.0]],
+            [[-6.0, -20.0], [9.0, -20.0], [9.0, 7.0], [-6.0, 7.0]],
+        ] {
+            let a = drawn(&frame, &outline, Some(5.0), 10.0);
+            for want in TABLE_BY {
+                let line = Point3::new(2.0, 0.0, 0.0) + to;
+                let Some(b) = with_seam_moved(&pin, line, want) else {
+                    continue;
+                };
+                let xs = b.edges().filter_map(|e| match e.shape() {
+                    EdgeShape::Curve { curve, .. } => {
+                        curve.as_line().map(|l| l.origin().x - line.x)
+                    }
+                    EdgeShape::Collapsed => None,
+                });
+                let by = xs.fold(0.0, f64::max);
+                told += usize::from(by > 0.0);
+                let slack = 1e-11 * (1.0 + to.length());
+                let case = format!("{to:?} {outline:?} {want}");
+                check_mark(&a, &b, &x, [3.0 - by, 1.0, by, slack], &case);
+            }
+        }
+    }
+    assert!(told > 60, "{told}");
+}
+
+/// 1309V: a corner of the upper block over an edge of the lower that ends short of it by less than
+/// the rounding. Their lines cross there, and the edges do not: it is no proved tie, and the
+/// answer holds the rate of the pairs that are there.
+#[test]
+fn a_crossing_beside_a_trim_is_no_proved_tie() {
+    let doc = Document::default();
+    let made = |o: [f64; 3], size: [f64; 3]| {
+        let f = Frame::new(Point3::from(o), Vec3::Z, Vec3::X).unwrap();
+        block(&f, size.map(mm), &doc).unwrap().body
+    };
+    // the upper overhangs the lower's end at y = 0 by a hair, or meets it: its pairs lie over
+    // y from 0 to 10, or a hair less
+    let b = made([0.0, 0.0, 7.0], [10.0, 10.0, 4.0]);
+    let turn = SmallMotion::turned(Vec3::X, Point3::new(5.0, 5.0, 7.0));
+    for short in [0.0, 1e-13, 1e-12, 1e-10, 1e-7] {
+        let a = made([2.0, short, 0.0], [6.0, 14.0, 4.0]);
+        for (x, y, swapped) in [(&a, &b, false), (&b, &a, true)] {
+            let got = places(x, y, 0.001);
+            let r = got.rate(&turn).unwrap();
+            // the turn closes the gap at the lower's end, and its opposite at the other
+            let (near, far) = if swapped {
+                (r.against, r.along)
+            } else {
+                (r.along, r.against)
+            };
+            for (r, want) in [(near, -5.0 + short), (far, -5.0)] {
+                assert!(r.lower() <= want && want <= r.upper(), "{short}: {r:?}");
+                assert!(r.lower() > -5.0 - 1e-6, "{short}: {r:?}");
+                assert!(short > 0.0 || r.upper() < -5.0 + 1e-6, "{r:?}");
+            }
+        }
+    }
+}
+
+/// A block whose edge touches the pin square to its axis, a hair round from the pin's seam. The
+/// edge is less than a touch from the seam as well, and has no normal in common with it there: that
+/// is no crossing. The rate is that of the wall, or refused where the seam may be the only touch.
+/// The same block pressed in is a crossing.
+#[test]
+fn an_edge_that_touches_beside_a_seam_does_not_cross() {
+    let doc = Document::default();
+    for f in frames() {
+        let pin = cylinder(&f, mm(2.0), mm(20.0), &doc).unwrap().body;
+        for turn in [0.0, 1e-6, 1e-5, 1e-4, 5e-4, -5e-4] {
+            let (s, c) = fmath::sin_cos(turn);
+            let (out, up) = (way(&f, c, s, 0.0), way(&f, 0.0, 0.0, 1.0));
+            let run = way(&f, -s, c, 0.0);
+            let block_in = |by: f64| {
+                let o = at(&f, 0.0, 0.0, 9.0) + out * (2.0 - by) - run * 10.0;
+                let f = Frame::new(o, out - up, run).unwrap();
+                block(&f, [20.0, 3.0, 3.0].map(mm), &doc).unwrap().body
+            };
+            let (on, inside) = (block_in(0.0), block_in(1e-3));
+            for flip in [false, true] {
+                let pair = |b| if flip { (b, &pin) } else { (&pin, b) };
+                let (x, y) = pair(&on);
+                let got = places(x, y, 0.0);
+                assert!(got.gap().lower() <= CLOSE, "{turn}: {:?}", got.gap());
+                let away = SmallMotion::shifted(if flip { -out } else { out });
+                match got.rate(&away) {
+                    Ok(r) => check_rate(r, 1.0, -1.0),
+                    Err(e) => assert!(
+                        matches!(e, BodyqError::Refused(BodyqRefusal::NoCommonNormal { .. })),
+                        "{turn}: {e:?}"
+                    ),
+                }
+                let (x, y) = pair(&inside);
+                assert!(matches!(
+                    ask(x, y, 0.0).0,
+                    Err(ContactError::Query(BodyqError::Refused(
+                        BodyqRefusal::Crossing { .. }
+                    )))
+                ));
             }
         }
     }
@@ -1111,9 +1335,20 @@ fn a_touch_has_the_rate_along_the_common_normal() {
         let got = places(&floor, &b.unwrap().body, 0.001);
         assert_eq!(got.places().len(), 1, "{:?}", got.places());
         assert!(matches!(&got.places()[0].spread, Spread::Area(_)));
-        check_rate(got.rate(&up).unwrap(), 1.0, -1.0);
         let turn = SmallMotion::turned(way(&f, 1.0, 0.0, 0.0), at(&f, 5.0, 5.0, 2.0));
-        check_tie(got.rate(&turn).unwrap(), k, -5.0, -5.0);
+        // the two have one outline, so their edges touch each other all round: where the numbers do
+        // not prove that the faces touch as well, an edge on an edge may be the only touch
+        if is_square(k) {
+            check_rate(got.rate(&up).unwrap(), 1.0, -1.0);
+            check_rate(got.rate(&turn).unwrap(), -5.0, -5.0);
+        } else {
+            for m in [up, turn] {
+                assert!(matches!(
+                    got.rate(&m),
+                    Err(BodyqError::Refused(BodyqRefusal::NoCommonNormal { .. }))
+                ));
+            }
+        }
     }
 }
 
@@ -1288,8 +1523,9 @@ fn faces_about_one_middle_are_nearest_all_over() {
         let cos = 2.0 / 5.0_f64.sqrt();
         let sin = 1.0 / 5.0_f64.sqrt();
         check_gap(&got.places()[0], 1.5 * cos);
-        check_tie(got.rate(&shift(0.0, 0.0, 1.0)).unwrap(), k, sin, -sin);
-        check_tie(got.rate(&shift(1.0, 0.0, 0.0)).unwrap(), k, -cos, -cos);
+        // (the seam of a cone is stored to a rounding in every frame, so it may be nearest alone)
+        check_tie(got.rate(&shift(0.0, 0.0, 1.0)).unwrap(), LEANS, sin, -sin);
+        check_tie(got.rate(&shift(1.0, 0.0, 0.0)).unwrap(), LEANS, -cos, -cos);
         // about the middle of the countersink's upper rim the apex, 2 below, moves farthest along
         // the normal
         let turn = SmallMotion::turned(way(&f, 0.0, 1.0, 0.0), at(&f, 0.0, 0.0, 3.0));

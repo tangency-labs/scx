@@ -150,6 +150,9 @@ pub(super) struct Track {
     pub(super) skew: f64,
     /// The tie its pairs are proved to be in, `None` where any one may be nearest alone.
     pub(super) tie: Option<Tied>,
+    /// Whether its pairs are proved to be there, on both trims. One that is not says nothing of a
+    /// tie others are proved to be in: it is in that, or it is no pair.
+    pub(super) sure: bool,
 }
 
 /// Pairs proved to be equally far apart.
@@ -233,22 +236,50 @@ impl core::fmt::Debug for Cover {
 }
 
 impl Cover {
-    /// Whether the foot of `p` lies in it. A vertex is the foot of every point.
-    fn holds(&self, p: Point3) -> bool {
+    /// Whether the foot of `p` lies in it, `None` where it is on the border but for a rounding. A
+    /// vertex is the foot of every point.
+    fn holds(&self, p: Point3) -> Option<bool> {
         // perf: a closed form on the kinds an area is found on, once a rate and side
         let (mut own, stop) = (Budget::unlimited(), Stop::new());
         match self.entity {
-            Entity::Face(f) => self
-                .body
-                .face(f)
-                .and_then(|f| face_foot(f, p, &mut own, &stop).ok())
-                .is_some_and(|foot| matches!(foot.side, Some(UvSide::Inside | UvSide::Near))),
-            Entity::Edge(e) => self.body.edge(e).is_some_and(|e| {
+            Entity::Face(f) => {
+                let foot = self
+                    .body
+                    .face(f)
+                    .and_then(|f| face_foot(f, p, &mut own, &stop).ok());
+                match foot.and_then(|f| f.side) {
+                    Some(UvSide::Inside) => Some(true),
+                    Some(UvSide::Near) => None,
+                    _ => Some(false),
+                }
+            }
+            Entity::Edge(e) => {
+                let e = self.body.edge(e)?;
                 let [start, end] = e.ends();
-                start == end || matches!(edge_foot(e, p, &mut own, &stop), Ok(Some(_)))
-            }),
-            _ => true,
+                if start == end {
+                    return Some(true);
+                }
+                // (its ends are not told from its inside here)
+                match edge_foot(e, p, &mut own, &stop) {
+                    Ok(Some(_)) => None,
+                    _ => Some(false),
+                }
+            }
+            _ => Some(true),
         }
+    }
+
+    /// Whether all of `covers` hold `p`, as [`Self::holds`].
+    fn all_hold(covers: &[Self], p: Point3) -> Option<bool> {
+        let mut all = Some(true);
+        for c in covers {
+            match c.holds(p) {
+                Some(true) => {}
+                Some(false) => return Some(false),
+                None => all = None,
+            }
+        }
+        all
     }
 }
 
@@ -267,7 +298,7 @@ struct Rates {
     lower: f64,
     /// The greatest of those that may be nearest alone.
     upper: f64,
-    /// For each tie its least upper end and the greatest rate in it.
+    /// For each tie the least upper end of what is proved to be in it, and the greatest rate in it.
     ties: BTreeMap<Key, [f64; 2]>,
 }
 
@@ -282,8 +313,8 @@ impl Default for Rates {
 }
 
 impl Rates {
-    /// Takes in a track of the tie `key`, whose least rate is `x`, and `y` for the opposite motion.
-    fn take(&mut self, key: Key, x: Ivl, y: Ivl) {
+    /// Takes in a track of the tie `key`, `sure` where it is proved to be in it, whose least rate is `x`, and `y` for the opposite motion.
+    fn take(&mut self, (key, sure): (Key, bool), x: Ivl, y: Ivl) {
         // an area that holds neither has its least and its greatest at its border
         if x.lo == f64::INFINITY && y.lo == f64::INFINITY {
             return;
@@ -295,7 +326,9 @@ impl Rates {
             Key::Tie(..) => {
                 let none = [f64::INFINITY, f64::NEG_INFINITY];
                 let [least, most] = self.ties.entry(key).or_insert(none);
-                *least = least.min(x.hi);
+                if sure {
+                    *least = least.min(x.hi);
+                }
                 *most = most.max(-y.lo);
             }
         }
@@ -304,12 +337,10 @@ impl Rates {
     /// The rate of the gap: at least the least of all, and at most the greatest of those that may
     /// be nearest, where those of a tie are nearest together or not at all.
     fn bracket(&self) -> Ivl {
-        let tied = self.ties.values().map(|&[least, most]| {
-            if most > f64::NEG_INFINITY {
-                least.min(most)
-            } else {
-                least
-            }
+        // a tie nothing is proved to be in counts as pairs that may be nearest alone
+        let tied = self.ties.values().map(|&[least, most]| match () {
+            () if most == f64::NEG_INFINITY => least,
+            () => least.min(most),
         });
         Ivl::new(self.lower, tied.fold(self.upper, f64::max))
     }
@@ -335,8 +366,8 @@ pub(super) fn gap_rate<'p>(
                 Some(Tied::Of(find)) => Key::Tie(Some(at), find as u64),
             };
             let [along, against] = &mut rates;
-            along.take(key, x, y);
-            against.take(key, y, x);
+            along.take((key, track.sure), x, y);
+            against.take((key, track.sure), y, x);
         }
     }
     let [along, against] = rates.map(|r| r.bracket());
@@ -440,16 +471,19 @@ impl Track {
                 let far = centre.distance(m.about) + radius;
                 let v = m.velocity(*centre);
                 let least = -v.length();
-                let inside = v.normalized().is_none_or(|v| {
-                    let p = *centre - v.as_vec() * (sign * radius);
-                    covers.iter().all(|c| c.holds(p))
+                let inside = v.normalized().map_or(Some(true), |v| {
+                    Cover::all_hold(covers, *centre - v.as_vec() * (sign * radius))
                 });
-                if !inside {
+                match inside {
+                    Some(true) => (far, Ivl::from(least)),
+                    None => {
+                        let least = self.widened(Ivl::from(least), m, far);
+                        return Ok(Ivl::new(least.lo, f64::INFINITY));
+                    }
                     // the function has no other least value on the sphere, so the area's is on its
                     // boundary, which other tracks hold
-                    return Ok(Ivl::new(f64::INFINITY, f64::INFINITY));
+                    Some(false) => return Ok(Ivl::new(f64::INFINITY, f64::INFINITY)),
                 }
-                (far, Ivl::from(least))
             }
             Way::Tube { .. } => return Ok(self.tube(m)),
         };
@@ -502,7 +536,7 @@ impl Track {
         let back = fmath::atan2(-vy.mid(), -vx.mid());
         let e = *ex * fmath::cos(back) + *ey * fmath::sin(back);
         let p = *centre + e * (major + minor * fmath::cos(at)) + *a * (minor * fmath::sin(at));
-        if covers.iter().all(|c| c.holds(p)) {
+        if Cover::all_hold(covers, p) == Some(true) {
             least
         } else {
             Ivl::new(least.lo, f64::INFINITY)

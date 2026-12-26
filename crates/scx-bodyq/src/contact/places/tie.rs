@@ -8,6 +8,7 @@
 
 use core::cmp::Ordering;
 
+use scx_curve::Curve;
 use scx_num::eft::two_sum;
 use scx_num::interval::Ivl;
 use scx_num::predicates::dot_sign;
@@ -97,6 +98,14 @@ impl Tie {
             };
             cross.then_some(d)
         });
+        // or a corner and what has one nearest point to it
+        let far = far.or_else(|| match (s, t) {
+            (Shape::Ball { .. }, Shape::Ball { .. } | Shape::Rod { .. } | Shape::Plane { .. })
+            | (Shape::Rod { .. } | Shape::Plane { .. }, Shape::Ball { .. }) => {
+                distance(s, t).or_else(|| distance(t, s))
+            }
+            _ => None,
+        });
         Self::made(far.is_some(), far, gap).known()
     }
 
@@ -116,6 +125,38 @@ impl Tie {
             _ => Self::Level,
         }
     }
+}
+
+/// Whether the stored numbers prove the line or circle `curve` to lie on `shape`.
+pub(super) fn lies_on(curve: &Curve, shape: &Shape) -> bool {
+    match (*shape, Shape::of_curve(curve)) {
+        (Shape::Rod { o, a, r }, Some(Shape::Rod { o: p, .. })) => {
+            curve.as_line().is_some_and(|l| parallel(l.direction(), a))
+                && along_axis(a).and_then(|i| discs(o, r, p, 0.0, Some(i))) == Some(0.0)
+        }
+        (Shape::Ball { o, r }, Some(Shape::Ring { o: p, big, .. })) => o == p && r == big,
+        (
+            Shape::Ring { o, a, big, r },
+            Some(Shape::Ring {
+                o: p, a: b, big: c, ..
+            }),
+        ) => o == p && parallel(a, b) && less(c, big).is_some_and(|d| d.abs() == r),
+        _ => false,
+    }
+}
+
+/// Whether the stored numbers prove two lines along axes of the coordinates to be one as seen along
+/// `n`, an axis too.
+pub(super) fn runs_over(x: &Curve, y: &Curve, n: Vec3) -> bool {
+    let line = |c: &Curve| {
+        let l = c.as_line()?;
+        along_axis(l.direction().normalized()?.as_vec())?;
+        Some((l.origin(), l.direction()))
+    };
+    let (Some(i), Some((o, a)), Some((p, b))) = (along_axis(n), line(x), line(y)) else {
+        return false;
+    };
+    parallel(a, b) && level_with(p, o, i).is_some_and(|p| on_line(o, p, a))
 }
 
 /// The share of a circle's radius a line is told to cut it within, short of all by far more than any

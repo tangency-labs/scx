@@ -147,7 +147,9 @@ impl NearestPlaces {
     ///
     /// [`BodyqRefusal::NotFinite`] for a motion with a number that is not finite, or whose rate is
     /// not; [`BodyqRefusal::NoCommonNormal`] where the boundaries touch at two edges, at a vertex
-    /// and an edge or at two vertices, or on faces with no outward side.
+    /// and an edge or at two vertices, or on faces with no outward side. So it is where such a
+    /// touch may be the only one: faces that touch beside it count only where the stored numbers
+    /// prove that they do.
     pub fn rate(&self, motion: &SmallMotion) -> Result<GapRate, BodyqError> {
         rate::gap_rate(self.nearest(), motion)
     }
@@ -379,20 +381,26 @@ fn near_gap(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Bracket, ContactError<SomePlaces>> {
+    // that search has the ends of the edges and not the vertices, which may be stored nearer
+    let off = parts::vertices_off(a, faces_a) + parts::vertices_off(b, faces_b);
+    let near = |g: Bracket| {
+        let lower = (g.lower() - off).max(0.0).min(g.lower());
+        Bracket::new(lower, g.upper()).unwrap_or(g)
+    };
     let mut look = |aim: Aim, most: u64| {
         let mut own = Budget::new((budget.remaining() / FIRST_LOOK).min(most));
         let got = super::faces_contact(a, faces_a, b, faces_b, aim, &mut own, stop);
         budget.record(own.used());
         match got {
-            Ok(g) => Ok(g.gap),
+            Ok(g) => Ok(near(g.gap)),
             Err(ContactError::Short { reached, why }) if why == Short::Stopped => {
                 let reached = SomePlaces {
-                    gap: reached.gap,
+                    gap: near(reached.gap),
                     places: Vec::new(),
                 };
                 Err(ContactError::Short { reached, why })
             }
-            Err(ContactError::Short { reached, .. }) => Ok(reached.gap),
+            Err(ContactError::Short { reached, .. }) => Ok(near(reached.gap)),
             Err(ContactError::Query(e)) => Err(e.into()),
         }
     };
@@ -461,6 +469,8 @@ impl Search {
         // boundaries proved apart do not cross; others may by a touch, which is read as a gap of
         // its depth
         let cross = self.lower <= 0.0;
+        // the first bracket is that of the faces: what stands off them may be nearer
+        self.lower = (self.lower - off).max(0.0).min(self.lower);
         let slack = parts::SLACK * size;
         let spare = off + slack + if cross { self.touch } else { 0.0 };
         // the pairs whose boxes come within reach, each of them counted
@@ -522,7 +532,12 @@ impl Search {
     /// The finds within reach.
     fn near(&self) -> Vec<parts::Find> {
         let most = self.least + self.within;
-        let near = self.finds.iter().filter(|f| f.gap.lo <= most);
+        // a mark, or a point beside one that is nearer by the faces, counts only where it may be the
+        // nearest of all
+        let near = self
+            .finds
+            .iter()
+            .filter(|f| f.gap.lo <= if f.fallen { self.least } else { most });
         near.cloned().collect()
     }
 
