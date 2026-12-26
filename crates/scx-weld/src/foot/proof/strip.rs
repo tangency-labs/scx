@@ -59,7 +59,7 @@ use scx_surface::Surface;
 
 use super::{LegLaw, PROOF_HALVINGS, Toe};
 use crate::error::{BeadDefect, BeadError, BeadUnsupported};
-use crate::foot::{FIT, Joint, breaks, normal_at};
+use crate::foot::{FIT, Joint, Support, breaks, normal_at};
 
 /// The most pairs of a boundary edge's piece and a piece of the joint
 /// [`Joint::strip_off_face`] looks at for one face before it stops, the strip not proved
@@ -103,9 +103,96 @@ fn pieces(curve: &Curve, a: f64, b: f64) -> Vec<[f64; 2]> {
 #[derive(Debug, Default)]
 pub(in crate::foot) struct StripCover {
     pub(super) boxes: Vec<([f64; 2], Vec3<Ivl>)>,
+    /// Where asked for, the boxes as [`Joint::branch_clear`] reads them, from the distance
+    /// `near` from the root to the toe.
+    pub(in crate::foot) rays: Option<Vec<Ray>>,
+    /// Where the chain starts: of the points nearer the root than this no more is proved, so
+    /// no ray stands for them.
+    pub(in crate::foot) near: f64,
+    /// How often each of the chain's steps up the leg is cut in two before it is tried.
+    pub(super) halved: usize,
+}
+
+/// One of a [`StripCover`]'s boxes about the joint's point in the station's plane.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::foot) struct Ray {
+    /// The points' distances from the root.
+    pub(in crate::foot) rho: [f64; 2],
+    /// The points less the joint's.
+    pub(in crate::foot) w: Vec3<Ivl>,
+    /// The section's direction there, away from the root along the face: the support's side
+    /// times `n × e′`, `n = S_u × S_v`, not a unit vector.
+    pub(in crate::foot) out: Vec3<Ivl>,
+    /// The curvature there of the section by the station's plane (not the surface's normal
+    /// curvature along it, which is smaller by the sine between the two normals), positive
+    /// where it bends towards `n`.
+    pub(in crate::foot) bend: Ivl,
+}
+
+impl Ray {
+    /// The box of `sup`'s parameters `at`, whose points are `w` from the joint's at the
+    /// distances `rho`, `d` the joint's derivative over the piece. With `n × d = a S_u + b
+    /// S_v`, `a = -S_v·d` and `b = S_u·d`, the second derivatives at `(a, b)` along `n` are
+    /// `f`, and the section's own normal in the plane is `n`'s part square to `d`: its
+    /// curvature is `f |d| / |n × d|³`.
+    pub(super) fn over(
+        sup: &Support<'_>,
+        at: [Ivl; 2],
+        rho: [f64; 2],
+        w: Vec3<Ivl>,
+        d: Vec3<Ivl>,
+    ) -> Option<Self> {
+        let [u, v] = at;
+        let j = super::jet2(sup, u, v)?;
+        let n = j.su.cross(j.sv);
+        let out = n.cross(d);
+        let (a, b) = (j.sv.dot(d) * Ivl::from(-1.0), j.su.dot(d));
+        let form =
+            a * a * j.suu.dot(n) + Ivl::from(2.0) * a * b * j.suv.dot(n) + b * b * j.svv.dot(n);
+        Some(Self {
+            rho,
+            w,
+            out: out * Ivl::from(sup.side),
+            bend: form * d.dot(d).sqrt() / (out.dot(out) * out.dot(out).sqrt()),
+        })
+    }
 }
 
 impl StripCover {
+    /// An empty cover that asks for the rays, each step up the leg cut in two `halved` times.
+    pub(in crate::foot) fn with_rays(halved: usize) -> Self {
+        Self {
+            rays: Some(Vec::new()),
+            halved,
+            ..Self::default()
+        }
+    }
+
+    /// The least curvature of the section where it bends away from the side `towards` (a sign)
+    /// of the support's normal, or not at all, in every ray (not nearer the root than
+    /// [`Self::near`]), and turns by less than half a
+    /// turn in all: every ray's direction within a right angle of one direction. `None` where
+    /// that is not shown.
+    pub(in crate::foot) fn bends_away(&self, towards: f64) -> Option<f64> {
+        let rays = self.rays.as_ref()?;
+        let (first, last) = (rays.first()?, rays.last()?);
+        let one = |v: Vec3<Ivl>| {
+            let v = Vec3::new(v.x.mid(), v.y.mid(), v.z.mid());
+            v.normalized().map(scx_num::vector3d::UnitVec3::as_vec)
+        };
+        let middle = one(first.out)? + one(last.out)?;
+        let middle = Vec3::new(
+            Ivl::from(middle.x),
+            Ivl::from(middle.y),
+            Ivl::from(middle.z),
+        );
+        rays.iter().try_fold(f64::INFINITY, |least, ray| {
+            let away = ray.bend * Ivl::from(-towards);
+            let onward = ray.out.dot(middle).lo > 0.0;
+            (onward && away.lo >= 0.0).then(|| least.min(away.lo))
+        })
+    }
+
     /// Whether points `p`, each within `pad` of an edge's curve (the edge's and the face's
     /// accuracies), lie outside every box over the stations `ts`, the points taken that far
     /// farther about them. Not where no box is over `ts`: a gap clears nothing. One box over
@@ -751,6 +838,7 @@ mod tests {
         };
         let cover = StripCover {
             boxes: vec![([0.0, 1.0], span(0.0, 0.998)), ([1.0, 2.0], span(1.0, 2.0))],
+            ..StripCover::default()
         };
         let p = Vec3::new(Ivl::from(0.9995), Ivl::from(0.0), Ivl::from(0.0));
         let roots = StripRoots {

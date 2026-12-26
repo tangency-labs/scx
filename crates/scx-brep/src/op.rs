@@ -1761,11 +1761,14 @@ pub enum NotHonoured {
     /// zero or less included: no round is left, the edge it rounded is left sharp (row
     /// `PF3512`, the owner's 12-12 sub-resolution ruling; the pin refuses it, `Collapses`).
     RoundCollapses,
-    /// The pick (a lone round asked to keep its face's far edge,
+    /// The pick (a blend asked to keep its face's far edge,
     /// `EdgeOverflow::KeepEdges`) is rolled past that edge instead: no ball through the edge
-    /// is taken by the outline there (none touches it, or the arc of the one that does would
-    /// reach the round's axis; a spindle torus whose arc stays clear is kept, row `PF6105`),
-    /// so the round rolls past it as under `RollPast` and the edge is gone (row `PF5959`).
+    /// is taken by the outline there (none touches it, the arc of the one that does would
+    /// reach the round's axis, or the ends of the edge are not ones it is built between; a spindle
+    /// torus whose arc stays clear is kept, row `PF6105`), so the round rolls past it as under
+    /// `RollPast` and the edge is gone (rows `PF5959`, `PF9129`, `PF9256`). Said whatever route built
+    /// the blend, along a straight edge between planes, or nets, and an arc or circle between a plane
+    /// square to its axis and a cylinder about it.
     /// Or a lone blend passes a wall's foot that runs along it at a slant, which no one section
     /// ends on, or a foot its typed angle does not end at, or one picked together with an edge
     /// that shares a corner with it, or in a request where one pick's cut reaches another's that

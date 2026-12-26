@@ -29,6 +29,8 @@ scx-curve = { path = "../scx-curve" }
 scx-bodyq = { path = "../scx-bodyq" }
 # Tapered extrusions (PF5979, `taper`): the profile's region and its drafted extrusion.
 scx-planar = { path = "../scx-planar" }
+# the highest degree of a profile curve, `extruded`'s limit for a `bezier_loop` (PF9589)
+scx-profile = { path = "../scx-profile" }
 scx-taper = { path = "../scx-taper" }
 # An edge's spline as its Bezier spans (PF7661, src/extruded.rs); a railed loft's rails and
 # one-curve sections (PF7396, src/railed.rs).

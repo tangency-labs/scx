@@ -1,0 +1,50 @@
+points 1
+pin 0b976da3bc
+
+point on_the_side
+  note The four rounds stay on the side, then the waist's edge between them.
+  mode sample
+  param edge 0.5
+  param nurbs off
+  param taper 5.0
+  param waist 0.5
+  pin {"area":2354.54751099276,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":6016.734898211897}
+  expect match
+
+point on_the_side_nurbs
+  note NURBS twin of on_the_side: The four rounds stay on the side, then the waist's edge between them.
+  row PF9680
+  mode sample
+  param edge 0.5
+  param nurbs on
+  param taper 5.0
+  param waist 0.5
+  pin {"area":2354.5476380463183,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":6016.734898211899}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":6,"outcome":"trace_undecided","rank":0,"volume":null}
+  twin scx PF9680 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input
+
+point waist_past_rounds
+  note The upright edges and then the waist, all 1. A failure: scx refuses the waist's round; solidcore builds 6011.491626.
+  row PF9673
+  mode sample
+  param edge 1.0
+  param nurbs off
+  param taper 5.0
+  param waist 1.0
+  pin {"area":2346.9789436483074,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":6011.4916263688565}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_end_faces","node":6,"outcome":"blend_end_faces","rank":0,"volume":null}
+
+point over_the_corner
+  note The design's size: each round runs over the cube's upright edge near its ends (from 1.7746). A failure: refused; solidcore builds 5994.009816.
+  row PF9582
+  mode sample
+  param edge 2.0
+  param nurbs off
+  param taper 5.0
+  param waist 0.0
+  pin {"area":2333.3835507651324,"edges":31,"faces":13,"outcome":"valid","rank":4,"vertices":20,"volume":5994.009816186023}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":5,"outcome":"blend_unrolled","rank":0,"volume":null}

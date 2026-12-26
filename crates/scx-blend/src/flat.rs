@@ -932,7 +932,7 @@ fn minus(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
 }
 
 /// `a x b` enclosed.
-fn cross(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
+pub(crate) fn cross(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -941,7 +941,7 @@ fn cross(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
 }
 
 /// `a . b` enclosed.
-fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
+pub(crate) fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 

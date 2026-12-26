@@ -175,6 +175,7 @@ mod socket_corner;
 mod split;
 mod step;
 mod touch;
+mod turned;
 use ends_short::OnRun;
 
 use crate::feet::Feet;
@@ -1484,6 +1485,7 @@ fn replace_core(
         riding: BTreeMap::new(),
         rounds: BTreeMap::new(),
         noded: Vec::new(),
+        turns: BTreeMap::new(),
         node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,
     };
@@ -2567,6 +2569,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) sampled: Option<Sampled>,
     /// The sections joined through a crossing node ([`nodes::through`]).
     pub(crate) noded: Vec<Arc<NurbsCurve<3>>>,
+    /// The edges between a round and a wall turned against each other ([`turned`], row `PF9517`).
+    pub(crate) turns: BTreeMap<EdgeId, turned::Turn>,
     /// The certified runs of traced crossings beside their crossing nodes ([`NodeRun`]).
     pub(crate) node_runs: Vec<NodeRun>,
     /// The frame the heal's reach is held in ([`crate::delete::Held`], PF808).
@@ -3019,6 +3023,10 @@ type Candidate = (
     Option<(EdgeId, Extent1d)>,
     Option<HeldEdge>,
 );
+
+/// The rank of a turned wall's ruling ([`turned`]), before every other: the round's end arc meets
+/// the wall there no deeper than the resolution, which reads as one touch beside the ruling.
+const RULING: u8 = 4;
 
 /// An unchanged edge's run and its recorded accuracy, the reach within which every point of
 /// that run lies of each face the edge bounds.
@@ -3786,6 +3794,7 @@ impl Work<'_, '_> {
             };
             edges.insert(e, new);
         }
+        self.turned_edges_stand(&edges)?;
         self.runs_past_tangent(&edges, &steps)?;
         dropped.extend(gone);
         dropped.extend(self.balls.values().flat_map(|b| &b.own));
@@ -4414,7 +4423,13 @@ impl Work<'_, '_> {
         } else {
             (self.extent(&sa, corners)?, self.extent(&sb, corners)?)
         };
-        self.section_over(e, (&sa, &ea), (&sb, &eb), Loose::Keep)
+        let section = self.section_over(e, (&sa, &ea), (&sb, &eb), Loose::Keep)?;
+        if let NewCurve::Pieces(pieces, false) = &section
+            && let Some(rulings) = self.turned_touch(e, (a, b), pieces)
+        {
+            return Ok(NewCurve::Pieces(rulings, false));
+        }
+        Ok(section)
     }
 
     /// The part of `s`, face `f`'s new surface, that [`Self::edge_section`] seeks a section
@@ -5324,7 +5339,8 @@ impl Work<'_, '_> {
                         })
                     });
                     if let Some(pc) = picked.transpose()?.flatten() {
-                        cands.push((3, pc.curve.clone(), fins, None, None));
+                        let rank = if self.has_rulings(id) { RULING } else { 3 };
+                        cands.push((rank, pc.curve.clone(), fins, None, None));
                     }
                 }
                 None => {}
@@ -5353,7 +5369,7 @@ impl Work<'_, '_> {
         // lens's column loop on a NURBS column, #24625).
         if let [(r, c, around, _, _), (q, d, other, _, _)] = cands.as_slice()
             && r == q
-            && [1, 3].contains(r)
+            && [1, 3, RULING].contains(r)
             && faces.len() == 2
             && [around, other].map(Vec::len) == [2, 2]
             && faces
@@ -5366,8 +5382,10 @@ impl Work<'_, '_> {
         }
         // Of the sections, one through a crossing node first: the surfaces nearly touch there,
         // and any other section of one of them meets the other at next to no angle.
-        cands
-            .sort_by_key(|(rank, c, _, _, _)| (*rank, !self.noded.iter().any(|n| nodes::is(c, n))));
+        cands.sort_by_key(|(rank, c, _, _, _)| {
+            let noded = self.noded.iter().any(|n| nodes::is(c, n));
+            (*rank != RULING, *rank, !noded)
+        });
         // Two moved faces tangent at the vertex (a touch end of their meet): hits there are
         // told apart first by how far each lies past the faces' own domains (row PF2571).
         let touching = self.touching_at(&faces, old)?;
@@ -8149,6 +8167,7 @@ mod reach_extent_tests {
             riding: BTreeMap::new(),
             rounds: BTreeMap::new(),
             noded: Vec::new(),
+            turns: BTreeMap::new(),
             node_runs: Vec::new(),
             held: crate::delete::Held::WORLD,
             open: BTreeSet::from([open]),
@@ -8593,6 +8612,7 @@ mod reach_extent_tests {
             riding: BTreeMap::new(),
             rounds: BTreeMap::new(),
             noded: Vec::new(),
+            turns: BTreeMap::new(),
             node_runs: Vec::new(),
             held: crate::delete::Held::WORLD,
             open: BTreeSet::new(),

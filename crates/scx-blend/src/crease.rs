@@ -7005,6 +7005,22 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
     })
 }
 
+/// Whether the edge of the straight round `r` only touches at its end at `at` the solid
+/// that `g`'s surface bounds: its line, as the edge's curve is stored, is shown to go no deeper
+/// into it than `tol`, a length ([`crate::crease_end::edge_touches`]). So a flat top runs on smoothly into the round of its front edge,
+/// and the top's side edge ends along the round's ruling (row `PF9554`). The line's two
+/// crossings with the surface are then one point but for rounding, which does not say on
+/// which side of the solid the edge runs.
+fn touches_wall(body: &Brep, r: &Round, at: Point3, g: FaceId, tol: f64) -> bool {
+    let (Some(wall), Some(e)) = (body.face(g), body.edge(r.edge)) else {
+        return false;
+    };
+    let EdgeShape::Curve { curve, .. } = e.shape() else {
+        return false;
+    };
+    crate::crease_end::edge_touches(wall.surface(), at, curve, tol)
+}
+
 /// The curved end face `g` (no plane to cap on) of the straight round `r` at `v`: the region
 /// is carried on past the edge's end as far as the part goes ([`run_on`]), and the Boolean
 /// cuts it on `g`'s own surface. Where a rail left its face before `v` (no plane past `g` to
@@ -7021,7 +7037,9 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
 /// `PF3043`), the body lies all around that solid, so a run-on would cross it and cut the
 /// body beyond. The round ends on the surface there instead, as at a vertex of four edges:
 /// the region stops inside the solid and is taken less it ([`end_wall`]).
-/// (`_plan`, `_es` and `_tol` are its caller's, kept so the call in `end_cut` is unchanged.)
+/// Where the edge only touches that solid at `v` it neither runs in nor out ([`touches_wall`]):
+/// it is run on, checked as above.
+/// (`_plan` and `_es` are its caller's, kept so the call in `end_cut` is unchanged.)
 #[allow(clippy::too_many_arguments)]
 fn curved_cap(
     _plan: &Plan,
@@ -7031,13 +7049,14 @@ fn curved_cap(
     v: VertexId,
     at: Point3,
     g: FaceId,
-    _tol: f64,
+    tol: f64,
 ) -> Check<Cut> {
     // perf: end_wall is asked first at every curved end, and now builds five cases main ran
     // on (`cylinder_end_overflow`'s four, `crease_curved_end`'s pin case): their whole tests
     // cost 5% to 43% more (+0.39G to +2.41G instructions, docs/research/88 PF3039/PF3043
     // review fixes); SD row to be filed
-    if let Some(cut) = end_wall(body, r, v, at, g, None)
+    if !touches_wall(body, r, at, g, tol)
+        && let Some(cut) = end_wall(body, r, v, at, g, None)
         && cut.end_wall.is_some_and(|w| !w.inside)
     {
         return Ok(cut);
@@ -8604,6 +8623,30 @@ fn constant_circle(r: &Round) -> Option<f64> {
     }
 }
 
+/// Whether two edges, each used in its sense, are one circle run once round the same way,
+/// started anywhere. A turn is told to an angle of 1e-9: the ends of an interval are rounded,
+/// so a seam at 6.7e-16 leaves it a last digit short of `TAU`.
+fn turned_start(old: (&EdgeShape, Sense), new: (&EdgeShape, Sense)) -> bool {
+    let circle = |(shape, sense): (&EdgeShape, Sense)| {
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval,
+        } = shape
+        else {
+            return None;
+        };
+        let sweep = interval.max() - interval.min();
+        ((sweep - std::f64::consts::TAU).abs() <= 1e-9).then(|| {
+            (
+                c.frame().origin(),
+                c.radius(),
+                c.frame().z().as_vec() * (c.sense().sign() * sense.sign()),
+            )
+        })
+    };
+    circle(old).is_some_and(|c| circle(new) == Some(c))
+}
+
 /// A face of `body` a run-on region (one cut past an end face `pasts`, [`line_cap`]) changed
 /// that is none of: the edge's faces, a face at one of the edge's ends, the end face run
 /// through, or a face across one of its edges, nor a face a rail of `r`'s chain leaves onto
@@ -8729,10 +8772,10 @@ fn changed_off(
 /// `changes`, a Boolean's edit from `at` to `out`, less the net faces it wrote as the plane,
 /// cone or ball each is (geometry promotion, row `PF6194`) and did not cut: the Boolean writes
 /// every net of its result so, however far from the region, and the face keeps its edges, each
-/// as it was; and less the faces whose whole circles only start at another point (row `PF9205`:
-/// the region takes the vertex at a hole's mouth, the wall's seam moves round, and the floor's circle
-/// starts under the new one). For the checks of what a region reached ([`changed_off`],
-/// [`changed_on`]; row PF6508).
+/// as it was; and less the faces whose whole circles only start at another point
+/// ([`turned_start`]; rows `PF9205`, `PF9554`: the region takes the vertex at a hole's mouth, the
+/// wall's seam moves round, and the floor's circle starts under the new one). For the checks of what a
+/// region reached ([`changed_off`], [`changed_on`]; row PF6508).
 ///
 /// perf: a pass over the edges of the faces replaced, on each region's Boolean.
 fn without_rewritten<'c>(at: &Brep, out: &Brep, changes: &'c Changes) -> Cow<'c, Changes> {
@@ -8751,14 +8794,23 @@ fn without_rewritten<'c>(at: &Brep, out: &Brep, changes: &'c Changes) -> Cow<'c,
             b.face(f)
                 .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
         };
-        let same = |(e, _): &(EdgeId, Sense)| match (at.edge(*e), out.edge(*e)) {
-            (Some(a), Some(b)) => a.shape() == b.shape() || same_circle(&a, &b),
-            _ => false,
+        let same = |((e, s), (g, t)): (&(EdgeId, Sense), &(EdgeId, Sense))| {
+            let (Some(a), Some(b)) = (at.edge(*e), out.edge(*g)) else {
+                return false;
+            };
+            let round = |x: &scx_brep::Edge<'_>| x.ends()[0] == x.ends()[1];
+            e == g
+                && (s == t && a.shape() == b.shape()
+                    || round(&a) && round(&b) && turned_start((a.shape(), *s), (b.shape(), *t)))
         };
         let surface = |b: &Brep| b.face(f).map(|x| x.surface().clone());
         ((net(at) && !net(out)) || surface(at) == surface(out))
-            && edges(at, f).is_some_and(|was| {
-                was.iter().flatten().all(same) && edges(out, f).is_some_and(|now| now == was)
+            && edges(at, f).zip(edges(out, f)).is_some_and(|(was, now)| {
+                was.len() == now.len()
+                    && was
+                        .iter()
+                        .zip(&now)
+                        .all(|(was, now)| was.len() == now.len() && was.iter().zip(now).all(same))
             })
     };
     if !changes.faces.replaced.iter().any(|(f, _)| rewritten(*f)) {
@@ -8767,18 +8819,6 @@ fn without_rewritten<'c>(at: &Brep, out: &Brep, changes: &'c Changes) -> Cow<'c,
     let mut cut = changes.clone();
     cut.faces.replaced.retain(|(f, _)| !rewritten(*f));
     Cow::Owned(cut)
-}
-
-/// Whether the edges `a` and `b` are the whole of one circle, wherever each starts.
-fn same_circle(a: &scx_brep::Edge<'_>, b: &scx_brep::Edge<'_>) -> bool {
-    let whole = |e: &scx_brep::Edge<'_>| match e.shape() {
-        EdgeShape::Curve {
-            curve: curve @ Curve::Circle(_),
-            ..
-        } if e.ends()[0] == e.ends()[1] => Some(curve.clone()),
-        _ => None,
-    };
-    whole(a).is_some_and(|c| whole(b) == Some(c))
 }
 
 /// Whether a step (`changes`, an edit of its input `at`) changed face `g` of `body`, or any
@@ -12154,6 +12194,33 @@ mod tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::*;
+
+    /// A circle once round is the same started at any point; a part of it, two turns of it,
+    /// the other way round or another circle is not.
+    #[test]
+    fn a_circle_is_the_same_started_elsewhere_only_once_round() {
+        use core::f64::consts::TAU;
+        let arc = |radius: f64, from: f64, to: f64| EdgeShape::Curve {
+            curve: Curve::Circle(
+                Circle::new(Frame::WORLD, Length::from_mm(radius), Sense::Forward).unwrap(),
+            ),
+            interval: Extent1d::new(from, to).unwrap(),
+        };
+        let (old, same) = (arc(2.0, 0.0, TAU), Sense::Forward);
+        let is = |new: &EdgeShape, sense| turned_start((&old, same), (new, sense));
+        for from in [6.7e-16, 1.0, -2.5, 0.75 * TAU] {
+            assert!(is(&arc(2.0, from, from + TAU), same), "{from}");
+        }
+        // a last digit short of a turn
+        assert!(is(&arc(2.0, 6.7e-16, TAU), same));
+        for (from, sweep) in [(1.0, 0.5 * TAU), (1.0, 2.0 * TAU), (0.0, TAU - 1e-6)] {
+            let new = arc(2.0, from, from + sweep);
+            assert!(!is(&new, same), "{from} {sweep}");
+            assert!(!turned_start((&new, same), (&new, same)), "{from} {sweep}");
+        }
+        assert!(!is(&arc(2.0, 1.0, 1.0 + TAU), Sense::Reversed));
+        assert!(!is(&arc(2.1, 1.0, 1.0 + TAU), same));
+    }
 
     /// The side of a cylinder of radius 5 and height 2 is what a net end's cylinder made at the end
     /// beside it, not at the edge's other end, nor where that cylinder leans or is another.

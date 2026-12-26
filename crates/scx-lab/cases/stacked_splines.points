@@ -1,0 +1,56 @@
+points 1
+pin 0b976da3bc
+
+point one_level
+  note One shelf, its two inner edges rounded 2.
+  mode sample
+  param cut off
+  param inner 2.0
+  param levels one
+  param nurbs off
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point one_level_nurbs
+  note NURBS twin of one_level: One shelf, its two inner edges rounded 2.
+  mode sample
+  param cut off
+  param inner 2.0
+  param levels one
+  param nurbs on
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point one_level_5
+  note One shelf at the design's size. A failure: refused.
+  row PF9615
+  mode sample
+  param cut off
+  param inner 5.0
+  param levels one
+  param nurbs off
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_strip","node":3,"outcome":"blend_strip","rank":0,"volume":null}
+
+point three_levels
+  note Three levels at 0.5 build. How they are joined: each level is its column (20 high) and shelf in one union; the first and second levels are joined, then the third to that, before one blend rounds all six edges. The app reported this size refused.
+  mode sample
+  param cut off
+  param inner 0.5
+  param levels three
+  param nurbs off
+  pin {"area":11232.949236486145,"edges":48,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":69723.41661265637}
+  expect match
+
+point design
+  note Three levels rounded 5, where neighbouring rounds touch along a line, then cut in half. A failure: refused.
+  row PF9615
+  mode sample
+  param cut on
+  param inner 5.0
+  param levels three
+  param nurbs off
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":11,"outcome":"trace_undecided","rank":0,"volume":null}

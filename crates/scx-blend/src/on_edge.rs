@@ -377,6 +377,9 @@ pub(crate) struct Touch {
     /// (row `PF2305`). And a line edge's length along z.
     pub(crate) ends: Vec<FaceId>,
     pub(crate) length: f64,
+    /// A line edge between curved end faces: the run along z, past both, that the region is swept
+    /// over uncut ([`crate::outline`], row `PF9129`).
+    pub(crate) run: Option<[f64; 2]>,
     /// Line edges: the end faces not square to the edge, which cut the strip's region
     /// (module docs: **Ends**), each with its end's place along the edge from the strip's
     /// start (0 or `length`); empty where both are planes square to it.
@@ -661,8 +664,11 @@ pub(crate) fn plane_cut(at: Point3, n: Vec3) -> Option<EndCut> {
 /// 18 degrees about z, read too far and the notch round refused `Unrolled`/`Concave`). `None`
 /// for a face with no bounded uv box or a surface that cannot be ranged or moved.
 pub(crate) fn span_along(face: scx_brep::Face<'_>, du: Vec3, at: Point3) -> Option<[f64; 2]> {
-    let s = face.surface();
-    let uv = face.uv_box()?;
+    span_over(face.surface(), face.uv_box()?, du, at)
+}
+
+/// [`span_along`] of the surface `s` over `uv`.
+pub(crate) fn span_over(s: &Surface, uv: Extent2d, du: Vec3, at: Point3) -> Option<[f64; 2]> {
     let frame = match s {
         Surface::Cylinder(c) => Some(*c.frame()),
         Surface::Cone(c) => Some(*c.frame()),
@@ -1392,6 +1398,7 @@ fn taken(
         over,
         ends,
         length,
+        run: None,
         cuts,
         reach,
         past,

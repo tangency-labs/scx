@@ -68,6 +68,7 @@ use crate::run::{self, BeadEnd, BeadRun, BeadSpan, Ramp};
 use crate::section::{Crown, Legs};
 
 mod bound;
+mod clear;
 mod fold;
 mod net;
 mod proof;
@@ -1981,7 +1982,8 @@ impl Joint<'_> {
     /// a station not made there is skipped, the build refuses it (the pin's
     /// `toes_on_faces` and `sagitta_fit`); on a joint between faces it is refused here. On a
     /// joint between faces, then each toe's strip over the whole joint
-    /// ([`Self::strips_on_faces`]).
+    /// ([`Self::strips_on_faces`]). Last, a flat face is proved clear of the supports
+    /// ([`Self::chord_clears`]).
     fn check(
         &self,
         sagitta: f64,
@@ -1995,6 +1997,9 @@ impl Joint<'_> {
         let zone = cx.doc.resolution().zone().mm();
         let bound = read && sagitta != 0.0;
         let mut least = f64::INFINITY;
+        // a flat face, read where the planar bead's section is not the bead's
+        let flat = read && sagitta == 0.0 && self.chord_read();
+        let mut chord = clear::Chord::Clear;
         let mut near: Option<Station> = None;
         for t in self.check_stations(&plan.within) {
             cx.stop.check()?;
@@ -2005,6 +2010,13 @@ impl Joint<'_> {
                     match self.try_station(t, scaled, near.as_ref(), None, budget, cx)? {
                         Ok(s) => {
                             self.toes_on_faces(&s, scaled, plan, budget, cx)?;
+                            // (nothing else reads the chord here: open stays open)
+                            if flat && !matches!(chord, clear::Chord::Cuts(..)) {
+                                match self.chord_at(&s, zone, budget, cx)? {
+                                    clear::Chord::Clear => {}
+                                    other => chord = other,
+                                }
+                            }
                             near = Some(s);
                         }
                         // a joint between faces: a station with no toe is refused here, not
@@ -2017,6 +2029,7 @@ impl Joint<'_> {
                             };
                             let no_toe = matches!(miss, Miss::NoToe);
                             let refused = self.refusal(t, i, law, miss, budget, cx)?;
+                            let refused = self.no_toe_chord(i, flat, refused, plan, budget, cx)?;
                             return Err(self.no_toe_room(i, no_toe, refused, plan, budget, cx)?);
                         }
                         Err(_) => {}
@@ -2035,10 +2048,17 @@ impl Joint<'_> {
                 Err((i, miss)) => {
                     let no_toe = matches!(miss, Miss::NoToe);
                     let refused = self.refusal(t, i, LegLaw::whole(legs), miss, budget, cx)?;
+                    let refused = self.no_toe_chord(i, flat, refused, plan, budget, cx)?;
                     return Err(self.no_toe_room(i, no_toe, refused, plan, budget, cx)?);
                 }
             };
             self.toes_on_faces(&s, legs, plan, budget, cx)?;
+            if flat
+                && !matches!(chord, clear::Chord::Cuts(..))
+                && let cuts @ clear::Chord::Cuts(..) = self.chord_at(&s, zone, budget, cx)?
+            {
+                chord = cuts;
+            }
             if bound {
                 least = least.min(self.arc_bound(&s, sagitta)?);
             }
@@ -2046,6 +2066,9 @@ impl Joint<'_> {
         }
         self.strips_on_faces(plan, budget, cx)?;
         self.toes_go_on(sagitta, &plan.within, budget, cx)?;
+        if flat {
+            self.chord_clears(chord, plan, &laws, budget, cx)?;
+        }
         if bound && sagitta > 0.0 {
             self.toe_normals_clear(legs, plan, budget, cx)?;
         }

@@ -316,7 +316,9 @@ fn a_net_not_told_from_its_plane_is_named_and_owed() {
 }
 
 /// A net proved off its plane, bowed either way, never gives another size with nothing said: the
-/// round rolls past and names the edge, or is refused by name.
+/// round rolls past and names the edge, or is refused by name. An end face bowed in is a hollow end, as
+/// a bite's is, whose normals all still point out along the edge: there the edge is kept (row
+/// PF9129).
 #[test]
 fn a_net_bowed_past_half_the_zone_is_never_silent() {
     let mut built = 0;
@@ -328,7 +330,21 @@ fn a_net_bowed_past_half_the_zone_is_never_silent() {
                 match rounded(&body, 5.0, &s) {
                     Ok(b) => {
                         built += 1;
-                        let (v, want) = (vol(&b.done.body), volume_less(past_section(5.0)));
+                        let v = vol(&b.done.body);
+                        if face == "end" && bow < 0.0 {
+                            // the section's prism, its one end short by the bow at most
+                            let took = vol(&body) - v;
+                            let (area, most) = (kept_section(5.0), kept_section(5.0) * H + 1e-6);
+                            assert!(
+                                (most - 1e-5 + bow * area..=most).contains(&took),
+                                "{what}: {took} != {most}"
+                            );
+                            sound(&what, &b.done.body);
+                            assert!(!says_past(&b), "{what}: {:?}", b.done.report);
+                            assert_eq!(owes(&b), [false; 2], "{what}: {:?}", b.done.report);
+                            continue;
+                        }
+                        let want = volume_less(past_section(5.0));
                         // the bow over the end face
                         let room = bow.abs() * T * DEPTH + 1e-6;
                         assert!((v - want).abs() <= room, "{what}: {v} != {want}");

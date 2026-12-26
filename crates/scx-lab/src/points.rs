@@ -125,9 +125,10 @@ pub const MEASURE_GAP: f64 = 1e-4;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
     /// 0 not made, 1 invalid, 2 differs (scx's own expectations unmet), 3 warned, 4 clean.
-    /// The pin's are 0, 1 and 4.
+    /// The pin's are 0, 1, 2 (only how two shapes stand, [`crate::apart`]) and 4.
     pub rank: u8,
-    /// The outcome's name: "clean", "warned", "differs", "invalid", or the error's name.
+    /// The outcome's name: "clean", "warned", "differs", `stands_otherwise`, "invalid", or the error's
+    /// name.
     pub outcome: String,
     /// Where it was not made: the node, the error's kind and its name.
     pub not_made: Option<(usize, String, String)>,
@@ -289,8 +290,10 @@ pub fn agreement(scx: &Answer, pin: &Answer) -> Agreement {
         )),
         (true, false) => Agreement::Ahead,
         (false, false) => {
-            // neither made a valid body: the same kind of not-valid (refused or invalid)
-            if (scx.rank == 0) == (pin.rank == 0) {
+            // neither made a valid body: the same kind of not-valid (refused or invalid). A body
+            // that is not as the script says (rank 2) agrees with nothing: a miss both share is
+            // no success (review 1323T)
+            if scx.rank == pin.rank && scx.rank < 2 {
                 Agreement::Match
             } else {
                 Agreement::Differ(format!(
@@ -2695,6 +2698,21 @@ mod tests {
             super::agreement(&refused(2, "a"), &refused(3, "b")),
             Agreement::Match
         );
+        // both invalid; a miss of the script's own expectation is no match, shared or not
+        let ranked = |rank: u8| Answer {
+            rank,
+            ..clean(312.5)
+        };
+        assert_eq!(super::agreement(&ranked(1), &ranked(1)), Agreement::Match);
+        for (a, b) in [(2, 2), (1, 2), (2, 1), (0, 2), (2, 0), (0, 1)] {
+            assert!(
+                matches!(
+                    super::agreement(&ranked(a), &ranked(b)),
+                    Agreement::Differ(_)
+                ),
+                "{a} {b}"
+            );
+        }
         // scx builds where the pin refuses; the reverse
         assert_eq!(
             super::agreement(&clean(1.0), &refused(3, "NoRoom")),

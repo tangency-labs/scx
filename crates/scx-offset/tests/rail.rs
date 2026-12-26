@@ -555,3 +555,300 @@ fn a_small_round_leaned_at_a_distance() {
         );
     }
 }
+
+/// The scaled top ruling lies on both new supports. At a small tilt
+/// the depth of the cut is sub-resolution, but replacing it by the
+/// tangent line would move both ends by much more than the zone.
+#[test]
+fn a_scaled_ruling_stays_on_the_tilted_lid() {
+    use scx_offset::direct::replace_faces;
+    use scx_surface::Plane;
+
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    for sign in [1., -1.] {
+        let body = rounded(sign, false, cx);
+        let round = body.face(cylinder(&body)).unwrap();
+        let lid = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z > 0.999))
+            .unwrap();
+        for k in [1.001, 1.0001, 1.003, 1.004] {
+            let map = Affine::from_axes(V::X * k, V::Y * k, V::Z * k, P::ORIGIN);
+            let slope = (10. * k - 10.) / (10. + 6. * k);
+            let hinge = P::new(0., sign * 10., 10.);
+            let normal = V::Z + V::Y * (sign * slope);
+            let center = P::new(0., -sign * 6. * k, 6. * k);
+            let tangent = center + *normal.normalized().unwrap() * (4. * k);
+            let carried = P::new(0., -sign * 6. * k, 10. * k);
+            // Moving the same plane out to true tangency must give
+            // the new tangent, not the carried ruling just beside it.
+            for (anchor, target) in [(hinge, carried), (tangent, tangent)] {
+                let frame = Frame::new(anchor, normal, V::X).unwrap();
+                let mut with = [
+                    (round.id(), round.surface().transformed(&map).unwrap().0),
+                    (lid.id(), Surface::Plane(Plane::new(frame))),
+                ];
+                for _ in 0..2 {
+                    let done = replace_faces(&body, &with, cx).unwrap();
+                    for x in [-10., 10.] {
+                        let expected = target + V::X * x;
+                        assert!(
+                            done.body
+                                .vertices()
+                                .any(|v| v.point().distance(expected) < 1e-8),
+                            "lost the scaled ruling at {x} for {k} on side {sign}"
+                        );
+                    }
+                    assert!(
+                        scx_check::check(&done.body, cx, scx_check::Scope::Full)
+                            .unwrap()
+                            .is_clean()
+                    );
+                    with.reverse();
+                }
+            }
+        }
+    }
+}
+
+/// A lid turned by 6e-4 about its line with a round of 4 stands no deeper than 7e-7 in it, and
+/// meets it in two rulings 4.8e-3 apart. It ends at the one on the round's side of the axis,
+/// whichever way it turns and whether the round moves with it, on the block and in the notch, and
+/// where the body is held as nets; never midway between them.
+#[test]
+fn a_lid_turned_less_than_the_resolution_ends_on_the_rounds_side() {
+    use scx_offset::direct::replace_faces;
+    use scx_surface::Plane;
+
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    for (sign, inside, net, crossed) in [
+        (1., false, false, false),
+        (-1., false, false, false),
+        (1., true, false, false),
+        (1., false, true, false),
+        (1., false, false, true),
+    ] {
+        let mut body = rounded(sign, inside, cx);
+        // A face by a point and its normal, with its own normal: into the notch it points the
+        // other way.
+        let at = |p: P, n: V| {
+            body.faces()
+                .find_map(|f| {
+                    let Surface::Plane(s) = f.surface() else {
+                        return None;
+                    };
+                    let (z, o) = (s.frame().z().as_vec(), s.frame().origin());
+                    let on = z.cross(n).length() < 1e-9 && (p - o).dot(z).abs() < 1e-9;
+                    on.then_some((f.id(), z))
+                })
+                .unwrap()
+        };
+        let (lid, top) = at(P::new(0., 0., 10.), V::Z);
+        let (side, out) = at(P::new(0., -sign * 10., 0.), V::Y);
+        let round = body.face(cylinder(&body)).unwrap();
+        let (round, was) = (round.id(), round.surface().clone());
+        if net {
+            body = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        }
+        // Across from the axis toward the side wall, and up, in the section.
+        let to = |v: f64, u: f64| P::new(0., -sign * v, u);
+        let plane = |p: P, n: V| Surface::Plane(Plane::new(Frame::new(p, n, V::X).unwrap()));
+        let lean = |m: f64| (V::Z + V::Y * (sign * m)) * top.z;
+        if crossed {
+            // The lid has cut the round in the same ruling, well past a touch.
+            let with = [(lid, plane(to(6., 10.), lean(0.05)))];
+            body = scx_local::replace_faces(&body, &with, cx).unwrap().body;
+        }
+        for k in [1., 0.999, 1.001] {
+            for m in [6e-4, -6e-4, 1e-4, -1e-4] {
+                // The ruling carried with the round, and where the chord from it ends.
+                let far = -8. * k * m / (1. + m * m);
+                let v = if m > 0. { 0. } else { far };
+                let expected = to(6. * k + v, 10. * k + m * v);
+                let map = Affine::from_axes(V::X * k, V::Y * k, V::Z * k, P::ORIGIN);
+                let mut with = vec![(lid, plane(to(6. * k, 10. * k), lean(m)))];
+                if k != 1. {
+                    with.push((round, was.transformed(&map).unwrap().0));
+                    with.push((side, plane(to(10. * k, 0.), out)));
+                }
+                // A direct edit of the lid alone rolls the round after it, so the round that stands
+                // is asked of the replacement itself.
+                let done = if k == 1. {
+                    let done = scx_local::replace_faces(&body, &with, cx).unwrap();
+                    done.body
+                } else {
+                    replace_faces(&body, &with, cx).unwrap().body
+                };
+                for x in [-10., 10.] {
+                    let off = done
+                        .vertices()
+                        .map(|p| p.point().distance(expected + V::X * x))
+                        .fold(f64::INFINITY, f64::min);
+                    assert!(
+                        off < 1e-8,
+                        "{off} off: {sign} {inside} {net} {crossed} {k} {m}"
+                    );
+                }
+                let check = scx_check::check(&done, cx, scx_check::Scope::Full).unwrap();
+                assert!(check.is_clean(), "{check:?}");
+            }
+        }
+    }
+}
+
+/// A lid that touches the round at the middle of its length and leans along it by `h` per mm drops
+/// 1e-8 into it over 10 mm at `h` 1e-9, where the round's two rulings stand 2.8e-4 to either side of the
+/// middle one, and misses it at the other end. No one line is the section there: the edge ends within
+/// the resolution of the section, or the replacement is refused by name.
+#[test]
+fn a_lid_that_leans_along_the_round_keeps_no_middle_line() {
+    use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
+    use scx_surface::Plane;
+
+    /// The resolution two places are told apart by.
+    const ZONE: f64 = 2e-5;
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let (mut kept, mut refused) = (0, 0);
+    for (sign, inside, net) in [
+        (1., false, false),
+        (-1., false, false),
+        (1., true, false),
+        (1., false, true),
+    ] {
+        let mut body = rounded(sign, inside, cx);
+        let (lid, top) = body
+            .faces()
+            .find_map(|f| {
+                let Surface::Plane(p) = f.surface() else {
+                    return None;
+                };
+                let (z, o) = (p.frame().z().as_vec(), p.frame().origin());
+                (z.z.abs() > 0.999 && (o.z - 10.).abs() < 1e-9).then_some((f.id(), z.z))
+            })
+            .unwrap();
+        if net {
+            body = scx_bodyq::nurbs_twin_of(&body, &[lid]).unwrap().body;
+        }
+        // Unturned and moved in by less than the resolution the old touch stands: not asked here.
+        let deep = [
+            (2e-12, 1e-3_f64),
+            (2e-12, -1e-3),
+            (2e-12, 0.),
+            (1e-8, 1e-3),
+            (1e-8, -1e-3),
+        ];
+        for (depth, m) in deep {
+            for h in [0_f64, 1e-12, 1e-9, -1e-9, 1e-8] {
+                let s = (1. + m * m).sqrt();
+                let up = 4. * s - depth;
+                let normal = V::new(h, sign * m, 1.);
+                let frame = Frame::new(P::new(0., -sign * 6., 6. + up), normal * top, V::X);
+                let with = [(lid, Surface::Plane(Plane::new(frame.unwrap())))];
+                let done = match scx_local::replace_faces(&body, &with, cx) {
+                    Ok(done) => done.body,
+                    Err(e) => {
+                        assert!(
+                            h.abs() > 1e-10,
+                            "{e:?} at {sign} {inside} {net} {depth} {m} {h}"
+                        );
+                        assert!(
+                            matches!(
+                                e,
+                                LocalError::Unsupported(LocalCause::Replace(
+                                    ReplaceUnsupported::Section { .. }
+                                ))
+                            ),
+                            "{e:?}"
+                        );
+                        refused += 1;
+                        continue;
+                    }
+                };
+                assert!(
+                    h.abs() < 1e-10,
+                    "kept at {sign} {inside} {net} {depth} {m} {h}"
+                );
+                kept += 1;
+                for x in [-10., 10.] {
+                    // The wall stands this far inside the round there, and leaves half this chord.
+                    let into = (h * x + depth) / s;
+                    let half = (into * (8. - into)).max(0.).sqrt();
+                    let foot =
+                        P::new(x, -sign * 6., 6.) + V::new(0., sign * m, 1.) * ((4. - into) / s);
+                    let along = V::new(0., 1., -sign * m) * (half / s);
+                    let end = done
+                        .vertices()
+                        .map(scx_brep::Vertex::point)
+                        .min_by(|a, b| a.distance(foot).total_cmp(&b.distance(foot)))
+                        .unwrap();
+                    let off = [foot + along, foot - along].map(|p| end.distance(p));
+                    let off = off[0].min(off[1]);
+                    assert!(
+                        off <= ZONE,
+                        "{off} off at {sign} {inside} {net} {depth} {m} {h} {x}"
+                    );
+                }
+                let check = scx_check::check(&done, cx, scx_check::Scope::Full).unwrap();
+                assert!(check.is_clean(), "{check:?}");
+            }
+        }
+    }
+    assert_eq!((kept, refused), (40, 60));
+}
+
+/// On a block of 1000 with a round of 200 the last bits of a stored normal are worth more than the
+/// placement allowance in the chord they open: 8e-15 of lean is 4e-12 deep at one end, and half that
+/// chord is 4e-5, twice the allowance. By convention the old touch is carried on over it: the lid
+/// keeps the line it touches the round in.
+#[test]
+fn a_long_lids_rounding_is_no_lean() {
+    use scx_surface::Plane;
+
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let frame = Frame::new(P::new(-500., -500., -500.), V::Z, V::X).unwrap();
+    let blank = scx_make::block(&frame, [Length::from_mm(1000.); 3], cx)
+        .unwrap()
+        .body;
+    let sharp = blank
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()]
+                .iter()
+                .all(|v| v.point().y == -500. && v.point().z == 500.)
+        })
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![sharp],
+        size: Size::Radius(Length::from_mm(200.)),
+        section: Section::Circle,
+    };
+    let body = scx_blend::blend(&blank, &[ask], cx).unwrap().done.body;
+    let lid = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z > 0.999))
+        .unwrap()
+        .id();
+    for h in [0., 2e-15, 8e-15, -8e-15] {
+        let frame = Frame::new(P::new(0., -300., 500.), V::new(h, 0., 1.), V::X).unwrap();
+        let with = [(lid, Surface::Plane(Plane::new(frame)))];
+        let done = scx_local::replace_faces(&body, &with, cx).unwrap().body;
+        for x in [-500., 500.] {
+            let off = done
+                .vertices()
+                .map(|v| v.point().distance(P::new(x, -300., 500.)))
+                .fold(f64::INFINITY, f64::min);
+            assert!(off < 1e-9, "{off} off at {h} {x}");
+        }
+        let check = scx_check::check(&done, cx, scx_check::Scope::Full).unwrap();
+        assert!(check.is_clean(), "{check:?}");
+    }
+}

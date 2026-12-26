@@ -1,0 +1,66 @@
+points 1
+pin 0b976da3bc
+
+point both_inside
+  note Both feet whole rings inside the plate's sides: the closed form.
+  mode sample
+  param foot_a 2.0
+  param foot_b 4.0
+  param lean 5.0
+  param nurbs off
+  pin {"area":6297.800103029605,"edges":34,"faces":16,"outcome":"valid","rank":4,"vertices":22,"volume":23270.353318532714}
+  expect match
+
+point both_inside_nurbs
+  note NURBS twin of both_inside: Both feet whole rings inside the plate's sides: the closed form.
+  mode sample
+  param foot_a 2.0
+  param foot_b 4.0
+  param lean 5.0
+  param nurbs on
+  pin {"area":6297.799991557081,"edges":34,"faces":16,"outcome":"valid","rank":4,"vertices":22,"volume":23270.35331853271}
+  expect match
+
+point a_over_sides
+  note The tapered boss's foot, 3, past 2.182617: the plate's long sides cut the ring.
+  mode sample
+  param foot_a 3.0
+  param foot_b 0.0
+  param lean 5.0
+  param nurbs off
+  pin {"area":6352.437652843092,"edges":41,"faces":17,"outcome":"valid","rank":4,"vertices":27,"volume":23147.7741863001}
+  expect match
+
+point b_over_sides
+  note The straight boss's foot, 5, past 4.5: the plate's long sides cut the ring.
+  mode sample
+  param foot_a 0.0
+  param foot_b 5.0
+  param lean 5.0
+  param nurbs off
+  pin {"area":6324.040224343245,"edges":41,"faces":17,"outcome":"valid","rank":4,"vertices":27,"volume":23334.22234526596}
+  expect match
+
+point a_design
+  note The design's size for the tapered boss. A failure: scx refuses from 3.5 on (3 builds); solidcore too.
+  row PF9584
+  mode sample
+  param foot_a 5.0
+  param foot_b 0.0
+  param lean 5.0
+  param nurbs off
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":6,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":6,"outcome":"blend_too_large","rank":0,"volume":null}
+
+point b_design
+  note The design's size for the straight boss. A failure: scx refuses from 7 on (6 builds); solidcore too.
+  row PF9584
+  mode sample
+  param foot_a 0.0
+  param foot_b 8.0
+  param lean 5.0
+  param nurbs off
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":6,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":6,"outcome":"blend_too_large","rank":0,"volume":null}

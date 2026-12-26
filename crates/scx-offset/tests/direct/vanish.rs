@@ -3246,3 +3246,189 @@ fn a_far_arc_in_the_wall_of_a_recess_is_not_taken_for_its_notch() {
         body = done.body;
     }
 }
+
+/// The bore has 0.1 of stock left at the ridge. A 0.25 chamfer
+/// breaks into it. Returning to width 0.1 just touches the circle,
+/// then a complete hole opens in the top and the bevel can vanish.
+#[test]
+fn a_returning_bevel_releases_a_bore_before_closing() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = scx_make::block(&Frame::WORLD, [mm(10.), mm(10.), mm(4.)], cx)
+        .unwrap()
+        .body;
+    let drill = scx_make::cylinder(&frame(8.9, 5., -1.), mm(1.), mm(6.), cx)
+        .unwrap()
+        .body;
+    let stock = scx_boolean::boolean(&b, &drill, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let edge = stock
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()].iter().all(|v| {
+                let p = v.point();
+                (p.x - 10.).abs() < 1e-8 && (p.z - 4.).abs() < 1e-8
+            })
+        })
+        .unwrap();
+    let cut = scx_blend::blend(
+        &stock,
+        &[BlendAsk {
+            edges: vec![edge.id()],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.25))),
+            section: Section::Chord,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body
+    .compact()
+    .0;
+    let id = cut.faces().find(sloped).unwrap().id();
+    let volume = valid(&stock, cx);
+    let mut low = PlainCx::with_budget(10);
+    assert!(matches!(
+        direct::move_faces(&cut, &[id], Motion::Offset(mm(0.15)), &mut low.cx(&doc)),
+        Err(scx_offset::OffsetError::Exhausted)
+    ));
+    for width in [0.1_f64, 0.099, 0.05, 0., -0.03] {
+        let offset = mm((0.25 - width) / 2f64.sqrt());
+        let out = direct::move_faces(&cut, &[id], Motion::Offset(offset), cx).unwrap();
+        no_tool(&out.changes);
+        let left = width.max(0.);
+        let want = volume - 5. * left * left;
+        assert!((valid(&out.body, cx) - want).abs() < 1e-8);
+        if width <= 0. {
+            assert!(!out.body.faces().any(|f| sloped(&f)));
+            assert!(out.changes.faces.kept(id).is_empty());
+        } else {
+            let face = out.body.faces().find(sloped).unwrap().id();
+            assert_eq!(out.changes.faces.kept(id), [face]);
+            let back = direct::move_faces(&out.body, &[face], Motion::Offset(mm(-offset.mm())), cx)
+                .unwrap();
+            assert!((valid(&back.body, cx) - valid(&cut, cx)).abs() < 1e-8);
+        }
+    }
+}
+
+/// The block 10 x 10 x 4 less `drills`, before and after its top edge over x = 10 is
+/// chamfered by 0.25, and the bevel.
+fn drilled(drills: &[(Frame, f64)], cx: &mut Cx<'_>) -> (Brep, Brep, FaceId) {
+    let size = [mm(10.), mm(10.), mm(4.)];
+    let mut stock = scx_make::block(&Frame::WORLD, size, cx).unwrap().body;
+    for (at, long) in drills {
+        let drill = scx_make::cylinder(at, mm(1.), mm(*long), cx).unwrap().body;
+        stock = scx_boolean::boolean(&stock, &drill, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+    }
+    let on = |p: Point3| (p.x - 10.).abs() < 1e-8 && (p.z - 4.).abs() < 1e-8;
+    let edge = stock
+        .edges()
+        .find(|e| on(e.start().point()) && on(e.end().point()))
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.25))),
+        section: Section::Chord,
+    };
+    let cut = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+    let bevel = cut.faces().find(sloped).unwrap().id();
+    (stock, cut, bevel)
+}
+
+/// Returned to the width 0.1, the bevel touches the bore's rim in one point and shares no edge
+/// with the bore. From there it still closes at the ridge, and past it, on the
+/// block with its whole bore, through or blind.
+#[test]
+fn a_bevel_closes_from_where_a_bore_touches_it() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for bottom in [-1., 2.] {
+        let (stock, cut, bevel) = drilled(&[(frame(8.9, 5., bottom), 6. - bottom)], cx);
+        let whole = valid(&stock, cx);
+        let step = mm(0.15 / 2f64.sqrt());
+        let touching = direct::move_faces(&cut, &[bevel], Motion::Offset(step), cx).unwrap();
+        assert!((valid(&touching.body, cx) - (whole - 0.05)).abs() < 1e-8);
+        let bevel = touching.changes.faces.kept(bevel)[0];
+        for past in [0.1, 0.2] {
+            let rest = Motion::Offset(mm(past / 2f64.sqrt()));
+            let out = direct::move_faces(&touching.body, &[bevel], rest, cx).unwrap();
+            no_tool(&out.changes);
+            assert!((valid(&out.body, cx) - whole).abs() < 1e-8);
+            assert_eq!(out.body.faces().count(), stock.faces().count());
+            assert!(out.changes.faces.kept(bevel).is_empty());
+            for f in touching.body.faces().filter(|f| f.id() != bevel) {
+                assert_eq!(out.changes.faces.kept(f.id()).len(), 1);
+            }
+        }
+    }
+}
+
+/// A bore that leans off the top's normal, and two bores in one bevel, are not released: the
+/// move is refused, never built with a bore's wall run on.
+#[test]
+fn a_bevel_does_not_release_a_leaning_bore_or_two() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let lean = Vec3::new(0., 0.1, 1.);
+    let leaning = Frame::new(Point3::new(8.9, 5., 4.) - lean * 8., lean, Vec3::X).unwrap();
+    let two = [(frame(8.9, 2.5, -1.), 6.), (frame(8.9, 7., -1.), 6.)];
+    for drills in [&[(leaning, 12.)][..], &two] {
+        let (_, cut, bevel) = drilled(drills, cx);
+        let out = direct::move_faces(&cut, &[bevel], Motion::Offset(mm(0.2 / 2f64.sqrt())), cx);
+        assert!(matches!(
+            out,
+            Err(scx_offset::OffsetError::Local(
+                scx_local::LocalError::Refused(_)
+            ))
+        ));
+    }
+}
+
+/// On a turned body the bevel's place and the ridge are rounded at the size of its coordinates,
+/// not of the last step. A last step of 0.05 to the ridge falls 1.8e-15 short here, and
+/// 1.7e-12 at 1e5 off: within the rounding of the stored planes, so the bevel closes.
+#[test]
+fn a_bevel_closes_in_two_steps_on_a_turned_block() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let turned = Affine::rotation(Point3::ORIGIN, Vec3::X, 1e-3).unwrap();
+    let turned_off = Affine::translation(Vec3::new(1e5, -7e4, 4e4))
+        * Affine::rotation(Point3::new(0.3, -2., 5.), Vec3::new(1., 2., 3.), 0.7).unwrap();
+    for (place, near) in [(turned, 1e-8), (turned_off, 1e-6)] {
+        let stock = scx_make::block(&Frame::WORLD, [mm(10.), mm(10.), mm(4.)], cx).unwrap();
+        let drill = scx_make::cylinder(&frame(9.75, 5., -1.), mm(0.2), mm(6.), cx).unwrap();
+        // The bevel cut by a plane, 0.125 wide.
+        let slope = Vec3::new(1., 0., 1.) * core::f64::consts::FRAC_1_SQRT_2;
+        let slab = Point3::new(9.875, -30., 4.) + slope.cross(Vec3::Y) * -30.;
+        let slab = Frame::new(slab, slope, Vec3::Y).unwrap();
+        let slab = scx_make::block(&slab, [mm(60.), mm(60.), mm(30.)], cx).unwrap();
+        let mut cut = stock.body;
+        for tool in [&drill.body, &slab.body] {
+            cut = scx_boolean::boolean(&cut, tool, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+        }
+        let bevel = cut.faces().find(sloped).unwrap().id();
+        let mut edit = cut.edit();
+        edit.transform(&place, &doc).unwrap();
+        let cut = edit.finish(&doc).unwrap().0;
+        let per = 2f64.sqrt();
+        let touch = Motion::Offset(mm((0.125 - 0.05) / per));
+        let first = direct::move_faces(&cut, &[bevel], touch, cx).unwrap();
+        let bevel = first.changes.faces.kept(bevel)[0];
+        let rest = Motion::Offset(mm(0.05 / per));
+        let out = direct::move_faces(&first.body, &[bevel], rest, cx).unwrap();
+        assert!(out.changes.faces.kept(bevel).is_empty());
+        let whole = 400. - 0.16 * core::f64::consts::PI;
+        assert!((valid(&out.body, cx) - whole).abs() < near);
+    }
+}

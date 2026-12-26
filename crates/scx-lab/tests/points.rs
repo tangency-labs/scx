@@ -12,7 +12,7 @@ use scx_lab::points::Dim;
 use scx_lab::points::{
     Agreement, Answer, Checked, Equivalence, Expect, Free, Judged, Kernel, Missed, Passing,
     PinWrong, PointFile, Refused, Right, Runs, Status, TestPoint, Truth, TwinKnown, adopt, check,
-    missed, passing, passing_text, report_line, set_pin, twin_base,
+    judge, missed, passing, passing_text, report_line, set_pin, twin_base,
 };
 use scx_lab::run::Mode;
 
@@ -37,8 +37,9 @@ fn published() -> Vec<String> {
 /// The published cases whose points are owed their NURBS twins (PF5997): cases and points
 /// published after the twins were first recorded. Every other case's points each have theirs;
 /// remove a case from here once `scx-lab-pin points twins` has added them.
-const TWINS_OWED: [&str; 14] = [
+const TWINS_OWED: [&str; 15] = [
     "acid_10_grazing_union",
+    "acid_11_orrery",
     "acid_1_half_torus",
     "acid_2_spline_tray",
     "acid_3_padded_block",
@@ -52,6 +53,25 @@ const TWINS_OWED: [&str; 14] = [
     "tapered_stadium",
     "torus_box_corner",
     "torus_groove_rim",
+];
+
+/// The published cases written since docs/02 4.1 (rule 5): one NURBS twin for each route the case
+/// takes, not one a point, so each has one at least.
+const TWIN_A_ROUTE: [&str; 14] = [
+    "ball_shell_window",
+    "cone_foot_round",
+    "edge_of_one_face",
+    "foot_over_split_lines",
+    "pad_corner_rounds",
+    "ramp_foot_edges",
+    "ramped_groove_disc",
+    "rounds_beside_chamfer",
+    "stacked_splines",
+    "tilted_notch",
+    "tube_on_leg",
+    "tube_window_seam",
+    "two_bosses_on_plate",
+    "waisted_bore_side",
 ];
 
 /// PF7275: a point whose solidcore body is marked wrong names a docs/12 entry that holds both
@@ -186,8 +206,14 @@ fn every_point_of_every_published_case_holds() {
             "{name}.points is not canonical: scx-lab points adopt rewrites it"
         );
         // every point has its NURBS twin (PF5997): `scx-lab-pin points add` adds it, `points
-        // twins` adds those missing; the cases in TWINS_OWED are owed theirs
-        let owed = TWINS_OWED.contains(&name.as_str());
+        // twins` adds those missing; the cases in TWINS_OWED are owed theirs, and those in
+        // TWIN_A_ROUTE have one a route
+        let by_route = TWIN_A_ROUTE.contains(&name.as_str());
+        assert!(
+            !by_route || file.points.iter().any(|p| twin_base(&file, p).is_some()),
+            "{name}: no point has a NURBS twin: one for each route the case takes"
+        );
+        let owed = by_route || TWINS_OWED.contains(&name.as_str());
         for p in file.points.iter().filter(|_| !owed) {
             if let Some(v) = scx_lab::points::twin_values(&p.values) {
                 assert!(
@@ -782,6 +808,30 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
             assert_eq!(p.map(passing), Some(want), "{case} {name}");
         }
     }
+}
+
+/// Acid test 11 pushed 0.0032 past the touch: scx leaves it undecided whether the two overlap (row
+/// PF9890). That alone is what is recorded: said to be clear, the point fails, and with the overlap
+/// proved it is there to adopt (review 1323T).
+#[test]
+fn an_undecided_overlap_does_not_hold_by_a_claim_of_clearance() {
+    let f = recorded("acid_11_orrery");
+    let p = f.points.iter().find(|p| p.name == "just_over_shallow");
+    let p = p.unwrap();
+    let Expect::Known(was) = &p.expect else {
+        panic!("{:?}", p.expect);
+    };
+    assert_eq!((was.rank, was.outcome.as_str()), (2, "differs"));
+    assert_eq!(judge(p, was), Status::Holds);
+    let said = |rank: u8, outcome: &str| Answer {
+        rank,
+        outcome: outcome.to_string(),
+        ..was.clone()
+    };
+    let clear = judge(p, &said(2, scx_lab::apart::CONTRARY));
+    assert!(matches!(clear, Status::Regressed(_)), "{clear:?}");
+    let overlap = judge(p, &said(4, "clean"));
+    assert!(!overlap.passes(), "{overlap:?}");
 }
 
 /// A kernel's answer at a 2 mm cube: valid with volume `v`, invalid, or refused.

@@ -18,7 +18,10 @@ fn the_two_cylinders_declare_their_parameters_and_recipe() {
     let c = load(CASE, &Point::new()).unwrap_or_default();
     assert_eq!(c.name, "two_cylinders");
     let names: Vec<&str> = c.params.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(names, ["rb", "lean", "blend", "size", "nurbs"]);
+    assert_eq!(
+        names,
+        ["rb", "lean", "blend", "size", "joint", "rim", "nurbs"]
+    );
     assert!(matches!(c.params.get(2).map(|p| &p.range), Some(Range::Choice(o)) if o.len() == 3));
     // Two cylinders, their union and the round (the default blend).
     assert_eq!(c.nodes.len(), 4);

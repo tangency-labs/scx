@@ -1,0 +1,38 @@
+points 1
+pin 0b976da3bc
+
+point strip_left
+  note A flat strip stays between the rounds of the two sides. The closed form.
+  mode sample
+  param nurbs off
+  param r 1.0
+  param top 2.0
+  param wall 4.0
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
+  expect ahead
+
+point strip_left_nurbs
+  note NURBS twin of strip_left: A flat strip stays between the rounds of the two sides. The closed form.
+  row PF9678
+  mode sample
+  param nurbs on
+  param r 1.0
+  param top 2.0
+  param wall 4.0
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
+  expect known
+  scx {"area":2263.2140552070673,"edges":100,"faces":42,"outcome":"invalid","rank":1,"vertices":52,"volume":3542.2127462551894}
+  twin scx PF9678 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input
+
+point nearly_half
+  note A strip of 0.2 is left between the rounds, so they do not meet. A failure: refused from r 1.5 on.
+  row PF9586
+  mode sample
+  param nurbs off
+  param r 1.9
+  param top 2.0
+  param wall 4.0
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_bands_cross","node":8,"outcome":"blend_bands_cross","rank":0,"volume":null}

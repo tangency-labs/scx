@@ -140,7 +140,6 @@ fn sound(what: &str, ws: &[Weld]) {
 /// round a branch of radius 10 turned 45 degrees about its axis, each build sound, the tubes
 /// unchanged.
 #[test]
-#[ignore = "PF5116: a bead round a leaning branch is NotCertified"]
 fn beads_round_a_leaning_and_a_turned_branch_build() {
     let (sin, cos) = (
         fmath::sin(50.0_f64.to_radians()),

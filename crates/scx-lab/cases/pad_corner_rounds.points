@@ -1,0 +1,64 @@
+points 1
+pin 0b976da3bc
+
+point corner
+  note Under the pad's height: the closed form.
+  mode sample
+  param edges corner
+  param nurbs off
+  param overflow keep_edges
+  param pad 4.0
+  param r 3.0
+  pin {"area":9994.387144332888,"edges":33,"faces":15,"outcome":"valid","rank":4,"vertices":21,"volume":39480.90925782289}
+  expect match
+
+point corner_nurbs
+  note NURBS twin of corner: Under the pad's height: the closed form.
+  mode sample
+  param edges corner
+  param nurbs on
+  param overflow keep_edges
+  param pad 4.0
+  param r 3.0
+  pin {"area":9994.387034844282,"edges":33,"faces":15,"outcome":"valid","rank":4,"vertices":21,"volume":39480.90925782289}
+  expect match
+
+point corner_5_kept
+  note Past the pad's height with the foot edge kept. A failure: refused. Truth 39302.065007 (integral).
+  row PF9559
+  mode sample
+  param edges corner
+  param nurbs off
+  param overflow keep_edges
+  param pad 4.0
+  param r 5.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":3,"outcome":"blend_too_large","rank":0,"volume":null}
+
+point corner_5_rolled
+  note Past the pad's height, rolled onto the plate. A failure: refused. Truth 39279.501209 (integral).
+  row PF9559
+  mode sample
+  param edges corner
+  param nurbs off
+  param overflow roll_past
+  param pad 4.0
+  param r 5.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":3,"outcome":"blend_too_large","rank":0,"volume":null}
+
+point tops_5_kept
+  note The two top edges alone, foot edge kept. A failure: scx rolls past the foot all the same (39292.091183, with a warning). Truth 39315.299744 (integral).
+  row PF9560
+  mode sample
+  param edges tops
+  param nurbs off
+  param overflow keep_edges
+  param pad 4.0
+  param r 5.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":9942.747607887371,"edges":24,"faces":11,"outcome":"warned","rank":3,"vertices":16,"volume":39292.09118328036}
+  wrong scx

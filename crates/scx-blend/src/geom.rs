@@ -703,13 +703,20 @@ pub(crate) struct Grown {
 impl Grown {
     /// How far the surface the rib was made on is, at most, from the one the face takes on,
     /// `own` continued to `to`: what the rib's bounds do not hold; infinite where a net's
-    /// continuation has no bound. A procedural surface's carries none and adds none: a rib on
-    /// one is marched, its accuracy sampled and owed.
-    pub(crate) fn owed(&self, own: &Surface, to: Extent2d) -> f64 {
+    /// continuation has no bound. With `used`, the box the rib runs in, it is read there and not
+    /// over the two boxes: a net run on far past a short last span is off by its rounding at its
+    /// far side, and by next to none of it where the rib is (row PF9615). A procedural surface's
+    /// carries none and adds none: a rib on one is marched, its accuracy sampled and owed.
+    pub(crate) fn owed(&self, own: &Surface, to: Extent2d, used: Option<Extent2d>) -> f64 {
         if matches!(own, Surface::Procedural(_)) {
             return 0.0;
         }
-        let from = |b: Extent2d| Self::from_own(own, b);
+        let from = |b: Extent2d| match used {
+            Some(used) => {
+                scx_surface::extend_ruling_within_over(own, b, used).unwrap_or(f64::INFINITY)
+            }
+            None => Self::from_own(own, b),
+        };
         if self.on_own {
             from(to)
         } else if self.over == to {
@@ -17664,20 +17671,74 @@ mod tests {
             for (over, at) in ribs {
                 assert!(holds(to, at), "{at:?}");
                 let made = scx_surface::extend_ruling(&own, over).unwrap().0;
-                let owed = Grown {
+                let grown = Grown {
                     over,
                     on_own: false,
                     run_on: false,
-                }
-                .owed(&own, to);
+                };
+                let owed = grown.owed(&own, to, None);
                 // the two continuations' own bounds, neither of them 0 or missing
                 let parts = [over, to].map(|b| scx_surface::extended_within(&own, b).unwrap());
                 assert!(parts.iter().all(|&p| p > 0.0), "{parts:?}");
                 assert_eq!(owed, round_up(parts[0] + parts[1]));
                 let gap = made.point(at).distance(installed.point(at));
                 assert!(gap <= owed, "{at:?}: {gap:e} over {owed:e}");
+                // over the cut alone it owes less, and holds the gap there (row PF9615)
+                let there = Extent2d::from_bounds(at.x, at.y, at.x, at.y).unwrap();
+                let less = grown.owed(&own, to, Some(there));
+                assert!(gap <= less && less < owed, "{gap:e} {less:e} {owed:e}");
                 assert_eq!(grown_box(over, had), None);
             }
+        }
+    }
+
+    /// A net with straight rulings is run on along them as itself (row PF7972), so it is off its
+    /// own by rounding on the old domain too, where [`scx_surface::extend`] keeps its points. What a cut
+    /// owes over its own part holds that rounding, and lets go only of what the net is off by
+    /// farther out across the rulings.
+    #[test]
+    fn a_net_run_on_along_its_rulings_owes_their_rounding_everywhere() {
+        let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let bow = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![
+            [0.1, 0.2, 0.3],
+            [5.3, 0.7, 1.1],
+            [10.7, 0.4, 0.9],
+            [0.3, 7.1, 0.6],
+            [5.9, 7.7, 1.3],
+            [11.1, 7.3, 0.2],
+        ];
+        let net = scx_nurbs_surface::Net::new(2, 3, points).unwrap();
+        let own = scx_nurbs_surface::NurbsSurface::new(line, bow, net, None).unwrap();
+        assert!(own.ruling_pairs().is_some());
+        let own = Surface::Nurbs(std::sync::Arc::new(own));
+        let at = |x0, y0, x1, y1| Extent2d::from_bounds(x0, y0, x1, y1).unwrap();
+        let old = at(0.0, 0.0, 1.0, 1.0);
+        let grown = |over| Grown {
+            over,
+            on_own: false,
+            run_on: false,
+        };
+        // along the rulings alone: the same everywhere
+        let (over, to) = (at(-0.3, 0.0, 1.0, 1.0), at(-0.3, 0.0, 1.7, 1.0));
+        let owed = grown(over).owed(&own, to, None);
+        assert!(owed > 0.0 && owed < 1e-12, "{owed:e}");
+        assert_eq!(grown(over).owed(&own, to, Some(old)), owed);
+        // across them too, far: less over the part, still something on the old domain, and the gap
+        // of the two continuations held
+        let (over, to) = (at(-0.3, 0.0, 1.0, 9.0), at(-0.3, 0.0, 1.7, 14.0));
+        let owed = grown(over).owed(&own, to, None);
+        assert!(grown(over).owed(&own, to, Some(old)) > 0.0);
+        let [made, installed] = [over, to].map(|b| scx_surface::extend_ruling(&own, b).unwrap().0);
+        for p in [[0.5, 0.5], [-0.2, 0.3], [0.7, 1.01], [-0.3, 1.2]] {
+            let there = at(p[0], p[1], p[0], p[1]);
+            let less = grown(over).owed(&own, to, Some(there));
+            let p = Point2::new(p[0], p[1]);
+            let gap = made.point(p).distance(installed.point(p));
+            assert!(
+                gap <= less && less < owed,
+                "{p:?}: {gap:e} {less:e} {owed:e}"
+            );
         }
     }
 }
