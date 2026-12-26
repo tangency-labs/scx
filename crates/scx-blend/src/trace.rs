@@ -114,6 +114,36 @@ const CLOSE_DEPTH: u32 = 24;
 /// halvings' shape is the same at every length (row `PF5973`).
 const BACK_DEPTH: u32 = 10;
 
+/// Whether `read` puts every piece of a closing piece's run `[0, 1]` inside, each it puts near the
+/// boundary cut in halves: [`CLOSE_DEPTH`] times at the run's end, `off` times off it. `false` at
+/// the first piece outside, or still near after its cuts. A piece is charged and the stop polled
+/// before it is read.
+fn pieces_held(
+    off: u32,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut read: impl FnMut([f64; 2], &mut Budget) -> Result<UvSide, TraceError>,
+) -> Result<bool, TraceError> {
+    let mut pieces = vec![(0.0_f64, 1.0_f64, CLOSE_DEPTH)];
+    while let Some((s0, s1, depth)) = pieces.pop() {
+        stop.check()?;
+        budget.charge(1)?;
+        match read([s0, s1], budget)? {
+            UvSide::Inside => {}
+            UvSide::Outside => return Ok(false),
+            UvSide::Near if depth == 0 => return Ok(false),
+            UvSide::Near => {
+                // only the piece at the end is cut deep; one off it is cut as an exit's span
+                // is (`off`)
+                let m = 0.5 * (s0 + s1);
+                pieces.push((m, s1, depth - 1));
+                pieces.push((s0, m, (depth - 1).min(off)));
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// How many stations, and steps that fail, [`Tracer::approach`] tries.
 const APPROACH: u32 = 8;
 
@@ -14554,9 +14584,7 @@ impl<'a> Tracer<'a> {
             };
             let lerp = |u: f64| c.at_s(u).get(j).copied().unwrap_or(b);
             let end = s.surface().point(b);
-            let mut pieces = vec![(0.0_f64, 1.0_f64, CLOSE_DEPTH)];
-            while let Some((s0, s1, depth)) = pieces.pop() {
-                budget.charge(1)?;
+            let held = pieces_held(off, budget, stop, |[s0, s1], budget| {
                 let p = lerp(s0);
                 // the sub-piece lies in its controls' hull
                 let Some(cell) = c.controls_over(s0, s1).get(j).and_then(|[x, y, z]| {
@@ -14567,7 +14595,7 @@ impl<'a> Tracer<'a> {
                         x.y.max(y.y).max(z.y),
                     )
                 }) else {
-                    return Ok(false);
+                    return Ok(UvSide::Outside);
                 };
                 let side = self.cell_side(j, cell)?;
                 if side != UvSide::Inside {
@@ -14575,26 +14603,21 @@ impl<'a> Tracer<'a> {
                     if let Some(own) = own
                         && own.holds(&on, budget)?
                     {
-                        continue;
+                        return Ok(UvSide::Inside);
                     }
                     if self.on_seam(j, &on, stop, budget)? {
-                        continue;
+                        return Ok(UvSide::Inside);
                     }
                 }
-                match side {
-                    UvSide::Inside => {}
-                    UvSide::Outside => return Ok(false),
+                Ok(match side {
                     UvSide::Near if s1 == 1.0 && s.surface().point(p).distance(end) <= self.tol => {
+                        UvSide::Inside
                     }
-                    UvSide::Near if depth == 0 => return Ok(false),
-                    UvSide::Near => {
-                        // only the piece at the end is cut deep; one off it is cut as an
-                        // exit's span is (`off`)
-                        let m = 0.5 * (s0 + s1);
-                        pieces.push((m, s1, depth - 1));
-                        pieces.push((s0, m, (depth - 1).min(off)));
-                    }
-                }
+                    side => side,
+                })
+            })?;
+            if !held {
+                return Ok(false);
             }
         }
         Ok(true)
@@ -17654,6 +17677,33 @@ mod tests {
             );
             assert_eq!(marches, 1, "across seams {across}");
         }
+    }
+
+    /// Review 1320H: the proof of a closing piece on its faces, cut in up to `2^10` pieces off the end,
+    /// ends at the first piece after a stop. Unstopped, a run near the boundary to its end is not held.
+    #[test]
+    fn a_stop_ends_the_cuts_of_a_closing_piece() {
+        let run = |after: usize| {
+            let (mut budget, stop, mut read) = (Budget::unlimited(), Stop::new(), 0_usize);
+            let got = pieces_held(BACK_DEPTH, &mut budget, &stop, |[s0, s1], _| {
+                read += 1;
+                if read == after {
+                    stop.set();
+                }
+                // cut until it is 2^-10 long
+                Ok(if s1 - s0 > 1.0 / 1024.0 {
+                    UvSide::Near
+                } else {
+                    UvSide::Inside
+                })
+            });
+            (got, read)
+        };
+        assert_eq!(run(usize::MAX), (Ok(true), 2047));
+        assert_eq!(run(100), (Err(TraceError::Stopped), 100));
+        let near = |_: [f64; 2], _: &mut Budget| Ok(UvSide::Near);
+        let held = pieces_held(BACK_DEPTH, &mut Budget::unlimited(), &Stop::new(), near);
+        assert_eq!(held, Ok(false));
     }
 
     /// Review 1285B: a link over `[1, 9]` whose start is run on to 0.5 along a link that folds.

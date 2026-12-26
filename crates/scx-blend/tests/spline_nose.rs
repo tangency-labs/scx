@@ -37,7 +37,7 @@ use scx_blend::{
 use scx_bodyq::{PointClass, classify_point, faces_at};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Proofs, Scratch, Settings, Warning, WarningKind};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, RegionId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, FaceId, RegionId};
 use scx_check::{Class, Scope, Undecided};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
@@ -49,6 +49,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::spline::{Closure, fit_beziers};
 use scx_planar::{Region, Segment};
+use scx_ssi::SsiError;
 use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
 
@@ -404,23 +405,46 @@ fn clean(b: &Brep) -> bool {
         .is_clean()
 }
 
-/// What differs in `out`, the round of `b` that should take `want`: nothing, or a line.
-fn against(b: &Brep, out: Result<Brep, InsertError>, want: f64) -> Option<String> {
-    against_but(b, out, want, 0)
+/// The one face of `b` at `p`.
+fn face_at(b: &Brep, p: Point3) -> FaceId {
+    let faces = faces_at(b, p, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let [(_, f)] = faces[..] else {
+        panic!("{p:?}: {faces:?}");
+    };
+    f
 }
 
-/// [`against`], where the check is known to leave `open` pairs of faces undecided and finds nothing.
-fn against_but(b: &Brep, out: Result<Brep, InsertError>, want: f64, open: usize) -> Option<String> {
+/// What differs in `out`, the round of `b` that should take `want`: nothing, or a line.
+fn against(b: &Brep, out: Result<Brep, InsertError>, want: f64) -> Option<String> {
+    against_but(b, out, want, None)
+}
+
+/// [`against`], where the check finds nothing and is known to leave one pair of faces undecided, the
+/// curve it traced between them not certified: the one face at each of the two points `open`.
+fn against_but(
+    b: &Brep,
+    out: Result<Brep, InsertError>,
+    want: f64,
+    open: Option<[Point3; 2]>,
+) -> Option<String> {
     match out {
         Err(e) => Some(format!("{e}, not {want:.6}")),
         Ok(out) => {
             let took = vol(b) - vol(&out);
             let r = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
-            let as_known = r.list.is_empty()
-                && r.undecided.len() == open
-                && r.class == Class::Solid
-                && (open > 0 || r.is_clean())
-                && (r.undecided.iter()).all(|u| matches!(u, Undecided::SsiRefused { .. }));
+            let as_known = match open.map(|at| at.map(|p| face_at(&out, p))) {
+                None => r.is_clean(),
+                Some([f, g]) => {
+                    r.list.is_empty()
+                        && r.class == Class::Solid
+                        && f != g
+                        && matches!(r.undecided[..], [Undecided::SsiRefused {
+                            a,
+                            b,
+                            cause: SsiError::Uncertified { .. },
+                        }] if [a, b] == [f, g] || [a, b] == [g, f])
+                }
+            };
             (!as_known || (took - want).abs() > 1e-6 * want).then(|| {
                 let (found, open) = (&r.list, &r.undecided);
                 format!("took {took:.6}, not {want:.6}, found {found:?}, undecided {open:?}")
@@ -1690,7 +1714,11 @@ fn a_block_and_log_of_nets_end_as_the_solids_do() {
                     }
                     // the log is one face across its net's cut, and the check does not prove it
                     // against the round that runs on along it (row PF9712)
-                    let open = usize::from(faces == 8 && law == SurfaceExtension::Follow);
+                    let round = r - r * 0.5_f64.sqrt();
+                    let open = (faces == 8 && law == SurfaceExtension::Follow).then_some([
+                        Point3::new(50.0, 0.0, -20.0),
+                        Point3::new(100.0 - round, -10.0 + round, 35.0),
+                    ]);
                     off.extend(
                         against_but(&b, out, want, open)
                             .map(|m| format!("{what} r {r} {law:?}, read {read}: {m}")),

@@ -11,10 +11,11 @@
 )]
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_bodyq::faces_at;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Edge, EdgeId};
-use scx_check::{Class, Scope};
+use scx_brep::{Brep, Document, Edge, EdgeId, FaceId};
+use scx_check::{Class, Findings, Scope, Undecided};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -22,6 +23,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_ssi::SsiError;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -163,17 +165,19 @@ fn closed(b: &Brep, rim: &[EdgeId]) -> usize {
 /// most the size `d` times the zone, along a rim `length` long.
 fn takes_off(what: &str, b: &Brep, rim: &[EdgeId], length: f64, blended: (f64, Size, f64)) {
     let open = taken_off(what, b, rim, length, blended);
+    let open: Vec<_> = open.iter().map(|(what, _, r)| (what, r)).collect();
     assert!(open.is_empty(), "{open:#?}");
 }
 
-/// [`takes_off`] but for what the check leaves undecided, which it returns: nothing is found wrong.
+/// [`takes_off`] but for the bodies whose check leaves something undecided, which it returns with
+/// that: nothing is found wrong.
 fn taken_off(
     what: &str,
     b: &Brep,
     rim: &[EdgeId],
     length: f64,
     blended: (f64, Size, f64),
-) -> Vec<String> {
+) -> Vec<(String, Brep, Findings)> {
     let mut open = Vec::new();
     let (d, size, truth) = blended;
     let section = match size {
@@ -197,12 +201,12 @@ fn taken_off(
         });
         assert_eq!(r.class, Class::Solid, "{what}: {r:?}");
         assert!(r.list.is_empty(), "{what}: {r:?}");
-        if !r.is_clean() {
-            open.push(format!("{what}: {r:?}"));
-        }
         let off = before - vol(&out);
         let miss = off - truth;
         assert!(miss.abs() < d * 1e-5 * length, "{what}: {off} ({miss:+e})");
+        if !r.is_clean() {
+            open.push((what, out, r));
+        }
     }
     open
 }
@@ -277,15 +281,41 @@ fn a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere
             open.extend(taken_off(&what, body, &mouth, 18.960_156, blended.clone()));
         }
     }
-    // the round on two nets under Prove: right, and the check leaves one pair of faces open (row PF9712)
-    let [one] = open.as_slice() else {
+    // the round on two nets under Prove: right, and the check does not resolve where the round and
+    // the hole's wall meet, over less than the zone (row PF9712)
+    let [(what, out, r)] = open.as_slice() else {
+        let open: Vec<_> = open.iter().map(|(what, _, r)| (what, r)).collect();
         panic!("{open:#?}");
     };
-    assert!(
-        one.starts_with("seam 0.01 on nets Prove circle 0.5"),
-        "{one}"
-    );
-    assert_eq!(one.matches("SsiRefused").count(), 1, "{one}");
+    assert_eq!(what, "seam 0.01 on nets Prove circle 0.5");
+    let role = |f: FaceId| {
+        let at = |x: f64, y: f64, z: f64| {
+            let p = Point3::new(x, y, z);
+            let on = faces_at(out, p, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            on.iter().any(|&(_, g)| g == f)
+        };
+        // the shaft's ends and the hole's floor are the planes; what is left is the round
+        match () {
+            () if at(0.0, 3.0, 5.0) => "hole",
+            () if at(0.0, 0.0, -10.0) => "shaft",
+            () if at(0.0, 0.0, 0.0) || at(-20.0, 0.0, 0.0) || at(20.0, 0.0, 0.0) => "plane",
+            () => "round",
+        }
+    };
+    let [
+        Undecided::SsiRefused {
+            a,
+            b,
+            cause: SsiError::Unresolved { size, .. },
+        },
+    ] = r.undecided[..]
+    else {
+        panic!("{:#?}", r.undecided);
+    };
+    let mut pair = [role(a), role(b)];
+    pair.sort_unstable();
+    assert_eq!(pair, ["hole", "round"], "{:?}", r.undecided);
+    assert!(size.mm() < 1e-5, "{:?}", r.undecided);
 }
 
 /// The shaft's own seam runs through the mouth, 5e-11 off the hole's: on the shaft's net the
