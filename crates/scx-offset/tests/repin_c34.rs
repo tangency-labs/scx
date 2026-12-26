@@ -361,5 +361,5 @@ fn a_round_along_the_foot_of_a_drilled_low_wall_leaves_the_hole_open() {
         depth(up_the_wall + hole * fmath::sin(t)) * 2.0 * half * half
     });
     let before = 30.0 * (52.0 * 12.0 + 12.0 * high) - PI * hole * hole * 12.0;
-    holds("wall", &made, 10, before + 30.0 * added - drilled, 1e-5);
+    holds("wall", &made, 9, before + 30.0 * added - drilled, 1e-5);
 }

@@ -4301,8 +4301,9 @@ Evidence: a pin probe of both families over 24 seam placements, research 88, "pa
 - The truth is the pin test's own closed form, `fin_top_round_volume`: the torus the ball sweeps about the tube's axis over the fin's top, cut flush with the fin's sides and the root rounds continued upward, by Simpson's rule (valid for radii up to 2). The input is 23751.739187507 in closed form (`7500 pi` plus 55 times the fin's section outside the tube and the two root spandrels), which the pin's volume meets to 1e-9.
 - The pin (every SolidCraft fix on) builds 0.85, 0.8577, 0.86, 0.9, 0.95 and 1 valid, each adding the closed form to 1e-9 (0.245506095 at 0.9, 0.269442589 at 0.95). At 0.93 it refuses `TooLarge { size: 0.8577061806602242, why: RailLeavesFace }` at the root's foot on the side y = -0.62. Its test `a_fin_top_round_whose_seam_lies_in_the_fin_s_side_stays_refused_at_0_93` keeps that refusal.
 - scx (with row `PF1451`) builds 0.93 to 23751.998953, the truth 23751.998953190 to its printed 1e-6, its contract clean, owing `ScxRetry` for the mitre at the seam's vertex (RD48) (`fillets_pin_tests_count.txt`, `pt-66197eecf85b9978#0`, its truth in `t_fillets.rs` `TRUTHS`).
+- At d3f0f86edc solidcore builds the recorded call at 0.93, at 23751.998953190, the truth. The other sizes were not asked again.
 
-Evidence: a pin probe of the round at seven radii (research 88, "blend-cases3 slice 1 as built"). Current pin.
+Evidence: a pin probe of the round at seven radii (research 88, "blend-cases3 slice 1 as built"). Fixed at d3f0f86edc for the recorded size.
 
 ### `step-trimmed-curve-sense-ignored`
 
