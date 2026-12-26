@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The fast paths of `sin`, `cos` and `sin_cos`.
+//! The fast paths of `sin`, `cos`, `sin_cos` and `tan`.
 //!
 //! They follow a version with a proof (research note 70, section 4.3, says where it is and what
 //! it covers), so the names, the expressions and the order of the operations stay as they are.
@@ -9,16 +9,20 @@
 //! [`two_prod_err`] needs a product of 0 or of at least `2^-968` in size. Its first factor in
 //! `crest` is a cosine from the table, which is 0 or above `2^-6` in size. The second is `y`. It
 //! can be very small only for `k = 0`, where it is `x`. For `sin`, the factor from the table is
-//! then 1, so the result is below `2^-27` and is refused. For `cos`, it is 0.
+//! then 1, so the result is below `2^-27` and is refused. For `cos`, it is 0. In [`quotient`], the
+//! product is near its first argument, which is at least `2^-27` in size in `tan`.
 //!
 //! Speed: MEASURED 2026-12-26, off the repository, on a Ryzen 9 3900X, one core pinned, random
 //! inputs in `[-10, 10]`, before and after: `sin` and `cos` 28 ns and 11 ns, `sin_cos` 36 ns and
 //! 17 ns (wasm32: 42 ns and 14 ns, 60 ns and 19 ns). An argument below `2^-27` in size, also 0,
 //! takes 11 ns (before: 2 ns), because it goes through the fast path first. The slowest call seen
 //! takes 13 µs, as before (research note 70, section 4.3).
+//!
+//! Speed of `tan`, measured in the same way: 38 ns and 23 ns (wasm32: 60 ns and 27 ns). A tiny
+//! argument, also 0, takes 16 ns (before: 2 ns). The slowest call seen: 27 µs, as before.
 
 use super::dd::at;
-use super::trig::{cos_rare, sin_cos_rare, sin_rare};
+use super::trig::{cos_rare, sin_cos_rare, sin_rare, tan_rare};
 use super::wave_table::WAVE;
 use crate::eft::{fast_two_sum, two_prod_err};
 
@@ -37,6 +41,7 @@ const OF_SEVENTH: f64 = f64::from_bits(0x3f2a_01a0_1a01_a01a);
 const OF_FOURTH: f64 = f64::from_bits(0x3fa5_5555_5555_5555);
 const OF_SIXTH: f64 = f64::from_bits(0x3f56_c16c_16c1_6c17);
 const HALF: f64 = 0.5;
+const ONE: f64 = 1.0;
 /// `1 + 129 2^-14`: the factor of the low part in the rounding tests. It allows an error of
 /// `127 2^-68` of the result, a little less than `2^-61`.
 const CLEAR: f64 = f64::from_bits(0x3ff0_2040_0000_0000);
@@ -127,6 +132,35 @@ pub(super) fn sin_cos(x: f64) -> (f64, f64) {
     sin_cos_rare(x)
 }
 
+/// `(h + l)/(g + m)` as a pair.
+///
+/// `q` is near `h/g`, and `rest` is what `q (g + m)` leaves of `h + l`. The reciprocal of `g`
+/// serves for the two divisions.
+#[inline]
+pub(super) fn quotient(h: f64, l: f64, g: f64, m: f64) -> (f64, f64) {
+    let inverse = ONE / g;
+    let q = h * inverse;
+    let p = q * g;
+    let rest = ((h - p) - two_prod_err(q, g, p)) + (l - q * m);
+    fast_two_sum(q, rest * inverse)
+}
+
+/// The tangent, correctly rounded, as [`sin`].
+#[inline]
+pub(super) fn tan(x: f64) -> f64 {
+    if x.abs() <= MOST {
+        let (h, l) = wave(x, 0);
+        let (g, m) = wave(x, 64);
+        if LEAST <= h.abs() && LEAST <= g.abs() {
+            let (q, r) = quotient(h, l, g, m);
+            if q + r * CLEAR == q {
+                return q;
+            }
+        }
+    }
+    tan_rare(x)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::accurate;
@@ -143,10 +177,18 @@ mod tests {
         !(x.abs() <= MOST && LEAST <= h.abs() && h + l * CLEAR == h)
     }
 
-    /// Checks the three functions bit for bit, at `x` and at `-x`, against the functions as they
+    /// Whether the fast path of the tangent leaves `x` to `trig`.
+    fn tan_is_left(x: f64) -> bool {
+        let ((h, l), (g, m)) = (wave(x, 0), wave(x, 64));
+        let (q, r) = quotient(h, l, g, m);
+        !(x.abs() <= MOST && LEAST <= h.abs() && LEAST <= g.abs() && q + r * CLEAR == q)
+    }
+
+    /// Checks the four functions bit for bit, at `x` and at `-x`, against the functions as they
     /// were before the fast path, which are the `*_rare` functions.
     fn check(x: f64) {
         for x in [x, -x] {
+            assert_eq!(tan(x).to_bits(), tan_rare(x).to_bits(), "tan({x:e})");
             let (sine, cosine) = (sin_rare(x).to_bits(), cos_rare(x).to_bits());
             assert_eq!(sin(x).to_bits(), sine, "sin({x:e})");
             assert_eq!(cos(x).to_bits(), cosine, "cos({x:e})");
@@ -157,8 +199,11 @@ mod tests {
         }
     }
 
-    /// Checks the last phase, forced, against both functions, for a finite `x` that is not zero.
+    /// Checks the last phase, forced, against `sin`, `cos` and `tan`, for a finite `x` that is
+    /// not zero.
     fn check_last(x: f64) {
+        let t = accurate::tan(x);
+        assert_eq!(t.to_bits(), tan(x).to_bits(), "last phase, tan({x:e})");
         let (s, c) = (accurate::sin_quadrant(x, 0), accurate::sin_quadrant(x, 1));
         assert_eq!(s.to_bits(), sin(x).to_bits(), "last phase, sin({x:e})");
         assert_eq!(c.to_bits(), cos(x).to_bits(), "last phase, cos({x:e})");
@@ -167,7 +212,7 @@ mod tests {
     /// Random inputs, the doubles next to each limit, and the hard cases of `FMATH_HARD_DIR` if
     /// given.
     fn run(n: u64) {
-        let (mut left, mut near) = (0, 0);
+        let (mut left, mut tan_left, mut near) = (0, 0, 0);
         let mut r = Rng::new(0x0a7e_5123);
         for i in 0..n {
             let x = match i % 4 {
@@ -184,14 +229,23 @@ mod tests {
             if i % 4 == 0 {
                 near += 1;
                 left += u64::from(is_left(x, 0));
+                tan_left += u64::from(tan_is_left(x));
             }
             // `ulps` of zero can be a NaN.
             if i % 16 < 4 && x != 0.0 && x.is_finite() {
                 check_last(x);
             }
         }
-        println!("sin: {left} of {near} inputs in [-4, 4] left to the function before");
-        assert!(left < near / 50 + 10, "{left} of {near}");
+        for (name, left) in [("sin", left), ("tan", tan_left)] {
+            println!("{name}: {left} of {near} inputs in [-4, 4] left to the function before");
+            assert!(left < near / 50 + 10, "{name}: {left} of {near}");
+        }
+        // The doubles next to each multiple of pi/2: the zeros and the largest values of `tan`.
+        for k in 1..=1304 {
+            for i in -2..=2 {
+                check(ulps(f64::from(k) * (PI / 2.0), i));
+            }
+        }
         for _ in 0..n / 4 {
             check(log_uniform(&mut r, 11.0, 1024.0));
         }
@@ -200,7 +254,7 @@ mod tests {
                 check(ulps(x, i));
             }
         }
-        for name in ["sin", "cos"] {
+        for name in ["sin", "cos", "tan"] {
             for x in hard_cases(name) {
                 check(x);
             }
@@ -216,6 +270,7 @@ mod tests {
             check(x);
         }
         assert_eq!(sin(-0.0).to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(tan(-0.0).to_bits(), (-0.0_f64).to_bits());
     }
 
     #[test]
@@ -237,7 +292,8 @@ mod tests {
     fn the_worst_cases_agree_with_the_last_phase() {
         let sines = include_str!("../../tests/data/core-math/sin.wc");
         let cosines = include_str!("../../tests/data/core-math/cos.wc");
-        for (name, text, more) in [("sin", sines, 0), ("cos", cosines, 64)] {
+        let tangents = include_str!("../../tests/data/core-math/tan.wc");
+        for (name, text) in [("sin", sines), ("cos", cosines), ("tan", tangents)] {
             let (mut n, mut left) = (0, 0);
             for line in text
                 .lines()
@@ -252,8 +308,13 @@ mod tests {
                 let want = (mp::sin(x), mp::cos(x));
                 assert_eq!(Some(sin(x)), want.0, "sin({x:e})");
                 assert_eq!(Some(cos(x)), want.1, "cos({x:e})");
+                assert_eq!(Some(tan(x)), mp::tan(x), "tan({x:e})");
                 n += 1;
-                left += u32::from(is_left(x, more));
+                left += u32::from(match name {
+                    "sin" => is_left(x, 0),
+                    "cos" => is_left(x, 64),
+                    _ => tan_is_left(x),
+                });
             }
             println!("{name}: {left} of {n} worst cases left by the fast path");
             assert!(left > 800, "{name}: {left} of {n}");

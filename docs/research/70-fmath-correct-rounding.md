@@ -200,8 +200,8 @@ of calls to the fallback. `sin` now takes the fast path, which only `cos` had be
 divides the fast pair and runs the same test.
 
 **12-26: `sin`, `cos` and `sin_cos` have a fast path of their own**, in `wave.rs`, for `|x| <= 2048`. The
-text above holds for `tan`, and for `sin_rare`, `cos_rare` and `sin_cos_rare` in `trig.rs`. These three are
-the functions from before, with the same code. They take the arguments that the fast path leaves.
+text above holds for `sin_rare`, `cos_rare`, `sin_cos_rare` and `tan_rare` in `trig.rs`. These four are
+the functions from before, with the same code. They take the arguments that the fast paths leave.
 
 - **The reduction** is `x = k pi/128 + y + yl`, with `pi/128` in three parts. The first two products with `k`
   are exact, and so is the first difference. The size of `y + yl` is about `pi/256` at most.
@@ -224,8 +224,8 @@ the functions from before, with the same code. They take the arguments that the 
   wasm32, for each of the three functions, before and now.
 - **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
   <https://github.com/mattiasgronlund/scx-profs>, tag `trig-1`. A value that the fast path returns is the
-  double nearest to the true value. The proof covers all functions of `wave.rs` and its table, on the
-  targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A script compares the two texts.
+  double nearest to the true value. The proof covers the three functions, all that they call in `wave.rs`,
+  and the table, on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A script compares the two texts.
 - **What is not proved.** The three `*_rare` functions and `accurate::sin_quadrant` as they are here (the
   repository has proofs of later texts of them), and the product without an FMA, `two_prod_split`, which
   wasm32 uses. Tests cover these parts.
@@ -236,6 +236,37 @@ the functions from before, with the same code. They take the arguments that the 
 - **Seen.** The functions before and these agree bit for bit on 100 million inputs for each function on x86-64,
   101 million on `x86-64-v3` and 52 million on `wasm32-wasip1`. These include the vendored worst cases.
   The `sin`, `cos` and `sin_cos` rows of §6 are of the functions before.
+
+**12-26: `tan` has a fast path of its own**, also in `wave.rs` and for `|x| <= 2048`. It divides the pair of
+the sine by the pair of the cosine. `tan_rare` in `trig.rs` is the function from before, with the same code.
+
+- **The division** (`quotient`) takes `q`, near the quotient of the two high parts. It then adds what `q` times
+  the cosine leaves of the sine, divided by the cosine. One reciprocal serves for both divisions.
+- **The bound** is `127 2^-68` of the result, which is what the rounding test allows.
+- **What the fast path leaves.** The rounding test failed for 5,915 of 750,000 random arguments in `[-4, 4]`, about
+  1 in 127. `tan_rare` also takes an argument above 2048, and one whose sine or cosine is below `2^-27`. Zero
+  and all other arguments below `2^-27` are among them. Of the 1,000 vendored worst cases, it takes 984.
+- **The last phase does not change.** `accurate::tan` takes what the two double-double phases leave: 128 bits,
+  and then 512. It is the same code as before.
+- **What decides at the limit.** No result is a midpoint of two doubles (§5), so some precision decides each
+  argument. It is not proved that 512 bits are sufficient for each double. Of the 1,000 vendored worst cases,
+  128 bits decide 504, and 512 bits decide the other 496. If 512 bits did not decide, `ziv` would return its
+  512-bit value rounded.
+- **The time has a limit.** A call makes at most two evaluations, at 128 and at 512 bits, as before. The slowest
+  call seen, MEASURED 2026-12-26 on the vendored worst cases: 27 µs on x86-64 and 88 µs on wasm32 (before:
+  27 µs and 87 µs).
+- **What is proved.** The same proof repository, tag `tan-1`. A value that the fast path returns is the double
+  nearest to the true value, on the targets where `two_prod_err` is a `mul_add`.
+- **What is not proved.** `tan_rare` and `accurate::tan` as they are here (the repository has proofs of later
+  texts of them), and `two_prod_split`, which wasm32 uses. Tests cover these parts.
+- **How to run it again.** As for `sin`, in a checkout of the tag `tan-1`, with `--part tan`. This part also
+  covers `sin`, `cos` and `sin_cos`.
+- **The source.** The fast path was written for this repository. The division has the form of `dd::div`, which
+  was here before. It differs in the reciprocal, and in the order of the sum of the small terms. `fast_div` of
+  Fushimi (`src/dyadic/trig.rs`) has the same known form, with two divisions. The `quotient` of Rattle differs
+  more: it divides by the sum of the two parts, and its last sum is one `mul_add`.
+- **Seen.** `tan_rare` and `tan` agree bit for bit on 100 million inputs on x86-64, 101 million on `x86-64-v3` and
+  52 million on `wasm32-wasip1`, with the vendored worst cases. The `tan` row of §6 is of the function before.
 
 ### 4.4 `asin`, `acos`, `atan`, `atan2`
 

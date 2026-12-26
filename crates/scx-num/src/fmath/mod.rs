@@ -283,7 +283,7 @@ pub fn sincosd(x: f64) -> (f64, f64) {
 #[inline]
 #[must_use]
 pub fn tan(x: f64) -> f64 {
-    trig::tan(x)
+    wave::tan(x)
 }
 
 /// The arcsine, in `[-pi/2, pi/2]`; NaN outside `[-1, 1]`.
