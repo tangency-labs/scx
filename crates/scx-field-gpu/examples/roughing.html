@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SCX · Flat-end cutter preview</title>
+<style>
+*{box-sizing:border-box}
+body{background:#101922;color:#f3f6f7;font:16px/1.45 system-ui;margin:0}
+main{max-width:1080px;padding:3vw 4vw;margin:auto}
+h1{font-size:clamp(24px,4vw,38px);font-weight:540;letter-spacing:-.04em;margin:6px 0 20px}
+section{display:grid;grid-template-columns:1.22fr 1fr;gap:4vw;align-items:center}
+canvas{width:100%;display:block;cursor:crosshair;touch-action:none;border:1px solid #48606a}
+header,output,b,strong{font:500 15px/1.5 ui-monospace,Consolas,monospace;color:#99f1da}
+header{font-size:13px;letter-spacing:.13em}
+label,div{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+[hidden]{display:none}
+select{background:#162331;color:#99f1da;border:1px solid #48606a;font:inherit;padding:4px}
+input{width:100%;accent-color:#8ce8d0;margin:12px 0 20px}
+p,footer{color:#b0bfca;font-size:14px}
+footer{border-top:1px solid #435767;margin-top:22px;padding-top:15px}
+div{padding:8px 0;border-bottom:1px solid #31404c;font-size:14px}
+div:last-of-type{border:0}
+b{font-size:14px;text-align:right}
+small{display:block;font-size:13px;color:#b0bfca;margin-top:8px}
+@media(max-width:750px){section{display:block}aside{margin-top:24px}main{max-width:550px;padding:20px}}
+</style>
+<main>
+<header>SCX &nbsp; / &nbsp; STEP FIELD &nbsp; / &nbsp; GPU PREVIEW</header>
+<h1>First contact from above</h1>
+<section>
+<article>
+<canvas id="plan" width="800" height="800" tabindex="0"
+ aria-label="Sampled cutter map. Use arrow keys or point at a location to inspect depths."></canvas>
+<small>Top view · +Y up · +X right &nbsp; / &nbsp; Move the pointer or use arrow keys to probe.</small>
+</article>
+<aside>
+<label id="switch" for="model" hidden>Field
+<select id="model">
+<option>Original</option>
+<option>Edited</option>
+<option selected>Edited + changes</option>
+</select>
+</label>
+<p id="delta" hidden style="color:#ff9480"></p>
+<label for="rad">Flat-end radius <output id="size"></output></label>
+<input id="rad" type="range" min="0" value="6" aria-label="Radius in grid pitches">
+<label for="layer">Descend to Z <output id="depth"></output></label>
+<input id="layer" type="range" min="0" value="60" aria-label="Depth index">
+<div><span style="color:#99f1da">● Inside sample reached</span><b id="hits"></b></div>
+<div><span style="color:#ffbb60">● Within band only</span><b id="uncertain"></b></div>
+<div><span style="color:#98aabb">● No sample hit yet</span><b id="other"></b></div>
+<p>Brighter areas reached an inside sample higher up. The ring marks the disk tested at the probe.</p>
+<div>Probe X, Y <b id="coords"></b></div>
+<div>First possible hit <b id="possible"></b></div>
+<div>First inside sample <b id="inside"></b></div>
+<small>Probe depths cover the full descent. A dash means no matching sample.</small>
+</aside>
+</section>
+<footer>
+<strong>Sampled preview only.</strong> Gaps between samples and f32 rounding can hide features.
+This map cannot establish cutter clearance. The band is ±2⁻¹⁶ field units.
+<p>Offline replay of nine GPU maps per field · 160 × 160 centres · XY pitch 1/128 mm · 129 layers at 1/32 mm ·
+Both depth indices checked against the SCX f64 field at every centre.</p>
+</footer>
+</main>
+<script>
+"use strict";
+const {grid:g, maps, edited} = __DATA__;
+const decode = frames => frames.map(s => new DataView(Uint8Array.from(atob(s), c => c.charCodeAt(0)).buffer));
+const original = decode(maps), alternate = edited && decode(edited);
+let data = original;
+const el = id => document.getElementById(id);
+const canvas = el('plan'), ctx = canvas.getContext('2d');
+const radius = el('rad'), layer = el('layer');
+const model = el('model');
+if (alternate) {
+    el('switch').hidden = el('delta').hidden = false;
+    model.onchange = draw;
+}
+const w = g.width, h = g.height, scale = canvas.width/w;
+let x = w/2, y = h/2;
+radius.max = g.halo;
+layer.max = g.layers-1;
+const at = k => k === g.layers ? '—' : (g.top - k*g.step_down).toFixed(5) + ' mm';
+const base = document.createElement('canvas');
+base.width = w;
+base.height = h;
+const painter = base.getContext('2d');
+function probe() {
+    const row = h-1-y;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(base, 0, 0, canvas.width, canvas.height);
+    ctx.beginPath();
+    ctx.arc((x+.5)*scale, (row+.5)*scale, Math.max(2, radius.value*scale), 0, Math.PI*2);
+    ctx.moveTo(x*scale-6, (row+.5)*scale);
+    ctx.lineTo((x+1)*scale+6, (row+.5)*scale);
+    ctx.moveTo((x+.5)*scale, row*scale-6);
+    ctx.lineTo((x+.5)*scale, (row+1)*scale+6);
+    ctx.strokeStyle = '#081417';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    const v = data[radius.value].getUint32(4*(y*w+x), true);
+    el('coords').textContent = [g.x+x*g.pitch,g.y+y*g.pitch].map(n=>n.toFixed(5)).join(', ')+' mm';
+    el('possible').textContent = at(v & 65535);
+    el('inside').textContent = at(v >>> 16);
+}
+function draw() {
+    const r = +radius.value, k = +layer.value;
+    el('size').textContent = (r*g.pitch).toFixed(6)+' mm';
+    el('depth').textContent = at(k);
+    let hits = 0, unknown = 0, changed = 0;
+    data = alternate && model.selectedIndex ? alternate : original;
+    const image = painter.createImageData(w,h);
+    for (let i=0; i<w*h; ++i) {
+        const v = data[r].getUint32(4*i,true);
+        const a = v & 65535, b = v >>> 16;
+        const p = 1-b/(g.layers-1);
+        const col = i%w, row = Math.floor(i/w);
+        let rgb = (row%16 && col%16) ? [22,35,49] : [30,45,60];
+        if (k>=b) {
+            ++hits;
+            rgb = [16+135*p*p, 57+190*p, 85+125*p];
+        } else if (k>=a) {
+            ++unknown;
+            rgb = [255,187,96];
+        }
+        if (alternate && original[r].getUint32(4*i,true) !== alternate[r].getUint32(4*i,true)) {
+            ++changed;
+            if (model.selectedIndex === 2) rgb = [255,148,128];
+        }
+        image.data.set([...rgb,255],4*((h-1-row)*w+col));
+    }
+    el('delta').textContent = changed.toLocaleString() + ' changed depths over the full descent'
+        + (model.selectedIndex === 2 ? ' · marked in coral' : '');
+    painter.putImageData(image,0,0);
+    el('hits').textContent = hits.toLocaleString();
+    el('uncertain').textContent = unknown.toLocaleString();
+    el('other').textContent = (w*h-hits-unknown).toLocaleString();
+    probe();
+}
+const clamp = (v,n) => Math.max(0,Math.min(n-1,v));
+canvas.onpointermove = canvas.onpointerdown = e => {
+    x = clamp(Math.floor(w*e.offsetX/canvas.clientWidth),w);
+    y = h-1-clamp(Math.floor(h*e.offsetY/canvas.clientHeight),h);
+    probe();
+};
+canvas.onkeydown = e => {
+    const d = {ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,1],ArrowDown:[0,-1]}[e.key];
+    if (!d) return;
+    e.preventDefault();
+    x = clamp(x+d[0],w);
+    y = clamp(y+d[1],h);
+    probe();
+};
+radius.oninput = layer.oninput = draw;
+draw();
+</script>
+</html>

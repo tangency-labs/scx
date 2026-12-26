@@ -39,14 +39,18 @@ class Budget:
             raise Exhausted(f"work limit of {self.limit} units exceeded")
 
 
+def work_per_point(shader):
+    header = fullmatch(r"// scx-work-per-point: ([1-9][0-9]{0,3})", shader.partition("\n")[0])
+    if not header or int(header[1]) > 2048:
+        raise Unsupported("expected WGSL with SCX work metadata")
+    return int(header[1])
+
+
 class Preview:
     """Compile once and reuse across batches. Results are always estimates."""
 
     def __init__(self, device, shader):
-        header = fullmatch(r"// scx-work-per-point: ([1-9][0-9]{0,3})", shader.partition("\n")[0])
-        if not header or int(header[1]) > 2048:
-            raise Unsupported("expected WGSL with SCX work metadata")
-        self.work_per_point = int(header[1])
+        self.work_per_point = work_per_point(shader)
         self.device = device
         limits = device.limits
         if (limits["max-compute-workgroup-size-x"] < 64

@@ -2,10 +2,12 @@
 """Test admission without a device. Device tests are in check.py."""
 from array import array
 from concurrent.futures import CancelledError
+from dataclasses import replace
 import unittest
 from unittest.mock import Mock
 
 from host import Budget, Exhausted, Preview, Unsupported
+from roughing import Grid, Roughing, slabs
 
 
 class Admission(unittest.TestCase):
@@ -70,6 +72,64 @@ class Admission(unittest.TestCase):
         for header in ["", "0", "-1", "2049", "3x"]:
             with self.assertRaises(Unsupported):
                 Preview(None, "// scx-work-per-point: " + header)
+
+
+class CutterGrid(unittest.TestCase):
+    def setUp(self):
+        self.grid = Grid(2, 3, 4, 1, 0, 0, 1, 0.25, 0.5, 0)
+
+    def test_halo_and_packed_layout(self):
+        self.assertEqual(self.grid.shape, (4, 5))
+        self.assertEqual(self.grid.count, 80)
+        self.assertEqual(len(self.grid.uniform(1)), 48)
+        for invalid in [-1, 0.5, 2]:
+            with self.assertRaises(ValueError):
+                self.grid.uniform(invalid)
+
+    def test_slab_coverage(self):
+        for grid in [replace(self.grid, width=257, height=257, layers=3),
+                     replace(self.grid, width=201, height=211, halo=32),
+                     replace(self.grid, width=1, height=1, layers=65535)]:
+            for sample in (False, True):
+                seen = [0, 0]
+                for field, start, count in slabs(grid, grid.halo, sample):
+                    self.assertEqual(start, seen[field])
+                    self.assertEqual(start % 64, 0)
+                    self.assertTrue(1 <= count <= 65536)
+                    if not field:
+                        self.assertLessEqual(count * grid.square(grid.halo), 2**24)
+                    seen[field] += count
+                self.assertEqual(seen, [grid.width * grid.height, grid.count if sample else 0])
+
+    def test_cancel_waits_for_only_one_slab_and_discards_residency(self):
+        host = Roughing.__new__(Roughing)
+        host.device = Mock()
+        host._grid = replace(self.grid, width=257, height=257)
+        host.work_per_point = 3
+        host._resident = True
+        host._sample = (Mock(), Mock())
+        host.columns, host.output, host.uniform = Mock(), Mock(), Mock()
+        budget = Budget(host._grid.count * 3)
+        queue = host.device.queue
+        with self.assertRaises(CancelledError):
+            host.run(1, refresh=True, budget=budget,
+                     cancelled=lambda: queue.on_submitted_work_done_sync.called)
+        queue.submit.assert_called_once()
+        queue.on_submitted_work_done_sync.assert_called_once()
+        self.assertFalse(host._resident)
+        self.assertEqual(budget.used, budget.limit)
+
+    def test_reject_unrepresentable_inputs(self):
+        for args in [dict(width=0), dict(layers=65536), dict(halo=-1), dict(pitch=0),
+                     dict(band=-1), dict(x=float("nan")), dict(step_down=1e-40)]:
+            with self.assertRaises(ValueError):
+                replace(self.grid, **args)
+        with self.assertRaises(Unsupported):
+            replace(self.grid, width=2048, height=2048, layers=1)
+        with self.assertRaises(Unsupported):
+            replace(self.grid, width=256, height=256, layers=1, halo=32)
+        with self.assertRaises(Unsupported):
+            Roughing(None, "// scx-work-per-point: 0", self.grid)
 
 
 if __name__ == "__main__":

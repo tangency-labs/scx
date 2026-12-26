@@ -156,3 +156,124 @@ GPU on one machine:
 cargo build --release --locked -p scx-field-eval --example bench -p scx-field-gpu --example preview
 python3 -B crates/scx-field-gpu/examples/crossover.py target/release/examples results.json
 ```
+
+## Sampled flat-end cutter preview
+
+[roughing.py](examples/roughing.py) is a device example. The CAM host
+chooses a sample grid, a flat end and a vertical descent. It appends two
+compute entry points to the trusted SCX shader. The first pass accumulates
+depths by column. The second pass reduces a disk of columns per centre.
+Both passes keep the columns on the device. Each submission uploads a
+48-byte grid description including the starting index. Only the last
+submission copies out the status word and one u32 per displayed centre.
+
+Use `Roughing(device, shader, grid).run(radius)` with the nonnegative
+integer disk radius in grid pitches. Keep the instance for subsequent
+radius changes. The fixed grid includes a halo at least as wide as the
+largest radius, even at a display edge. Call `run(radius, refresh=True)`
+to resample the same field, or create a new instance to change the grid
+or shader.
+
+The grid caps the field at 2²² samples. Each submission covers at most
+65,536 samples in XYZ order, even if one layer is larger. The footprint
+caps are 2²⁸ square visits per job, 2²⁴ visits and 65,536 centres per
+submission. The optional `budget` reserves field work including the halo.
+An optional `footprint_budget` reserves (2r + 1)² visits per centre on
+every call, including loop iterations outside the disk. Reservations are
+in that order and remain charged on later failure or cancellation.
+
+With a `cancelled` callback, the host waits for the previous submission
+before polling and issuing the next. It also polls before admission and
+after mapping. At most one submission is outstanding. A submitted slab
+runs to completion, with no wall-clock guarantee. Without the callback,
+submissions queue without those intermediate waits. A domain failure in
+any slab rejects the map. An interrupted field refresh invalidates cached
+columns so the next call starts with cleared counters.
+
+### Reading a depth pair
+
+Sample k descends from the top by k times the Z step. For a field band b,
+count the first index with f ≤ b as a possible hit and the first with
+f < −b as an inside sample. Each column stores the maximum of N − k
+for each predicate, where N is the layer count. Zero denotes no hit.
+Integer atomic maxima make the order of updates irrelevant. The earliest
+index anywhere in a disk is the minimum of the first indices of all
+columns in that disk. This lets a radius edit reuse the stored columns.
+
+The returned words are in row order, X increasing fastest. For each word,
+`word & 65535` gives the possible index and `word >> 16` the inside index.
+N means the predicate never matched. At any selected layer k, indices
+through k count as reached. When only the first predicate has matched,
+keep the result ambiguous. The indices summarize descent from above, so
+a hit persists even if a lower layer is empty.
+
+This is a sampled preview. Between-site features can disappear. Rounding
+can merge coordinates and change signs. Choose local, well-scaled grids.
+The fixture band of 2⁻¹⁶ is in field units and has no geometric guarantee.
+No clearance, continuous contact, stock state or motion follows from a map.
+
+### Reproduce on the STEP layer
+
+Run this check by hand. CI has no GPU and skips the Python checks.
+Use wgpu-py 0.33.0 and fresh output paths. The first command recovers a
+field from the reopened STEP supports of the [two-cap example](../../docs/research/114-graph-quilt.md).
+The example assumes full caps and prescribed side walls. General trimmed
+STEP models need a separate representation.
+
+```sh
+cargo run --locked -p scx-hybrid --example quilt_solid -- --scfg target/layer.scfg target/layer.step z --layer
+cargo build --locked --release -p scx-field-eval --example query -p scx-field-gpu --example preview
+python3 -B crates/scx-field-gpu/examples/test_host.py
+python3 -B crates/scx-field-gpu/examples/check_roughing.py target/release/examples target/layer.scfg --html target/cutter.html
+```
+
+Open the optional offline HTML to replay the checked maps. It includes
+the packed GPU results. Add `--compare edited.scfg` to check a second
+graph on the same grid and highlight centres where either depth changed.
+The overlay compares the full descent regardless of the selected layer.
+
+The checker tests an uneven grid, halo-only hits, exact boundaries,
+an error in the first slab only, cancellation during a refresh, retry and
+both budgets. Record the adapter it prints and the date for each run.
+
+Manual run on 2026-12-26 using the existing recovered graph, an RTX 4090,
+Vulkan and driver 621.01. The 1,943-node layer gave 230,400
+matching depth pairs against the Rust f64 query worker and a CPU disk
+reduction. The 160 × 160 display uses XY pitch 1/128 mm starting at
+(0.875, 0.875) mm with an eight-site halo on each edge. All 129 Z layers
+from 4.125 mm down to 0.125 mm at 1/32 mm spacing share exactly
+representable sample coordinates. Radii 0 through 8 shared 3,995,904
+field samples, charging 7,764,041,472 field work units. At radius 6,
+19,825 centres had possible hits and 1,902 had different first indices.
+
+The same manual run used a second grid with 17 × 17 centres, a two-site
+halo, 0.1 mm pitch and 161 layers descending from 4.1 mm by 0.025 mm.
+The reference uses the original binary64 inputs. The GPU forms positions
+from binary32 uniforms. For each radius from 0 to 2 the checker compares
+both depth indices with band zero, then again with the fixture band.
+
+| XY origin (mm) | Pairs | Different at zero band | Of those covered by GPU band | Ambiguous GPU pairs | Different at 2⁻¹⁶ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| (0.7, 0.7) | 867 | 0 | 0 | 205 | 0 |
+| (0.70000001, 0.7) | 867 | 112 | 112 | 205 | 0 |
+
+The second grid shifts X by 10⁻⁸ mm off the walls while retaining the
+same f32 origin. A difference counts as covered only if the GPU reports
+different possible and inside indices and both zero-band pairs lie in that
+inclusive interval. The checker reports these counts without assuming that
+another adapter or grid will give the same results.
+
+| Warm operation | Input + output payload (bytes) | Median ms |
+| --- | ---: | ---: |
+| Direct prepacked point batch, raw f32 results | 79,918,080 | 10.931 |
+| Full field and radius-6 map, queued | 105,380 | 9.147 |
+| Full field and radius-6 map, cancellation polling | 105,380 | 18.217 |
+| Radius-6 map from resident columns | 102,452 | 0.378 |
+
+The full map uses 61 field submissions and one footprint submission.
+The polling run gives a callback that always returns false. Eleven warm
+wall-clock runs per row include upload, submission, staging and synchronous
+readback. Adapter and pipeline creation, input packing, CPU checks and HTML
+generation are outside the timed loops. The direct path returns every
+sample and omits CPU footprint reduction. Payload counts describe
+application data. They do not measure physical bus traffic.
