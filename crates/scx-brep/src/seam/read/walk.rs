@@ -151,6 +151,11 @@ impl Walk<'_> {
         self.rail.curve.point(t)
     }
 
+    /// [`SeamPiece::step`], in this reading.
+    fn step(&self, k: usize, x: Ivl) -> f64 {
+        self.piece.step(k, x, self.sampled)
+    }
+
     /// The rounding of `d`.
     fn rounding(&self) -> f64 {
         rounding(self.at)
@@ -185,7 +190,7 @@ impl Walk<'_> {
         let size = |d: Vec3<Ivl>| (d.x.square() + d.y.square() + d.z.square()).sqrt().hi;
         let on = self.over(a, b);
         // What the wall's point steps by where the pcurve passes a cut, its partials do not show.
-        let jump = Ivl::from(self.piece.step(0, on.x)) + Ivl::from(self.piece.step(1, on.y));
+        let jump = Ivl::from(self.step(0, on.x)) + Ivl::from(self.step(1, on.y));
         let mut most = 0.0_f64;
         let mut from = a;
         for i in 1..=PARTS {
@@ -252,11 +257,11 @@ impl Walk<'_> {
         let steps = if self.chart {
             0.0
         } else {
-            let [u, v] = self.piece.steps();
+            let [u, v] = self.piece.steps(self.sampled);
             Ivl::from(u).add_ulp(Ivl::from(v)).hi
         };
-        // A step no wider than what counts as on the line is none.
-        if gap.hi <= 0.0 && steps <= self.piece.reach * FLAT {
+        // However small a step is, a curve as near the line as that may cross at the cut unseen.
+        if gap.hi <= 0.0 && steps <= 0.0 {
             return exact;
         }
         let k = self.line.across;
@@ -282,8 +287,8 @@ impl Walk<'_> {
         let wide = |x: Ivl, by: f64| Ivl::new((x.lo - by).next_down(), (x.hi + by).next_up());
         let (c, w) = (wide(c, dc), wide(w, dw));
         let sum = gap
-            .add_ulp(Ivl::from(self.piece.step(k, c)))
-            .add_ulp(Ivl::from(self.piece.step(1 - k, w)));
+            .add_ulp(Ivl::from(self.step(k, c)))
+            .add_ulp(Ivl::from(self.step(1 - k, w)));
         if sum.hi <= 0.0 {
             return exact;
         }
@@ -939,7 +944,7 @@ impl Walk<'_> {
                 let c = Ivl::new((self.at - off).next_down(), (self.at + off).next_up());
                 let speed = self.piece.speed(k, c, part_over(p, 1 - k), self.sampled);
                 let far = Ivl::from(off.next_up()) * Ivl::from(speed.whole)
-                    + Ivl::from(self.piece.step(k, c))
+                    + Ivl::from(self.step(k, c))
                     + Ivl::from(self.gap_over(a, b))
                     + Ivl::from(self.own);
                 if far.hi <= self.piece.reach {
@@ -962,13 +967,13 @@ impl Walk<'_> {
     }
 
     /// Whether the pcurve is the curve, and the seam's its line, to a rounding ([`FLAT`]), on a wall
-    /// whose ends meet to that.
+    /// whose ends meet exactly.
     fn exact(&self) -> bool {
         let flat = self.piece.reach * FLAT;
         self.gap <= 0.0
             && self.own <= flat
             && self.line.loose <= self.rounding()
-            && (self.chart || self.piece.steps().iter().all(|&s| s <= flat))
+            && (self.chart || self.piece.steps(self.sampled) == [0.0; 2])
     }
 
     /// Half the period of `c`.

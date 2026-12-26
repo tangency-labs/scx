@@ -10,4 +10,6 @@ of such a wall stand at its cut is read at five places of the seam in the same w
 reading. Recorded on the face whose seam is read.
 Twin: scx-brep::seam::read::a_wall_with_no_enclosure_owes_its_speed
 Owed: an enclosure of a procedural wall's first partials over a box (`Surface::jet1_over` for every
-kind), which would give the speed there as on every other wall.
+kind), which would give the speed there as on every other wall; and a bound on how far apart the two
+ends of such a wall stand at its cut, as `NurbsSurface::cut_gap` gives a net's. The first alone does
+not pay this: a reading that asks for the sampled step owes it, whatever the speed was read from.

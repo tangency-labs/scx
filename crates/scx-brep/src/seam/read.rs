@@ -366,6 +366,27 @@ struct Speed {
     along: f64,
 }
 
+/// How far apart a wall's two ends stand at its cuts.
+#[derive(Debug, Clone, Copy)]
+struct Steps {
+    /// The most at the cut of each coordinate, 0 for one that does not close.
+    most: [f64; 2],
+    /// Whether one was read at places of the seam, and is no bound.
+    sampled: bool,
+}
+
+/// The most of these lengths; infinite, whatever comes after it, from the first that is not finite.
+fn most_of(lengths: impl IntoIterator<Item = f64>) -> f64 {
+    let mut most = 0.0_f64;
+    for d in lengths {
+        if !d.is_finite() {
+            return f64::INFINITY;
+        }
+        most = most.max(d);
+    }
+    most
+}
+
 /// The line of the chart a seam's piece runs on.
 #[derive(Debug, Clone, Copy)]
 struct Line {
@@ -435,7 +456,7 @@ pub struct SeamPiece {
     /// A proved bound for `pcurve`, measured once a curve comes near ([`SeamPiece::own_gap`]).
     own: OnceLock<Option<f64>>,
     /// The most the wall steps at the cut of each coordinate ([`SeamPiece::steps`]).
-    steps: OnceLock<[f64; 2]>,
+    steps: OnceLock<Steps>,
     /// `None` where the piece is no line of the chart (a face cut open along a slanted edge):
     /// only a curve clear of it, or that meets it at ends they share, is then read.
     line: Option<Line>,
@@ -792,14 +813,15 @@ impl SeamPiece {
     /// The most the wall steps at the cut of each closed coordinate, whose two ends need not meet to the
     /// bit: its partials do not show that. A net's is proved ([`NurbsSurface::cut_gap`]), infinite
     /// where it has no bound. An offset, a drafted wall and an image in a volume have none to ask for:
-    /// theirs is read at places of the piece, as their speed is, and what is read with that is never
-    /// given as proved ([`Owed::SeamWallSpeed`]).
+    /// theirs is read at places of the piece, and `sampled` is set each time it is asked for, whatever
+    /// the speed is read from: what is read with it is never given as proved ([`Owed::SeamWallSpeed`]).
     // perf: two rows of poles compared, or 10 points of the wall for each closed coordinate, once
-    fn steps(&self) -> [f64; 2] {
+    fn steps(&self, sampled: &OnceLock<()>) -> [f64; 2] {
         /// Places along the piece a wall with no bound is read at.
         const PLACES: u32 = 5;
-        *self.steps.get_or_init(|| {
-            [0, 1].map(|k| {
+        let steps = self.steps.get_or_init(|| {
+            let mut read = false;
+            let most = [0, 1].map(|k| {
                 let ParamDomain::Periodic { period, base, .. } = self.domain(k) else {
                     return 0.0;
                 };
@@ -816,8 +838,9 @@ impl SeamPiece {
                                 | Definition::InVolume(_)
                         ) =>
                     {
+                        read = true;
                         let iv = self.interval;
-                        let read = |p: Point2, c: f64, side: Approach| {
+                        let at = |p: Point2, c: f64, side: Approach| {
                             let uv = if k == 0 {
                                 Point2::new(c, p.y)
                             } else {
@@ -825,26 +848,33 @@ impl SeamPiece {
                             };
                             self.wall.jet::<0>(uv, [side; 2]).point()
                         };
-                        (0..PLACES)
-                            .map(|i| {
-                                let share = (f64::from(i) + 0.5) / f64::from(PLACES);
-                                let p = self.pcurve.point(iv.min() + share * (iv.max() - iv.min()));
-                                let first = read(p, base, Approach::Above);
-                                (first - read(p, base + period, Approach::Below)).length()
-                            })
-                            .fold(0.0, |most, d| if d <= most { most } else { d })
+                        most_of((0..PLACES).map(|i| {
+                            let share = (f64::from(i) + 0.5) / f64::from(PLACES);
+                            let p = self.pcurve.point(iv.min() + share * (iv.max() - iv.min()));
+                            let first = at(p, base, Approach::Above);
+                            (first - at(p, base + period, Approach::Below)).length()
+                        }))
                     }
                     // The arcs of a turn meet as the circle's.
                     _ => 0.0,
                 }
-            })
-        })
+            });
+            Steps {
+                most,
+                sampled: read,
+            }
+        });
+        if steps.sampled {
+            sampled.get_or_init(|| ());
+        }
+        steps.most
     }
 
     /// The most the wall steps where its coordinate `k` runs over `x`: [`SeamPiece::steps`] for each cut
     /// in it, 0 where it holds none.
-    fn step(&self, k: usize, x: Ivl) -> f64 {
-        let (ParamDomain::Periodic { period, base, .. }, [u, v]) = (self.domain(k), self.steps())
+    fn step(&self, k: usize, x: Ivl, sampled: &OnceLock<()>) -> f64 {
+        let (ParamDomain::Periodic { period, base, .. }, [u, v]) =
+            (self.domain(k), self.steps(sampled))
         else {
             return 0.0;
         };
@@ -2833,6 +2863,11 @@ mod tests {
     /// The tube of flat sides about `x = 2000` whose last row stands `step` short of its first at the
     /// cut `u = 0`, `v` the height, its period stated by a record; and its seam, the first row's.
     fn stepped(step: f64) -> SeamPiece {
+        on_axis(&stepped_wall(step))
+    }
+
+    /// The wall of [`stepped`].
+    fn stepped_wall(step: f64) -> Surface {
         use scx_nurbs_surface::{Net, NurbsSurface};
         let round = [
             (0.0, 0.0),
@@ -2850,8 +2885,13 @@ mod tests {
         let wall = NurbsSurface::new(us, vs, Net::new(5, 2, net).unwrap(), None)
             .and_then(|n| n.with_stated_period(ParamAxis::U))
             .unwrap();
+        Surface::Nurbs(Arc::new(wall))
+    }
+
+    /// The seam `u = 0` of `wall`, the upright through `x = 2000`.
+    fn on_axis(wall: &Surface) -> SeamPiece {
         SeamPiece::new(
-            &Surface::Nurbs(Arc::new(wall)),
+            wall,
             &Line::new(Point3::new(2000.0, 0.0, 0.0), Vec3::Z)
                 .unwrap()
                 .into(),
@@ -2866,6 +2906,12 @@ mod tests {
     /// The curve over `[-0.01, 0.01]` on the last side of [`stepped`], `u = -t^2 / 2 - least` and
     /// `z = slope t`, `off` beside its pcurve's points, read with `gap`.
     fn on_last_side(step: f64, least: f64, slope: f64, off: f64, gap: f64) -> Result<Met, Unread> {
+        let r = last_side(step, least, slope, off);
+        read(&stepped(step), &r, (-0.01, 0.01), gap, [None; 2])
+    }
+
+    /// The curve of [`on_last_side`] and its pcurve.
+    fn last_side(step: f64, least: f64, slope: f64, off: f64) -> (Curve, Curve2) {
         let (a, b) = (-0.01, 0.01);
         let u = bernstein(|t| -0.5 * t * t - least, a, b);
         let knots = || KnotVector::new(3, [[a; 4], [b; 4]].concat()).unwrap();
@@ -2874,11 +2920,10 @@ mod tests {
             .map(|i| [2000.0, (1.0 - step) * u[i] - step - off, z(i)])
             .collect();
         let two = (0..4).map(|i| [u[i], z(i)]).collect();
-        let r = (
+        (
             Curve::Nurbs(Arc::new(NurbsCurve::new(knots(), three, None).unwrap())),
             Curve2::Nurbs(Arc::new(NurbsCurve::new(knots(), two, None).unwrap())),
-        );
-        read(&stepped(step), &r, (a, b), gap, [None; 2])
+        )
     }
 
     /// A curve that turns back on the far side of the cut is a touch where the wall's ends meet, and not
@@ -2918,6 +2963,121 @@ mod tests {
         for (least, slope, gap) in [(1e-8, 5.0, 1e-7), (6e-6, 1.0, 1e-10), (6e-6, 1.0, 0.0)] {
             let got = on_last_side(0.0, least, slope, 0.0, gap);
             assert_eq!(got, Ok(Met::Miss), "{least} {slope} {gap}");
+        }
+    }
+
+    /// A step of 7.3e-12, less than a millionth of the reach, hides two crossings half a millimetre apart
+    /// from a pcurve that never comes to the line: `u = -h (4 + 9 t^2)`, `z = 3 t / 8`, the curve on the
+    /// seam at `z = 0.25` and `-0.25`. With no gap that is not decided, as with the least one, nor at
+    /// twice the size (review 1322Q of row PF9561). Where the rows meet, it passes by.
+    #[test]
+    fn a_step_however_small_hides_no_crossing() {
+        let h = 1.0 / f64::from(1 << 20) / f64::from(1 << 20);
+        let at = |h: f64, step: f64, gap: f64| {
+            let knots = || KnotVector::new(3, [[-1.0; 4], [1.0; 4]].concat()).unwrap();
+            let u = [-13.0, -1.0, -1.0, -13.0].map(|c| h * c);
+            let z = [-0.375, -0.125, 0.125, 0.375];
+            let three = (0..4)
+                .map(|i| [2000.0, (1.0 - step) * u[i] - step, z[i]])
+                .collect();
+            let two = (0..4).map(|i| [u[i], z[i]]).collect();
+            let r = (
+                Curve::Nurbs(Arc::new(NurbsCurve::new(knots(), three, None).unwrap())),
+                Curve2::Nurbs(Arc::new(NurbsCurve::new(knots(), two, None).unwrap())),
+            );
+            read(&stepped(step), &r, (-1.0, 1.0), gap, [None; 2])
+        };
+        for h in [h, 2.0 * h] {
+            for gap in [0.0, 1e-18] {
+                let got = at(h, -8.0 * h, gap);
+                assert!(is_undecided(&got), "{h} {gap}: {got:?}");
+            }
+            let met = proved(at(h, 0.0, 0.0));
+            assert!(
+                met.events.is_empty() && met.along.is_empty(),
+                "{h}: {met:?}"
+            );
+        }
+    }
+
+    /// The wall of [`stepped`] twisted about its own seam, which stays where it is: nothing encloses that
+    /// wall, so its step is read at places of the seam. It widens the band as a net's does: a curve
+    /// that may cross at the cut gets no answer, not even one that is not proved. Farther off, or where
+    /// the rows meet, it passes by, and that owes the wall's speed. The twist moves no point of the
+    /// curves by 2e-8.
+    #[test]
+    fn a_wall_with_no_enclosure_has_its_step_read() {
+        use scx_num::budget::Budget;
+        use scx_surface::{InVolume, Procedural, Twist, VolumeMap};
+        let twisted = |step: f64| {
+            let axis = Frame::new(Point3::new(2000.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            let wall = InVolume::new(
+                stepped_wall(step),
+                VolumeMap::Twist(Twist::new(axis, Length::from_mm(1000.0)).unwrap()),
+                Extent2d::from_bounds(0.0, -0.5, 1.0, 0.5).unwrap(),
+                1e-6,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            on_axis(&Surface::from(Procedural::new(wall).unwrap()))
+        };
+        let passes = |met: Met| {
+            matches!(
+                met,
+                Met::Undecided(Undecided {
+                    unproved: Some(Unproved {
+                        found: Found::Miss,
+                        owed: Some(Owed::SeamWallSpeed),
+                        ..
+                    }),
+                    ..
+                })
+            )
+        };
+        let at = |step: f64, least: f64, slope: f64| {
+            let r = last_side(step, least, slope, 0.0);
+            read(&twisted(step), &r, (-0.01, 0.01), 1e-7, [None; 2]).unwrap()
+        };
+        for step in [9e-6, -9e-6] {
+            for (least, slope) in [(1e-8, 5.0), (6e-6, 5.0)] {
+                let got = at(step, least, slope);
+                assert!(
+                    matches!(got, Met::Undecided(Undecided { unproved: None, .. })),
+                    "{step} {least}: {got:?}"
+                );
+            }
+        }
+        // The second is past the step, though in space it is 3e-6 from the seam.
+        for (step, least) in [(0.0, 6e-6), (-9e-6, 1.2e-5)] {
+            let got = at(step, least, 5.0);
+            assert!(passes(got.clone()), "{step} {least}: {got:?}");
+        }
+        // The step itself says that it is sampled, whatever the speed is read from.
+        let steps = |piece: &SeamPiece| {
+            let sampled = OnceLock::new();
+            // Asked twice: the second reading of a piece owes it as the first does.
+            let _ = piece.steps(&OnceLock::new());
+            let [u, v] = piece.steps(&sampled);
+            assert_eq!(v, 0.0);
+            (u, sampled.get().is_some())
+        };
+        let (u, sampled) = steps(&twisted(9e-6));
+        assert!(sampled && (u - 9e-6).abs() < 1e-12, "{u} {sampled}");
+        assert_eq!(steps(&twisted(0.0)), (0.0, true));
+        assert!(!steps(&stepped(9e-6)).1);
+    }
+
+    /// A place where a wall has no finite point is not forgotten for the ones after it.
+    #[test]
+    fn a_step_that_is_no_length_is_the_most() {
+        assert_eq!(most_of([1.0, 3.0, 2.0]), 3.0);
+        for bad in [f64::NAN, f64::INFINITY] {
+            for at in 0..3 {
+                let mut d = [1.0, 3.0, 2.0];
+                d[at] = bad;
+                assert_eq!(most_of(d), f64::INFINITY, "{bad} {at}");
+            }
         }
     }
 
