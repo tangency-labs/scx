@@ -88,15 +88,17 @@
 //! r sin(psi) c + L b` from the foot on `a`, and the larger's equation gives `L = (k s r
 //! sin(psi) +- |s| y) / s^2` with `y^2 = R^2 - (R - r + gap + r cos psi)^2`. Moving the smaller
 //! by `gap` along `n` puts the pair on the class, whose `y_0^2` (the same at `gap = 0`) is never
-//! negative. Where both are real at one `psi` they differ by `|gap|` across and by at most
-//! `sqrt(|y^2 - y_0^2|) / |s| <= sqrt((2 R + |gap|) |gap|) / |s|` along `b`. Where the section
-//! has no point at `psi` (`r (1 - cos psi) < gap`), `y_0` is within that same root, and the
-//! section's point at the end of that range (`y = 0`) lies within `r psi <= pi sqrt(r gap /
-//! 2) <= sqrt(5 r gap)` along the circle (`1 - cos psi >= 2 psi^2 / pi^2`), and its `L` within
-//! `|k| / |s|` of that more (the `sin(psi)` term); a negative gap is the same with the two
-//! swapped. So the curve stands within `near = |gap| + sqrt((2 R + |gap|) |gap|) / |s| +
-//! sqrt(5 r |gap|) (1 + |k| / |s|)` of the section (at square axes `s = 1`, `k = 0`). Each curve
-//! states it, as the torus's near planes do; the node stays an answer point.
+//! negative. Write `g = gap`, `v = r (1 - cos psi)`, `z = r sin psi`. Where both sections are
+//! real at one angle, match the same sign of the root. The squared displacement is
+//! `g^2 + (y - y_0)^2 / s^2 <= 2 R |g| / s^2`: the two arguments of `R^2 - x^2` are in
+//! `[-R,R]` and differ by `g`, so the squared roots differ by at most `(2 R - |g|) |g|`.
+//!
+//! Only for `g > 0` and `v < g` is an angle missing (we require `|g| <= min(r, R - r)`).
+//! Match the tee there to the end at `v = g` on the same side of the circle, where `y = 0`.
+//! Across `n` the difference is `v`. Since `z^2 = v (2 r - v)` increases up to `r`,
+//! `dz^2 <= 2 r (g - v)`, hence `v^2 + dz^2 + y_0^2 <= 2 R g`. In the other two directions
+//! `dz^2 + (k dz +- y_0)^2 / s^2 <= (1 + |k|) (dz^2 + y_0^2) / s^2`.
+//! So `sqrt(2 R |g| (1 + |k|)) / |s|` covers both directions, including the node.
 //!
 //! **Clipped and oriented.** Each lobe is cut where it crosses a side of either extent (the
 //! roots of a quartic in Bernstein form per piece, [`bernstein_roots`]), and the spans whose
@@ -712,7 +714,10 @@ fn near_tee(axes: [(Point3, Vec3); 2], big: f64, r: f64, tol: f64) -> Option<(Ex
     let (av, bv, wv) = (ivv(za), ivv(zb), sub(ivp(ob), ivp(oa)));
     let cr = cross(av, bv);
     let cr2 = dot(cr, cr);
-    let dist = Ivl::from(dot(wv, cr).mag()) / cr2.sqrt();
+    // Preserve the closed form's admission test. Using the tighter error below to
+    // admit more pairs would replace some resolved general sections with a near node.
+    let projection = dot(wv, cr);
+    let dist = Ivl::from(projection.mag()) / cr2.sqrt();
     let (bi, ri) = (Ivl::from(big), Ivl::from(r));
     let gap = Ivl::from((dist - bi + ri).mag());
     // `|s|` and `|k|`: the sine and cosine of the axes' angle.
@@ -720,11 +725,23 @@ fn near_tee(axes: [(Point3, Vec3); 2], big: f64, r: f64, tol: f64) -> Option<(Ex
     let sn = Ivl::from((cr2 / ab2).sqrt().mig());
     let cs = Ivl::from((dot(av, bv) / ab2.sqrt()).mag());
     let two = Ivl::from(2.0);
-    let near = (gap
+    let screen = (gap
         + ((two * bi + gap) * gap).sqrt() / sn
         + (Ivl::from(5.0) * ri * gap).sqrt() * (Ivl::from(1.0) + cs / sn))
         .hi;
-    (near.is_finite() && near <= tol && near * SMALL <= inner.min(r)).then_some((triple, near))
+    let fits = |d: f64| d.is_finite() && d <= tol && d * SMALL <= inner.min(r);
+    if !fits(screen) {
+        return None;
+    }
+    // The distance can be below R - r. Enclose both ends of the absolute projection
+    // before subtracting, then bound the displacement of the matched section points.
+    let distance = Ivl::from(projection.mig()).hull(Ivl::from(projection.mag())) / cr2.sqrt();
+    let gap = Ivl::from((distance - bi + ri).mag());
+    if gap.hi > r.min(inner * 0.5) {
+        return None;
+    }
+    let near = ((two * bi * gap * (Ivl::from(1.0) + cs)).sqrt() / sn).hi;
+    fits(near).then_some((triple, near))
 }
 
 pub(super) fn dot_e(a: &[Expansion; 3], b: &[Expansion; 3]) -> Expansion {

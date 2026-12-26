@@ -411,6 +411,9 @@ fn cylinders_near_the_tee_state_how_far() {
         (0.0, 1.5 * tol / big, true),
         (0.0, 0.5, true),
         (0.3, 0.5, true),
+        (-0.3, 0.5, true),
+        (0.8, 0.0, false),
+        (-0.8, 0.0, false),
         (1.5, 0.5, false),
     ] {
         let axis = Vec3::new(1.0, 0.0, tilt);
@@ -445,7 +448,9 @@ fn cylinders_near_the_tee_state_how_far() {
                 if exact {
                     assert_eq!(stated, 0.0, "{what}");
                 } else {
-                    assert!(stated > 0.0 && stated <= tol, "{what}: {stated}");
+                    // Even obliquely the gap opens by at most half the tolerance here.
+                    // Charging the full opening and the missing arc together exceeds it.
+                    assert!(stated > 0.0 && stated <= 0.5 * tol, "{what}: {stated}");
                 }
                 let bar = if exact { 1e-12 * big } else { stated };
                 let (t0, t1) = (c.span.min(), c.span.max());
