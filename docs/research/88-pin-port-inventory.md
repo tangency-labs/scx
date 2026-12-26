@@ -171985,3 +171985,29 @@ Outside PR #677 (voki6): a plane wall offset past the junction where a ring roun
 - **The pin** builds such a hole while it is open and refuses every closing of it, whole or split, so there was no route to port.
 - **Tests**: three in `scx-offset/tests/gone_by_its_own_walls.rs`, for walls split in two, in three and by a patch round the corners, and one
   for pieces that part.
+
+## PF9632 as built, slice 1 (12-26, area-lab-ramp-foot-3): the end of a hollow groove floor beside a leaning wall
+
+- **The part**: a disc with a groove whose floor starts level under a half disc's flat wall and turns up into a ramp. With
+  the half disc's walls leaning in, five edges meet at the start of the floor's end: the floor's end, the wall's foot and
+  upright, the crease between the half disc's rim and the disc, and the disc's own edge below.
+  A round of the floor's end was refused there (`BlendError::ViaSetback`): `free_cap::walls` chose an end plane only for a
+  straight edge between planes.
+- **The end plane** (`free_cap::curved_on_cliff`): for a curved edge, or one along a curved support, with two faces or more
+  between the two end faces, each support is read by its tangent plane at the vertex, which is what the pin's convexity test
+  reads, and the choice is `cliff_and_same`'s as between planes. The round ends on the cliff's plane: here the wall's, carried
+  on down. An end where a plane end face holds the other side edge stays the crease trim's (`plane_over_side`).
+- **What closes it**: the floor's own surface, its cylinder, is carried on past the vertex, and the wall's plane cuts the round.
+  The pin does the same.
+- **Which crossing** (`free_cap::walked_to`, `first_reached`): a curved rail may meet the wall's plane twice, and a foot is on
+  it only within the approximation tolerance, so where the rail runs nearly along the plane the crossing may be far from it.
+  Two proofs. A bracket: a piece of the rail about the foot, all of it within the tolerance of the foot, that starts short of
+  the plane and ends past it. The way there from the edge's other end: over each piece the rail is enclosed short of the plane
+  or its rate towards it is enclosed above zero. Both proofs need a rail with no step: a net with a period may stand apart at
+  its cut (`Surface::step_over`), so a bracket or a rising piece that meets a cut whose step is not known to be nothing proves
+  nothing (`Rail::unbroken`). A traced rail has to hold the whole way in its spans. Not proved is refused, by the end face's
+  name. Each piece is a unit of the
+  operation's budget and polls its stop.
+- **Left**: the part turned about no axis of the coordinates, refused by the wall's name, as a flat floor's end beside the same
+  wall already was; the uprights over the floor (rows PF9632, PF9720), the ramp's end alone, and both nets as supports of a curved
+  edge (`net_round` asks a straight one).

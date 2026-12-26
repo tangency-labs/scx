@@ -3849,7 +3849,7 @@ fn ready(
             // an open end (#24959): the rails stop at the vertex's section, on the free edges
             Some(CornerKind::End(EndKind::Open)) => true,
             Some(CornerKind::End(EndKind::OnEndFace)) => {
-                let cap = crate::free_cap::free_cap(body, plan, v, e)
+                let cap = crate::free_cap::free_cap(body, plan, (v, e), budget, stop)?
                     .map_err(|face| GeomError::EndPlane { edge: e, face })?;
                 *plane = cap
                     .as_ref()

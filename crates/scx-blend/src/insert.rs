@@ -11063,18 +11063,25 @@ fn runs_out_first(
         return Ok(false);
     }
     // the first overflow the analytic roll does not pass over: a leave past its end face here
-    let first = plan.overflows().iter().find(|o| match **o {
-        Overflow::Leaves { chain, run, leave } => {
-            !crate::overflow::past_cap(body, plan, chain, run, &leave)
-                && !crate::overflow::past_nxn(body, plan, asks, chain, run, &leave)
+    let mut first = None;
+    for o in plan.overflows() {
+        let kept = match *o {
+            Overflow::Leaves { chain, run, leave } => {
+                !crate::overflow::past_cap(body, plan, (chain, run, &leave), budget, cx.stop)?
+                    && !crate::overflow::past_nxn(body, plan, asks, chain, run, &leave)
+            }
+            Overflow::Off { .. }
+            | Overflow::End { .. }
+            | Overflow::Crosses { .. }
+            | Overflow::UsesUp { .. }
+            | Overflow::Touches { .. } => true,
+            Overflow::Unsettled { .. } => false,
+        };
+        if kept {
+            first = Some(o);
+            break;
         }
-        Overflow::Off { .. }
-        | Overflow::End { .. }
-        | Overflow::Crosses { .. }
-        | Overflow::UsesUp { .. }
-        | Overflow::Touches { .. } => true,
-        Overflow::Unsettled { .. } => false,
-    });
+    }
     let Some(&Overflow::Leaves { chain, run, leave }) = first else {
         return Ok(false);
     };
@@ -11094,7 +11101,7 @@ fn runs_out_first(
     // or an unsettled overflow it is not, and the routed path decides)
     if !two
         && built
-        && let Some(o) = crate::crease::leaves(body, plan)
+        && let Some(o) = crate::crease::leaves(body, plan, budget, cx.stop)?
     {
         return match o {
             Overflow::Leaves { chain, run, leave } if plan.beyond(chain, run, &leave) => {
@@ -11118,11 +11125,20 @@ fn runs_out_first(
 
 /// Whether `o` is a leave past its planar end face that the analytic roll does not pass over
 /// ([`runs_out_first`]).
-fn refused_beyond(body: &Brep, plan: &Plan, asks: &[BlendAsk], o: &Overflow) -> bool {
-    matches!(*o, Overflow::Leaves { chain, run, leave }
-        if plan.beyond(chain, run, &leave)
-            && !crate::overflow::past_cap(body, plan, chain, run, &leave)
-            && !crate::overflow::past_nxn(body, plan, asks, chain, run, &leave))
+fn refused_beyond(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    o: &Overflow,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let Overflow::Leaves { chain, run, leave } = *o else {
+        return Ok(false);
+    };
+    Ok(plan.beyond(chain, run, &leave)
+        && !crate::overflow::past_cap(body, plan, (chain, run, &leave), budget, stop)?
+        && !crate::overflow::past_nxn(body, plan, asks, chain, run, &leave))
 }
 
 /// Whether `e` is the crease's refusal of a chamfer off its face whose links are not lines
@@ -15398,19 +15414,18 @@ fn passes(
         // perf: the decision reads the leave's rounds and end cuts once more, and a plan that
         // runs out is made twice (PF1204)
         let ran_out = if runs_out_first(body, plan, asks, routes, opts, budget, cx)? {
-            let these: Vec<Overflow>;
+            let mut these: Vec<Overflow> = Vec::new();
             // beside a setback corner only the leaves the roll refuses, as it refused the first
             // (row PF8811): one it passes over ends as it did
             let ends = if routes
                 .iter()
                 .any(|(_, r)| matches!(r, CornerRoute::ViaSetback { .. }))
             {
-                these = plan
-                    .overflows()
-                    .iter()
-                    .filter(|o| refused_beyond(body, plan, asks, o))
-                    .copied()
-                    .collect();
+                for o in plan.overflows() {
+                    if refused_beyond(body, plan, asks, o, budget, cx.stop)? {
+                        these.push(*o);
+                    }
+                }
                 crate::plan::RunOut::These(&these)
             } else {
                 crate::plan::RunOut::Every
@@ -16216,10 +16231,12 @@ fn wall_beside_an_end(
         let cap = match (end, walls.as_slice()) {
             (EndKind::OnEndFace | EndKind::RunsOut, [w]) if w.short => return Err(refused()),
             (_, []) | (EndKind::OnEndFace, [_]) | (EndKind::RunsOut, _) => continue,
-            (EndKind::OnEndFace, _) => match crate::free_cap::free_cap(body, plan, c.vertex(), e) {
-                Ok(Some(cap)) => Some(cap),
-                Ok(None) | Err(_) => continue,
-            },
+            (EndKind::OnEndFace, _) => {
+                match crate::free_cap::free_cap(body, plan, (c.vertex(), e), budget, cx.stop)? {
+                    Ok(Some(cap)) => Some(cap),
+                    Ok(None) | Err(_) => continue,
+                }
+            }
             _ => corner::smooth_cap(body, plan, c.vertex(), e),
         };
         if crate::side_trim::apart(&walls, cap.as_ref(), tol) {
@@ -18444,7 +18461,7 @@ fn once(
     if (routes
         .iter()
         .any(|(_, r)| matches!(r, CornerRoute::Unsupported { .. }))
-        || crate::crease::leaves(body, plan).is_some())
+        || crate::crease::leaves(body, plan, budget, cx.stop)?.is_some())
         && let Some(made) = crate::rollover::concave(body, plan, asks, budget, cx)?
     {
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
@@ -18518,7 +18535,7 @@ fn once(
     // alone cuts its section there, so no other route is asked; a plan it is not for is refused
     // by the foot's name
     if let Some(f) = floors.first() {
-        let Some(overflow) = crate::crease::leaves(body, plan) else {
+        let Some(overflow) = crate::crease::leaves(body, plan, budget, cx.stop)? else {
             let off = plan.overflows().iter().copied().find(
                 |o| matches!(o, Overflow::Off { edge, face, .. } if (*edge, *face) == (f.edge, f.face)),
             );
@@ -18572,12 +18589,13 @@ fn once(
     // a rail run on past a short side edge that a curved end face's surface holds (row PF6974):
     // the crease trim ends the round on that surface, whatever the outline is split into
     let short = crate::free_cap::past_short_side(body, plan);
-    if built
-        && let Some(overflow) = short.map(|s| s.overflow).or_else(|| {
-            crate::crease::leaves(body, plan)
-                .filter(|o| two.is_none_or(|v| off_ends_at(body, plan, o, v)))
-        })
-    {
+    let leaving = match short.map(|s| s.overflow) {
+        _ if !built => None,
+        Some(o) => Some(o),
+        None => crate::crease::leaves(body, plan, budget, cx.stop)?
+            .filter(|o| two.is_none_or(|v| off_ends_at(body, plan, o, v))),
+    };
+    if let Some(overflow) = leaving {
         // a round wider than a face all across beside one curved (NURBS) edge, rolled off
         // it (row PF1986): the analytic roll and the crease trim take straight edges only, so
         // this is decided here from the edge's kind, before either: the round's sheet traced
@@ -19577,7 +19595,9 @@ fn once_routed(
             }
             // a crowded end's free cap (row BL14i)
             (CornerRoute::Built(CornerEvent::End(EndKind::OnEndFace)), [e]) => {
-                if let Ok(Some(cap)) = crate::free_cap::free_cap(body, plan, *v, *e) {
+                if let Ok(Some(cap)) =
+                    crate::free_cap::free_cap(body, plan, (*v, *e), budget, cx.stop)?
+                {
                     budget.charge(1)?;
                     caps.push(cap);
                 }
