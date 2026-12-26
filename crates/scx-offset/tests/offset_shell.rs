@@ -21,7 +21,7 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{
     Join, OffsetError, OffsetFacesError, OffsetUnsupported, SheetWhy, Thicken, WallLimit,
@@ -357,6 +357,41 @@ fn a_cylinder_shells_open_at_its_top() {
             PI * (r + t) * (r + t) * (h + t) - PI * r * r * h,
         );
     }
+}
+
+/// Issue #35: the inward parallel of an ellipse is regular below the tip radius b²/a = 1.96, so
+/// a wall of 1.95 fits. The cavity's section is Steiner's `A - P t + pi t²`, `P` the ellipse's
+/// perimeter, and only the bottom shortens it. The inner wall is a net held within half the
+/// resolution's zone of the parallel (`meets`), so the volume is within that times its area.
+#[test]
+fn an_elliptic_prism_shells_just_below_the_tip_radius() {
+    let (a, b, h, t) = (100.0, 14.0, 40.0, 1.95);
+    let half = |x| {
+        Segment::ellipse(
+            p(0.0, 0.0),
+            Vec2::new(a, 0.0),
+            b / a,
+            [p(x, 0.0), p(-x, 0.0)],
+            Sense::Forward,
+        )
+    };
+    let region = Region::new(vec![half(a), half(-a)], vec![], doc().resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.0), mm(h));
+    let m = scx_make::extrude(&region, &plain(), span, &mut PlainCx::new().cx(&doc())).unwrap();
+    let body = shelled(&m.body, &[m.faces.end], -t).unwrap().body;
+    let check = with_cx(|cx| scx_check::check(&body, cx, Scope::Full)).unwrap();
+    assert!(
+        check.class == Class::Solid && check.is_proved(),
+        "{check:?}"
+    );
+    assert_eq!(body.face(m.faces.end).unwrap().loops().len(), 2);
+    let area = PI * a * b;
+    let perimeter = 4.0 * a * scx_testkit::ssi_truth::ellip_e(1.0 - b * b / (a * a));
+    let want = area * h - (area - perimeter * t + PI * t * t) * (h - t);
+    let fit = doc().resolution().approx().mm();
+    let inner = (perimeter - 2.0 * PI * t) * (h - t);
+    let got = vol(&body);
+    assert!((got - want).abs() <= fit * inner, "{got} != {want}");
 }
 
 /// The turned pin of the pin's thin-feature case: a base of radius 1.5 and height 1 under a
