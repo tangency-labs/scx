@@ -54,11 +54,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report, note_owed};
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, Origin, VertexId};
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FinishCause, GeometryCause, OrientationCause,
+    Origin, PcurveWriteError, VertexId,
+};
 use scx_check::{Finding, Placed, Undecided};
 use scx_curve::Curve;
 use scx_local::{
-    LocalCause, LocalError, LocalRefusal, MoveRefusal, Offsetting, ReplaceRefusal,
+    LocalCause, LocalDefect, LocalError, LocalRefusal, MoveRefusal, Offsetting, ReplaceRefusal,
     ReplaceUnsupported, touching_loops_hold,
 };
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs};
@@ -1618,10 +1621,30 @@ fn gap_room(body: &Brep, gaps: &BTreeMap<EdgeId, f64>) -> BTreeMap<FaceId, SideM
     room
 }
 
+/// Whether a local operation's error may come of walls moved past each other, which the winding
+/// route makes: a refusal, an unsupported case, a finish that found a loop or a shell turned over,
+/// or a face whose moved edges do not follow one another round its loop. That route takes only
+/// plane faces with straight edges, whose pcurves are exact, so a loop open in uv there is open
+/// in space (a hole closed under faces split along its ends' diagonals). Any other defect is a
+/// fault of what was built.
+fn moved_past(e: &LocalError) -> bool {
+    match e {
+        LocalError::Defect(LocalDefect::Finish(cause)) => matches!(
+            cause,
+            FinishCause::Geometry(GeometryCause::LoopOrientation { .. })
+                | FinishCause::Orientation(OrientationCause::Inward { .. })
+        ),
+        LocalError::Defect(LocalDefect::Pcurves(cause)) => {
+            matches!(cause, PcurveWriteError::LoopOpen { .. })
+        }
+        other => matches!(other.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+    }
+}
+
 /// A refusal that a change of topology may cause, offset again by winding number when the
 /// body is all planes (module docs, step 5); any other refusal stands. A local operation that
 /// was stopped, ran out or failed on a defect of its own refused nothing: its error is the answer
-/// ([`LocalError::makes_no_body`], row PF9764).
+/// ([`moved_past`], row PF9764).
 fn resolve(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -1631,7 +1654,7 @@ fn resolve(
 ) -> Result<Done<Offset>, OffsetError> {
     let changes = OffsetError::changes_topology;
     let resolvable =
-        changes(&refused) || matches!(&refused, OffsetError::Local(e) if e.makes_no_body());
+        changes(&refused) || matches!(&refused, OffsetError::Local(e) if moved_past(e));
     if !resolvable {
         return Err(refused);
     }
@@ -3103,9 +3126,8 @@ mod tests {
     /// refused nothing, and its error comes back though the route could build.
     #[test]
     fn only_a_refusal_is_resolved_by_winding() {
-        use scx_brep::{FinishCause, GeometryCause, OrientationCause, StructureCause};
+        use scx_brep::StructureCause;
         use scx_curve::CurveError;
-        use scx_local::LocalDefect;
         use scx_num::budget::{Budget, Exhausted};
         use scx_num::frame::Frame;
         let doc = scx_brep::Document::default();
@@ -3132,7 +3154,14 @@ mod tests {
         });
         assert!(ask(LocalDefect::Finish(inward).into()).is_ok());
         let ran_out: LocalError = CurveError::Exhausted(Exhausted { limit: 7 }).into();
+        let open = PcurveWriteError::LoopOpen {
+            lp: 0,
+            at: 1,
+            gap: 2.0,
+        };
+        assert!(ask(LocalDefect::Pcurves(open).into()).is_ok());
         let edge = body.edges().next().unwrap().id();
+        let pending = LocalDefect::Pcurves(PcurveWriteError::Pending { edge });
         let no_curve = LocalDefect::Finish(FinishCause::MissingCurve { edge });
         // a finish that refused the draft for another cause is a fault of what drew it
         let no_outside = LocalDefect::Finish(FinishCause::Structure(StructureCause::Outside));
@@ -3142,6 +3171,7 @@ mod tests {
             (LocalDefect::Boundary.into(), ErrorKind::Defect),
             (no_curve.into(), ErrorKind::Defect),
             (no_outside.into(), ErrorKind::Defect),
+            (pending.into(), ErrorKind::Defect),
         ] {
             let got = ask(e.clone()).unwrap_err();
             assert_eq!(got.kind(), kind, "{got:?}");

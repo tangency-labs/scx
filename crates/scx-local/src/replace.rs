@@ -1114,7 +1114,7 @@ fn seams_turned_clear(
         Ok(made) => made,
         // a defect of the rerun, a stop or a spent budget is not hidden by the first refusal
         // (PF9764)
-        Err(e) if !e.makes_no_body() => return Err(e),
+        Err(e) if !e.refused() => return Err(e),
         Err(_) => return Ok(None),
     };
     cx.scratch.owe(Owed::PinRetry, None);
@@ -1170,7 +1170,7 @@ fn replace_parting(
         Err(e @ LocalError::Refused(_)) => Err(e),
         // a stop, a spent budget (PF6291) or a defect (PF9764) is the rerun's answer, never the
         // first refusal
-        Err(e) if !e.makes_no_body() => Err(e),
+        Err(e) if !e.refused() => Err(e),
         Err(_) => Err(refused),
         held => {
             cx.scratch.owe(Owed::ScxRetry, None);

@@ -11,8 +11,8 @@ use core::fmt;
 
 use scx_bodyq::BodyqError;
 use scx_brep::{
-    Absent, EdgeId, Entity, FaceId, FinishCause, GeometryCause, OpenError, OrientationCause,
-    PcurveWriteError, ReverseError, TableFull,
+    Absent, EdgeId, Entity, FaceId, FinishCause, OpenError, PcurveWriteError, ReverseError,
+    TableFull,
 };
 use scx_curve::CurveError;
 use scx_make::{EditableError, MakeError};
@@ -261,21 +261,11 @@ impl LocalError {
         matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
     }
 
-    /// Whether the faces as moved make no body: a refusal, an unsupported case, or a finish
-    /// that found a loop or a shell turned over, as walls moved past each other leave it
-    /// ([`GeometryCause::LoopOrientation`], [`OrientationCause::Inward`]). Another way of making
-    /// the result may be asked past it; a stop, a spent budget and any other defect, another
-    /// cause of the finish's among them, are the answer (row PF9764).
-    #[must_use]
-    pub const fn makes_no_body(&self) -> bool {
-        match self {
-            Self::Defect(LocalDefect::Finish(cause)) => matches!(
-                cause,
-                FinishCause::Geometry(GeometryCause::LoopOrientation { .. })
-                    | FinishCause::Orientation(OrientationCause::Inward { .. })
-            ),
-            other => matches!(other.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
-        }
+    /// Whether the operation refused, or does not support, what was asked: another way of making
+    /// the result may be asked past it. A stop, a spent budget and a defect are the answer (row
+    /// PF9764).
+    pub(crate) const fn refused(&self) -> bool {
+        matches!(self.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
     }
 }
 
