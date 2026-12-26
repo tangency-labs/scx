@@ -34746,29 +34746,30 @@ impl Insert<'_> {
         let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
             return Ok(None);
         };
-        let ends = self.use_ends(rec);
-        let of = |l: usize| {
-            let uses = rec.loops.get(l).into_iter().flat_map(|x| &x.uses);
-            uses.zip(ends.get(l).into_iter().flatten()).enumerate()
-        };
-        for l in 0..rec.loops.len() {
-            for m in l + 1..rec.loops.len() {
-                for (k, (u, a)) in of(l) {
-                    for (j, (w, b)) in of(m) {
-                        let (Some([s, t]), Some([from, to])) = (a, b) else {
-                            continue;
-                        };
-                        if s == to
-                            && t == from
-                            && s != t
-                            && u.edge != w.edge
-                            && self.coincident_within([u.edge, w.edge], self.join, budget)?
-                                == Some(true)
-                            && !self.pair_stands(face, [u.edge, w.edge], new_edges, budget)?
-                        {
-                            return Ok(Some(([l, k], [m, j], [u.edge, w.edge])));
-                        }
-                    }
+        if rec.loops.len() < 2 {
+            return Ok(None);
+        }
+        // the uses by their ends, turned round: only those that run back along a use are compared
+        let mut back: BTreeMap<[VertexId; 2], Vec<([usize; 2], EdgeId)>> = BTreeMap::new();
+        let mut uses = Vec::new();
+        for (l, (of, ends)) in rec.loops.iter().zip(self.use_ends(rec)).enumerate() {
+            for (k, (u, ends)) in of.uses.iter().zip(ends).enumerate() {
+                spend(budget, self.stop)?;
+                if let Some([s, t]) = ends.filter(|[s, t]| s != t) {
+                    uses.push(([l, k], [s, t], u.edge));
+                    back.entry([t, s]).or_default().push(([l, k], u.edge));
+                }
+            }
+        }
+        for (at, ends, p) in uses {
+            for &(other, q) in back.get(&ends).into_iter().flatten() {
+                spend(budget, self.stop)?;
+                if at[0] < other[0]
+                    && p != q
+                    && self.coincident_within([p, q], self.join, budget)? == Some(true)
+                    && !self.pair_stands(face, [p, q], new_edges, budget)?
+                {
+                    return Ok(Some((at, other, [p, q])));
                 }
             }
         }

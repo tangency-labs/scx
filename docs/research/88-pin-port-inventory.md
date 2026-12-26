@@ -168532,11 +168532,12 @@ A block 60 x 20 x 20 less a cylinder of 20 tangent to its bottom, the bottom edg
   1. **`blend_unbounded`: a bound too wide.** The shelf's wall is a net that is not closed; the round's cut runs past its end, so it is continued by far more than its own
      length. Two cuts made on two such continuations were charged the rounding of both over the whole boxes (2.4e-6 at r 2, 3.3e-6 at r 4), past the approximation
      tolerance. `NurbsSurface::extended_within_over` bounds it over the box the cut runs in: at a clamped end the only points that are off have basis functions that add up to at
-     most `p s` at the share `s` of the continuation. `Grown::owed` asks that, and only where the whole box's bound would take a
+     most `p s` at the share `s` of the continuation. Every step rounds outward: a share under the normal range is not lost, zero is only the domain itself. `Grown::owed` asks that, and only where the whole box's bound would take a
      traced cut past the tolerance: asked for every cut, it left one pair of a coil's chamfered groove undecided in Prove (`coil_groove_tip_chamfer` at 0.3, a cell of 6.7e-6), which the
      wider record covers.
   2. **`blend_strip`: two loops of the wall that touch.** At 5 the rail lies on the column's rim, and the rail is in a hole of the wall, the rim in its outer loop. `Insert::part`
      parted a face only on two uses of one loop. `Insert::join_loops` first makes two loops that run back along each other one loop, their two edges one edge.
+     The uses are looked up by their ends turned round, each use and each pair compared charged once.
   3. **`trace_undecided`: a crossing not read on a closed net.** At 5 the rail also runs onto the smooth line between two levels, the end of the column's closed net. The trace has that
      net unrolled into three copies, and `leave::iso` read an edge as an iso line only on the face's own net. It now reads one that goes round the net on the copies too: across the
      direction it was unrolled in they have the face's own parameters.

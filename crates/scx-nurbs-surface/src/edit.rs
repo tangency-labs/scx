@@ -26,7 +26,7 @@ use scx_num::certified::gamma;
 use scx_num::eft::less_product;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::interval::{Ivl, norm3_upper, round_up};
+use scx_num::interval::{Ivl, norm3_upper, round_down, round_up};
 use scx_num::math::Affine;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, Coarse, CompatibleCurves, KnotVector, NurbsError, less_point};
@@ -294,40 +294,69 @@ impl<const D: usize> NurbsSurface<D> {
             {
                 return whole(&s);
             }
-            for (past, run) in [
-                (have.min() - on.min(), have.min() - want.min()),
-                (on.max() - have.max(), want.max() - have.max()),
+            for (goes_past, past, held, run) in [
+                (
+                    on.min() < have.min(),
+                    have.min() - on.min(),
+                    want.min() <= on.min(),
+                    have.min() - want.min(),
+                ),
+                (
+                    on.max() > have.max(),
+                    on.max() - have.max(),
+                    on.max() <= want.max(),
+                    want.max() - have.max(),
+                ),
             ] {
-                if past > run.max(0.0) {
+                if !goes_past {
+                    continue;
+                }
+                if !held {
                     return whole(&s);
                 }
-                if past > 0.0 {
-                    #[allow(clippy::cast_precision_loss)] // a small degree
-                    let p = self.degree(axis) as f64;
-                    *share = share.max((p * (past / run) * (1.0 + gamma(8))).min(1.0));
-                }
+                #[allow(clippy::cast_precision_loss)] // a small degree
+                let p = self.degree(axis) as f64;
+                let run = round_down(run);
+                // a length that is not finite, or is lost in its own rounding, has the whole share
+                let part = if run.is_finite() && run > 0.0 {
+                    round_up(p * round_up(round_up(past) / run))
+                } else {
+                    1.0
+                };
+                *share = share.max(part.min(1.0));
             }
         }
         let [fu, fv] = shares;
+        // each step outward, so that no term above zero is lost to underflow; zero of zero alone
+        let times = |a: f64, b: f64| {
+            if a == 0.0 || b == 0.0 {
+                0.0
+            } else {
+                round_up(a * b)
+            }
+        };
+        let plus = |a: f64, b: f64| {
+            if a == 0.0 || b == 0.0 {
+                a.max(b)
+            } else {
+                round_up(a + b)
+            }
+        };
         // the continuation along one direction, where the box is past the domain along it
         let alone = |share: f64, along: Extent2d| -> Result<f64> {
             Ok(if share > 0.0 {
-                share * self.extended_bounded(along)?.1
+                times(share, self.extended_bounded(along)?.1)
             } else {
                 0.0
             })
         };
-        let off = alone(
-            fu,
-            Extent2d::from_intervals(to.x_interval(), d.y_interval()),
-        )? + alone(
-            fv,
-            Extent2d::from_intervals(d.x_interval(), to.y_interval()),
-        )? + fu * fv * both;
-        if off == 0.0 {
-            return Ok(Some(0.0));
-        }
-        Ok(s.moved_by(round_up(off * (1.0 + gamma(8))).min(both)))
+        let along_u = Extent2d::from_intervals(to.x_interval(), d.y_interval());
+        let along_v = Extent2d::from_intervals(d.x_interval(), to.y_interval());
+        let off = plus(
+            plus(alone(fu, along_u)?, alone(fv, along_v)?),
+            times(times(fu, fv), both),
+        );
+        Ok(s.moved_by(off.min(both)))
     }
 
     /// How far this surface is, at most, from one on its knots each of whose control coordinates
@@ -1717,6 +1746,41 @@ mod tests {
         let knots = m.knot_vector(ParamAxis::U);
         assert!(knots.breakpoints().any(|k| k == crease));
         assert!(knots.span_count() <= 12);
+    }
+
+    /// Row PF9615: the bound over a part so short beside the continuation that its share of it is
+    /// under the normal range stays above zero and holds; it is zero over the domain alone. The
+    /// net is `x = 2^500 u / (3 2^78)`, run on to `u = -2^80`: its new control point is
+    /// `-4 2^500 / 3`, no double, so the two part by its rounding times the share, 3.74069e-191
+    /// at `u = -2^-1000`.
+    #[test]
+    fn the_bound_over_a_tiny_part_of_a_continuation_is_not_lost_to_underflow() {
+        let two = |e: i32| f64::from_bits(u64::try_from(1023 + e).unwrap() << 52);
+        let line = |to: f64| KnotVector::new(1, vec![0.0, 0.0, to, to]).unwrap();
+        let far = 3.0 * two(78);
+        let n = NurbsSurface::<3>::new(
+            line(far),
+            line(1.0),
+            Net::new(
+                2,
+                2,
+                vec![
+                    [0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [two(500), 0.0, 0.0],
+                    [two(500), 1.0, 0.0],
+                ],
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let to = Extent2d::from_bounds(-two(80), 0.0, far, 1.0).unwrap();
+        let used = Extent2d::from_bounds(-two(-1000), 0.0, 0.0, 1.0).unwrap();
+        let over = n.extended_within_over(to, used).unwrap().unwrap();
+        let whole = n.extended_within(to).unwrap().1.unwrap();
+        assert!(over >= 3.7407e-191 && over < whole, "{over:e} {whole:e}");
+        assert_eq!(n.extended_within_over(to, n.domain()).unwrap(), Some(0.0));
     }
 
     /// Row PF1999: an oblique extrusion of a rational cubic, continued past its domain both
