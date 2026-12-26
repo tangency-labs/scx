@@ -168649,7 +168649,8 @@ A closed net that records no period has a seam since those rows. Two form twins 
 - **A loop that starts on the net's seam.** `room::swallowed` asks whether a loop the blend does not bound still lies in the face. With the
   seam's edges passed over it asks the rim's first point, `u = -2e-14` where the net begins at 0. A point before a bounded domain's start
   lies in no region of the face, so the rim was "left outside" and the round refused `Consumed`. The point is now held in the wall's
-  domain (`UvDomain::held`, which the drop trace had as its own): a face's loops leave it by rounding alone.
+  domain (`UvDomain::held`, which the drop trace had as its own): a face's loops leave it by rounding alone. Since PF9223 it is held only where
+  that is proved to move it by no more than the zone in space (`room::held`).
 - **A seam beside an edge, on the other side of it.** `trace::seam_beside` unrolls a net where its seam comes within the round's setback
   of the edge, so that the rail can cross it. A pocket's opening parts a wall's seam too: the piece left ends beside the opening's upright
   edge, on the opening's side, and the rail lies on the other. The wall unrolled for it no longer stood for the cylinder it is, and a pair
