@@ -251,9 +251,9 @@ fn placed_loop(
 fn finished(
     draft: Draft,
     undecided: Vec<(FaceId, RegionError)>,
-    doc: &Document,
+    doc: Document,
 ) -> Result<Brep, RegionError> {
-    match draft.finish(doc) {
+    match draft.finish(&doc) {
         Ok((body, _)) => Ok(body),
         Err(un) => {
             let open = match &un.cause {
@@ -453,7 +453,7 @@ fn solid(
         undecided.extend(open.map(|edge| (id, RegionError::Turns { face: i, edge })));
         out.push(id);
     }
-    Ok((finished(draft, undecided, &doc)?, out))
+    Ok((finished(draft, undecided, doc)?, out))
 }
 
 /// One open face as a sheet (the round a crease trim sections, row `PF1545`): its surface,
@@ -531,7 +531,7 @@ pub(crate) fn open_sheet(
         undecided.extend(open.map(|edge| (id, RegionError::Turns { face: i, edge })));
         out.push(id);
     }
-    Ok((finished(draft, undecided, &doc)?, out))
+    Ok((finished(draft, undecided, doc)?, out))
 }
 
 /// The loop `uses` turned to run counter-clockwise in uv: the signed area of the polygon
