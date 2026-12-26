@@ -221,15 +221,36 @@ pub(crate) fn curve_foot(
             use scx_curve::{PointQuery, PropertyError, Zero};
             // The unrestricted minimum is on the removed branch of
             // the trim. The other local minimum can beat both ends.
-            // Use the same scale as scx-make's loft side projection.
-            let size = [p, curve.point(interval.min()), curve.point(interval.max())]
-                .into_iter()
-                .map(|q| q.to_vec().length())
-                .fold(1., f64::max);
-            let near = curve
+            // Solve in the conic frame. Neither moving the edge far
+            // from the origin nor extending its remote end should
+            // enlarge the tolerance at a nearby minimum.
+            use scx_curve::{Hyperbola, Parabola};
+            use scx_num::frame::Frame;
+            let (local, q) = match curve {
+                Curve::Parabola(c) => (
+                    Curve::Parabola(
+                        Parabola::new(Frame::WORLD, c.focal(), c.sense()).map_err(|_| unread)?,
+                    ),
+                    c.frame().to_local(p),
+                ),
+                Curve::Hyperbola(c) => (
+                    Curve::Hyperbola(
+                        Hyperbola::new(Frame::WORLD, c.semi_x(), c.semi_y(), c.sense())
+                            .map_err(|_| unread)?,
+                    ),
+                    c.frame().to_local(p),
+                ),
+                _ => return Err(unread),
+            };
+            let close = local
+                .point(interval.min())
+                .distance(q)
+                .min(local.point(interval.max()).distance(q));
+            let size = q.to_vec().length().max(close).max(1.);
+            let near = local
                 .point_solve(
                     *interval,
-                    PointQuery::Nearest(p),
+                    PointQuery::Nearest(q),
                     1e-12 * size,
                     budget,
                     stop,

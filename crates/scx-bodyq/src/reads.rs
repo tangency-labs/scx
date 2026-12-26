@@ -141,12 +141,15 @@ fn closest_on(
 /// The point of edge `edge`'s curve over its interval nearest `p`, with its parameter.
 /// One unit for the foot, plus one for an ellipse whose whole-curve foot is off
 /// the arc. An outside parabola or hyperbola foot adds the point solver's
-/// work. A NURBS edge adds the span and search costs.
+/// work. This search uses conic coordinates and scales its tolerance to
+/// the query and nearer end. The returned point and distance still round
+/// in the body's frame. A NURBS edge adds the span and search costs.
 ///
 /// # Errors
 ///
 /// Refused for an edge the body does not have, a collapsed edge or a `p` that is not finite;
-/// Unsupported for a NURBS curve the inversion does not take; Exhausted or Cancelled.
+/// Unsupported for a NURBS curve the inversion does not take or if the
+/// open-conic solver cannot resolve the retained arc. Exhausted or Cancelled.
 pub fn edge_closest_point(
     body: &Brep,
     edge: EdgeId,

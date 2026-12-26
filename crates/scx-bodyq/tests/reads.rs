@@ -848,3 +848,59 @@ fn open_conic_edges_match_independently_isolated_stationary_points() {
         }
     }
 }
+
+#[test]
+fn long_conic_edges_at_a_large_placement() {
+    use scx_curve::{Curve, Hyperbola, Parabola};
+    use scx_num::{extent1d::Extent1d, frame::Sense};
+    use scx_testkit::bodies::made::wire;
+    let stop = Stop::new();
+    for scale in [0., 1048576., 1073741824., 1099511627776.] {
+        let origin = pt(scale, -scale, scale);
+        let frame = Frame::from_axes(origin, Vec3::X, Vec3::Z).unwrap();
+        for (curve, lo, end, x, y, at) in [
+            (
+                Curve::Parabola(Parabola::new(frame, mm(1.), Sense::Forward).unwrap()),
+                0.75,
+                16777216.,
+                3.25,
+                -0.25,
+                1.,
+            ),
+            (
+                Curve::Hyperbola(Hyperbola::new(frame, mm(1.), mm(1.), Sense::Forward).unwrap()),
+                0.6,
+                32.,
+                3.125,
+                -0.375,
+                core::f64::consts::LN_2,
+            ),
+        ] {
+            for (u, v, p, want) in [
+                (lo, end, origin + Vec3::new(-2., -1., 0.), lo),
+                (-end, -lo, origin + Vec3::new(-2., 1., 0.), -lo),
+                (lo, end, origin + Vec3::new(x, y, 0.), at),
+            ] {
+                let over = Extent1d::new(u, v).unwrap();
+                let body = wire(&curve, over, &doc()).unwrap();
+                let id = body.edges().next().unwrap().id();
+                let mut work = b();
+                // The first two points lie behind the vertex, with
+                // distance strictly increasing away from the near end.
+                // The last has the retained minimum of the short-arc
+                // regression above, irrespective of the other endpoint.
+                let hit = edge_closest_point(&body, id, p, &mut work, &stop).unwrap();
+                assert!((hit.parameter - want).abs() < 1e-11, "{scale} {u} {hit:?}");
+                let expected = curve.point(want).distance(p);
+                let tol = 1e-11 + 4. * f64::EPSILON * scale;
+                assert!((hit.distance.mm() - expected).abs() <= tol);
+                let run = |n| edge_distance(&body, id, p, &mut Budget::new(n), &stop);
+                assert_eq!(run(work.used()), Ok(hit.distance));
+                assert!(matches!(
+                    run(work.used() - 1),
+                    Err(BodyqError::Exhausted { .. })
+                ));
+            }
+        }
+    }
+}
