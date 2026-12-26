@@ -3485,3 +3485,68 @@ fn a_bevel_closes_while_an_end_passes_a_countersink() {
         }
     }
 }
+
+/// A step whose tread and riser both go on beside a bevel that closes. The riser ends on a slant,
+/// and is used up there at 2. Short of that the body is the one drawn, in every order. Past it
+/// the two are refused, turned or not: never a body with the riser turned round.
+#[test]
+fn a_riser_used_up_beside_a_moving_tread_is_refused() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let drawn = |p: &[[f64; 2]], cx: &mut Cx<'_>| {
+        let at = |i: usize| scx_num::vector2d::Point2::new(p[i % p.len()][0], p[i % p.len()][1]);
+        let sides = (0..p.len()).map(|i| scx_planar::Segment::line(at(i), at(i + 1)));
+        let region = scx_planar::Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+        let along = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+        let span = scx_make::Span::new(mm(0.), mm(11.));
+        scx_make::extrude(&region, &along, span, cx).unwrap().body
+    };
+    // The slant goes up 0.5 for each 1 back.
+    let stock = [
+        [0., 0.],
+        [20., 0.],
+        [21., 1.],
+        [21., 5.],
+        [15., 5.],
+        [15., 8.],
+        [13., 9.],
+        [0., 9.],
+    ];
+    let body = drawn(&stock, cx);
+    let bevel = looking(&body, [20.5, 0.5], [1., -1.]);
+    let tread = looking(&body, [18., 5.], [0., 1.]);
+    let riser = looking(&body, [15., 6.], [1., 0.]);
+    let turn = Affine::rotation(Point3::new(1., 2., 3.), Vec3::new(1., 2., 3.), 0.7).unwrap();
+    for place in [Affine::translation(Vec3::ZERO), turn] {
+        let mut draft = body.edit();
+        draft.transform(&place, &doc).unwrap();
+        let body = draft.finish(&doc).unwrap().0;
+        for ids in [
+            [riser, tread, bevel],
+            [tread, riser, bevel],
+            [bevel, riser, tread],
+        ] {
+            for d in [1., 1.9] {
+                let out = direct::move_faces(&body, &ids, Motion::Offset(mm(d)), cx).unwrap();
+                // Below the tread, below the slant to the riser, and the slant itself.
+                let (y, x) = (5. + d, 15. + d);
+                let top = 8. - d / 2.;
+                let area = 21. * y + x * (top - y) + (x + 13.) / 2. * (9. - top);
+                assert!((valid(&out.body, cx) - 11. * area).abs() < 1e-7, "{d}");
+            }
+            for d in [2., 2.1, 3.] {
+                let e = direct::move_faces(&body, &ids, Motion::Offset(mm(d)), cx).unwrap_err();
+                assert!(
+                    matches!(
+                        e,
+                        scx_offset::OffsetError::Unsupported(
+                            scx_offset::OffsetUnsupported::TopologyChanges { .. }
+                        )
+                    ),
+                    "{d}: {e:?}"
+                );
+            }
+        }
+    }
+}

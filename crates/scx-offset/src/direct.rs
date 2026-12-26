@@ -1080,6 +1080,11 @@ fn bare(
         })?;
         healed.report = healed.report.plus_work(prior);
         validate(&healed.body, &keep, cx)?;
+        if let Request::Motion(Motion::Offset(d)) = request
+            && !vanish::holds(&healed.body, &keep, d.mm(), cx, &mut budget)?
+        {
+            return Err(topology(&keep));
+        }
         let moved = cx.metered(&mut budget, |cx| bare(&healed.body, &keep, request, cx))?;
         return Ok(healed.then(moved));
     }

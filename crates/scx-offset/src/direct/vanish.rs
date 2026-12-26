@@ -528,6 +528,71 @@ pub(super) fn separate(
     Ok((!gone.is_empty() && !keep.is_empty()).then_some((gone, keep)))
 }
 
+/// Whether the planes `faces`, all offset by `d`, keep every edge at them. Asked only where two of
+/// them share a vertex: the simultaneous edit does not see a face that closes between a standing
+/// and a moving one, and can build it turned round (research 88, PF9952). Each corner goes to the meet of its
+/// three planes; an edge is kept while it runs the way it did. `false` too where a corner is not
+/// of three planes.
+pub(super) fn holds(
+    body: &Brep,
+    faces: &[FaceId],
+    d: f64,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<bool, OffsetError> {
+    let mut corners = BTreeSet::new();
+    let mut coupled = false;
+    for &id in faces {
+        let mut own = BTreeSet::new();
+        for u in body.face(id).into_iter().flat_map(scx_brep::Face::uses) {
+            super::tick(cx, budget)?;
+            // A whole ring has no corner: its edge starts where it ends.
+            if u.edge().start().id() != u.edge().end().id() {
+                own.insert(u.start().id());
+            }
+        }
+        for v in own {
+            coupled |= !corners.insert(v);
+        }
+    }
+    if !coupled {
+        return Ok(true);
+    }
+    let zone = body.resolution().zone().mm();
+    // How far the corner goes. Its planes all pass through it, so no origin is needed.
+    let shift = |v: scx_brep::Vertex<'_>| {
+        let met: BTreeSet<_> = v.edges().flat_map(|e| e.fins().map(|f| f.face)).collect();
+        if faces.iter().all(|f| !met.contains(f)) {
+            return Some(Vec3::ZERO);
+        }
+        let mut planes = Vec::with_capacity(3);
+        for f in met {
+            let (_, n) = outward_plane(body.face(f)?)?;
+            planes.push((n, if faces.contains(&f) { d } else { 0. }));
+        }
+        let [(a, x), (b, y), (c, z)] = planes[..] else {
+            return None;
+        };
+        let det = a.dot(b.cross(c));
+        let by = (b.cross(c) * x + c.cross(a) * y + a.cross(b) * z) / det;
+        by.dot(by).is_finite().then_some(by)
+    };
+    for &v in &corners {
+        for e in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
+            super::tick(cx, budget)?;
+            let (a, b) = (e.start(), e.end());
+            let (Some(p), Some(q)) = (shift(a), shift(b)) else {
+                return Ok(false);
+            };
+            let old = b.point() - a.point();
+            if !straight(e) || (old + q - p).dot(old) <= zone * old.length() {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// Face IDs and replacement supports are in the same order. Index
 /// neighbours once, even when the selection contains many separate
 /// patches. A resource limit must propagate through a geometric miss.
