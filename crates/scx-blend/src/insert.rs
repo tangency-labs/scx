@@ -1431,6 +1431,13 @@ pub enum InsertError {
         /// The corner's vertex.
         vertex: VertexId,
     },
+    /// An edge's face cannot take the edge at its end: `cause` says why.
+    RibUse {
+        /// The corner's vertex.
+        vertex: VertexId,
+        /// Why the face has no use of the edge there.
+        cause: Box<InsertError>,
+    },
     /// A face's loop does not close: an end face has no gap for its rib, or a pcurve needs a
     /// period's shift its kind cannot take.
     Loop {
@@ -1726,7 +1733,9 @@ impl InsertError {
             Self::Plan(cause) => cause.kind(),
             Self::TurnRefused { why, .. } => why.kind(),
             Self::Fill { cause, .. } => cause.kind(),
-            Self::EndFaces { cause, .. } | Self::BesidePole { cause, .. } => cause.kind(),
+            Self::EndFaces { cause, .. }
+            | Self::BesidePole { cause, .. }
+            | Self::RibUse { cause, .. } => cause.kind(),
             Self::Swallowed { cause, .. } => cause.kind(),
             Self::OverOpening { cause, .. } => cause.kind(),
             Self::RunOutDefect { cause, .. } | Self::BallEnds { cause, .. } => cause.kind(),
@@ -1846,7 +1855,7 @@ impl InsertError {
             Self::StripInside { .. } => "blend_strip_inside",
             Self::OneCurve { .. } => "blend_one_curve",
             Self::RestUnsettled { .. } => "blend_rest_unsettled",
-            Self::Rib { .. } => "blend_rib",
+            Self::Rib { .. } | Self::RibUse { .. } => "blend_rib",
             Self::Loop { .. } => "blend_loop",
             Self::LoopSense { .. } => "blend_loop_sense",
             Self::EndTurnsRound { .. } => "blend_end_turns_round",
@@ -2356,6 +2365,9 @@ impl fmt::Display for InsertError {
                  (research 80, EC2b)"
             ),
             Self::Rib { .. } => write!(f, "a rib at the vertex ends at no rail's end"),
+            Self::RibUse { cause, .. } => {
+                write!(f, "a rib at the vertex ends at no rail's end: {cause}")
+            }
             Self::Loop { .. } => write!(f, "a loop of the face does not close"),
             Self::Side { .. } => write!(f, "the side of the edge's face is not decided"),
             Self::Finish(cause, _) => write!(f, "the blended draft is not a body: {cause}"),
@@ -2685,8 +2697,9 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 ///   [`InsertError::Fill`] for a setback corner's hole or fill refused other than by name;
 ///   [`InsertError::Unbounded`] for a rail with no certified bound.
 /// - A defect ([`InsertError::CornerSolve`], [`InsertError::Trim`], [`InsertError::Rib`],
-///   [`InsertError::Loop`], [`InsertError::Side`], [`InsertError::Finish`],
-///   [`InsertError::Full`], [`InsertError::Lineage`]) when the faces cannot be stitched in.
+///   [`InsertError::RibUse`], [`InsertError::Loop`], [`InsertError::Side`],
+///   [`InsertError::Finish`], [`InsertError::Full`], [`InsertError::Lineage`]) when the faces
+///   cannot be stitched in.
 /// - [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 ///
 /// A blend of one size refused naming a fit (as [`InsertError::TooLarge`], or for a cause
@@ -5794,7 +5807,8 @@ fn picked_named(refused: InsertError, back: &BTreeMap<EdgeId, EdgeId>) -> Insert
             InsertError::Geom { cause, .. } => *cause = cause.on(to),
             InsertError::EndFaces { cause, .. }
             | InsertError::AtPole { cause, .. }
-            | InsertError::BesidePole { cause, .. } => within(cause, to),
+            | InsertError::BesidePole { cause, .. }
+            | InsertError::RibUse { cause, .. } => within(cause, to),
             InsertError::CornerSolve { cause, .. } => *cause = cause.on(to),
             InsertError::Overflow(over) => **over = over.on(to),
             InsertError::Unrolled { overflow, why } => {
@@ -8105,6 +8119,7 @@ fn answered(
         Err(
             e @ (InsertError::Trim { .. }
             | InsertError::Rib { .. }
+            | InsertError::RibUse { .. }
             | InsertError::Finish(..)
             | InsertError::Loop { .. }),
         ) => {
@@ -33353,7 +33368,11 @@ impl Insert<'_> {
         let rib_err = |vertex: VertexId| {
             move |e: InsertError| match e {
                 InsertError::Exhausted(_) | InsertError::Stopped => e,
-                _ => InsertError::Rib { vertex },
+                InsertError::Rib { .. } => InsertError::Rib { vertex },
+                cause => InsertError::RibUse {
+                    vertex,
+                    cause: Box::new(cause),
+                },
             }
         };
         let end_rib = end_uses(1, e0, e1).map_err(rib_err(e0))?;
@@ -38441,7 +38460,9 @@ impl scx_brep::Located for InsertError {
             .concat(),
             Self::TurnRefused { vertex, why } => [vertex.loci(), why.loci()].concat(),
             Self::ViaSetback { vertex, event, .. } => [vertex.loci(), event.loci()].concat(),
-            Self::EndFaces { vertex, cause, .. } => [vertex.loci(), cause.loci()].concat(),
+            Self::EndFaces { vertex, cause, .. } | Self::RibUse { vertex, cause } => {
+                [vertex.loci(), cause.loci()].concat()
+            }
             Self::Swallowed { edge, cause } => [edge.loci(), cause.loci()].concat(),
             Self::OverOpening { wall, .. } => wall.loci(),
             Self::RunsIntoUnpicked {
@@ -38610,6 +38631,7 @@ impl InsertError {
             | Self::Fans { vertex, .. }
             | Self::Touching { vertex, .. }
             | Self::GrooveTip { vertex, .. }
+            | Self::RibUse { vertex, .. }
             | Self::TurnRefused { vertex, .. }
             | Self::EndFaces { vertex, .. }
             | Self::Fill { vertex, .. }

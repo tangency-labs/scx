@@ -28,7 +28,7 @@ use scx_blend::{
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Scope, Undecided};
 use scx_mass::{RelAccuracy, face_area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -277,33 +277,41 @@ fn a_creased_edge_read_for_rounding_it_shows_its_sides() {
 }
 
 /// A fold just past what the chamfer resolves, `ABOVE` (the bound at 0.3 is
-/// `2 atan(1e-5 / 0.6)`, 3.33e-5): the side edges stay sharp, the Joins across them join,
-/// and the chamfer stops at a rib that ends at no rail's end.
+/// `2 atan(1e-5 / 0.6)`, 3.33e-5): the side edges stay sharp, and the Joins across them join on one
+/// section. At four of them it stands past the arc's end, on the line's length of the loop, and the
+/// arc's chamfer runs on along the line to it: carried on round the arc it missed the line's by
+/// `l^2 / 2r`, and the chamfer was refused. It adds the derived volume ([`HELD_FROM_EDGE`]). The Full
+/// check finds no fault, and leaves two pairs open: at two of the joints, the arc's chamfer and its
+/// piece past the vertex, whose nets it has no room to cross. Once it decides them, this asks for
+/// a clean body.
 #[test]
-fn a_crease_just_past_the_chamfer_s_resolution_stays_sharp() {
+fn a_chamfer_across_a_crease_just_past_its_resolution_adds_the_derived_volume() {
     const ABOVE: f64 = 4e-5;
+    let truth = HELD_FROM_EDGE[0].1;
     let part = part(ABOVE);
-    let asks = [BlendAsk {
-        edges: floor_loop(&part),
-        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(0.3))),
-        section: Section::Chord,
-    }];
-    // at two of the four Joins the side edge leans toward the second link, which owns the
-    // section. The link round the arc then runs on 0.0125 past its own end to that section,
-    // where its wall, the arc's cylinder run on, has curved back: its rail on the floor ends
-    // 0.0125^2 / (2 * 1.5) * (1.8 / 1.5) = 6.2e-5 off the other link's, more than the round's
-    // tolerance, and the rib between them is refused. It is so at the four joints of the lines
-    // at z = +-4, where the arc's link does not own the section, and at no other. This test
-    // holds that the fold past the bound is not read smooth
-    for (at, gap) in floor_gaps(&part, &asks) {
-        if at.z.abs() > 3.9 {
-            assert!((gap - 6.2e-5).abs() < 2e-6, "{at:?}: {gap}");
-        } else {
-            assert!(gap < 1e-8, "{at:?}: {gap}");
-        }
+    for (at, gap) in floor_gaps(&part, &floor_chamfer(&part)) {
+        assert!(gap < 1e-8, "{at:?}: {gap}");
     }
-    let err = with_cx(|cx| blend(&part, &asks, cx)).unwrap_err();
-    assert!(matches!(err, InsertError::Rib { .. }), "{err:?}");
+    let out = with_cx(|cx| blend(&part, &floor_chamfer(&part), cx))
+        .unwrap()
+        .done
+        .body;
+    let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
+    assert_eq!((found.class, found.list.len()), (Class::Solid, 0));
+    let open = &found.undecided;
+    assert!(
+        open.len() == 2
+            && open
+                .iter()
+                .all(|u| matches!(u, Undecided::SsiRefused { .. })),
+        "{open:?}"
+    );
+    // both volumes to 1e-12, the derived one to 1e-7
+    let added = vol(&out).0 - vol(&part).0;
+    assert!(
+        (added - truth).abs() < 1e-6,
+        "{added} against the derived {truth}"
+    );
 }
 
 /// The chamfer round the creased island builds, Full-clean, and adds what it adds round the

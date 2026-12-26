@@ -65,6 +65,7 @@ mod chamfer_corner;
 mod chamfer_corner_net;
 mod chamfer_end_disc;
 mod chamfer_g1_seam;
+mod chamfer_joins_past_a_short_edge;
 mod chamfer_limits;
 mod chamfer_loft_seam;
 mod chamfer_notched_loop;
