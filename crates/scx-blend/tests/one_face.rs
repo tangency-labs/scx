@@ -17,16 +17,18 @@
 )]
 
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
 use scx_check::{Class, Scope};
-use scx_make::{Span, Turn, extrude_joined, revolve_joined};
+use scx_make::{Span, Turn, cylinder, extrude_joined, revolve_joined};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
@@ -52,9 +54,14 @@ fn cubic(c: [Point2; 4]) -> Segment {
     }
 }
 
-/// The drop cut at `cuts` (de Casteljau), its pieces one curve or each its own, moved by `x`.
+/// The drop cut at `cuts`, its pieces one curve or each its own, moved by `x`.
 fn drop_outline(cuts: &[f64], one: bool, x: f64) -> Outline {
-    let mut rest = [at(x, 0.0), at(x + 20.0, -H), at(x + 20.0, H), at(x, 0.0)];
+    let poles = [at(x, 0.0), at(x + 20.0, -H), at(x + 20.0, H), at(x, 0.0)];
+    cut_outline(poles, cuts, one)
+}
+
+/// The cubic with poles `rest` cut at `cuts` (de Casteljau), its pieces one curve or each its own.
+fn cut_outline(mut rest: [Point2; 4], cuts: &[f64], one: bool) -> Outline {
     let mut done = 0.0;
     let mut segs = Vec::new();
     for &t in cuts {
@@ -422,7 +429,7 @@ fn a_ring_that_closes_on_a_circle_is_rounded_there() {
         };
         let inner = |body: &Brep| -> Vec<EdgeId> {
             let axis = Frame::WORLD.y().as_vec();
-            let on = |p: scx_num::vector3d::Vec3| {
+            let on = |p: Vec3| {
                 let up = p.dot(axis);
                 up.abs() < 1e-6 && ((p - axis * up).length() - 30.0).abs() < 1e-6
             };
@@ -470,4 +477,253 @@ fn a_rounded_closing_edge_is_saved_and_rounded_on() {
         sound(&made, "rounded on").0
     });
     assert!((v[0] - v[1]).abs() <= 5e-9 * v[1], "{v:?}");
+}
+
+/// A wall with a bore through it that comes within half a thousandth of its radius of the place
+/// the wall is parted first, from the far side: the line there cuts a sliver off the bore's
+/// mouth, between any two of a few samples of it. The line is not taken, another is, and the
+/// body is that of the wall drawn as two curves, which part elsewhere.
+#[test]
+fn a_bore_beside_the_line_is_not_cut() {
+    let doc = Document::default();
+    for spin in 0..2 {
+        let bored = |one: bool| {
+            let cuts: &[f64] = if one { &[0.3, 0.6] } else { &[0.45] };
+            let body = raised(drop_outline(cuts, one, 0.0), None);
+            let (r, turn) = (1.0, f64::from(spin) * 0.05);
+            let across = Vec3::new(0.0, fmath::cos(turn), fmath::sin(turn));
+            let o = Point3::new(12.0, r * (1.0 - 5e-4), 5.0);
+            let mut plain = PlainCx::new();
+            let mut cx = plain.cx(&doc);
+            let frame = Frame::new(o, Vec3::X, across).unwrap();
+            let tool = cylinder(&frame, mm(r), mm(8.0), &mut cx).unwrap().body;
+            let made = boolean(&body, &tool, BooleanOp::Subtract, &mut cx);
+            made.unwrap().body
+        };
+        let [one, two] = [bored(true), bored(false)];
+        let _ = as_of_two([&one, &two], tip, &round(0.5), "bored, tip");
+        let _ = as_of_two([&one, &two], top, &round(0.5), "bored, top");
+    }
+}
+
+/// A drop with one side long and one short, so nothing about its tip is even.
+const UNEVEN: [Point2; 4] = [at(0.0, 0.0), at(24.0, -4.0), at(9.0, 22.0), at(0.0, 0.0)];
+
+/// The length of the uneven drop's curve from its tip to the parameter `t`, from the end `t` is
+/// nearer to.
+fn from_tip(t: f64) -> f64 {
+    let [_, b, c, _] = UNEVEN;
+    let speed = |t: f64| {
+        let s = 1.0 - t;
+        let (p, q) = (3.0 * s * (s - 2.0 * t), 3.0 * t * (2.0 * s - t));
+        fmath::hypot(p * b.x + q * c.x, p * b.y + q * c.y)
+    };
+    let end = if t < 0.5 { 0.0 } else { 1.0 };
+    let (n, step) = (400, (t - end) / 400.0);
+    let sum: f64 = (0..=n)
+        .map(|i| {
+            let w = match i {
+                0 => 1.0,
+                i if i == n => 1.0,
+                i if i % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            w * speed(end + step * f64::from(i))
+        })
+        .sum();
+    (sum * step / 3.0).abs()
+}
+
+/// Which side of the tip's edge takes the first of two distances (the [`Chamfer`] docs): the one
+/// whose use of the edge runs forward. Read on an uneven tip, by the feet themselves: each end of
+/// the chamfer's rails on the top is so far along the outline from the tip.
+#[test]
+fn the_first_distance_is_on_the_forward_side_of_the_tip() {
+    let body = raised(cut_outline(UNEVEN, &[0.3, 0.6], true), None);
+    let edge = tip(&body)[0];
+    let wall = tip_faces(&body)[0];
+    // whether the forward use is where the outline starts
+    let face = body.face(wall).unwrap();
+    let side = |sense: Sense| {
+        let u = face
+            .uses()
+            .find(|u| u.edge().id() == edge && u.sense() == sense)
+            .unwrap();
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            panic!("a pcurve")
+        };
+        // a little into the wall from there
+        let q = curve.point(interval.mid());
+        let d = face.uv_box().unwrap();
+        let mid = 0.5 * (d.x_min() + d.x_max());
+        let p = face
+            .surface()
+            .point(Point2::new(q.x + 1e-3 * (mid - q.x), q.y));
+        // the outline leaves the tip below the line to its far middle, and comes back above
+        p.y < 0.5 * p.x
+    };
+    let starts = side(Sense::Forward);
+    assert_ne!(starts, side(Sense::Reversed));
+    for (first, second) in [(2.0, 1.0), (1.0, 2.0), (0.7, 0.4)] {
+        let size = Size::Chamfer(Chamfer::Distances {
+            first: mm(first),
+            second: mm(second),
+            along: wall,
+        });
+        let made = blended(&body, &[edge], size).unwrap();
+        let _ = sound(&made.done.body, "uneven tip");
+        let band = made.done.body.face(made.made[0].face()).unwrap();
+        // the chamfer's corners on the top, by their parameter on the outline
+        let mut feet: Vec<(bool, f64)> = band
+            .uses()
+            .flat_map(|u| u.edge().ends())
+            .map(|v| made.done.body.vertex(v).unwrap().point())
+            .filter(|p| (p.z - TALL).abs() < 1e-9)
+            .map(|p| {
+                let (t, off) = on_outline(p);
+                assert!(off < 1e-5, "{p:?} is {off} off the outline");
+                (t < 0.5, from_tip(t))
+            })
+            .collect();
+        feet.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        feet.dedup_by(|a, b| a.0 == b.0 && (a.1 - b.1).abs() < 1e-9);
+        assert_eq!(feet.len(), 2);
+        for (start, d) in feet {
+            let want = if start == starts { first } else { second };
+            assert!((d - want).abs() < 1e-4, "{d} for {want}");
+        }
+    }
+}
+
+/// The parameter of the uneven outline nearest `p` near its tip, and how far off it is.
+fn on_outline(p: Point3) -> (f64, f64) {
+    let [_, b, c, _] = UNEVEN;
+    let off = |t: f64| {
+        let (u, w) = (3.0 * t * (1.0 - t) * (1.0 - t), 3.0 * t * t * (1.0 - t));
+        fmath::hypot(u * b.x + w * c.x - p.x, u * b.y + w * c.y - p.y)
+    };
+    [(0.0, 0.3), (0.7, 1.0)]
+        .map(|(mut lo, mut hi)| {
+            for _ in 0..200 {
+                let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+                if off(a) < off(b) { hi = b } else { lo = a }
+            }
+            (lo, off(lo))
+        })
+        .into_iter()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap()
+}
+
+/// The ids: after a round the wall is the wall it was and each rim the rim it was, one edge, on
+/// the body made and on the same body read back. No edge of the parting is left.
+#[test]
+fn the_wall_and_its_rims_keep_their_ids() {
+    let doc = Document::default();
+    let body = raised(drop_as(true, 0.0), None);
+    let wall = tip_faces(&body)[0];
+    let rims = [top(&body)[0], edges(&body, Some(0.0))[0]];
+    // the rims the pick leaves alone
+    let picks = [
+        (tip(&body), &rims[..]),
+        (top(&body), &rims[1..]),
+        ([tip(&body), top(&body)].concat(), &rims[1..]),
+    ];
+    for (pick, left) in picks {
+        let made = blended(&body, &pick, round(0.5)).unwrap();
+        let (out, changes) = (&made.done.body, &made.done.changes);
+        let text = scx_record::write_text(out).unwrap();
+        let again = scx_record::read_text(&text, &doc, scx_record::Limits::default()).unwrap();
+        assert_eq!(changes.faces.kept(wall), [wall]);
+        assert!(changes.faces.split.is_empty());
+        for b in [out, &again] {
+            assert_eq!(
+                b.face(wall).unwrap().surface(),
+                body.face(wall).unwrap().surface()
+            );
+            for &rim in left {
+                assert_eq!(changes.edges.kept(rim), [rim]);
+                let e = b.edge(rim).unwrap();
+                assert!(e.fins().any(|f| f.face == wall));
+                // on the curve it had, not on a part of it
+                let curve = |b: &Brep| match b.edge(rim).unwrap().shape() {
+                    EdgeShape::Curve { curve, .. } => curve.clone(),
+                    EdgeShape::Collapsed => panic!("a rim has a curve"),
+                };
+                assert_eq!(curve(b), curve(&body));
+            }
+            // the wall is on both sides of no edge but the one it closes at
+            let within = b.edges().filter(|e| e.fins().all(|f| f.face == wall));
+            assert!(
+                within
+                    .map(scx_brep::Edge::id)
+                    .all(|e| e == edges(&body, None)[0])
+            );
+        }
+    }
+}
+
+/// Two walls each closing at a tip, both parted in one blend and each one face again: an outline
+/// with a hole of the same kind in it.
+#[test]
+fn two_walls_that_close_are_each_one_again() {
+    let pair = |one: bool| {
+        let hole = [at(4.0, 0.0), at(12.0, -5.0), at(12.0, 5.0), at(4.0, 0.0)];
+        let cuts: &[f64] = if one { &[0.3, 0.6] } else { &[0.5] };
+        raised(drop_as(one, 0.0), Some(cut_outline(hole, cuts, one)))
+    };
+    let tips = |b: &Brep| {
+        b.edges()
+            .filter(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                let m = curve.point(interval.mid());
+                m.y.abs() < 1e-9 && (m.x.abs() < 1e-9 || (m.x - 4.0).abs() < 1e-9)
+            })
+            .map(scx_brep::Edge::id)
+            .collect::<Vec<_>>()
+    };
+    let both = |b: &Brep| [tips(b), top(b)].concat();
+    for (what, pick) in [
+        ("tips", &tips as &dyn Fn(&Brep) -> _),
+        ("tips, rims", &both),
+    ] {
+        let [a, b] = [pair(true), pair(false)].map(|x| {
+            let made = blended(&x, &pick(&x), round(0.3)).unwrap();
+            sound(&made.done.body, what)
+        });
+        assert!((a.0 - b.0).abs() <= 5e-9 * b.0, "{what}: {a:?} {b:?}");
+        assert_eq!(a.1 + 2, b.1, "{what}: each wall is one face again");
+    }
+}
+
+/// A call stopped before it starts says so before a face is read, and the reading is charged: an
+/// allowance of nothing ends in it.
+#[test]
+fn the_reading_stops_and_is_charged() {
+    let body = raised(drop_as(true, 0.0), None);
+    let doc = Document::default();
+    let asks = [BlendAsk {
+        edges: tip(&body),
+        size: round(0.5),
+        section: Section::Circle,
+    }];
+    let run = |settings: &Settings, stop: &Stop| {
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, settings, &mut scratch, stop, &NoTrace);
+        blend(&body, &asks, &mut cx)
+    };
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(
+        run(&Settings::new(), &stop),
+        Err(InsertError::Stopped)
+    ));
+    let few = Settings::new().with_budget(3);
+    let e = run(&few, &Stop::new()).unwrap_err();
+    assert!(
+        matches!(e, InsertError::Exhausted(x) if x.limit == 3),
+        "{e}"
+    );
 }

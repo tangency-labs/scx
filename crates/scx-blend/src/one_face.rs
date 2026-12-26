@@ -52,8 +52,8 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::{
-    Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Face, FaceId, FaceRecord, LoopRecord,
-    Origin, Refusal, SplitError, Use, UseGeom, VertexId,
+    Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Face, FaceId, FaceRecord,
+    LoopRecord, Origin, Refusal, SplitError, Use, UseGeom, VertexId,
 };
 use scx_curve::{Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Stop};
@@ -125,7 +125,7 @@ impl scx_brep::Located for OneFaceError {
         match self {
             Self::NoLine | Self::Again | Self::Cut(_) | Self::Merge(_) | Self::Remains => {
                 Vec::new()
-            },
+            }
         }
     }
 }
@@ -449,6 +449,10 @@ struct Crossing {
     run: [f64; 2],
 }
 
+/// A place a trim meets the line at: its parameter, and the stretch round it over which the trim
+/// runs one way across the line.
+type Met = (f64, [f64; 2]);
+
 /// How many times a trim is halved for a stretch that is clear of the line, or runs one way
 /// across it. A trim that needs more runs all but along the line, and the line is not taken.
 const HALVINGS: u32 = 16;
@@ -483,7 +487,7 @@ fn crossed_by(
     axis: ParamAxis,
     m: f64,
     meter: &mut Meter<'_>,
-) -> Result<Option<Vec<(f64, [f64; 2])>>, InsertError> {
+) -> Result<Option<Vec<Met>>, InsertError> {
     // the stretches that run one way, and whether up
     let mut runs: Vec<([f64; 2], bool)> = Vec::new();
     let mut left = vec![(over.min(), over.max(), 0)];
@@ -585,7 +589,9 @@ fn lands(body: &Brep, face: Face<'_>, axis: ParamAxis, m: f64, x: &[Crossing; 2]
             return None;
         };
         let p = curve.point(t);
-        let within = edge.accuracy().map_or(zone, |a| zone.max(a.acc.length().mm()));
+        let within = edge
+            .accuracy()
+            .map_or(zone, |a| zone.max(a.acc.length().mm()));
         let u = face.record().loops.get(x.at.0)?.uses.get(x.at.1)?;
         let UseGeom::Pcurve { curve, .. } = &u.geom else {
             return None;
@@ -598,10 +604,10 @@ fn lands(body: &Brep, face: Face<'_>, axis: ParamAxis, m: f64, x: &[Crossing; 2]
         };
         let from = Extent2d::spanning(Point2::new(u.lo, v.lo), Point2::new(u.hi, v.hi))?;
         let near = face.surface().box_over(from)?.radius_upper(p) <= within;
-        let clear = edge
-            .ends()
-            .into_iter()
-            .all(|v| body.vertex(v).is_some_and(|v| (v.point() - p).length() > within));
+        let clear = edge.ends().into_iter().all(|v| {
+            body.vertex(v)
+                .is_some_and(|v| (v.point() - p).length() > within)
+        });
         (near && clear).then_some((p, within))
     };
     let (Some((p, a)), Some((q, b))) = (
@@ -709,12 +715,7 @@ fn line_of(surface: &Surface, axis: ParamAxis, m: f64) -> Option<(Curve, [Surfac
 }
 
 /// `on` with the face of `c` parted between the edge's sides; its face and why where it is not.
-fn cut(
-    on: &Parted,
-    c: &Crease,
-    meter: &mut Meter<'_>,
-    cx: &mut Cx<'_>,
-) -> Result<Parted, Uncut> {
+fn cut(on: &Parted, c: &Crease, meter: &mut Meter<'_>, cx: &mut Cx<'_>) -> Result<Parted, Uncut> {
     let no = |cause| Uncut::Whole(c.face, cause);
     let none = || no(OneFaceError::NoLine);
     let is_piece = |l: &Line| l.pieces.iter().any(|(f, _)| *f == c.face);
@@ -840,13 +841,12 @@ fn cut(
     let is_low = |uses: &[EdgeUse]| {
         let far = uses
             .iter()
-            .filter_map(|u| match &u.geom {
-                UseGeom::Pcurve { curve, interval } => Some([0.0, 0.5, 1.0].map(|s| {
+            .flat_map(|u| match &u.geom {
+                UseGeom::Pcurve { curve, interval } => [0.0, 0.5, 1.0].map(|s| {
                     along_axis(curve.point(interval.min() + interval.length() * s), c.axis) - m
-                })),
-                UseGeom::Point(p) => Some([along_axis(*p, c.axis) - m; 3]),
+                }),
+                UseGeom::Point(p) => [along_axis(*p, c.axis) - m; 3],
             })
-            .flatten()
             .fold(0.0_f64, |a, x| if x.abs() > a.abs() { x } else { a });
         far < 0.0
     };
@@ -1131,11 +1131,8 @@ fn undo(
                 .map_err(|_| refused(OneFaceError::Remains))?;
         }
     }
-    let on_wall = |draft: &Draft, f: FaceId| {
-        draft
-            .face(f)
-            .is_some_and(|x| *x.surface() == line.surface)
-    };
+    let on_wall =
+        |draft: &Draft, f: FaceId| draft.face(f).is_some_and(|x| *x.surface() == line.surface);
     let mut at: BTreeSet<VertexId> = line.ends.iter().copied().collect();
     for e in since.edges.kept(line.edge) {
         // gone with the blend's band, or with another stretch of the line
@@ -1184,8 +1181,7 @@ fn remains(line: &Line, body: &Brep, since: &Changes, bands: &BTreeSet<FaceId>) 
         .collect();
     let still = since.edges.kept(line.edge).into_iter().any(|e| {
         body.edge(e).is_some_and(|e| {
-            let on_it =
-                matches!(e.shape(), EdgeShape::Curve { curve, .. } if *curve == line.curve);
+            let on_it = matches!(e.shape(), EdgeShape::Curve { curve, .. } if *curve == line.curve);
             on_it || e.fins().all(|f| wall.contains(&f.face))
         })
     });
@@ -1200,4 +1196,74 @@ fn remains(line: &Line, body: &Brep, since: &Changes, bands: &BTreeSet<FaceId>) 
             )
         });
     still || moved || parts
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::*;
+
+    /// A trim of one Bezier piece over [0, 1].
+    fn trim(edge: u32, poles: &[[f64; 2]]) -> EdgeUse {
+        let p = poles.len() - 1;
+        let knots = [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+        let c = NurbsCurve::new(KnotVector::new(p, knots).unwrap(), poles.to_vec(), None);
+        EdgeUse::new(
+            EdgeId::from_raw(edge),
+            Sense::Forward,
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(Arc::new(c.unwrap())),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            },
+        )
+    }
+
+    fn met(loops: &[LoopRecord], m: f64) -> Option<Vec<(usize, usize, f64)>> {
+        let stop = Stop::new();
+        let mut budget = Budget::unlimited();
+        let mut meter = Meter {
+            budget: &mut budget,
+            stop: &stop,
+        };
+        crossings(loops, ParamAxis::U, m, &mut meter)
+            .unwrap()
+            .map(|x| x.iter().map(|x| (x.at.0, x.at.1, x.t)).collect())
+    }
+
+    /// The unit square with a closed trim in it whose left side bows over u = 1/2 by 1/16384
+    /// about t = 31/64, so that every 32nd of it is right of the line and the line still enters
+    /// and leaves the hole (review 1316K).
+    fn grazed(by: f64) -> [LoopRecord; 2] {
+        let a = 31.0 / 64.0;
+        let from = 0.5 + a * a - by;
+        let to = 0.5 + (1.0 - a) * (1.0 - a) - by;
+        let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+        let sides = (0..4)
+            .map(|i| trim(i, &square[i as usize..][..2]))
+            .collect();
+        let hole = vec![
+            trim(4, &[[from, 0.25], [from - a, 0.5], [to, 0.75]]),
+            trim(5, &[[to, 0.75], [0.85, 0.75]]),
+            trim(6, &[[0.85, 0.75], [0.85, 0.25]]),
+            trim(7, &[[0.85, 0.25], [from, 0.25]]),
+        ];
+        [LoopRecord::new(sides), LoopRecord::new(hole)]
+    }
+
+    /// Both places the line meets such a hole at are found, so it is no line that parts the face.
+    #[test]
+    fn a_line_through_the_edge_of_a_hole_is_seen() {
+        let dip = 1.0 / 16384.0;
+        let found = met(&grazed(dip), 0.5).unwrap();
+        let at: Vec<(usize, usize)> = found.iter().map(|x| (x.0, x.1)).collect();
+        assert_eq!(at, [(0, 0), (0, 2), (1, 0), (1, 0)]);
+        for (x, t) in found[2..].iter().zip([61.0 / 128.0, 63.0 / 128.0]) {
+            assert!((x.2 - t).abs() < 1e-12, "{} for {t}", x.2);
+        }
+        // the same hole clear of the line by as much, and one the line touches
+        let clear = met(&grazed(-dip), 0.5).unwrap();
+        assert_eq!(clear.len(), 2, "{clear:?}");
+        assert_eq!(met(&grazed(0.0), 0.5), None);
+    }
 }
