@@ -97,6 +97,7 @@ mod offset_faceted_tool;
 mod offset_half_cone;
 mod offset_loft_flush;
 mod offset_mitred_groups;
+mod offset_net_rounds;
 mod offset_nurbs;
 mod offset_nurbs_round;
 mod offset_over_features;
