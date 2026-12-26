@@ -8979,7 +8979,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 **A flat wall offset to or past the point where a ring round on the lid meets a cone bevel on the wall is refused.**
 
 - Input: a block 22 x 23 x 19, its middle at the origin, less a ball of 7 about (6, 5, 8); the ball's edge on the top rounded 0.15, its edge on the side x = 11 chamfered 0.15; the side offset by d.
-- Truth: at d = 0.0741132 the round's arc on the side is a point; past it the top and the chamfer's cone meet in an arc. The volume grows by 28.292321 to there and by 39.732377 at 0.03 past it, slices along x integrated.
+- Truth: at d = 0.07411318140480175 the round's arc on the side is a point; past it the top and the chamfer's cone meet in an arc. The volume grows by 28.29231958 to there and by 39.73237735 at 0.03 past it, slices along x integrated.
 - solidcore (0b976da3bc, every fix on, run): builds -0.1, 0.03 and 0.07; refuses 1e-6 short of the point, at it and to 0.104 (`Unsound`, 2 to 5 check failures), and 0.15, 0.3 and 1 (`ReachUncertified`).
-- scx: builds to the point, at it and past it, Full clean, but not a move that ends 7e-6 to 9e-6 beside it, nor on most sizes one of 0.2 past it in one step.
+- scx: builds to the point (9e-6 short of it too), at it and past it, Full clean. In one move it refuses this part 7e-6 short of the point, 7e-6 and 9e-6 past it, and 0.2 past it.
 - Evidence: crates/scx-offset/tests/direct/vanish.rs. Row: PF9880.
