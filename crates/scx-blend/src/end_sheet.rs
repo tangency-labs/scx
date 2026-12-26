@@ -546,6 +546,98 @@ pub(crate) fn first_exit(
     }))
 }
 
+/// Row `PF9698`: where support `s`'s rail crosses the cylinder `c`, proved to cross it once and no
+/// more between its parameters `inside` and `out`, from the side `edge` (the edge's middle) is on
+/// to the other, `clear` or more off it at both ends; the rail is known to `clear` between them.
+/// `None` where that is not proved.
+///
+/// The height is the distance from the axis less the radius, read on the whole cylinder: no
+/// graph is wanted, and no part of the wall is left out. The rail is walked in pieces that share
+/// their ends, each halved until its height is proved on one side or proved to change one way all
+/// along it. The crossing is one where the pieces come as those on the kept side, then those that
+/// go to the other side, then those on it.
+///
+/// # Errors
+///
+/// [`Missed::Exhausted`] or [`Missed::Stopped`] where the budget runs out or the call is
+/// stopped.
+pub(crate) fn crosses_once(
+    s: &Support,
+    [inside, out]: [f64; 2],
+    (edge, clear): (Point3, f64),
+    c: &scx_surface::Cylinder,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Missed> {
+    let (o, z) = (c.frame().origin(), ivl(c.frame().z().into()));
+    let radius = Ivl::from(c.radius().mm());
+    // from the axis square to it, and the height there
+    let off = |p: Vec3<Ivl>| {
+        let d = p - ivl(o - Point3::ORIGIN);
+        let across = d - z * d.dot(z);
+        let far = across.x.square() + across.y.square() + across.z.square();
+        (across, wider(far.sqrt() - radius, clear))
+    };
+    let at = |t: f64| rail_over(s, t, t).and_then(|(p, _)| sided(off(p).1));
+    let Some(kept) = sided(off(ivl(edge - Point3::ORIGIN)).1) else {
+        return Ok(None);
+    };
+    if !(inside.is_finite() && out.is_finite() && inside != out)
+        || at(inside) != Some(kept)
+        || at(out) != Some(!kept)
+    {
+        return Ok(None);
+    }
+    // the pieces still to walk, the next last; whether the rail has begun to cross
+    let mut ahead = vec![([inside, out], 0)];
+    let mut crossing = false;
+    while let Some(([a, b], halved)) = ahead.pop() {
+        stop.check().map_err(|_| Missed::Stopped)?;
+        budget.charge(1).map_err(Missed::Exhausted)?;
+        let Some((p, v)) = rail_over(s, a, b) else {
+            return Ok(None);
+        };
+        let (across, height) = off(p);
+        match sided(height) {
+            Some(side) if side == kept && !crossing => continue,
+            Some(side) if side != kept => {
+                crossing = true;
+                continue;
+            }
+            _ => {}
+        }
+        // the height's rate has this one's sign: toward the other side all along the piece
+        let rate = across.dot(if b > a { v } else { -v });
+        if sided(rate) == Some(!kept) {
+            crossing = true;
+            continue;
+        }
+        let m = 0.5 * (a + b);
+        if halved == HALVINGS || m == a || m == b {
+            return Ok(None);
+        }
+        ahead.push(([m, b], halved + 1));
+        ahead.push(([a, m], halved + 1));
+    }
+    // the stored rail's place, by the side of the middle as read
+    let (mut a, mut b) = (inside, out);
+    loop {
+        let m = 0.5 * (a + b);
+        if m == a || m == b {
+            return Ok(Some(m));
+        }
+        budget.charge(1).map_err(Missed::Exhausted)?;
+        let p = s.surface().point(s.rail().point(m)) - o;
+        let axis: Vec3 = c.frame().z().into();
+        let far = (p - axis * p.dot(axis)).length();
+        if (far > c.radius().mm()) == kept {
+            a = m;
+        } else {
+            b = m;
+        }
+    }
+}
+
 /// The side of the sheet a height is proved on: whether it is above.
 fn sided(h: Ivl) -> Option<bool> {
     if h.is_positive() {
@@ -734,7 +826,8 @@ mod tests {
     use scx_curve::{Curve2, Line2};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent2d::Extent2d;
-    use scx_num::frame::Frame;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
     use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::KnotVector;
@@ -742,7 +835,7 @@ mod tests {
     use scx_surface::blend::{Side, Support};
     use scx_surface::{Plane, Surface};
 
-    use super::{Sheet, SheetExit, first_exit};
+    use super::{Sheet, SheetExit, crosses_once, first_exit};
 
     /// Where everything is moved by `by`.
     fn moved(p: Point3, by: Vec3) -> Point3 {
@@ -828,6 +921,29 @@ mod tests {
         let sheet = bowed(square, [-5.0, 5.0], Vec3::ZERO);
         let s = rail(a, b, Vec3::ZERO);
         exit(&s, [0.0, 1.0], clear, (&sheet, [-over, over], 0.0)).map(|e| e.at())
+    }
+
+    /// Row `PF9698`: a straight rail against a cylinder of radius 5 about the y axis. It ends past
+    /// the wall where it crosses it once; not where it comes in and goes out again, passes it
+    /// by, stops short of it, or ends no further past it than the rail is known.
+    #[test]
+    fn a_rail_past_a_cylinder_crosses_it_once() {
+        let axis = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
+        let wall = scx_surface::Cylinder::new(axis, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let once = |a: [f64; 2], b: [f64; 2], clear: f64| {
+            let s = rail(a, b, Vec3::ZERO);
+            let from = (at(&s, 0.0), clear);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            crosses_once(&s, [0.0, 1.0], from, &wall, &mut budget, &stop).unwrap()
+        };
+        // at 4 of the 9 along it, and of the 9 back
+        let at = |t: Option<f64>, x: f64| (t.unwrap() - x / 9.0).abs() < 1e-12;
+        assert!(at(once([0.0, 3.0], [9.0, 3.0], 1e-5), 4.0));
+        assert!(at(once([9.0, 3.0], [0.0, 3.0], 1e-5), 5.0));
+        assert_eq!(once([-9.0, 3.0], [9.0, 3.0], 1e-5), None);
+        assert_eq!(once([0.0, 5.5], [9.0, 5.5], 1e-5), None);
+        assert_eq!(once([0.0, 3.0], [3.9, 3.0], 1e-5), None);
+        assert_eq!(once([0.0, 0.0], [5.0 + 1e-6, 0.0], 1e-5), None);
     }
 
     /// Row `PF7438`: a rail along `z = 0.1 - 0.2 x` meets the bowed end `z = 0.1 x^2` at
