@@ -18,8 +18,9 @@
 //! stops there. An opening of another shape is not read, and one in which something stands is not
 //! filled: both leave the pieces to the ordinary blend.
 //!
-//! Whether two places are one is asked to a millionth of the gap ([`allowance`]); how deep a slot
-//! is, and whether the blend passes below its floor, to what is seen of a depth ([`resolved`]).
+//! Whether two places are one is asked to a millionth of the gap ([`allowance`]). How deep a slot
+//! is, whether the blend passes below its floor, and whether a face stops the opening or is one it
+//! comes out through, to what is seen of a depth ([`resolved`]).
 //!
 //! **Built** as an opening the blend passes beside always is
 //! ([`super::lone_piece::beside_openings`]): filled, blended, cut again.
@@ -365,7 +366,8 @@ fn out_of(q: &Quadric, (at, n): (Point3, Vec3), points: &[Point3]) -> [f64; 2] {
 
 /// The slots between picked pieces of one edge that their blend reaches past
 /// ([module docs](self)). A pair is read by its own two asks, one constant size and section;
-/// what else the call asks, and at what size, does not matter to it.
+/// what else the call asks, and at what size, does not matter to it. `spent` is what the reading of
+/// the lone ends took of the same limit.
 ///
 /// # Errors
 ///
@@ -375,6 +377,7 @@ pub(crate) fn slots(
     body: &Brep,
     asks: &[BlendAsk],
     forms: &mut Forms,
+    spent: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Slot>, InsertError> {
     // read off the topology, so that a blend of closed or joined edges pays nothing more
@@ -403,9 +406,10 @@ pub(crate) fn slots(
         }
     }
     let mut budget = cx.budget();
+    budget.charge(spent)?;
     let found = pairs(body, &ends, &mut budget, cx)
         .and_then(|pairs| read_pairs(body, &pairs, forms, &mut budget, cx));
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.used().saturating_sub(spent));
     found
 }
 
@@ -701,8 +705,8 @@ impl Reader<'_> {
             };
             // the first floor and the last wall stand before the faces they are met from
             let corner = |s: &Self| {
-                let [behind, before] = out_of(&q, (on, n), &s.border(from));
-                before > near || (before > fine && before > -behind)
+                let [_, before] = out_of(&q, (on, n), &s.border(from));
+                before > fine
             };
             let ends = out.is_empty() || next == b.wall;
             if !along || (ends && matches!(q, Quadric::Plane { .. }) && !corner(self)) {
@@ -862,7 +866,7 @@ impl Reader<'_> {
             let Quadric::Plane { .. } = q else {
                 return Ok(None);
             };
-            if lo < -near {
+            if lo < -fine {
                 return Ok(None);
             }
             if n.cross(run).length() <= FIND {
@@ -894,10 +898,16 @@ impl Reader<'_> {
                 let Some(q) = self.form(g, near, cx)? else {
                     return Ok(None);
                 };
-                if faces.iter().any(|(s, _)| s.same(&q, near, size)) {
+                // the edge's own face goes on there: a stop a little under it, however little against
+                // the gap, is the opening's
+                let on = self.points(e);
+                let goes_on = |(s, n): &Sided| {
+                    let [lo, hi] = out_of(s, (o, *n), &on);
+                    s.same(&q, near, size) && lo >= -fine && hi <= fine
+                };
+                if faces.iter().any(goes_on) {
                     continue;
                 }
-                let on = self.points(e);
                 let Some(&middle) = on.get(3) else {
                     return Ok(None);
                 };
@@ -923,15 +933,16 @@ impl Reader<'_> {
                     return Ok(None);
                 };
                 let [lo, hi] = out_of(&q, (middle, n), &all);
-                if hi <= near && n.dot(run).abs() > FIND {
+                if hi <= fine && n.dot(run).abs() > FIND {
                     let end = if n.dot(run) > 0.0 {
                         &mut high
                     } else {
                         &mut low
                     };
                     end.out.push((g, middle));
-                } else if lo >= -near && matches!(q, Quadric::Plane { .. }) {
-                    if n.cross(run).length() > FIND {
+                } else if lo >= -fine && matches!(q, Quadric::Plane { .. }) {
+                    // one that leans by what is seen over the opening bounds the filling as it is
+                    if n.cross(run).length() > FIND || n.cross(run).length() * size > fine {
                         for c in corners {
                             let p = o + *c;
                             for (m, w) in walls {
@@ -966,7 +977,7 @@ impl Reader<'_> {
                 .map(|p| height(*p) * way)
                 .fold(need * way, f64::max);
             *end = if let Some(&level) = stop.closed.first() {
-                if !stop.out.is_empty() || stop.closed.iter().any(|h| (h - level).abs() > near) {
+                if !stop.out.is_empty() || stop.closed.iter().any(|h| (h - level).abs() > fine) {
                     return Ok(None);
                 }
                 below |= (need - level) * way > fine;
@@ -1001,7 +1012,7 @@ impl Reader<'_> {
             let y = mouth + margin;
             let wide = |y: f64| reaches(last, rise_b, y).x - reaches(first, rise_a, y).x;
             let (w0, w1) = (wide(mouth), wide(y));
-            if w0 <= near {
+            if w0 <= fine {
                 return Ok(None);
             }
             let y = if w1 < 0.5 * w0 {
@@ -1161,5 +1172,80 @@ impl Slot {
     /// The slot's walls and floors.
     pub(super) fn faces(&self) -> &[FaceId] {
         &self.chain
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+    use scx_num::units::Length;
+    use scx_surface::blend::Section;
+
+    use super::super::lone_piece::lone_ends;
+    use super::super::{edge_middle, tests::in_cx};
+    use super::*;
+    use crate::{Chamfer, Size};
+
+    /// Of three pieces of a block's edge, two parted by a slot 1 deep and the third by a bore, the
+    /// two beside the slot are picked for a chamfer of 2: one pair across a slot and one lone end.
+    /// Both readings are on one balance: what they take together is enough, a unit less is not,
+    /// though either alone has room to spare.
+    #[test]
+    fn the_lone_ends_and_the_slots_are_read_on_one_balance() {
+        let mm = Length::from_mm;
+        let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let at = |x0, y0, z0| Frame::new(Point3::new(x0, y0, z0), z, x).unwrap();
+        let body = in_cx(|cx| {
+            let block = |f: &Frame, s: [f64; 3], cx: &mut Cx<'_>| {
+                scx_make::block(f, s.map(mm), cx).unwrap().body
+            };
+            let whole = block(&at(0.0, 0.0, 0.0), [60.0, 30.0, 20.0], cx);
+            let slot = block(&at(19.0, -1.0, 19.0), [2.0, 40.0, 5.0], cx);
+            let bore = scx_make::cylinder(&at(40.0, 0.0, -1.0), mm(0.8), mm(30.0), cx);
+            let cut = boolean(&whole, &slot, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+            boolean(&cut, &bore.unwrap().body, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        });
+        let on = |e: &EdgeId| {
+            let m = edge_middle(&body, *e).unwrap();
+            m.y.abs() < 1e-9 && (m.z - 20.0).abs() < 1e-9 && m.x < 39.0
+        };
+        let edges: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).filter(on).collect();
+        assert_eq!(edges.len(), 2);
+        let asks = [BlendAsk {
+            edges,
+            size: Size::Chamfer(Chamfer::Equal(mm(2.0))),
+            section: Section::Circle,
+        }];
+        // the work of each reading, and what the slots' gives, on the limit `limit`
+        let read = |limit: u64| {
+            let (doc, stop) = (Document::default(), Stop::new());
+            let settings = Settings::new().with_budget(limit);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut forms = Forms::default();
+            let ends = lone_ends(&body, &asks, &mut forms, &mut cx).unwrap();
+            let first = cx.scratch.charged();
+            let found = slots(&body, &asks, &mut forms, first, &mut cx);
+            (
+                ends.len(),
+                first,
+                cx.scratch.charged() - first,
+                found.map(|s| s.len()),
+            )
+        };
+        let (ends, first, second, found) = read(u64::MAX / 2);
+        assert_eq!((ends, found.unwrap()), (1, 1));
+        assert!(first > 1 && second > 1, "{first} {second}");
+        assert_eq!(read(first + second).3.unwrap(), 1);
+        let short = read(first + second - 1).3;
+        assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
     }
 }

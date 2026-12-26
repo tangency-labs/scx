@@ -274,6 +274,43 @@ fn a_wide_slot_is_as_deep_as_a_narrow_one() {
     }
 }
 
+/// A blind slot `d` in from the front and `h` down from the top, `w` wide: the blend of `r` passes it
+/// under its floor, or behind its end, or both, by however little, and takes the strip there all
+/// along. A stop nearer than a millionth of the slot's width is a stop.
+#[test]
+fn a_blind_slot_ends_where_it_does_however_wide_it_is() {
+    for (w, d, h, r) in [
+        (20_000.0, 0.015, 0.010, 0.014),
+        (20_000.0, 0.010, 0.015, 0.014),
+        (2_000.0, 0.015, 0.010, 0.014),
+        (2_000.0, 0.0015, 0.0010, 0.0014),
+        (2_000.0, 0.0010, 0.0015, 0.0014),
+        // it leaves the blend no strip to speak of on the top
+        (2_000.0, 1.5, 0.001, 2.0),
+        (2_000.0, 0.001, 1.5, 2.0),
+        // both ways short of the blend by a hair
+        (20_000.0, 0.012, 0.012, 0.014),
+    ] {
+        let whole = block([-0.5 * w, 0.0, 0.0], [60.0 + w, 30.0, 20.0]);
+        let tool = block([30.0 - 0.5 * w, -1.0, 20.0 - h], [w, 1.0 + d, 1.0 + h]);
+        let body = cut(&whole, &tool);
+        let picks = [[5.0 - 0.5 * w, 0.0, 20.0], [55.0 + 0.5 * w, 0.0, 20.0]];
+        // of the section's triangle, what the slot has already taken: its corner, less the part of
+        // that past the chamfer
+        let past = |t: f64| 0.5 * t.max(0.0) * t.max(0.0);
+        let corner = d.min(r) * h.min(r) - past(d.min(r) + h.min(r) - r);
+        let truth = 60.0 * 0.5 * r * r + w * (0.5 * r * r - corner);
+        let case = format!("{w} wide, {d} in, {h} down");
+        for done in built(&case, &body, &picks, false, r) {
+            let v = vol(&body) - vol(&done.done.body);
+            assert!(
+                (v - truth).abs() < 2e-6 * truth.max(1.0),
+                "{case}: {v} vs {truth}"
+            );
+        }
+    }
+}
+
 /// Between two inner corners the two pieces are one edge while the slot is filled. A setback or a
 /// turn rule asked along one of them holds at that piece's corner only: it changes the call by what
 /// it changes the piece alone.
