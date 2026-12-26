@@ -167888,3 +167888,25 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Not cured: nets not read as planes** past about 5.000005 are refused (`TooLarge` naming 5, or crossing rails), as in b5333a66c7: `ridges` reads planes.
 - Tests: scx-blend `half_width.rs`. sampled: none new. retries: none.
 - slow-downs: none; the cut meets the same material with fewer faces lying on each other (not measured).
+
+
+## PF9554 as built (12-26): a chamfer's edge that ends along a round's ruling is run on (PR #593)
+A block's front top edge is rounded, a bore reaches into the band beside the adjacent top edge, and that edge is chamfered. The bore makes the chamfer a crease trim (`crease.rs`), whose region has to end at the round, where the edge touches the cylinder. `curved_cap` asked [`EndWall`] first whether the edge runs outside the
+cylinder. The line's two crossings are one point there but for rounding, so the answer was a coin's toss: where it came out "outside" the region was taken less the whole cylinder, and a wedge stayed in front of the chamfer's plane, clean at Full, without a warning.
+
+- `EndSolid::touched`: the line goes no deeper into the solid than the resolution, a length, on a cylinder, cone, ball or torus. Then the end wall is not asked and the region is run on, under the checks every run-on has (each edge at the vertex convex or smooth without bending out, no face changed past the end face).
+  A line that goes deeper is read as before. Between a top 1e-14 and 0.1 below the round's crest nothing changes at the resolution: the answers are the same on both sides of it.
+- `reseamed_plane` (PR #593): the cut through the bore's wall can turn the wall's seam, so the bore's circle on the bottom starts at another point and the bottom is named as replaced. `ran_past` took that for a cut there and refused. Such a plane is left out where its plane, sides, loops and edges are the same and each edge is
+  as it was, or closed on one vertex and on the same circle run the same way. The interval's length is not asked: a seam at 6.7e-16 leaves it a digit short of a turn. The edit stays in the result's history.
+- Block 10 x 10 x 4, round 0.8, bore r 1 at (8.8, 5), chamfer 0.25 and 0.75: 385.762917077 and 383.484961885, by an integral over heights, by the same cuts with Booleans alone, and on the pin (0b976da3bc). Main gave 0.0204 and 0.2931 too much.
+- One build with main's rule, the PR's and ours, rounds 0.1 to 3.5 at the front, the back or both, nine chamfers from 0.05 to 1.5, equal or not, five bores or none, six placements out to 1e5:
+
+| analytic bodies | asked | main: right / wrong / refused | the PR | with ours |
+|---|---|---|---|---|
+| no bore | 1134 | 1134 / 0 / 0 | the same | the same |
+| a bore | 5670 | 3831 / 655 / 1184 | 5118 / 0 / 552 | 5146 / 0 / 524 |
+
+- On nets, promotion on and off, main has no wrong body in 648 requests and all three rules answer alike. With promotion off a bore in the band is refused (`TracedWall`, `ContinuesTangentially`).
+- A slot's straight wall running into its half-round end: the chamfer stops square at the wall's end, as before.
+- With Tangent Chain off the chamfer still runs on past the smooth end, as it does without a bore. Row PF7967 makes the square end the default for both.
+- Tests: scx-blend `cylinder_end_overflow` (the PR's, and `a_chamfer_ending_along_a_rounds_ruling_keeps_its_plane`: four bodies against the integral), `crease_end::tests::a_line_touches_a_solid_it_goes_no_deeper_into_than_the_length_given`.
