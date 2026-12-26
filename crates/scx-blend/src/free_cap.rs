@@ -7351,11 +7351,30 @@ mod tests {
         let (moved, _, e) = moved_into(&net, o, Vec3::new(0.6, 0.8, 0.0), Vec3::Z).unwrap();
         let off = moved.point(Point2::new(end, 0.5)).z.abs();
         assert!(off > 3.0 * 4.0 * e, "{off:e} against {e:e}");
-        let sheet = |to: f64| trimmed(&net, &[[0.0, 0.0], [to, 0.0], [to, 1.0], [0.0, 1.0]], &[]);
-        for (to, within) in [(0.5, true), (end, false)] {
-            let body = sheet(to);
-            assert_eq!(within_ends(body.faces().next().unwrap()), within, "{to}");
+        let body = trimmed(&net, &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], &[]);
+        let id = body.faces().next().unwrap().id();
+        assert!(within_ends(body.face(id).unwrap()));
+        let mut d = body.into_draft();
+        for g in d
+            .face_mut(id)
+            .unwrap()
+            .loops
+            .iter_mut()
+            .flat_map(|l| &mut l.uses)
+        {
+            let scx_brep::UseGeom::Pcurve { curve, interval } = &mut g.geom else {
+                panic!("a side of the sheet");
+            };
+            let [a, b] = [interval.min(), interval.max()].map(|t| {
+                let p = curve.point(t);
+                Point2::new(if p.x > 0.5 { end } else { p.x }, p.y)
+            });
+            let along = (b - a) * (1.0 / interval.length());
+            let line = scx_curve::Line2::new(a - along * interval.min(), along).unwrap();
+            *curve = scx_curve::Curve2::Line(line);
         }
+        let (body, _) = d.finish(&scx_brep::Document::default()).unwrap();
+        assert!(!within_ends(body.face(id).unwrap()));
     }
 
     /// Row `PF6955`: a net that folds over in its own plane reaches past its edges, onto the triangle
