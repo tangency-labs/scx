@@ -170856,11 +170856,16 @@ on it or in the strip its round covers on the wall.
 
 - **Cause.** The region taken away (`region_writer`) asks each use's pcurve on the cone by itself, and each came back on its own copy of
   the turn. The written loop then stood open by one whole period (`LoopOpenInUv`, gap 1).
-- **Now** (`region_writer::placed_loop`): a use that starts half a period or more from the end of the one before it is moved by whole
-  periods, given pcurves included. Nothing is turned and no blend is split. A loop that closes already keeps every pcurve as it came.
-  It holds for every region and sheet written there, on any surface with a period.
+- **Now** (`region_writer::placed_loop`): a use on another turn than the end of the one before it is moved by the whole periods between,
+  given pcurves included. Nothing is turned and no blend is split. It holds for every region and sheet written there, on any surface with a
+  period.
+- **When it moves** (review 1328G): the gap between two uses is enclosed, each end on the side its use runs on, and the turn is the one whole
+  number of periods it lies strictly within half a period of. A loop is moved only where every joint has one, the last back to the first
+  among them, and where the move is stored whole: far from zero an addition can lose part of a period. Else, with a use to move, the region is
+  refused (`RegionError::Turns`). A loop with nothing to move stays as it came, and the draft's finish says whether it is closed; found open
+  at a joint not decided, it has the same refusal.
 - **192 bores** (four ways of making them, two heights, one half lifted by up to 3e-12, eight start lines, radius 2; seven picks each,
-  against main ab25196efe with PF9673 and PF9703): in Sample every pick is built. In Prove seven bodies keep refusals (16 picks, all with a
+  against main ab25196efe with PF9703): in Sample every pick is built. In Prove seven bodies keep refusals (16 picks, all with a
   half lifted by -3e-12): their first Boolean passes and the second lacks a piece of the imprint (row PF9826).
 - **Other sizes** (waist radius 3 to 8.4, 2 to 10 degrees, radius 0.5 to 2, four start lines): each volume is the same at every start line, and
   within 1e-5 of an independent quadrature. At 8.4 and 10 degrees the bore itself passes the cube's side, which the quadrature does not cover.
@@ -170868,9 +170873,10 @@ on it or in the strip its round covers on the wall.
   is lost or changed.
 - Left, as on main: a ball of 9.5 cut into the front, its whole rim at radius 2, is refused with the start line at 180 degrees and built at
   0, 3 and 90; a ball stored as nets is refused by name at some start lines.
-- sampled: none new. retries: none. slow-downs: two points a use of a region's loop.
+- sampled: none new. retries: none. slow-downs: two enclosed points a use of a region's loop.
 - Tests: `waisted_bore_side::a_bore_s_start_line_under_a_round_changes_nothing`,
-  `region_writer::tests::a_wall_over_its_seam_closes_as_anywhere_else`.
+  and in `region_writer::tests` the seam under each kind of wall, half a turn and its neighbours, a side known only to a period, both seams of a
+  torus at once, and moves not stored whole or not closing.
 
 ## PF9719 as built (2026-12-26): a round along a groove floor's end comes out on the ramp past it
 
