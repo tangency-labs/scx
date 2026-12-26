@@ -6,73 +6,22 @@ use super::{
 };
 
 use scx_brep::{Face, UseGeom};
-use scx_curve::{AngleAxis, Curve2, arcs::Arcs};
-use scx_num::{
-    domain::{ParamDomain, UvDomain},
-    eft::two_sum,
-    math::HALF_PI,
-};
+use scx_num::domain::{ParamDomain, UvDomain};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
-// The sphere's half-turn parameter increases from 0 to 1 as latitude
-// runs from -pi/2 to pi/2. A linear angle takes its extrema at the
-// two ends. Keep the residual when rounding lands exactly on a pole.
-fn latitude(start: f64, travel: f64) -> bool {
-    let (angle, residual) = two_sum(start, travel);
-    residual.is_finite()
-        && (angle > -HALF_PI || (angle == -HALF_PI && residual >= 0.))
-        && (angle < HALF_PI || (angle == HALF_PI && residual <= 0.))
-}
-
-fn meridian(trim: &UseGeom) -> Option<bool> {
-    let UseGeom::Pcurve {
-        curve: Curve2::AngleLine(line),
-        interval,
-    } = trim
-    else {
-        return None;
-    };
-    if line.axis() != AngleAxis::V
-        || line.arcs() != Arcs::half()
-        || line.offset() != 0.
-        || line.rate() != 0.
-    {
-        return None;
-    }
-    Some(
-        [interval.min(), interval.max()]
-            .into_iter()
-            .all(|t| latitude(line.start(), line.sense().sign() * t)),
-    )
-}
-
+// UseGeom::stays compares both ends of an angle line exactly at arc
+// breaks, including a meridian at either pole of the sphere.
 fn contained(trim: &UseGeom, domain: UvDomain) -> bool {
     [(ParamAxis::U, domain.u), (ParamAxis::V, domain.v)]
         .into_iter()
-        .all(|(axis, range)| {
-            // A constant transverse coordinate at an end of a revolution
-            // need not pay for the angle line's interval widening.
-            if let UseGeom::Pcurve {
-                curve: Curve2::AngleLine(line),
-                ..
-            } = trim
-                && line.rate() == 0.
-                && matches!(
-                    (line.axis(), axis),
-                    (AngleAxis::U, ParamAxis::V) | (AngleAxis::V, ParamAxis::U)
-                )
-            {
-                return range.holds(line.other());
+        .all(|(axis, range)| match range {
+            ParamDomain::Bounded(span) => {
+                trim.stays(axis, span.min(), true) && trim.stays(axis, span.max(), false)
             }
-            match range {
-                ParamDomain::Bounded(span) => {
-                    trim.stays(axis, span.min(), true) && trim.stays(axis, span.max(), false)
-                }
-                ParamDomain::AtLeast { from, .. } => trim.stays(axis, from, true),
-                ParamDomain::AtMost { to, .. } => trim.stays(axis, to, false),
-                ParamDomain::Periodic { .. } | ParamDomain::Unbounded => true,
-            }
+            ParamDomain::AtLeast { from, .. } => trim.stays(axis, from, true),
+            ParamDomain::AtMost { to, .. } => trim.stays(axis, to, false),
+            ParamDomain::Periodic { .. } | ParamDomain::Unbounded => true,
         })
 }
 
@@ -85,14 +34,7 @@ pub(super) fn covers_trim(face: Face<'_>) -> bool {
         return true;
     }
     let domain = support.domain();
-    face.uses().all(|u| {
-        if matches!(support, Surface::Sphere(_))
-            && let Some(inside) = meridian(u.geom())
-        {
-            return inside;
-        }
-        contained(u.geom(), domain)
-    })
+    face.uses().all(|u| contained(u.geom(), domain))
 }
 
 /// What prevented a numerical signed distance in this snapshot.
@@ -307,16 +249,32 @@ impl BrepSolid {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_curve::{AngleAxis, AngleLine2, Curve2, arcs::Arcs};
+    use scx_num::{extent1d::Extent1d, frame::Sense, math::HALF_PI};
 
     #[test]
-    fn angular_rounding_must_not_hide_pole_overrun() {
+    fn angular_rounding_must_not_hide_pole_overrun() -> Result<(), Error> {
+        let domain = UvDomain::new(
+            ParamDomain::periodic(1., 0.).ok_or(Error::Invalid)?,
+            ParamDomain::Bounded(Extent1d::new(0., 1.).ok_or(Error::Invalid)?),
+        );
         let step = f64::EPSILON / 4.;
-        for sign in [-1., 1.] {
-            let pole = sign * HALF_PI;
-            assert_eq!(pole + sign * step, pole);
-            assert!(!latitude(pole, sign * step));
-            assert!(latitude(pole, -sign * step));
-            assert!(latitude(pole, 0.));
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let pole = sense.sign() * HALF_PI;
+            assert_eq!(pole + sense.sign() * step, pole);
+            let line = AngleLine2::new(Arcs::half(), AngleAxis::V, pole, sense, 0., 0.)
+                .map_err(|_| Error::Invalid)?;
+            let inside = |end| -> Result<bool, Error> {
+                let trim = UseGeom::Pcurve {
+                    curve: Curve2::AngleLine(line),
+                    interval: Extent1d::new(-1., end).ok_or(Error::Invalid)?,
+                };
+                Ok(contained(&trim, domain))
+            };
+            assert!(!inside(step)?);
+            assert!(inside(-step)?);
+            assert!(inside(0.)?);
         }
+        Ok(())
     }
 }
