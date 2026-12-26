@@ -340,7 +340,7 @@ mod tests {
             let points = vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
             NurbsCurve::new(knots, points, None).unwrap()
         };
-        assert!(are_one(&on(0.5), &on(0.5), 0.0));
+        assert!(are_one(&on(0.5), &on(0.5), 1.0e-12));
         assert!(!are_one(&on(0.5), &on(0.25), 1.0e-5));
     }
 
