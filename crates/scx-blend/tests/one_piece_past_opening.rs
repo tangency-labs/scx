@@ -58,6 +58,18 @@ fn blended(
     )
 }
 
+/// `asks` in one call.
+fn asked(b: &Brep, asks: &[BlendAsk], opts: &BlendOptions, proofs: Proofs) -> Brep {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = scx_blend::blend_with(b, asks, opts, &mut cx)
+        .unwrap_or_else(|e| panic!("{asks:?} {proofs:?}: {e:?}"));
+    sound("asked together", &done.done.body);
+    done.done.body
+}
+
 /// The axis of the opening: `lean` degrees down from the top, `along` degrees along the edge; and
 /// the direction its seam lies in, `seam` round from the edge's side.
 fn axes(lean: f64, along: f64, seam: f64) -> ([f64; 3], [f64; 3]) {
@@ -195,11 +207,8 @@ fn a_piece_at_a_foot_and_beside_a_round_side_ends_so_too() {
     ends_right("rod", &body, RIGHT, true, 1.3, 11.476762);
 }
 
-/// A slot one deep whose walls lean 20 degrees toward each other: under its floor the blend ends
-/// on the wall's own plane carried on. The section is `r^2 / 2` or `(1 - pi/4) r^2`, its
-/// middle `r / 3` or `(5/6 - pi/4) / (1 - pi/4) r` down; the end at `29 + tan 20` of that.
-#[test]
-fn a_piece_at_a_leaning_flat_wall_ends_on_its_plane_under_the_floor() {
+/// The slot one deep at x 30, its walls leaning 20 degrees toward each other downward.
+fn leaning_slot() -> Brep {
     let t = fmath::tan(20.0_f64.to_radians());
     let corners = [
         [29.0 - 5.0 * t, -5.0],
@@ -208,7 +217,7 @@ fn a_piece_at_a_leaning_flat_wall_ends_on_its_plane_under_the_floor() {
         [29.0 + t, 1.0],
     ]
     .map(|[x, y]: [f64; 2]| Point2::new(x, y));
-    let slot = with_cx(|cx| {
+    with_cx(|cx| {
         let sides = (0..4)
             .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
             .collect();
@@ -217,8 +226,16 @@ fn a_piece_at_a_leaning_flat_wall_ends_on_its_plane_under_the_floor() {
         scx_make::extrude(&region, &f, Span::new(mm(0.0), mm(40.0)), cx)
             .unwrap()
             .body
-    });
-    let body = cut(&plain(), &slot);
+    })
+}
+
+/// A slot one deep whose walls lean 20 degrees toward each other: under its floor the blend ends
+/// on the wall's own plane carried on. The section is `r^2 / 2` or `(1 - pi/4) r^2`, its
+/// middle `r / 3` or `(5/6 - pi/4) / (1 - pi/4) r` down; the end at `29 + tan 20` of that.
+#[test]
+fn a_piece_at_a_leaning_flat_wall_ends_on_its_plane_under_the_floor() {
+    let t = fmath::tan(20.0_f64.to_radians());
+    let body = cut(&plain(), &leaning_slot());
     let quarter = core::f64::consts::FRAC_PI_4;
     let (r, down) = (2.0, (5.0 / 6.0 - quarter) / (1.0 - quarter));
     let rounded = (1.0 - quarter) * r * r * (29.0 + t * r * down);
@@ -366,6 +383,160 @@ fn foot() -> Brep {
         &block([0.0, -15.0, 0.0], [60.0, 30.0, 20.0]),
         &block([0.0, 0.0, 20.0], [60.0, 15.0, 20.0]),
     )
+}
+
+/// What else a call asks, and at what size, does not change the piece's end: the call takes what
+/// the asks take one after the other, whichever comes first.
+#[test]
+fn another_ask_of_another_size_does_not_change_the_end() {
+    let far = [30.0, 30.0, 0.0];
+    let (back, bore) = (
+        [14.7, 30.0, 20.0],
+        crate::sc::cylinder([30.0, 30.0, -1.0], [0.0, 0.0, 1.0], 0.5, 30.0),
+    );
+    for lean in [90.0, 45.0] {
+        let one = cut(&plain(), &opening(lean, 0.0, 0.3, 0.0));
+        let two = cut(&one, &bore);
+        // far from the opening; and beside an opening of its own
+        for (body, at, sizes) in [(&one, far, [1.0, 3.0]), (&two, back, [1.0, 1.5])] {
+            for proofs in MODES {
+                for (round, size) in [(true, sizes[0]), (false, sizes[1])] {
+                    let ask = |b: &Brep, p, round, size| {
+                        let edge = vec![edge_at(b, p)];
+                        if round {
+                            round_ask(edge, size)
+                        } else {
+                            chamfer_ask(edge, size)
+                        }
+                    };
+                    let opts = BlendOptions::default();
+                    for first in [true, false] {
+                        let mine = asked(body, &[ask(body, LEFT, first, 2.0)], &opts, proofs);
+                        let other = asked(body, &[ask(body, at, round, size)], &opts, proofs);
+                        let truth = 2.0 * vol(body) - vol(&mine) - vol(&other);
+                        let mut asks = [ask(body, LEFT, first, 2.0), ask(body, at, round, size)];
+                        for _ in 0..2 {
+                            let took = vol(body) - vol(&asked(body, &asks, &opts, proofs));
+                            assert!(
+                                (took - truth).abs() < 3e-6,
+                                "{lean} {proofs:?} {first} {round} {size}: {took}, not {truth}"
+                            );
+                            asks.reverse();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same against the numbers of one piece alone: a bore that leans, a cone that narrows and one
+/// that widens, a foot, and a flat wall that leans, with a chamfer of 1 (30 mm3) far from them.
+#[test]
+fn an_end_beside_each_kind_of_opening_stands_with_another_size_asked() {
+    let k = fmath::tan(10.0_f64.to_radians());
+    let step = union(&plain(), &block([0.0, -10.0, 0.0], [60.0, 10.0, 40.0]));
+    let t = fmath::tan(20.0_f64.to_radians());
+    for (case, body, pick, size, truth) in [
+        (
+            "lean",
+            cut(&plain(), &opening(20.0, 0.0, 1.0, 0.0)),
+            LEFT,
+            3.0,
+            133.893_845,
+        ),
+        (
+            "narrowing",
+            cut(&plain(), &opening(20.0, 20.0, 0.0, k)),
+            LEFT,
+            1.0,
+            14.851_758,
+        ),
+        (
+            "widening",
+            cut(&plain(), &opening(20.0, 20.0, 0.0, -k)),
+            LEFT,
+            2.0,
+            59.682_537,
+        ),
+        (
+            "foot",
+            cut(&step, &opening(20.0, 0.0, 0.0, 0.0)),
+            RIGHT,
+            2.0,
+            -59.773_728,
+        ),
+        (
+            "wall",
+            cut(&plain(), &leaning_slot()),
+            LEFT,
+            2.0,
+            2.0 * (29.0 + t * 2.0 / 3.0),
+        ),
+    ] {
+        // the narrowing cone's piece is asked 1 itself: the other is 2 there
+        let other = if size == 1.0 { 2.0 } else { 1.0 };
+        let truth = truth + 30.0 * other * other;
+        for proofs in MODES {
+            let ask = |p, size| chamfer_ask(vec![edge_at(&body, p)], size);
+            let mut asks = [ask(pick, size), ask([30.0, 30.0, 0.0], other)];
+            for _ in 0..2 {
+                let out = asked(&body, &asks, &BlendOptions::default(), proofs);
+                let took = vol(&body) - vol(&out);
+                assert!(
+                    (took - truth).abs() < 6e-6,
+                    "{case} {proofs:?}: {took}, not {truth}"
+                );
+                asks.reverse();
+            }
+        }
+    }
+}
+
+/// A setback asked at a corner far from the opening is that corner's still.
+#[test]
+fn a_setback_elsewhere_does_not_change_the_end() {
+    let body = cut(&plain(), &opening(90.0, 0.0, 0.3, 0.0));
+    let corner = [[60.0, 30.0, 10.0], [60.0, 15.0, 0.0], [30.0, 30.0, 0.0]];
+    let v = |b: &Brep| {
+        let mut at = b.vertices().filter(|v| {
+            let p = v.point();
+            (p.x, p.y, p.z) == (60.0, 30.0, 0.0)
+        });
+        at.next().unwrap().id()
+    };
+    let round =
+        |b: &Brep, at: &[[f64; 3]]| round_ask(at.iter().map(|p| edge_at(b, *p)).collect(), 2.0);
+    let opts = BlendOptions {
+        setbacks: corner
+            .iter()
+            .map(|p| scx_blend::SetBack {
+                edge: edge_at(&body, *p),
+                vertex: Some(v(&body)),
+                distance: mm(5.0),
+            })
+            .collect(),
+        ..BlendOptions::default()
+    };
+    for proofs in MODES {
+        let mine = asked(
+            &body,
+            &[round(&body, &[LEFT])],
+            &BlendOptions::default(),
+            proofs,
+        );
+        let other = asked(&body, &[round(&body, &corner)], &opts, proofs);
+        let truth = 2.0 * vol(&body) - vol(&mine) - vol(&other);
+        let mut asks = [round(&body, &corner), round(&body, &[LEFT])];
+        for _ in 0..2 {
+            let took = vol(&body) - vol(&asked(&body, &asks, &opts, proofs));
+            assert!(
+                (took - truth).abs() < 3e-6,
+                "{proofs:?}: {took}, not {truth}"
+            );
+            asks.reverse();
+        }
+    }
 }
 
 /// A bar of radius 5 lying across the foot, its axis 2 under the edge: the edge runs into a hump

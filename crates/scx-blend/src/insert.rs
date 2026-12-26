@@ -5932,7 +5932,7 @@ fn blend_uncut(
     // the blend on the filled part and the cut
     let before = cx.scratch.charged();
     let mut forms = crate::past_opening::lone_piece::Forms::default();
-    let ends = crate::past_opening::lone_piece::lone_ends(body, asks, opts, &mut forms, cx)?;
+    let ends = crate::past_opening::lone_piece::lone_ends(body, asks, &mut forms, cx)?;
     if !ends.is_empty() {
         let spent = cx.scratch.charged().saturating_sub(charged);
         let at = (ends, forms);

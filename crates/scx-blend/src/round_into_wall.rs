@@ -2661,13 +2661,14 @@ fn vertex_near(body: &Brep, p: Point3, tol: f64) -> Option<VertexId> {
         .map(|(v, _)| v)
 }
 
-/// The asks and options of [`blend_into_walls`] carried onto the part `without` the walls
+/// The asks and options of [`blend_into_walls`], and of the blend beside an opening (row PF7443),
+/// carried onto the part `without` the walls, or with the opening filled
 /// (row PF5612, t2's 1218zz91): each ask keeps its own section and size, its edges the edges
 /// found again through its own picks' middles (`found`, by pick), a chamfer's first face the
 /// piece of it the edit `before` kept beside the ask's edges, a law's first vertex the vertex
 /// at its place and its placed edges their images; each setback and corner style on the
 /// vertex at its place and the edges found again. `None` where any of them has no image.
-fn carried(
+pub(crate) fn carried(
     body: &Brep,
     without: &Brep,
     before: &Changes,
@@ -2763,6 +2764,27 @@ fn carried(
             return None;
         }
     }
+    let mut edge_turns = Vec::with_capacity(opts.edge_turns.len());
+    for t in &opts.edge_turns {
+        let at = match t.vertex {
+            Some(v) => Some(vertex(v)?),
+            None => None,
+        };
+        let before = edge_turns.len();
+        for e in images(t.edge) {
+            let ends = without.edge(e)?.ends();
+            if at.is_none_or(|v| ends.contains(&v)) {
+                edge_turns.push(crate::EdgeTurn {
+                    edge: e,
+                    vertex: at,
+                    ..*t
+                });
+            }
+        }
+        if edge_turns.len() == before {
+            return None;
+        }
+    }
     let mut corner_at = Vec::with_capacity(opts.corner_at.len());
     for c in &opts.corner_at {
         corner_at.push(CornerAt {
@@ -2777,6 +2799,7 @@ fn carried(
         .flat_map(|e| images(e).into_iter().map(move |p| (p, e)));
     let opts = BlendOptions {
         setbacks,
+        edge_turns,
         corner_at,
         edge_extensions: opts.extensions_on(body, without, now),
         ..opts.clone()

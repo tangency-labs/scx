@@ -42,8 +42,8 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
 use super::{
-    Columns, FIND, MARGIN, Made, Meter, Opened, PastOpening, Quadric, Support, built, columns,
-    end_onward, faces_at, faces_of, one_size, opened_at, plan_over_at, support,
+    Columns, FIND, MARGIN, Made, Meter, Opened, PastOpening, Quadric, Support, alike, built,
+    columns, constant, end_onward, faces_at, faces_of, opened_at, plan_over_at, support,
 };
 use crate::carry_on::{stopped, stops};
 use crate::insert::{Blended, InsertError};
@@ -452,8 +452,8 @@ impl Forms {
 }
 
 /// The ends of the picked edges of `asks` at openings the blend passes beside, where the piece
-/// past the opening is not picked ([module docs](self)); none where the blend is not one constant
-/// size, or no such end is.
+/// past the opening is not picked ([module docs](self)); none where no such end
+/// is, or its edge is not asked one constant size. The rest of the call, and its sizes, do not matter.
 ///
 /// Only a straight edge between flat faces, or cylinders along it, is read, and a flat wall
 /// leaves nothing to do: the ordinary blend ends on its plane carried on. An end at which another
@@ -467,16 +467,11 @@ impl Forms {
 pub(crate) fn lone_ends(
     body: &Brep,
     asks: &[BlendAsk],
-    opts: &BlendOptions,
     forms: &mut Forms,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<LoneEnd>, InsertError> {
-    let Some((size, _, reach)) = one_size(asks, opts) else {
-        return Ok(Vec::new());
-    };
-    let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     let mut budget = cx.budget();
-    let found = read_ends(body, &picked, (&size, reach), forms, &mut budget, cx);
+    let found = read_ends(body, asks, forms, &mut budget, cx);
     cx.scratch.note_charged(budget.used());
     found
 }
@@ -484,17 +479,23 @@ pub(crate) fn lone_ends(
 /// [`lone_ends`] on `budget`.
 fn read_ends(
     body: &Brep,
-    picked: &[EdgeId],
-    (size, reach): (&Size, f64),
+    asks: &[BlendAsk],
     forms: &mut Forms,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<LoneEnd>, InsertError> {
     let mut out = Vec::new();
+    let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    // each edge's own size: what else the call asks does not matter to its end
+    let sizes: BTreeMap<EdgeId, (&Size, f64)> = asks
+        .iter()
+        .filter_map(|a| Some((a, constant(&a.size)?)))
+        .flat_map(|(a, reach)| a.edges.iter().map(move |e| (*e, (&a.size, reach))))
+        .collect();
     // an end on one wall besides the edge's two faces, round it or not: read off the topology, so
     // that a blend with no such end pays nothing more
     let mut ends: Vec<(EdgeId, VertexId, [FaceId; 2], FaceId)> = Vec::new();
-    for &e in picked {
+    for &e in picked.iter().filter(|e| sizes.contains_key(e)) {
         let (Some(edge), [s0, s1]) = (body.edge(e), &faces_of(body, e)[..]) else {
             continue;
         };
@@ -534,6 +535,9 @@ fn read_ends(
         Err(_) => return Ok(out),
     };
     for (e, v, faces, wall) in ends {
+        let Some(&(size, reach)) = sizes.get(&e) else {
+            continue;
+        };
         let Some(past) = past
             .iter()
             .find(|p| p.edge == e)
@@ -1455,9 +1459,10 @@ fn on_quadrics(
     cx: &mut Cx<'_>,
 ) -> Result<Result<Blended, (EdgeId, FaceId, BesideWhy)>, InsertError> {
     let mark = cx.scratch.owed_mark();
-    let Some(((size, section, reach), first)) = one_size(asks, opts).zip(ends.first()) else {
+    let Some(first) = ends.first() else {
         return Err(InsertError::Stopped);
     };
+    let ask_of = |e: EdgeId| asks.iter().find(|a| a.edges.contains(&e));
     let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     let mut near = ends.iter().map(|l| l.near).fold(0.0, f64::max);
     let mut plans: Vec<PastOpening> = Vec::new();
@@ -1480,7 +1485,10 @@ fn on_quadrics(
         if !l.fill || plans.iter().any(|p| p.walls.contains(&l.wall)) {
             continue;
         }
-        match l.fillings(body, (&size, reach), cx) {
+        let Some((ask, reach)) = ask_of(l.edge).and_then(|a| Some((a, constant(&a.size)?))) else {
+            return Ok(Err((l.edge, l.wall, BesideWhy::NotBuilt)));
+        };
+        match l.fillings(body, (&ask.size, reach), cx) {
             Ok(fillings) => {
                 for p in fillings {
                     if !planned(&plans, &p.walls) {
@@ -1491,9 +1499,14 @@ fn on_quadrics(
             Err(why) => return Ok(Err((l.edge, l.wall, why))),
         }
     }
-    // an opening with both its pieces picked beside these ends is filled too: one blend across it
+    // an opening with both its pieces picked alike beside these ends is filled too: one blend
+    // across it
     let mut across: Vec<Opened> = Vec::new();
+    let mut reaches: Vec<f64> = Vec::new();
     for &e in &picked {
+        let Some((ask, reach)) = ask_of(e).and_then(|a| Some((a, constant(&a.size)?))) else {
+            continue;
+        };
         for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
             if ends.iter().any(|l| l.edge == e && l.v == v) {
                 continue;
@@ -1501,15 +1514,19 @@ fn on_quadrics(
             let shared = |w: FaceId| {
                 picked.iter().any(|&o| {
                     o != e
+                        && ask_of(o).is_some_and(|a| alike(a, ask))
                         && body.edge(o).is_some_and(|x| {
                             x.ends().into_iter().any(|v| faces_at(body, v).contains(&w))
                         })
                 })
             };
-            across.extend(opened_at(body, e, v).filter(|o| shared(o.wall)));
+            if let Some(o) = opened_at(body, e, v).filter(|o| shared(o.wall)) {
+                across.push(o);
+                reaches.push(reach);
+            }
         }
     }
-    for at in &across {
+    for (at, &reach) in across.iter().zip(&reaches) {
         // the filling lies within both faces' material or beside either, by the edge it parts
         let before = meter.used();
         let bend = character(body, at.edge, reach, &mut meter.budget, cx.stop);
@@ -1542,8 +1559,6 @@ fn on_quadrics(
         Columns::Failed => return Ok(Err((first.edge, first.wall, BesideWhy::NotBuilt))),
     };
     let made = Made {
-        size,
-        section,
         picked: &picked,
         plans: &plans,
         columns,

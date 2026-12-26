@@ -170809,7 +170809,8 @@ refuses (docs/12 `blend-of-one-piece-beside-an-opening-ends-square`).
   (`WallEnds`); the two pieces ending on two curved walls (`TwoWalls`).
 - **Left to the ordinary blend**, which is also decided before it: an opening something stands in (a loose chip, an arm,
   a rib). As in the pin, that blend runs up to the wall where nothing is in its way, and ends square at the pick's end
-  where something is. A sphere, torus or free-form wall, and picks of different sizes, are left to it too.
+  where something is. A sphere, torus or free-form wall, and two pieces of one
+  edge picked in different sizes, are left to it too.
 - **No free end at an opening**, so the ordinary blend's: an end where another picked edge ends too (a corner, pin case
   10876 and `pt-341ca86fce90dddb`); a wall the edge's line runs into the material of (a hump, a ridge, a leaning end
   wall); a round wall that bulges (the valley between two bars, `pt-6593a05fa998eed9`: refused with the size that fits);
@@ -170837,3 +170838,9 @@ refuses (docs/12 `blend-of-one-piece-beside-an-opening-ends-square`).
   last picked end's; edges of one opening that bend both ways are `BesideWhy::MixedBends`.
 - *One balance.* The bend is read once, and the reading of spline faces, their preparation and the
   bends of the openings both of whose pieces are picked are charged to the route's balance.
+- *Each end by its own ask.* The route was read only where the whole call asked one size, with no
+  setback and no turn rule: a pick of 2 beside a bore that leans, with an edge far off asked 1 in the
+  same call, was refused (`PassesOverEndFace`) though each builds alone. An end is now read by its own
+  ask, and on the filled part each ask keeps its size, section, setbacks, turn rules and corner
+  styles (`round_into_wall::carried`). Asks alike are one there; an edge that two sizes would share
+  is refused by name. The older routes past an opening still ask for one size.

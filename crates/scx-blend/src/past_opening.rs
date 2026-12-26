@@ -38,6 +38,8 @@
 //! pin-shape: the pin marks the made faces with an attribute carried through the last cut;
 //! here they are followed through the composed [`Changes`].
 
+use std::collections::BTreeMap;
+
 use scx_bodyq::{PointClass, classify_point_under, closest_to_point, face_contains, tight_box};
 use scx_boolean::{BooleanOp, NoItems, Tool, boolean, split};
 use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind, settle};
@@ -64,6 +66,7 @@ use crate::chain::seam_continuation;
 use crate::fill_past_rim::{Ruling, SQUARE, faces_profile, frame_square_to, seen, walls_direction};
 use crate::insert::{Blended, InsertError, MadeFace};
 use crate::plan::{Character, character};
+use crate::round_into_wall::{Pick, carried};
 use crate::{Bend, BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size};
 
 pub(crate) mod lone_piece;
@@ -559,17 +562,41 @@ fn one_size(asks: &[BlendAsk], opts: &BlendOptions) -> Option<(Size, Section, f6
         return None;
     }
     let first = asks.first()?;
-    if asks
-        .iter()
-        .any(|a| a.size != first.size || a.section != first.section)
-    {
+    if asks.iter().any(|a| !alike(a, first)) {
         return None;
     }
-    let reach = match &first.size {
+    constant(&first.size).map(|reach| (first.size.clone(), first.section, reach))
+}
+
+/// The reach of a constant size, as [`one_size`] gives it; `None` for one that varies or has two
+/// distances.
+fn constant(size: &Size) -> Option<f64> {
+    let reach = match size {
         Size::Radius(r) | Size::ChordWidth(r) | Size::Chamfer(Chamfer::Equal(r)) => r.mm(),
         _ => return None,
     };
-    (reach.is_finite() && reach > 0.0).then(|| (first.size.clone(), first.section, reach))
+    (reach.is_finite() && reach > 0.0).then_some(reach)
+}
+
+/// Whether the two ask the same blend.
+fn alike(a: &BlendAsk, b: &BlendAsk) -> bool {
+    a.size == b.size && a.section == b.section
+}
+
+/// `asks` with those of one constant size and section as one, in the order they first come:
+/// pieces of one edge asked apart are one edge where an opening between them is filled.
+fn joined_asks(asks: &[BlendAsk]) -> Vec<BlendAsk> {
+    let mut out: Vec<BlendAsk> = Vec::with_capacity(asks.len());
+    for a in asks {
+        match out
+            .iter_mut()
+            .find(|b| constant(&a.size).is_some() && alike(a, b))
+        {
+            Some(one) => one.edges.extend(a.edges.iter().copied()),
+            None => out.push(a.clone()),
+        }
+    }
+    out
 }
 
 /// The faces of edge `e`.
@@ -2422,8 +2449,6 @@ pub(crate) fn round_past_opening(
         return Ok(made);
     }
     let made = Made {
-        size: Size::Radius(Length::from_mm(radius)),
-        section: Section::Circle,
         picked: &picked,
         plans: &plans,
         columns,
@@ -2476,7 +2501,7 @@ pub(crate) fn round_over_opening(
     let mark = cx.scratch.owed_mark();
     // one balance from the blend's own judgement on (t2's review 1221zzPW)
     let mut meter = Meter::new(cx, spent, true, Some(failed.1))?;
-    let Some((size, section, reach)) = one_size(asks, opts) else {
+    let Some((_, _, reach)) = one_size(asks, opts) else {
         return Ok(Over::NotPlanned);
     };
     let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
@@ -2521,8 +2546,6 @@ pub(crate) fn round_over_opening(
         });
     }
     let made = Made {
-        size,
-        section,
         picked: &picked,
         plans: &plans,
         columns,
@@ -2665,10 +2688,6 @@ fn columns(
 
 /// What [`built`] builds from.
 struct Made<'a> {
-    /// The blends' one size and section.
-    size: Size,
-    /// Their section.
-    section: Section,
     /// The picked edges.
     picked: &'a [EdgeId],
     /// The plans.
@@ -2934,7 +2953,9 @@ fn said_of_picks(
     said
 }
 
-/// The rounds `asks` built on the part filled within the columns, the openings cut again.
+/// The blends `asks` built on the part filled within the columns, the openings cut again. Each
+/// ask keeps its own size and section there; more than one, and options by edge or vertex, only
+/// where the route is `parted`.
 #[allow(clippy::too_many_lines)]
 fn built(
     body: &Brep,
@@ -2945,8 +2966,6 @@ fn built(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
     let Made {
-        size,
-        section,
         picked,
         plans,
         columns: cols,
@@ -3124,35 +3143,64 @@ fn built(
             }
         }
     }
+    // the asks on the filled part, those alike as one, and which of them each pick is of
+    let groups = joined_asks(asks);
+    let group_of: BTreeMap<EdgeId, usize> = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(g, a)| a.edges.iter().map(move |e| (*e, g)))
+        .collect();
+    let mut on: Vec<Vec<EdgeId>> = vec![Vec::new(); groups.len()];
+    let mut taken_by: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for (e, pick) in &found_by {
+        let Some(&g) = group_of.get(pick) else {
+            return Ok(None);
+        };
+        match taken_by.insert(*e, g) {
+            None => on.get_mut(g).into_iter().for_each(|on| on.push(*e)),
+            Some(other) if other == g => {}
+            // one edge there takes one size
+            Some(_) => return Ok(None),
+        }
+    }
     let angles = scx_bodyq::ChainAngles {
         join: TURN_OVER_ANGLE,
         smooth: TURN_OVER_ANGLE,
         stop_where_creases_close: false,
     };
-    let read_from = m.budget.used();
-    let chain = scx_bodyq::tangent_edge_chain(&filled, &at, &[], angles, &mut m.budget, cx.stop);
-    cx.scratch
-        .note_charged(m.budget.used().saturating_sub(read_from));
-    let chain = match chain {
-        Ok(c) => c.edges,
-        Err(e) => return m.failed(e.kind(), || crate::insert::OverOpeningWhy::Bodyq(e), cx),
-    };
-    for e in chain {
-        if at.contains(&e) {
-            continue;
-        }
-        let Some(mid) = edge_middle(&filled, e) else {
+    // each edge run on along, with a pick of the ask it goes with
+    let mut run_on: Vec<(EdgeId, EdgeId)> = Vec::new();
+    for (g, on) in groups.iter().zip(&on) {
+        let (Some(&pick), Some(_)) = (g.edges.last(), constant(&g.size)) else {
             continue;
         };
-        let mut inside = false;
-        for col in &columns {
-            if matches!(m.class(col, mid, cx)?, Some(PointClass::In(r)) if r != RegionId::OUTSIDE) {
-                inside = true;
-                break;
+        let read_from = m.budget.used();
+        let chain = scx_bodyq::tangent_edge_chain(&filled, on, &[], angles, &mut m.budget, cx.stop);
+        cx.scratch
+            .note_charged(m.budget.used().saturating_sub(read_from));
+        let chain = match chain {
+            Ok(c) => c.edges,
+            Err(e) => return m.failed(e.kind(), || crate::insert::OverOpeningWhy::Bodyq(e), cx),
+        };
+        for e in chain {
+            if at.contains(&e) {
+                continue;
             }
-        }
-        if inside {
-            at.push(e);
+            let Some(mid) = edge_middle(&filled, e) else {
+                continue;
+            };
+            let mut inside = false;
+            for col in &columns {
+                if matches!(m.class(col, mid, cx)?, Some(PointClass::In(r)) if r != RegionId::OUTSIDE)
+                {
+                    inside = true;
+                    break;
+                }
+            }
+            if inside {
+                at.push(e);
+                run_on.push((e, pick));
+            }
         }
     }
     // the pieces of one edge an opening parts are one edge on the filled part: a piece nobody
@@ -3184,10 +3232,32 @@ fn built(
             });
         }
     }
-    let ask = BlendAsk {
-        edges: at,
-        size,
-        section,
+    let (asked, opts) = if parted {
+        // every ask, and what the options say of an edge or a vertex, on the filled part
+        let mut each = Vec::with_capacity(picked.len());
+        let mut found = Vec::with_capacity(picked.len());
+        for (ask, a) in groups.iter().enumerate() {
+            for &edge in &a.edges {
+                let reach = a.size.scale().mm();
+                each.push(Pick { edge, ask, reach });
+                let of = |(e, pick): &(EdgeId, EdgeId)| (*pick == edge).then_some(*e);
+                found.push(found_by.iter().chain(&run_on).filter_map(of).collect());
+            }
+        }
+        let Some(on) = carried(body, &filled, &before, &groups, opts, &each, &found, zone) else {
+            return Ok(None);
+        };
+        on
+    } else {
+        let Some(one) = groups.first() else {
+            return Ok(None);
+        };
+        let one = BlendAsk {
+            edges: at,
+            size: one.size.clone(),
+            section: one.section,
+        };
+        (vec![one], opts.clone())
     };
     // two pieces asked roll past a face's far edge as two edges do, or are left once the request's
     // feet are decided on each by itself (row PF7858); here they are one edge, which keeps it, and
@@ -3205,9 +3275,9 @@ fn built(
             // chosen before any blend, nothing yet judged the undrilled part: a round deeper than
             // its face, say, is that part's own blend, so all of it is asked
             if parted {
-                crate::insert::step_within(&filled, &[ask], &whole, cx)
+                crate::insert::step_within(&filled, &asked, &whole, cx)
             } else {
-                crate::insert::blend_seams_narrowing(&filled, &[ask], opts, cx)
+                crate::insert::blend_seams_narrowing(&filled, &asked, &opts, cx)
             }
         },
         |r| r.as_ref().map_or(0, |b| b.done.report.work),
@@ -3345,7 +3415,7 @@ fn built(
             .iter()
             .copied()
             .find(|&p| before.edges.kept(p).contains(&mf.edge))
-            .or_else(|| asks.first().and_then(|a| a.edges.first().copied()));
+            .or_else(|| groups.get(mf.ask)?.edges.first().copied());
         let Some(original) = original else {
             continue;
         };
