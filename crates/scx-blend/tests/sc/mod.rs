@@ -556,24 +556,38 @@ pub fn mesh_points(b: &Brep, chord: f64) -> Vec<Point3> {
 /// `y` from 0 to its line there, and `area(t, y)` is the boss's section inside that. Simpson's rule
 /// over the angle `t = d (1 - cos s)`, in which the round's line is smooth. It ends at the first depth
 /// that leaves nothing: what the sides would hold further down, out of the blend again, is joined to
-/// the boss nowhere and goes (row `PF9565`), also where the two just touch.
+/// the boss nowhere and goes (row `PF9565`). Where the sides only touch the blend that depth is a single
+/// one, which the rule's own depths can step over: [`kept_to`] is given it.
 pub fn kept_below(rolled: bool, d: f64, area: impl Fn(f64, f64) -> f64) -> f64 {
+    let none = |a: &f64| *a <= 1e-10;
+    let (steps, h) = kept_steps(rolled, d, d, area);
+    let kept = steps.skip_while(none).take_while(|a| !none(a));
+    kept.sum::<f64>() * h
+}
+
+/// [`kept_below`] down to the depth `end`, worked out by the caller.
+pub fn kept_to(rolled: bool, d: f64, end: f64, area: impl Fn(f64, f64) -> f64) -> f64 {
+    let (steps, h) = kept_steps(rolled, d, end, area);
+    steps.sum::<f64>() * h
+}
+
+/// The rule's steps down to `end`, and what each is to be scaled by.
+fn kept_steps(
+    rolled: bool,
+    d: f64,
+    end: f64,
+    area: impl Fn(f64, f64) -> f64,
+) -> (impl Iterator<Item = f64>, f64) {
     let n = 40_000_u32;
-    let h = core::f64::consts::FRAC_PI_2 / f64::from(n);
-    let at = |i: u32| {
+    let h = fmath::acos((1.0 - end / d).clamp(0.0, 1.0)) / f64::from(n);
+    let at = move |i: u32| {
         let s = h * f64::from(i);
         let (sin, cos) = (fmath::sin(s), fmath::cos(s));
         let y = if rolled { d * (1.0 - sin) } else { d * cos };
         d * sin * area(d * (1.0 - cos), y)
     };
-    let none = |a: &f64| *a <= 1e-10;
-    (0..n / 2)
-        .map(|i| at(2 * i) + 4.0 * at(2 * i + 1) + at(2 * i + 2))
-        .skip_while(none)
-        .take_while(|a| !none(a))
-        .sum::<f64>()
-        * h
-        / 3.0
+    let steps = (0..n / 2).map(move |i| at(2 * i) + 4.0 * at(2 * i + 1) + at(2 * i + 2));
+    (steps, h / 3.0)
 }
 
 /// The area of the ellipse about `y = c`, of half widths `a` along the edge and `b` across it, with

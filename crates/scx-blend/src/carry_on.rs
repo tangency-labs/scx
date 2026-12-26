@@ -1709,8 +1709,14 @@ pub(crate) fn without(within: &Brep, others: &[RegionId], cx: &mut Cx<'_>) -> St
             draft.remove_vertex(v);
         }
     }
-    for s in shells {
-        draft.remove_shell(s);
+    // a void shell around solids that touch along an edge faces them all: it stays with the rest
+    let rest = |s: &scx_brep::ShellId| {
+        within
+            .shell(*s)
+            .is_some_and(|s| s.faces().any(|(f, _)| !faces.contains(&f.id())))
+    };
+    for s in shells.iter().filter(|s| !rest(s)) {
+        draft.remove_shell(*s);
     }
     for &r in others {
         draft.remove_region(r);

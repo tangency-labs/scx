@@ -112,9 +112,10 @@
 //! down a round is steeper than a leaning wall, or turns back under an upright one where the edge's
 //! other face leans in, and the walls carried on would come out of it again: that piece is joined to
 //! the boss nowhere and is not kept. It is told by the regions of what the boss puts back past the
-//! round, never by size: the boss keeps the region it stands in. So where the round grows until the two
+//! round, never by size: the boss keeps the region it stands in. Two that only touch, along a line
+//! or in a point, are two, and so are two joined by less than the resolution. So where the round grows until the two
 //! run into one, the whole of it is the boss's again, and the volume steps there (by 2.7 mm³ on
-//! the user's part, between r 15.48 and 15.5). A cut carried up through a fill is held to the same: fill it
+//! the user's part, past r 15.4815). A cut carried up through a fill is held to the same: fill it
 //! would meet again past the air above its mouth stays.
 //!
 //! Anything else (a boss on a curved support, or one
@@ -161,7 +162,7 @@
 use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqDefect, BodyqError};
-use scx_boolean::{BooleanError, BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, Membership, boolean, merge};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, FaceSide, Origin, Origins};
 use scx_check::{Finding, Undecided};
@@ -5120,21 +5121,19 @@ pub(crate) fn blend_kept(
             })
         };
         let mut tool = tool.ok_or_else(not_told)?;
-        let mut step = boolean(&at, &tool.body, BooleanOp::Union, cx)
-            .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-        work += step.report.work;
         // the sides end where they first meet the round: where they come out of it again further
-        // down, that piece is not joined to the boss, and goes (row PF9565)
-        // perf: only where the tool shows in several places, one Boolean more to part it at the
-        // round and, where a piece goes, the union again
-        if places_of_tool(&step.body, &step.changes) > 1 {
-            let past = boolean(
-                &tool.body,
-                rounded.as_ref().unwrap_or(&at),
-                BooleanOp::Subtract,
-                cx,
-            )
+        // down, that piece is not joined to the boss, and goes (row PF9565). Told by the solids the
+        // round leaves of the tool, not by the faces that show once it is united: two that only
+        // touch along a line or in a point may show as one face.
+        // perf: SD442: the cells of the round and the tool for each boss, about one Boolean; where
+        // there are several, one Boolean more to part the tool
+        let round = rounded.as_ref().unwrap_or(&at);
+        let (places, spent) = places_of(round, &tool.body, cx)
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+        work += spent;
+        if places > 1 {
+            let past = boolean(&tool.body, round, BooleanOp::Subtract, cx)
+                .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
             work += past.report.work;
             let mut joined = at_mouth(body, &past.body, f.support, walls, cx)?;
             joined.extend(above(&past.body, o, up));
@@ -5150,11 +5149,11 @@ pub(crate) fn blend_kept(
                     changes: tool.changes.then(parted, &piece, |o| o),
                     body: piece,
                 };
-                step = boolean(&at, &tool.body, BooleanOp::Union, cx)
-                    .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-                work += step.report.work;
             }
         }
+        let step = boolean(&at, &tool.body, BooleanOp::Union, cx)
+            .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+        work += step.report.work;
         if let (Some(cap), Some(s)) = (cap, slopes) {
             // the sides close where nothing is left of the face moved down
             let left = from_tool(&step.changes, &from_tool(&tool.changes, &[cap]));
@@ -5299,18 +5298,17 @@ pub(crate) fn blend_kept(
         // at the cut's walls directly would save the Booleans
         let tool = boolean(&column, body, BooleanOp::Subtract, cx)
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-        let mut step = boolean(&at, &tool.body, BooleanOp::Subtract, cx)
-            .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-        work += tool.report.work + step.report.work;
         // the walls end where they first come out of the fill, as a boss's end where they first meet
         // the round: a wall that leans over the cut may have fill further up that no cut reaches from
         // its mouth, and that stays (row PF9565)
-        // perf: only where the prism shows in several places, one Boolean more to part what it
-        // takes and, where a piece stays, the cut again
-        if places_of_tool(&step.body, &step.changes) > 1 {
-            let taken = boolean(&tool.body, &at, BooleanOp::Intersect, cx)
-                .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-            work += taken.report.work;
+        // perf: SD442: one Boolean more for each cut, to part what the prism takes. Not by the cells, as
+        // a boss's: the prism's sides may graze the cut's own walls, and cells that keep both walls there
+        // have no order about their edge
+        let taken = boolean(&tool.body, &at, BooleanOp::Intersect, cx)
+            .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+        work += tool.report.work + taken.report.work;
+        let mut near = None;
+        if taken.body.regions().filter(|r| r.is_solid()).count() > 1 {
             // what holds a part of a cut the deletion filled, by a face of that cut or by a mouth
             let mut joined: BTreeSet<scx_brep::RegionId> = from_tool(&tool.changes, &gone)
                 .into_iter()
@@ -5318,8 +5316,19 @@ pub(crate) fn blend_kept(
                 .filter_map(|w| taken.body.face(w))
                 .flat_map(solids)
                 .collect();
+            // any mouth: a cut may cross the corner, out of the fill and on through the wall
             for g in [f].into_iter().chain(opens.iter().map(|(g, _)| *g)) {
-                joined.extend(at_mouth(body, &taken.body, g.support, &g.faces, cx)?);
+                let beside: BTreeSet<FaceId> = g
+                    .faces
+                    .iter()
+                    .filter_map(|&w| body.face(w))
+                    .flat_map(|w| w.uses().map(scx_brep::Use::edge).collect::<Vec<_>>())
+                    .flat_map(|e| e.fins().map(|fin| fin.face).collect::<Vec<_>>())
+                    .filter(|n| !g.faces.contains(n))
+                    .collect();
+                for face in beside {
+                    joined.extend(at_mouth(body, &taken.body, face, &g.faces, cx)?);
+                }
             }
             let apart = apart_from(&taken.body, &joined);
             if !apart.is_empty() {
@@ -5332,13 +5341,19 @@ pub(crate) fn blend_kept(
                 if joined.is_empty() {
                     return Err(not_told());
                 }
-                let near =
+                let piece =
                     crate::carry_on::without(&taken.body, &apart, cx)?.ok_or_else(not_told)?;
-                step = boolean(&at, &near, BooleanOp::Subtract, cx)
-                    .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-                work += step.report.work;
+                near = Some(piece);
             }
         }
+        let step = boolean(
+            &at,
+            near.as_ref().unwrap_or(&tool.body),
+            BooleanOp::Subtract,
+            cx,
+        )
+        .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+        work += step.report.work;
         // the cut's walls continued through the fill are new faces
         let mapped = operand_origins(step.changes, |_| vec![Origin::Free]);
         carry_made(&mut made, &mut shaped, &mapped, &step.body);
@@ -5506,33 +5521,17 @@ fn boss_and_under(
     ))
 }
 
-/// In how many places the tool of the union `out` shows: its faces there that came from the tool
-/// alone, those that share an edge counted as one. Two pieces of the tool past the other operand
-/// never share one, so where this is one the tool is in one piece there.
-fn places_of_tool(out: &Brep, c: &Changes) -> usize {
-    let of_tool = |o: &Origin| matches!(*o, Origin::Operand(op, _) if op.raw() == 1);
-    let mut left: BTreeSet<FaceId> = c
-        .faces
-        .created
-        .iter()
-        .filter(|(f, os)| os.iter().all(of_tool) && out.face(*f).is_some())
-        .map(|(f, _)| *f)
-        .collect();
-    let mut places = 0;
-    while let Some(first) = left.pop_first() {
-        places += 1;
-        let mut reached = vec![first];
-        while let Some(face) = reached.pop().and_then(|f| out.face(f)) {
-            for u in face.uses() {
-                for fin in u.edge().fins() {
-                    if left.remove(&fin.face) {
-                        reached.push(fin.face);
-                    }
-                }
-            }
-        }
-    }
-    places
+/// How many solids `round` leaves of `tool`, and the work of telling. Two that touch along a line or
+/// in a point are two. The cells keep every wall, so a place thinner than the resolution is not
+/// refused here, as it would be of a Boolean asked for it.
+///
+/// # Errors
+///
+/// As [`merge`].
+fn places_of(round: &Brep, tool: &Brep, cx: &mut Cx<'_>) -> Result<(usize, u64), BooleanError> {
+    let cells = merge(&[round, tool], cx)?.cells(cx)?;
+    let left = cells.regions.values().filter(|m| **m == Membership::B);
+    Ok((left.count(), cells.done.report.work))
 }
 
 /// The solid regions of `piece` that reach the rim between the body's faces `support` and `walls`, the
