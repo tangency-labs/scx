@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, Ellipse, Line, Line2};
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{cos, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
@@ -14,7 +15,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::super::{Blend, RailError, Section, Side, Size, Support, station};
 use crate::patch::Patch;
@@ -851,6 +852,12 @@ impl Strips {
 /// ([`scx_num::interval::round_up`]).
 const WIDEN: f64 = 2.3e-16;
 
+/// The run of a closing piece straight from the foot `from` to `foot`: its foot and its
+/// middle control.
+fn straight(from: Point2, foot: Point2) -> [Point2; 2] {
+    [from, from + (foot - from) * 0.5]
+}
+
 /// The points of `s`'s feet at `x` on the floor and on the wall.
 fn stands(x: f64) -> [Point3; 2] {
     [Point3::new(x, 1.5, 0.0), Point3::new(x, 0.0, 1.5)]
@@ -885,7 +892,7 @@ fn a_closing_piece_ends_at_the_feet_it_is_given() {
         assert!(c.gap() <= s.rounding(), "{a} {w} {x}: {}", c.gap());
         // and no foot of it is placed elsewhere
         for (k, p) in stands(x).into_iter().enumerate() {
-            let placed = b.end_on_line(k, s.feet(1.0)[k], end[k], [p, p], 1e-5);
+            let placed = b.end_on_line(k, straight(s.feet(1.0)[k], end[k]), end[k], [p, p], 1e-5);
             assert_eq!(placed, None, "{a} {w} {x}");
         }
     }
@@ -927,7 +934,7 @@ fn an_end_a_rounding_past_its_line_is_placed_on_it() {
             );
             let placed = [0, 1].map(|i| {
                 let p = stands(2.0)[i];
-                b.end_on_line(i, s.feet(from)[i], end[i], [p, p], 1e-5)
+                b.end_on_line(i, straight(s.feet(from)[i], end[i]), end[i], [p, p], 1e-5)
                     .unwrap()
             });
             // the foot's own point is the end: what is left is its enclosure's rounding, of a
@@ -953,7 +960,8 @@ fn an_end_a_rounding_past_its_line_is_placed_on_it() {
 fn an_end_is_kept_where_no_one_line_is_its_own() {
     let placed = |s: &Strips, from: f64, u: f64, end: Point3| {
         let b = s.blend();
-        b.end_on_line(0, s.feet(from)[0], Point2::new(u, 1.5), [end, end], 1e-5)
+        let foot = Point2::new(u, 1.5);
+        b.end_on_line(0, straight(s.feet(from)[0], foot), foot, [end, end], 1e-5)
     };
     let unit = |at: Vec<f64>| Strips { a: 0.0, w: 4.0, at };
     let at = |x: f64| stands(x)[0];
@@ -961,8 +969,8 @@ fn an_end_is_kept_where_no_one_line_is_its_own() {
     // short of the line, on the piece the run is on already: from below and from above
     assert_eq!(placed(&s, 1.0, 2.0f64.next_down(), at(2.0)), None);
     assert_eq!(placed(&s, 3.0, 2.0f64.next_up(), at(2.0)), None);
-    // well past it: the run crosses the line
-    assert_eq!(placed(&s, 1.0, 2.0 + 1e-6, at(2.0)), None);
+    // past it by more than the allowance: the run crosses the line
+    assert_eq!(placed(&s, 1.0, 2.0 + 2e-5, at(2.0 + 2e-5)), None);
     // a rounding past the domain's end, where the end piece runs on, and it closes there
     let over = 4.0f64.next_up();
     assert_eq!(placed(&s, 3.0, over, at(4.0)), None);
@@ -1005,6 +1013,151 @@ fn an_end_is_kept_where_no_one_line_is_its_own() {
     assert_eq!(on.foot.x, apart.u(2.0));
 }
 
+/// Row PF9556: an end past its line by less than the allowance, though by a thousand times the
+/// knot margin, is placed on it, and how far that moved it is reported; a line the run crossed
+/// well before is not the end's. With two lines inside the allowance the foot is kept.
+#[test]
+fn an_end_past_its_line_within_the_allowance_is_placed_on_it() {
+    let placed = |at: Vec<f64>, x: f64, within: f64| {
+        let s = Strips { a: 0.0, w: 4.0, at };
+        let end = stands(x)[0];
+        let foot = Point2::new(s.u(x), 1.5);
+        let run = straight(s.feet(1.0)[0], foot);
+        s.blend().end_on_line(0, run, foot, [end, end], within)
+    };
+    for lines in [vec![2.0], vec![1.5, 2.0], vec![1.25, 1.5, 2.0]] {
+        let on = placed(lines, 2.0 + 1.5e-6, 5e-6).unwrap();
+        assert_eq!(on.foot, Point2::new(2.0, 1.5));
+        assert!((on.off - 1.5e-6).abs() < 1e-14, "{}", on.off);
+    }
+    assert_eq!(placed(vec![2.0], 2.0 + 1.5e-6, 1.4e-6), None);
+    // two lines crossed, and one crossed with one as near past the foot
+    assert_eq!(placed(vec![2.0 - 1e-6, 2.0], 2.0 + 1.5e-6, 5e-6), None);
+    assert_eq!(placed(vec![2.0, 2.0 + 2.5e-6], 2.0 + 1.5e-6, 5e-6), None);
+}
+
+/// Row PF9556 (review 1316S): the foot beside a placed one, read on a plane 7.2e-6 mm off along
+/// `y` and square to (1, 1, 0), stands `7.2e-6 / sqrt 2 = 5.0911688245e-6` mm off, past the
+/// allowance of 5e-6. At `x = 2^35` its rounded point has lost the part along `x` and reads
+/// 3.6e-6; the enclosed distance has not. The end's farther point decides, in either place.
+#[test]
+fn a_foot_beside_a_placed_one_is_measured_enclosed() {
+    const OFF: f64 = 5.091_168_824_54e-6;
+    for h in [0.0, 34_359_738_368.0] {
+        let end = Point3::new(h, 0.0, 0.0);
+        let plane = |n: Vec3| {
+            let at = Point3::new(h, 7.2e-6, 0.0);
+            Surface::Plane(Plane::new(Frame::new(at, n, Vec3::Z).unwrap()))
+        };
+        let on = |s: Surface| Support::new(Arc::new(s), Side::Front, rail(Point2::new(0.0, 0.0)));
+        let b = Blend::new(
+            [on(plane(Vec3::new(1.0, 1.0, 0.0))), on(plane(Vec3::Y))],
+            Curve::Line(Line::new(end, Vec3::Z).unwrap()),
+            Size::Constant(mm(1.5)),
+            Section::Circle,
+        )
+        .unwrap();
+        let Surface::Plane(p) = b.supports()[0].surface() else {
+            unreachable!()
+        };
+        let foot = p.invert(end, None).foot().at;
+        let rounded = p.point(foot).distance(end);
+        let true_at_the_origin = if h == 0.0 { OFF } else { 3.6e-6 };
+        assert!(
+            (rounded - true_at_the_origin).abs() < 1e-15,
+            "{h}: {rounded}"
+        );
+        let from = Point2::new(-1.0, 0.0);
+        let off = |ends, within| b.end_off(0, straight(from, foot), foot, ends, within);
+        assert_eq!(off([end, end], 5e-6), None, "{h}");
+        let read = off([end, end], 1.0).unwrap();
+        assert!(read >= OFF, "{h}: {read}");
+        if h == 0.0 {
+            assert!(read < OFF + 1e-15, "{read}");
+            let far = Point3::new(0.0, 0.0, 1e-3);
+            for ends in [[end, far], [far, end]] {
+                assert_eq!(off(ends, 5e-4), None);
+                assert!(off(ends, 1.0).unwrap() >= 1e-3);
+            }
+        }
+    }
+}
+
+/// Row PF9556 (review 1318A): at the cut of a net closed along `u`, whose two end rows stand
+/// `step` apart in `y`, a foot is measured on the side its closing piece runs on, and on both
+/// where the piece stands still on the cut or runs on either side of it. The two rules that
+/// measure a foot, one kept and one placed on a line along `v`, give one answer.
+#[test]
+fn a_foot_on_a_stepped_cut_is_measured_on_the_side_its_piece_runs_on() {
+    let blend = |step: f64| {
+        let ring = [
+            [0.0, step],
+            [1.0, step],
+            [1.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, 0.0],
+            [0.0, 0.0],
+        ];
+        let net = ring
+            .iter()
+            .flat_map(|&[x, y]| [1e4, 1e4 + 0.5, 1e4 + 1.0].map(|z| [x, y, z]))
+            .collect();
+        let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+        let n = NurbsSurface::new(ku, kv, Net::new(6, 3, net).unwrap(), None)
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap();
+        let on = |s: Surface| Support::new(Arc::new(s), Side::Front, rail(Point2::new(0.0, 0.0)));
+        Blend::new(
+            [on(Surface::Nurbs(Arc::new(n))), on(plane(Vec3::Y))],
+            Curve::Line(Line::new(Point3::new(0.0, 0.0, 1e4), Vec3::Z).unwrap()),
+            Size::Constant(mm(1.5)),
+            Section::Circle,
+        )
+        .unwrap()
+    };
+    let ends = [3.8e-6, 0.0].map(|y| Point3::new(0.0, y, 1e4 + 0.5));
+    // the `u` of the piece's foot and control, and whether it reads the row at `step`
+    let runs = [
+        ([0.0, 0.0], true),
+        ([0.01, 0.005], true),
+        ([0.0, 0.01], true),
+        ([0.01, 0.0], true),
+        ([0.01, -0.01], true),
+        ([-0.01, 0.01], true),
+        ([-0.01, -0.005], false),
+        ([0.0, -0.01], false),
+        ([-0.01, 0.0], false),
+    ];
+    for (step, [a, m], stepped) in runs
+        .iter()
+        .flat_map(|&(run, on)| [(6e-6, run, on), (0.0, run, false)])
+    {
+        let b = blend(step);
+        let run = [Point2::new(a, 0.4), Point2::new(m, 0.45)];
+        let kept = b.end_off(0, run, Point2::new(0.0, 0.5), ends, 5e-6);
+        let over = Point2::new(0.0, 0.5 + 1e-9);
+        let placed = b.end_on_line(0, run, over, ends, 5e-6);
+        assert_eq!(kept, placed.map(|on| on.off), "{step} {a} {m}");
+        assert_eq!(kept.is_none(), stepped, "{step} {a} {m}: {kept:?}");
+        if let (Some(off), Some(on)) = (kept, placed) {
+            assert!((off - 3.8e-6).abs() < 1e-14, "{step} {a} {m}: {off}");
+            assert_eq!(on.foot, Point2::new(0.0, 0.5));
+        }
+    }
+    // the inversion reads the foot on the cut (its start or, a period on, its end) from above
+    let b = blend(6e-6);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let s = b.supports()[0].surface();
+    let seed = Some(Point2::new(0.0, 0.4));
+    let read = s.invert(ends[0], seed, None, &mut budget, &stop).unwrap();
+    let foot = read.foot();
+    assert!([0.0, 5.0].contains(&foot.at.x), "{foot:?}");
+    assert!((foot.at.y - 0.5).abs() < 1e-8, "{foot:?}");
+    assert!((foot.point.y - 6e-6).abs() < 1e-15, "{foot:?}");
+}
+
 /// Row PF6047 (review 1221zzWE): a second line is ruled out only where it is proved past the
 /// allowance. One whose enclosed distance from the end straddles the allowance may be the
 /// end's, and the foot is kept, though the line after it is a millimetre off; an allowance the
@@ -1034,7 +1187,10 @@ fn a_second_line_straddling_the_allowance_keeps_the_end() {
     assert!(least < most && most - least < 1e-12, "{least} {most}");
     let within = 0.5 * (least + most);
     assert!(least <= within && within < most, "{least} {most}");
-    let placed = |ends, within| b.end_on_line(0, from, foot, ends, within).map(|on| on.foot);
+    let placed = |ends, within| {
+        b.end_on_line(0, straight(from, foot), foot, ends, within)
+            .map(|on| on.foot)
+    };
     assert_eq!(placed([p, p], within), None);
     // the lower distance itself is not past the allowance
     assert_eq!(placed([p, p], least), None);
@@ -1104,7 +1260,7 @@ fn a_foot_past_lines_along_both_parameters_is_placed_only_on_one_pair() {
     let on = Some(Point2::new(line, line));
     let placed = |us: &[f64], vs: &[f64], foot| {
         blend(us, vs)
-            .end_on_line(0, from, foot, [p, p], 1e-5)
+            .end_on_line(0, straight(from, foot), foot, [p, p], 1e-5)
             .map(|on| on.foot)
     };
     let past = line.next_up();
@@ -1128,12 +1284,19 @@ fn a_placed_ends_distance_is_all_of_it() {
     let from = s.feet(1.0)[0];
     let [p, _] = stands(2.0);
     let q = Point3::new(2.0 + 8e-6, 1.5 + 6e-6, 0.0);
-    let on = b.end_on_line(0, from, foot, [p, p], 1e-5).unwrap();
+    let on = b
+        .end_on_line(0, straight(from, foot), foot, [p, p], 1e-5)
+        .unwrap();
     assert_eq!(on.foot, Point2::new(2.0, foot.y));
     assert!((on.off - 6e-6).abs() < 1e-14, "{}", on.off);
-    let on = b.end_on_line(0, from, foot, [p, q], 1e-5).unwrap();
+    let on = b
+        .end_on_line(0, straight(from, foot), foot, [p, q], 1e-5)
+        .unwrap();
     assert!((on.off - 8e-6).abs() < 1e-14, "{}", on.off);
-    assert_eq!(b.end_on_line(0, from, foot, [p, q], 7e-6), None);
+    assert_eq!(
+        b.end_on_line(0, straight(from, foot), foot, [p, q], 7e-6),
+        None
+    );
 }
 
 /// A distance that is no finite number refuses the piece (t2 1278V): a maximum passes a NaN over.

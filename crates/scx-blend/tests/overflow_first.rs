@@ -10,7 +10,9 @@
 //! classification together, with nothing built.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, InsertError, Overflow, Size, blend, plan};
+use scx_blend::{
+    BlendAsk, BlendOptions, EdgeOverflow, InsertError, Overflow, Size, blend, blend_with, plan,
+};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -340,7 +342,9 @@ fn front_run_on(r: f64, h: f64) -> f64 {
 /// run-on's quadrature: at 1.2 the pin's 14.732229049; past it, where the pin refuses
 /// `TooLarge` 1.09, on to 2. The corner arc rounded at exactly the thickness (its wall rail on
 /// the wall's bottom edge) was refused at its smooth vertices (`AtSmooth`, no cap: the cap's
-/// spoke down the wall is the whole edge there); it builds the pin's 3.162867624, Pappus.
+/// spoke down the wall is the whole edge there); it builds the pin's 3.162867624, Pappus. All that is
+/// asked to roll past the wall's bottom edge; by default the front's round keeps that edge and ends square
+/// at both vertices, the plate's corner arcs no bar (row `PF9623`), where the pin rolls past.
 #[test]
 fn a_plate_s_side_or_arc_alone_at_or_past_its_thickness_builds() {
     use std::f64::consts::FRAC_PI_2;
@@ -348,8 +352,12 @@ fn a_plate_s_side_or_arc_alone_at_or_past_its_thickness_builds() {
     let (plate, _) = rounded_plate(h);
     let [front, arc] = front_and_arc(&plate, h);
     let before = vol(&plate);
-    let took = |e: EdgeId, r: f64| {
-        let made = with_cx(|cx| blend(&plate, &[round(vec![e], r)], cx))
+    let took = |e: EdgeId, r: f64, edge_overflow: EdgeOverflow| {
+        let options = BlendOptions {
+            edge_overflow,
+            ..BlendOptions::default()
+        };
+        let made = with_cx(|cx| blend_with(&plate, &[round(vec![e], r)], &options, cx))
             .unwrap_or_else(|x| panic!("r {r}: {x:?}"));
         let class = with_cx(|cx| {
             scx_check::check(&made.done.body, cx, Scope::Import)
@@ -360,15 +368,29 @@ fn a_plate_s_side_or_arc_alone_at_or_past_its_thickness_builds() {
         before - vol(&made.done.body)
     };
     for r in [1.09, 1.1, 1.2, 1.3, 2.0] {
-        let (got, want) = (took(front, r), front_run_on(r, h));
+        let (got, want) = (took(front, r, EdgeOverflow::RollPast), front_run_on(r, h));
         assert!(
             (got - want).abs() <= 1e-8,
             "front r {r}: took {got}, want {want}"
         );
     }
     assert!((front_run_on(1.2, h) - 14.732_229_049).abs() <= 1e-8);
+    for r in [1.2_f64, 1.3, 2.0] {
+        // the ball rests on the wall's bottom edge, its centre `off` below it: 44 of its section
+        let off = r - h;
+        let level = (r * r - off * off).sqrt();
+        let want = 44.0 * (h * level - 0.5 * (r * r * fmath::acos(off / r) - off * level));
+        let got = took(front, r, EdgeOverflow::KeepEdges);
+        assert!(
+            (got - want).abs() <= 1e-8,
+            "front r {r} kept: took {got}, want {want}"
+        );
+    }
     let (area, moment) = round_section(h, h);
-    let (got, want) = (took(arc, h), FRAC_PI_2 * (8.0 * area - moment));
+    let (got, want) = (
+        took(arc, h, EdgeOverflow::KeepEdges),
+        FRAC_PI_2 * (8.0 * area - moment),
+    );
     assert!(
         (got - want).abs() <= 1e-9,
         "arc at h: took {got}, want {want}"

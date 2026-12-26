@@ -85,6 +85,52 @@ fn two_flats_that_part_leave_the_wall_between_them() {
     });
 }
 
+/// PF7977. Flats 25 degrees apart, 10.5 and 10.4 from the axis, meet inside the bar until both go
+/// 0.29 further out. Moved together with the top, in any order of the picks, or one by one, they
+/// leave the wall between them.
+#[test]
+fn two_flats_and_the_end_moved_together_leave_the_wall_between_them() {
+    in_both(|cx| {
+        let b = stock(&[(0., 10.5), (25., 10.4)], 8.5, cx);
+        let faces = [at(0.), at(25.), Vec3::Z].map(|n| facing(&b, n));
+        for (d, e) in [(0.3, 0.3), (0.4, 0.4), (0.4, 2.), (0.4, -2.), (0.45, 0.)] {
+            let want = apart(17. + e, &[10.5 + d, 10.4 + d]);
+            let to = |b: &Brep, i: usize, id: FaceId| {
+                let (n, by) = [(at(0.), d), (at(25.), d), (Vec3::Z, e)][i];
+                let s = b.face(id).unwrap().surface();
+                (id, s.transformed(&Affine::translation(n * by)).unwrap().0)
+            };
+            for order in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ] {
+                let with = order.map(|i| to(&b, i, faces[i]));
+                let made = direct::replace_faces(&b, &with, cx).unwrap();
+                no_tool(&made.changes);
+                assert!(
+                    (valid(&made.body, cx) - want).abs() < 1e-6,
+                    "{d} {e} {order:?}"
+                );
+                assert_eq!(made.body.faces().count(), 6);
+                for id in faces {
+                    assert_eq!(made.changes.faces.kept(id).len(), 1);
+                }
+                let mut step = b.clone();
+                for i in order {
+                    let id = facing(&step, [at(0.), at(25.), Vec3::Z][i]);
+                    let with = [to(&step, i, id)];
+                    step = direct::replace_faces(&step, &with, cx).unwrap().body;
+                }
+                assert!((valid(&step, cx) - want).abs() < 1e-6, "{d} {e} {order:?}");
+            }
+        }
+    });
+}
+
 /// Short of the wall the corner stays, and it can come back from outside: from the parted flats
 /// the way in gives the corner again.
 #[test]
