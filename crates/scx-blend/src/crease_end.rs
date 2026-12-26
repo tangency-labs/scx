@@ -42,8 +42,10 @@ use core::f64::consts::{PI, TAU};
 
 use scx_brep::Brep;
 use scx_brep::op::Cx;
+use scx_curve::Curve;
 use scx_make::MakeError;
 use scx_make::Turn;
+use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -546,9 +548,75 @@ fn torus_chord(e: Vec3, d: Vec3, axis: Vec3, major: f64, minor: f64) -> Option<[
     (z.abs() < minor && rho(t) < major + (minor * minor - z * z).sqrt()).then_some([lo, hi])
 }
 
-/// Whether the line through `at`, a point of `s`, along the unit `d` is shown to go nowhere
-/// deeper than `tol` into the solid `s` bounds ([`EndSolid::of`]): the whole line misses the
-/// solid inset by `tol`. Which side the line runs on past `at` is then not to be read from
+/// Whether the straight edge on `curve`, ending at `at`, a point of `s`, is shown to go nowhere
+/// deeper than `tol` into the solid `s` bounds, carried on along its line ([`line_touches`]).
+///
+/// The line is `curve`'s as stored, not the unit direction a round is built on: for a NURBS
+/// curve that one joins two evaluated points, each rounded, which far out turns a short edge
+/// enough to change the answer. Its direction is the last pole less the first, by their stored
+/// numerators and weights, exactly but for one enclosure at the end. The curve lies in its
+/// poles' hull, so it stands no farther off the line through `at` along that direction than
+/// the farthest pole (a pole's rounding, a bow within the resolution, a vertex beside the
+/// curve): that much is taken off `tol`. `false` for any other curve, or a weight not above 0.
+pub(crate) fn edge_touches(s: &Surface, at: Point3, curve: &Curve, tol: f64) -> bool {
+    stored_line(curve, at).is_some_and(|(along, off)| {
+        let room = Ivl::difference(tol, off).lo;
+        room >= 0.0 && line_touches(s, at, along, room)
+    })
+}
+
+/// The direction of the line `curve` is stored on, of any length, and how far at the most the
+/// curve stands off that line through `at` ([`edge_touches`]).
+fn stored_line(curve: &Curve, at: Point3) -> Option<([Ivl; 3], f64)> {
+    let exact = |v: [f64; 3]| v.map(Expansion::of);
+    // a pole as its stored numerator and weight
+    let (along, poles): ([Expansion; 3], Vec<([f64; 3], f64)>) = match curve {
+        Curve::Line(l) => {
+            let (o, d) = (l.origin(), l.direction());
+            (exact([d.x, d.y, d.z]), vec![([o.x, o.y, o.z], 1.0)])
+        }
+        Curve::Nurbs(n) => {
+            let poles: Vec<([f64; 3], f64)> = match (n.weighted_points(), n.weights()) {
+                (Some(h), Some(w)) => h.iter().copied().zip(w.iter().copied()).collect(),
+                _ => n.points().iter().map(|p| (*p, 1.0)).collect(),
+            };
+            let ((a, wa), (b, wb)) = (*poles.first()?, *poles.last()?);
+            let (wa, wb) = (Expansion::of(wa), Expansion::of(wb));
+            let ([ax, ay, az], [bx, by, bz]) = (exact(a), exact(b));
+            let less = |b: Expansion, a: Expansion| b.mul(&wa).sub(&a.mul(&wb));
+            ([less(bx, ax), less(by, ay), less(bz, az)], poles)
+        }
+        _ => return None,
+    };
+    let [dx, dy, dz] = &along;
+    let enclosed = [dx.enclosure(), dy.enclosure(), dz.enclosure()];
+    let length = dot(enclosed, enclosed).sqrt();
+    if !length.is_positive() {
+        return None;
+    }
+    let mut off = 0.0_f64;
+    for (h, w) in poles {
+        if w.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+            return None;
+        }
+        let weight = Expansion::of(w);
+        let from = |h: f64, a: f64| Expansion::of(h).sub(&weight.mul(&Expansion::of(a)));
+        let [hx, hy, hz] = h;
+        let (x, y, z) = (from(hx, at.x), from(hy, at.y), from(hz, at.z));
+        let across = [
+            y.mul(dz).sub(&z.mul(dy)).enclosure(),
+            z.mul(dx).sub(&x.mul(dz)).enclosure(),
+            x.mul(dy).sub(&y.mul(dx)).enclosure(),
+        ];
+        let far = dot(across, across).sqrt() / (length * Ivl::from(w));
+        off = off.max(far.hi);
+    }
+    off.is_finite().then_some((enclosed, off))
+}
+
+/// Whether the line through `at`, a point of `s`, along some direction in `along`, of any
+/// length, is shown to go nowhere deeper than `tol` into the solid `s` bounds
+/// ([`EndSolid::of`]), whichever it is: the whole line misses the solid inset by `tol`. Which side the line runs on past `at` is then not to be read from
 /// [`EndSolid::chord`], whose two roots are one but for rounding.
 ///
 /// Everything is read from `at` less the origin of the surface's own frame, in intervals: no
@@ -562,9 +630,8 @@ fn torus_chord(e: Vec3, d: Vec3, axis: Vec3, major: f64, minor: f64) -> Option<[
 ///   thinner: a plane holding the line, square to the surface's normal at `at` but for the
 ///   line's lean, has that hull on one side. Exact where the line leans within a plane
 ///   through the axis; leaning along the core circle a touch may go unshown.
-pub(crate) fn touched(s: &Surface, at: Point3, d: Vec3, tol: f64) -> bool {
+fn line_touches(s: &Surface, at: Point3, along: [Ivl; 3], tol: f64) -> bool {
     let sq = |v: [Ivl; 3]| dot(v, v);
-    let along = ivls(d);
     let from = |f: &Frame| {
         let o = f.origin();
         [
@@ -609,13 +676,16 @@ pub(crate) fn touched(s: &Surface, at: Point3, d: Vec3, tol: f64) -> bool {
             let tube = Ivl::difference(minor, tol);
             let e = at - t.frame().origin();
             let flat = e - axis * e.dot(axis);
+            let Some(d) = unit(Vec3::from(along.map(Ivl::mid))) else {
+                return false;
+            };
             // the normal at `at`, from the nearest point of the core circle's disc
             let normal = e - flat * (major / flat.length().max(major));
             let n = ivls(normal - d * normal.dot(d));
             let ring = (sq(cross(n, ivls(axis))) / sq(ivls(axis))).sqrt();
-            // `n` is square to `d` but for rounding, over all of the line near the hull
+            // `n` is square to the line but for rounding, over all of it near the hull
             let reach = 2.0 * (e.length() + major + minor);
-            let slip = Ivl::from(dot(n, along).mag()) * Ivl::from(reach);
+            let slip = Ivl::from(dot(n, along).mag()) * Ivl::from(reach) / sq(along).sqrt();
             let hull = Ivl::from(major) * ring + tube * sq(n).sqrt();
             minor < major
                 && tube.is_positive()
@@ -1363,6 +1433,9 @@ fn angles(pts: impl Iterator<Item = [f64; 2]>) -> Vec<f64> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+    use scx_curve::Line;
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_surface::{Cone, Sphere, Torus};
 
     use super::*;
@@ -1407,6 +1480,11 @@ mod tests {
         let [lo, hi] = cone.chord(Point3::new(-10.0, 0.0, 4.0), x).unwrap();
         assert!(near(lo, 8.0) && near(hi, 12.0), "{lo} {hi}");
         assert!(cone.chord(Point3::new(-10.0, 0.0, -4.0), x).is_none());
+    }
+
+    /// The line through `at` along `d` itself ([`line_touches`]).
+    fn touched(s: &Surface, at: Point3, d: Vec3, tol: f64) -> bool {
+        line_touches(s, at, ivls(d), tol)
     }
 
     fn mm(x: f64) -> Length {
@@ -1565,6 +1643,65 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A NURBS edge of degree 1 is read by its stored poles. At 2^33 its ends evaluated are
+    /// rounded, and the direction between them reads 4.88e-6 and 4.99986e-6 deep for lines
+    /// that go 5.1333e-6 and 5.00015e-6 in: within 5e-6 it is no touch (review of row
+    /// `PF9554`).
+    #[test]
+    fn a_weighted_straight_edge_is_read_by_its_stored_poles() {
+        let h = fmath::powi(2.0, 33);
+        let s = cone(upright(Point3::new(h, 0.0, 0.0)), 3.0, 0.25 * PI);
+        let at = Point3::new(h + 3.0, 0.0, 0.0);
+        let edge = |n: f64, y: f64| {
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let far = [at.x - n * fmath::powi(2.0, -19), y, 0.0];
+            let poles = vec![[at.x, 0.0, 0.0], far];
+            Curve::Nurbs(
+                NurbsCurve::new(knots, poles, Some(vec![1.0, 1.5]))
+                    .unwrap()
+                    .into(),
+            )
+        };
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        for (n, y) in [(13.0, 0.01156), (11385.0, 10.00165)] {
+            let leaning = edge(n, y);
+            let (_, d) = leaning.line_within(over, 5e-6).unwrap();
+            assert!(touched(&s, at, d, 5e-6), "{n}: the evaluated ends");
+            assert!(!edge_touches(&s, at, &leaning, 5e-6), "{n}");
+            assert!(edge_touches(&s, at, &leaning, 5.2e-6), "{n}");
+            assert!(edge_touches(&s, at, &edge(0.0, y), 1e-9), "{n}");
+        }
+    }
+
+    /// How far an edge bows off its line, and how far the vertex stands beside it, count
+    /// against the length it may go in. A line 4e-6 deep in a cylinder of radius 3 is a touch
+    /// at 5e-6; bowed by 3e-6, or its line 3e-6 beside the vertex, it is not shown to be one.
+    #[test]
+    fn an_edge_off_its_line_has_that_much_less_room() {
+        let s = cylinder(Point3::new(0.0, 0.0, 0.0), 3.0);
+        let at = Point3::new(3.0, 0.0, 0.0);
+        let lean = (2.0 * 4e-6 / 3.0_f64).sqrt();
+        let bowed = |lean: f64, bow: f64| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let poles = vec![
+                [3.0, 0.0, 0.0],
+                [3.0 + lean + bow, 1.0, 0.0],
+                [3.0 + 2.0 * lean, 2.0, 0.0],
+            ];
+            Curve::Nurbs(NurbsCurve::new(knots, poles, None).unwrap().into())
+        };
+        assert!(edge_touches(&s, at, &bowed(lean, 0.0), 5e-6));
+        assert!(!edge_touches(&s, at, &bowed(lean, 3e-6), 5e-6));
+        assert!(edge_touches(&s, at, &bowed(0.0, 3e-6), 5e-6));
+        let beside = |x: f64| {
+            let line = Line::new(Point3::new(3.0 + x, -7.0, 0.0), Vec3::Y * 2.0);
+            Curve::Line(line.unwrap())
+        };
+        assert!(edge_touches(&s, at, &beside(0.0), 1e-9));
+        assert!(edge_touches(&s, at, &beside(3e-6), 5e-6));
+        assert!(!edge_touches(&s, at, &beside(6e-6), 5e-6));
     }
 
     /// A ball's end wall: an edge running out of the ball is cut less it, the plane within

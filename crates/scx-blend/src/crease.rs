@@ -6851,16 +6851,20 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
     })
 }
 
-/// Whether the edge of the straight round `r` only touches at its end `v` (at `at`) the solid
-/// that `g`'s surface bounds: its line is shown to go no deeper into it than `tol`, a length
-/// ([`crate::crease_end::touched`]). So a flat top runs on smoothly into the round of its front edge,
+/// Whether the edge of the straight round `r` only touches at its end at `at` the solid
+/// that `g`'s surface bounds: its line, as the edge's curve is stored, is shown to go no deeper
+/// into it than `tol`, a length ([`crate::crease_end::edge_touches`]). So a flat top runs on smoothly into the round of its front edge,
 /// and the top's side edge ends along the round's ruling (row `PF9554`). The line's two
 /// crossings with the surface are then one point but for rounding, which does not say on
 /// which side of the solid the edge runs.
-fn touches_wall(body: &Brep, r: &Round, (v, at): (VertexId, Point3), g: FaceId, tol: f64) -> bool {
-    let (d, _, _) = at_end(r, v);
-    body.face(g)
-        .is_some_and(|f| crate::crease_end::touched(f.surface(), at, d, tol))
+fn touches_wall(body: &Brep, r: &Round, at: Point3, g: FaceId, tol: f64) -> bool {
+    let (Some(wall), Some(e)) = (body.face(g), body.edge(r.edge)) else {
+        return false;
+    };
+    let EdgeShape::Curve { curve, .. } = e.shape() else {
+        return false;
+    };
+    crate::crease_end::edge_touches(wall.surface(), at, curve, tol)
 }
 
 /// The curved end face `g` (no plane to cap on) of the straight round `r` at `v`: the region
@@ -6897,7 +6901,7 @@ fn curved_cap(
     // on (`cylinder_end_overflow`'s four, `crease_curved_end`'s pin case): their whole tests
     // cost 5% to 43% more (+0.39G to +2.41G instructions, docs/research/88 PF3039/PF3043
     // review fixes); SD row to be filed
-    if !touches_wall(body, r, (v, at), g, tol)
+    if !touches_wall(body, r, at, g, tol)
         && let Some(cut) = end_wall(body, r, v, at, g, None)
         && cut.end_wall.is_some_and(|w| !w.inside)
     {
