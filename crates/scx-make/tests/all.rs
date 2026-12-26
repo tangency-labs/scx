@@ -101,6 +101,7 @@ mod loft_walls;
 mod loft_walls_fold;
 mod loft_walls_reverse;
 mod loft_widening_base;
+mod lofts_share_section;
 mod long_coil;
 mod loop_dome;
 mod lune_box;

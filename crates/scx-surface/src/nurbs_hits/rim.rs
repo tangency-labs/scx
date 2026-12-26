@@ -3,15 +3,16 @@
 //! over part of the line (`PF1856`, the pin's #25935: a block edge along a shelled loft
 //! wall's straight rim and past its corner).
 
-use scx_curve::Curve;
+use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
+use scx_num::math::EFF_ZERO;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
-use super::{V3, clamped_at, cross, dot, sub};
+use super::{V3, clamped_at, cross, dot, is_line, sub};
 use crate::SurfaceError;
 
 /// Control points read between two looks at the caller's allowance and stop flag.
@@ -265,15 +266,83 @@ fn joined(
     Ok(c > 0.0 && (Ivl::from(c) * Ivl::from(c) + rho * rho).lo > 1.0)
 }
 
+/// The line `c` is read as, by the same parameter.
+struct Read {
+    line: Line,
+    /// Where the line is within this of a point, `c` is within the call's tolerance of it.
+    within: f64,
+    /// Where the line is farther than this from a point, `c` is farther than the call's tolerance.
+    past: f64,
+    /// A side shown farther than this from the line is not taken for one `c` lies along.
+    one: f64,
+}
+
+/// `c` over `ce` as the line the search reads it as: a [`Curve::Line`] itself, which lies along any
+/// side within `tol` of it, or a NURBS curve that [`is_line`]. That one lies along a side only
+/// where the two are one to the [`EFF_ZERO`] it is a line by: nothing says there whether it passes
+/// through the patch, so the search would end undecided, while from a side farther off it finds
+/// where the curve crosses. `None` for any other curve, for one asked past its knots or of unequal
+/// weights, and for one not within `tol` of its line.
+///
+/// A NURBS curve of one weight is `sum N_i P_i`, and the line is `sum N_i L(g_i)` with `g_i` the
+/// mean of the `p` knots of `P_i` (its Greville abscissa; linear precision). So the curve is no
+/// farther from the line at any one parameter than the most of `|P_i - L(g_i)|`, over intervals.
+fn read_as_line(c: &Curve, ce: &Extent1d, tol: f64) -> Option<Read> {
+    let n = match c {
+        Curve::Line(l) => {
+            return Some(Read {
+                line: *l,
+                within: tol,
+                past: tol,
+                one: tol,
+            });
+        }
+        Curve::Nurbs(n) if is_line(c) => n,
+        _ => return None,
+    };
+    let over = n.domain();
+    let one_weight = n
+        .weights()
+        .is_none_or(|w| w.iter().all(|x| Some(x) == w.first()));
+    if !one_weight || ce.min() < over.min() || ce.max() > over.max() {
+        return None;
+    }
+    let (from, to) = (c.point(over.min()), c.point(over.max()));
+    let along = (to - from) / over.length();
+    let line = Line::new(from - along * over.min(), along).ok()?;
+    let weight = Ivl::from(n.weights().and_then(|w| w.first()).copied().unwrap_or(1.0));
+    let stored = n.weighted_points().unwrap_or_else(|| n.points());
+    let (p, inner) = (n.degree(), n.knots().get(1..)?);
+    let mut off = 0.0_f64;
+    for (at, knots) in stored.iter().zip(inner.windows(p)) {
+        let sum = (knots.iter()).fold(Ivl::from(0.0), |sum, &k| sum + Ivl::from(k));
+        let on = line.point_over(sum / Ivl::from(p as f64));
+        let gap = sub(at.map(|x| Ivl::from(x) / weight), [on.x, on.y, on.z]);
+        let gap = dot(gap, gap).sqrt().hi;
+        if gap.is_nan() || gap >= tol {
+            return None;
+        }
+        off = off.max(gap);
+    }
+    let (tol, off) = (Ivl::from(tol), Ivl::from(off));
+    Some(Read {
+        line,
+        within: (tol - off).lo,
+        past: (tol + off).hi,
+        one: EFF_ZERO,
+    })
+}
+
 /// The stretches of `ce` over which the line `c` lies within `tol` of a clamped side of `n`
-/// inside `clip`, sorted and apart; empty where there is none or `c` is not a
-/// [`Curve::Line`]. Decided before any search, which cuts such a line to
-/// [`ALONG_PIECES`](super::ALONG_PIECES) where it runs along the side and leaves it
-/// undecided; the rest of `ce` is left to the search.
+/// inside `clip`, sorted and apart; empty where there is none or `c` is not read as a line
+/// ([`read_as_line`]: a neighbour's side raised to its wall's degree is). Decided before any
+/// search, which cuts such a line to [`ALONG_PIECES`](super::ALONG_PIECES) where it runs along
+/// the side and leaves it undecided; the rest of `ce` is left to the search.
 ///
 /// A side whose knots across it are clamped is the net's first or last row (or column), a
 /// NURBS curve `R` along the side. Over a span of `R` whose `p + 1` control points (weights
-/// positive) are each within `tol` of the line, `R` lies in their convex hull, so within the
+/// positive) are each within `tol` of the line, and none shown farther from it than [`Read::one`],
+/// `R` lies in their convex hull, so within the
 /// convex tube of radius `tol` about the line. Over a run `[a, b]` of such spans, cut to
 /// `clip`, the foot `s(u)` on the line of `R(u)` is continuous, so it takes every value
 /// between `s(a)` and `s(b)`, and the line's point at each is within `tol` of `R` at a
@@ -296,9 +365,11 @@ pub(super) fn along_straight_side(
     tol: f64,
     work: &mut Work<'_>,
 ) -> Result<Vec<Along>, SurfaceError> {
-    let Curve::Line(l) = c else {
+    let Some(read) = read_as_line(c, ce, tol) else {
         return Ok(Vec::new());
     };
+    // `tol` from here on for what the line is within, `past` for what it is farther than
+    let (l, tol, past) = (read.line, read.within, read.past);
     if !(ce.min().is_finite() && ce.max().is_finite()) {
         return Ok(Vec::new());
     }
@@ -314,7 +385,7 @@ pub(super) fn along_straight_side(
     let near = |p: V3| {
         let x = cross(sub(p, o), d);
         let q = dot(x, x) / dd;
-        q.is_finite() && q.hi <= tol2
+        q.is_finite() && q.hi <= tol2 && q.lo <= read.one * read.one
     };
     let foot = |p: V3| dot(sub(p, o), d) / dd;
     let net = n.points();
@@ -419,7 +490,7 @@ pub(super) fn along_straight_side(
                     .flat_map(|i| (0..cols).map(move |j| (i, j)))
                     .map(|(i, j)| point(i, j))
             };
-            let Some(bound) = clear_past((o, d), (t, before), [corner, next], all(), tol, work)?
+            let Some(bound) = clear_past((o, d), (t, before), [corner, next], all(), past, work)?
             else {
                 return Ok(None);
             };
@@ -431,7 +502,7 @@ pub(super) fn along_straight_side(
                 ParamAxis::V => [w, side],
             };
             let from = ([at.x, at.y, at.z], out);
-            let one = joined(n, clip, (across, at_max), corner, from, all(), tol, work)?;
+            let one = joined(n, clip, (across, at_max), corner, from, all(), past, work)?;
             Ok(Some(if one { t } else { bound }))
         };
         let stretch =
