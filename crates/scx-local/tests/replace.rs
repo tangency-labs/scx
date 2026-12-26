@@ -2318,3 +2318,68 @@ fn the_vertex_of_a_given_rim_on_a_leaning_ball_stays_on_it() {
     let near = |v: scx_brep::Vertex<'_, _>| (v.point() - at.point()).length() < 1e-9;
     assert!(done.body.vertices().any(near), "the rim's vertex moved");
 }
+
+/// A spherical cut reaches the side and top. The sphere's seam splits
+/// the bevel into two faces on one cone. Scale both faces with the two
+/// planes, keeping the sphere and its seam fixed.
+#[test]
+fn a_conical_divider_stays_on_the_ruling_at_the_sphere_seam() {
+    use scx_num::math::Affine;
+
+    // A block from (-10,-14,-9.4) to (10,14,9.4) minus a ball at
+    // (6,5,8) of radius 7, with a 0.25 equal chamfer on the +X arcs.
+    // Keep the split input: blending anew may coalesce the two cones.
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = scx_record::read_text(
+        include_str!("data/split-cone.scx.txt"),
+        &doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let valid = |body: &Brep, cx: &mut Cx<'_>| {
+        let c = scx_check::check(body, cx, Scope::Full).unwrap();
+        assert!(c.is_clean() && c.class == Class::Solid, "{c:?}");
+        scx_check::contract(body, cx, scx_check::Contacts::Manifold).unwrap();
+        vol(body)
+    };
+    let mut previous = valid(&b, cx);
+    for k in [1.00875, 1.0175, 1.02625] {
+        let map = Affine::from_axes(Vec3::X * k, Vec3::Y * k, Vec3::Z * k, Point3::ORIGIN);
+        let with = b
+            .faces()
+            .filter(|f| match f.surface() {
+                Surface::Plane(p) => {
+                    p.frame().z().as_vec().x > 0.99 || p.frame().z().as_vec().z > 0.99
+                }
+                Surface::Cone(_) => true,
+                _ => false,
+            })
+            .map(|f| (f.id(), f.surface().transformed(&map).unwrap().0))
+            .collect::<Vec<_>>();
+        assert_eq!(with.len(), 4);
+        let out = replace_faces(&b, &with, cx).unwrap().body;
+        let v = valid(&out, cx);
+        assert!(v > previous);
+        previous = v;
+        let mut split = out.edges().filter(|e| {
+            e.fins()
+                .filter(|u| matches!(out.face(u.face).unwrap().surface(), Surface::Cone(_)))
+                .count()
+                == 2
+        });
+        let edge = split.next().unwrap();
+        assert!(split.next().is_none());
+        let (a, b) = (edge.start().point(), edge.end().point());
+        // One end lies on the fixed sphere's seam, the other on the
+        // scaled side. Both must have the same azimuth about the new axis.
+        let (rim, seam) = if a.x > b.x { (a, b) } else { (b, a) };
+        assert!((rim.x - 10. * k).abs() < 1e-8);
+        assert!((seam.y - 5.).abs() < 1e-8);
+        assert!((seam.distance(Point3::new(6., 5., 8.)) - 7.).abs() < 1e-8);
+        let radial = |p: Point3| Vec3::new(0., p.y - 5. * k, p.z - 8. * k);
+        assert!(radial(rim).cross(radial(seam)).length() < 1e-8);
+        assert!(radial(rim).dot(radial(seam)) > 0.);
+    }
+}
