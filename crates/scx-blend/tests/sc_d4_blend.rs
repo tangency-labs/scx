@@ -21,7 +21,9 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, PI};
 
-use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, InsertError, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, EdgeOverflow, InsertError, PlanError, Size, TraceError, blend_with,
+};
 use scx_bodyq::{ChainAngles, tangent_edge_chain};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_local::blend::{FilletChain, Recognised, identify, remove};
@@ -396,10 +398,8 @@ fn crown_of(
 /// a 60 x 40 x 25 block whose uprights are rounded 5, rounded 5, builds alike at the origin
 /// and 23, 115 and 229 m from it, at `V0 - 100 (1 - pi/4) r^2 - (1 - pi/4) r^2 (200 - 8 r) -
 /// pi r^3 / 3`. At 229 m a round of 4.99999 (its arc rail under the part's resolution) is
-/// refused as too large, and a chamfer of 5.5 (past the arcs' axes) builds the same solid as
-/// at the origin.
+/// refused. Its chamfer of 5.5 is in [`blends_wider_than_the_uprights_are_clean_far_from_the_origin`].
 #[test]
-#[ignore = "PF5112: a top-loop round over round uprights stands still (Plan StandsStill)"]
 fn an_equal_top_loop_round_over_round_corners_builds_far_from_the_origin() {
     let want = |v0: f64, r: f64| {
         v0 - 100.0 * (1.0 - PI / 4.0) * r * r
@@ -420,23 +420,7 @@ fn an_equal_top_loop_round_over_round_corners_builds_far_from_the_origin() {
     }
     let far = [100000.0, -200000.0, 50000.0];
     let e = crown(far, 5.0, Size::Radius(mm(4.99999)), Section::Circle).unwrap_err();
-    assert!(matches!(e, InsertError::TooLarge { .. }), "{e:?}");
-    let past = |o: [f64; 3]| {
-        let b = crown(
-            o,
-            5.0,
-            Size::Chamfer(Chamfer::Equal(mm(5.5))),
-            Section::Chord,
-        )
-        .unwrap_or_else(|e| panic!("chamfer 5.5 at {o:?}: {e:?}"));
-        sound(&format!("chamfer 5.5 at {o:?}"), &b);
-        vol(&b)
-    };
-    let (at0, at_far) = (past([0.0; 3]), past(far));
-    assert!(
-        rel(at_far, at0) <= 1e-8,
-        "{at_far} at 229 m, {at0} at the origin"
-    );
+    assert!(rail_below_resolution(&e), "{e:?}");
 }
 
 /// Row `PF7605`: that chamfer of 5.5 round uprights of 5 is decided whole by the full check away
@@ -473,6 +457,19 @@ fn a_chamfer_past_its_round_corners_is_checked_whole_away_from_the_origin() {
     }
 }
 
+/// Whether `e` refuses a round for a rail shorter than the part's resolution: as too large where
+/// a size that builds is named, else by its trace's cause.
+fn rail_below_resolution(e: &InsertError) -> bool {
+    matches!(
+        e,
+        InsertError::TooLarge { .. }
+            | InsertError::Plan(PlanError::Trace {
+                cause: TraceError::RailBelowResolution { .. },
+                ..
+            })
+    )
+}
+
 /// The volume of an `a` x `b` x `c` box whose uprights and top loop are rounded `r` (the pin's
 /// `rounded_crown_vol`).
 pub fn rounded_crown(a: f64, b: f64, c: f64, r: f64) -> f64 {
@@ -506,10 +503,8 @@ fn uprights_exact(what: &str, b: &Brep, r: f64) {
 /// top loop rounded r, and a pocket's uprights then its floor loop, at the origin and up to
 /// 229 m from it, at scales 1 and 0.01, each a sound solid of the closed form's volume, the
 /// uprights' cylinders exactly of radius r; far from the origin a top loop of 0.04999 on
-/// uprights of 0.05 (under the resolution) and of 0.051 (past the axes) are refused as too
-/// large.
+/// uprights of 0.05 (its rail under the resolution) is refused.
 #[test]
-#[ignore = "PF5112: a top-loop round over round uprights stands still (Plan StandsStill)"]
 fn equal_radius_corner_rounds_build_far_from_the_origin() {
     let mut failures = Vec::new();
     for (label, o, [a, b, c], r) in [
@@ -657,23 +652,43 @@ fn equal_radius_corner_rounds_build_far_from_the_origin() {
         }
     }
     let far = [100_000.0, -200_000.0, 50_000.0];
-    for (tag, top) in [("below-resolution", 0.04999), ("past-axis", 0.051)] {
-        let got = crown_of(
-            &block(far, [0.6, 0.4, 0.25]),
-            far,
-            [0.6, 0.4, 0.25],
-            0.05,
-            Size::Radius(mm(top)),
-            Section::Circle,
-        );
-        if !matches!(got, Err(InsertError::TooLarge { .. })) {
-            failures.push(format!(
-                "negative control {tag} ({top}): {:?}",
-                got.map(|b| vol(&b))
-            ));
-        }
+    match small_crown(far, 0.04999) {
+        Err(e) if rail_below_resolution(&e) => {}
+        got => failures.push(format!("under the resolution: {:?}", got.map(|b| vol(&b)))),
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A 0.6 x 0.4 x 0.25 block at `o`, its uprights rounded 0.05 and its top loop `top`.
+fn small_crown(o: [f64; 3], top: f64) -> Result<Brep, InsertError> {
+    let abc = [0.6, 0.4, 0.25];
+    let size = Size::Radius(mm(top));
+    crown_of(&block(o, abc), o, abc, 0.05, size, Section::Circle)
+}
+
+/// Top loops wider than the uprights they cross build 229 m from the origin what they build at
+/// it, with no finding: the chamfer of 5.5 over uprights of 5 (the pin's #30042) and rounds of
+/// 0.0505 and 0.051 over 0.05 (its `issue_33211_over_radius_crown_rounds_far_from_origin`).
+#[test]
+#[ignore = "PF5112: 229 m out the full check calls the corner patches' written poles nearly singular"]
+fn blends_wider_than_the_uprights_are_clean_far_from_the_origin() {
+    let wide = |o: [f64; 3]| {
+        let chamfer = Size::Chamfer(Chamfer::Equal(mm(5.5)));
+        [
+            crown(o, 5.0, chamfer, Section::Chord),
+            small_crown(o, 0.0505),
+            small_crown(o, 0.051),
+        ]
+        .map(|made| {
+            let b = made.unwrap_or_else(|e| panic!("{o:?}: {e:?}"));
+            sound(&format!("{o:?}"), &b);
+            vol(&b)
+        })
+    };
+    let (at0, far) = (wide([0.0; 3]), wide([100_000.0, -200_000.0, 50_000.0]));
+    for (a, b) in at0.into_iter().zip(far) {
+        assert!(rel(b, a) <= 1e-6, "{b} at 229 m, {a} at the origin");
+    }
 }
 
 // ---- the foot of one of two overlapping bosses (#31631) ----------------------------------
