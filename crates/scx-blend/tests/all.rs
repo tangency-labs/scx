@@ -205,6 +205,7 @@ mod groove_tip;
 mod groove_tip_sphere_twin;
 mod groove_waist_rim_chamfer;
 mod hair_off_end;
+mod half_tee;
 mod half_width;
 mod held_every_station;
 mod hell_chamfer;
