@@ -594,7 +594,19 @@ fn a_rail_just_past_the_resolution_is_an_arc_at_any_distance_from_the_origin() {
 fn a_chord_ending_on_a_tangent_ruling_keeps_one_boundary() {
     let dx = 0.1_f64;
     let square = (144. + dx * (23. - dx)).sqrt() - 12.;
-    for dy in [0.1, square - 0.0045, square, square + 0.0045] {
+    // Across the boundary the rail on the inside of the bend
+    // is shorter. At the last inclination both rails of the
+    // continuation have distinct ends and the extra strip stays.
+    let clear = square - 0.018;
+    for dy in [
+        0.1,
+        square - 0.0045,
+        square,
+        square + 0.0045,
+        square - 0.007,
+        square - 0.012,
+        clear,
+    ] {
         let mut points = Vec::new();
         for z in [-9., 9.] {
             for (x, y) in [
@@ -639,7 +651,10 @@ fn a_chord_ending_on_a_tangent_ruling_keeps_one_boundary() {
             .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
             .unwrap();
         assert_eq!(cylinder.uses().count(), 4);
-        assert_eq!(h.faces().len(), r.faces().len() + 3);
+        assert_eq!(
+            h.faces().len(),
+            r.faces().len() + 3 + usize::from(dy == clear)
+        );
         assert!(vol(&h) < vol(&r));
     }
 }
