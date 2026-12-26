@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use scx_brep::op::Cx;
 use scx_curve::Curve;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::hash::FixedState;
 use scx_num::vector3d::Point3;
@@ -702,18 +702,23 @@ pub(crate) fn near(context: &Resolved) -> f64 {
 }
 
 /// Whether every composite curve that the curves `ids` are made of is there, and none is made of
-/// itself. Each is gone through once.
+/// itself. Each is gone through once, and `counted` with how many segments it has before that.
 ///
 /// # Errors
 ///
 /// The first fault, at the record that has it, within those it is reached through:
-/// [`EntityCause::Cycle`] for a curve made of itself.
-pub(crate) fn check(ex: &Exchange, ids: &[u64]) -> Result<(), P21Error> {
+/// [`EntityCause::Cycle`] for a curve made of itself, and that of `counted`.
+pub(crate) fn check(
+    ex: &Exchange,
+    ids: &[u64],
+    counted: &mut dyn FnMut(u64, usize) -> Result<(), P21Error>,
+) -> Result<(), P21Error> {
     fn walk(
         ex: &Exchange,
         id: u64,
         path: &mut Vec<u64>,
         done: &mut BTreeSet<u64>,
+        counted: &mut dyn FnMut(u64, usize) -> Result<(), P21Error>,
     ) -> Result<(), P21Error> {
         if path.contains(&id) {
             return Err(P21Error::entity(id, EntityCause::Cycle));
@@ -726,10 +731,11 @@ pub(crate) fn check(ex: &Exchange, ids: &[u64]) -> Result<(), P21Error> {
             if path.len() >= MAX_DEPTH {
                 return Err(wrong(e, id, DEEP));
             }
+            counted(id, p.get(1).and_then(Param::as_list).map_or(0, <[_]>::len))?;
             path.push(id);
             for segment in refs(id, p, 1)? {
                 parent_of(ex, segment)
-                    .and_then(|(_, parent)| walk(ex, parent, path, done))
+                    .and_then(|(_, parent)| walk(ex, parent, path, done, counted))
                     .map_err(|e| e.within(id))?;
             }
             path.pop();
@@ -739,7 +745,7 @@ pub(crate) fn check(ex: &Exchange, ids: &[u64]) -> Result<(), P21Error> {
     }
     let (mut path, mut done) = (Vec::new(), BTreeSet::new());
     ids.iter()
-        .try_for_each(|&id| walk(ex, id, &mut path, &mut done))
+        .try_for_each(|&id| walk(ex, id, &mut path, &mut done, counted))
 }
 
 /// A curve, an edge or a `POLY_LOOP` that bounds an area.
@@ -810,31 +816,36 @@ fn bounding(
     Ok(out)
 }
 
-/// `piece` between each two of its knots, where a region's segments end: a polyline is a piece of many
-/// lines, and can come back to one point as often as those do.
-pub(crate) fn between_knots(piece: &CurvePiece) -> Vec<CurvePiece> {
-    let Curve::Nurbs(n) = &piece.curve else {
-        return vec![piece.clone()];
-    };
+/// The ranges of `piece` between each two of its knots, where a region's segments end: a polyline is a
+/// piece of many lines, and can come back to one point as often as those do. None is made before it is
+/// asked for: many pieces may be of one long polyline.
+pub(crate) fn between_knots(piece: &CurvePiece) -> impl Iterator<Item = Extent1d> + '_ {
     let (start, end) = (piece.range.min(), piece.range.max());
-    let inner = n.knot_vector().breakpoints().map(|(u, _)| u);
-    let (mut out, mut from) = (Vec::new(), start);
-    for to in inner.filter(|&u| u > start && u < end).chain([end]) {
-        out.extend(Extent1d::new(from, to).map(|range| CurvePiece {
-            curve: piece.curve.clone(),
-            range,
-        }));
-        from = to;
-    }
-    out
+    let knots = match &piece.curve {
+        Curve::Nurbs(n) => Some(n.knot_vector().breakpoints_from(start)),
+        _ => None,
+    };
+    let inner = knots.into_iter().flatten().map(|(u, _)| u);
+    let inner = inner.skip_while(move |&u| u <= start);
+    let mut from = start;
+    let ends = inner.take_while(move |&u| u < end).chain([end]);
+    ends.filter_map(move |to| Extent1d::new(std::mem::replace(&mut from, to), to))
 }
 
-/// The most loops that `pieces` can make, in whatever order they stand and whichever way each runs,
-/// where ends within `zone` (mm) of one another meet: how many of them close one with those before.
-/// Loops that share no piece are no more than that, those through one point too.
+/// The most loops that pieces with those `ends` can make, in whatever order they stand and whichever
+/// way each runs, where ends within `zone` (mm) of one another meet: how many of them close one with
+/// those before. Loops that share no piece are no more than that, those through one point too.
 ///
 /// Ends a few zones apart may be told to meet, which gives no fewer loops.
-pub(crate) fn loops(pieces: &[CurvePiece], zone: f64) -> usize {
+///
+/// # Errors
+///
+/// [`BuildError::Cancelled`] where `stop` is set.
+pub(crate) fn loops(
+    ends: impl Iterator<Item = [Point3; 2]>,
+    zone: f64,
+    stop: &Stop,
+) -> Result<usize, BuildError> {
     /// The first cell that is joined with `at`.
     fn first(joined: &mut [usize], mut at: usize) -> usize {
         while let Some(&next) = joined.get(at)
@@ -886,12 +897,13 @@ pub(crate) fn loops(pieces: &[CurvePiece], zone: f64) -> usize {
         }
         own
     };
-    let ends: Vec<_> = pieces
-        .iter()
-        .map(|p| p.ends().map(|end| place(end, &mut joined)))
-        .collect();
-    let closes = ends.iter().filter(|[a, b]| !join(&mut joined, *a, *b));
-    closes.count()
+    let mut placed = Vec::new();
+    for ends in ends {
+        stop.check().map_err(|_| BuildError::Cancelled)?;
+        placed.push(ends.map(|end| place(end, &mut joined)));
+    }
+    let closes = placed.iter().filter(|[a, b]| !join(&mut joined, *a, *b));
+    Ok(closes.count())
 }
 
 /// The point (entity id) of a `VERTEX_POINT`.

@@ -51,9 +51,10 @@ pub const MAX_TREE_DEPTH: usize = 1_000;
 /// Most work of the operations and copies of one tree together, in the units of [`Budget`], where the caller's
 /// budget leaves as much. 5,000 holes drilled one after another take half of it.
 pub const MAX_TREE_WORK: u64 = 200_000_000;
-/// Most nodes of a file's trees that are read again for a further tree, after the first read of
-/// each; with the faces of a shell and the curves and edges round an area that are listed again for
-/// a further solid, of the same tree too.
+/// Most nodes of a file's trees that are read again for a further tree, after the first read of each;
+/// with what the lists that solids are made of have, each time after the first that one is read, in the
+/// same tree too ([`Count::list`]). So a file's trees hold no more than so many entries that it does not
+/// have itself.
 const MAX_AGAIN: usize = 1_000_000;
 
 /// The nodes of a tree, each after those it is made of: the last is the solid.
@@ -111,33 +112,42 @@ impl What {
 #[derive(Default)]
 pub(crate) struct Met {
     nodes: BTreeSet<u64>,
-    /// The shells and the areas that solids were made of.
+    /// The lists that solids were made of, by the entity that has each.
     lists: BTreeSet<u64>,
     again: usize,
 }
 
-impl Met {
-    /// Counts the node `#id` of the solid `#of`, before it is read.
-    fn count(&mut self, id: u64, of: u64) -> Result<(), P21Error> {
-        let first = self.nodes.insert(id);
-        self.add(usize::from(!first), of)
+/// What is read for the tree of one solid, counted with that of those before.
+pub(super) struct Count<'a> {
+    met: &'a mut Met,
+    /// The solid.
+    of: u64,
+}
+
+impl Count<'_> {
+    /// Counts the node `#id`, before it is read.
+    fn node(&mut self, id: u64) -> Result<(), P21Error> {
+        let first = self.met.nodes.insert(id);
+        self.add(usize::from(!first))
     }
 
-    /// Counts the shell or the area `#id`, which a node of the solid `#of` holds `length` entries of.
-    fn hold(&mut self, id: u64, length: usize, of: u64) -> Result<(), P21Error> {
-        let first = self.lists.insert(id);
-        self.add(if first { 0 } else { length }, of)
+    /// Counts the list of the entity `#id`, before its `length` entries are read: the bounds of a face,
+    /// the edges of a loop, the segments of a composite curve or the faces of a shell. The first time it
+    /// is no more than the file has. Two faces may list one loop, so it is not the area that is counted.
+    pub(super) fn list(&mut self, id: u64, length: usize) -> Result<(), P21Error> {
+        let first = self.met.lists.insert(id);
+        self.add(if first { 0 } else { length })
     }
 
-    /// Counts what was read `again` for the solid `#of`.
-    fn add(&mut self, again: usize, of: u64) -> Result<(), P21Error> {
+    /// Counts what is read `again`.
+    fn add(&mut self, again: usize) -> Result<(), P21Error> {
         if again == 0 {
             return Ok(());
         }
-        self.again = self.again.saturating_add(again);
-        if self.again > MAX_AGAIN {
-            let limit = MAX_AGAIN;
-            return Err(Limit::TooManyInstances { id: of, limit }.into());
+        self.met.again = self.met.again.saturating_add(again);
+        if self.met.again > MAX_AGAIN {
+            let (id, limit) = (self.of, MAX_AGAIN);
+            return Err(Limit::TooManyInstances { id, limit }.into());
         }
         Ok(())
     }
@@ -179,6 +189,7 @@ pub(super) fn read(
 
 fn nodes(ex: &Exchange, id: u64, context: &Resolved, met: &mut Met) -> Result<Tree, P21Error> {
     let mut reader = Reader::new(ex, context.units);
+    let mut count = Count { met, of: id };
     let mut tree = Tree { nodes: Vec::new() };
     // The place of each node, none while what it is made of is still read.
     let mut placed: BTreeMap<u64, Option<usize>> = BTreeMap::new();
@@ -214,11 +225,8 @@ fn nodes(ex: &Exchange, id: u64, context: &Resolved, met: &mut Met) -> Result<Tr
             }
             None => placed.insert(node, None),
         };
-        met.count(node, id)?;
-        let made = if let Some(shells) = shells(ex, node)? {
-            for shell in &shells {
-                met.hold(shell.entity, shell.faces.len(), id)?;
-            }
+        count.node(node)?;
+        let made = if let Some(shells) = shells(ex, node, &mut count)? {
             What::Shells(shells)
         } else {
             match reader.solid(node)? {
@@ -254,11 +262,15 @@ fn nodes(ex: &Exchange, id: u64, context: &Resolved, met: &mut Met) -> Result<Tr
                     continue;
                 }
                 solid => {
-                    let plan = super::planned(ex, node, &solid, &mut reader, context)?;
-                    if let Plan::Extruded(area, _) | Plan::Revolved(area, ..) = &plan {
-                        met.hold(area.entity, area.listed(), id)?;
-                    }
-                    What::Solid(plan)
+                    let count = &mut count;
+                    What::Solid(super::planned(
+                        ex,
+                        node,
+                        &solid,
+                        &mut reader,
+                        context,
+                        count,
+                    )?)
                 }
             }
         };
@@ -268,13 +280,24 @@ fn nodes(ex: &Exchange, id: u64, context: &Resolved, met: &mut Met) -> Result<Tr
     Ok(tree)
 }
 
-/// The shells of the solid `#id`, where it is one by its faces.
-fn shells(ex: &Exchange, id: u64) -> Result<Option<Vec<ShellPlan>>, P21Error> {
-    let name = ex.get(id).map_or("", |e| e.name());
+/// The shells of the solid `#id`, where it is one by its faces, each counted before one is read.
+fn shells(
+    ex: &Exchange,
+    id: u64,
+    count: &mut Count<'_>,
+) -> Result<Option<Vec<ShellPlan>>, P21Error> {
+    let e = ex.get(id);
+    let name = e.map_or("", |e| e.name());
     match body_kind(name) {
         Some(
             kind @ (BodyKind::ManifoldSolidBrep | BodyKind::BrepWithVoids | BodyKind::FacetedBrep),
-        ) => Ok(Some(skeleton::body(ex, id, kind, ClosedModels::Solids)?.1)),
+        ) => {
+            for (shell, faces) in e.into_iter().flat_map(|e| skeleton::listed(ex, e)) {
+                // And the shell itself.
+                count.list(shell, faces + 1)?;
+            }
+            Ok(Some(skeleton::body(ex, id, kind, ClosedModels::Solids)?.1))
+        }
         Some(BodyKind::ShellBasedSurfaceModel | BodyKind::FaceBasedSurfaceModel) => {
             let why = EntityCause::WrongType {
                 expected: "a solid or a BOOLEAN_RESULT",

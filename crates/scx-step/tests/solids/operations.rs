@@ -648,39 +648,100 @@ fn very_many_trees_of_the_same_nodes() {
     }
 }
 
-/// Solids of one tree that are swept from one large area are each read with all that bounds it: past
-/// a million curves and edges read again the tree is refused, before it holds them all. The area here
-/// has 1,000 edges, all one, and the first of its solids reads them for the first time.
+/// Solids of one tree that are made of one long list are each read with all of it, whatever lies
+/// between: past a million entries read again the tree is refused, before it holds them all. The list
+/// here has 1,000 entries, all one, and the first solid reads it for the first time.
 #[test]
-fn very_many_solids_of_one_area() {
-    const EDGES: usize = 1_000;
-    let edges = vec!["#74"; EDGES].join(",");
-    let area = format!(
-        "#70=FACE_SURFACE('',(#71),#72,.T.);\n#71=FACE_OUTER_BOUND('',#73,.T.);
-#72=PLANE('',#30);\n#73=EDGE_LOOP('',({edges}));\n#74=ORIENTED_EDGE('',*,*,#75,.T.);
-#75=EDGE_CURVE('',#76,#76,#77,.T.);\n#76=VERTEX_POINT('',#32);\n#77=CIRCLE('',#30,1.);\n"
-    );
-    let of = |solids: usize| {
-        let mut more = area.clone();
-        for k in 0..solids {
-            let (solid, sum) = (10_000 + k, 20_000 + k);
-            let before = if k == 0 { 51 } else { sum - 1 };
-            writeln!(more, "#{solid}=EXTRUDED_FACE_SOLID('',#70,#33,1.);").unwrap();
-            writeln!(
-                more,
-                "#{sum}=BOOLEAN_RESULT('',.UNION.,#{before},#{solid});"
-            )
-            .unwrap();
-        }
-        rooted(
-            &format!("BOOLEAN_RESULT('',.UNION.,#{},#52)", 19_999 + solids),
-            &more,
+fn very_many_solids_of_one_list() {
+    const LONG: usize = 1_000;
+    const AREA: &str = "#72=PLANE('',#30);
+#74=ORIENTED_EDGE('',*,*,#75,.T.);
+#75=EDGE_CURVE('',#76,#76,#77,.T.);\n#76=VERTEX_POINT('',#32);\n#77=CIRCLE('',#30,1.);\n";
+    let all = |id: u64| vec![format!("#{id}"); LONG].join(",");
+    let round = format!("{AREA}#73=EDGE_LOOP('',({}));\n", all(74));
+    let face = "#70=FACE_SURFACE('',(#71),#72,.T.);\n#71=FACE_OUTER_BOUND('',#73,.T.);\n";
+    type Solid = fn(usize) -> String;
+    let one: Solid = |id| format!("#{id}=EXTRUDED_FACE_SOLID('',#70,#33,1.);\n");
+    let own: Solid = |id| {
+        let (face, bound) = (id + 20_000, id + 30_000);
+        format!(
+            "#{id}=EXTRUDED_FACE_SOLID('',#{face},#33,1.);
+#{face}=FACE_SURFACE('',(#{bound}),#72,.T.);\n#{bound}=FACE_OUTER_BOUND('',#73,.T.);\n"
         )
     };
-    let most = 1 + 1_000_000 / EDGES;
-    let read = scx_step::read(&exchange(&of(most)), &ReadOptions::default()).unwrap();
-    assert!(read.skipped.is_empty(), "{:?}", read.skipped);
+    // What a further solid reads again: of a face that is read again too, its list of one bound.
+    for (what, records, solid, again) in [
+        ("one face", format!("{round}{face}"), one, LONG + 1),
+        ("one loop of many faces", round, own, LONG),
+    ] {
+        let of = |solids: usize| {
+            let mut more = records.clone();
+            for k in 0..solids {
+                let (id, sum) = (10_000 + k, 20_000 + k);
+                let before = if k == 0 { 51 } else { sum - 1 };
+                more += &solid(id);
+                writeln!(more, "#{sum}=BOOLEAN_RESULT('',.UNION.,#{before},#{id});").unwrap();
+            }
+            let last = 19_999 + solids;
+            rooted(&format!("BOOLEAN_RESULT('',.UNION.,#{last},#52)"), &more)
+        };
+        let most = 1 + 1_000_000 / again;
+        let read = scx_step::read(&exchange(&of(most)), &ReadOptions::default()).unwrap();
+        assert!(read.skipped.is_empty(), "{what}: {:?}", read.skipped);
+        assert_eq!(limit(fault(&of(most + 1))), too_many_again(), "{what}");
+    }
+}
+
+/// Why the solid #40 is refused that reads more again than a million entries.
+fn too_many_again() -> P21Error {
     let (id, limit) = (40, 1_000_000);
-    let many = P21Error::Exhausted(Limit::TooManyInstances { id, limit });
-    assert_eq!(fault(&of(most + 1)), many);
+    P21Error::Exhausted(Limit::TooManyInstances { id, limit })
+}
+
+/// The error under all that it was reached through.
+fn limit(mut why: P21Error) -> P21Error {
+    while let P21Error::Within { source, .. } = why {
+        why = *source;
+    }
+    why
+}
+
+/// So is one loop that a face lists many times, where two faces do: each by itself has no more edges
+/// than a face may have. And one shell that a solid lists as many voids, before a face of it is read:
+/// here there is none.
+#[test]
+fn very_many_times_one_list() {
+    let refs = |id: u64, times: usize| vec![format!("#{id}"); times].join(",");
+    let sum = "BOOLEAN_RESULT('',.UNION.,#42,#43)";
+    let faces = |times: usize| {
+        let mut more = format!(
+            "#72=PLANE('',#30);\n#73=EDGE_LOOP('',({}));\n#74=ORIENTED_EDGE('',*,*,#75,.T.);
+#75=EDGE_CURVE('',#76,#76,#77,.T.);\n#76=VERTEX_POINT('',#32);\n#77=CIRCLE('',#30,1.);
+#78=FACE_BOUND('',#73,.T.);\n",
+            refs(74, 1_000)
+        );
+        for (solid, face) in [(42, 70), (43, 71)] {
+            let bounds = refs(78, times);
+            writeln!(more, "#{solid}=EXTRUDED_FACE_SOLID('',#{face},#33,1.);").unwrap();
+            writeln!(more, "#{face}=FACE_SURFACE('',({bounds}),#72,.T.);").unwrap();
+        }
+        rooted(sum, &more)
+    };
+    // The first time of all is none again.
+    let read = scx_step::read(&exchange(&faces(500)), &ReadOptions::default()).unwrap();
+    assert!(read.skipped.is_empty(), "{:?}", read.skipped);
+    assert_eq!(limit(fault(&faces(999))), too_many_again());
+
+    let voids = |times: usize| {
+        let more = format!(
+            "#42=BREP_WITH_VOIDS('',#70,({}));\n#43=BLOCK('',#30,1.,1.,1.);
+#70=CLOSED_SHELL('',(#79));\n#71=ORIENTED_CLOSED_SHELL('',*,#72,.F.);
+#72=CLOSED_SHELL('',({}));\n",
+            refs(71, times),
+            refs(79, 999)
+        );
+        limit(fault(&rooted(sum, &more)))
+    };
+    assert_eq!(voids(1_001).name(), "missing");
+    assert_eq!(voids(1_002), too_many_again());
 }
