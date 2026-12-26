@@ -171117,7 +171117,9 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
 - **Route** (`scx_offset::blends::nets`, the pin's `picked_rounds` and `with_rounds_at_their_ends`): before anything moves,
   each asked net and each net beside an asked face is read by `scx_local::blend::identify`. One asked without both the
   faces it rolls on is made again at `r - d` on a convex edge, `r + d` in a concave one. The rounds that end on it come off
-  with it whatever their sizes and go back mitred. The side its centre is on is the way the net bends across its rail.
+  with it whatever their sizes and go back mitred. The side its centre is on is the way the net bends across its rail,
+  read at the middle of the round's own use of that rail: a net that folds back may pass through the rail twice. A set stop
+  or a spent allowance ends the read with that error.
 - **Beside a moved face** a chain of net rounds of one radius comes off and goes back whole. A round that ends on another
   size goes back alone where the other rolls on no moved face, as before.
 - **Before it, the end of a thread:** a round that `round_end::fixed_caps` keeps on a flat end that isn't asked (`PF4279`)
@@ -171143,7 +171145,7 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
   a round and moves as a face. A 4 x 4 wire at radius 20, its outer upper edge rounded 0.5, the round moved by 0.1 in Sample:
   1004.4406 for about 1002.891 (pitch 30, half a turn) and 2511.1545 for about 2507.355 (pitch 8, 1.25 turns), by the length
   of the round's own helix. The stored blend itself is refused there. Why `identify` turns the net down wasn't looked at.
-- **Still wrong, as before, and not only on nets:** a round one of whose faces is split in two, asked itself. A block
+- **Still wrong, as before, and not only on nets (`PF10106`):** a round one of whose faces is split in two, asked itself. A block
   40 x 30 x 20 with a round of 3 on a top edge, the lid in two faces across it: moved by 1 the plain cylinder and the net
   give 23997.595 for 23965.664, and by -1 the cylinder gives 23765.664 for 23862.655.
 - **Unsettled (`PF10091`), the same before and after:** where the helix runs through the rim, two asks give different volumes
@@ -171156,5 +171158,10 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
   face a net 645 of the 2,111 are still refused in Prove (1,819 before) and 180 in Sample (1,814), most of them by the blend
   on the moved edge (`KnotLine`, `Stalled`), two of these among the 67 that were wrong. With the rounds alone as nets 90 of
   2,072 are (1,508). Eleven moves of the varying round have no reference, nor has the rim's 8 mm round on a drum 7 mm high.
-- **Not from here:** a flat net wall grown twice can keep a patch 1e-14 wide at its old end. The check finds
-  `InternalPole` on it in 20 of the moves, 10 of them built on main too; the volumes are right.
+- **A wall beside a round that stays keeps its net:** the end wall between two opposite net rounds of 3 and 2 grew by a
+  strip 8.5e-7 mm wide when one of them came off, and the check read its control points as a pole (`InternalPole`), in 20 of
+  the moves, 10 of them on main too. The other round's end arc is tangent to the wall's side there, and its fitted pcurve
+  weaves over it by less than the fit's allowance. An edge the face had before, its curve and range unchanged, now asks for
+  no more of the net than it had (`scx_local::delete`'s `changed_uses`). The 20 are clean.
+- **Undecided with promotion off:** in 10 of the moves (8 in Sample, 2 in Prove) the check can't settle the two net rounds
+  against each other at their mitre (`SsiRefused`, `Stalled`). The volumes are right, and with promotion on all are clean.
