@@ -170828,8 +170828,8 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
 - Compared with main 27c3cbc410, 770 rows in Prove, and again in both modes with PF9673 and PF9703 on top (seven bores, one to four uprights, r 0.3 to 2.4, upright and turned): nothing main built is lost or changed; new are only the mirrored pairs at 5 and 10 degrees.
 - At 10 degrees on a turned part, 7 of 124 sizes from 1.3 to 1.9 are refused by name (the second Boolean misses a piece of its imprint, by rounding); none at 5 degrees.
 - Tests: scx-blend `waisted_bore_side.rs`, and `cone_wall` unit tests of the mirror's bound and of the caps' plane. sampled: none new. retries: none.
-- Left: the waist after sampled uprights (row PF9673), unlike tapers (the pin refuses, `trim_leaks`), chamfers, and an upright whose round covers
-  the bore's start line on the wall (row PF9920). One upright alone: row PF9703, below.
+- Left: the waist after sampled uprights (row PF9673), unlike tapers (the pin refuses, `trim_leaks`), chamfers.
+  One upright alone: row PF9703; an upright whose round covers the bore's start line on the wall: row PF9920, both below.
 
 ## PF9703 as built (2026-12-26)
 
@@ -170848,6 +170848,29 @@ One upright of a waisted bore alone, or the two upper ones, from the size whose 
 - Tests: `waisted_bore_side::a_lone_upright_past_the_side_ends_square_at_the_waist`,
   `waisted_bore_side::a_lone_upright_of_a_bore_widest_in_the_middle_is_refused`,
   `cone_wall::tests::a_rail_is_on_a_cap_by_their_distance_not_by_how_far_off_they_lie`.
+
+## PF9920 as built (2026-12-26): a bore's start line under a round on its upright
+
+A cube of 20 with a bore of 15 tapering 5 degrees each way: an upright was refused where the bore's start line (its cones' seam) lay
+on it or in the strip its round covers on the wall.
+
+- **Cause.** The region taken away (`region_writer`) asks each use's pcurve on the cone by itself, and each came back on its own copy of
+  the turn. The written loop then stood open by one whole period (`LoopOpenInUv`, gap 1).
+- **Now** (`region_writer::placed_loop`): a use that starts half a period or more from the end of the one before it is moved by whole
+  periods, given pcurves included. Nothing is turned and no blend is split. A loop that closes already keeps every pcurve as it came.
+  It holds for every region and sheet written there, on any surface with a period.
+- **192 bores** (four ways of making them, two heights, one half lifted by up to 3e-12, eight start lines, radius 2; seven picks each,
+  against main ab25196efe with PF9673 and PF9703): in Sample every pick is built. In Prove seven bodies keep refusals (16 picks, all with a
+  half lifted by -3e-12): their first Boolean passes and the second lacks a piece of the imprint (row PF9826).
+- **Other sizes** (waist radius 3 to 8.4, 2 to 10 degrees, radius 0.5 to 2, four start lines): each volume is the same at every start line, and
+  within 1e-5 of an independent quadrature. At 8.4 and 10 degrees the bore itself passes the cube's side, which the quadrature does not cover.
+- **Other walls** (cylinders, cones, balls and rings, upright and leaning, and nets of them): only cones gain, and no body main builds
+  is lost or changed.
+- Left, as on main: a ball of 9.5 cut into the front, its whole rim at radius 2, is refused with the start line at 180 degrees and built at
+  0, 3 and 90; a ball stored as nets is refused by name at some start lines.
+- sampled: none new. retries: none. slow-downs: two points a use of a region's loop.
+- Tests: `waisted_bore_side::a_bore_s_start_line_under_a_round_changes_nothing`,
+  `region_writer::tests::a_wall_over_its_seam_closes_as_anywhere_else`.
 
 ## PF9719 as built (2026-12-26): a round along a groove floor's end comes out on the ramp past it
 
