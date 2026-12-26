@@ -283,15 +283,89 @@ fn twin_nearer(a: &Support, b: &Support, fa: f64, ra: f64) -> bool {
 /// offsets its feet on the faces' curves have: there is one, it belongs to no feet nearer the edge
 /// ([`twin_nearer`]), and the straight section it is read back on holds the angle.
 pub(crate) fn offsets_hold_angle(wedge: f64, kappa: [f64; 2], distance: f64, angle: f64) -> bool {
+    angle + wedge < core::f64::consts::PI
+        && angle_twinned(wedge, kappa, distance, angle) == Some(false)
+}
+
+/// Whether the offsets of that chamfer belong to feet nearer the edge too; `None` where it has none.
+fn angle_twinned(wedge: f64, kappa: [f64; 2], distance: f64, angle: f64) -> Option<bool> {
     let asked = Asked::DistanceAngle { distance, angle };
     let Section::Fits {
         offsets: [ra, _], ..
     } = offsets(wedge, kappa, asked)
     else {
-        return false;
+        return None;
     };
     let [a, b] = supports(wedge, kappa);
-    angle + wedge < core::f64::consts::PI && !twin_nearer(&a, &b, distance, ra)
+    Some(twin_nearer(&a, &b, distance, ra))
+}
+
+/// Where the faces of `e` bend at its middle so that the chamfer of `size`, a distance along `along` and
+/// an angle, has no offsets of its own on their circles, a smaller distance that has, 0 where none is
+/// found; `None` where its offsets are its own. They belong to feet nearer the edge too, or fold, or
+/// the line meets nothing: built by offsets it is another size (row `PF9530`). The last two are left to
+/// the straight section where the section is exact, which names the pick ([`Exact::note`]).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn angle_folds(
+    body: &Brep,
+    e: EdgeId,
+    size: [f64; 2],
+    along: FaceId,
+    promotes: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, crate::InsertError> {
+    let [distance, angle] = size;
+    let Some((_, at)) = crate::insert::edge_ball(body, e, distance, budget, stop)? else {
+        return Ok(None);
+    };
+    let Ok(r) = &at.reading else {
+        return Ok(None);
+    };
+    let Ok(Some((_, [k0, k1]))) = bends_at(body, e, r) else {
+        return Ok(None);
+    };
+    let [b0, b1] = r.into;
+    let wedge = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
+    let kappa = if r.faces.last() == Some(&along) {
+        [k1, k0]
+    } else {
+        [k0, k1]
+    };
+    let twinned = angle_twinned(wedge, kappa, distance, angle);
+    let straight = kappa.iter().all(|k| k.abs() <= STRAIGHT);
+    if straight || twinned == Some(false) {
+        return Ok(None);
+    }
+    if twinned.is_none() {
+        let [f0, f1] = r.faces;
+        let surface = crate::angle_feet::surface;
+        if let (Some(s0), Some(s1)) = (
+            surface(body, f0, promotes, budget, stop)?,
+            surface(body, f1, promotes, budget, stop)?,
+        ) && scx_surface::blend::sections_exact([&s0, &s1], [r.p, r.p])
+        {
+            return Ok(None);
+        }
+    }
+    // as [`crate::angle_feet`] finds one: an estimate
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    for _ in 0..40 {
+        let mid = 0.5 * (lo + hi);
+        if angle_twinned(wedge, kappa, distance * mid, angle) == Some(false) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(Some(if lo > 1e-6 {
+        0.999 * lo * distance
+    } else {
+        0.0
+    }))
 }
 
 /// The arc length along `b` where the ray from `from` along the unit `dir` meets it first.

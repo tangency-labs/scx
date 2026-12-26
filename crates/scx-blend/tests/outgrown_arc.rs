@@ -13,7 +13,9 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
+use scx_blend::{
+    BlendAsk, Blended, Chamfer, InsertError, PlanError, Size, SizeError, TraceError, blend,
+};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -25,7 +27,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
@@ -91,10 +93,19 @@ fn taken(body: &Brep, edge: EdgeId, size: Size, proofs: Proofs) -> Result<f64, I
 
 /// The blend, its body a clean solid.
 fn blended(body: &Brep, edge: EdgeId, size: Size, proofs: Proofs) -> Result<Blended, InsertError> {
+    blended_by(body, edge, size, &Settings::new().with_proofs(proofs))
+}
+
+/// [`blended`] under `settings`.
+fn blended_by(
+    body: &Brep,
+    edge: EdgeId,
+    size: Size,
+    settings: &Settings,
+) -> Result<Blended, InsertError> {
     let doc = Document::default();
-    let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut cx = Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
     let section = match size {
         Size::Radius(_) => Section::Circle,
         _ => Section::Chord,
@@ -272,7 +283,17 @@ fn a_size_named_builds_and_is_not_said_to_be_the_largest() {
 
 /// The chamfer of `distance` at `degrees` measured on the face of `edge` through `on`.
 fn angled(body: &Brep, edge: EdgeId, on: [f64; 2], distance: f64, degrees: f64) -> Size {
-    let p = Point3::new(on[0], on[1], 0.5 * H);
+    angled_at(
+        body,
+        edge,
+        Point3::new(on[0], on[1], 0.5 * H),
+        distance,
+        degrees,
+    )
+}
+
+/// [`angled`] on the face through `p`.
+fn angled_at(body: &Brep, edge: EdgeId, p: Point3, distance: f64, degrees: f64) -> Size {
     let along = body
         .edge(edge)
         .unwrap()
@@ -448,5 +469,151 @@ fn distances_past_unequal_arcs_are_held_on_the_sides_beyond() {
                 );
             }
         }
+    }
+}
+
+/// The body between `outline`, in the plane `y = 0` with `x` across and `z` up, and `y = 10`, its
+/// outline's edge through `at` at `y = 0` rounded by 2.
+fn rounded_wall(outline: &[[f64; 2]], at: [f64; 2]) -> Brep {
+    let doc = Document::default();
+    let corners: Vec<Point2> = outline.iter().map(|p| Point2::new(p[0], p[1])).collect();
+    let next = corners.iter().cycle().skip(1);
+    let segments = corners.iter().zip(next).map(|(p, q)| Segment::line(*p, *q));
+    let region = Region::new(segments.collect(), vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let span = Span::new(mm(-H), mm(0.0));
+    let body = extrude(&region, &frame, span, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let q = Point3::new(at[0], 0.0, at[1]);
+    let edge = edge_through(&body, q);
+    blended(&body, edge, Size::Radius(mm(2.0)), Proofs::Prove)
+        .unwrap()
+        .done
+        .body
+}
+
+/// The edge of `body` with its middle nearest `q`.
+fn edge_through(body: &Brep, q: Point3) -> EdgeId {
+    let off = |e: &scx_brep::Edge| match e.shape() {
+        EdgeShape::Curve { curve, interval } => {
+            (curve.point(0.5 * (interval.min() + interval.max())) - q).length()
+        }
+        EdgeShape::Collapsed => f64::INFINITY,
+    };
+    let e = body
+        .edges()
+        .min_by(|a, b| off(a).total_cmp(&off(b)))
+        .unwrap();
+    assert!(off(&e) < 1e-6);
+    e.id()
+}
+
+/// A wall that turns smoothly onto a round whose section square to the edge is not the same all along
+/// it: the round's axis is `(x, 2, 1 + 0.001 x)`, a thousandth off the edge's direction, or the round
+/// ends at `x = 5` and the wall goes on up beside it. The foot on the wall's side is not as far from
+/// the edge at every station, so no two distances are 2 at 45 degrees, asked on either face: 1.848 is
+/// right at the middle of the first alone, 45.53 and 44.52 degrees at `x = -100` and `100`.
+#[test]
+fn an_angle_past_a_round_not_along_the_edge_is_not_held_by_one_section() {
+    let top = |x: f64| 1.0 + 0.001 * x + 2.0 * 1.000_001_f64.sqrt();
+    let leaning = [
+        [-110.0, 0.0],
+        [110.0, 0.0],
+        [110.0, top(110.0)],
+        [-110.0, top(-110.0)],
+    ];
+    let stepped = [
+        [-10.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 8.0],
+        [5.0, 8.0],
+        [5.0, 3.0],
+        [-10.0, 3.0],
+    ];
+    for (outline, at) in [
+        (leaning.as_slice(), [0.0, top(0.0)]),
+        (stepped.as_slice(), [-2.5, 3.0]),
+    ] {
+        let body = rounded_wall(outline, at);
+        let edge = edge_through(&body, Point3::ORIGIN);
+        for on in [[0.0, 1.0, 0.0], [0.0, 0.0, 0.5]] {
+            let on = Point3::new(on[0], on[1], on[2]);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let size = |d: f64| angled_at(&body, edge, on, d, 45.0);
+                match taken(&body, edge, size(2.0), proofs) {
+                    Err(InsertError::Plan(PlanError::Read {
+                        cause:
+                            TraceError::Size {
+                                cause: SizeError::AngleNotHeld { .. },
+                                ..
+                            },
+                        ..
+                    })) => {}
+                    // one the edge's own faces hold
+                    Err(InsertError::TooLarge { fits, .. }) => {
+                        assert!(fits > 0.0 && fits < 1.0, "{at:?} {on:?} {proofs:?}: {fits}");
+                        assert!(taken(&body, edge, size(fits), proofs).is_ok());
+                    }
+                    got => panic!("{at:?} {on:?} {proofs:?}: {got:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// Two walls of nets, geometry promotion off, that bend one way at a square corner, each round 2: the
+/// first towards the second, that one away. 1 at 20 degrees on the first is a chamfer on their circles
+/// but its offsets fold, and the one of the offsets on the walls' tangents, 3.2 in all for 0.89, was
+/// built with no word. It is refused with a size that builds, and 1 at 35, whose offsets are its own, takes what it takes of
+/// the analytic walls.
+#[test]
+fn an_angle_whose_offsets_fold_on_nets_is_refused() {
+    let q = Point2::new;
+    let (sn, c) = fmath::sin_cos(35.0_f64.to_radians());
+    let (low, left) = (2.0 * c - 2.0, 2.0 - 2.0 * c);
+    let body = upright_prism(vec![
+        Segment::arc(
+            q(-2.0 * c, 2.0 * sn),
+            q(left, 2.0 * sn),
+            q(0.0, 0.0),
+            Sense::Reversed,
+        ),
+        Segment::arc(
+            q(2.0 * sn, 2.0 * c),
+            q(0.0, 0.0),
+            q(2.0 * sn, low),
+            Sense::Forward,
+        ),
+        Segment::line(q(2.0 * sn, low), q(20.0, low)),
+        Segment::line(q(20.0, low), q(20.0, 20.0)),
+        Segment::line(q(20.0, 20.0), q(left, 20.0)),
+        Segment::line(q(left, 20.0), q(left, 2.0 * sn)),
+    ]);
+    let net = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let half = 17.5_f64.to_radians();
+    let on = [2.0 * (sn - fmath::sin(half)), 2.0 * (c - fmath::cos(half))];
+    let size = |body: &Brep, degrees| {
+        let edge = edge_on(body, |p| fmath::hypot(p.x, p.y) < 1e-6);
+        (edge, angled(body, edge, on, 1.0, degrees))
+    };
+    let (edge, at) = size(&body, 35.0);
+    let truth = taken(&body, edge, at, Proofs::Prove).unwrap();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(true);
+        let (edge, at) = size(&net, 35.0);
+        let out = blended_by(&net, edge, at, &settings).unwrap().done.body;
+        let got = vol(&net) - vol(&out);
+        assert!((got - truth).abs() < 1e-5, "{proofs:?}: {got}, not {truth}");
+        let (edge, at) = size(&net, 20.0);
+        let refused = blended_by(&net, edge, at, &settings);
+        let Err(InsertError::TooLarge { fits, .. }) = refused else {
+            panic!("{proofs:?}: {refused:?}");
+        };
+        assert!(fits > 0.0 && fits < 1.0, "{proofs:?}: {fits}");
+        let smaller = angled(&net, edge, on, fits, 20.0);
+        assert!(blended_by(&net, edge, smaller, &settings).is_ok());
     }
 }

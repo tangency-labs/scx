@@ -171119,13 +171119,21 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
   196.017048 along the floor and 130.723526 along the arc.
 - **Cause.** A side that rolls over was measured on the straight section at the edge's wedge (`chamfer_section::link`), so the offsets rolled on were
   those of another size.
-- **Cure.** `angle_feet::settled`, at the head of `blend_given`: where the section is exactly lines and circles, the same all along the edge
-  (`sections_exact`, for every face the feet cross), the second foot is as far from the edge at every station. It is found in closed form and
-  the chamfer is asked by its two distances, which row PF9405 holds on the faces beyond. A refusal's size is read back as the distance asked
-  and built at the angle before it is named. Where the section is not known to be exact and a side rolls over, the chamfer is refused
-  (`AngleNotHeld`): nothing holds it there (row PF5618).
+- **Cure.** `angle_feet::settled`, at the head of `blend_given`: where the section is lines and circles, the same all along the edge, the
+  second foot is as far from the edge at every station. It is found in closed form and the chamfer is asked by its two distances, which row
+  PF9405 holds on the faces beyond. A refusal's size is read back as the distance asked and built at the angle before it is named.
+- **The same all along the edge** (review 1315M) is told by one motion, a slide or a turn (`scx_surface::blend::SectionMotion`): it takes the
+  edge's two faces onto themselves and every face after them, not merely some family with one of the two. A cylinder that touches a plane
+  has exact sections with it whatever way its axis lies in it. The smooth edges crossed run under that motion as far as the edge does, and
+  no other smooth edge of the faces crossed comes between its ends (`Sides::steady`): a round that ends half way leaves a wall that goes on up.
+  Where a side's section leaves a face is solved on every edge of it (`Curve::property_zeros`); a touch, or an edge that ends on the plane,
+  leaves the side unknown. On any doubt the ask stays an angle, and where a side would roll it is refused (`AngleNotHeld`): nothing holds it
+  there (row PF5618).
 - **Also at feet on the edge's own faces** where those bend so that no pair of offsets is the chamfer asked (`offsets_hold_angle`): the straight
   section was built there, at another size, with a warning.
+- **Nets with promotion off** have no exact section. Built by offsets read on the faces' circles at the edge, an angle that has none of its own
+  there (they fold, they belong to nearer feet, or its line meets nothing) came out at another size with no word: 3.236598 for 0.886938, 1
+  at 20 degrees between two walls that bend one way, r 2. It is refused, with a smaller size (`chamfer_section::angle_folds`).
 - **PF9531.** `tangent_roll::decide` tried a chamfer of distances on the faces beyond by offsets read on the edge's own circles unless they belong to
   nearer feet. It now tries it by its distances wherever the exact section says a foot is past its face (`angle_feet::past_faces`).
 - **Two distances past an arc** were refused `NotAlong` when the first distance's face rolled over: `trace::run` renames the reading's faces to those

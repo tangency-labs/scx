@@ -1013,6 +1013,13 @@ fn spindle_kind(view: &SpindleView, p: Point3, n: Vec3) -> Option<(Kind, f64)> {
 /// (scx-blend's `chamfer_section`, row `PF2094`). Compared to rounding, as the classes are.
 #[must_use]
 pub fn sections_exact(surfaces: [&Surface; 2], points: [Point3; 2]) -> bool {
+    class_reads(surfaces, points).is_some_and(|(reads, tol)| {
+        line_class(&reads, tol).is_some() || circle_class(&reads, tol).is_some()
+    })
+}
+
+/// The two surfaces read near `points`, and the rounding at their scale.
+fn class_reads(surfaces: [&Surface; 2], points: [Point3; 2]) -> Option<([Read; 2], f64)> {
     let read = |s: &Surface, p: Point3| -> Option<Read> {
         let (kind, size) = kind(s)?;
         let foot = analytic_foot(s, p)?;
@@ -1026,15 +1033,76 @@ pub fn sections_exact(surfaces: [&Surface; 2], points: [Point3; 2]) -> bool {
     };
     let [s0, s1] = surfaces;
     let [p0, p1] = points;
-    let (Some(r0), Some(r1)) = (read(s0, p0), read(s1, p1)) else {
-        return false;
-    };
+    let (r0, r1) = (read(s0, p0)?, read(s1, p1)?);
     let scale = [r0.p, r1.p]
         .iter()
         .map(|p| p.max_dimension())
         .fold(r0.size + r1.size, f64::max);
-    let (reads, tol) = ([r0, r1], ROUNDING * scale);
-    line_class(&reads, tol).is_some() || circle_class(&reads, tol).is_some()
+    Some(([r0, r1], ROUNDING * scale))
+}
+
+/// The motion a pair of supports' sections are the same under ([`sections_exact`]): both surfaces are
+/// taken onto themselves by it, so every plane it carries cuts them in the same lines and circles.
+/// A third surface belongs to that section only where the *same* motion takes it onto itself too:
+/// exact with either of the two alone, it may be so under another ([`Self::holds`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SectionMotion {
+    /// Sliding along the unit direction.
+    Along(Vec3),
+    /// Turning about the line through a point along the unit direction.
+    About(Point3, Vec3),
+}
+
+impl SectionMotion {
+    /// The motion of the sections of `surfaces` read near `points`; `None` where they are not known
+    /// to be exact ([`sections_exact`] is `false`).
+    #[must_use]
+    pub fn of(surfaces: [&Surface; 2], points: [Point3; 2]) -> Option<Self> {
+        let (reads, tol) = class_reads(surfaces, points)?;
+        line_class(&reads, tol)
+            .map(|(m, _)| Self::Along(m.e))
+            .or_else(|| circle_class(&reads, tol).map(|(m, _)| Self::About(m.o, m.a)))
+    }
+
+    /// Whether the motion takes `surface` onto itself, to rounding at the scale of `near`, a point
+    /// by it.
+    #[must_use]
+    pub fn holds(&self, surface: &Surface, near: Point3) -> bool {
+        let Some((kind, size)) = kind(surface) else {
+            return false;
+        };
+        match (*self, kind) {
+            (Self::Along(e), Kind::Plane { n }) => n.dot(e).abs() <= ROUNDING,
+            (
+                Self::Along(e),
+                Kind::Axial {
+                    a,
+                    shape: Axial::Cylinder { .. },
+                    ..
+                },
+            ) => parallel(a, e),
+            (Self::Along(_), _) => false,
+            (Self::About(_, a), Kind::Plane { n }) => parallel(n, a),
+            (Self::About(o, a), Kind::Sphere { c, .. }) => {
+                off_line(c, o, a)
+                    <= ROUNDING * size.max(near.max_dimension()).max(o.max_dimension())
+            }
+            (Self::About(o, a), Kind::Axial { o: o1, a: a1, .. }) => {
+                parallel(a1, a)
+                    && off_line(o1, o, a)
+                        <= ROUNDING * size.max(near.max_dimension()).max(o.max_dimension())
+            }
+        }
+    }
+
+    /// The direction it moves `p`; `None` on its axis.
+    #[must_use]
+    pub fn direction(&self, p: Point3) -> Option<Vec3> {
+        match *self {
+            Self::Along(e) => Some(e),
+            Self::About(o, a) => a.cross(p - o).normalized().map(|u| *u),
+        }
+    }
 }
 
 /// The one nearest point of `p` on an analytic surface, in closed form; `None` for a NURBS or
