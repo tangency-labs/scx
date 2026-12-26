@@ -170903,6 +170903,8 @@ or two asked in different sizes, stop at the slot (D161, D166, the coordinator's
   an edge (`geom_run_out`) and builds a faulted body at a foot. One blend has no end there.
 - **Free-form walls with promotion off** are refused by name (`BesideWhy::FreeForm`), as in slice 2:
   the filling's planes may not be read from them. Main builds the two ends there.
+  Not yet so for a floor that bulges up: as a spline it is not seen to be round, and the two ends
+  are left, as on main.
 - **How near is near** in `parted_picks`, `plan` and `plan_over` was a millionth of the whole body's
   size. A bite of radius 0.6 in a rim was refused (`RunsIntoUnpicked`) with a cube 1 km off, and the
   round past the ring's pocket with one 6 km off. All three now read it off the opening
