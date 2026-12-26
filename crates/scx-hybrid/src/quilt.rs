@@ -46,7 +46,7 @@ impl Quilt {
         self.bound
     }
     /// Bound the maximum height separation from the supplied graph
-    /// z = a + bx + cy + dxy in local coordinates [x,y,z] given by
+    /// `z = a + bx + cy + dxy` in local coordinates `[x, y, z]` given by
     /// [`Axis::cyclic_to_last`], over the full rectangle. This comparison
     /// does not establish that a given field represents that graph.
     ///

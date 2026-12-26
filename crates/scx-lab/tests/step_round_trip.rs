@@ -354,12 +354,14 @@ const TRIPS: &[Trip] = &[
     trip("six_edge_vertex/unblended", &[]),
     // The seams of a cone, a cylinder and a sphere.
     trip("acid_6_needle_ball/ball", &[]),
+    // The same ball beside a thin ring: two bodies in one file.
+    trip("acid_6_needle_ball/final", &[]),
     // A torus with its seam; two shells.
     trip("acid_1_half_torus/bare", &[]),
     // A cone's apex; ellipses.
     trip("variable_fillets/ratio_step_closed", &[]),
     // A sphere's pole.
-    trip("acid_10_grazing_union/joined", &[]),
+    trip("acid_10_grazing_union/final", &[]),
     // Three loops on a face.
     trip("acid_3_padded_block/pads_shell_rounds", &[]),
     // A hyperbola.

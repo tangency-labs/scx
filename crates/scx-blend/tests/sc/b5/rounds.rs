@@ -16,7 +16,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Segment, Sense};
 use scx_surface::Surface;
 
-use scx_blend::{BlendOptions, InsertError, TurnChoice};
+use scx_blend::{BlendOptions, GeomError, InsertError, TurnChoice};
 use scx_num::error::ErrorKind;
 
 use super::{
@@ -837,10 +837,16 @@ fn an_obtuse_far_mitre_past_a_swept_turn_is_read_on_its_extension() {
 /// the turn's, top polygon (0,0) (0.06,0) (0.06 - cos 15, sin 15) (.., -1) (0,-1), 1 tall,
 /// the edges at the origin rounded 0.05 and the far edge 0.02. `e`'s rail at the turn's
 /// section lies 0.033 beyond the far round's edge, so the crossing is behind the section:
-/// the signed reading says so (the unsigned one read 0.033 > 0.02 as before it). Every turn
-/// choice builds this body alike (10 faces, Full-clean); the pin refuses it (`NoRoom`).
+/// the signed reading says so (the unsigned one read 0.033 > 0.02 as before it).
+///
+/// The far edge ends at x = -0.05, where the turn's section begins tangent to the top. Up to there the
+/// top and the wall are whole, so the far round takes at least its plain section, `r² (1 - pi/4)`,
+/// over the edge's length `L`, less the section's moment about the wall, `r³ (5/6 - pi/4)`, by
+/// `tan 15` for the slant of the far end: 7.5962e-5. It is built so, or refused by name (row `PF9719`).
+/// The body this test held before stopped the round 0.041 short of the edge's end, on the
+/// turn's surface carried back over the top, and took 7.4424e-5. The pin refuses it (`NoRoom`).
 #[test]
-fn an_acute_far_mitre_behind_a_swept_turn_is_read_signed() {
+fn an_acute_far_round_behind_a_swept_turn_is_whole_or_refused() {
     let (c, s) = (
         fmath::cos(15f64.to_radians()),
         fmath::sin(15f64.to_radians()),
@@ -849,24 +855,39 @@ fn an_acute_far_mitre_behind_a_swept_turn_is_read_signed() {
     let pts = [[0.0, 0.0], [l, 0.0], [l - c, s], [l - c, -1.0], [0.0, -1.0]];
     let b = extrude_on(&super::plane_xy(), super::polygon(&pts), vec![], 0.0, 1.0);
     let mid = |a: [f64; 2], q: [f64; 2]| p3((a[0] + q[0]) / 2.0, (a[1] + q[1]) / 2.0, 1.0);
+    let r: f64 = 0.02;
     let asks = vec![
         round_ask(
             edges_at(&b, &[mid(pts[0], pts[1]), mid(pts[4], pts[0])]),
             0.05,
         ),
-        round_ask(edges_at(&b, &[mid(pts[1], pts[2])]), 0.02),
+        round_ask(edges_at(&b, &[mid(pts[1], pts[2])]), r),
     ];
-    let auto = crate::sc::b4::blend_turn(&b, &asks, TurnChoice::Auto)
-        .unwrap()
-        .done
-        .body;
-    let mitred = crate::sc::b4::blend_turn(&b, &asks, TurnChoice::Mitre)
-        .unwrap()
-        .done
-        .body;
-    full_clean(&auto, "acute");
-    assert_eq!(auto.faces().count(), 10);
-    assert_eq!(vol(&auto).to_bits(), vol(&mitred).to_bits());
+    let length = (c - l - 0.05) / c;
+    let least = r * r * ((1.0 - FRAC_PI_4) * length - r * (5.0 / 6.0 - FRAC_PI_4) * s / c);
+    for turn in [TurnChoice::Auto, TurnChoice::Mitre] {
+        let near = crate::sc::b4::blend_turn(&b, &asks[..1], turn)
+            .unwrap()
+            .done
+            .body;
+        match crate::sc::b4::blend_turn(&b, &asks, turn) {
+            Ok(made) => {
+                full_clean(&made.done.body, "acute");
+                let took = vol(&near) - vol(&made.done.body);
+                assert!(took >= least * (1.0 - 1e-6), "{turn:?}: {took} of {least}");
+            }
+            Err(e) => assert!(
+                matches!(
+                    e,
+                    InsertError::Geom {
+                        cause: GeomError::PastSideEdge { .. },
+                        ..
+                    }
+                ),
+                "{turn:?}: {e}"
+            ),
+        }
+    }
 }
 
 /// A round pin 10 tall, its section the circle of radius 0.5 held as four exact quarter

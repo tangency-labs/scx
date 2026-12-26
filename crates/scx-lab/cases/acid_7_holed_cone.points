@@ -1,5 +1,17 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc
+
+point final
+  note The full acid test, all 6 stages: holes, draft, the outline's rounds, the pocket and the shell, two solids (the outer wall and the pocket's lining). Derived volume 288338.055, allowance 0.55.
+  mode sample
+  param lean 18_deg
+  param nurbs off
+  param pocket yes
+  param rounds yes
+  param seams outside
+  param wall 2.0
+  pin {"area":290199.2360826853,"edges":118,"faces":46,"outcome":"valid","rank":4,"vertices":78,"volume":288338.0502076789}
+  expect match
 
 point rounds
   note The smallest body scx refused before PF7688: rounds along a rim the holes break through. Derived volume 202861.602, allowance 0.5 (the points where the rounds meet are left out).
@@ -26,20 +38,8 @@ point rounds_nurbs
   expect match
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 
-point rounds_pocket
-  note The acid test's stage 6: the same with the pocket, two solids (outer wall and the pocket's lining). Derived volume 288338.055, allowance 0.55.
-  mode sample
-  param lean 18_deg
-  param nurbs off
-  param pocket yes
-  param rounds yes
-  param seams outside
-  param wall 2.0
-  pin {"area":290199.2360826853,"edges":118,"faces":46,"outcome":"valid","rank":4,"vertices":78,"volume":288338.0502076789}
-  expect match
-
-point rounds_pocket_nurbs
-  note NURBS twin of rounds_pocket. With nurbs on: Both kernels build it. Of the body with nurbs off: The acid test's stage 6: the same with the pocket, two solids (outer wall and the pocket's lining). Derived volume 288338.055, allowance 0.55.
+point final_nurbs
+  note NURBS twin of final. With nurbs on: Both kernels build it. Of the body with nurbs off: The full acid test, all 6 stages. Derived volume 288338.055, allowance 0.55.
   mode sample
   param lean 18_deg
   param nurbs on

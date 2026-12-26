@@ -48,6 +48,7 @@
 
 mod beyond;
 pub mod blend;
+mod corner_stop;
 mod crevice;
 mod crossing;
 mod cut_open;

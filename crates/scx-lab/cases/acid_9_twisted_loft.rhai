@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-// Acid test 9, stage 5 (PF7689). The shape is from the CAD acid tests of
+// Acid test 9, stages 1 to 6 (PF7689, PF9590); the point `final` is the whole test. The shape is from the CAD acid tests of
 // github.com/theironchef/cad-acid-tests (Apache-2.0), made here again from its plain dimensions.
 //
 // The shape: a loft with straight rulings from a 40 by 40 square at z 0 to the same square turned
@@ -10,6 +10,7 @@
 //   sphere  the body cut to a sphere r 55 about (0, 0, 50), which takes the eight corners off.
 //   rounds  1 on every edge between the sphere and a wall (sixteen).
 //   shell   a wall of `wall` inside the faces, the top (z 100) open.
+//   halves  the shelled body cut by the upright plane x = y, both sides kept.
 //
 // Row PF7689 had two causes, the rounds and the bore. Each alone,
 // and both together, the shell builds now.
@@ -22,6 +23,7 @@
 //   loft + sphere + rounds        16281.168 +- 2     (refused before PF7689: the rounds)
 //   loft + bore + sphere          20912.214 +- 0.1   (refused before PF7689: the bore)
 //   all                           20897.399 +- 2     (refused before PF7689; the acid test's own stage 5)
+//   each of its halves            10448.700 +- 1     (half a turn about z takes one to the other)
 //
 // Truth of the loft's own rounds, no shell: 144379.028330 less 39.285987 for r 1 at either end
 // (154.850911 for r 2): the ball's path along each twisted wall, and the wall's section less the
@@ -34,6 +36,7 @@ let bore   = choice("bore", "no", ["no", "yes"]);
 let ball   = choice("ball", "no", ["yes", "no"]);
 let rounds = choice("rounds", "no", ["yes", "no"]);     // on the sphere's edges, so with it only
 let wall   = param("wall", 1.0, #{ min: 0.0, max: 3.0, unit: "mm" });   // 0: no shell
+let halves = choice("halves", "no", ["no", "yes"]);     // with a wall
 let top    = param("top", 0.0, #{ min: 0.0, max: 2.0, unit: "mm" });   // the loft's edges at z 100
 let bot    = param("bot", 0.0, #{ min: 0.0, max: 2.0, unit: "mm" });   // the loft's edges at z 0
 
@@ -95,8 +98,23 @@ if ball == "yes" && rounds == "yes" {
 if wall > 0.0 {
     // PF7836: scx refuses here with nurbs on and the bore or the rounds.
     out = shell(out, [[0.0, 22.0, 100.0]], wall);
-    expect(out, #{ check: "clean" });
+    let whole = bore == "yes" && ball == "yes" && rounds == "yes" && wall == 1.0 && top == 0.0 && bot == 0.0;
+    expect(out, if whole { #{ check: "clean", solids: 1, volume: [20897.399, 2.0] } } else { #{ check: "clean" } });
     show(out);
+    if halves == "yes" {
+        let s = sqrt(0.5);
+        let cut = sheet(frame([-60.0 * s, -60.0 * s, -10.0], [s, s, 0.0], [-s, s, 0.0]), line(120.0), 120.0);
+        let made = [];
+        // each side by a point in its wall, near a corner of the section at z 10
+        for at in [[-20.429, 17.655, 10.0], [20.429, -17.655, 10.0]] {
+            let part = split(out, cut, at);
+            expect(part, if whole { #{ check: "clean", solids: 1, volume: [10448.700, 1.0] } } else { #{ check: "clean", solids: 1 } });
+            made.push(part);
+        }
+        out = bodies(made);
+        expect(out, #{ check: "clean", solids: 2 });
+        show(out);
+    }
 }
 
 sweep("features", #{ bore: ["no", "yes"], ball: ["yes", "no"], rounds: ["yes", "no"] });
@@ -107,6 +125,7 @@ gate(#{ });
 gate(#{ ball: "yes", rounds: "yes" });
 gate(#{ bore: "yes", ball: "yes" });
 gate(#{ bore: "yes", ball: "yes", rounds: "yes" });
+gate(#{ bore: "yes", ball: "yes", rounds: "yes", halves: "yes" });
 gate(#{ ball: "yes" });
 gate(#{ bore: "yes", ball: "yes", rounds: "yes", wall: 0.0 });
 gate(#{ top: 1.0, bot: 1.0, wall: 0.0 });              // the loft's own rims (PF8142)

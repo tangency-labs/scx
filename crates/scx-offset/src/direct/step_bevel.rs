@@ -17,9 +17,9 @@ use scx_num::{
 };
 use scx_planar::{Region, Segment};
 
-const EPS: f64 = 128. * f64::EPSILON;
+pub(super) const EPS: f64 = 128. * f64::EPSILON;
 
-fn line(edge: Edge<'_>) -> bool {
+pub(super) fn line(edge: Edge<'_>) -> bool {
     matches!(
         edge.shape(),
         EdgeShape::Curve {
@@ -29,16 +29,19 @@ fn line(edge: Edge<'_>) -> bool {
     )
 }
 
-struct Strip {
-    frame: Frame,
-    span: scx_make::Span,
-    edges: Vec<Segment>,
-    old: [scx_brep::VertexId; 2],
-    local: [FaceId; 6],
-    bounds: [(Vec3, f64, f64); 3],
+/// The material between two places of a face.
+pub(super) struct Strip {
+    pub(super) frame: Frame,
+    pub(super) span: scx_make::Span,
+    pub(super) edges: Vec<Segment>,
+    pub(super) old: [scx_brep::VertexId; 2],
+    /// The faces it may touch.
+    pub(super) local: Vec<FaceId>,
+    /// Directions from the frame's origin, and its extent along each.
+    pub(super) bounds: [(Vec3, f64, f64); 3],
 }
 
-fn neighbour<'a>(b: &'a Brep, e: Edge<'_>, id: FaceId) -> Option<Face<'a>> {
+pub(super) fn neighbour<'a>(b: &'a Brep, e: Edge<'_>, id: FaceId) -> Option<Face<'a>> {
     if e.fins().len() != 2 {
         return None;
     }
@@ -260,7 +263,7 @@ fn plan(
     }
     // A quarter arc is monotone in both section coordinates. These
     // bounds enclose the entire strip, not only its straight rails.
-    let local = [
+    let local = vec![
         f.id(),
         wall.id(),
         post.id(),
@@ -335,7 +338,17 @@ fn clear(
             let Some(g) = b.face(id) else {
                 return Ok(false);
             };
+            // A curved face can bulge past its edges: its surface over its uv
+            // box, in the strip's own directions, tells it clear or not.
             if !matches!(g.surface(), Surface::Plane(_)) {
+                let apart = bounds.iter().any(|&(axis, a, b)| {
+                    let at = axis.dot(o.to_vec());
+                    scx_bodyq::face_range_along(g, axis)
+                        .is_ok_and(|r| r.lo - at > b + zone || r.hi - at < a - zone)
+                });
+                if apart {
+                    continue;
+                }
                 return Ok(false);
             }
             let mut range = [(f64::INFINITY, f64::NEG_INFINITY); 3];
@@ -391,13 +404,20 @@ pub(super) fn travel(
     // A declined search is still charged to the following route.
     // Keep an interrupted search distinct from a geometric miss.
     let mut interrupted = None;
-    let Some(strip) = plan(b, f, n, d, &mut || match tick(cx, &mut budget) {
+    let mut visit = || match tick(cx, &mut budget) {
         Ok(()) => Some(()),
         Err(e) => {
             interrupted = Some(e);
             None
         }
-    }) else {
+    };
+    // A bevel has four edges, the end of a blend three.
+    let found = if f.uses().count() == 3 {
+        super::blend_end::plan(b, f, n, d, &mut visit)
+    } else {
+        plan(b, f, n, d, &mut visit)
+    };
+    let Some(strip) = found else {
         return interrupted.map_or(Ok(None), Err);
     };
     if !clear(b, &strip, cx, &mut budget)? {

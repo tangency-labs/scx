@@ -48,6 +48,8 @@
 //! end.
 //! A cap that passes a whole conical band (a chamfer or a countersink)
 //! goes on along the cylinder behind it, short of its far rim (`rim`).
+//! The end of a blend round a cylinder, standing at the corner of a wall
+//! and moved along the blend, stops on the cylinder (`blend_end`).
 //! Other inputs go to the local operator.
 //!
 //! Changes are relative to the original body, including re-created faces.
@@ -75,6 +77,7 @@ use crate::breakthrough::Read;
 use crate::error::something_left;
 
 pub(crate) mod along;
+pub(crate) mod blend_end;
 mod end;
 mod feature;
 mod lip;

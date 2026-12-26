@@ -1,5 +1,20 @@
 points 1
-pin d917cbe37f
+pin 0b976da3bc
+
+point final
+  note The full acid test, all 6 stages: loft, bore, sphere, rounds, shell 1 from the top, then the cut in the plane x = y with both halves kept. Derived volume 20897.399, allowance 2 (the rounds' ends are left out); each half 10448.700. Both kernels are 0.92 under it. 76 faces on scx, 78 on solidcore.
+  mode sample
+  runs full
+  param ball yes
+  param bore yes
+  param bot 0.0
+  param halves yes
+  param nurbs off
+  param rounds yes
+  param top 0.0
+  param wall 1.0
+  pin {"area":43187.193076275806,"edges":211,"faces":78,"outcome":"valid","rank":4,"vertices":141,"volume":20896.480250213583}
+  expect match
 
 point ball_rounds
   note The smallest body the rounds had scx refuse before PF7689 (cause 1): no bore. Derived volume 16281.168, allowance 2 (the rounds' ends are left out).
@@ -7,11 +22,12 @@ point ball_rounds
   param ball yes
   param bore no
   param bot 0.0
+  param halves no
   param nurbs off
   param rounds yes
   param top 0.0
   param wall 1.0
-  pin {"area":32784.36553132542,"edges":121,"faces":43,"outcome":"valid","rank":4,"vertices":81,"volume":16280.200521686564}
+  pin {"area":32784.36553132542,"edges":121,"faces":43,"outcome":"valid","rank":4,"vertices":81,"volume":16280.200521686316}
   expect match
 
 point ball_rounds_nurbs
@@ -21,6 +37,7 @@ point ball_rounds_nurbs
   param ball yes
   param bore no
   param bot 0.0
+  param halves no
   param nurbs on
   param rounds yes
   param top 0.0
@@ -38,6 +55,7 @@ point bore_ball
   param ball yes
   param bore yes
   param bot 0.0
+  param halves no
   param nurbs off
   param rounds no
   param top 0.0
@@ -52,6 +70,7 @@ point bore_ball_nurbs
   param ball yes
   param bore yes
   param bot 0.0
+  param halves no
   param nurbs on
   param rounds no
   param top 0.0
@@ -68,11 +87,12 @@ point bore_ball_rounds
   param ball yes
   param bore yes
   param bot 0.0
+  param halves no
   param nurbs off
   param rounds yes
   param top 0.0
   param wall 1.0
-  pin {"area":42532.37289800683,"edges":151,"faces":56,"outcome":"valid","rank":4,"vertices":101,"volume":20896.480250213557}
+  pin {"area":42532.37289800685,"edges":151,"faces":56,"outcome":"valid","rank":4,"vertices":101,"volume":20896.480250213484}
   expect match
 
 point bore_ball_rounds_nurbs
@@ -82,6 +102,7 @@ point bore_ball_rounds_nurbs
   param ball yes
   param bore yes
   param bot 0.0
+  param halves no
   param nurbs on
   param rounds yes
   param top 0.0
@@ -99,6 +120,7 @@ point ball
   param ball yes
   param bore no
   param bot 0.0
+  param halves no
   param nurbs off
   param rounds no
   param top 0.0
@@ -112,6 +134,7 @@ point loft
   param ball no
   param bore no
   param bot 0.0
+  param halves no
   param nurbs off
   param rounds no
   param top 0.0
@@ -125,6 +148,7 @@ point bot
   param ball no
   param bore no
   param bot 1.0
+  param halves no
   param nurbs off
   param rounds no
   param top 0.0
@@ -138,11 +162,12 @@ point bot_shell
   param ball no
   param bore no
   param bot 1.0
+  param halves no
   param nurbs off
   param rounds no
   param top 0.0
   param wall 1.0
-  pin {"area":32660.704996159973,"edges":36,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":16250.4149091735}
+  pin {"area":32660.704996159973,"edges":36,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":16250.414909173485}
   expect match
 
 point rims
@@ -152,9 +177,10 @@ point rims
   param ball no
   param bore no
   param bot 1.0
+  param halves no
   param nurbs off
   param rounds no
   param top 1.0
   param wall 0.0
-  pin {"area":18299.309817067606,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":144300.45635326803}
+  pin {"area":18299.309817067606,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":144300.4563532681}
   expect match

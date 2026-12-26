@@ -143,6 +143,13 @@ a user would see). This holds also when the shape goes into the lab.
 shape): a shape a maintainer asks for or reports in the case browser, and a published acid test. It goes in
 also while it fails; the failing step then names its row.
 
+Each acid test has one point named `final`: the whole test, every stage at its published values, all its
+bodies. Its note begins "The full acid test" and gives the volume derived without a kernel. A stage that only
+an application can do (a joint, a driven motion) is named in the note as left out. While a stage fails, the
+point stays and names that stage's row; it is never shortened to pass. An earlier stage keeps its own point
+where the whole would hide a fault in it: volume and area are compared as a share of the whole, so a thin ring
+beside a large ball is held closely only by itself.
+
 **5. Points.** Each point shows something no other point of the lab shows. For each change of rule 2.2 take
 one point on either side of it, and the exact value only where a user would type it (a radius of
 half the wall). Add one NURBS twin per route, not per point. No sweeps of sizes as points, and no
