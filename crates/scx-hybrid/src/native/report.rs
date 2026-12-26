@@ -5,6 +5,67 @@ use super::{
     Aabb, BrepSolid, Budget, Entity, Error, FaceId, Interval, Length, NativeSolid, Point3, Stop,
 };
 
+use scx_brep::{Face, UseGeom};
+use scx_curve::{AngleAxis, Curve2};
+use scx_num::{
+    domain::{ParamDomain, UvDomain},
+    interval::Ivl,
+};
+use scx_nurbs_surface::ParamAxis;
+use scx_surface::Surface;
+
+fn contained(trim: &UseGeom, domain: UvDomain) -> bool {
+    [(ParamAxis::U, domain.u), (ParamAxis::V, domain.v)]
+        .into_iter()
+        .all(|(axis, range)| {
+            // A constant transverse coordinate at an end of a revolution
+            // need not pay for the angle line's interval widening.
+            if let UseGeom::Pcurve {
+                curve: Curve2::AngleLine(line),
+                ..
+            } = trim
+                && line.rate() == 0.
+                && matches!(
+                    (line.axis(), axis),
+                    (AngleAxis::U, ParamAxis::V) | (AngleAxis::V, ParamAxis::U)
+                )
+            {
+                return range.holds(line.other());
+            }
+            match range {
+                ParamDomain::Bounded(span) => {
+                    trim.stays(axis, span.min(), true) && trim.stays(axis, span.max(), false)
+                }
+                ParamDomain::AtLeast { from, .. } => trim.stays(axis, from, true),
+                ParamDomain::AtMost { to, .. } => trim.stays(axis, to, false),
+                ParamDomain::Periodic { .. } | ParamDomain::Unbounded => true,
+            }
+        })
+}
+
+// A trim may cross a bounded end between the samples used by finish.
+// The clipped UV box then misses part of the face. Neither a nearest
+// point nor the sign from region classification is reliable there.
+pub(super) fn covers_trim(face: Face<'_>) -> bool {
+    let support = face.surface();
+    if !matches!(support, Surface::Procedural(_) | Surface::Sphere(_)) {
+        return true;
+    }
+    // Even a meridian past a pole stays on the sphere. A box over
+    // one full turn and both poles already covers the whole support.
+    if matches!(support, Surface::Sphere(_))
+        && face.uv_box().is_some_and(|b| {
+            b.y_min() <= 0.
+                && b.y_max() >= 1.
+                && Ivl::from(b.x_max()).sub_ulp(Ivl::from(b.x_min())).lo >= 1.
+        })
+    {
+        return true;
+    }
+    let domain = support.domain();
+    face.uses().all(|u| contained(u.geom(), domain))
+}
+
 /// What prevented a numerical signed distance in this snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -48,6 +109,20 @@ pub(super) enum Estimate {
 }
 
 impl BrepSolid {
+    fn require_report_domains(
+        &self,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), Error> {
+        if !self.report_domains {
+            super::point(p.to_array())?;
+            scx_field::charge(budget, stop, 1)?;
+            return Err(Error::Unsupported);
+        }
+        Ok(())
+    }
+
     /// As [`Self::distance_at`], retaining a conservative signed range when
     /// the scalar is undecided. A positive lower bound certifies separation
     /// from this body. An interval spanning zero does not establish a sign.
@@ -58,13 +133,16 @@ impl BrepSolid {
     /// box and one per vertex use on an unresolved competing face.
     /// When a nearest competitor still leaves both signs possible, add
     /// one unit and the classification work described in [`Self::distance_bounds_at`].
-    /// Cancellation and exhaustion discard the report.
+    /// Cancellation and exhaustion discard the report. An unproved
+    /// procedural or sphere trim domain costs one unit and returns
+    /// [`Error::Unsupported`] before attempting a numerical result.
     pub fn distance_report_at(
         &self,
         p: Point3,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<DistanceReport, Error> {
+        self.require_report_domains(p, budget, stop)?;
         let limit = match self.estimate(p.to_array(), budget, stop) {
             Ok(Estimate::Value(d)) => {
                 stop.check().map_err(|_| Error::Cancelled)?;
@@ -91,6 +169,8 @@ impl BrepSolid {
     ///
     /// # Errors
     /// Invalid input, cancellation, exhausted work or kernel failure.
+    /// An unproved procedural or sphere trim domain costs one unit and
+    /// returns [`Error::Unsupported`].
     pub fn distance_bounds_at(
         &self,
         p: Point3,
@@ -98,6 +178,7 @@ impl BrepSolid {
         stop: &Stop,
     ) -> Result<Interval, Error> {
         super::point(p.to_array())?;
+        self.require_report_domains(p, budget, stop)?;
         self.point_range(p, None, budget, stop)
     }
 
