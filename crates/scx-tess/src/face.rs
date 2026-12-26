@@ -2582,8 +2582,9 @@ fn grid_face(
         if grid.ask().is_set() { &sized } else { &plain };
     // perf: a wall swept along a line is its two rims joined, with no point inside (the pin's
     // `grid::strip`), where the lattice is refined all over a narrow bump (PF7808).
+    let chart = grid.chart(surface);
     let bare = guides.is_none() && grid.creases.is_empty();
-    if !(bare && is_strip(s, surface, &grid.chart(), bound)) {
+    if !(bare && is_strip(s, surface, &chart, bound)) {
         grid.lattice(surface, s, budget)
             .map_err(|needed| crate::grid::too_many(face_index(id), needed, budget))?;
     }
@@ -2617,7 +2618,7 @@ fn grid_face(
         mesh,
         face,
         s,
-        &grid.chart(),
+        &chart,
         chord,
         bound,
         &side,

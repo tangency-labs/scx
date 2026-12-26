@@ -559,3 +559,52 @@ fn a_chamfer_round_each_meeting_curve_is_one_face() {
 fn a_chamfer_across_a_bores_seam_is_one_face() {
     eleven_faces(false);
 }
+
+/// The union of two crossing cylinders. Just to either side of equal radii the
+/// rounds pass through a narrow waist instead of ending at a tangency.
+#[test]
+fn rounded_junction_of_nearly_equal_cylinders_meshes() {
+    use scx_tess::{TessSpec, tessellate};
+
+    let mm = Length::from_mm;
+    let x = [1.0, 0.0, 0.0];
+    let y = [0.0, 1.0, 0.0];
+    let z = [0.0, 0.0, 1.0];
+    for rb in [24.999, 25.001] {
+        let body = in_mode(Proofs::Prove, |cx| {
+            let a = scx_make::cylinder(&frame([0.0, 0.0, -50.0], z, x), mm(25.0), mm(100.0), cx)
+                .unwrap()
+                .body;
+            let b = scx_make::cylinder(&frame([-50.0, 0.0, 0.0], x, y), mm(rb), mm(100.0), cx)
+                .unwrap()
+                .body;
+            let joint = boolean(&a, &b, BooleanOp::Union, cx).unwrap().body;
+            let ask = BlendAsk {
+                edges: between(&joint),
+                size: Size::Radius(mm(2.0)),
+                section: Section::Circle,
+            };
+            assert!(!ask.edges.is_empty());
+            scx_blend::blend(&joint, &[ask], cx).unwrap().done.body
+        });
+        let spec = TessSpec::new(mm(0.02), body.resolution())
+            .unwrap()
+            .with_angle(0.05)
+            .unwrap();
+        let mesh = tessellate(&body, &spec, &mut Budget::unlimited(), &Stop::new())
+            .unwrap_or_else(|e| panic!("radius {rb}: {e}"));
+        let covered = mesh.faces_with_triangles(body.face_slots());
+        for face in body.faces() {
+            assert!(covered[face.id().index()], "radius {rb}, {:?}", face.id());
+        }
+        assert_eq!(mesh.chord_bound.len(), body.faces().count());
+        for (face, bound) in &mesh.chord_bound {
+            assert!(bound.mm() <= 0.02, "radius {rb}, {face:?}: {bound:?}");
+        }
+        assert_eq!(mesh.normals.len(), mesh.triangles.len());
+        let limit = fmath::cos(0.05);
+        for &[a, b, c] in &mesh.normals {
+            assert!(a.dot(b).min(b.dot(c)).min(c.dot(a)) >= limit, "radius {rb}");
+        }
+    }
+}

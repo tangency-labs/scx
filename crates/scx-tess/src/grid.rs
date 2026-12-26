@@ -2798,12 +2798,60 @@ impl Grid {
             .map_or(1.0, |t| t.0)
     }
 
-    /// The plane the face is triangulated in: its mesh frame ([`Grid::mesh`]), or a sampled
-    /// lattice's, warped through its lines.
-    pub(crate) fn chart(&self) -> Chart {
-        self.lines
-            .as_deref()
-            .map_or(Chart::Scaled(self.mesh.0, self.mesh.1), |l| l.chart.clone())
+    /// A sampled lattice brings its own chart. Otherwise triangulate in the mesh frame,
+    /// adjusted along the spine where a round between cylinders narrows.
+    pub(crate) fn chart(&self, surface: &Surface) -> Chart {
+        if let Some(laid) = &self.lines {
+            return laid.chart.clone();
+        }
+        self.round_chart(surface)
+            .unwrap_or(Chart::Scaled(self.mesh.0, self.mesh.1))
+    }
+
+    /// Just off equal radii the rails come close twice around the joint (#702). One
+    /// scale across the round makes the rows look far apart there. The triangulation
+    /// joins points along the spine across the bend and inserting a centroid moves
+    /// the fold to the next row. Stretch the chart along the spine where the section
+    /// is narrow. The lattice and every bound still use the original parameters.
+    fn round_chart(&self, surface: &Surface) -> Option<Chart> {
+        use scx_surface::blend::{Section, Size};
+
+        if self.sampled || self.angle.is_none() {
+            return None;
+        }
+        let Surface::Procedural(p) = surface else {
+            return None;
+        };
+        let scx_surface::Definition::Blend(b) = p.definition() else {
+            return None;
+        };
+        let blend = b.base().blend();
+        let [a, b] = blend.supports();
+        let (Surface::Cylinder(x), Surface::Cylinder(y)) = (a.surface(), b.surface()) else {
+            return None;
+        };
+        if x.radius() == y.radius()
+            || blend.section() != Section::Circle
+            || !matches!(blend.size(), Size::Constant(_))
+        {
+            return None;
+        }
+
+        let (su, sv) = self.mesh;
+        let (lo, hi) = (self.lo.y, self.hi.y);
+        let mut lengths = Vec::with_capacity(self.us.len());
+        for w in self.us.windows(2) {
+            let [a, b] = *w else { return None };
+            let u = 0.5 * (a + b);
+            let across = surface.point(Point2::new(u, hi)) - surface.point(Point2::new(u, lo));
+            let speed = across.length() / (hi - lo);
+            // Along the spine the sag grows quadratically with the step. Where the
+            // distance between rows shrinks, shorten that step by the square root.
+            lengths.push((b - a) * su * sqrt((sv / speed).max(1.0)));
+        }
+        let u = Warp::of(self.us.clone(), &lengths, su)?;
+        let v = Warp::of(vec![lo, hi], &[(hi - lo) * sv], sv)?;
+        Some(Chart::Warped(Box::new([u, v])))
     }
 
     /// Whether the grid's bounds are sampled ([`Grid::sampled`], a display mesh only): its
