@@ -275,7 +275,7 @@ impl ArcLengthMap {
             Curve::Nurbs(n) => n.knots(),
             _ => &[],
         };
-        let ends = EdgeEnd::both(curve, [t0, t1], knots);
+        let ends = EdgeEnd::both(&source, [t0, t1], knots);
         let own = |t: f64| ends.iter().any(|e| e.from <= t && t <= e.to);
         let mut cuts: Vec<f64> = [a, t0, t1, b]
             .into_iter()
@@ -858,9 +858,11 @@ fn narrow(a: f64, b: f64) -> bool {
 
 /// An end of the edge, and the curve's knots from `from` to `to` about it that are that end: the
 /// length from each to the end is proved within what the table is held to anyway, [`TABLE_FIT`] of
-/// the edge's length. An edge cut off at a knot has the knot a rounding off its end, and a piece of
-/// the table from the one to the other would have derivatives past any bound: the rounding of its
-/// lengths is divided by its width once an order.
+/// the edge's length, and so is the length the table reads there instead, at the speed past the
+/// knot (a span that holds a share of the length in hardly any parameter may start at it). An edge
+/// cut off at a knot has the knot a rounding off its end, and a piece of the table from the one to
+/// the other would have derivatives past any bound: the rounding of its lengths is divided by its
+/// width once an order.
 #[derive(Debug, Clone, Copy)]
 struct EdgeEnd {
     at: f64,
@@ -870,16 +872,25 @@ struct EdgeEnd {
 
 impl EdgeEnd {
     /// The two ends of the edge over `[t0, t1]`, `knots` ascending.
-    fn both(curve: &Curve, [t0, t1]: [f64; 2], knots: &[f64]) -> [Self; 2] {
+    fn both(source: &Source<'_>, [t0, t1]: [f64; 2], knots: &[f64]) -> [Self; 2] {
+        let curve = source.0;
         // no longer than the edge: two chords of it
         let [p, m, q] = [t0, f64::midpoint(t0, t1), t1].map(|t| curve.point(t));
         let fit = TABLE_FIT * (1.0 + (m - p).length() + (q - m).length());
         [t0, t1].map(|at| {
             let is_end = |&t: &f64| {
-                let over = Ivl::new(t.min(at), t.max(at));
+                let (over, past) = if t < at {
+                    (Ivl::new(t, at), Approach::Below)
+                } else {
+                    (Ivl::new(at, t), Approach::Above)
+                };
                 let [d] = curve.enclose_derivs_continued::<1>(over).d;
                 let width = Ivl::from(over.hi) - Ivl::from(over.lo);
-                (d.dot(d).sqrt() * width).hi <= fit
+                let within = |speed: Ivl| (speed * width).hi <= fit;
+                within(d.dot(d).sqrt())
+                    && source
+                        .slopes(t, past)
+                        .is_some_and(|s| within(Ivl::from(s.ds)))
             };
             let (below, above) = knots.split_at(knots.partition_point(|&t| t < at));
             Self {
