@@ -308,3 +308,116 @@ fn an_invisibility_has_to_name_items_on_its_own_path() {
     assert_eq!(look.style_at(&b, item).unwrap().opacity, Some(0.25));
     assert!(look.invisible.is_empty());
 }
+
+/// Each placement's x, colour and visibility, by x.
+fn looks(ex: &Exchange) -> Vec<(f64, Option<[f64; 3]>, bool)> {
+    let imp = run(|cx| import(ex, &ReadOptions::default(), cx)).unwrap();
+    let tree = &imp.read.products;
+    let look = presentation(ex);
+    let mut out: Vec<_> = tree
+        .placed
+        .iter()
+        .map(|p| {
+            let here = path(tree, p.instance);
+            let x = p.world.placed().unwrap().apply(Point3::ORIGIN).x;
+            let colour = look.style_at(&here, p.body).map(|s| s.colour);
+            (x, colour, look.hidden_at(&here, p.body))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
+/// The text with `records` first in its data section.
+fn with_records(text: &str, records: &str) -> Exchange {
+    parse(&text.replacen("DATA;", &format!("DATA;\n{records}"), 1))
+        .unwrap()
+        .exchange
+}
+
+/// The block's layer is hidden. Painting B says nothing of whether B is seen, so both
+/// placements stay hidden, as they are with nothing painted.
+#[test]
+fn painting_a_placement_of_a_hidden_part_does_not_show_it() {
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let parts = pair(&body, &blue);
+    let file = |styles: Vec<OccurrenceStyle>, hide: bool| {
+        let opts = WriteOptions::default()
+            .without_validation()
+            .with_occurrence_styles(styles);
+        let text = save(&parts, 1, &opts);
+        let ex = parse(&text).unwrap().exchange;
+        let kind = "MANIFOLD_SOLID_BREP";
+        let item = ex.instances().find(|(_, e)| e.name() == kind).unwrap().0;
+        let records = format!(
+            "#9001=PRESENTATION_LAYER_ASSIGNMENT('Hidden parts','',(#{item}));\n\
+             #9002=INVISIBILITY((#9001));\n"
+        );
+        with_records(&text, if hide { &records } else { "" })
+    };
+    // The controls: nothing painted, and B hidden by its own record alone.
+    assert_eq!(
+        looks(&file(vec![], true)),
+        [(0.0, Some(BLUE), true), (80.0, Some(BLUE), true)]
+    );
+    let own = OccurrenceStyle {
+        hidden: true,
+        ..red(&[1])
+    };
+    assert_eq!(
+        looks(&file(vec![own], false)),
+        [(0.0, Some(BLUE), false), (80.0, Some(RED), true)]
+    );
+    assert_eq!(
+        looks(&file(vec![red(&[1])], true)),
+        [(0.0, Some(BLUE), true), (80.0, Some(RED), true)]
+    );
+}
+
+/// A `PRESENTATION_STYLE_BY_CONTEXT` whose context is the representation holding the block,
+/// or the presentation listing its styled item, names no placement: it is the block's own
+/// colour. One whose context is a placement stays with that placement.
+#[test]
+fn a_style_in_the_parts_own_context_is_the_parts_own() {
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let parts = pair(&body, &blue);
+    let text = save(&parts, 1, &WriteOptions::default().without_validation());
+    let ex = parse(&text).unwrap().exchange;
+    let all = |kind: &str| -> Vec<u64> {
+        let of = ex.instances().filter(|(_, e)| e.name() == kind);
+        of.map(|(id, _)| id).collect()
+    };
+    let item = all("MANIFOLD_SOLID_BREP")[0];
+    // The control: red in the context of the second placement.
+    let b = all("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION")[1];
+    let records = format!(
+        "#9001=DRAUGHTING_PRE_DEFINED_COLOUR('red');\n\
+         #9002=FILL_AREA_STYLE_COLOUR('',#9001);\n\
+         #9003=FILL_AREA_STYLE('',(#9002));\n\
+         #9004=SURFACE_STYLE_FILL_AREA(#9003);\n\
+         #9005=SURFACE_SIDE_STYLE('',(#9004));\n\
+         #9006=SURFACE_STYLE_USAGE(.BOTH.,#9005);\n\
+         #9007=PRESENTATION_STYLE_BY_CONTEXT((#9006),#{b});\n\
+         #9008=STYLED_ITEM('',(#9007),#{item});\n"
+    );
+    assert_eq!(
+        looks(&with_records(&text, &records)),
+        [(0.0, Some(BLUE), false), (80.0, Some(RED), false)]
+    );
+    let both = vec![(0.0, Some(BLUE), false), (80.0, Some(BLUE), false)];
+    let contexts = [
+        "ADVANCED_BREP_SHAPE_REPRESENTATION",
+        "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION",
+    ];
+    let got = contexts.map(|kind| {
+        let start = text.find("PRESENTATION_STYLE_ASSIGNMENT(").unwrap();
+        let end = start + text[start..].find(");").unwrap();
+        let old = &text[start..end];
+        let context = format!(",#{}", all(kind)[0]);
+        let new = old.replace("STYLE_ASSIGNMENT", "STYLE_BY_CONTEXT") + &context;
+        looks(&parse(&text.replacen(old, &new, 1)).unwrap().exchange)
+    });
+    assert_eq!(got, [both.clone(), both]);
+}
