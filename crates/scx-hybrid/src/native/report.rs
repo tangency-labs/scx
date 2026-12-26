@@ -231,11 +231,7 @@ impl BrepSolid {
                 lower = f64::INFINITY;
                 for b in boxes {
                     scx_field::charge(budget, stop, 1)?;
-                    let gap = b.separation_lower(p);
-                    lower = lower.min(gap);
-                    if gap < upper {
-                        upper = upper.min(b.radius_upper(p));
-                    }
+                    super::index::tighten(b, p, &mut lower, &mut upper);
                 }
             }
             // A stored rim vertex also belongs to the boundary. Its
