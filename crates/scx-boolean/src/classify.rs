@@ -294,13 +294,22 @@ fn classify_pieces(
                     Some(true) => theirs,
                     Some(false) => continue,
                     None => {
-                        let PointClass::On(Entity::Face(g)) = read
+                        match read
                             .class(other, q, budget, stop)
                             .map_err(|e| bodyq(e, side, p))?
-                        else {
-                            continue;
-                        };
-                        g
+                        {
+                            PointClass::On(Entity::Face(g)) => g,
+                            // On a seam of theirs, which has their region on both its sides: a
+                            // seam's place is the surface's, not the piece's (PF9820: the half
+                            // of a ball less the same ball cut a hair farther out, its middle on
+                            // the other's seam).
+                            PointClass::On(Entity::Edge(e))
+                                if seam_face(other, e) == Some(theirs) =>
+                            {
+                                theirs
+                            }
+                            _ => continue,
+                        }
                     }
                 };
                 let pair = match side {

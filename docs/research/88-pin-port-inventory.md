@@ -171107,3 +171107,9 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+## PF9820 as built (2026-12-26), slice 1: a pocket cut through the ball's centre
+- Was: a side and its round moved to the middle of a small ball pocket, or a lid edge rounded over half a ball, refused `Kept` with `Boolean(Classify)`.
+- A cut kept under a round is taken from it as its void, run out past its mouth by 64 zones (row PF7372). With the side through the ball's centre the run less the void is one ball cut twice, and there the piece's middle fell on the other ball's seam: `classify` read a piece of a coincident pair by a point on the other's face only. A seam has its face on both sides, so a point on it is on that face too. Only the very face the pair is about is taken, after the band's own check, and the sides are still read.
+- Tests: scx-boolean `ball_cut_twice.rs`, scx-blend `ball_under_round.rs`, scx-offset `run_reach.rs` (the row's move, 7871.575509). sampled: none new. retries: none. slow-downs: not measured.
+- Left to slice 2: a ball that touches the side, or stands past it by less than the run, still refused by name (`Mouth`).
