@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use scx_step::validation::{Found, Measured, Outcome, PartBodies, PartItem, compare};
 use scx_step::write::{Body, WriteOptions, write_bodies};
 
-use super::operations::faceted;
 use super::*;
 
 /// A block of 6 mm³ and 22 mm².
