@@ -5987,3 +5987,42 @@ fn a_long_cubic_starting_at_a_cylinder_break_keeps_its_span_budget() {
         "{stopped:?}"
     );
 }
+
+/// On the tangent line (7,y,1/8) the distance from the torus increases
+/// with y. All poles, and their offsets by the frame origin, are dyadic.
+#[test]
+fn a_polynomial_trim_keeps_its_torus_gap_far_from_the_origin() {
+    use scx_nurbs::KnotVector;
+    let y = 1. / 32.;
+    let radial = (49_f64 + y * y).sqrt() - 7.;
+    let expected = (radial * radial + 0.125 * 0.125).sqrt() - 0.125;
+    let width = 1e-8;
+    for off in [0., 1_048_576., -1_048_576.] {
+        let origin = Point3::new(off, -off, off);
+        let torus = Surface::Torus(
+            Torus::new(
+                frame_at(origin, Vec3::Z, Vec3::X),
+                mm(7.),
+                mm(0.125),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let k = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+        let poles = [0., y / 4., y / 2., y].map(|t| [off + 7., t - off, off + 0.125]);
+        let c = Curve::Nurbs(Arc::new(NurbsCurve::new(k, poles.to_vec(), None).unwrap()));
+        let gap = curve_surface_gap(
+            &c,
+            &over(0., 1.),
+            &torus,
+            Aim::Width(width),
+            &mut Budget::new(4096),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(
+            gap.lower() <= expected && gap.upper() >= expected && gap.width() <= width,
+            "{gap:?}"
+        );
+    }
+}

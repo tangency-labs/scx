@@ -2084,6 +2084,21 @@ pub fn curve_surface_gap_then(
         let a = met(first)?;
         return Ok((a, if carry_on(a) { Some(met(then)?) } else { None }));
     }
+    let local = if matches!(kind, Kind::Torus { .. }) {
+        relative_trim(curve, axes, budget, stop)?
+    } else {
+        None
+    };
+    let (curve, axes) = match &local {
+        Some(c) => (
+            c,
+            Axes {
+                o: Point3::new(0., 0., 0.),
+                ..axes
+            },
+        ),
+        None => (curve, axes),
+    };
     let about = About::new(kind, &axes);
     let src = Source::new(curve, kind, about);
     let alt = src
@@ -2091,6 +2106,48 @@ pub fn curve_surface_gap_then(
         .then_some(Source::Jet { curve, about });
     let field = ToSurface { src, alt, kind };
     staged(field, &cuts, (first, then, carry_on), 0.0, budget, stop)
+}
+
+/// In a polynomial B-spline the basis sums to one. Subtracting the
+/// surface origin from every pole gives exactly C(t) - O, derivatives
+/// unchanged, provided each subtraction is exact. This keeps the
+/// roundoff of a distant placement out of the jet of a torus trim.
+/// Rational curves have separate stored numerators and are left alone.
+fn relative_trim(
+    curve: &Curve,
+    axes: Axes,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Curve>, GapError> {
+    let Curve::Nurbs(net) = curve else {
+        return Ok(None);
+    };
+    let o = axes.o;
+    if net.is_rational() || o == Point3::new(0., 0., 0.) {
+        return Ok(None);
+    }
+    let undecided = |why| GapError::Undecided {
+        reached: Bracket {
+            lower: 0.,
+            upper: f64::INFINITY,
+        },
+        why,
+    };
+    let mut poles = Vec::new();
+    for &[x, y, z] in net.points() {
+        stop.check().map_err(|_| undecided(Short::Stopped))?;
+        budget
+            .charge(1)
+            .map_err(|e| undecided(Short::Exhausted(e)))?;
+        let (Some(u), Some(v), Some(w)) = (exact_sub(x, o.x), exact_sub(y, o.y), exact_sub(z, o.z))
+        else {
+            return Ok(None);
+        };
+        poles.push([u, v, w]);
+    }
+    Ok(NurbsCurve::new(net.knot_vector().clone(), poles, None)
+        .ok()
+        .map(|c| Curve::Nurbs(std::sync::Arc::new(c))))
 }
 
 /// The distances of `curve` from `surface` (the kind's whole surface) at the two ends of `over`, where
