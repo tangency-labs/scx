@@ -17,6 +17,7 @@ use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::fmath::{atan, cos, sin, tan};
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -75,7 +76,7 @@ fn block(lean: f64, pair: bool) -> Brep {
     let [x, y, z] = SIZE;
     let mids = [Point3::new(x / 2.0, 0.0, z), Point3::new(x, y / 2.0, z)];
     let profile = [[lean, 0.0], [y, 0.0], [y, z], [0.0, z]];
-    rounded(&profile, &mids[..1 + usize::from(pair)])
+    rounded(&profile, &mids[..=usize::from(pair)])
 }
 
 /// The face whose plane has the outward normal `n` and lies furthest along it.
@@ -145,17 +146,17 @@ fn close(v: f64, want: f64, what: &str) {
 /// top's front edge rounded at `front` and its right one at `right`: the integral of its level
 /// sections, `t` down from the top, each a rectangle.
 fn integral(size: [f64; 3], slope: f64, [front, right]: [f64; 2]) -> f64 {
-    let tilt = slope.atan();
+    let tilt = atan(slope);
     // how far in from the top's edge a round of radius `r` on a wall that tilt runs at `t`
     let inset = |r: f64, tilt: f64, t: f64| {
-        if t < r * (1.0 + tilt.sin()) {
-            r * tilt.tan() + r / tilt.cos() - (r * r - (r - t) * (r - t)).max(0.0).sqrt()
+        if t < r * (1.0 + sin(tilt)) {
+            r * tan(tilt) + r / cos(tilt) - (r * r - (r - t) * (r - t)).max(0.0).sqrt()
         } else {
-            t * tilt.tan()
+            t * tan(tilt)
         }
     };
     let area = |t: f64| (size[0] - inset(right, 0.0, t)) * (size[1] - inset(front, tilt, t));
-    let mut cuts = vec![0.0, front * (1.0 + tilt.sin()), right, size[2]];
+    let mut cuts = [0.0, front * (1.0 + sin(tilt)), right, size[2]];
     cuts.sort_by(f64::total_cmp);
     let mut sum = 0.0;
     for w in cuts.windows(2) {
