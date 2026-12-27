@@ -10718,6 +10718,28 @@ fn pair_places(
     Ok(Some(hits))
 }
 
+/// Check a section-compatible pair in distance order. A refused closure
+/// still tells `closure_moves` where its nearest pair would meet. Keep
+/// only that proposal while trying the others. If a pair fits, the
+/// ordinary path below records its moves instead.
+fn try_spokes(
+    work: &mut Work<'_, '_>,
+    spokes: &[(EdgeId, Curve)],
+    moved: BTreeMap<VertexId, Point3>,
+    prior: &BTreeMap<VertexId, Point3>,
+    before: usize,
+) -> Result<Option<Extended>, LocalError> {
+    let trial = extend(work, spokes, &moved, prior);
+    if let Some(seen) = &mut work.proposed {
+        if matches!(trial, Ok(Some(_))) {
+            seen.truncate(before);
+        } else if seen.len() == before {
+            seen.push(moved);
+        }
+    }
+    trial
+}
+
 /// Four runs closing to an edge between runs `t` and `t + 2`.
 fn meet_edge(
     work: &mut Work<'_, '_>,
@@ -10770,6 +10792,7 @@ fn meet_edge(
             .filter(|(_, pa, pb)| pa.distance(*pb) > tol)
             .collect();
         pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let before = work.proposed.as_ref().map_or(0, Vec::len);
         let mut held = None;
         for &(_, pa, pb) in &pairs {
             if piece_through(work, &found, &[(pa, tol), (pb, tol)])?.is_some() {
@@ -10780,7 +10803,7 @@ fn meet_edge(
                 if carried.is_empty() {
                     let moved =
                         BTreeMap::from([(ja[0], pa), (ja[1], pa), (jb[0], pb), (jb[1], pb)]);
-                    let Some(trimmed) = extend(work, spokes, &moved, prior)? else {
+                    let Some(trimmed) = try_spokes(work, spokes, moved, prior, before)? else {
                         continue;
                     };
                     prepared = Some(trimmed);

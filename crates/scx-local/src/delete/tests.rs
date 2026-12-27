@@ -2933,3 +2933,48 @@ fn an_old_edge_asks_for_no_more_of_a_net_and_counts_on_a_blend() {
         assert_eq!(left.iter().map(|l| l.uses.len()).sum::<usize>(), count);
     }
 }
+
+#[test]
+fn rejected_pairs_leave_only_the_nearest_proposal_until_a_spoke_fits() {
+    let doc = Document::default();
+    let body = block(&upright(), [1.; 3], doc);
+    let res = doc.resolution();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = planning(
+        &body,
+        (res, res.xsect().mm()),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    let edge = body.edges().next().unwrap();
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        unreachable!()
+    };
+    let spokes = [(edge.id(), curve.clone())];
+    let (a, b) = (edge.start(), edge.end());
+    let shift = |k| BTreeMap::from([(a.id(), a.point() + (b.point() - a.point()) * k)]);
+    let prior = BTreeMap::new();
+    let earlier = BTreeMap::from([(b.id(), b.point())]);
+    work.proposed = Some(vec![earlier.clone()]);
+    // Both positions leave the spoke no length or turn it back.
+    for k in [1., 2.] {
+        assert!(
+            super::try_spokes(&mut work, &spokes, shift(k), &prior, 1)
+                .unwrap()
+                .is_none()
+        );
+    }
+    let seen = work.proposed.as_ref().unwrap();
+    assert_eq!(seen, &[earlier.clone(), shift(1.)]);
+    assert_eq!(
+        super::unambiguous(seen, res.xsect().mm()).get(&a.id()),
+        Some(&b.point())
+    );
+    assert!(
+        super::try_spokes(&mut work, &spokes, shift(0.5), &prior, 1)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(work.proposed.unwrap(), [earlier]);
+}
