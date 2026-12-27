@@ -1154,12 +1154,7 @@ pub(crate) fn along(
         return Ok(None);
     }
     // x square to `B`, y along it.
-    let across = if b.dir.x.abs() < 0.9 {
-        Vec3::X
-    } else {
-        Vec3::Y
-    };
-    let x = b.dir.cross(across);
+    let x = b.dir.any_perp().as_vec();
     let frame = Frame::new(b.at, x.cross(b.dir), x).ok_or(SweepSolidError::Defect {
         why: "the section plane has no frame",
     })?;

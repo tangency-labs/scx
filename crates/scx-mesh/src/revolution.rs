@@ -571,14 +571,7 @@ fn circle3(points: &[Point3]) -> Option<(Point3, Vec3, f64)> {
     let (_, [normal, ..]) = matrix.compute_3x3_eigen_vectors().ok()?;
     let normal = normal.normalized()?.as_vec();
     // In-plane axes, then Kåsa's circle in them.
-    let u = normal
-        .cross(if normal.x.abs() < 0.9 {
-            Vec3::X
-        } else {
-            Vec3::Y
-        })
-        .normalized()?
-        .as_vec();
+    let u = normal.any_perp().as_vec();
     let v = normal.cross(u);
     let flat: Vec<(f64, f64, f64)> = points
         .iter()

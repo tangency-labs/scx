@@ -158,9 +158,9 @@ fn primitive_pipe_transport_is_continuous_near_the_z_y_negative_z_projection_sin
 #[test]
 fn pipe_transport_keeps_the_planar_limit_proper_without_changing_its_initial_seed() {
     let distance = |a: Vec3, b: Vec3| (a - b).length();
-    assert_eq!(perpendicular(Vec3::Z).unwrap(), Vec3::Y);
-    assert_eq!(perpendicular(Vec3::Y).unwrap(), -Vec3::Z);
-    assert_eq!(perpendicular(-Vec3::Z).unwrap(), -Vec3::Y);
+    assert_eq!(Vec3::Z.any_perp().as_vec(), Vec3::Y);
+    assert_eq!(Vec3::Y.any_perp().as_vec(), -Vec3::Z);
+    assert_eq!((-Vec3::Z).any_perp().as_vec(), -Vec3::Y);
     let a = unit(Vec3::Y + Vec3::Z).unwrap();
     let b = unit(Vec3::Y - Vec3::Z).unwrap();
     let first = transport(Vec3::Y, Vec3::Z, a).unwrap();

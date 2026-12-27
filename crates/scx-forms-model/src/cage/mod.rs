@@ -94,11 +94,6 @@ pub(crate) fn finite(v: Vec3) -> bool {
 /// `VecExt::normalized`, one implementation with [`crate::curves::segment_direction`]).
 pub(crate) use crate::segment_direction as unit;
 
-fn perpendicular(v: Vec3) -> Result<Vec3> {
-    let axis = if v.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
-    unit(v.cross(axis)).ok_or_else(|| bad("pipe frame"))
-}
-
 /// `a (1 - t) + b t`, coordinate by coordinate, as the pin rounds it.
 fn mix(a: Point3, b: Point3, t: f64) -> Point3 {
     (a.to_vec() * (1.0 - t) + b.to_vec() * t).to_point()
@@ -474,7 +469,7 @@ fn pipe(
     }
     let mut frames = Vec::new();
     let mut previous = *directions.first().ok_or_else(|| bad("empty pipe path"))?;
-    let mut u = perpendicular(previous)?;
+    let mut u = previous.any_perp().as_vec();
     for i in 0..path.len() {
         let tangent = match (
             i.checked_sub(1).and_then(|j| directions.get(j)),

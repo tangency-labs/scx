@@ -806,9 +806,7 @@ fn into_domain(uv: Point2, surface: &Surface, d: &Extent2d) -> Point2 {
 
 /// Two unit vectors across `d` (the pin's `orthonormal_basis`).
 fn across(d: Vec3) -> (Vec3, Vec3) {
-    let helper = if d.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
-    let e1 = d.cross(helper);
-    let e1 = e1 * (1.0 / e1.length());
+    let e1 = d.any_perp().as_vec();
     (e1, d.cross(e1))
 }
 

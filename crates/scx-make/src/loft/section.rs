@@ -723,19 +723,7 @@ pub(super) fn carried(axis: Vec3, from: Vec3, to: Vec3) -> Vec3 {
     let projected = turned - to * to.dot(turned);
     projected
         .normalized()
-        .map_or_else(|| any_square(to), |u| *u)
-}
-
-/// A unit vector square to the unit `n`.
-fn any_square(n: Vec3) -> Vec3 {
-    let other = if n.x.abs() < 0.9 {
-        Vec3::new(1.0, 0.0, 0.0)
-    } else {
-        Vec3::new(0.0, 1.0, 0.0)
-    };
-    n.cross(other)
-        .normalized()
-        .map_or(Vec3::new(1.0, 0.0, 0.0), |u| *u)
+        .map_or_else(|| to.any_perp().as_vec(), |u| *u)
 }
 
 /// Whether a section is one full circle.
