@@ -840,7 +840,7 @@ fn snap_collapsed(pts: &mut [[f64; 3]], p: usize, q: usize, near: f64) -> [bool;
 /// `c'_j = c_j n / (n - j)`): each coefficient times at most `n`, two roundings. `None` when
 /// the degree is zero or an edge coefficient is past its bound (the edge is no zero).
 fn divide(g: &Bounded, along_s: bool, far: bool) -> Option<Bounded> {
-    let src = if along_s { transpose(g)? } else { g.clone() };
+    let src = if along_s { g.transpose_uv() } else { g.clone() };
     let (du, dv) = src.f.degrees();
     if dv == 0 {
         return None;
@@ -865,7 +865,7 @@ fn divide(g: &Bounded, along_s: bool, far: bool) -> Option<Bounded> {
     let f = Bernstein2::new(du, dv - 1, out).ok()?;
     let err = up(n * src.err + gamma(2) * f.max_abs_coefficient());
     let q = Bounded { f, err };
-    if along_s { transpose(&q) } else { Some(q) }
+    Some(if along_s { q.transpose_uv() } else { q })
 }
 
 /// A knot vector of one span over its domain.
@@ -878,22 +878,6 @@ fn single_span(knots: &[f64], p: usize) -> bool {
 
 // ---------------------------------------------------------------------------------------
 // Small Bernstein tools.
-
-/// `b` with its parameters exchanged (no arithmetic).
-fn transpose(b: &Bounded) -> Option<Bounded> {
-    let (du, dv) = b.f.degrees();
-    let c = b.f.coefficients();
-    let mut out = Vec::with_capacity(c.len());
-    for j in 0..=dv {
-        for i in 0..=du {
-            out.push(*c.get(i * (dv + 1) + j)?);
-        }
-    }
-    Some(Bounded {
-        f: Bernstein2::new(dv, du, out).ok()?,
-        err: b.err,
-    })
-}
 
 /// How far a NURBS net may stand from the exact revolution of its meridian for its
 /// silhouette square to the axis to be the turned meridian, exactly (mm): the pin's chart of

@@ -142,7 +142,7 @@ use super::net::{Net, up};
 use super::pieces::boxes_apart;
 use super::zeros::{
     Chain, Open, at_first, casteljau_err, column, eval1, lerp, path_bend, range, restrict1,
-    strict_sign, transpose,
+    strict_sign,
 };
 use crate::error::SsiError;
 
@@ -462,7 +462,7 @@ pub(super) fn likely(g: &Bounded, wk: &Bounded, coincident: f64) -> bool {
             eval1(&c, 0.5 * (lo + hi)).abs() < cw
         })
     };
-    across(g) || transpose(g).is_some_and(|g| across(&g))
+    across(g) || across(&g.transpose_uv())
 }
 
 /// Whether every point `at` of the net side lies apart from all the field side's boxes the
@@ -753,7 +753,7 @@ fn rim_rise(uv: &Extent2d, q: &Sq, coincident: f64, exact: f64, m: &Margins<'_>)
         let g = if across_t {
             q.g.clone()
         } else {
-            transpose(&q.g)?
+            q.g.transpose_uv()
         };
         let (du, dv) = g.f.degrees();
         let eg = casteljau_err(&g, du + dv);
@@ -922,9 +922,7 @@ fn test(
     budget: &mut Budget,
 ) -> Result<Test, SsiError> {
     // Oriented: `u` along the floor, `d` across it (the second parameter).
-    let Some((g, wk)) = oriented(q, across_t) else {
-        return Ok(Test::No);
-    };
+    let (g, wk) = oriented(q, across_t);
     let gdd = g.deriv_v().deriv_v();
     let sigma = match strict_sign(&gdd) {
         Some(s) => f64::from(s),
@@ -1268,11 +1266,11 @@ fn square_box(along: [f64; 2], across: [f64; 2], across_t: bool) -> Option<Exten
 
 /// `q`'s field and weights oriented: `u` along a floor, `d` across it (the second parameter),
 /// exchanged when the floor runs across `s`.
-fn oriented(q: &Sq, across_t: bool) -> Option<(Bounded, Bounded)> {
+fn oriented(q: &Sq, across_t: bool) -> (Bounded, Bounded) {
     if across_t {
-        Some((q.g.clone(), q.wk.clone()))
+        (q.g.clone(), q.wk.clone())
     } else {
-        Some((transpose(&q.g)?, transpose(&q.wk)?))
+        (q.g.transpose_uv(), q.wk.transpose_uv())
     }
 }
 
@@ -1547,9 +1545,7 @@ fn contact(
     reach: Reach<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Test>, SsiError> {
-    let Some((g, wk)) = oriented(q, across_t) else {
-        return Ok(None);
-    };
+    let (g, wk) = oriented(q, across_t);
     let (du, dv) = g.f.degrees();
     if dv < 3 || m.res.is_nan() || m.res <= 0.0 {
         return Ok(None);

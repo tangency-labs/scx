@@ -702,22 +702,6 @@ pub(super) fn range(b: &Bounded) -> Ivl {
     )
 }
 
-/// `b` with its parameters exchanged (the error bound is unchanged: no arithmetic).
-pub(super) fn transpose(b: &Bounded) -> Option<Bounded> {
-    let (du, dv) = b.f.degrees();
-    let c = b.f.coefficients();
-    let mut out = Vec::with_capacity(c.len());
-    for j in 0..=dv {
-        for i in 0..=du {
-            out.push(*c.get(i * (dv + 1) + j)?);
-        }
-    }
-    Some(Bounded {
-        f: Bernstein2::new(dv, du, out).ok()?,
-        err: b.err,
-    })
-}
-
 /// The value at `t` of the 1D Bernstein polynomial `c` (de Casteljau). A vertex's bound
 /// relies on each level being one convex combination with at most three roundings
 /// (research 74 §53c).
@@ -832,7 +816,7 @@ fn quotient(g: &Bounded, k: usize) -> Option<(Vec<f64>, Bounded)> {
     let oriented = match k {
         0 | 1 => g,
         _ => {
-            turned = transpose(g)?;
+            turned = g.transpose_uv();
             &turned
         }
     };
@@ -910,11 +894,7 @@ fn in_square(h: Bounded, k: usize) -> Option<Bounded> {
     } else {
         h
     };
-    if k < 2 {
-        Some(inward)
-    } else {
-        transpose(&inward)
-    }
+    Some(if k < 2 { inward } else { inward.transpose_uv() })
 }
 
 /// `g` divided by the distance from its edge `k`, where `g` is zero along that edge to its
@@ -4373,7 +4353,7 @@ impl<R: Rules> Cell<'_, R> {
         let p = if over_s {
             q.g.clone()
         } else {
-            transpose(&q.g)?
+            q.g.transpose_uv()
         };
         let side = q.side() as f64 / SCALE;
         let origin = if over_s {
@@ -4464,12 +4444,9 @@ impl<R: Rules> Cell<'_, R> {
         let [s0, _, t0, _] = q.grid();
         let (s0, t0) = (s0 as f64 / SCALE, t0 as f64 / SCALE);
         let (p, origin) = if over_s {
-            (Some(q.g.clone()), [s0, t0])
+            (q.g.clone(), [s0, t0])
         } else {
-            (transpose(&q.g), [t0, s0])
-        };
-        let Some(p) = p else {
-            return f64::INFINITY;
+            (q.g.transpose_uv(), [t0, s0])
         };
         let Some(bend) = self.graph_bend(&p, over_s, side, origin) else {
             return f64::INFINITY;
