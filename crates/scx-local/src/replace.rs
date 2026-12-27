@@ -6907,7 +6907,44 @@ impl Work<'_, '_> {
                     same
                 }
             };
-            let turn = if let Some(same) = by_faces.or(round) {
+            // A tangent ruling becomes an ellipse when its wall leans. At
+            // the old contact meridian the tangent can point back along the
+            // ruling. Leave that meridian toward the other end,
+            // not along the rest of the ellipse through the opposite side.
+            let leaves_tip = || {
+                let [a, b] = faces.as_slice() else {
+                    return None;
+                };
+                if closed || old.as_line().is_none() || !matches!(&curve, Curve::Ellipse(_)) {
+                    return None;
+                }
+                let (c, round, wall) = match (self.surface(*a)?, self.surface(*b)?) {
+                    (Surface::Cylinder(c), Surface::Plane(_)) => (c, *a, *b),
+                    (Surface::Plane(_), Surface::Cylinder(c)) => (c, *b, *a),
+                    _ => return None,
+                };
+                let (Surface::Cylinder(_), Surface::Plane(p)) =
+                    (body.face(round)?.surface(), body.face(wall)?.surface())
+                else {
+                    return None;
+                };
+                let axis = c.frame().z().as_vec();
+                if axis
+                    .cross(old.point(old_ivl.max()) - old.point(old_ivl.min()))
+                    .length()
+                    > self.tol
+                {
+                    return None;
+                }
+                let across = *axis.cross(p.frame().z().as_vec()).normalized()?;
+                let [start, end] = [p0, p1].map(|p| (p - c.frame().origin()).dot(across));
+                let run = dir.dot(across);
+                (start.abs() <= self.tol
+                    && end.abs() > self.tol
+                    && run.abs() > SQUARE * dir.length())
+                .then_some(run * end > 0.)
+            };
+            let turn = if let Some(same) = by_faces.or(round).or_else(leaves_tip) {
                 !same
             } else if closed || cos.abs() > SQUARE || !cos.is_finite() {
                 dir.dot(old_dir) < 0.0

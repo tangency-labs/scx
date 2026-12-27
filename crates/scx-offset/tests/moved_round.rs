@@ -161,9 +161,13 @@ fn request(body: &Brep, c: &Case) -> Vec<(FaceId, Surface)> {
 fn builds(body: &Brep, plain: &Brep, case: &Case, cx: &mut Cx<'_>) {
     let mut with = request(plain, case);
     assert_eq!(with.len(), 1 + case.depth.iter().flatten().count());
+    check(body, case, &mut with, cx);
+}
+
+fn check(body: &Brep, case: &Case, with: &mut [(FaceId, Surface)], cx: &mut Cx<'_>) {
     for _ in 0..2 {
         with.reverse();
-        let done = replace_faces(body, &with, cx).unwrap_or_else(|e| panic!("{case:?}: {e:?}"));
+        let done = replace_faces(body, with, cx).unwrap_or_else(|e| panic!("{case:?}: {e:?}"));
         let check = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
         assert!(
             check.is_clean() && check.class == scx_check::Class::Solid,
@@ -220,6 +224,52 @@ fn a_wall_may_touch_the_moved_round_at_one_end() {
                 let depth = [Some(touch), other];
                 let by = [0.1, 0.1];
                 builds(&plain, &plain, &Case { shape, by, depth }, cx);
+            }
+        }
+    }
+}
+
+/// Shear the *result* along the axis by x += y * k + z * l. This
+/// leaves the cylinder and all standing side planes alone and preserves
+/// volume, so the same integral holds with both ends oblique.
+#[test]
+fn the_ends_may_lean_where_the_wall_touches_the_round() {
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    for shape in SHAPES {
+        let plain = body(shape, cx);
+        for [y, z] in [[0., -0.008], [0.02, -0.01], [0.01, 0.02]] {
+            for touch in [[0., 0.1], [0.5, 0.]] {
+                for other in [touch, [0.1, 0.1]] {
+                    let case = Case {
+                        shape,
+                        by: [0.1, 0.1],
+                        depth: [Some(touch), Some(other)],
+                    };
+                    let mut with = request(&plain, &case);
+                    for f in plain.faces() {
+                        if let Surface::Plane(p) = f.surface()
+                            && p.frame().z().as_vec().x.abs() > 0.99
+                        {
+                            with.push((f.id(), f.surface().clone()));
+                        }
+                    }
+                    // Plane points follow the shear, normals its inverse transpose.
+                    for (_, surface) in &mut with {
+                        if let Surface::Plane(p) = surface {
+                            let o = p.frame().origin();
+                            let n = p.frame().z().as_vec();
+                            let normal = n - (V::Y * y + V::Z * z) * n.x;
+                            let origin = o + V::X * (o.y * y + o.z * z);
+                            let axis = if normal.x.abs() > 0.9 { V::Y } else { V::X };
+                            *surface = Surface::Plane(Plane::new(
+                                Frame::new(origin, normal, axis).unwrap(),
+                            ));
+                        }
+                    }
+                    check(&plain, &case, &mut with, cx);
+                }
             }
         }
     }
