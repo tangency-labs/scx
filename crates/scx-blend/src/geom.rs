@@ -3999,17 +3999,14 @@ fn ready(
     let mut crests: [Option<usize>; 2] = [None; 2];
     // each crest's cap, measured as its rail crests
     let mut caps: [Option<CrestAt>; 2] = [None, None];
-    // only a round of fixed law, open and with no pole, builds a crest's cap: an exact
-    // round's ([`Ctx::on_round`]), or a held chamfer's net turned about its spine's axis (a
-    // ball pocket's rim, row PF1992 R2, ruled 1221zzOP (a)), whose every section is one
-    // meridian chord turned, so the crest is located along the meridian and axis
-    // ([`Ctx::on_shared`]); another net's, a pole's or a varying ball's end refuses one, so
-    // there the rail runs out as before, at its cost
+    // A crest needs an open, fixed-law section with no pole. On a net the
+    // section must be in the cap plane (see net_crest). A held chamfer
+    // of revolution can also have facing crests across seams (PF1992 R2).
     let revolves = held_revolution(blend, tol);
-    let crestable = (run.exact().is_some() || revolves)
-        && !law_varies(blend)
+    let open = !law_varies(blend)
         && !run.closes().iter().any(Option::is_some)
         && run.closed().and_then(|c| c.pole).is_none();
+    let crestable = open && (run.exact().is_some() || revolves);
     // an end whose rail crossed the end face's surface beyond the face (row TB16)
     let mut crossed_past = [false; 2];
     let mut mixed = [false; 2];
@@ -4122,7 +4119,16 @@ fn ready(
             });
             // a rail nearest its dipping edge short of it ends there, capped (row NG4); one
             // per end
-            let free = crestable && crests.get(end).is_some_and(Option::is_none);
+            let oblique = open
+                && !crestable
+                && matches!(crossed, Err(crate::runout::Missed::Crest(_)))
+                && crate::corner::bend_of(plan, e) == Some(crate::Bend::Convex)
+                && matches!(
+                    body.face(f).map(scx_brep::Face::surface),
+                    Some(Surface::Plane(_))
+                )
+                && rim_section(blend, k);
+            let free = (crestable || oblique) && crests.get(end).is_some_and(Option::is_none);
             // but where the rim runs on, asked, across an opening of several walls, the round
             // passes over them to its other side (row PF8692): a cap here would leave what
             // stands between the walls and the rail
@@ -4215,7 +4221,17 @@ fn ready(
                 else {
                     return Err(refused);
                 };
-                let curve = analytic_rail(run, s, over, tol).ok_or(refused)?;
+                // Only two rail points enter the crest construction. Use
+                // the traced foot itself on a non-circular rim.
+                let curve = if oblique {
+                    None
+                } else {
+                    Some(analytic_rail(run, s, over, tol).ok_or(refused)?)
+                };
+                let point = |t| match &curve {
+                    Some(c) => c.point(t),
+                    None => s.surface().point(s.rail().point(t)),
+                };
                 let fills = crate::corner::bend_of(plan, e) == Some(crate::Bend::Concave);
                 let on = CrestOn {
                     body,
@@ -4228,7 +4244,7 @@ fn ready(
                 // radius that fits where one does
                 let facing = faces_chain_end(body, plan, e, v, sk, f);
                 let cap =
-                    match crest_at(on, &curve, over, sk, end, v, f, k, (fills, facing), budget) {
+                    match crest_at(on, &point, over, sk, end, v, f, k, (fills, facing), budget) {
                         Err(refused @ GeomError::RunOut { .. }) => {
                             let at = (e, k, f, v);
                             Err(
@@ -4665,10 +4681,11 @@ fn ready(
             _ => None,
         }
     });
-    // a crest end with no exact rails (row NG4): no cap is built on a net, so the rail runs
-    // out as before, but on a held chamfer's net turned about its axis (row PF1992 R2)
+    // A crest requested on an exact round still requires its analytic
+    // rails. A crest planned on a net uses the net's own section below.
     if exact.is_none()
-        && !held_revolution(blend, tol)
+        && run.exact().is_some()
+        && !revolves
         && let Some(f) = ends.iter().find_map(|at| match at {
             EndAt::Crest(_, f, ..) => Some(*f),
             _ => None,
@@ -9221,12 +9238,9 @@ impl Ctx<'_> {
         })
     }
 
-    /// A crest end's section on a held chamfer's net turned about its axis (row PF1992 R2,
-    /// ruled 1221zzOP (a), [`held_revolution`]): the net's own section at rail `k`'s end, from
-    /// `T`, that rail's end on the net, to `D`, where the section crosses end face `f`'s
-    /// surface, nearest the `D` [`crest_at`] read on the meridian chord. The section is the
-    /// net's `u` line there, so its pcurve on the net is exact and the end face's cut on the
-    /// net meets it at `D`; `at` comes back with `T` and `D` read on the net.
+    /// Cut the net's own section at the crest, from the rail end T to
+    /// the crossing D nearest the one found on the ball or chord. The
+    /// section is the net's u line, so its pcurve on the net is exact.
     fn net_crest(
         &self,
         rails: &[FaceRail; 2],
@@ -9242,6 +9256,20 @@ impl Ctx<'_> {
         let o = rail.over();
         let t = if end == 0 { o.min() } else { o.max() };
         let whole = section(t, budget)?;
+        // A fitted section can drift off the ball's plane. Bound the
+        // whole section by its positive-weight control hull before
+        // using it to close a planar cap.
+        if self.blend.section() == Section::Circle {
+            let (Curve::Nurbs(row), Surface::Plane(plane)) = (whole.curve(), &at.plane) else {
+                return Err(refused);
+            };
+            let frame = plane.frame();
+            if !row.points().iter().all(|&[x, y, z]| {
+                frame.z().dot(Point3::new(x, y, z) - frame.origin()).abs() <= self.tol
+            }) {
+                return Err(refused);
+            }
+        }
         let tp = rail.end_point(end);
         let face = self.body.face(f).ok_or(refused)?;
         let fb = face.uv_box().ok_or(refused)?;
@@ -12861,11 +12889,8 @@ impl Ctx<'_> {
                         rib,
                     }
                 }
-                // a crest end on a closed-form run's revolution net (row PF1992 R2, ruled
-                // 1221zzOP (a)): the crest's section is the net's meridian section at the
-                // rail's end, a chord in its plane through the axis, so the cap is the
-                // round's ([`Ctx::round_crest`]) on the net's exact form, its rib from `D`
-                // to `T` the chord's piece, its cut the end face's on the net
+                // Use the fitted section for both the cap and the cut,
+                // including a partial section ending on the stop plane.
                 EndAt::Crest(vertex, f, k) => {
                     let general = GeomError::RibNeedsGeneral { edge: e, face: f };
                     let pre = pre.ok_or(GeomError::RunOut { edge: e, face: f })?;
@@ -13920,6 +13945,21 @@ fn within<'a>(
         }
     }
     Err(Off::Gap(lower))
+}
+
+/// A constant ball on an oblique rim still has a planar section at
+/// the crest of the plane-side rail. The rail itself need not be a
+/// circle. Keep the two original supports throughout this run.
+fn rim_section(blend: &Blend, k: usize) -> bool {
+    let sides = blend.supports();
+    blend.section() == Section::Circle
+        && matches!(blend.size(), scx_surface::blend::Size::Constant(_))
+        && matches!(sides.get(k).map(Support::surface), Some(Surface::Plane(_)))
+        && matches!(
+            sides.get(1 - k).map(Support::surface),
+            Some(Surface::Cylinder(_))
+        )
+        && sides.iter().all(|s| s.leads().is_empty())
 }
 
 /// Whether `blend` is a held chamfer turned about its spine's axis (row PF1992 R2, ruled
@@ -15408,13 +15448,13 @@ struct CrestOn<'a> {
     stop: &'a Stop,
 }
 
-/// A crest end's cap measured from rail `k`'s `curve` over `over` on support `sk`
+/// A crest end's cap measured from rail `k` evaluated by `point` over `over` on support `sk`
 /// ([`Ctx::round_crest`]): `T`, `Q`, `D`, the section's plane, and the refusals made
 /// in [`ready`], where the rail is found to crest, before the other rail runs on.
 #[allow(clippy::too_many_arguments)]
 fn crest_at(
     on: CrestOn<'_>,
-    curve: &Curve,
+    point: &dyn Fn(f64) -> Point3,
     over: Extent1d,
     sk: FaceId,
     end: usize,
@@ -15475,13 +15515,13 @@ fn crest_at(
         .station_from(t, [s0.rail().point(t), s1.rail().point(t)])
         .map_err(|cause| GeomError::Station { edge: e, cause })?;
     let (c, r) = (st.centre(), st.radius());
-    let tp = curve.point(t);
+    let tp = point(t);
     let far = *st.feet().get(1 - k).ok_or(refused)?;
     // in space alone: only the section from D, below, is the round's rib
     let (arc, arc_over) = arc_between(run.blend(), e, [tp, far], c, r)?;
     // the plane's normal, toward the round's inside along the rail, then its empty side
     let n = *(tp - c).cross(far - c).normalized().ok_or(refused)?;
-    let inside = curve.point(if end == 0 {
+    let inside = point(if end == 0 {
         o.min() + 0.01 * o.length()
     } else {
         o.max() - 0.01 * o.length()

@@ -334,6 +334,7 @@ mod nurbs_support;
 mod nurbs_twin_ends;
 mod nx1_overhang;
 mod nx1_side_edges;
+mod oblique_rim;
 mod octahedron_mitres;
 mod odd_edge;
 mod off_centre_rims;
