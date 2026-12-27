@@ -293,6 +293,8 @@ pub(super) fn slide(
     }
     let mut moving = caps.clone().copied().collect::<BTreeSet<_>>();
     let named = moving.len() != ids.len();
+    let mut cuts = BTreeSet::new();
+    let mut sides = BTreeMap::new();
     for id in caps {
         let Some(f) = b.face(*id) else {
             return Ok(None);
@@ -301,6 +303,16 @@ pub(super) fn slide(
             .uses()
             .flat_map(|u| u.edge().fins().map(|a| a.face))
             .collect::<BTreeSet<_>>();
+        if ids.len() == 1 && chamfers.is_empty() && matches!(request, Request::Motion(_)) {
+            for &other in &near {
+                let Some(g) = b.face(other) else {
+                    return Ok(None);
+                };
+                if hollow(g) {
+                    cuts.insert(other);
+                }
+            }
+        }
         for &other in &near {
             if moving.contains(&other) {
                 continue;
@@ -308,7 +320,7 @@ pub(super) fn slide(
             let Some(g) = b.face(other) else {
                 return Ok(None);
             };
-            if wall(g.surface(), n) {
+            if wall(g.surface(), n) || cuts.contains(&other) {
                 continue;
             }
             if chamfers.contains(&other) {
@@ -330,6 +342,18 @@ pub(super) fn slide(
                 if !near.contains(&member) || !rails.contains(id) || r.is_none() {
                     return Ok(None);
                 }
+                if !cuts.is_empty() {
+                    let Some(&side) = rails.iter().find(|f| *f != id) else {
+                        return Ok(None);
+                    };
+                    if rails.len() != 2
+                        || !matches!(b.face(side).map(scx_brep::Face::surface),
+                        Some(Surface::Plane(p)) if p.frame().z().as_vec().dot(n).abs() <= ANGLE)
+                    {
+                        return Ok(None);
+                    }
+                    sides.insert(member, side);
+                }
                 moving.insert(member);
             }
         }
@@ -340,10 +364,139 @@ pub(super) fn slide(
     if moving.len() == 1 && matches!(request, Request::Supports(_)) {
         return Ok(None);
     }
+    if !cuts.is_empty() {
+        let Some(targets) = carried_cut(b, f, &sides, &cuts, n * distance) else {
+            return Ok(None);
+        };
+        let picked = moving.into_iter().collect::<Vec<_>>();
+        return super::bare(b, &picked, Request::Supports(&targets), cx).map(Some);
+    }
     let Some(plan) = band(b, moving, n, distance) else {
         return Ok(None);
     };
     plan.apply(b, cx).map(Some)
+}
+
+// Removing the round may already be impossible at the start of a
+// return drag. Defer that particular refusal to the motion, which can
+// prove the actual cut and leave the sharp edge out of the construction.
+pub(super) fn may_carry(b: &Brep, ids: &[FaceId], e: &OffsetError) -> bool {
+    use scx_local::{DeleteRefusal, LocalError, LocalRefusal, NoClosure};
+    let [cap] = ids else {
+        return false;
+    };
+    let OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
+        DeleteRefusal::GapDoesNotClose {
+            faces,
+            why: NoClosure::NoMeet,
+        },
+    ))) = e
+    else {
+        return false;
+    };
+    let Some(top) = b.face(*cap) else {
+        return false;
+    };
+    if outward(top).is_none() {
+        return false;
+    }
+    let beside = |f: scx_brep::Face<'_>| {
+        f.uses()
+            .flat_map(|u| u.edge().fins().map(|fin| fin.face))
+            .collect::<BTreeSet<_>>()
+    };
+    let near = beside(top);
+    !faces.is_empty()
+        && faces.iter().all(|&id| {
+            let Some(f) = b.face(id) else {
+                return false;
+            };
+            near.contains(&id)
+                && matches!(f.surface(), Surface::Cylinder(_))
+                && beside(f)
+                    .intersection(&near)
+                    .any(|&other| b.face(other).is_some_and(hollow))
+        })
+}
+
+fn hollow(g: scx_brep::Face<'_>) -> bool {
+    matches!(g.surface(),Surface::Sphere(s) if g.shell(FaceSide::Front).region().is_solid() == (s.sense().sign() > 0.))
+}
+
+// The virtual sharp edge can miss a recess even while the actual round
+// is still cut across by it. In that case carry the round with its cap,
+// then use the usual reintersection, sweep and contact checks on both.
+// perf: visit the ends of rounds only beside a spherical recess.
+fn carried_cut(
+    b: &Brep,
+    cap: scx_brep::Face<'_>,
+    sides: &BTreeMap<FaceId, FaceId>,
+    cuts: &BTreeSet<FaceId>,
+    delta: Vec3,
+) -> Option<Vec<(FaceId, Surface)>> {
+    let map = scx_num::math::Affine::translation(delta);
+    let Surface::Plane(p) = cap.surface() else {
+        return None;
+    };
+    let zone = b.resolution().zone().mm();
+    let mut targets = vec![(cap.id(), cap.surface().transformed(&map).ok()?.0)];
+    let mut loses_edge = false;
+    for (&id, &side) in sides {
+        let f = b.face(id)?;
+        let Surface::Plane(w) = b.face(side)?.surface() else {
+            return None;
+        };
+        let target = f.surface().transformed(&map).ok()?.0;
+        let (Surface::Cylinder(c), Surface::Cylinder(to)) = (f.surface(), &target) else {
+            return None;
+        };
+        let mut cut = false;
+        for other in f.uses().flat_map(|u| u.edge().fins().map(|fin| fin.face)) {
+            if other == id || other == cap.id() || other == side {
+                continue;
+            }
+            let g = b.face(other)?;
+            if matches!(g.surface(), Surface::Plane(_)) && wall(g.surface(), p.frame().z().as_vec())
+            {
+                continue;
+            }
+            let Surface::Sphere(s) = g.surface() else {
+                return None;
+            };
+            if !cuts.contains(&other) {
+                return None;
+            }
+            cut = true;
+            let center = s.frame().origin();
+            // The virtual edge is the intersection of two perpendicular
+            // planes. Use its distance only to choose the construction.
+            let across = super::height_over(center, w.frame().origin(), w.frame().z().as_vec());
+            for at in [p.frame().origin(), p.frame().origin() + delta] {
+                let height = super::height_over(center, at, p.frame().z().as_vec());
+                loses_edge |= scx_num::fmath::hypot(across, height) >= s.radius().mm() - zone;
+            }
+            // Every ruling cuts the sphere twice if the axis distance
+            // plus radius is below its radius. That distance is convex
+            // along a translation, so the two ends suffice.
+            for cyl in [c, to] {
+                let [x, y] = [cyl.frame().x(), cyl.frame().y()].map(|axis| {
+                    let d = axis.as_vec();
+                    projection(center.to_vec(), d) - projection(cyl.frame().origin().to_vec(), d)
+                });
+                let gap = Ivl::from(s.radius().mm())
+                    - Ivl::from(cyl.radius().mm())
+                    - (x.square() + y.square()).sqrt();
+                if !gap.is_finite() || gap.lo <= zone {
+                    return None;
+                }
+            }
+        }
+        if !cut {
+            return None;
+        }
+        targets.push((id, target));
+    }
+    loses_edge.then_some(targets)
 }
 
 impl Band {
