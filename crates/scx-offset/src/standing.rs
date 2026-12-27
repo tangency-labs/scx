@@ -480,23 +480,19 @@ pub(crate) fn refused(face: FaceId) -> OffsetError {
     })
 }
 
-const fn stopped(e: &BooleanError) -> bool {
-    matches!(e, BooleanError::Cancelled)
-}
-
-/// A step's result, `None` for its refusal; cancelling is passed on.
+/// A step's result, `None` for its refusal; a stop and a spent budget are passed on.
 fn settled<T>(r: Result<T, BooleanError>) -> Result<Option<T>, OffsetError> {
-    match r {
-        Ok(t) => Ok(Some(t)),
-        Err(e) if stopped(&e) => Err(OffsetError::Stopped),
-        Err(_) => Ok(None),
-    }
+    r.map_or_else(
+        |e| OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
+        |t| Ok(Some(t)),
+    )
 }
 
 /// `body` with `standing` taken off, `act` done to the rest and `standing` put back where it
 /// was, its underside first moved `lift` along the plane's outward normal with the plane it
 /// stands on when that plane moves (module docs); `None` where it does not come off, its
-/// underside does not move or it does not go back whole. The errors are `act`'s.
+/// underside does not move or it does not go back whole. The errors are `act`'s, and a stop or a
+/// spent budget in any step.
 pub(crate) fn without<K>(
     body: &Brep,
     standing: &Standing,
@@ -504,7 +500,7 @@ pub(crate) fn without<K>(
     cx: &mut Cx<'_>,
     act: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<K>, OffsetError>,
 ) -> Result<Option<Done<K>>, OffsetError> {
-    let Some(block) = block_over(body, standing, cx) else {
+    let Some(block) = block_over(body, standing, cx)? else {
         return Ok(None);
     };
     let Some(mut rest) = settled(solid_boolean(body, &block, BooleanOp::Subtract, cx))? else {
@@ -531,7 +527,9 @@ pub(crate) fn without<K>(
             .collect();
         let lifted = match crate::join::offset_faces_by(&part.body, &under, Join::Extend, cx) {
             Ok(l) => l,
-            Err(OffsetError::Stopped) => return Err(OffsetError::Stopped),
+            Err(e) if e.spent() => {
+                return Err(OffsetError::of_spent(e.kind()).unwrap_or(e));
+            }
             Err(_) => return Ok(None),
         };
         part.then(lifted.kind())
@@ -558,7 +556,22 @@ pub(crate) fn without<K>(
 }
 
 /// A block on the plane over all of `standing`, with room around and above it.
-fn block_over(body: &Brep, standing: &Standing, cx: &mut Cx<'_>) -> Option<Brep> {
+fn block_over(
+    body: &Brep,
+    standing: &Standing,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, OffsetError> {
+    let Some((frame, size)) = room_over(body, standing) else {
+        return Ok(None);
+    };
+    match scx_make::block(&frame, size, cx) {
+        Ok(made) => Ok(Some(made.body)),
+        Err(e) => OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
+    }
+}
+
+/// The frame and size of [`block_over`]'s block.
+fn room_over(body: &Brep, standing: &Standing) -> Option<(Frame, [Length; 3])> {
     let across = if standing.up.x.abs() < 0.9 {
         Vec3::X
     } else {
@@ -582,7 +595,7 @@ fn block_over(body: &Brep, standing: &Standing, cx: &mut Cx<'_>) -> Option<Brep>
     let at = standing.origin + frame.x().as_vec() * (x0 - room) + frame.y().as_vec() * (y0 - room);
     let frame = Frame::new(at, standing.up, across)?;
     let size = [x1 - x0 + 2.0 * room, y1 - y0 + 2.0 * room, z1 + room].map(Length::from_mm);
-    scx_make::block(&frame, size, cx).ok().map(|m| m.body)
+    Some((frame, size))
 }
 
 /// Whether the body within the block is the standing faces, closed on the plane alone.
@@ -725,5 +738,53 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(done.report.warnings.contains(&named), "{:?}", done.report);
+    }
+
+    /// Short of budget at any step, the part comes off and goes back or the budget is what ends it:
+    /// never an answer that the part does not come off.
+    #[test]
+    fn a_spent_budget_is_not_a_part_that_stays() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let plate = block([0.0, 0.0, 0.0], [10.0, 10.0, 2.0], cx);
+        let boss = block([4.0, 4.0, 2.0], [2.0, 2.0, 2.0], cx);
+        let body = solid_boolean(&plate, &boss, BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+        let faces: BTreeSet<FaceId> = body
+            .faces()
+            .filter(|f| f.bounding_box().is_some_and(|b| b.max().z > 2.5))
+            .map(Face::id)
+            .collect();
+        let standing = Standing {
+            origin: Point3::new(0.0, 0.0, 2.0),
+            up: Vec3::Z,
+            faces,
+        };
+        let taken = |limit: u64, lift: Length| {
+            without(
+                &body,
+                &standing,
+                lift,
+                &mut PlainCx::with_budget(limit).cx(&doc),
+                |b, cx| {
+                    let (body, changes) = b.edit().finish(cx.doc).unwrap();
+                    Ok(Done::new(body, changes, Report::<Offset>::empty(0)))
+                },
+            )
+        };
+        for lift in [0.0, 0.5].map(Length::from_mm) {
+            assert!(taken(u64::MAX, lift).unwrap().is_some());
+            let (mut spent, mut done) = (0, 0);
+            for limit in (0..40).map(|k| 1_u64 << (k / 2)).map(|l| l + l / 3) {
+                match taken(limit, lift) {
+                    Ok(Some(_)) => done += 1,
+                    Err(OffsetError::Exhausted) => spent += 1,
+                    other => panic!("{lift:?} at {limit}: {:?}", other.map(|d| d.is_some())),
+                }
+            }
+            assert!(spent > 0 && done > 0, "{spent} {done}");
+        }
     }
 }
