@@ -8,6 +8,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::f64::consts::PI;
+
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, PlainCx, Scratch};
@@ -94,8 +96,9 @@ fn near_part(disc: &Brep) -> Brep {
         .body
 }
 
-/// `disc` with the pipe of radius 12 along Y at `x = 35` and height `z`, its foot rounded `r`.
-fn piped(disc: &Brep, z: f64, r: f64) -> Brep {
+/// `disc` with the pipe of radius 12 along Y at `x = 35` and height `z`, its foot rounded `r`,
+/// and the volume the round added.
+fn piped(disc: &Brep, z: f64, r: f64) -> (Brep, f64) {
     let at = Frame::new(Point3::new(35.0, 0.0, z), Vec3::Y, Vec3::X).unwrap();
     let pipe = with_cx(|cx| scx_make::cylinder(&at, mm(12.0), mm(90.0), cx))
         .unwrap()
@@ -106,21 +109,50 @@ fn piped(disc: &Brep, z: f64, r: f64) -> Brep {
     let foot = along(&body, |p| {
         is(fmath::hypot(p.x - 35.0, p.z - z), 12.0) && p.y > 10.0 && p.y < 60.0
     });
-    rounded(&body, r, foot)
+    let round = rounded(&body, r, foot);
+    let added = volume_of(&round) - volume_of(&body);
+    (round, added)
+}
+
+/// What a round of `r` adds at the foot, by its section integrated along the foot: between walls
+/// that open by `open` it fills `r² (cot(open / 2) - (π - open) / 2)`. The walls are taken flat
+/// across each section, so this is near the volume, not it.
+fn added_by_section(r: f64) -> f64 {
+    let n = 4096;
+    let foot = |t: f64| {
+        let x = 35.0 + 12.0 * fmath::cos(t);
+        Point3::new(x, (2500.0 - x * x).sqrt(), 12.0 * fmath::sin(t))
+    };
+    let half = PI / f64::from(n);
+    (0..n)
+        .map(|i| {
+            let t = half * f64::from(2 * i + 1);
+            // the walls' outward normals: the pipe's about its axis, the side's about the disc's
+            let open = fmath::acos(-fmath::cos(t) * foot(t).x / 50.0);
+            let section = r * r * (1.0 / fmath::tan(open / 2.0) - (PI - open) / 2.0);
+            section * foot(t - half).distance(foot(t + half))
+        })
+        .sum()
 }
 
 /// The round of `r` at the foot of the pipe at height `z`: built and clean on the whole disc, and
-/// the whole disc holds what its near part does and the part cut away.
+/// the whole disc holds what its near part does and the part cut away. The round adds about what its
+/// section does along the foot, so it is there.
 fn same_round_with_the_seam(z: f64, r: f64) {
     let disc = disc();
     let near = near_part(&disc);
-    let (whole, part) = (piped(&disc, z, r), piped(&near, z, r));
+    let ((whole, added), (part, _)) = (piped(&disc, z, r), piped(&near, z, r));
     let sound = with_cx(|cx| {
         assert!(scx_check::contract(&whole, cx, Contacts::Refused).is_ok());
-        scx_check::check(&whole, cx, Scope::Import).unwrap()
+        scx_check::check(&whole, cx, Scope::Full).unwrap()
     });
     assert_eq!(sound.class, Class::Solid);
     assert!(sound.is_clean(), "z {z} round {r}: {sound:?}");
+    let expected = added_by_section(r);
+    assert!(
+        (added - expected).abs() <= 0.15 * expected,
+        "z {z} round {r}: added {added}, by its section {expected}"
+    );
     let far = volume_of(&disc) - volume_of(&near);
     let (got, want) = (volume_of(&whole), volume_of(&part) + far);
     assert!(
