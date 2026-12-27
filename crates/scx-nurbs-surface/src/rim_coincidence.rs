@@ -26,6 +26,7 @@
 
 use core::fmt;
 
+use scx_algo::bernstein::binomial;
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::error::ErrorKind;
 use scx_num::interval::Ivl;
@@ -390,11 +391,6 @@ fn restrict(span: &Span, start: Ivl, end: Ivl, budget: &mut Budget) -> Result<Ve
     }
 }
 
-/// `C(n, k)`, exact for the degrees here (`n <= 32`).
-fn choose(n: usize, k: usize) -> f64 {
-    (1..=k).fold(1.0, |a, i| a * (n + 1 - i) as f64 / i as f64)
-}
-
 /// The Bernstein row of the homogeneous difference `(X_a W_b - X_b W_a, W_a W_b)`.
 fn difference(
     a: &[Coefficient],
@@ -411,7 +407,7 @@ fn difference(
     let mut difference = vec![[Ivl::from(0.0); 4]; p + q + 1];
     for (i, a) in a.iter().enumerate() {
         for (j, b) in b.iter().enumerate() {
-            let scale = at(choose(p, i) * choose(q, j)).div_ulp(at(choose(p + q, i + j)));
+            let scale = at(binomial(p, i) * binomial(q, j)).div_ulp(at(binomial(p + q, i + j)));
             let coefficient = [
                 a[0].mul_ulp(b[3]).sub_ulp(b[0].mul_ulp(a[3])),
                 a[1].mul_ulp(b[3]).sub_ulp(b[1].mul_ulp(a[3])),

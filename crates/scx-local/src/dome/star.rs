@@ -16,6 +16,7 @@
 //! outline is not star-shaped ([`Verdict::Mixed`]).
 
 use super::spline::Hom;
+use scx_algo::bernstein::binomial;
 
 /// How many times a Bezier span whose sign is not yet proved is split in two, at most.
 pub const MAX_SUBDIVISIONS: usize = 8;
@@ -180,18 +181,6 @@ fn split(pts: &[Hom]) -> Option<(Vec<Hom>, Vec<Hom>)> {
     }
     right.reverse();
     Some((left, right))
-}
-
-/// The binomial coefficient `C(n, k)` as a float, for the small degrees a dome uses.
-fn binomial(n: usize, k: usize) -> f64 {
-    if k > n {
-        return 0.0;
-    }
-    let mut out = 1.0;
-    for i in 0..k {
-        out = out * (n - i) as f64 / (i + 1) as f64;
-    }
-    out
 }
 
 pub(super) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {

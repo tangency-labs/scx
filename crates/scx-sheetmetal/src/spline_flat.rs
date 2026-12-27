@@ -43,6 +43,7 @@
 
 use core::fmt;
 
+use scx_algo::bernstein::binomial;
 use scx_num::certified::gamma;
 use scx_num::interval::Ivl;
 use scx_nurbs_surface::{EnclosureCause, NurbsSurface, NurbsSurfaceError, ParamAxis};
@@ -476,11 +477,6 @@ fn positive_on_line(p: &Poly, axis: ParamAxis) -> bool {
         pieces.push((right, level + 1));
     }
     true
-}
-
-/// `C(n, k)` as an f64: exact for the degrees here (below 2^53).
-fn binomial(n: usize, k: usize) -> f64 {
-    (0..k).fold(1.0, |c, i| c * as_f64(n - i) / as_f64(i + 1))
 }
 
 /// The Bernstein coefficients over `x ∈ [0, 1]` of `Σ a_k τ^k`, `τ = 2x − 1`: first the power
