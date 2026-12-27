@@ -2139,8 +2139,15 @@ fn exact_controls(
             if matches!(blend.size(), Size::Constant(_))
                 && matches!(
                     blend.supports().each_ref().map(super::Support::surface),
-                    [Surface::Plane(_), Surface::Cylinder(_)]
-                        | [Surface::Cylinder(_), Surface::Plane(_)]
+                    [Surface::Plane(p), Surface::Cylinder(c)]
+                        | [Surface::Cylinder(c), Surface::Plane(p)]
+                        // Keep the existing fit on a steep step or side:
+                        // a cap's normal must be closer to the axis than
+                        // to the transverse plane. At a tie keep the old
+                        // spans, including the uncertain last rounding.
+                        if p.frame().z().as_vec().map(Ivl::from)
+                            .dot(c.frame().z().as_vec().map(Ivl::from))
+                            .square().lo > 0.5
                 ) =>
         {
             let Feet {
