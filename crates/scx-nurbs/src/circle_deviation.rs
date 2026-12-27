@@ -564,19 +564,6 @@ impl Near {
     }
 }
 
-/// `C(n, k)` for `k = 0..=n`, exact for `n <= 2 MAX_DEGREE`.
-fn binomials(n: usize) -> Vec<f64> {
-    let mut row = vec![1.0_f64];
-    for _ in 0..n {
-        let mut next = Vec::with_capacity(row.len() + 1);
-        next.push(1.0);
-        next.extend(row.iter().zip(row.iter().skip(1)).map(|(a, b)| a + b));
-        next.push(1.0);
-        row = next;
-    }
-    row
-}
-
 /// One piece of `N` and `V = W²` being halved: their Bernstein coefficients and its level.
 struct Item {
     n: Vec<f64>,
@@ -616,12 +603,15 @@ fn f_bounds(pieces: &[Vec<[f64; 4]>], r: f64) -> Result<Option<(f64, f64)>> {
     for pts in pieces.iter().rev() {
         let p = pts.len().saturating_sub(1);
         let deg = 2 * p;
-        let (bp, b2p) = (binomials(p), binomials(deg));
+        let (bp, b2p) = (
+            scx_num::binomial::binomials(p),
+            scx_num::binomial::binomials(deg),
+        );
         let mut n = vec![0.0_f64; deg + 1];
         let mut v = vec![0.0_f64; deg + 1];
         let mut mag = vec![0.0_f64; deg + 1];
-        for (i, (&[xi, yi, _, wi], &ci)) in pts.iter().zip(&bp).enumerate() {
-            for (j, (&[xj, yj, _, wj], &cj)) in pts.iter().zip(&bp).enumerate() {
+        for (i, (&[xi, yi, _, wi], &ci)) in pts.iter().zip(bp).enumerate() {
+            for (j, (&[xj, yj, _, wj], &cj)) in pts.iter().zip(bp).enumerate() {
                 let k = i + j;
                 let Some(&ck) = b2p.get(k) else { continue };
                 let beta = ci * cj / ck;

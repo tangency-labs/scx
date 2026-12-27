@@ -3225,28 +3225,7 @@ fn wrap(x: f64, period: Option<f64>, lo: f64, hi: f64) -> Option<f64> {
 /// 8, its turning points 9.
 const MAX: usize = 9;
 
-/// `C(n, k)` for `n <= MAX` (Pascal's triangle, exact).
-const BINOMIAL: [[f64; MAX + 1]; MAX + 1] = [
-    [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 3.0, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 4.0, 6.0, 4.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 5.0, 10.0, 10.0, 5.0, 1.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 6.0, 15.0, 20.0, 15.0, 6.0, 1.0, 0.0, 0.0, 0.0],
-    [1.0, 7.0, 21.0, 35.0, 35.0, 21.0, 7.0, 1.0, 0.0, 0.0],
-    [1.0, 8.0, 28.0, 56.0, 70.0, 56.0, 28.0, 8.0, 1.0, 0.0],
-    [1.0, 9.0, 36.0, 84.0, 126.0, 126.0, 84.0, 36.0, 9.0, 1.0],
-];
-
-/// `C(n, k)`, zero past the table.
-fn binomial(n: usize, k: usize) -> f64 {
-    BINOMIAL
-        .get(n)
-        .and_then(|row| row.get(k))
-        .copied()
-        .unwrap_or(0.0)
-}
+use scx_num::binomial::binomial;
 
 /// A polynomial of degree `n <= 9` on `[0, 1]` in Bernstein form.
 #[derive(Clone, Copy, Debug)]

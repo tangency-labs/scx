@@ -14,6 +14,7 @@
 //! monomials of no higher degree about `r'` (the shift). A request takes only the
 //! components it reads ([`Set`]).
 
+use scx_num::binomial::binomial;
 use scx_num::vector3d::Vec3;
 
 use crate::kronrod::MAX_COMPONENTS;
@@ -314,17 +315,6 @@ impl Set {
     }
 }
 
-/// The binomial coefficient `C(n, k)` for `n <= 3`.
-fn binomial(n: u8, k: u8) -> f64 {
-    match (n, k) {
-        (_, 0) => 1.0,
-        (n, k) if k == n => 1.0,
-        (2, 1) => 2.0,
-        (3, 1 | 2) => 3.0,
-        _ => 0.0,
-    }
-}
-
 /// `t^k` for `k <= 3`.
 fn power(t: f64, k: u8) -> f64 {
     (0..k).fold(1.0, |a, _| a * t)
@@ -369,7 +359,7 @@ pub(crate) fn shift(set: Set, t: Vec3, value: &mut [f64], error: &mut [f64]) {
                     }
                     let mut c = 1.0;
                     for ((&ma, &qa), &d) in m.iter().zip(q).zip(&tt) {
-                        c *= binomial(ma, qa) * power(d, ma - qa);
+                        c *= binomial(usize::from(ma), usize::from(qa)) * power(d, ma - qa);
                     }
                     let term = c * old.get(i).copied().unwrap_or(0.0);
                     sum += term;

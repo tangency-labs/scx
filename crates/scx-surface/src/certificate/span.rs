@@ -15,6 +15,7 @@
 //! gap; the closure test only steers.
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
+use scx_num::binomial::binomial;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::consts::ZONE_DEFAULT;
@@ -131,7 +132,6 @@ struct Prepared {
     /// Per direction (`u`, then `v`) the ends of the domain where the surface closes across
     /// them ([`seams`]).
     seams: [Option<[f64; 2]>; 2],
-    binomials: Vec<Vec<f64>>,
 }
 
 /// The frame's axes.
@@ -172,11 +172,6 @@ impl Prepared {
             .map(|p| p.degrees.0 + p.degrees.1)
             .max()
             .unwrap_or(0);
-        let binomials = if most > MAX_DIAGONAL {
-            Vec::new()
-        } else {
-            pascal(most)
-        };
         let seams = seams(surface);
         Ok(Self {
             centre,
@@ -186,7 +181,6 @@ impl Prepared {
             rails,
             knots,
             most,
-            binomials,
         })
     }
 }
@@ -254,7 +248,6 @@ impl<'a> SpanCertificate<'a> {
             forms_of,
             rails,
             knots,
-            binomials,
             seams,
             ..
         } = prepared;
@@ -306,7 +299,7 @@ impl<'a> SpanCertificate<'a> {
                     });
                 }
             };
-            let bound = segment_bound(piece, span, seg, binomials)?;
+            let bound = segment_bound(piece, span, seg)?;
             let wide = bound.is_none_or(|b| b > tol);
             if wide && seg.depth < MAX_HALVINGS && segments < MAX_SEGMENTS {
                 // An end farther than `tol` from its rail point (a cut's node placed by the
@@ -550,30 +543,6 @@ fn cut(seg: Segment, knots: &[Vec<f64>; 3]) -> Option<Vec<Segment>> {
     Some(out)
 }
 
-/// Pascal's triangle to row `n`, exact in `f64` for `n <= 52`.
-fn pascal(n: usize) -> Vec<Vec<f64>> {
-    let mut rows: Vec<Vec<f64>> = vec![vec![1.0]];
-    for i in 1..=n {
-        let prev = rows.last().cloned().unwrap_or_default();
-        let row = (0..=i)
-            .map(|k| {
-                let l = if k == 0 {
-                    0.0
-                } else {
-                    prev.get(k - 1).copied().unwrap_or(0.0)
-                };
-                l + prev.get(k).copied().unwrap_or(0.0)
-            })
-            .collect();
-        rows.push(row);
-    }
-    rows
-}
-
-fn binomial(b: &[Vec<f64>], n: usize, k: usize) -> f64 {
-    b.get(n).and_then(|r| r.get(k)).copied().unwrap_or(f64::NAN)
-}
-
 /// `f` with its first parameter reversed (`ru`) and its second (`rv`).
 fn reversed(f: &Bounded, ru: bool, rv: bool) -> Result<Bounded, SurfaceError> {
     if !(ru || rv) {
@@ -598,7 +567,7 @@ fn reversed(f: &Bounded, ru: bool, rv: bool) -> Result<Bounded, SurfaceError> {
 /// coefficient `c_k = sum_(i + j = k) b_ij C(du, i) C(dv, j) / C(du + dv, k)` (a convex
 /// combination, so the carried error passes; the weights round twice each and the sum once
 /// per term).
-fn diagonal(f: &Bounded, b: &[Vec<f64>]) -> Result<Bounded, SurfaceError> {
+fn diagonal(f: &Bounded) -> Result<Bounded, SurfaceError> {
     let (du, dv) = f.f.degrees();
     let n = du + dv;
     let c = f.f.coefficients();
@@ -606,7 +575,7 @@ fn diagonal(f: &Bounded, b: &[Vec<f64>]) -> Result<Bounded, SurfaceError> {
     for i in 0..=du {
         for j in 0..=dv {
             if let (Some(slot), Some(&x)) = (out.get_mut(i + j), c.get(i * (dv + 1) + j)) {
-                *slot += x * (binomial(b, du, i) * binomial(b, dv, j) / binomial(b, n, i + j));
+                *slot += x * (binomial(du, i) * binomial(dv, j) / binomial(n, i + j));
             }
         }
     }
@@ -624,7 +593,6 @@ fn segment_bound(
     piece: &(Point2, Point2, [Bounded; 4]),
     span: &(f64, f64, [Bounded; 4]),
     seg: Segment,
-    b: &[Vec<f64>],
 ) -> Result<Option<f64>, SurfaceError> {
     let (lo, hi, h) = piece;
     let local = |x: f64, lo: f64, hi: f64| ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
@@ -637,7 +605,7 @@ fn segment_bound(
             (su0.min(su1), su0.max(su1)),
             (sv0.min(sv1), sv0.max(sv1)),
         );
-        s.push(diagonal(&reversed(&f, su0 > su1, sv0 > sv1)?, b)?);
+        s.push(diagonal(&reversed(&f, su0 > su1, sv0 > sv1)?)?);
     }
     let (s0, s1, rh) = span;
     let (r0, r1) = (local(seg.t0, *s0, *s1), local(seg.t1, *s0, *s1));

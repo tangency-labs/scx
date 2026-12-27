@@ -22,6 +22,7 @@
 //! hull of the `k`-th differences. Only the first five are needed: the remainder takes the
 //! speed's fourth derivative.
 
+use scx_num::binomial::binomial;
 use scx_num::interval::Ivl;
 use scx_num::jet::square;
 
@@ -34,20 +35,6 @@ const MAX_DEGREE: usize = 16;
 
 /// The Taylor coefficients kept: up to the speed's fourth derivative, the remainder's.
 const TERMS: usize = 5;
-
-/// `C(n, k)`, multiplied then divided step by step: each step an integer, so exact while the
-/// products stay below `2^53` (every one this module forms, [`MAX_DEGREE`]).
-fn binomial(n: usize, k: usize) -> f64 {
-    if k > n {
-        return 0.0;
-    }
-    let mut v = 1.0_f64;
-    for i in 0..k.min(n - k) {
-        v *= (n - i) as f64;
-        v /= (i + 1) as f64;
-    }
-    v
-}
 
 /// `x` scaled by `s`, untouched where `s` is 1 (a scaling rounds outward even then).
 fn scaled(x: Ivl, s: f64) -> Ivl {

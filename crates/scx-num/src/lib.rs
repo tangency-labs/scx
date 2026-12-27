@@ -34,6 +34,7 @@
 
 pub mod affine_fit;
 pub mod banded;
+pub mod binomial;
 pub mod budget;
 pub mod cert;
 pub mod certified;
