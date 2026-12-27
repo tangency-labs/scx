@@ -579,3 +579,102 @@ fn the_other_end_can_slide_above_a_traced_conical_cut() {
         assert!((valid(&moved.body, cx) - expected).abs() < 1e-7);
     }
 }
+
+fn corner_stock(r: f64, width: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    let b = scx_make::block(&Frame::WORLD, [mm(20.), mm(23.), mm(17.)], cx)
+        .unwrap()
+        .body;
+    let edge = b
+        .edges()
+        .find(|e| (e.start().point().z - e.end().point().z).abs() > 16.)
+        .unwrap();
+    let round = BlendAsk {
+        edges: vec![edge.id()],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let b = scx_blend::blend(&b, &[round], cx).unwrap().done.body;
+    let cap = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z < -0.99))
+        .unwrap()
+        .id();
+    let arc = b
+        .edges()
+        .find(|e| {
+            e.fins().any(|f| f.face == cap)
+                && e.fins()
+                    .any(|f| matches!(b.face(f.face).unwrap().surface(), Surface::Cylinder(_)))
+        })
+        .unwrap();
+    let chamfer = BlendAsk {
+        edges: vec![arc.id()],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(width))),
+        section: Section::Chord,
+    };
+    (scx_blend::blend(&b, &[chamfer], cx).unwrap().done.body, cap)
+}
+
+#[test]
+fn the_two_stops_go_with_the_chamfer_on_an_arc() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for (r, width) in [(0.45, 0.25), (2., 0.5)] {
+        let (b, cap) = corner_stock(r, width, cx);
+        let area = 20. * 23. - (1. - core::f64::consts::FRAC_PI_4) * r * r;
+        let small = direct::move_faces(&b, &[cap], Motion::Offset(mm(0.01 - width)), cx).unwrap();
+        assert_eq!(small.body.faces().len(), 10);
+        assert!(
+            small
+                .body
+                .faces()
+                .any(|f| matches!(f.surface(), Surface::Cone(_)))
+        );
+        for depth in [width, width + 0.125] {
+            let v = Vec3::Z * depth;
+            let asked = b
+                .face(cap)
+                .unwrap()
+                .surface()
+                .transformed(&Affine::translation(v))
+                .unwrap()
+                .0;
+            for edit in [
+                direct::move_faces(&b, &[cap], Motion::Offset(mm(-depth)), cx),
+                direct::move_faces(&b, &[cap], Motion::Translate(v), cx),
+                direct::replace_faces(&b, &[(cap, asked)], cx),
+            ] {
+                let done = edit.unwrap();
+                assert_eq!(done.body.faces().len(), 7);
+                assert_eq!(done.body.edges().len(), 15);
+                assert_eq!(done.changes.faces.kept(cap), [cap]);
+                no_tool(&done.changes);
+                assert!((valid(&done.body, cx) - area * (17. - depth)).abs() < 1e-7);
+                let back =
+                    direct::move_faces(&done.body, &[cap], Motion::Offset(mm(depth)), cx).unwrap();
+                assert_eq!(back.body.faces().len(), 7);
+                assert!((valid(&back.body, cx) - area * 17.).abs() < 1e-7);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_arc_ends_at_the_same_station_on_a_turned_corner() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, cap) = corner_stock(0.45, 0.25, cx);
+    let mut draft = b.edit();
+    let rotation = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.42).unwrap();
+    let shift = Affine::translation(Vec3::new(1000., -350., 1100.));
+    draft.transform(&(shift * rotation), &doc).unwrap();
+    let placed = draft.finish(&doc).unwrap().0;
+    for (depth, count) in [(0.249, 10), (0.25, 7), (0.251, 7)] {
+        let got = direct::move_faces(&placed, &[cap], Motion::Offset(mm(-depth)), cx).unwrap();
+        let flat = direct::move_faces(&b, &[cap], Motion::Offset(mm(-depth)), cx).unwrap();
+        assert_eq!(got.body.faces().len(), count);
+        assert!((valid(&got.body, cx) - valid(&flat.body, cx)).abs() < 1e-7);
+    }
+}
