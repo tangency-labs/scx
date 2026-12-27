@@ -841,6 +841,37 @@ fn inward(
                 .iter()
                 .any(|v| v.edges().take(4).count() == 4);
         }
+        // A short chord of the neighbouring plane can be long in
+        // space yet rise less than a zone. Its free tip is a separate
+        // vertex. Crossing it consumes the chord just as surely as
+        // crossing a vertex farther below the old end.
+        if !hit
+            && d < -zone
+            && low >= -zone
+            && matches!(curve, scx_curve::Curve::Line(_))
+            && e.fins()
+                .all(|u| u.face != id && b.face(u.face).is_some_and(|f| outward_plane(f).is_some()))
+        {
+            let a = e.start();
+            let z = e.end();
+            let mut on = false;
+            let mut past = false;
+            for v in [a, z] {
+                let mut boundary = false;
+                for edge in v.edges() {
+                    tick()?;
+                    boundary |= edge.fins().any(|u| u.face == id);
+                }
+                on |= boundary;
+                let h = travel(v.point(), p, n);
+                let x = v.point();
+                let scale = |q: Point3| q.x.abs().max(q.y.abs()).max(q.z.abs());
+                let acc = scx_num::tol::rounding_of_copies(scale(x).max(scale(p))).mm()
+                    + v.accuracy().map_or(0., |a| a.acc.length().mm());
+                past |= !boundary && h < -acc && h - d > zone + acc;
+            }
+            hit = on && past;
+        }
         for h in [
             low,
             high,
@@ -1097,12 +1128,36 @@ fn lift(
     for pair in &ends {
         tick()?;
         let at_seam = pair.iter().any(|v| seam.iter().any(|w| w.id() == v.id()));
-        let passed = pair.iter().any(|v| {
-            let h = (v.point() - q).dot(m);
-            h < -zone && h + shift.dot(m) >= -round
-        });
-        shared |= passed && at_seam && !tip;
-        whole |= if tip { at_seam } else { passed && !at_seam };
+        // Before the seam reaches the chord, it shortens an arc on
+        // the wall. Only ask the splitter to resolve a near contact
+        // if the endpoints of that arc approach within a zone. The
+        // distance along the straight chord can be smaller.
+        let mut crossed = false;
+        for v in pair {
+            let h = travel(v.point(), q, m);
+            if h >= -zone {
+                continue;
+            }
+            let over = h + shift.dot(m);
+            if over >= -round {
+                crossed = true;
+                break;
+            }
+            if over < -zone {
+                continue;
+            }
+            for e in v.edges() {
+                tick()?;
+                for u in e.fins() {
+                    if let Surface::Cylinder(c) = b.face(u.face)?.surface() {
+                        let from = v.point() - c.frame().origin();
+                        crossed |= short_arc(from, axis, n, m, over, zone);
+                    }
+                }
+            }
+        }
+        shared |= crossed && at_seam && !tip;
+        whole |= if tip { at_seam } else { crossed && !at_seam };
     }
     if !whole && !shared && !tip {
         return None;
@@ -1209,6 +1264,34 @@ fn clear_of(
     let z = plane.frame().z().as_vec();
     let m = if z.dot(n) > 0. { z } else { -z };
     (reach((plane.frame().origin(), m))?.hi < -zone).then_some(moved)
+}
+
+// Project the partner onto the moving end along the rulings.
+// In the radial disk its intersection is a line of constant x.
+// Get the change of y from the difference of the squares, then
+// lift the displacement back onto the moving end.
+fn short_arc(from: Vec3, axis: Vec3, n: Vec3, m: Vec3, over: f64, zone: f64) -> bool {
+    let w = m - n * (m.dot(axis) / n.dot(axis));
+    let rate = w.length();
+    if rate == 0. || -over > zone * rate {
+        return false;
+    }
+    let across = w / rate;
+    let x = from.dot(across);
+    let y = from.dot(axis.cross(across));
+    let dx = -over / rate;
+    let square = -dx * (2. * x + dx);
+    let next = y * y + square;
+    if next < 0. {
+        return false;
+    }
+    let denom = y + next.sqrt().copysign(y);
+    if denom == 0. {
+        return false;
+    }
+    let radial = across * dx + axis.cross(across) * (square / denom);
+    let step = radial - axis * (radial.dot(n) / n.dot(axis));
+    step.length() <= zone
 }
 
 #[cfg(test)]

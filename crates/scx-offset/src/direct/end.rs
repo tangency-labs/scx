@@ -13,6 +13,7 @@ pub(super) mod corner;
 pub(super) mod flat;
 mod reopen;
 mod resize;
+mod station;
 pub(super) use resize::resize;
 pub(super) mod taper;
 
@@ -936,20 +937,16 @@ fn with_cap(
             |v| Some(&v.report),
         )?;
         let cap = b.face(remove).ok_or_else(|| super::topology(&[id]))?;
-        let made = section(
-            stock.then(moved),
-            remove,
-            cap.surface(),
-            cap.shell(FaceSide::Back).region().is_solid(),
-            None,
-            cx,
-            budget,
-        )?;
+        let stock = stock.then(moved);
+        let back = cap.shell(FaceSide::Back).region().is_solid();
+        if !goes {
+            return station::recut(stock, remove, cap.surface(), back, None, cx, budget);
+        }
+        let made = section(stock, remove, cap.surface(), back, None, cx, budget)?;
         // The section only looks for the fixed plane it cuts at.
-        if goes
-            && made
-                .as_ref()
-                .is_some_and(|m| !m.changes.faces.kept(id).is_empty())
+        if made
+            .as_ref()
+            .is_some_and(|m| !m.changes.faces.kept(id).is_empty())
         {
             return Err(super::topology(&[id]));
         }
@@ -957,6 +954,9 @@ fn with_cap(
             (Some(made), Some(left)) => without(made, id, left, cx).map(Some),
             (made, _) => Ok(made),
         };
+    }
+    if matches!(event, Some(flat::Event::Lift(_))) {
+        return station::recut(stock, id, target, behind, Some(request), cx, budget);
     }
     section(
         stock,

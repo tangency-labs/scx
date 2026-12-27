@@ -2322,3 +2322,89 @@ fn a_mirrored_frustum_s_flat_goes_as_the_plain_one_s() {
         }
     });
 }
+
+#[test]
+fn the_square_and_sloping_ends_keep_their_short_pieces_of_a_side_chord() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (s, c) = scx_num::fmath::sin_cos(0.04);
+    let axis = Vec3::new(-s, 0., c);
+    let across = Vec3::new(c, 0., s);
+    let o = Point3::new(-1., 1., 0.4);
+    let f = Frame::new(o - axis * 8.5, axis, across).unwrap();
+    let bar = scx_make::cylinder(&f, mm(11.), mm(17.), cx).unwrap().body;
+    let slab = scx_make::block(&frame(-10., -11.5, -9.25), [20., 23., 18.5].map(mm), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&slab, &bar, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let id = b.faces().find(|f| {
+        matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(axis) > 1. - 1e-12)
+    }).unwrap().id();
+    let volume = valid(&b, cx);
+    // In the radial coordinate u the chord at y = 11.5 runs from
+    // -tip to tip. On the moved end z = 0.4 + (8.5 + d)c + us.
+    let tip = (121_f64 - 10.5 * 10.5).sqrt();
+    for (sign, delta) in [
+        (1., -4e-7),
+        (1., -1e-7),
+        (1., 0.),
+        (1., 6e-7),
+        (1., 1e-5),
+        (1., 5e-6),
+        (-1., 1e-5),
+    ] {
+        let d = (8.85 - sign * tip * s) / c - 8.5 + sign * delta;
+        let target = b
+            .face(id)
+            .unwrap()
+            .surface()
+            .transformed(&Affine::translation(axis * d))
+            .unwrap()
+            .0;
+        for explicit in [false, true] {
+            let edit = if explicit {
+                direct::replace_faces(&b, &[(id, target.clone())], cx)
+            } else {
+                direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx)
+            }
+            .unwrap();
+            let made = &edit.body;
+            assert!(valid(made, cx) > volume);
+            no_tool(&edit.changes);
+            let kept = edit.changes.faces.kept(id);
+            assert_eq!(kept.len(), 1);
+            if explicit {
+                assert_eq!(made.face(kept[0]).unwrap().surface(), &target);
+            }
+            if delta < -1e-7 {
+                // Just before contact the arc is still longer than
+                // a zone, even when its projection is shorter.
+                let u = (8.85 - (8.5 + d) * c) / s;
+                let end = o + axis * (8.5 + d);
+                let a = end + across * tip + Vec3::Y * 10.5;
+                let z = end + across * u + Vec3::Y * (121. - u * u).sqrt();
+                assert!(made.edges().any(|e| {
+                    let p = e.start().point();
+                    let q = e.end().point();
+                    (a.distance(p) < 1e-7 && z.distance(q) < 1e-7)
+                        || (a.distance(q) < 1e-7 && z.distance(p) < 1e-7)
+                }));
+            }
+            if delta > 0. {
+                // All three vertices have to be distinct even though the
+                // two planes are less than one zone apart at the near tip.
+                let common = (8.85 - (8.5 + d) * c) / s;
+                for u in [-tip, common, tip] {
+                    let t = (8.5 + d).min((8.85 - u * s) / c);
+                    let want = o + Vec3::Y * 10.5 + axis * t + across * u;
+                    assert!(made.vertices().any(|v| v.point().distance(want) < 1e-7));
+                }
+            }
+            let back = direct::move_faces(made, &kept, Motion::Offset(mm(-d)), cx).unwrap();
+            assert!((valid(&back.body, cx) - volume).abs() < 1e-7);
+        }
+    }
+}
