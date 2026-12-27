@@ -68,37 +68,15 @@ use core::f64::consts::FRAC_1_SQRT_2;
 
 use scx_num::certified::gamma;
 use scx_num::expansion::Expansion;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::Vec3;
 
 use super::super::super::clip::Axes;
 use super::super::super::coaxial::{Form, Revolution};
 use super::local::Local;
 
-pub(super) type Exact = [Expansion; 3];
-
-fn dot(a: &Exact, b: &Exact) -> Expansion {
-    a.iter()
-        .zip(b)
-        .fold(Expansion::default(), |sum, (a, b)| sum.add(&a.mul(b)))
-}
-
-pub(super) fn cross(a: &Exact, b: &Exact) -> Exact {
-    let ([ax, ay, az], [bx, by, bz]) = (a, b);
-    [
-        ay.mul(bz).sub(&az.mul(by)),
-        az.mul(bx).sub(&ax.mul(bz)),
-        ax.mul(by).sub(&ay.mul(bx)),
-    ]
-}
-
-pub(super) fn vec(v: Vec3) -> Exact {
-    [v.x, v.y, v.z].map(Expansion::of)
-}
-
-/// `p - q`, exactly.
-fn from(p: Point3, q: Point3) -> Exact {
-    [(p.x, q.x), (p.y, q.y), (p.z, q.z)].map(|(p, q)| Expansion::difference(p, q))
-}
+pub(super) use scx_num::expansion::{
+    ExactVec3 as Exact, cross3 as cross, difference3 as from, dot3 as dot, vec3 as vec,
+};
 
 /// `num / den` as two doubles, within [`TWICE`] of itself.
 fn ratio(num: &Expansion, den: &Expansion) -> Expansion {
@@ -366,6 +344,7 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
     use scx_surface::{Cone, Cylinder, Surface};
 
     use super::*;

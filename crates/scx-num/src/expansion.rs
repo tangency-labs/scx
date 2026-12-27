@@ -14,6 +14,7 @@
 use crate::eft;
 use crate::fmath::dd;
 use crate::interval::Ivl;
+use crate::vector3d::{Point3, Vec3};
 
 /// `m * 2^e`, with `1 <= |m| < 2`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -236,6 +237,74 @@ impl Expansion {
         });
         Approx::new(s, top.e)
     }
+}
+
+/// A 3D vector of exact [`Expansion`] components.
+pub type ExactVec3 = [Expansion; 3];
+
+/// The finite vector `v`, exactly.
+#[must_use]
+pub fn vec3(v: Vec3) -> ExactVec3 {
+    [Expansion::of(v.x), Expansion::of(v.y), Expansion::of(v.z)]
+}
+
+/// The finite point `p` as a position vector from the origin, exactly.
+#[must_use]
+pub fn point3(p: Point3) -> ExactVec3 {
+    vec3(p.to_vec())
+}
+
+/// The exact displacement `p - q` between two finite points.
+#[must_use]
+pub fn difference3(p: Point3, q: Point3) -> ExactVec3 {
+    [
+        Expansion::difference(p.x, q.x),
+        Expansion::difference(p.y, q.y),
+        Expansion::difference(p.z, q.z),
+    ]
+}
+
+/// `a + b`, componentwise, exactly.
+#[must_use]
+pub fn add3(a: &ExactVec3, b: &ExactVec3) -> ExactVec3 {
+    let [ax, ay, az] = a;
+    let [bx, by, bz] = b;
+    [ax.add(bx), ay.add(by), az.add(bz)]
+}
+
+/// `a - b`, componentwise, exactly.
+#[must_use]
+pub fn sub3(a: &ExactVec3, b: &ExactVec3) -> ExactVec3 {
+    let [ax, ay, az] = a;
+    let [bx, by, bz] = b;
+    [ax.sub(bx), ay.sub(by), az.sub(bz)]
+}
+
+/// `a * s`, componentwise, exactly.
+#[must_use]
+pub fn scale3(a: &ExactVec3, s: &Expansion) -> ExactVec3 {
+    let [x, y, z] = a;
+    [x.mul(s), y.mul(s), z.mul(s)]
+}
+
+/// `a · b`, exactly.
+#[must_use]
+pub fn dot3(a: &ExactVec3, b: &ExactVec3) -> Expansion {
+    let [ax, ay, az] = a;
+    let [bx, by, bz] = b;
+    ax.mul(bx).add(&ay.mul(by)).add(&az.mul(bz))
+}
+
+/// `a × b`, exactly.
+#[must_use]
+pub fn cross3(a: &ExactVec3, b: &ExactVec3) -> ExactVec3 {
+    let [ax, ay, az] = a;
+    let [bx, by, bz] = b;
+    [
+        ay.mul(bz).sub(&az.mul(by)),
+        az.mul(bx).sub(&ax.mul(bz)),
+        ax.mul(by).sub(&ay.mul(bx)),
+    ]
 }
 
 /// `(hi + lo) * 2^e` for a normalised double-double with `1 <= |hi| < 2`, or zero: values
@@ -498,5 +567,55 @@ mod tests {
                 assert_eq!(diff_sign(-1.0, 5.0, zero, -3.0), -1);
             }
         }
+    }
+
+    #[test]
+    fn exact_vec3_operations_preserve_identities_and_cancellation() {
+        let eps = f64::EPSILON;
+        let a = vec3(Vec3::new(1.0 + eps, 1.0 - eps, 2.0));
+        let b = vec3(Vec3::new(1.0, 1.0, 2.0 + eps));
+
+        // Exact orthogonality of cross product to both operands, even under cancellation.
+        let c = cross3(&a, &b);
+        assert_eq!(dot3(&a, &c).sign(), 0);
+        assert_eq!(dot3(&b, &c).sign(), 0);
+
+        // Anti-symmetry: a × b = -(b × a).
+        let rev = cross3(&b, &a);
+        let sum = add3(&c, &rev);
+        assert!(sum.iter().all(|x| x.sign() == 0));
+
+        // Lagrange's identity: |a × b|^2 + (a · b)^2 = |a|^2 |b|^2, exact.
+        let lhs = dot3(&c, &c).add(&dot3(&a, &b).mul(&dot3(&a, &b)));
+        let rhs = dot3(&a, &a).mul(&dot3(&b, &b));
+        assert_eq!(lhs.sub(&rhs).sign(), 0);
+
+        // Displacement, add/sub, and scaling identities at far-from-origin coordinates.
+        let far = 1.0e14;
+        let p = Point3::new(far, -far, 3.5);
+        let q = Point3::new(far - 1.25, -far + 0.5, -1.5);
+        let d = difference3(p, q);
+        let d_via_sub = sub3(&point3(p), &point3(q));
+        for (x, y) in d.iter().zip(&d_via_sub) {
+            assert_eq!(x.sub(y).sign(), 0);
+        }
+        assert_eq!(d[0].exact_double(), Some(1.25));
+        assert_eq!(d[1].exact_double(), Some(-0.5));
+        assert_eq!(d[2].exact_double(), Some(5.0));
+
+        // Non-representable difference (1e16 - 0.25) is preserved without rounding loss.
+        let wide_p = Point3::new(1.0e16, 0.0, 0.0);
+        let wide_q = Point3::new(0.25, 0.0, 0.0);
+        let wide_d = difference3(wide_p, wide_q);
+        assert_eq!(wide_d[0].exact_double(), None);
+        let rebuilt = add3(&point3(wide_q), &wide_d);
+        for (x, y) in rebuilt.iter().zip(&point3(wide_p)) {
+            assert_eq!(x.sub(y).sign(), 0);
+        }
+
+        let scaled = scale3(&d, &Expansion::of(4.0));
+        assert_eq!(scaled[0].exact_double(), Some(5.0));
+        assert_eq!(scaled[1].exact_double(), Some(-2.0));
+        assert_eq!(scaled[2].exact_double(), Some(20.0));
     }
 }

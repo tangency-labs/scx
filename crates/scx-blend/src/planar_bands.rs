@@ -1177,48 +1177,10 @@ mod family {
     };
     use scx_brep::Brep;
 
-    pub(super) type Vector = [X; 3];
-
-    pub(super) fn vector(v: Vec3) -> Vector {
-        [X::of(v.x), X::of(v.y), X::of(v.z)]
-    }
-
-    fn point(p: Point3) -> Vector {
-        vector(p.to_vec())
-    }
-
-    fn plus(a: &Vector, b: &Vector) -> Vector {
-        let [ax, ay, az] = a;
-        let [bx, by, bz] = b;
-        [ax.add(bx), ay.add(by), az.add(bz)]
-    }
-
-    fn minus(a: &Vector, b: &Vector) -> Vector {
-        let [ax, ay, az] = a;
-        let [bx, by, bz] = b;
-        [ax.sub(bx), ay.sub(by), az.sub(bz)]
-    }
-
-    fn times(a: &Vector, s: &X) -> Vector {
-        let [x, y, z] = a;
-        [x.mul(s), y.mul(s), z.mul(s)]
-    }
-
-    fn dot(a: &Vector, b: &Vector) -> X {
-        a.iter()
-            .zip(b)
-            .fold(X::default(), |sum, (x, y)| sum.add(&x.mul(y)))
-    }
-
-    pub(super) fn cross(a: &Vector, b: &Vector) -> Vector {
-        let [ax, ay, az] = a;
-        let [bx, by, bz] = b;
-        [
-            ay.mul(bz).sub(&az.mul(by)),
-            az.mul(bx).sub(&ax.mul(bz)),
-            ax.mul(by).sub(&ay.mul(bx)),
-        ]
-    }
+    pub(super) use scx_num::expansion::{
+        ExactVec3 as Vector, add3 as plus, cross3 as cross, dot3 as dot, point3 as point,
+        scale3 as times, sub3 as minus, vec3 as vector,
+    };
 
     /// `|origin + t step|^2 - bound`, in ascending powers of `t`.
     fn distance_polynomial(origin: &Vector, step: &Vector, bound: &X) -> [X; 3] {
