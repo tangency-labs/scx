@@ -193,13 +193,13 @@ impl Draft {
         &mut self,
         doc: &Document,
     ) -> Result<Vec<crate::id::RegionId>, ReverseError> {
-        use std::collections::BTreeMap;
+        use std::collections::{BTreeMap, BTreeSet};
         let mut by_region: BTreeMap<crate::id::RegionId, Vec<crate::id::ShellId>> = BTreeMap::new();
         for (id, shell) in self.t.shells.iter() {
             by_region.entry(shell.region).or_default().push(id);
         }
         let mut turned = Vec::new();
-        let mut shells = Vec::new();
+        let mut shells = BTreeSet::new();
         for (region, ids) in by_region {
             let solid = self.t.regions.get(region).is_some_and(|r| r.solid);
             if region == crate::id::RegionId::OUTSIDE || !solid {
@@ -220,7 +220,7 @@ impl Draft {
             .filter(|(_, f)| f.sides.iter().any(|s| shells.contains(s)))
             .map(|(id, _)| id)
             .collect();
-        for (_, f) in self.t.faces.iter().filter(|(id, _)| faces.contains(id)) {
+        for f in faces.iter().filter_map(|&id| self.t.faces.get(id)) {
             for u in f.loops.iter().flat_map(|l| &l.uses) {
                 if self.fins_at(u.edge) > 2 {
                     return Err(ReverseError::NonManifold { edge: u.edge });
