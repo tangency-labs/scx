@@ -31,7 +31,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::{BodyqError, BodyqUnsupported, pick_at};
+use scx_bodyq::{BodyqError, BodyqUnsupported, Picked, pick_at};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, EdgeId, Entity, EntityKind, FaceId, FaceSide, Operand, Origin, RegionId, ShellRecord,
@@ -40,7 +40,7 @@ use scx_brep::{Changes, VertexId};
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
-use scx_num::units::{Length, coincident};
+use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector3d::Point3;
 
 use crate::boolean::{NoItems, same_document};
@@ -424,7 +424,8 @@ fn regions_of(
 
 /// The regions (by number) the points in `keep` pick: each point the region of the face nearest
 /// it, as the face is trimmed; a point as near a second region as its own, within coincidence,
-/// is [`TrimRefusal::AmbiguousPick`]. An aperture that reaches every face from each point.
+/// is [`TrimRefusal::AmbiguousPick`]. Only faces near enough to decide a point are measured
+/// ([`near_faces`]).
 pub(crate) fn picked_regions(
     body: &Brep,
     region: &BTreeMap<FaceId, usize>,
@@ -433,19 +434,11 @@ pub(crate) fn picked_regions(
     cx: &Cx<'_>,
 ) -> Result<BTreeSet<usize>, BooleanError> {
     let bounds = body.bounding_box().ok_or_else(defect)?;
-    let reach = keep
+    let worst = worst_accuracy(body);
+    let picked = keep
         .iter()
-        .map(|&p| bounds.max_distance_to_point(p))
-        .fold(0.0_f64, f64::max);
-    let picked = pick_at(
-        body,
-        keep,
-        EntityKind::Face,
-        Length::from_mm(reach),
-        budget,
-        cx.stop,
-    )
-    .map_err(query)?;
+        .map(|&p| near_faces(body, bounds, worst, p, budget, cx))
+        .collect::<Result<Vec<_>, _>>()?;
     let res = cx.doc.resolution();
     let mut kept: BTreeSet<usize> = BTreeSet::new();
     for (i, row) in picked.iter().enumerate() {
@@ -481,6 +474,54 @@ pub(crate) fn picked_regions(
         kept.insert(r);
     }
     Ok(kept)
+}
+
+/// The greatest accuracy recorded on `body`'s faces, edges and vertices: no two of its faces
+/// are coincident farther apart than this or the resolution.
+fn worst_accuracy(body: &Brep) -> Accuracy {
+    let faces = body.faces().filter_map(scx_brep::Face::accuracy);
+    let edges = body.edges().filter_map(|e| e.accuracy().map(|r| r.acc));
+    let vertices = body.vertices().filter_map(|v| v.accuracy().map(|r| r.acc));
+    faces
+        .chain(edges)
+        .chain(vertices)
+        .fold(Accuracy::ZERO, |a, b| if b > a { b } else { a })
+}
+
+/// The faces of `body` that decide which region `p` picks, nearest first: every face as near as
+/// the nearest and the coincidence of any two faces (`worst`, or the resolution) together.
+///
+/// The nearest vertex says how far to look: it is on a face, within `worst`, so the nearest
+/// face is no farther. The faces found say whether that was far enough. Where they do not (a
+/// body with no vertex, or one farther off its faces than it records), every face is measured.
+fn near_faces(
+    body: &Brep,
+    bounds: Extent3d,
+    worst: Accuracy,
+    p: Point3,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<Picked>, BooleanError> {
+    let mut within = |reach: f64| -> Result<Vec<Picked>, BooleanError> {
+        let reach = Length::from_mm(reach);
+        let rows = pick_at(body, &[p], EntityKind::Face, reach, budget, cx.stop).map_err(query)?;
+        rows.into_iter().next().ok_or_else(defect)
+    };
+    let every = bounds.max_distance_to_point(p);
+    // Twice the coincidence, so that no rounding of a difference of distances decides.
+    let apart = 2.0 * coincident(cx.doc.resolution(), worst, Accuracy::ZERO).mm();
+    let vertex = body
+        .vertices()
+        .map(|v| v.point().distance(p))
+        .fold(f64::INFINITY, f64::min);
+    let reach = vertex + 2.0 * apart;
+    if reach < every {
+        let row = within(reach)?;
+        if row.first().is_some_and(|f| f.distance + apart <= reach) {
+            return Ok(row);
+        }
+    }
+    within(every)
 }
 
 /// A body query's error as the trim's.
@@ -726,32 +767,34 @@ pub(crate) fn without(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 mod pick_tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
+    use scx_bodyq::pick_at;
     use scx_brep::op::PlainCx;
-    use scx_brep::{Brep, Document};
+    use scx_brep::{Brep, Document, Entity, EntityKind, FaceId};
     use scx_num::budget::Budget;
     use scx_num::cert::{Basis, Recorded};
+    use scx_num::extent3d::Extent3d;
     use scx_num::frame::Frame;
-    use scx_num::units::{Accuracy, Length};
+    use scx_num::units::{Accuracy, Length, coincident};
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made::block;
 
     use super::picked_regions;
+    use crate::geom::accuracy_near;
 
-    /// Research 98 (PF2329 S3, the trim's pick): a point is as near a second region as its
-    /// own within the faces' own accuracies, and a rim record only where the point's feet
-    /// are. The unit block's top (region 0, the rest region 1), its far edge on y = 1
-    /// recorded 1e-3: a point on the top 5e-4 from its edge on y = 0 picks the top (the whole
-    /// rim's record made it ambiguous); one 5e-4 from the recorded edge is ambiguous.
-    #[test]
-    fn a_pick_reads_rim_records_only_where_its_feet_are() {
-        let doc = Document::default();
+    /// The unit block with its top's far edge, on y = 1, recorded 1e-3, and the top.
+    fn recorded_block(doc: &Document) -> (Brep, FaceId) {
         let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
-        let made = block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap();
+        let made = block(&frame, [Length::from_mm(1.0); 3], doc).unwrap();
         let top = made.faces.top;
         let far = made
             .body
@@ -770,7 +813,79 @@ mod pick_tests {
             acc: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
             basis: Basis::Measured,
         }));
-        let body: Brep = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        (d.finish(doc).map_err(|u| u.cause).unwrap().0, top)
+    }
+
+    /// Measuring the near faces alone picks as measuring every face does: over a lattice of
+    /// points in, on and round the block (its corners, edges and middle, and points beside the
+    /// recorded edge), each face a region of its own, the same region or the same refusal.
+    #[test]
+    fn near_faces_pick_as_all_faces_do() {
+        let doc = Document::default();
+        let (body, _) = recorded_block(&doc);
+        let region: BTreeMap<_, _> = body.faces().map(|f| f.id()).zip(0..).collect();
+        let mut plain = PlainCx::new();
+        let cx = plain.cx(&doc);
+        let at = [
+            -40.0,
+            -0.3,
+            0.0,
+            5e-4,
+            0.2,
+            0.5,
+            0.9,
+            1.0 - 5e-4,
+            1.0,
+            1.0 + 2e-3,
+            7.0,
+        ];
+        let (mut sure, mut unsure) = (0, 0);
+        for x in at {
+            for y in at {
+                for z in at {
+                    let p = Point3::new(x, y, z);
+                    let mut near = Budget::unlimited();
+                    let got = picked_regions(&body, &region, &[p], &mut near, &cx);
+                    let mut every = Budget::unlimited();
+                    let far = Length::from_mm(200.0);
+                    let row = pick_at(&body, &[p], EntityKind::Face, far, &mut every, cx.stop)
+                        .unwrap()
+                        .remove(0);
+                    assert_eq!(row.len(), 6);
+                    let face_at = |k: usize| match row[k].entity {
+                        Entity::Face(f) => f,
+                        e => panic!("{e:?} is no face"),
+                    };
+                    let accuracy = |k: usize| {
+                        let face = body.face(face_at(k)).unwrap();
+                        let foot = Extent3d::from_point(row[k].at).unwrap();
+                        accuracy_near(face, &foot).unwrap_or_default()
+                    };
+                    let coin = coincident(doc.resolution(), accuracy(0), accuracy(1)).mm();
+                    if row[1].distance - row[0].distance <= coin {
+                        assert!(got.is_err(), "{p:?}: {got:?}");
+                        unsure += 1;
+                    } else {
+                        let nearest = face_at(0);
+                        assert_eq!(got.unwrap(), BTreeSet::from([region[&nearest]]), "{p:?}");
+                        sure += 1;
+                    }
+                    assert!(near.used() <= every.used(), "{p:?}");
+                }
+            }
+        }
+        assert!(sure > 100 && unsure > 100, "{sure} sure, {unsure} not");
+    }
+
+    /// Research 98 (PF2329 S3, the trim's pick): a point is as near a second region as its
+    /// own within the faces' own accuracies, and a rim record only where the point's feet
+    /// are. The unit block's top (region 0, the rest region 1), its far edge on y = 1
+    /// recorded 1e-3: a point on the top 5e-4 from its edge on y = 0 picks the top (the whole
+    /// rim's record made it ambiguous); one 5e-4 from the recorded edge is ambiguous.
+    #[test]
+    fn a_pick_reads_rim_records_only_where_its_feet_are() {
+        let doc = Document::default();
+        let (body, top) = recorded_block(&doc);
         let region: BTreeMap<_, _> = body
             .faces()
             .map(|f| (f.id(), usize::from(f.id() != top)))

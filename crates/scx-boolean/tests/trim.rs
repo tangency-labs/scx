@@ -484,6 +484,38 @@ fn a_pick_on_or_level_with_the_cut_is_ambiguous() {
     assert_eq!(n, 1);
 }
 
+/// A pick measures the faces near it, not the whole sheet: a strip of unit squares cut along
+/// its middle, one pick on every square of the upper half. Each pick after the first costs the
+/// same work on 32 squares as on 8, and the halves kept are the closed form's.
+#[test]
+fn a_picks_work_does_not_grow_with_the_sheet() {
+    let each = |n: u32| {
+        let squares: Vec<[[f64; 3]; 4]> = (0..n)
+            .map(|i| {
+                let (a, b) = (f64::from(i), f64::from(i + 1));
+                [[a, 0.0, 0.0], [b, 0.0, 0.0], [b, 1.0, 0.0], [a, 1.0, 0.0]]
+            })
+            .collect();
+        let sheet: Vec<(&[[f64; 3]], [f64; 3])> =
+            squares.iter().map(|c| (&c[..], [0.0, 0.0, 1.0])).collect();
+        let target = polygons(&sheet);
+        let tool = wall_y(0.5, [-1.0, f64::from(n) + 1.0], [-1.0, 1.0]);
+        // from the third square to the last but two, so that every pick has the same faces round it
+        let picks: Vec<[f64; 3]> = (2..n - 2).map(|i| [f64::from(i) + 0.4, 0.8, 0.1]).collect();
+        let one = trimmed(&target, &tool, &picks[..1]).unwrap();
+        let all = trimmed(&target, &tool, &picks).unwrap();
+        for done in [&one, &all] {
+            assert_eq!(done.body.faces().len(), n as usize);
+            close(area(&done.body), 0.5 * f64::from(n), "the upper half");
+        }
+        let more = all.report.work - one.report.work;
+        let picked = u64::from(n - 5);
+        assert_eq!(more % picked, 0, "{n} squares: {more} units");
+        more / picked
+    };
+    assert_eq!(each(8), each(32));
+}
+
 /// A sheet standing on the target, its edge lying across it, cuts it there, as the pin's
 /// imprint lists that edge among its common edges (PF5167; pin 0c0da31e54 `trim_sheet` keeps
 /// 30 and 100 - pi here). A wall at y = 3 standing across the square [0, 10]^2: the pick at
