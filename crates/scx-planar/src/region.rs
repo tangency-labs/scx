@@ -49,6 +49,23 @@ impl Loop {
         signed_area(&self.segments)
     }
 
+    /// `samples_per_segment` points sampled uniformly along each segment (`k / n` for
+    /// `k in 0..samples_per_segment`), in loop order. Empty when `samples_per_segment == 0`.
+    #[must_use]
+    pub fn sample(&self, samples_per_segment: usize) -> Vec<Point2> {
+        let mut out = Vec::with_capacity(self.segments.len().saturating_mul(samples_per_segment));
+        if samples_per_segment == 0 {
+            return out;
+        }
+        let denom = samples_per_segment as f64;
+        for s in &self.segments {
+            for k in 0..samples_per_segment {
+                out.push(s.point_at(k as f64 / denom));
+            }
+        }
+        out
+    }
+
     /// The number of turns it makes about `p` counter-clockwise, for a point off it.
     fn winding(&self, p: Point2) -> Option<i64> {
         winding(&self.segments, p)

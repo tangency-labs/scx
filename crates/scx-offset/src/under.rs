@@ -109,18 +109,6 @@ impl core::fmt::Display for SlabUnderError {
 
 impl core::error::Error for SlabUnderError {}
 
-/// A profile's outline sampled: the points of every segment of the outer loop.
-fn outline(region: &Region) -> Vec<Point2> {
-    let mut out = Vec::new();
-    for s in region.outer().segments() {
-        for k in 0..SAMPLES {
-            #[allow(clippy::cast_precision_loss)]
-            out.push(s.point_at(k as f64 / SAMPLES as f64));
-        }
-    }
-    out
-}
-
 /// The outline, on the sketch plane, of the box an emboss cuts its face down to: the bounds of
 /// the profiles' `points`, widened by `reach`, the farthest any point of the emboss's slab lies
 /// from the face. Counter-clockwise from the lowest corner; `None` for no points, a point or a
@@ -366,7 +354,7 @@ pub fn slab_under(
     let reach = hi - lo;
     let outlines = regions
         .iter()
-        .map(|r| patch_outline(&outline(r), reach).ok_or_else(params))
+        .map(|r| patch_outline(&r.outer().sample(SAMPLES), reach).ok_or_else(params))
         .collect::<Result<Vec<_>, _>>()?;
     let res = cx.doc.resolution();
     let mut boxes = Vec::with_capacity(outlines.len());

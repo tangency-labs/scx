@@ -592,3 +592,34 @@ fn a_vertex_a_hair_off_an_edge_is_joined_as_the_pin_joins_it() {
         assert!((lost - sliver).abs() <= 1e-12, "d {d:e}: lost {lost:e}");
     }
 }
+
+#[test]
+fn loop_sample_matches_uniform_segment_points_and_handles_zero() {
+    let r = rect(0.0, 0.0, 2.0, 4.0);
+    assert!(r.outer().sample(0).is_empty());
+
+    // 1 sample per segment yields each segment's start point (the 4 rectangle corners, CCW).
+    let corners = r.outer().sample(1);
+    assert_eq!(
+        corners,
+        vec![p(0.0, 0.0), p(2.0, 0.0), p(2.0, 4.0), p(0.0, 4.0)]
+    );
+
+    // 4 samples per segment on a 4-segment rectangle yields 16 points matching `point_at(k / 4)`.
+    let pts = r.outer().sample(4);
+    assert_eq!(pts.len(), 16);
+    assert_eq!(pts[0], p(0.0, 0.0));
+    assert_eq!(pts[1], p(0.5, 0.0));
+    assert_eq!(pts[2], p(1.0, 0.0));
+    assert_eq!(pts[4], p(2.0, 0.0));
+    assert_eq!(pts[5], p(2.0, 1.0));
+
+    // Works on curved loops too (a full circle sampled at 4 points gives the 4 cardinal points).
+    let c = disc(p(1.0, -2.0), 3.0);
+    let ring = c.outer().sample(4);
+    assert_eq!(ring.len(), 4);
+    let expected = [p(4.0, -2.0), p(1.0, 1.0), p(-2.0, -2.0), p(1.0, -5.0)];
+    for (got, want) in ring.iter().zip(expected) {
+        assert!(got.distance(want) < 1e-12, "got {got:?}, want {want:?}");
+    }
+}

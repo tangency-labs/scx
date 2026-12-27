@@ -436,18 +436,6 @@ pub fn emboss_anchor(body: &Brep, face: FaceId, at: Point3) -> Result<Point3, Em
     })
 }
 
-/// A profile's outline sampled: the points of every segment of the outer loop.
-fn outline(region: &Region) -> Vec<Point2> {
-    let mut out = Vec::new();
-    for s in region.outer().segments() {
-        for k in 0..SAMPLES {
-            #[allow(clippy::cast_precision_loss)]
-            out.push(s.point_at(k as f64 / SAMPLES as f64));
-        }
-    }
-    out
-}
-
 /// The centroid of the polygon of the outline.
 fn centroid(pts: &[Point2]) -> Point2 {
     let (mut a2, mut cx, mut cy) = (0.0, 0.0, 0.0);
@@ -674,7 +662,7 @@ pub fn emboss(
         let mut missed = Vec::new();
         let mut budget = cx.budget();
         for (i, reg) in e.regions.iter().enumerate() {
-            let c0 = centroid(&outline(reg));
+            let c0 = centroid(&reg.outer().sample(SAMPLES));
             let (theta, height) = laid(c0);
             let (st, ct) = fmath::sin_cos(theta);
             // The one frame the prism is made in and the fit is read in: a sketch turned on its
