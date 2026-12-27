@@ -10714,6 +10714,14 @@ fn meet_edge(
     // its old end on the circle's far crossing, the round's arc meets the side on the near
     // one). Every pair is decided exactly; with one crossing each there is one pair, held to
     // the piece below as before.
+    let (ja, jb) = (
+        [nth(runs, t)?.junction, nth(runs, at(t + 1))?.junction],
+        [
+            nth(runs, at(t + 2))?.junction,
+            nth(runs, at(t + 3))?.junction,
+        ],
+    );
+    let mut prepared = None;
     let mut pieces = None;
     let (pa, pb) = if let ([pa], [pb]) = (&at_a[..], &at_b[..]) {
         (*pa, *pb)
@@ -10733,6 +10741,18 @@ fn meet_edge(
         let mut held = None;
         for &(_, pa, pb) in &pairs {
             if piece_through(work, &found, &[(pa, tol), (pb, tol)])?.is_some() {
+                // A section through the two points alone does not close
+                // the gap. A near crossing can be the fixed end of a
+                // spoke, leaving it no length. Try the remaining pairs
+                // in the same order, retaining the first viable trims.
+                if carried.is_empty() {
+                    let moved =
+                        BTreeMap::from([(ja[0], pa), (ja[1], pa), (jb[0], pb), (jb[1], pb)]);
+                    let Some(trimmed) = extend(work, spokes, &moved, prior)? else {
+                        continue;
+                    };
+                    prepared = Some(trimmed);
+                }
                 held = Some((pa, pb));
                 break;
             }
@@ -10757,13 +10777,6 @@ fn meet_edge(
     if pa.distance(pb) <= reach {
         return Ok(None);
     }
-    let (ja, jb) = (
-        [nth(runs, t)?.junction, nth(runs, at(t + 1))?.junction],
-        [
-            nth(runs, at(t + 2))?.junction,
-            nth(runs, at(t + 3))?.junction,
-        ],
-    );
     let (va, vb) = (ja[0].min(ja[1]), jb[0].min(jb[1]));
     let Some(lifted) = lift_seams(work, runs, carried, [t, at(t + 2)], corners)? else {
         return Ok(None);
@@ -10781,10 +10794,15 @@ fn meet_edge(
     if let Some(seen) = &mut work.proposed {
         seen.push(moved.clone());
     }
-    let mut all = spokes.to_vec();
-    all.extend(carried.iter().map(|c| (c.seam, c.curve.clone())));
-    let Some(spokes) = extend(work, &all, &moved, prior)? else {
-        return Ok(None);
+    let spokes = if let Some(trimmed) = prepared {
+        trimmed
+    } else {
+        let mut all = spokes.to_vec();
+        all.extend(carried.iter().map(|c| (c.seam, c.curve.clone())));
+        let Some(trimmed) = extend(work, &all, &moved, prior)? else {
+            return Ok(None);
+        };
+        trimmed
     };
     let pieces = if let Some(pieces) = pieces {
         pieces
@@ -10852,6 +10870,42 @@ fn meet_edge(
     }))
 }
 
+/// A junction of one closure can be strictly inside both of the
+/// corresponding spokes of the other closure. Those trims would cross
+/// inside a loop. Check the actual finite runs, including their periods,
+/// rather than ordering the parameters of a closed curve.
+fn passes_junction(
+    work: &mut Work<'_, '_>,
+    runs: &[Run],
+    spokes: &[(EdgeId, Curve)],
+    candidate: &Candidate,
+    other: &Candidate,
+) -> Result<bool, LocalError> {
+    for (&vertex, &point) in &other.places {
+        let mut inside = 0;
+        for (r, (edge, _)) in runs.iter().zip(spokes) {
+            if other.survivor.get(&r.junction) != Some(&vertex) {
+                continue;
+            }
+            let (curve, span) = candidate.spokes.get(edge).ok_or(LocalDefect::Boundary)?;
+            let inv = work.foot_on(curve, point)?;
+            let foot = inv.foot();
+            if foot.distance <= work.tol
+                && work.on_run(curve, span, foot.at)
+                && [span.min(), span.max()]
+                    .iter()
+                    .all(|&t| curve.point(t).distance(point) > work.tol)
+            {
+                inside += 1;
+            }
+        }
+        if inside == 2 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Of the two pairs of a four-run collapse that both close ([`meet_edge`] for `t` 0 and 1),
 /// the one every spoke meets first (PF4140): the index in `found` of the candidate that moves
 /// each junction, along its spoke and the same way as the other candidate, the shorter
@@ -10859,9 +10913,9 @@ fn meet_edge(
 /// first far face; the other pair's meet lies past that, so its patch crosses the first pair's
 /// faces (a narrow flat across a block's corner whose top rises away from the flat: the two
 /// sides meet at the sharp corner, the top and the bottom only far beyond it). `None` where
-/// the spokes disagree, a junction stays put or the two move it opposite ways, or a spoke is
-/// periodic (its parameter has no one order): the collapse stays ambiguous. Decided on the
-/// spokes' own parameters, no constant.
+/// the spokes disagree, a junction stays put or the two move it opposite ways, or a periodic
+/// spoke leaves the choice ambiguous. For a periodic spoke only an
+/// interior crossing of one candidate rules it out.
 fn met_first(
     work: &mut Work<'_, '_>,
     runs: &[Run],
@@ -10873,11 +10927,24 @@ fn met_first(
     if runs.len() != 4 || spokes.len() != 4 || found.len() != 2 {
         return Ok(None);
     }
+    if spokes
+        .iter()
+        .any(|(_, c)| matches!(c.domain(), ParamDomain::Periodic { .. }))
+        && let [a, b] = found
+    {
+        return Ok(
+            match (
+                passes_junction(work, runs, spokes, a, b)?,
+                passes_junction(work, runs, spokes, b, a)?,
+            ) {
+                (true, false) => Some(1),
+                (false, true) => Some(0),
+                _ => None,
+            },
+        );
+    }
     let mut pick: Option<usize> = None;
     for (r, (_, curve)) in runs.iter().zip(spokes) {
-        if matches!(curve.domain(), ParamDomain::Periodic { .. }) {
-            return Ok(None);
-        }
         let j = r.junction;
         let old = body.vertex(j).ok_or_else(|| absent(j.into()))?.point();
         let at_old = work.foot_on(curve, old)?.foot().at;

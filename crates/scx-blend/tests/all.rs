@@ -157,6 +157,7 @@ mod delete_chamfer;
 mod delete_corner_round;
 mod delete_later_round;
 mod delete_picked_rounds;
+mod delete_tilted_rim;
 mod dimple_notch;
 mod dimple_notch_nurbs;
 mod dimple_wide;
