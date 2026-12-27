@@ -328,3 +328,43 @@ fn an_arc_runs_on_to_ends_past_its_own() {
         );
     }
 }
+
+/// The turns in an arc's start don't change its cut, however many they are.
+#[test]
+fn an_arc_starting_many_turns_on_is_cut_the_same() {
+    let at = |t: f64| p(fmath::cos(t), fmath::sin(t));
+    for start in [1e8, -1e8, 1000.0 * TAU] {
+        for sweep in [2.0, -2.0] {
+            let arc = ArcOf {
+                circle: circle(O, 1.0),
+                start,
+                sweep,
+            };
+            let (a, b) = (at(start + 0.25 * sweep), at(start + 0.75 * sweep));
+            let cut = arc_between(arc, a, b).unwrap_or_else(|| panic!("{start} {sweep}"));
+            assert!((cut.sweep - 0.5 * sweep).abs() < 1e-7, "{cut:?}");
+        }
+    }
+}
+
+/// A whole circle cut from its own start, or up to its own end, is that piece, though the end's
+/// angle rounds to the other side of the start.
+#[test]
+fn a_whole_circle_cut_at_its_own_start_is_that_piece() {
+    for k in 0..360_u32 {
+        let start = f64::from(k) * PI / 180.0;
+        let at = |t: f64| p(10.0 * fmath::cos(t), 10.0 * fmath::sin(t));
+        for way in [1.0, -1.0] {
+            let arc = ArcOf {
+                circle: circle(O, 10.0),
+                start,
+                sweep: way * TAU,
+            };
+            for (from, to) in [(0.0, 1.0), (1.0, TAU), (0.0, 5.0), (5.0, TAU)] {
+                let cut = arc_between(arc, at(start + way * from), at(start + way * to))
+                    .unwrap_or_else(|| panic!("{k} degrees, way {way}, {from} to {to}"));
+                assert!((cut.sweep - way * (to - from)).abs() < 1e-12, "{cut:?}");
+            }
+        }
+    }
+}
