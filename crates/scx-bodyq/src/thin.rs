@@ -12,7 +12,8 @@
 //! bracketed by [`faces_contact`], the contact search over the two faces, their edges and
 //! their vertices, with the aim [`Aim::Decide`]: until the bracket is above `below`, at or
 //! under it, or within the body's coincidence of it. A pair whose boxes are farther apart
-//! than `below` cannot be thin and costs nothing. Pairs are visited in face id order under
+//! than `below` cannot be thin and is passed over; a tree of the boxes names the others, so a
+//! body of many faces does not look at every pair. Pairs are visited in face id order under
 //! one budget, so the same body gives the same places and the same work.
 //!
 //! **Which side.** The witness joins a point of each face. The region its midpoint lies in
@@ -24,8 +25,10 @@
 
 use std::collections::BTreeSet;
 
+use scx_algo::box_tree::{BoxTree, Overlaps};
 use scx_brep::{Brep, Face, FaceId, VertexId};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
 use scx_num::vector3d::{UnitVec3, Vec3};
 use scx_surface::{Aim, Short};
@@ -151,8 +154,13 @@ pub fn thin_places(
         width: coincidence(body, None),
     };
     let mut found = Vec::new();
+    let near = Near::new(&faces, below);
+    let mut space = Overlaps::new();
     for (i, (a, ca)) in faces.iter().zip(&corners).enumerate() {
-        for (b, cb) in faces.iter().zip(&corners).skip(i + 1) {
+        for j in near.after(i, &mut space) {
+            let (Some(b), Some(cb)) = (faces.get(j), corners.get(j)) else {
+                continue;
+            };
             if !ca.is_disjoint(cb) || boxes_apart(*a, *b, below) {
                 continue;
             }
@@ -212,6 +220,51 @@ fn corners_of(face: Face<'_>) -> BTreeSet<VertexId> {
         .map(scx_brep::Use::edge)
         .flat_map(|e| [e.start().id(), e.end().id()])
         .collect()
+}
+
+/// Which faces may come within a length of one another, by their boxes.
+struct Near {
+    /// How many faces there are.
+    count: usize,
+    /// The faces' boxes, their tree and the tolerance it is asked with; `None` where a face has
+    /// no box, as nothing tells that one apart from any other.
+    boxed: Option<(Vec<Extent3d>, BoxTree<Extent3d>, f64)>,
+}
+
+impl Near {
+    fn new(faces: &[Face<'_>], below: f64) -> Self {
+        let boxes: Option<Vec<Extent3d>> = faces.iter().map(|f| f.bounding_box()).collect();
+        let boxed = boxes.map(|boxes| {
+            let tree = BoxTree::new(&boxes);
+            // The tree adds the tolerance to a coordinate, which rounds by the coordinate's
+            // size, where [`boxes_apart`] takes the difference of the two: wide enough that
+            // it keeps every pair that one keeps.
+            let size = tree.bounds().map_or(0.0, |b| {
+                let (lo, hi) = (b.min(), b.max());
+                [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z]
+                    .into_iter()
+                    .fold(0.0, |m: f64, x| m.max(x.abs()))
+            });
+            let tolerance = below * (1.0 + 2.0 * ROUND) + size * ROUND;
+            (boxes, tree, tolerance)
+        });
+        Self {
+            count: faces.len(),
+            boxed,
+        }
+    }
+
+    /// The faces after face `i` that may be near it, ascending: every one [`boxes_apart`] does
+    /// not tell apart, and at most a few it does.
+    fn after(&self, i: usize, space: &mut Overlaps) -> Vec<usize> {
+        match &self.boxed {
+            Some((boxes, tree, tolerance)) => boxes.get(i).map_or_else(Vec::new, |own| {
+                let found = tree.overlapping_in(own, *tolerance, space);
+                found.iter().copied().filter(|&j| j > i).collect()
+            }),
+            None => (i + 1..self.count).collect(),
+        }
+    }
 }
 
 /// Whether `a`'s and `b`'s certified boxes are farther apart than `below`, so that no
@@ -301,5 +354,81 @@ impl scx_brep::Located for ThinError {
 impl scx_brep::Located for ThinPlace {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         [self.faces.loci(), self.closest.loci()].concat()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_brep::Document;
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Point3;
+    use scx_testkit::bodies::made::{Hole, plate};
+
+    /// A plate with `n` by `n` holes of radius 1, 4 apart, its corner at `at`.
+    fn holed(n: u32, at: Point3) -> Brep {
+        let holes: Vec<Hole> = (0..n * n)
+            .map(|i| Hole {
+                centre: [4.0 * f64::from(i % n) + 2.0, 4.0 * f64::from(i / n) + 2.0],
+                radius: 1.0,
+            })
+            .collect();
+        let frame = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+        let size = [4.0 * f64::from(n); 2];
+        plate(
+            &frame,
+            size,
+            Length::from_mm(2.0),
+            &holes,
+            &Document::default(),
+        )
+        .unwrap()
+        .body
+    }
+
+    /// The tree names every pair of faces whose boxes are not apart, at lengths equal to a gap
+    /// between boxes (1 to the plate's side, 2 between holes) and far from the origin too, where
+    /// a coordinate rounds.
+    #[test]
+    fn the_tree_keeps_every_pair_whose_boxes_are_near() {
+        for at in [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0e5 / 3.0, -7.0e4 / 3.0, 0.1),
+        ] {
+            let body = holed(5, at);
+            let faces: Vec<Face<'_>> = body.faces().collect();
+            for below in [1e-3, 0.5, 1.0, 1.0 + 1e-12, 2.0, 2.5, 100.0] {
+                let near = Near::new(&faces, below);
+                let mut space = Overlaps::new();
+                for (i, a) in faces.iter().enumerate() {
+                    let named = near.after(i, &mut space);
+                    assert!(named.is_sorted() && named.iter().all(|&j| j > i));
+                    for (j, b) in faces.iter().enumerate().skip(i + 1) {
+                        assert!(
+                            named.contains(&j) || boxes_apart(*a, *b, below),
+                            "{below}: {i} {j}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Four times the holes name about four times the pairs, not sixteen times.
+    #[test]
+    fn the_pairs_named_grow_with_the_faces() {
+        let named = |n: u32| {
+            let body = holed(n, Point3::new(0.0, 0.0, 0.0));
+            let faces: Vec<Face<'_>> = body.faces().collect();
+            let near = Near::new(&faces, 0.5);
+            let mut space = Overlaps::new();
+            (0..faces.len())
+                .map(|i| near.after(i, &mut space).len())
+                .sum::<usize>()
+        };
+        let (few, many) = (named(6), named(12));
+        assert!(many <= 5 * few, "{few} {many}");
     }
 }
