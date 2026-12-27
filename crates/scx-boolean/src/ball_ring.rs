@@ -32,25 +32,6 @@ use scx_surface::{Plane, Sphere, Surface};
 
 use crate::contact::bend_bound;
 
-/// The scalar product, enclosed.
-fn dot(p: Vec3<Ivl>, q: Vec3<Ivl>) -> Ivl {
-    p.x * q.x + p.y * q.y + p.z * q.z
-}
-
-/// The length, enclosed.
-fn length(p: Vec3<Ivl>) -> Ivl {
-    (p.x.square() + p.y.square() + p.z.square()).sqrt()
-}
-
-/// The vector product, enclosed.
-fn cross(p: Vec3<Ivl>, q: Vec3<Ivl>) -> Vec3<Ivl> {
-    Vec3::new(
-        p.y * q.z - p.z * q.y,
-        p.z * q.x - p.x * q.z,
-        p.x * q.y - p.y * q.x,
-    )
-}
-
 /// From `p` to `q`, both as stored, enclosed.
 fn between(p: Point3, q: Point3) -> Vec3<Ivl> {
     q.map(Ivl::from) - p.map(Ivl::from)
@@ -84,7 +65,7 @@ impl Ring {
         let (r, q, d) = (
             Ivl::from(k.radius().mm()),
             Ivl::from(s.radius().mm()),
-            length(to),
+            to.norm(),
         );
         // the lens and the two crescents: a circle only where each is proved wider than nothing
         let gaps = [r + q - d, d + q - r, d + r - q];
@@ -108,12 +89,8 @@ impl Ring {
     /// point of the one is in the other, however shallow the lens, so no depth is asked.
     fn left_is_in(&self, p: Point3, dir: Vec3) -> Option<bool> {
         let (n, d) = (between(self.from, p), dir.map(Ivl::from));
-        let left = Vec3::new(
-            n.y * d.z - n.z * d.y,
-            n.z * d.x - n.x * d.z,
-            n.x * d.y - n.y * d.x,
-        );
-        let on = dot(left, self.to);
+        let left = n.cross(d);
+        let on = left.dot(self.to);
         (on.is_positive() || on.hi < 0.0).then(|| on.is_positive())
     }
 
@@ -121,8 +98,8 @@ impl Ring {
     pub(crate) fn clear_of(&self, p: Point3, reach: f64) -> bool {
         let w = between(self.from, p);
         let unit = self.to.map(|x| x / self.apart);
-        let up = dot(w, unit);
-        let square = length(w - unit.map(|x| x * up));
+        let up = w.dot(unit);
+        let square = (w - unit.map(|x| x * up)).norm();
         let away = (up - self.along).square() + (square - self.radius).square();
         away.sqrt().lo > reach
     }
@@ -132,9 +109,9 @@ impl Ring {
     fn passes(&self, c: &Circle, reach: f64) -> bool {
         let n = c.frame().z().as_vec().map(Ivl::from);
         let t = self.to.map(|x| x / self.apart);
-        let sin = length(cross(n, t));
+        let sin = n.cross(t).norm();
         let centre = between(c.frame().origin(), self.from) + t.map(|x| x * self.along);
-        (self.radius * sin).lo - dot(n, centre).mag() > reach
+        (self.radius * sin).lo - n.dot(centre).mag() > reach
     }
 }
 
@@ -147,14 +124,14 @@ fn short_arc(e: &Circle, s: &Sphere, near: f64, reach: f64) -> Option<[f64; 2]> 
     let (f, r, k) = (e.frame(), e.radius().mm(), s.radius().mm());
     let w = between(f.origin(), s.frame().origin());
     let n = f.z().as_vec().map(Ivl::from);
-    let up = dot(n, w) / dot(n, n);
-    let d = length(w - n.map(|x| x * up));
+    let up = n.dot(w) / n.dot(n);
+    let d = (w - n.map(|x| x * up)).norm();
     if !d.is_positive() {
         return None;
     }
     let (ri, ki) = (Ivl::from(r), Ivl::from(k));
     // how far the chord is from the circle's centre, towards the disk's
-    let chord = (dot(w, w) + ri * ri - ki * ki) / (d * Ivl::from(2.0));
+    let chord = (w.dot(w) + ri * ri - ki * ki) / (d * Ivl::from(2.0));
     let half = ri * ri - chord * chord;
     let within = chord.is_positive();
     if !((within || chord.hi < 0.0) && half.is_positive()) || half.sqrt().lo * 2.0 <= reach {
@@ -211,12 +188,12 @@ type Heights = [Ivl; 2];
 fn beside(k: &Surface, c: &Circle, p: &Plane, reach: f64) -> Option<[Heights; 2]> {
     let unit = |v: Vec3| {
         let v = v.map(Ivl::from);
-        let long = length(v);
+        let long = v.norm();
         long.is_positive().then(|| v.map(|x| x / long))
     };
     let n = unit(p.frame().z().as_vec())?;
     let (own, r) = (unit(c.frame().z().as_vec())?, Ivl::from(c.radius().mm()));
-    let over = |q| dot(between(p.frame().origin(), q), n);
+    let over = |q| between(p.frame().origin(), q).dot(n);
     let both = |at: &dyn Fn(Ivl) -> Option<Heights>, x: Ivl| Some([at(-x)?, at(x)?]);
     // the cosine of a small turn, by its sine
     let cos = |sin: Ivl| {
@@ -227,8 +204,8 @@ fn beside(k: &Surface, c: &Circle, p: &Plane, reach: f64) -> Option<[Heights; 2]
     match k {
         Surface::Sphere(k) => {
             let o = k.frame().origin();
-            let level = dot(between(o, c.frame().origin()), own);
-            let (up, along, out) = (over(o), dot(n, own), length(cross(n, own)));
+            let level = between(o, c.frame().origin()).dot(own);
+            let (up, along, out) = (over(o), n.dot(own), n.cross(own).norm());
             let whole = Ivl::from(k.radius().mm()).square();
             let at = |x: Ivl| {
                 let level = level + x;
@@ -243,17 +220,17 @@ fn beside(k: &Surface, c: &Circle, p: &Plane, reach: f64) -> Option<[Heights; 2]
             let (o, z) = (k.frame().origin(), unit(k.frame().z().as_vec())?);
             let (major, minor) = (Ivl::from(k.major().mm()), Ivl::from(k.minor().mm()));
             let from = between(o, c.frame().origin());
-            let level = dot(from, z);
+            let level = from.dot(z);
             let out = from - z.map(|x| x * level);
-            let far = length(out);
-            let (up, rise) = (over(o), dot(n, z));
-            if near(far) && near(r * length(cross(own, z))) {
+            let far = out.norm();
+            let (up, rise) = (over(o), n.dot(z));
+            if near(far) && near(r * own.cross(z).norm()) {
                 // round the axis: the place on the tube, by the tube's own radius
                 let wide = r - major;
                 if !near((wide.square() + level.square()).sqrt() - minor) {
                     return None;
                 }
-                let (cv, sv, across) = (wide / minor, level / minor, length(cross(n, z)));
+                let (cv, sv, across) = (wide / minor, level / minor, n.cross(z).norm());
                 let at = |sin: Ivl| {
                     let cos = cos(sin)?;
                     let (cv, sv) = (cv * cos - sv * sin, sv * cos + cv * sin);
@@ -266,7 +243,7 @@ fn beside(k: &Surface, c: &Circle, p: &Plane, reach: f64) -> Option<[Heights; 2]
             }
             // round the tube, about the direction `d` from the axis
             let d = out.map(|x| x / far);
-            let square = [dot(own, z), dot(own, d)];
+            let square = [own.dot(z), own.dot(d)];
             if !(near(far - major)
                 && near(level)
                 && near(r - minor)
@@ -274,7 +251,7 @@ fn beside(k: &Surface, c: &Circle, p: &Plane, reach: f64) -> Option<[Heights; 2]
             {
                 return None;
             }
-            let (to, side) = (dot(n, d), dot(n, cross(z, d)));
+            let (to, side) = (n.dot(d), n.dot(z.cross(d)));
             let steep = (to.square() + rise.square()).sqrt();
             let centre = up + major * to;
             if !steep.is_positive() || centre.mig() <= 0.0 {
@@ -335,25 +312,25 @@ pub(crate) fn passes_by((k, off): (&Surface, f64), p: Point3, plane: &Plane, rea
 fn left_over(k: &Surface, p: Point3, plane: &Plane, reach: f64) -> Option<f64> {
     let num = |x: f64| Ivl::from(x);
     let z = plane.frame().z().as_vec().map(Ivl::from);
-    let long = length(z);
+    let long = z.norm();
     if !long.is_positive() {
         return None;
     }
-    let up = dot(between(plane.frame().origin(), p), z) / long;
+    let up = between(plane.frame().origin(), p).dot(z) / long;
     let side = num(if up.mid() < 0.0 { -1.0 } else { 1.0 });
     let (n, h) = (z.map(|x| x * side / long), up * side);
     let (d, falls) = match k {
         Surface::Sphere(k) => {
             let (from, r) = (between(k.frame().origin(), p), num(k.radius().mm()));
-            let far = length(from);
+            let far = from.norm();
             if !far.is_positive() {
                 return None;
             }
             let own = from.map(|x| x / far);
-            let nn = dot(n, own);
+            let nn = n.dot(own);
             let d = (far - r).mag();
             let a = num(reach) + num(d);
-            let along = length(n - own.map(|x| x * nn));
+            let along = (n - own.map(|x| x * nn)).norm();
             (
                 d,
                 along * a + num(nn.hi.max(0.0)) * a.square() / (num(2.0) * r),
@@ -361,16 +338,16 @@ fn left_over(k: &Surface, p: Point3, plane: &Plane, reach: f64) -> Option<f64> {
         }
         Surface::Torus(k) => {
             let z = k.frame().z().as_vec().map(Ivl::from);
-            let long = length(z);
+            let long = z.norm();
             if !long.is_positive() {
                 return None;
             }
             let z = z.map(|x| x / long);
             let (major, r) = (num(k.major().mm()), num(k.minor().mm()));
             let from = between(k.frame().origin(), p);
-            let level = dot(from, z);
+            let level = from.dot(z);
             let out = from - z.map(|x| x * level);
-            let far = length(out);
+            let far = out.norm();
             if !far.is_positive() {
                 return None;
             }
@@ -387,7 +364,7 @@ fn left_over(k: &Surface, p: Point3, plane: &Plane, reach: f64) -> Option<f64> {
             if !(r - num(8.0) * a).is_positive() || !(rho - num(8.0) * a).is_positive() {
                 return None;
             }
-            let (nr, np, nz) = (dot(n, out), dot(n, cross(z, out)), dot(n, z));
+            let (nr, np, nz) = (n.dot(out), n.dot(z.cross(out)), n.dot(z));
             let (nt, nn) = (nz * cv - nr * sv, nr * cv + nz * sv);
             let steep = np.square() + nt.square();
             let s = steep.sqrt();
@@ -579,14 +556,14 @@ fn lift_error(near: f64, mid: f64) -> f64 {
 /// two places proved farther apart than `reach`, `false` nowhere, `None` where neither is proved.
 fn met_by(c: &Circle, (p, gap): (&Plane, f64), reach: f64) -> Option<bool> {
     let n = p.frame().z().as_vec().map(Ivl::from);
-    let unit = length(n);
+    let unit = n.norm();
     if !unit.is_positive() {
         return None;
     }
     let (f, r) = (c.frame(), Ivl::from(c.radius().mm()));
-    let along = |v: Vec3| dot(v.map(Ivl::from), n) / unit;
+    let along = |v: Vec3| v.map(Ivl::from).dot(n) / unit;
     // the centre's height, and how far the circle runs up and down from it
-    let centre = dot(between(p.frame().origin(), f.origin()), n) / unit + Ivl::new(-gap, gap);
+    let centre = between(p.frame().origin(), f.origin()).dot(n) / unit + Ivl::new(-gap, gap);
     let (x, y) = (r * along(f.x().as_vec()), r * along(f.y().as_vec()));
     let reached = (x.square() + y.square()).sqrt();
     if centre.mig() > reached.hi {

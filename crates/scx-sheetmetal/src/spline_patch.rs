@@ -127,45 +127,40 @@ fn certified_parts(flat: &SplineFlat<'_>, bx: [Ivl; 2]) -> Option<(Vec<Part>, Ve
         .map(|(u, v)| (u.clone(), v.clone()))
 }
 
-fn dot([ax, ay, az]: [Ivl; 3], [bx, by, bz]: [Ivl; 3]) -> Ivl {
-    ax * bx + ay * by + az * bz
-}
-
-fn cross([ax, ay, az]: [Ivl; 3], [bx, by, bz]: [Ivl; 3]) -> [Ivl; 3] {
-    [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
-}
-
 /// The partials of order 2 of one cell's piece over its part of the box.
 fn partials(
     surface: &NurbsSurface<3>,
     (ku, [ua, ub]): Part,
     (kv, [va, vb]): Part,
-) -> Result<[[Ivl; 3]; 6], NurbsSurfaceError> {
+) -> Result<[Vec3<Ivl>; 6], NurbsSurfaceError> {
     let pd = surface.partials_over_piece::<2>(
         [ku, kv],
         [Ivl::new(ua, ub), Ivl::new(va, vb)],
         About::Origin,
     )?;
-    let at = |a: usize, b: usize| pd.get(a, b).unwrap_or([Ivl::whole(); 3]);
+    let at = |a: usize, b: usize| {
+        let [x, y, z] = pd.get(a, b).unwrap_or([Ivl::whole(); 3]);
+        Vec3::new(x, y, z)
+    };
     Ok([at(1, 0), at(0, 1), at(2, 0), at(1, 1), at(0, 2), at(0, 0)])
 }
 
 /// The bounds of one cell's piece from its partials of order 2.
-fn cell_patch(pd: &[[Ivl; 3]; 6], depth: f64) -> Result<Patch, Unproved> {
+fn cell_patch(pd: &[Vec3<Ivl>; 6], depth: f64) -> Result<Patch, Unproved> {
     let [su, sv, suu, suv, svv, _] = *pd;
-    let e = dot(su, su);
-    let f = dot(su, sv);
-    let g = dot(sv, sv);
-    let nv = cross(su, sv);
-    let w2 = dot(nv, nv);
+    let e = su.dot(su);
+    let f = su.dot(sv);
+    let g = sv.dot(sv);
+    let nv = su.cross(sv);
+    let w2 = nv.dot(nv);
     if w2.lo.is_nan() || w2.lo <= 0.0 {
         return Err(Unproved::Singular);
     }
     let len = w2.sqrt();
     let nh = nv.map(|x| x / len);
-    let l = dot(suu, nh);
-    let m = dot(suv, nh);
-    let n = dot(svv, nh);
+    let l = suu.dot(nh);
+    let m = suv.dot(nh);
+    let n = svv.dot(nh);
     let two = Ivl::from(2.0);
     let kappa = (e * n - two * f * m + g * l) / w2;
     let focus = Ivl::from(1.0) - Ivl::from(depth) * kappa;
@@ -241,17 +236,13 @@ pub(crate) fn tangents(
     };
     let pd = partials(flat.surface(), u, v)?;
     let [su_i, sv_i, suu_i, suv_i, svv_i, _] = pd;
-    let nv = cross(su_i, sv_i);
-    let w2 = dot(nv, nv);
+    let nv = su_i.cross(sv_i);
+    let w2 = nv.dot(nv);
     if w2.lo.is_nan() || w2.lo <= 0.0 {
         return Ok(Err(Unproved::Singular));
     }
     let len = w2.sqrt();
-    let mid = |[x, y, z]: [Ivl; 3]| Vec3 {
-        x: x.mid(),
-        y: y.mid(),
-        z: z.mid(),
-    };
+    let mid = |v: Vec3<Ivl>| v.map(Ivl::mid);
     let (su, sv) = (mid(su_i), mid(sv_i));
     let (suu, suv, svv) = (mid(suu_i), mid(suv_i), mid(svv_i));
     let normal = mid(nv.map(|x| x / len));
