@@ -260,17 +260,27 @@ pub fn arc_between(arc: ArcOf, a: Point2, b: Point2) -> Option<ArcOf> {
     if arc.sweep < 0.0 {
         sweep -= TAU;
     }
-    // A cut that turned the arc round has its middle opposite the arc's. A long arc cut much
-    // shorter keeps its middle on the arc's side, so the change in sweep alone is no test (an arc
-    // of a turn less 0.4 cut to 1.25 is right).
-    let middle_turn = (start + sweep / 2.0) - (arc.start + arc.sweep / 2.0);
-    (sweep.abs() > LEAST_SWEEP && sweep.abs() < TAU && fmath::cos(middle_turn) > 0.0).then_some(
-        ArcOf {
-            start,
-            sweep,
-            ..arc
-        },
-    )
+    // How far along the arc from its start each point lies: within the arc as it is, else past
+    // the arc's end nearest it (the start's own way round for `a`, the end's for `b`).
+    let whole = arc.sweep.abs();
+    let ahead = |angle: f64| ((angle - arc.start) * arc.sweep.signum()).rem_euclid(TAU);
+    let past = |angle: f64, end: f64| {
+        let off = ahead(angle);
+        if off <= whole {
+            off
+        } else {
+            let beyond = off - end;
+            end + beyond - TAU * (beyond / TAU).round()
+        }
+    };
+    // Points that passed each other run the other way: their sweep is the rest of the circle.
+    let along = past(end, whole) - past(start, 0.0);
+    let kept = (along - sweep.abs()).abs() <= LEAST_SWEEP;
+    (sweep.abs() > LEAST_SWEEP && sweep.abs() < TAU && kept).then_some(ArcOf {
+        start,
+        sweep,
+        ..arc
+    })
 }
 
 /// A segment's end at a corner: where it is and the way the loop runs there.

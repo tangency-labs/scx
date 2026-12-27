@@ -262,3 +262,69 @@ fn an_arc_cut_between_two_points_keeps_its_turn() {
     assert!((back.sweep + (PI - 2.0 * half)).abs() < 1e-12);
     assert_eq!(arc_between(arc(0.0, PI), a, a), None);
 }
+
+/// An arc past half a turn cut to a short piece of it is that piece, wherever on the arc it lies
+/// and whichever way the arc turns.
+#[test]
+fn a_long_arc_cut_to_a_short_piece_is_that_piece() {
+    let at = |t: f64| p(10.0 * fmath::cos(t), 10.0 * fmath::sin(t));
+    let degrees = |d: f64| d * PI / 180.0;
+    for from in [0.0, 100.0, 300.0] {
+        for (a, b) in [(0.0, 40.0), (100.0, 140.0), (200.0, 240.0), (0.0, 240.0)] {
+            for way in [1.0, -1.0] {
+                let turned = |t: f64| degrees(from + way * t);
+                let arc = ArcOf {
+                    circle: circle(O, 10.0),
+                    start: turned(0.0),
+                    sweep: way * degrees(240.0),
+                };
+                let cut = arc_between(arc, at(turned(a)), at(turned(b)))
+                    .unwrap_or_else(|| panic!("{a} to {b} from {from}, way {way}"));
+                assert!((cut.sweep - way * degrees(b - a)).abs() < 1e-12, "{cut:?}");
+            }
+        }
+    }
+}
+
+/// A cut whose ends passed each other keeps no arc, however little they did: not the rest of the
+/// circle.
+#[test]
+fn an_arc_whose_cuts_passed_each_other_is_none() {
+    let at = |d: f64| {
+        p(
+            10.0 * fmath::cos(d * PI / 180.0),
+            10.0 * fmath::sin(d * PI / 180.0),
+        )
+    };
+    let arc = ArcOf {
+        circle: circle(O, 10.0),
+        start: 0.0,
+        sweep: 240.0 * PI / 180.0,
+    };
+    for (a, b) in [(121.0, 120.0), (20.0, 10.0), (230.0, 220.0), (200.0, 190.0)] {
+        assert_eq!(arc_between(arc, at(a), at(b)), None, "{a} to {b}");
+    }
+}
+
+/// An arc whose ends moved outward runs on to them.
+#[test]
+fn an_arc_runs_on_to_ends_past_its_own() {
+    let at = |d: f64| {
+        p(
+            10.0 * fmath::cos(d * PI / 180.0),
+            10.0 * fmath::sin(d * PI / 180.0),
+        )
+    };
+    for whole in [90.0, 240.0] {
+        let arc = ArcOf {
+            circle: circle(O, 10.0),
+            start: 0.0,
+            sweep: whole * PI / 180.0,
+        };
+        let cut = arc_between(arc, at(-10.0), at(whole + 20.0)).expect("the longer arc");
+        assert!(
+            (cut.sweep - (whole + 30.0) * PI / 180.0).abs() < 1e-12,
+            "{cut:?}"
+        );
+    }
+}
