@@ -7,6 +7,7 @@
 //! has to fit inside the extended supports and stop. A sector wall
 //! or a flat cut again by another feature must stay.
 
+pub(super) mod chord;
 use scx_brep::{Brep, Edge, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_local::{TANGENT_ANGLE, covers, outward_normal};
@@ -230,7 +231,7 @@ fn end(
         .find(|v| rail.ends().contains(&v.id()) && arc.ends().contains(&v.id()))?;
     let round = across(arc, id)?;
     let at = p.point();
-    let stop = if over == wall {
+    let stop = if over == wall && matches!(b.face(wall)?.surface(), Surface::Cylinder(_)) {
         // After a tilt the cylinder may lie between the section
         // and the stop. Only the tip still touches the stop.
         if p.edges().take(5).count() != 4 || a.edges().take(4).count() != 3 {

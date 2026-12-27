@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Prepare one selection and require every carried blend on the new supports.
+use super::radial::chord;
 use super::{
     AskSize, BlendWhy, Brep, Carried, Cx, Done, EdgeShape, FaceId, Length, Moves, OffsetError,
     Picks, Section, Surface, flat_end, found, rebuild, unsupported,
@@ -159,6 +160,7 @@ fn take_off(
     }
     let mut gone = swept_ends(body, &outer);
     stop::include(body, &outer, faces, &mut gone)?;
+    chord::include(body, &outer, faces, &mut gone)?;
     flat_end::include(body, &outer, faces, &mut gone, cx)?;
     // The upright round of two that meet runs up to the cap and the rim round ends on it: the
     // flat's own move would swap which of them passes the other, and is not built (row PF7933).
@@ -509,10 +511,12 @@ fn apply_turn<K>(
         inner,
     } = stop::layers(body, carried)?;
     let laid = (bridges, Offsetting::Faces, mixed_patch);
+    let rims = chord::rims(body, &outer);
+    let requests = chord::requests(&outer, &rims);
     let mut out = rebuild(
         body,
         &OwnSurfaces::new(),
-        &outer,
+        &requests,
         sharp,
         laid,
         cx,
@@ -536,6 +540,9 @@ fn apply_turn<K>(
             .map(Some)
         },
     )?;
+    for rim in rims {
+        rim.restore(body, &mut out)?;
+    }
     for c in carried {
         stop::restore(body, c, &mut out)?;
         let mut found = false;

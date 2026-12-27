@@ -220,3 +220,101 @@ fn the_two_radial_walls_of_a_sector_stay() {
     assert!(done.report.warnings.is_empty());
     same(&stock, &done.body, cx);
 }
+
+fn on_corner(b: &Brep, arc: bool, cx: &mut Cx<'_>) -> Brep {
+    let edge = b
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()].iter().all(|v| {
+                let p = v.point();
+                p.x > 9. && p.y > 9. && (!arc || p.z > 6.)
+            })
+        })
+        .unwrap();
+    let (size, section) = if arc {
+        (
+            Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.2))),
+            Section::Chord,
+        )
+    } else {
+        (Size::Radius(mm(0.4)), Section::Circle)
+    };
+    scx_blend::blend(
+        b,
+        &[BlendAsk {
+            edges: vec![edge.id()],
+            size,
+            section,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body
+}
+
+#[test]
+fn the_bevel_runs_off_the_rim_and_back_with_its_cap() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = cube(cx);
+    let lid = top(&stock);
+    for (angle, count) in [(0.025, 2), (-0.025, 1)] {
+        let tilted = direct::move_faces(
+            &stock,
+            &[lid],
+            Motion::Rotate {
+                point: Point3::ORIGIN,
+                axis: Vec3::Y.normalized().unwrap(),
+                angle,
+            },
+            cx,
+        )
+        .unwrap()
+        .body;
+        let rounded = on_corner(&tilted, false, cx);
+        let b = on_corner(&rounded, true, cx);
+        let patches: Vec<_> = b
+            .faces()
+            .filter(|f| rounded.face(f.id()).is_none())
+            .collect();
+        assert_eq!(patches.len(), count + 2);
+        let mut edges = std::collections::BTreeSet::new();
+        for f in &patches {
+            edges.extend(f.uses().map(|u| u.edge().id()));
+            if matches!(f.surface(), Surface::Plane(_)) {
+                assert!(
+                    direct::move_faces(&b, &[lid, f.id()], Motion::Offset(mm(0.015)), cx).is_err()
+                );
+            }
+        }
+        for by in [-0.015, 0.015] {
+            let edit = |body: &Brep, x: f64, cx: &mut Cx<'_>| {
+                direct::move_faces(body, &[lid], Motion::Offset(mm(x)), cx).unwrap()
+            };
+            // The one edge selected on the moved stock makes both panels.
+            let expected = on_corner(&edit(&rounded, by, cx).body, true, cx);
+            let d = edit(&b, by, cx);
+            same(&d.body, &expected, cx);
+            no_tool(&d.changes);
+            let mut found = std::collections::BTreeSet::new();
+            for f in &patches {
+                let kept = d.changes.faces.kept(f.id());
+                assert_eq!(kept.len(), 1);
+                assert!(found.insert(kept[0]));
+                assert_eq!(
+                    d.body.face(kept[0]).unwrap().uses().count(),
+                    f.uses().count()
+                );
+            }
+            let mut rails = std::collections::BTreeSet::new();
+            for &e in &edges {
+                let kept = d.changes.edges.kept(e);
+                assert_eq!(kept.len(), 1, "{e:?} {kept:?}");
+                assert!(rails.insert(kept[0]));
+            }
+            same(&edit(&d.body, -by, cx).body, &b, cx);
+        }
+    }
+}
