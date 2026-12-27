@@ -3009,3 +3009,52 @@ fn an_old_edge_asks_for_no_more_of_a_net_and_counts_on_a_blend() {
         assert_eq!(left.iter().map(|l| l.uses.len()).sum::<usize>(), count);
     }
 }
+
+#[test]
+fn a_split_wall_must_clear_the_whole_heal_including_its_seam() {
+    let b = cylinder_side(Vec3::Z, Vec3::X);
+    let id = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let res = b.resolution();
+    let stop = Stop::new();
+    let mut budget = Budget::unlimited();
+    let mut work = planning(
+        &b,
+        (res, res.xsect().mm()),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    let point = |x, y| Extent3d::hull([Point3::new(x, y, 4.)]).unwrap();
+    // The full box covers the centre, but the wall does not.
+    let middle = point(1., 2.);
+    assert!(super::cylinder_apart(&mut work, id, Held::WORLD, &middle).unwrap());
+    for contact in [
+        point(2.65, 2.),
+        point(1., 3.65),
+        point(-0.65, 2.),
+        point(1., 0.35),
+    ] {
+        assert!(!super::cylinder_apart(&mut work, id, Held::WORLD, &contact).unwrap());
+        assert!(
+            !super::cylinder_apart(&mut work, id, Held::WORLD, &middle.union(contact)).unwrap()
+        );
+    }
+    let mut none = Budget::new(0);
+    let mut limited = planning(
+        &b,
+        (res, res.xsect().mm()),
+        &mut none,
+        &stop,
+        Distances::Automatic,
+    );
+    assert!(super::cylinder_apart(&mut limited, id, Held::WORLD, &middle).is_err());
+    stop.set();
+    assert!(matches!(
+        super::cylinder_apart(&mut work, id, Held::WORLD, &middle),
+        Err(LocalError::Stopped)
+    ));
+}

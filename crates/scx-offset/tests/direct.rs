@@ -23,6 +23,7 @@ mod bar;
 mod blend_end;
 mod carry;
 mod end_round;
+mod far_wall;
 mod flats;
 mod lip;
 mod meet;

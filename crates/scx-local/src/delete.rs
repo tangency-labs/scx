@@ -1947,6 +1947,13 @@ fn plan(
             )? {
                 let f = *nth(rest, at)?;
                 let Some(rests) = clears(body, f, cycles, gone, (held, &hull), work.tol)? else {
+                    if matches!(r, DeleteRefusal::PatchIntersectsFace { .. })
+                        && cylinder_apart(work, f, held, &hull)?
+                    {
+                        clear.insert(f);
+                        rest = rest.get(at + 1..).unwrap_or_default();
+                        continue;
+                    }
                     return Err(r.into());
                 };
                 clear.insert(f);
@@ -1980,6 +1987,7 @@ fn plan(
                 || apart_on_ball(body, &faces, f, work.tol).is_some()
                 || rim_apart(body, f, held, &hull, zone, work.tol).unwrap_or(false)
                 || outside_trim(work, f, held, &hull)?
+                || cylinder_apart(work, f, held, &hull)?
             {
                 clear.insert(f);
             }
@@ -3902,6 +3910,64 @@ fn rim_apart(
     let rim = edges_box(body, frame, &uses).ok()?;
     let grow = face.accuracy().map_or(0., |a| a.length().mm()) + zone;
     Some(rim.expanded(grow)?.are_disjoint(&extent, tol))
+}
+
+// A wide cylindrical wall can curl around the entire heal without
+// touching it. Its one box combines extrema from opposite ends of
+// the arc. Enclose overlapping parts more tightly in the heal's
+// frame, first along the arc, then across the height. The face's
+// parameter range already spans any seam it crosses.
+//
+// A proof needs every part clear of the whole heal, including the
+// wall's rim accuracy. Stop at contact, missing bounds or the search
+// limit with no proof. The two limits bound stack depth and total
+// work separately, even for long, almost touching walls.
+fn cylinder_apart(
+    work: &mut Work<'_, '_>,
+    f: FaceId,
+    held: Held,
+    hull: &Extent3d,
+) -> Result<bool, LocalError> {
+    let face = work.body.face(f).ok_or_else(|| absent(f.into()))?;
+    let Surface::Cylinder(_) = face.surface() else {
+        return Ok(false);
+    };
+    let Some(uv) = face.uv_box() else {
+        return Ok(false);
+    };
+    let grow = face.rim_accuracy().map_or(0.0, |a| a.length().mm()) + work.res.zone().mm();
+    let mut pending = vec![(uv, 0_u8)];
+    for _ in 0..32 {
+        let Some((cell, depth)) = pending.pop() else {
+            return Ok(true);
+        };
+        work.stop.check().map_err(|_| LocalError::Stopped)?;
+        work.budget.charge(1).map_err(CurveError::Exhausted)?;
+        let (lo, mid, hi) = (cell.min(), cell.mid(), cell.max());
+        let parts = if depth % 2 == 0 {
+            [(lo.x, lo.y, mid.x, hi.y), (mid.x, lo.y, hi.x, hi.y)]
+        } else {
+            [(lo.x, lo.y, hi.x, mid.y), (lo.x, mid.y, hi.x, hi.y)]
+        };
+        for (x0, y0, x1, y1) in parts {
+            let Some(part) = Extent2d::from_bounds(x0, y0, x1, y1) else {
+                return Ok(false);
+            };
+            let Some(bounds) = held
+                .surface(face.surface(), part)
+                .and_then(|b| b.expanded(grow))
+            else {
+                return Ok(false);
+            };
+            if !bounds.are_disjoint(hull, work.tol) {
+                if depth == 7 {
+                    return Ok(false);
+                }
+                pending.push((part, depth + 1));
+            }
+        }
+    }
+    Ok(pending.is_empty())
 }
 
 /// No single separating axis need exist for a concave planar trim.
