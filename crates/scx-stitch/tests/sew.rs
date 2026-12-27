@@ -800,6 +800,65 @@ fn two_stacked_bars_merge_into_one_bar() {
     assert_eq!(c.basis.owed(), Some(scx_num::cert::Owed::SurfaceCover));
 }
 
+/// Two stacked bars whose cylinder axes point along `-z`, so their collinear seam edges run
+/// downward (against lexicographic order). Merging their walls must reverse each seam edge's
+/// uses on the wall face once, not once per fin (which cancelled the flip out).
+#[test]
+fn two_stacked_bars_with_downward_seams_merge_into_one_bar() {
+    let down = |z0: f64, h: f64| {
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, z0),
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        scx_testkit::bodies::made::cylinder(
+            &f,
+            Length::from_mm(2.0),
+            Length::from_mm(h),
+            &Document::default(),
+        )
+        .unwrap()
+        .body
+    };
+    let (a, b) = (down(1.0, 1.0), down(2.5, 1.5));
+    let cap_at = |x: &Brep, z: f64| {
+        x.faces()
+            .position(|f| {
+                matches!(f.surface(), Surface::Plane(_))
+                    && (f.bounding_box().unwrap().mid().z - z).abs() < 1e-9
+            })
+            .unwrap()
+    };
+    let (ia, ib) = (cap_at(&a, 1.0), cap_at(&b, 1.0));
+    let (sa, sb) = (explode(&a, |_| false), explode(&b, |_| false));
+    let sheets: Vec<&Brep> = sa
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != ia)
+        .map(|(_, s)| s)
+        .chain(
+            sb.iter()
+                .enumerate()
+                .filter(|&(i, _)| i != ib)
+                .map(|(_, s)| s),
+        )
+        .collect();
+    let two = run(&sheets).unwrap().done.body;
+    assert_eq!(two.faces().count(), 4);
+    let m = merged(&two, &all_faces(&two));
+    let out = &m.done.body;
+    assert_eq!(counts(out), [2, 3, 3, 2], "{:?}", m.report);
+    let (r, h) = (2.0, 2.5);
+    close(vol(out), PI * r * r * h, "volume");
+    close(
+        surface_area(out),
+        2.0 * PI * r * h + 2.0 * PI * r * r,
+        "area",
+    );
+    assert_contract(out, "merged downward seams");
+}
+
 /// A bar whose wall is the exact NURBS image of its cylinder over the wall's own box: a
 /// surface whose domain ends where the face does.
 fn nurbs_bar(z0: f64, h: f64) -> Brep {

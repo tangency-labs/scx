@@ -925,9 +925,10 @@ fn one_run(
         } else {
             ts.get(j).copied().unwrap_or(lo)
         };
-        let (old_geom, fins) = {
+        let (old_geom, faces) = {
             let edge = draft.edge(e).ok_or_else(defect)?;
-            (edge.geometry().clone(), edge.fins().collect::<Vec<_>>())
+            let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+            (edge.geometry().clone(), faces)
         };
         let flip = old_geom.ends != [a, b];
         let new_shape = EdgeShape::Curve {
@@ -942,17 +943,11 @@ fn one_run(
             g.shape = new_shape;
             g.ends = [a, b];
         }
-        for fin in fins {
-            touched.insert(fin.face);
-            if flip {
-                draft.edit_face(fin.face, |rec| {
-                    for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
-                        if u.edge == e {
-                            u.sense = u.sense.reversed();
-                        }
-                    }
-                });
-            }
+        for &face in &faces {
+            touched.insert(face);
+        }
+        if flip {
+            flip_edge_uses(draft, e, &faces);
         }
     }
     let mut failed = None;
@@ -965,23 +960,15 @@ fn one_run(
     if let Some(e) = failed {
         for (edge, shape, ends) in before {
             let flipped = draft.edge(edge).is_some_and(|x| x.geometry().ends != ends);
-            let fins: Vec<_> = draft
+            let faces: Vec<FaceId> = draft
                 .edge(edge)
-                .map_or_else(Vec::new, |x| x.fins().collect());
+                .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect());
             if let Some(g) = draft.edge_mut(edge) {
                 g.shape = shape;
                 g.ends = ends;
             }
             if flipped {
-                for fin in fins {
-                    draft.edit_face(fin.face, |rec| {
-                        for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
-                            if u.edge == edge {
-                                u.sense = u.sense.reversed();
-                            }
-                        }
-                    });
-                }
+                flip_edge_uses(draft, edge, &faces);
             }
         }
         for &f in &touched {
@@ -990,4 +977,23 @@ fn one_run(
         return Ok(Err(NotOneLine::Pcurves(e)));
     }
     Ok(Ok(()))
+}
+
+/// Reverses every loop use of `edge` on each distinct face of `faces`.
+///
+/// A seam edge carries two fins on the same face (in opposite senses); visiting each face once
+/// reverses both uses once rather than cancelling the flip out.
+fn flip_edge_uses(draft: &mut Draft, edge: EdgeId, faces: &[FaceId]) {
+    for (k, &face) in faces.iter().enumerate() {
+        if faces.get(..k).is_some_and(|prev| prev.contains(&face)) {
+            continue;
+        }
+        draft.edit_face(face, |rec| {
+            for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+                if u.edge == edge {
+                    u.sense = u.sense.reversed();
+                }
+            }
+        });
+    }
 }
