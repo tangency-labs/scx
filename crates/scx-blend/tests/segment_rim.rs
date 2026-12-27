@@ -15,8 +15,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
-#[test]
-fn the_chord_and_arc_of_a_segment_round_together() {
+fn segment(radius: f64) -> (scx_check::Findings, u64) {
     let doc = Document::default();
     let mut plain = PlainCx::new();
     let cx = &mut plain.cx(&doc);
@@ -38,7 +37,7 @@ fn the_chord_and_arc_of_a_segment_round_together() {
     assert_eq!(edges.len(), 2);
     let ask = BlendAsk {
         edges,
-        size: Size::Radius(mm(0.15)),
+        size: Size::Radius(mm(radius)),
         section: Section::Circle,
     };
     let options = BlendOptions {
@@ -47,7 +46,28 @@ fn the_chord_and_arc_of_a_segment_round_together() {
     };
     let body = blend_with(&stock, &[ask], &options, cx).unwrap().done.body;
     assert_eq!(body.faces().len(), 13);
-    let report = scx_check::check(&body, cx, Scope::Full).unwrap();
+    let mut check = PlainCx::new();
+    let report = scx_check::check(&body, &mut check.cx(&doc), Scope::Full).unwrap();
     assert_eq!(report.class, Class::Solid);
-    assert!(report.is_clean(), "{report:?}");
+    (report, check.charged())
+}
+
+#[test]
+fn the_chord_and_arc_of_a_segment_round_together() {
+    // At 0.30 the proof needs almost the full cell cap on both ends.
+    for radius in [0.15, 0.30] {
+        let (report, _) = segment(radius);
+        assert!(report.is_clean(), "{radius}: {report:?}");
+    }
+}
+
+#[test]
+fn a_long_run_goes_to_the_intersector_before_the_cells_run_out() {
+    let (report, work) = segment(0.4);
+    // The intersector may leave either end open. Do not require that it
+    // stays undecided if it learns to resolve these pairs.
+    assert!(report.list.is_empty(), "{report:?}");
+    assert!(report.undecided.len() <= 2, "{report:?}");
+    // About 313k units instead of 498k for the full check alone.
+    assert!(work < 400_000, "{work}");
 }

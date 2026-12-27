@@ -3710,6 +3710,10 @@ fn pair<'n, 'b: 'n>(
                         matches!(f.surface(), Surface::Nurbs(_))
                             && corner::collapsed_at(f, k.vertex)
                     })
+                    && (parted::Joint::fits_run(least, allowed)
+                        || ![a, b]
+                            .iter()
+                            .any(|f| matches!(f.surface(), Surface::Torus(_))))
                 {
                     tip = parted::Joint::new(edge, k.vertex);
                 }

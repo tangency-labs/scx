@@ -186,6 +186,18 @@ pub(super) struct Joint<'a> {
 }
 
 impl<'a> Joint<'a> {
+    const LIMIT: usize = 1 << 17;
+
+    /// Work estimate for a torus meeting a collapsed net. The strip left
+    /// along their shared edge grows roughly linearly in units of the
+    /// allowance. Count 24 cell pairs per unit: on rounded segments, runs of
+    /// 4,800 units took about 130,000 pairs, while runs over 6,100 exhausted
+    /// the cap. This only chooses a method. A long run goes to the ordinary
+    /// intersector without taking any box out of its asks.
+    pub(super) fn fits_run(reach: f64, allowed: f64) -> bool {
+        24.0 * reach <= Self::LIMIT as f64 * allowed
+    }
+
     pub(super) fn new(edge: scx_brep::Edge<'a>, vertex: scx_brep::VertexId) -> Option<Self> {
         let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
             return None;
@@ -198,7 +210,7 @@ impl<'a> Joint<'a> {
             start,
             // One cap across all asks of this pair. The common strip along a
             // rounded circular segment can take tens of thousands of cells.
-            left: 1 << 17,
+            left: Self::LIMIT,
         })
     }
 
@@ -405,6 +417,14 @@ mod tests {
         assert!(matches!(got, Ok(false)), "{got:?}");
         let got = ask(foot, 10.0);
         assert!(matches!(got, Ok(true)), "{got:?}");
+    }
+
+    #[test]
+    fn the_joint_work_estimate_scales_with_the_allowance() {
+        for allowed in [1e-8, 1e-5, 1e-2] {
+            assert!(Joint::fits_run(5_030.0 * allowed, allowed));
+            assert!(!Joint::fits_run(6_100.0 * allowed, allowed));
+        }
     }
 
     #[test]
