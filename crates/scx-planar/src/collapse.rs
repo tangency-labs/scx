@@ -20,6 +20,8 @@ use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 
+use std::collections::VecDeque;
+
 use crate::{PlanarError, Region, Segment};
 
 /// Whether every point of `s` lies within `near` of its start, by a bound that holds for the
@@ -71,64 +73,64 @@ pub fn without_short(loop_: Vec<Segment>, near: f64) -> Vec<Segment> {
         return loop_;
     }
     // (segment, whether a removed run follows it)
-    let mut kept: Vec<(Segment, bool)> = Vec::new();
+    let mut kept: VecDeque<(Segment, bool)> = VecDeque::new();
     let loop_first_short = loop_.first().is_some_and(|s| is_short(s, near));
     for s in loop_ {
         if is_short(&s, near) {
-            if let Some(last) = kept.last_mut() {
+            if let Some(last) = kept.back_mut() {
                 last.1 = true;
             }
         } else {
-            kept.push((s, false));
+            kept.push_back((s, false));
         }
     }
     // The loop is cyclic: a run removed before the first kept segment follows the last.
-    if loop_first_short && let Some(last) = kept.last_mut() {
+    if loop_first_short && let Some(last) = kept.back_mut() {
         last.1 = true;
     }
     while let Some(k) = kept.iter().position(|x| x.1) {
         // turned so that the joint's two segments are the last and the first
         kept.rotate_left(k + 1);
-        let (Some(&(a, _)), Some(&(b, _))) = (kept.last(), kept.first()) else {
+        let (Some(&(a, _)), Some(&(b, _))) = (kept.back(), kept.front()) else {
             break;
         };
         let found = (kept.len() > 2).then(|| sliver(&a, &b, near)).flatten();
         match found {
             Some(Sliver::A(cut)) => {
                 // `a` goes and `b` starts where it began; the joint before `a` is one now
-                kept.pop();
-                if let Some(first) = kept.first_mut() {
+                kept.pop_back();
+                if let Some(first) = kept.front_mut() {
                     first.0 = cut;
                 }
-                if let Some((before, _)) = kept.pop() {
+                if let Some((before, _)) = kept.pop_back() {
                     // the joint, made to meet where `b` now starts
                     let moved = before.moved_to([before.start(), cut.start()]);
                     kept.extend(moved.segments().iter().map(|&s| (s, false)));
                 }
-                if let Some(before) = kept.last_mut() {
+                if let Some(before) = kept.back_mut() {
                     before.1 = true;
                 }
             }
             Some(Sliver::B(cut)) => {
-                kept.remove(0);
-                if let Some(first) = kept.first_mut()
+                kept.pop_front();
+                if let Some(first) = kept.front_mut()
                     && let Segment::Line { end, .. } = first.0
                 {
                     first.0 = Segment::line(cut.end(), end);
                 }
-                if let Some(last) = kept.last_mut() {
+                if let Some(last) = kept.back_mut() {
                     *last = (cut, true);
                 }
             }
             Some(Sliver::Both) => {
-                kept.pop();
-                kept.remove(0);
-                if let Some(before) = kept.last_mut() {
+                kept.pop_back();
+                kept.pop_front();
+                if let Some(before) = kept.back_mut() {
                     before.1 = true;
                 }
             }
             None => {
-                if let Some(last) = kept.last_mut() {
+                if let Some(last) = kept.back_mut() {
                     last.1 = false;
                 }
             }
