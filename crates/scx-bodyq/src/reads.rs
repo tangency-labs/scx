@@ -669,7 +669,14 @@ pub fn closest_to_point(
 ) -> Result<Option<Nearest>, BodyqError> {
     finite_point(p)?;
     let edges: BTreeSet<EdgeId> = edges.iter().copied().collect();
-    nearest_of(body, &Boxed::new(body, faces)?, &edges, p, budget, stop)
+    nearest_of(
+        body,
+        &Boxed::new(body, faces, stop)?,
+        &edges,
+        p,
+        budget,
+        stop,
+    )
 }
 
 /// Faces to measure points against, each once, in a tree of their boxes.
@@ -684,11 +691,12 @@ struct Boxed {
 }
 
 impl Boxed {
-    /// Refused for a face the body does not have.
-    fn new(body: &Brep, faces: &[FaceId]) -> Result<Self, BodyqError> {
+    /// Refused for a face the body does not have; Cancelled.
+    fn new(body: &Brep, faces: &[FaceId], stop: &Stop) -> Result<Self, BodyqError> {
         let ids: BTreeSet<FaceId> = faces.iter().copied().collect();
         let (mut boxed, mut boxes, mut unboxed) = (Vec::new(), Vec::new(), Vec::new());
         for id in ids {
+            stop.check()?;
             if let Some(b) = face_of(body, id)?.bounding_box() {
                 boxed.push(id);
                 boxes.push(b);
@@ -780,9 +788,12 @@ fn nearest_of(
     for &id in &faces.unboxed {
         measure_face(body, id, p, &mut search, budget, stop)?;
     }
-    // The face with the nearest box first: it mostly rules out the others.
+    // The face with the nearest box first: it mostly rules out the others. An edge can be nearer
+    // than every box: then no face is measured.
     let first = faces.nearest_box(p);
-    if let Some(&id) = first.and_then(|i| faces.faces.get(i)) {
+    if let Some((&id, &bx)) = first.and_then(|i| faces.faces.get(i).zip(faces.boxes.get(i)))
+        && !search.past(bx, p)
+    {
         measure_face(body, id, p, &mut search, budget, stop)?;
     }
     let walked = faces.tree.visit_pruned(
@@ -874,8 +885,8 @@ fn box_gap(bx: Extent3d, p: Point3) -> f64 {
 }
 
 /// [`closest_to_point`] of each of `points` against the faces `faces`, in order (the pin's
-/// `closest_to_points`, #32523): the faces are checked, and their boxes put in a tree, once for all the points. Each point has
-/// its own answer: a refusal of its own (a point that is not finite), a member the method does
+/// `closest_to_points`, #32523): the faces are checked, and their boxes put in a tree, once for
+/// all the points. Each point has its own answer: a refusal of its own (a point that is not finite), a member the method does
 /// not take or a defect is that point's and leaves the others measured. A spent budget or a
 /// stop is never a point's: it ends the call at the point it comes at, and no later point is
 /// measured. `Ok(None)` for a point when `faces` is empty.
@@ -890,7 +901,7 @@ pub fn closest_to_points(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Result<Option<Nearest>, BodyqError>>, BodyqError> {
-    let (faces, edges) = (Boxed::new(body, faces)?, BTreeSet::new());
+    let (faces, edges) = (Boxed::new(body, faces, stop)?, BTreeSet::new());
     let mut found = Vec::with_capacity(points.len());
     for &p in points {
         let one = finite_point(p).and_then(|_| nearest_of(body, &faces, &edges, p, budget, stop));

@@ -994,3 +994,42 @@ fn long_conic_edges_at_a_large_placement() {
         }
     }
 }
+
+/// An edge nearer than every face's box leaves the faces unmeasured: the work is the edge's alone.
+#[test]
+fn a_face_farther_than_an_edge_is_not_measured() {
+    let body = holed(4);
+    let p = pt(-1.0, 5.0, 1.0);
+    let near = |faces: &[FaceId], edges: &[EdgeId]| {
+        let mut budget = b();
+        let got = closest_to_point(&body, faces, edges, p, &mut budget, &Stop::new()).unwrap();
+        (got.unwrap(), budget.used())
+    };
+    let gap = |e: EdgeId| near(&[], &[e]).0.distance.mm();
+    let edge = body
+        .edges()
+        .map(scx_brep::Edge::id)
+        .min_by(|a, b| gap(*a).total_cmp(&gap(*b)))
+        .unwrap();
+    // The faces whose box is farther from the point than the edge.
+    let far: Vec<FaceId> = body
+        .faces()
+        .filter(|f| f.bounding_box().unwrap().min().x - p.x > gap(edge) + 1e-6)
+        .map(scx_brep::Face::id)
+        .collect();
+    assert!(!far.is_empty());
+    assert_eq!(near(&far, &[edge]), near(&[], &[edge]));
+}
+
+/// A query stopped before it starts ends as cancelled, for one point and for many.
+#[test]
+fn a_stopped_nearest_query_is_cancelled() {
+    let body = holed(4);
+    let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+    let (p, stop) = (pt(0.0, 0.0, 5.0), Stop::new());
+    stop.set();
+    let one = closest_to_point(&body, &faces, &[], p, &mut b(), &stop);
+    assert!(matches!(one, Err(BodyqError::Cancelled)), "{one:?}");
+    let many = closest_to_points(&body, &faces, &[p], &mut b(), &stop);
+    assert!(matches!(many, Err(BodyqError::Cancelled)), "{many:?}");
+}
