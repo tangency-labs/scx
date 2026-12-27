@@ -463,3 +463,52 @@ fn a_ball_with_a_chamfered_mouth_moves_whichever_way_its_seams_lie() {
         }
     });
 }
+
+/// The box over the groove reaches the removed round. The groove itself
+/// stays behind the plane through the rails, including when tilted.
+#[test]
+fn heal_a_straight_round_beside_a_ring_groove() {
+    let d = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&d);
+    let block = scx_make::block(&frame(-10., -11., -10.25), [mm(20.), mm(22.), mm(20.5)], cx)
+        .unwrap()
+        .body;
+    for angle in [0.0_f64, 0.02] {
+        let (s, c) = scx_num::fmath::sin_cos(angle);
+        let at = Frame::new(
+            Point3::new(0.7, 0., 9.),
+            Vec3::new(-s, 0., c),
+            Vec3::new(c, 0., s),
+        )
+        .unwrap();
+        let ring = scx_make::torus(&at, mm(7.), mm(2.), cx).unwrap().body;
+        let stock = scx_boolean::boolean(&block, &ring, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let on = |p: Point3| (p.x - 10.).abs() < 1e-7 && (p.z - 10.25).abs() < 1e-7;
+        let edges = stock
+            .edges()
+            .filter(|e| on(e.start().point()) && on(e.end().point()))
+            .map(scx_brep::Edge::id)
+            .collect::<Vec<_>>();
+        assert_eq!(edges.len(), 1);
+        let ask = BlendAsk {
+            edges,
+            size: Size::Radius(mm(0.5)),
+            section: Section::Circle,
+        };
+        let rounded = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+        let groove = rounded
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Torus(_)))
+            .unwrap()
+            .id();
+        let pick = wall(&rounded);
+        let healed = direct::delete_faces(&rounded, &[pick], cx).unwrap();
+        assert_eq!(healed.changes.faces.kept(groove), vec![groove]);
+        assert!(healed.changes.faces.kept(pick).is_empty());
+        assert_eq!(healed.body.faces().len(), stock.faces().len());
+        assert!((valid(&healed.body, cx) - valid(&stock, cx)).abs() < 1e-6);
+    }
+}

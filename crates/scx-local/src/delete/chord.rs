@@ -272,6 +272,25 @@ impl Fill {
                 .iter()
                 .all(|p| (*p - self.from).dot(self.out).hi < near)
             || self.under(corners).is_some_and(|x| x < near)
+            || self.stops_short(surface, near)
+    }
+
+    /// The whole ball or torus can stop short of the rails even where
+    /// its held box reaches past them. In the surface frame a point is
+    /// the centre, a major circle in xy (zero for a ball), and a vector
+    /// of length r. Bound the two projections separately. Using the three
+    /// axes as stored also encloses any departure from a square frame.
+    fn stops_short(&self, surface: &Surface, near: f64) -> bool {
+        let (f, major, r) = match surface {
+            Surface::Torus(t) => (t.frame(), t.major().mm(), t.minor().mm()),
+            Surface::Sphere(s) => (s.frame(), 0., s.radius().mm()),
+            _ => return false,
+        };
+        let [x, y, z] = [f.x(), f.y(), f.z()].map(|v| v.as_vec().map(Ivl::from).dot(self.out));
+        let reach = (over(f.origin()) - self.from).dot(self.out)
+            + Ivl::from(major) * Vec3::new(x, y, Ivl::from(0.)).norm()
+            + Ivl::from(r) * Vec3::new(x, y, z).norm();
+        reach.is_finite() && reach.hi < near
     }
 
     /// The farthest along `out` that the part of the box with `corners` under both planes reaches.
@@ -423,6 +442,30 @@ mod tests {
 
     fn upright() -> Plane {
         Plane::new(frame([10.0, 0.0, 0.0], [1.0, 0.0, 0.0], Vec3::Y))
+    }
+
+    #[test]
+    fn only_a_strict_gap_past_tolerance_clears_the_rails() {
+        use scx_surface::{Sphere, Torus};
+
+        let fill = quarter(&upright()).unwrap();
+        let near = fill.short_of(fill.rails, TOL);
+        // The chord x + y = 10 is sqrt(50) from the origin. Both
+        // equators reach that far at contact.
+        let at = frame([0.; 3], [0., 0., 1.], Vec3::X);
+        let mm = Length::from_mm;
+        for (gap, clear) in [
+            (3. * TOL, true),
+            (0.5 * TOL, false),
+            (0., false),
+            (-TOL, false),
+        ] {
+            let r = 50.0_f64.sqrt() - gap;
+            let ball = Sphere::new(at, mm(r), Sense::Forward).unwrap();
+            let ring = Torus::new(at, mm(r - 1.), mm(1.), Sense::Reversed).unwrap();
+            assert_eq!(fill.stops_short(&Surface::Sphere(ball), near), clear);
+            assert_eq!(fill.stops_short(&Surface::Torus(ring), near), clear);
+        }
     }
 
     /// The corners of the box from `lo` to `hi`.
