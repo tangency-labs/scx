@@ -1119,7 +1119,7 @@ impl Draft {
                     continue;
                 };
                 let fins = adj.fins.iter().map(|x| {
-                    if absorbed.contains(&x.face) {
+                    if x.face != survivor && recs.contains_key(&x.face) {
                         Fin::new(survivor, x.sense)
                     } else {
                         *x
@@ -1146,21 +1146,17 @@ impl Draft {
             fixes,
         } = plan;
         // The twins each absorbed face's merge reports: those it bounds.
-        let bounded: Vec<Vec<EdgeId>> = absorbed
-            .iter()
-            .map(|&f| {
-                twins
-                    .iter()
-                    .copied()
-                    .filter(|e| {
-                        self.t
-                            .adjacency
-                            .get(*e)
-                            .is_some_and(|a| a.fins.iter().any(|x| x.face == f))
-                    })
-                    .collect()
-            })
-            .collect();
+        let mut bounded: BTreeMap<FaceId, Vec<EdgeId>> =
+            absorbed.iter().map(|&f| (f, Vec::new())).collect();
+        for &e in &twins {
+            for x in self.t.adjacency.get(e).iter().flat_map(|a| &a.fins) {
+                if let Some(of_face) = bounded.get_mut(&x.face)
+                    && of_face.last() != Some(&e)
+                {
+                    of_face.push(e);
+                }
+            }
+        }
         for &f in &absorbed {
             self.merge_face(f, survivor);
         }
@@ -1184,11 +1180,10 @@ impl Draft {
         }
         absorbed
             .into_iter()
-            .zip(bounded)
-            .map(|(absorbed, removed)| FaceMerge {
+            .map(|absorbed| FaceMerge {
                 absorbed,
                 survivor,
-                removed,
+                removed: bounded.remove(&absorbed).unwrap_or_default(),
             })
             .collect()
     }
