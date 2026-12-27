@@ -419,7 +419,8 @@ impl Aim {
 }
 
 /// The width under which an inner search (a point's distance to a curve or surface) at
-/// `scale`, the largest coordinate it reads, is never asked to narrow: rounding at that scale.
+/// `scale`, the largest coordinate it reads, usually stops: rounding at that scale.
+/// A curve pair can continue below this on a close decision (see [`Ask::nested`]).
 fn point_floor(scale: f64) -> f64 {
     1e-12 * (1.0 + scale)
 }
@@ -776,10 +777,9 @@ const WITNESS: u64 = 1 << 12;
 /// further however its pieces are cut: a rational quarter cylinder the zone off a line held
 /// its bracket at 2.82e-11 against an asked 2.8e-11 through 5e7 units. A bracket that is
 /// narrowing does so as its top pieces are cut, which costs no more than the work that
-/// made them, so a doubling of the work narrows it. Only a run carried to an
-/// [`Aim::Bound`] is guarded: that aim's width is the search's own resolution, where a
-/// bracket may stop; a run carried to [`Aim::Against`] or [`Aim::Width`] ends as before (on
-/// its aim, the budget or [`Short::Precision`]), so its callers' answers do not move.
+/// made them, so a doubling of the work narrows it. The guard applies to a run carried to
+/// [`Aim::Bound`] and to extra refinement of a nearest-point search
+/// below the working floor ([`nearest_from`]).
 #[derive(Clone, Copy)]
 struct Narrowing {
     /// The budget's units used when the search began.
@@ -4203,6 +4203,8 @@ struct Ask {
     width: f64,
     allowance: Option<f64>,
     enough: Option<f64>,
+    /// Outer allowance and inner target for a decision held up by a point.
+    refine: Option<(f64, f64)>,
 }
 
 impl Ask {
@@ -4213,13 +4215,31 @@ impl Ask {
             width,
             allowance: None,
             enough,
+            refine: None,
+        }
+    }
+
+    /// The point precision is normally sufficient. But far from the
+    /// origin the working floor can exceed the width the caller needs.
+    fn nested(aim: Aim, scale: f64) -> Self {
+        let width = aim.inner(scale);
+        let refine = match aim {
+            Aim::Decide {
+                allowance,
+                width: outer,
+            } if outer * 0.25 > 0.0 && width > outer * 0.25 => Some((allowance, outer * 0.25)),
+            _ => None,
+        };
+        Self {
+            refine,
+            ..Self::enough(width, aim.point_enough())
         }
     }
 
     /// Whether the bracket `[0, reached]` (the distance at one point of the curve) is
     /// already the answer: as narrow as asked, within the allowance, or at most `enough`.
     fn settled(self, reached: f64) -> bool {
-        reached <= self.width
+        reached <= self.refine.map_or(self.width, |(_, target)| target)
             || self.allowance.is_some_and(|a| reached <= a)
             || self.enough.is_some_and(|e| reached <= e)
     }
@@ -4417,7 +4437,34 @@ fn nearest_from<C: AsRef<[f64]>>(
         lower: (-b.upper).max(0.0),
         upper: -b.lower,
     };
-    match search_from(field, runs, given, ask.aim(), budget, stop) {
+    let mut run = || {
+        let mut s = Search::start(field, runs, given, budget, stop)?;
+        let (b, t) = s.run(ask.aim(), budget, stop)?;
+        // A point's upper end stays in the outer bracket forever.
+        // Splitting the outer curve cannot repair an inner bracket
+        // straddling its allowance. Continue the same nearest search
+        // only where the point can still hold up that decision.
+        if let Some((allowance, target)) = ask.refine
+            && -b.upper <= allowance
+            && !ask.settled(-b.lower)
+            && b.width() > target
+        {
+            s.narrowing = Some(Narrowing {
+                began: s.began,
+                next: budget.used(),
+                width: f64::INFINITY,
+            });
+            return match s.run(Aim::Width(target), budget, stop) {
+                Err(GapError::Undecided {
+                    why: Short::Precision,
+                    ..
+                }) => Ok((b, t)),
+                other => other,
+            };
+        }
+        Ok((b, t))
+    };
+    match run() {
         Ok((b, t)) => Ok((flip(b), t)),
         Err(GapError::Undecided {
             reached,
@@ -4605,6 +4652,7 @@ pub fn point_curve_gap(
         width: search,
         allowance,
         enough: None,
+        refine: None,
     };
     let (b, _) = nearest(p, curve, r, ask, None, budget, stop).map_err(|why| {
         undecided(
@@ -4717,9 +4765,7 @@ struct CurveCurve<'a> {
     a: &'a Curve,
     b: &'a Curve,
     b_range: (f64, f64),
-    width: f64,
-    /// A point's distance at or under this needs no lower end ([`Aim::point_enough`]).
-    enough: Option<f64>,
+    ask: Ask,
     /// A piece bound at or under this is never cut: the aim is met below it.
     fine: f64,
 }
@@ -4738,15 +4784,7 @@ impl Field for CurveCurve<'_> {
 
     fn at(&self, t: f64, budget: &mut Budget, stop: &Stop) -> Result<(Bracket, f64), Short> {
         let p = ivl3(self.a.point_over(Ivl::from(t)));
-        nearest(
-            p,
-            self.b,
-            self.b_range,
-            Ask::enough(self.width, self.enough),
-            None,
-            budget,
-            stop,
-        )
+        nearest(p, self.b, self.b_range, self.ask, None, budget, stop)
     }
 
     /// The inner search seeded with the nearest parameter of `a(t)` guessed from the
@@ -4763,15 +4801,7 @@ impl Field for CurveCurve<'_> {
     ) -> Result<(Bracket, f64), Short> {
         let p = ivl3(self.a.point_over(Ivl::from(t)));
         let seed = self.foot(t, sa + (sb - sa) * ((t - ta) / (tb - ta)));
-        nearest(
-            p,
-            self.b,
-            self.b_range,
-            Ask::enough(self.width, self.enough),
-            seed,
-            budget,
-            stop,
-        )
+        nearest(p, self.b, self.b_range, self.ask, seed, budget, stop)
     }
 
     /// The smallest of three correspondences' bounds: `s` linear between the ends'
@@ -5108,8 +5138,7 @@ pub fn curve_curve_gap(
         a,
         b,
         b_range,
-        width: aim.inner(scale),
-        enough: aim.point_enough(),
+        ask: Ask::nested(aim, scale),
         fine: aim.fine(),
     };
     distance(search(&field, &curve_cuts(a, lo, hi), aim, budget, stop))

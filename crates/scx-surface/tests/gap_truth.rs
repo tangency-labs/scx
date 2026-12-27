@@ -853,3 +853,43 @@ fn a_bound_on_a_nurbs_cylinder_at_the_zone_ends_within_a_capped_budget() {
         }
     }
 }
+
+/// A short tangent line above a circle. The endpoints are farthest:
+/// the radial excess grows with |y| and every foot is on the arc.
+/// The separation in z is the displacement actually stored.
+#[test]
+fn the_point_search_does_not_hold_a_curve_pair_above_its_decision_width() {
+    use scx_curve::Line;
+    use scx_surface::curve_curve_gap;
+
+    let allowance = 1e-5;
+    let width = 2.5e-9;
+    let half = 1e-4_f64;
+    let r = 5.0;
+    let mm = Length::from_mm;
+    let radial = half * half / (fmath::hypot(r, half) + r);
+    let arc = Extent1d::new(-0.5, 1.3).unwrap();
+    let span = Extent1d::new(-half, half).unwrap();
+    for z in [0.0, 10_000.0, -100_000.0] {
+        let o = Point3::new(0.0, 0.0, z);
+        let frame = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+        let circle = Curve::Circle(Circle::new(frame, mm(r), Sense::Forward).unwrap());
+        for shift in [-2.0 * width, 0.0, 2.0 * width] {
+            let at = z + (allowance + shift);
+            let line = Curve::Line(Line::new(Point3::new(r, 0.0, at), Vec3::Y).unwrap());
+            let truth = fmath::hypot(at - z, radial);
+            let b = curve_curve_gap(
+                &line,
+                &span,
+                &circle,
+                &arc,
+                Aim::Decide { allowance, width },
+                &mut Budget::new(10_000),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(b.lower() <= truth && truth <= b.upper(), "{b:?}, {truth}");
+            assert!(b.upper() <= allowance || b.lower() > allowance || b.width() <= width);
+        }
+    }
+}
