@@ -507,6 +507,9 @@ fn a_picks_work_does_not_grow_with_the_sheet() {
         for done in [&one, &all] {
             assert_eq!(done.body.faces().len(), n as usize);
             close(area(&done.body), 0.5 * f64::from(n), "the upper half");
+            let low = done.body.vertices().map(|v| v.point().y);
+            let low = low.fold(f64::INFINITY, f64::min);
+            close(low, 0.5, "where the half kept starts");
         }
         let more = all.report.work - one.report.work;
         let picked = u64::from(n - 5);
