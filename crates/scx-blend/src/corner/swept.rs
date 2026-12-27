@@ -197,12 +197,6 @@ impl fmt::Display for SweptRefusal {
     }
 }
 
-/// The faces of `e`.
-fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
-    body.edge(e)
-        .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
-}
-
 /// The unit normal of `face` out of the material at the end of `side` on vertex `v`, read
 /// from `side`'s pcurve on the face.
 fn outward_at(body: &Brep, side: EdgeId, face: FaceId, v: scx_brep::VertexId) -> Option<Vec3> {
@@ -399,7 +393,7 @@ fn turn(
         return Err(SweptRefusal::NotThreeEdges.into());
     };
     // the shared face, and each round's other face, the side edge's two
-    let (f1, f2) = (faces_of(body, e1), faces_of(body, e2));
+    let (f1, f2) = (body.edge_faces(e1), body.edge_faces(e2));
     let common = f1.iter().copied().find(|f| f2.contains(f));
     let other = |fs: &[FaceId], c: FaceId| match fs {
         [a, b] if *a == c => Some(*b),
@@ -407,7 +401,7 @@ fn turn(
         _ => None,
     };
     let walls = common.and_then(|c| Some((c, other(&f1, c)?, other(&f2, c)?)));
-    let fs = faces_of(body, side);
+    let fs = body.edge_faces(side);
     let Some((common, w1, w2)) =
         walls.filter(|(_, w1, w2)| w1 != w2 && fs.contains(w1) && fs.contains(w2))
     else {
@@ -632,7 +626,7 @@ fn mitred_with(
     let (Some((o, r)), None) = (others.next(), others.next()) else {
         return Ok(None);
     };
-    let read = faces_of(body, o).contains(&common)
+    let read = body.edge_faces(o).contains(&common)
         && bend_of(plan, o) == bend_of(plan, e)
         && swept_round(body, o, common, n, r.mm(), budget, stop)?
         && !sweeps(body, plan, asks, far, budget, stop)?;
@@ -681,7 +675,7 @@ fn mitred_past(
     // square to the edge, and the rail's distance from the edge
     let rail = |x: EdgeId, at: scx_brep::VertexId| -> Option<(Vec3, f64)> {
         let r = size_of(plan, asks, x)?.mm();
-        let wall = faces_of(body, x).into_iter().find(|f| *f != common)?;
+        let wall = body.edge_faces(x).into_iter().find(|f| *f != common)?;
         let (nc, nw) = (
             outward_at(body, x, common, at)?,
             outward_at(body, x, wall, at)?,

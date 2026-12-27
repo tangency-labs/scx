@@ -78,6 +78,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{PcurveAim, PcurveFitError, StandIn, Surface, fit_pcurve, pcurve_of};
 
 use crate::corner::{self, Contact, CornerError, CornerFace, SidesFrom};
+use crate::flat_corner::two_faces;
 use crate::geom::{BlendFace, FaceEnd};
 
 /// The least half-turn cosine taken (the pin's `MIN_HALF_TURN_COS`): walls nearer
@@ -459,15 +460,6 @@ fn on_cylinder(
     }
 }
 
-/// The two faces of edge `e`.
-pub(crate) fn faces_of(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
-    let faces: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
-    let [a, b] = faces.as_slice() else {
-        return None;
-    };
-    (a != b).then_some([*a, *b])
-}
-
 /// The analytic surface face `f` stands for: its entry in `stands` (a NURBS or offset face
 /// read as the quadric it is, [`crate::stand_in`]), else its own surface (the pin's
 /// `classify_base_quadric`).
@@ -579,7 +571,7 @@ pub(crate) fn bridge_at(
     }
     let mid = circle.point(interval.mid());
     // the base plane and the corner cylinder, its axis square to the base
-    let [fa, fb] = faces_of(body, edge)?;
+    let [fa, fb] = two_faces(body, edge)?;
     let (base, cylinder) = match (standing(body, stands, fa)?, standing(body, stands, fb)?) {
         (Surface::Plane(_), Surface::Cylinder(_)) => (fa, fb),
         (Surface::Cylinder(_), Surface::Plane(_)) => (fb, fa),
@@ -616,12 +608,12 @@ pub(crate) fn bridge_at(
         let [x, y] = others.as_slice() else {
             return None;
         };
-        let (flank, upright) = if faces_of(body, *x)?.contains(&base) {
+        let (flank, upright) = if two_faces(body, *x)?.contains(&base) {
             (*x, *y)
         } else {
             (*y, *x)
         };
-        let fl = faces_of(body, flank)?;
+        let fl = two_faces(body, flank)?;
         let wall = if fl.first() == Some(&base) {
             *fl.get(1)?
         } else if fl.get(1) == Some(&base) {
@@ -629,7 +621,7 @@ pub(crate) fn bridge_at(
         } else {
             return None;
         };
-        let up_faces = faces_of(body, upright)?;
+        let up_faces = two_faces(body, upright)?;
         if !(up_faces.contains(&wall) && up_faces.contains(&cylinder)) {
             return None;
         }

@@ -351,12 +351,6 @@ fn inward(
     Ok(unit(n - b.plane_normal * n.dot(b.plane_normal)))
 }
 
-/// The faces of edge `e`.
-fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
-    body.edge(e)
-        .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
-}
-
 /// The straight curve of edge `e` between its ends, start to end.
 fn segment_of(body: &Brep, e: EdgeId) -> Option<(Point3, Point3)> {
     match body.edge(e)?.shape() {
@@ -393,7 +387,7 @@ fn endpoint_cap(
         if id == b.edge {
             continue;
         }
-        let faces = faces_of(body, id);
+        let faces = body.edge_faces(id);
         if !faces.contains(&b.face) {
             continue;
         }
@@ -1463,8 +1457,8 @@ mod opposing {
     use super::{
         Band, BandContact, Budget, CornerBand, CurveSurfaceHit, EFF_ZERO, EdgeId, Extent2d,
         FEET_ROUNDING, FaceId, Frame, InsertError, Plane, Point3, Stop, Surface, Vec3, VertexId,
-        face_holds, faces_of, gamma, intersect_curve, line_of, named_scale, plane_normal,
-        segment_of, surface_stop, unit,
+        face_holds, gamma, intersect_curve, line_of, named_scale, plane_normal, segment_of,
+        surface_stop, unit,
     };
     use scx_brep::{Brep, EdgeShape};
 
@@ -1626,7 +1620,7 @@ mod opposing {
     fn faces_share_edge_at_vertex(body: &Brep, v: VertexId, fa: FaceId, fb: FaceId) -> bool {
         body.vertex(v).is_some_and(|x| {
             x.edges().any(|e| {
-                let faces = faces_of(body, e.id());
+                let faces = body.edge_faces(e.id());
                 faces.contains(&fa) && faces.contains(&fb)
             })
         })
@@ -1667,7 +1661,7 @@ mod opposing {
         let on_face: Vec<_> = v
             .edges()
             .map(scx_brep::Edge::id)
-            .filter(|&e| e != b.edge && faces_of(body, e).contains(&b.face))
+            .filter(|&e| e != b.edge && body.edge_faces(e).contains(&b.face))
             .collect();
         let [cap_edge] = on_face.as_slice() else {
             return Some(open);
@@ -1686,7 +1680,8 @@ mod opposing {
             return Some(open);
         }
         let cap_dir = cap_vec * (1.0 / cap_len);
-        let others: Vec<FaceId> = faces_of(body, *cap_edge)
+        let others: Vec<FaceId> = body
+            .edge_faces(*cap_edge)
             .into_iter()
             .filter(|&f| f != b.face)
             .collect();

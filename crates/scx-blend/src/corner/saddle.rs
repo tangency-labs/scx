@@ -1384,8 +1384,8 @@ pub(crate) fn larger_first(
             let ([a, b], at) = (c.pair, c.vertex);
             turned.push(at);
             let (fa, fb) = (
-                crate::tight::faces_of(body, a).ok_or(at)?,
-                crate::tight::faces_of(body, b).ok_or(at)?,
+                crate::flat_corner::two_faces(body, a).ok_or(at)?,
+                crate::flat_corner::two_faces(body, b).ok_or(at)?,
             );
             let (plane, _, _) = shared_face(fa, fb).ok_or(at)?;
             corners.push(SaddleCorner {

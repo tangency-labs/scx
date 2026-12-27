@@ -9990,8 +9990,8 @@ fn between_walls(body: &Brep, m: &Meeting, tol: f64) -> bool {
             .map_or(0.0, |x| (x.end().point() - x.start().point()).length())
     };
     match (
-        crate::tight::faces_of(body, a),
-        crate::tight::faces_of(body, b),
+        crate::flat_corner::two_faces(body, a),
+        crate::flat_corner::two_faces(body, b),
     ) {
         (Some(fa), Some(fb)) => {
             other_faces_parallel(body, fa, fb, m.site.face, long(a).max(long(b)), tol)
@@ -10014,7 +10014,7 @@ fn bands_share_a_face(body: &Brep, asks: &[BlendAsk]) -> bool {
             let edge = body.edge(e)?;
             Some((
                 [edge.start().id(), edge.end().id()],
-                crate::tight::faces_of(body, e)?,
+                crate::flat_corner::two_faces(body, e)?,
             ))
         })
         .collect();
@@ -10397,7 +10397,7 @@ fn ties(
             return None;
         };
         crate::flat::line_of(curve, *interval, tol)?;
-        let faces = crate::tight::faces_of(body, e)?;
+        let faces = crate::flat_corner::two_faces(body, e)?;
         faces
             .iter()
             .all(|&g| crate::runout::outward(body, g).is_some())
@@ -10499,7 +10499,7 @@ fn bands_before(
             let edge = body.edge(e)?;
             Some((
                 [edge.start().id(), edge.end().id()],
-                crate::tight::faces_of(body, e)?,
+                crate::flat_corner::two_faces(body, e)?,
             ))
         })
         .collect();
@@ -10616,7 +10616,7 @@ fn could_tie(body: &Brep, asks: &[BlendAsk], meet: ChamfersMeet, tol: f64) -> bo
         .filter_map(|(d, e)| {
             let edge = body.edge(e)?;
             let (p, q) = (edge.start().point(), edge.end().point());
-            Some((e, d, crate::tight::faces_of(body, e)?, q - p))
+            Some((e, d, crate::flat_corner::two_faces(body, e)?, q - p))
         })
         .collect();
     edges.iter().enumerate().any(|(k, &(x, d, fa, u))| {
@@ -16458,8 +16458,8 @@ fn past_reach(
     let (Some(from), Some(foot)) = (shape(edge), shape(foot)) else {
         return Ok(false);
     };
-    let Some(floor) =
-        crate::tight::faces_of(body, edge).and_then(|faces| faces.into_iter().find(|&f| f != face))
+    let Some(floor) = crate::flat_corner::two_faces(body, edge)
+        .and_then(|faces| faces.into_iter().find(|&f| f != face))
     else {
         return Ok(false);
     };
@@ -16887,7 +16887,7 @@ fn reach_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, InsertError> {
-    let Some(faces) = crate::tight::faces_of(body, edge) else {
+    let Some(faces) = crate::flat_corner::two_faces(body, edge) else {
         return Ok(None);
     };
     let Some(other) = faces.into_iter().find(|&f| f != face) else {
@@ -16917,7 +16917,7 @@ fn reach_of(
     ask: &BlendAsk,
     on: FaceId,
 ) -> Option<f64> {
-    let faces = crate::tight::faces_of(body, edge)?;
+    let faces = crate::flat_corner::two_faces(body, edge)?;
     let i = faces.iter().position(|&f| f == on)?;
     let EdgeShape::Curve { curve, interval } = body.edge(edge)?.shape() else {
         return None;
@@ -17083,7 +17083,7 @@ fn turned_contact(
     // the other support turned about the rim's axis (a coaxial cylinder or cone, or a
     // plane square to it), so the ball's section is the same at every station. A closed
     // circle on a square plane alone does not make the other support turn about its axis.
-    let turned = crate::tight::faces_of(body, edge)
+    let turned = crate::flat_corner::two_faces(body, edge)
         .and_then(|fs| fs.into_iter().find(|&f| f != face))
         .and_then(|other| body.face(other))
         .is_some_and(|f| crate::meridian::coaxial(f.surface(), centre, axis, zone));

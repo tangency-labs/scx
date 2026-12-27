@@ -119,7 +119,9 @@ pub(crate) fn round(
             .filter(|&p| ext.body.edge(p).is_some())
             .collect();
         if kept.is_empty() {
-            let faces = fins(body, e).map_or_else(Vec::new, |[a, b]| vec![a, b]);
+            let faces = body
+                .edge_face_pair(e)
+                .map_or_else(Vec::new, |[a, b]| vec![a, b]);
             return Err(OffsetError::Unsupported(
                 OffsetUnsupported::TopologyChanges { faces, cause: None },
             ));
@@ -167,7 +169,7 @@ pub(crate) fn round(
             InsertError::BreaksThrough(b) => {
                 let faces = match b.by() {
                     Breaker::Round { edge, .. } => {
-                        fins(body, edge).map_or_else(Vec::new, Vec::from)
+                        body.edge_face_pair(edge).map_or_else(Vec::new, Vec::from)
                     }
                     Breaker::Fill { .. } => Vec::new(),
                 };
@@ -210,17 +212,6 @@ fn apex(body: &Brep, asks: &[(FaceId, Length)]) -> Option<FaceId> {
     })
 }
 
-/// The two faces of `e`, when it has two fins.
-pub(crate) fn fins(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
-    let edge = body.edge(e)?;
-    let mut it = edge.fins().map(|f| f.face);
-    let (a, b) = (it.next()?, it.next()?);
-    if it.next().is_some() {
-        return None;
-    }
-    Some([a, b])
-}
-
 /// The edges of `body` whose offsets part, each with its tube's radius and whether it lies
 /// out of the body (an outward offset), in id order.
 fn gaps(
@@ -239,7 +230,7 @@ fn gaps(
     let mut budget = cx.budget();
     for edge in body.edges() {
         let e = edge.id();
-        let Some([fa, fb]) = fins(body, e) else {
+        let Some([fa, fb]) = body.edge_face_pair(e) else {
             continue;
         };
         // A seam: one face both sides, it continues itself.
