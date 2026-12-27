@@ -33,6 +33,7 @@ mod notch;
 mod parted;
 mod parting;
 mod post;
+mod radial;
 mod rim;
 mod ringed;
 mod round;

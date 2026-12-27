@@ -2646,6 +2646,7 @@ mod cuts;
 mod flat_end;
 mod link;
 mod mitred;
+mod radial;
 mod turn;
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
 pub(crate) use turn::{Turn, a_round_stops, heal, heal_picked, prepare_turn};
@@ -3011,6 +3012,7 @@ fn rebuild<K>(
         out.report.extend(scx_brep::op::Report::empty(work));
         held?;
         restore(body, carried, &new, &mut out);
+        radial::name(body, carried, &mut out);
         out.report.warnings.extend(unasked);
         out
     };

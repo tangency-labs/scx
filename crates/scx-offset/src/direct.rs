@@ -123,7 +123,9 @@ pub fn move_faces(
 /// Delete the selected faces and heal the opening. A complete corner
 /// round with both its end patches is removed between the two rims.
 /// A bevel across the end arc of a round takes both of its
-/// triangular ends with it when they close on the tangent walls. Each
+/// triangular ends with it when they close on the tangent walls.
+/// A circular rim round takes its radial end flats where the extended
+/// cap, cylinder and stop close over the whole curved section. Each
 /// one not picked is said ([`scx_brep::op::WarningKind::FaceUsedUp`]).
 /// An end not shown to be closed over whole (a hole or an edge more of
 /// its own, a part that reaches past the round) is not taken, and where

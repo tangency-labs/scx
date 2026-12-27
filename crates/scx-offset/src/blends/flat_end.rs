@@ -90,7 +90,8 @@ pub(super) fn with(
     Ok(gone)
 }
 
-/// `gone` with the flat ends of `carried`. One that is `picked` itself is refused: it is made
+/// Take the tangent extensions and radial sections off together.
+/// Only the former tell a surface extension choice. A picked end is refused: it is made
 /// again where its round ends, wherever it was asked to go.
 pub(super) fn include(
     body: &Brep,
@@ -100,12 +101,16 @@ pub(super) fn include(
     cx: &Cx<'_>,
 ) -> Result<(), OffsetError> {
     for c in carried {
-        for end in of(body, c, cx)? {
-            if picked.contains(&end.face) {
+        let tangent = of(body, c, cx)?.into_iter().map(|end| end.face);
+        let radial = super::radial::ends(body, c.face)
+            .into_iter()
+            .map(|end| end.face);
+        for face in tangent.chain(radial) {
+            if picked.contains(&face) {
                 return Err(unsupported(c.face, BlendWhy::Supports));
             }
-            if !gone.contains(&end.face) {
-                gone.push(end.face);
+            if !gone.contains(&face) {
+                gone.push(face);
             }
         }
     }

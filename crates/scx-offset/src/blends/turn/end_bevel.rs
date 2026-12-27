@@ -266,7 +266,7 @@ fn ends(body: &Brep, id: FaceId) -> Option<Ends> {
     })
 }
 
-/// Complete only pairs of proved ends. Explicitly picked ends
+/// Take proved rim sections and pairs of proved bevel ends. Explicitly picked ends
 /// stay in their original positions in the selection, and are not
 /// among the ends given back.
 pub(super) fn include(
@@ -278,6 +278,13 @@ pub(super) fn include(
     for &id in picks.iter() {
         if stop.is_set() {
             return Err(super::OffsetError::Stopped);
+        }
+        for end in super::super::radial::ends(body, id) {
+            all.taken.push(Taken {
+                face: end.face,
+                at: end.at,
+                clear: end.clear,
+            });
         }
         if let Some(mut found) = ends(body, id) {
             all.taken.append(&mut found.taken);
