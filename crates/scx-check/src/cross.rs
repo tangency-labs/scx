@@ -3568,7 +3568,7 @@ fn pair<'n, 'b: 'n>(
             .iter()
             .map(|k| dropped_at(body, &bands, k.vertex))
             .collect();
-        let mut ends = parted::JointEnds::default();
+        let mut tip = None;
         // The balls proved, each by its centre and radius: an ask with a box inside one is
         // not asked (module doc, "Corners decided first").
         let mut balls: Vec<(Point3, f64)> = Vec::new();
@@ -3711,7 +3711,7 @@ fn pair<'n, 'b: 'n>(
                             && corner::collapsed_at(f, k.vertex)
                     })
                 {
-                    ends.add(edge, k.vertex, least);
+                    tip = parted::Joint::new(edge, k.vertex);
                 }
                 continue;
             };
@@ -3797,7 +3797,6 @@ fn pair<'n, 'b: 'n>(
             let (cut_a, cut_b) = (|x| less(x, &holes_a), |y| less(y, &holes_b));
             asked.cut([&cut_a, &cut_b]);
         }
-        let mut tip = ends.joint([a, b], allowed);
         // Past a slow joint's end (module doc, "Past a joint's end", row PF3438): each face's
         // side band's strip past its stretch toward each end of the edge, where proved outside
         // that face, is taken out of every ask. Decided from the bands and the faces' trims

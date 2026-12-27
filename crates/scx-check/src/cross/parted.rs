@@ -10,7 +10,7 @@ use scx_num::{
     extent3d::Extent3d,
     interval::Ivl,
     vector2d::Point2,
-    vector3d::Point3,
+    vector3d::{Point3, Vec3},
 };
 use scx_surface::Surface;
 
@@ -168,31 +168,68 @@ pub(super) fn parted(
     Ok(true)
 }
 
-/// Only ends left open by the corner proof count. One joint serves all asks
-/// of the pair, so a short run must not mask a long one at the other end.
+/// A box on the torus against a box of the fitted corner. Reuse the
+/// corner's clipped control hulls when the torus alone is cut.
 #[derive(Default)]
-pub(super) struct JointEnds<'a> {
-    last: Option<(scx_brep::Edge<'a>, scx_brep::VertexId)>,
-    longest: f64,
+struct Projected {
+    hulls: std::collections::BTreeMap<super::BoxKey, Option<Vec<scx_nurbs_surface::hull::Hull>>>,
 }
 
-impl<'a> JointEnds<'a> {
-    pub(super) fn add(&mut self, edge: scx_brep::Edge<'a>, vertex: scx_brep::VertexId, run: f64) {
-        self.last = Some((edge, vertex));
-        self.longest = self.longest.max(run);
-    }
-
-    pub(super) fn joint(self, faces: [Face<'_>; 2], allowed: f64) -> Option<Joint<'a>> {
-        let (edge, vertex) = self.last?;
-        if !Joint::fits_run(self.longest, allowed)
-            && faces
-                .iter()
-                .any(|f| matches!(f.surface(), Surface::Torus(_)))
-        {
+impl Projected {
+    /// Both images projected onto each of two directions. A normal at a
+    /// midpoint only chooses a direction. The torus encloses the whole cell
+    /// and each convex hull encloses a full piece of the clipped net.
+    fn ranges(
+        &mut self,
+        tor: &Surface,
+        uv: Extent2d,
+        net: &Surface,
+        patch: Extent2d,
+    ) -> Option<[(Vec3, Ivl); 2]> {
+        use scx_nurbs::Approach;
+        use scx_nurbs_surface::{ParamAxis, bezier::patches_within, hull::Hull};
+        let Surface::Nurbs(surface) = net else {
             return None;
-        }
-        // Keep the same starting point for the projection as before.
-        Joint::new(edge, vertex)
+        };
+        let parts = self
+            .hulls
+            .entry(super::box_key(patch))
+            .or_insert_with(|| {
+                // Bound the extra work per cell. Skip broad boxes, repeats
+                // and high degrees. Ordinary subdivision still applies.
+                for axis in [ParamAxis::U, ParamAxis::V] {
+                    if surface.period(axis).is_some() || surface.degree(axis) > 7 {
+                        return None;
+                    }
+                }
+                if scx_surface::patch::pieces_met(
+                    net,
+                    Ivl::new(patch.x_min(), patch.x_max()),
+                    Ivl::new(patch.y_min(), patch.y_max()),
+                )? > 4
+                {
+                    return None;
+                }
+                patches_within(surface, &patch)?
+                    .iter()
+                    .map(|p| Hull::of(p, 0.))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .as_ref()?;
+        let form = tor.along_form(uv)?;
+        let range = |s: &Surface, cell: Extent2d| {
+            let axis = s.normal(cell.mid(), [Approach::Above; 2])?.as_vec();
+            let a = form.range_along(axis)?;
+            let b = parts
+                .iter()
+                .map(|h| h.range_along(axis))
+                .reduce(Ivl::hull)?;
+            if !a.is_finite() || !b.is_finite() {
+                return None;
+            }
+            Some((axis, Ivl::new(a.lo.max(b.lo), a.hi.min(b.hi))))
+        };
+        Some([range(tor, uv)?, range(net, patch)?])
     }
 }
 
@@ -202,9 +239,9 @@ impl<'a> JointEnds<'a> {
 ///
 /// Along shared edges the check asks for crossings. Every common
 /// point in a pair of cells lies in the intersection of their image boxes.
-/// Discard a pair only if a cell is outside its trim, the boxes miss, or the
-/// entire overlap is proved within the allowance of one point of the shared
-/// curve. Otherwise split one cell and account for both children. A search
+/// Discard a pair only if a cell is outside its trim, the boxes or projections miss, or
+/// all possible common points are proved within the allowance of the
+/// shared curve. Otherwise split one cell and account for both children. A search
 /// that leaves even one pair open proves nothing about the ask.
 pub(super) struct Joint<'a> {
     curve: &'a scx_curve::Curve,
@@ -214,19 +251,7 @@ pub(super) struct Joint<'a> {
 }
 
 impl<'a> Joint<'a> {
-    const LIMIT: usize = 1 << 17;
-
-    /// Work estimate for a torus meeting a collapsed net. The strip left
-    /// along their shared edge grows roughly linearly in units of the
-    /// allowance. Count 24 cell pairs per unit: on rounded segments, runs of
-    /// 4,800 units took about 130,000 pairs, while runs over 6,100 exhausted
-    /// the cap. This only chooses a method. A long run goes to the ordinary
-    /// intersector without taking any box out of its asks.
-    fn fits_run(reach: f64, allowed: f64) -> bool {
-        24.0 * reach <= Self::LIMIT as f64 * allowed
-    }
-
-    fn new(edge: scx_brep::Edge<'a>, vertex: scx_brep::VertexId) -> Option<Self> {
+    pub(super) fn new(edge: scx_brep::Edge<'a>, vertex: scx_brep::VertexId) -> Option<Self> {
         let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
             return None;
         };
@@ -238,13 +263,13 @@ impl<'a> Joint<'a> {
             start,
             // One cap across all asks of this pair. The common strip along a
             // rounded circular segment can take tens of thousands of cells.
-            left: Self::LIMIT,
+            left: 1 << 17,
         })
     }
 
     /// Two projections from the end only choose a parameter. Acceptance uses
     /// the enclosure of the curve at it, even for a poor or nonunique foot.
-    fn covers(&self, common: Extent3d, allowed: f64) -> bool {
+    fn foot(&self, common: Extent3d) -> f64 {
         use scx_nurbs::Approach;
         let (lo, hi) = self.span;
         let mut t = self.start;
@@ -262,10 +287,81 @@ impl<'a> Joint<'a> {
             }
             t = (t + step).clamp(lo, hi);
         }
+        t
+    }
+
+    fn covers(&self, common: Extent3d, allowed: f64) -> bool {
+        let t = self.foot(common);
         let (l, h) = (common.min(), common.max());
         let overlap = [Ivl::new(l.x, h.x), Ivl::new(l.y, h.y), Ivl::new(l.z, h.z)];
         let point = super::boxed(self.curve.enclose_over(t, t));
         point.iter().all(|x| x.is_finite()) && super::boxes_far(&overlap, &point) <= allowed
+    }
+
+    /// Enclose the distance to the edge along the overlap, rather than
+    /// measuring all of it from a single point. For any common point X,
+    /// choose a parameter t+h by projecting X-C(t) on a guide w:
+    ///
+    /// `h = w . (X-C(t)) / (w . w)`.
+    ///
+    /// Over one smooth span let v bound C' from t to t+h. Then for
+    /// D = X-C(t+h) we have w.D in h w.(w-v), retaining the cancellation
+    /// along the edge. Bound n.D and m.D by the two projections of X.
+    /// Solve these three scalar bounds by reciprocal vectors. Only a
+    /// verified upper bound on |D| can discharge the pair.
+    fn along_edge(
+        &self,
+        common: Extent3d,
+        [(n, l), (m, r)]: [(Vec3, Ivl); 2],
+        allowed: f64,
+    ) -> bool {
+        if l.lo > l.hi || r.lo > r.hi {
+            return true;
+        }
+        let scx_curve::Curve::Nurbs(curve) = self.curve else {
+            return false;
+        };
+        let t = self.foot(common);
+        let side = if t < self.span.1 {
+            scx_nurbs::Approach::Above
+        } else {
+            scx_nurbs::Approach::Below
+        };
+        let w = self.curve.jet::<1>(t, side).d[0].map(Ivl::from);
+        let (n, m) = (n.map(Ivl::from), m.map(Ivl::from));
+        let det = n.cross(m).dot(w);
+        if !det.is_finite() || det.mig() <= 0. {
+            return false;
+        }
+        let centre = self.curve.enclose_over(t, t).to_vec();
+        let lo = common.min();
+        let hi = common.max();
+        let offset = Vec3::new(
+            Ivl::new(lo.x, hi.x),
+            Ivl::new(lo.y, hi.y),
+            Ivl::new(lo.z, hi.z),
+        ) - centre;
+        let h = offset.dot(w) / w.dot(w);
+        let span = Ivl::from(t) + h.hull(Ivl::from(0.));
+        if !span.is_finite()
+            || span.lo < self.span.0
+            || span.hi > self.span.1
+            || span.lo <= curve.domain().min()
+            || span.hi >= curve.domain().max()
+            || curve
+                .knots()
+                .get(curve.knots().partition_point(|&v| v < span.lo))
+                .is_some_and(|&v| v <= span.hi)
+        {
+            return false;
+        }
+        let v = self.curve.enclose_derivs_centred::<2>(span).d[0];
+        let dn = l - n.dot(centre) - h * n.dot(v);
+        let dm = r - m.dot(centre) - h * m.dot(v);
+        let dw = h * w.dot(w - v);
+        let delta = (m.cross(w) * dn + w.cross(n) * dm + n.cross(m) * dw).map(|p| p / det);
+        let dist = delta.norm();
+        dist.is_finite() && dist.hi <= allowed
     }
 
     /// One unit per cell pair. Keep the halves of a cell when several cells
@@ -288,6 +384,8 @@ impl<'a> Joint<'a> {
             Cell::of(b.surface(), sb, eb).ok()??,
         )];
         let (mut ca, mut cb) = (BTreeMap::new(), BTreeMap::new());
+        let mut projected = Projected::default();
+        let start = self.left;
         while let Some((x, y)) = todo.pop() {
             self.left = self.left.checked_sub(1)?;
             spend(budget, stop).ok()?;
@@ -296,6 +394,24 @@ impl<'a> Joint<'a> {
             };
             if common.size().length() <= 2. * allowed && self.covers(common, allowed) {
                 continue;
+            }
+            // perf: only pay for the tighter proof on a sustained search.
+            // A miss still visits exactly the original two children.
+            if start - self.left > 1024 {
+                let ranges = match (a.surface(), b.surface()) {
+                    (tor @ Surface::Torus(_), net @ Surface::Nurbs(_)) => {
+                        projected.ranges(tor, x.uv, net, y.uv)
+                    }
+                    (net @ Surface::Nurbs(_), tor @ Surface::Torus(_)) => {
+                        projected.ranges(tor, y.uv, net, x.uv)
+                    }
+                    _ => None,
+                };
+                if let Some(bounds) = ranges
+                    && self.along_edge(common, bounds, allowed)
+                {
+                    continue;
+                }
             }
             let first = x.size() >= y.size();
             let (cut, s, side, kept) = if first {
@@ -381,6 +497,30 @@ mod tests {
     }
 
     #[test]
+    fn projections_must_cover_the_whole_strip_within_the_edge_ends() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let knots = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let line = NurbsCurve::new(knots, vec![[0., 0., 0.], [1., 0., 0.]], None).unwrap();
+        let curve = scx_curve::Curve::Nurbs(line.into());
+        let joint = Joint {
+            curve: &curve,
+            span: (0.1, 0.9),
+            start: 0.1,
+            left: 1,
+        };
+        let common =
+            |x| Extent3d::from_corners(Point3::new(0.2, 0., 0.), Point3::new(x, 0.1, 0.1)).unwrap();
+        let narrow = Ivl::new(0., REACH / 2.);
+        let strips = [(Vec3::Y, narrow), (Vec3::Z, narrow)];
+        assert!(!joint.covers(common(0.8), REACH));
+        assert!(joint.along_edge(common(0.8), strips, REACH));
+        assert!(!joint.along_edge(common(0.95), strips, REACH));
+        assert!(!joint.along_edge(common(0.8), [strips[0]; 2], REACH));
+        let wide = Ivl::new(0., 0.8 * REACH);
+        assert!(!joint.along_edge(common(0.8), [(Vec3::Y, wide), (Vec3::Z, wide)], REACH));
+    }
+
+    #[test]
     fn the_cap_counts_pairs_found_apart() {
         let ([a, b], id) = parallel();
         let faces = [a.face(id).unwrap(), b.face(id).unwrap()];
@@ -445,43 +585,6 @@ mod tests {
         assert!(matches!(got, Ok(false)), "{got:?}");
         let got = ask(foot, 10.0);
         assert!(matches!(got, Ok(true)), "{got:?}");
-    }
-
-    #[test]
-    fn the_joint_work_estimate_scales_with_the_allowance() {
-        for allowed in [1e-8, 1e-5, 1e-2] {
-            assert!(Joint::fits_run(5_030.0 * allowed, allowed));
-            assert!(!Joint::fits_run(6_100.0 * allowed, allowed));
-        }
-    }
-
-    #[test]
-    fn either_long_end_rules_out_the_joint_only_on_a_torus() {
-        let body = cube(&Affine::IDENTITY);
-        let edge = body.edges().next().unwrap();
-        let flat = edge.uses().next().unwrap().face();
-        let ring = generate(Kind::Torus, 0, 1)
-            .unwrap()
-            .draft
-            .finish(&Document::default())
-            .map_err(|u| u.cause)
-            .unwrap()
-            .0;
-        let torus = ring.faces().next().unwrap();
-        let (short, long) = (100.0 * REACH, 6_100.0 * REACH);
-        let ends = |runs: [f64; 2]| {
-            let mut ends = JointEnds::default();
-            for (vertex, run) in edge.ends().into_iter().zip(runs) {
-                ends.add(edge, vertex, run);
-            }
-            ends
-        };
-        assert!(ends([short, short]).joint([torus, flat], REACH).is_some());
-        for runs in [[short, long], [long, short]] {
-            assert!(ends(runs).joint([torus, flat], REACH).is_none());
-            assert!(ends(runs).joint([flat, torus], REACH).is_none());
-            assert!(ends(runs).joint([flat, flat], REACH).is_some());
-        }
     }
 
     #[test]
