@@ -18,7 +18,7 @@
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done, NoSkips, OwedMark, Report};
 use scx_brep::{Brep, Changes, FaceId};
-use scx_check::{Contacts, ContractError, Featured, contract, contract_since};
+use scx_check::{Contacts, ContractError, Featured};
 use scx_gears::{Combine, Kernel, KernelError};
 use scx_make::{MakeError, Span, Turn, extrude, revolve};
 use scx_num::budget::{Budget, Stop};
@@ -64,20 +64,6 @@ fn op(c: Combine) -> BooleanOp {
         Combine::Subtract => BooleanOp::Subtract,
         Combine::Intersect => BooleanOp::Intersect,
     }
-}
-
-/// The contract on the body `done` holds, as the feature's result.
-fn finish(
-    done: Done<NoItems>,
-    prove: impl FnOnce(&Brep) -> Result<scx_check::Proved, ContractError>,
-) -> Result<Featured<NoItems>, ContractError> {
-    let Done {
-        body,
-        changes,
-        report,
-    } = done;
-    let proved = prove(&body)?;
-    Ok(Featured::new(proved, changes, report))
 }
 
 impl Kernel for Scx {
@@ -210,7 +196,7 @@ impl Kernel for Scx {
     ) -> Result<Featured<NoItems>, ContractError> {
         let changes = Changes::made(&body);
         let done = Done::new(body, changes, Report::empty(work));
-        finish(done, |body| contract(body, cx, Contacts::Refused))
+        Featured::prove(done, cx, Contacts::Refused)
     }
 
     fn prove_edit(
@@ -221,9 +207,7 @@ impl Kernel for Scx {
         let changes = edit.changes.unwrap_or_else(|| Changes::made(&edit.body));
         let mut done = Done::new(edit.body, changes, edit.report);
         done.settle(cx.scratch, edit.mark);
-        finish(done, |body| {
-            contract_since(body, base, cx, Contacts::Refused)
-        })
+        Featured::prove_since(base, done, cx, Contacts::Refused)
     }
 
     fn box_in(body: &Brep, map: &Affine, cx: &mut Cx<'_>) -> Option<Extent3d> {

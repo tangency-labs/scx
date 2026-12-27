@@ -4,7 +4,7 @@
 
 use scx_brep::Brep;
 use scx_brep::op::{Cx, Done};
-use scx_check::{Contacts, ContractError, Proved, contract, contract_since};
+use scx_check::Contacts;
 
 use crate::error::{FeatureError, Stage, StepName};
 use crate::params::Feature;
@@ -50,7 +50,10 @@ pub fn exit<C, E>(
     cx: &mut Cx<'_>,
     contacts: Contacts,
 ) -> Result<Featured<C>, FeatureError<E>> {
-    finish(feature, done, |body| contract(body, cx, contacts))
+    Featured::prove(done, cx, contacts).map_err(|cause| FeatureError::Contract {
+        step: StepName::new(feature, Stage::Contract),
+        cause,
+    })
 }
 
 /// As [`exit`], for a feature that edited `base`: [`scx_check::contract_since`] proves only
@@ -67,24 +70,8 @@ pub fn exit_since<C, E>(
     cx: &mut Cx<'_>,
     contacts: Contacts,
 ) -> Result<Featured<C>, FeatureError<E>> {
-    finish(feature, done, |body| {
-        contract_since(body, base, cx, contacts)
-    })
-}
-
-fn finish<C, E>(
-    feature: Feature,
-    done: Done<C>,
-    prove: impl FnOnce(&Brep) -> Result<Proved, ContractError>,
-) -> Result<Featured<C>, FeatureError<E>> {
-    let Done {
-        body,
-        changes,
-        report,
-    } = done;
-    let proved = prove(&body).map_err(|cause| FeatureError::Contract {
+    Featured::prove_since(base, done, cx, contacts).map_err(|cause| FeatureError::Contract {
         step: StepName::new(feature, Stage::Contract),
         cause,
-    })?;
-    Ok(Featured::new(proved, changes, report))
+    })
 }

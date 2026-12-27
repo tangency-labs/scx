@@ -130,7 +130,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use core::f64::consts::TAU;
-use scx_brep::op::{Cx, Outcome, Report, Scratch};
+use scx_brep::op::{Cx, Done, Outcome, Report, Scratch};
 use scx_brep::{
     Brep, Changes, ContractProof, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, ShellId,
     Since, UseGeom,
@@ -249,6 +249,47 @@ impl<C> Featured<C> {
             changes,
             report,
         }
+    }
+
+    /// Proves `done`'s body with [`contract`] and returns it as [`Featured`] alongside `done`'s
+    /// changes and report.
+    ///
+    /// # Errors
+    ///
+    /// As [`contract`].
+    pub fn prove(
+        done: Done<C>,
+        cx: &mut Cx<'_>,
+        contacts: Contacts,
+    ) -> Result<Self, ContractError> {
+        let Done {
+            body,
+            changes,
+            report,
+        } = done;
+        let proved = contract(&body, cx, contacts)?;
+        Ok(Self::new(proved, changes, report))
+    }
+
+    /// Proves `done`'s body with [`contract_since`] against `base` and returns it as
+    /// [`Featured`] alongside `done`'s changes and report.
+    ///
+    /// # Errors
+    ///
+    /// As [`contract_since`].
+    pub fn prove_since(
+        base: &Brep,
+        done: Done<C>,
+        cx: &mut Cx<'_>,
+        contacts: Contacts,
+    ) -> Result<Self, ContractError> {
+        let Done {
+            body,
+            changes,
+            report,
+        } = done;
+        let proved = contract_since(&body, base, cx, contacts)?;
+        Ok(Self::new(proved, changes, report))
     }
 }
 

@@ -217,3 +217,49 @@ fn the_radial_order_is_read_at_one_point_in_a_feature_check_that_defers() {
         }
     }
 }
+
+#[test]
+fn featured_prove_and_prove_since_carry_changes_report_and_refuse_broken_bodies() {
+    use scx_brep::op::{Done, Report};
+    use scx_brep::{Changes, Draft};
+    use scx_check::{Breach, Contacts, ContractError, Featured};
+
+    let solid = cavity();
+    let changes = Changes::made(&solid);
+    let done: Done<()> = Done::new(solid.clone(), changes.clone(), Report::empty(42));
+    let proved = with_cx(&solid, Proofs::Prove, |cx| {
+        Featured::prove(done, cx, Contacts::Refused).unwrap()
+    });
+    assert_eq!(proved.body.body().faces().len(), solid.faces().len());
+    assert_eq!(proved.changes, changes);
+    assert_eq!(proved.report.work, 42);
+
+    // `prove_since` against the previously proved base preserves changes and report too.
+    let done_edit: Done<()> = Done::new(solid.clone(), changes.clone(), Report::empty(7));
+    let edited = with_cx(&solid, Proofs::Prove, |cx| {
+        Featured::prove_since(proved.body.body(), done_edit, cx, Contacts::Refused).unwrap()
+    });
+    assert_eq!(edited.body.body().faces().len(), solid.faces().len());
+    assert_eq!(edited.changes, changes);
+    assert_eq!(edited.report.work, 7);
+
+    // Both refuse a broken (empty) body with the contract's own error.
+    let empty = finish(Draft::new());
+    let bad_prove = with_cx(&empty, Proofs::Prove, |cx| {
+        let done: Done<()> = Done::new(empty.clone(), Changes::made(&empty), Report::empty(0));
+        Featured::prove(done, cx, Contacts::Refused)
+    });
+    assert!(matches!(
+        bad_prove,
+        Err(ContractError::Broken(Breach::Empty))
+    ));
+
+    let bad_since = with_cx(&empty, Proofs::Prove, |cx| {
+        let done: Done<()> = Done::new(empty.clone(), Changes::made(&empty), Report::empty(0));
+        Featured::prove_since(&solid, done, cx, Contacts::Refused)
+    });
+    assert!(matches!(
+        bad_since,
+        Err(ContractError::Broken(Breach::Empty))
+    ));
+}
