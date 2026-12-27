@@ -1360,3 +1360,40 @@ fn a_dumbbell_whose_neck_the_wall_fills() {
         80.0 * 6.0 - 2.0 * (9.0 + bulge) * 4.5,
     );
 }
+
+#[test]
+fn two_perpendicular_bars_shell_outward() {
+    // Two cylinders of radius 13, length 80 starting at the origin along +Z and +X, shelled
+    // outward by 2 mm with both far ends open: at (0, ±13, 0) four faces meet and the outward
+    // offset keeps the topology.
+    let r = 13.0;
+    let d = 2.0;
+    let len = 80.0;
+    let f1 = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let f2 = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+    let joined = with_cx(|cx| {
+        let b1 = scx_make::cylinder(&f1, mm(r), mm(len), cx).unwrap().body;
+        let b2 = scx_make::cylinder(&f2, mm(r), mm(len), cx).unwrap().body;
+        scx_boolean::boolean(&b1, &b2, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    });
+    let mut open = Vec::new();
+    for f in joined.faces() {
+        if let scx_surface::Surface::Plane(pl) = f.surface() {
+            let o = pl.frame().origin();
+            if (o.z - len).abs() < 1e-4 || (o.x - len).abs() < 1e-4 {
+                open.push(f.id());
+            }
+        }
+    }
+    assert_eq!(open.len(), 2);
+
+    let rr = r + d;
+    let y = (rr * rr - d * d).sqrt();
+    let outer = 2.0
+        * (PI * rr * rr * len + d * (rr * rr * scx_num::fmath::acos(d / rr) - d * y)
+            - (2.0 / 3.0) * y * y * y);
+    let inner = 2.0 * PI * r * r * len - (4.0 / 3.0) * r * r * r;
+    held(|| shelled(&joined, &open, d).unwrap().body, outer - inner);
+}

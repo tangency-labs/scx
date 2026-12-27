@@ -5875,11 +5875,15 @@ impl Work<'_, '_> {
         // tangent meet's are) only when no candidate crosses, since its root is as wide as
         // the square root of the zone along the curve.
         let mut found: Option<Point3> = None;
+        let mut touch_on: Option<Point3> = None;
+        let mut off_surface: Option<Point3> = None;
+        let mut off_riding: Option<(&[FaceId], HeldEdge, FaceId)> = None;
         let mut touch: Option<Point3> = None;
         let mut undecided = false;
         // A crossing on an unchanged edge's recorded run: the faces it is read against at that
         // edge's accuracy, the edge and the face crossed.
         let mut riding: Option<(&[FaceId], HeldEdge, FaceId)> = None;
+        let extra_faces = faces.len() > 3;
         'cands: for (rank, c, fins, run, held) in &cands {
             for &t in &targets {
                 if fins.contains(&t) {
@@ -5917,8 +5921,17 @@ impl Work<'_, '_> {
                     &[a, b] if a != b => Some((v, [a, b, t])),
                     _ => None,
                 };
+                let extra: Vec<FaceId> = if extra_faces {
+                    faces
+                        .iter()
+                        .copied()
+                        .filter(|f| *f != t && !fins.contains(f))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let from = (old, run, corner);
-                match self.hit_contact(c, &s, from, (&prefer, &touching, into), corners) {
+                match self.hit_contact(c, &s, from, (&prefer, &touching, into, &extra), corners) {
                     Ok(Some((at, p, HitContact::Crossing))) => {
                         // A seam bounds nothing: where three faces meet at the vertex, its
                         // crossing is the corner only while it lies on all of them
@@ -5926,18 +5939,31 @@ impl Work<'_, '_> {
                         if *rank == 2 && faces.len() > 2 && !self.on_all(&faces, p)? {
                             continue;
                         }
+                        let ride = held
+                            .filter(|h| within_run(c, &h.interval, at))
+                            .map(|h| (fins.as_slice(), h, t));
+                        // At a vertex where four or more faces meet, a curve-surface crossing
+                        // that misses one of the remaining faces gives way to another candidate
+                        // that lies on all of them.
+                        if extra_faces && !self.on_all(&faces, p)? {
+                            if off_surface.is_none() {
+                                off_surface = Some(p);
+                                off_riding = ride;
+                            }
+                            continue;
+                        }
                         found = Some(p);
                         // The crossing's own parameter, on the run itself: no other occurrence
                         // of the point on the curve, and no slack past the run's ends.
-                        if let Some(h) = held
-                            && within_run(c, &h.interval, at)
-                        {
-                            riding = Some((fins.as_slice(), *h, t));
-                        }
+                        riding = ride;
                         break 'cands;
                     }
                     Ok(Some((_, p, HitContact::Tangent))) => {
-                        touch.get_or_insert(p);
+                        if extra_faces && self.on_all(&faces, p)? {
+                            touch_on.get_or_insert(p);
+                        } else {
+                            touch.get_or_insert(p);
+                        }
                     }
                     Ok(None) => {}
                     Err(LocalError::Defect(LocalDefect::Surface(
@@ -5948,32 +5974,43 @@ impl Work<'_, '_> {
             }
         }
         let all: Vec<FaceId> = faces.iter().copied().collect();
-        let p = match found.or(touch) {
+        let p = match found.or(touch_on) {
             Some(p) => p,
-            None if undecided => return Err(ReplaceUnsupported::Undecided { vertex: v }.into()),
-            // A vertex partway along one section, with no curve to cross it: its nearest
-            // point there. The lone vertex of a closed edge, on a traced section that closes
-            // on itself with no period, goes to where the section closes: the edge is the
-            // whole section, end to end (the pin's `whole_standalone_closed_edge`,
-            // solidcraft#32528: a closed edge whose one vertex meets no other edge has no
-            // neighbour to pin its vertex, and keeps any closed candidate whole over its
-            // natural interval; row PF4886, a section a surface's seam starts away from the
-            // old vertex). So too on a curve carried by the faces' rigid map or given by the
-            // caller (row PF8422: the rim of a ball leaning in a plate, given while the plate's
-            // net goes on its plane; the ball's seam, laid again after, places nothing).
-            None => match (all.as_slice(), cands.first()) {
-                ([_, _], Some((1 | 3, c, _, _, _))) => {
-                    if let Some(shut) = self.lone_closed_start(vx, c) {
-                        return self.placed(v, shut, &all);
-                    }
-                    let t = self
-                        .feet
-                        .invert(c, old, None, self.budget, self.stop)?
-                        .foot()
-                        .at;
-                    c.point(t)
+            None => match off_surface {
+                Some(p) => {
+                    riding = off_riding;
+                    p
                 }
-                _ => return Err(gap(all, GapCause::NoPoint { vertex: v }).into()),
+                None => match touch {
+                    Some(p) => p,
+                    None if undecided => {
+                        return Err(ReplaceUnsupported::Undecided { vertex: v }.into());
+                    }
+                    // A vertex partway along one section, with no curve to cross it: its nearest
+                    // point there. The lone vertex of a closed edge, on a traced section that closes
+                    // on itself with no period, goes to where the section closes: the edge is the
+                    // whole section, end to end (the pin's `whole_standalone_closed_edge`,
+                    // solidcraft#32528: a closed edge whose one vertex meets no other edge has no
+                    // neighbour to pin its vertex, and keeps any closed candidate whole over its
+                    // natural interval; row PF4886, a section a surface's seam starts away from the
+                    // old vertex). So too on a curve carried by the faces' rigid map or given by the
+                    // caller (row PF8422: the rim of a ball leaning in a plate, given while the plate's
+                    // net goes on its plane; the ball's seam, laid again after, places nothing).
+                    None => match (all.as_slice(), cands.first()) {
+                        ([_, _], Some((1 | 3, c, _, _, _))) => {
+                            if let Some(shut) = self.lone_closed_start(vx, c) {
+                                return self.placed(v, shut, &all);
+                            }
+                            let t = self
+                                .feet
+                                .invert(c, old, None, self.budget, self.stop)?
+                                .foot()
+                                .at;
+                            c.point(t)
+                        }
+                        _ => return Err(gap(all, GapCause::NoPoint { vertex: v }).into()),
+                    },
+                },
             },
         };
         match riding {
@@ -6346,7 +6383,7 @@ impl Work<'_, '_> {
                 c,
                 s,
                 (old, None, None),
-                (prefer.as_slice(), &[], &[]),
+                (prefer.as_slice(), &[], &[], &[]),
                 corners,
             )?
             .map(|(_, p, _)| p))
@@ -6371,7 +6408,7 @@ impl Work<'_, '_> {
         c: &Curve,
         s: &Surface,
         (old, run, corner): (Point3, Option<OnRun<'_>>, Option<Corner>),
-        (prefer, touching, into): (&[Point3], &[FaceId], &[&beside::Side]),
+        (prefer, touching, into, extra): (&[Point3], &[FaceId], &[&beside::Side], &[FaceId]),
         corners: &[Point3; 8],
     ) -> Result<Option<(f64, Point3, HitContact)>, LocalError> {
         let Some(mut hits) = self.crossings(c, s, old, corners)? else {
@@ -6399,6 +6436,28 @@ impl Work<'_, '_> {
             let ps: Vec<Point3> = hits.iter().map(|&(_, p, _)| p).collect();
             let mut on = beside::keep(&ps, into, self.tol, self.budget, self.stop)?.into_iter();
             hits.retain(|_| on.next().unwrap_or(true));
+        }
+        // At a vertex where four or more faces meet, a single curve-surface meet can have
+        // multiple crossings of which only one lies on the remaining faces (e.g. two equal
+        // cylinders meeting at 90 degrees with both bottom caps). Keep hits on every remaining
+        // face before distance tie-breaking.
+        if !extra.is_empty() && hits.len() > 1 {
+            let mut on = Vec::with_capacity(hits.len());
+            for &(_, p, _) in &hits {
+                let mut ok = true;
+                for &f in extra {
+                    let sf = self.surface_of(f)?.clone();
+                    if self.foot(&sf, p)?.1 > self.tol {
+                        ok = false;
+                        break;
+                    }
+                }
+                on.push(ok);
+            }
+            if on.contains(&true) {
+                let mut keep = on.into_iter();
+                hits.retain(|_| keep.next().unwrap_or(false));
+            }
         }
         // Where two moved faces touch at the vertex their offsets' meet is near tangent, and
         // the faces' continuations past their sides can meet it again beside it (a second

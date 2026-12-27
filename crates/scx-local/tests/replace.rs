@@ -2453,3 +2453,60 @@ fn a_split_section_keeps_the_same_arc_as_the_body_turns() {
         }
     }
 }
+
+#[test]
+fn four_face_vertex_picks_crossing_on_all_incident_faces() {
+    // Two equal-radius perpendicular cylinders meeting at the origin have two four-face
+    // vertices at (0, ±R, 0) where both cylinders and both near end caps meet. Growing both
+    // cylinders by +2 mm and moving both near caps out by 2 mm keeps the topology; a
+    // curve-surface meet at (0, ±R, 0) has two equidistant roots of which only one lies on the
+    // fourth face.
+    let f1 = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let f2 = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+    let r = 13.0;
+    let d = 2.0;
+    let len = 80.0;
+    let joined = with_cx(|cx| {
+        let b1 = scx_make::cylinder(&f1, mm(r), mm(len), cx).unwrap().body;
+        let b2 = scx_make::cylinder(&f2, mm(r), mm(len), cx).unwrap().body;
+        scx_boolean::boolean(&b1, &b2, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    });
+    let mut updates: Vec<(FaceId, Surface)> = Vec::new();
+    for f in joined.faces() {
+        match f.surface() {
+            Surface::Cylinder(c) => {
+                let grown = Cylinder::new(*c.frame(), mm(r + d), c.sense()).unwrap();
+                updates.push((f.id(), Surface::Cylinder(grown)));
+            }
+            Surface::Plane(p) => {
+                let o = p.frame().origin();
+                let n = p.frame().z().as_vec();
+                // Move only the two near end caps at the origin out by `d`.
+                if o.distance(Point3::ORIGIN) < 1e-6 {
+                    let out_n = if n.dot(Vec3::new(1.0, 0.0, 1.0)) > 0.0 {
+                        -n
+                    } else {
+                        n
+                    };
+                    let moved = Frame::new(o + out_n * d, n, *p.frame().x()).unwrap();
+                    updates.push((f.id(), Surface::Plane(Plane::new(moved))));
+                }
+            }
+            _ => {}
+        }
+    }
+    let out = replace(&joined, &updates).unwrap().body;
+    assert_eq!(class(&out), Class::Solid);
+
+    // Closed-form volume of the extended mitre: each leg (z >= max(-d, x) and x >= max(-d, z))
+    // is disjoint across the mitre plane x = z and has volume
+    // pi * R'^2 * len + d * (R'^2 * acos(d / R') - d * Y) - (2/3) * Y^3, where Y = sqrt(R'^2 - d^2).
+    let rr = r + d;
+    let y = (rr * rr - d * d).sqrt();
+    let want = 2.0
+        * (PI * rr * rr * len + d * (rr * rr * scx_num::fmath::acos(d / rr) - d * y)
+            - (2.0 / 3.0) * y * y * y);
+    close(vol(&out), want);
+}
