@@ -42,7 +42,7 @@ use core::f64::consts::TAU;
 
 use scx_boolean::{BooleanOp, boolean_all};
 use scx_brep::op::Cx;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
@@ -484,36 +484,31 @@ fn once_met<'a>(
     k: Vec3,
     zone: f64,
 ) -> Vec<Vec<(Face<'a>, f64)>> {
-    let meet = |f: Face<'_>, g: Face<'_>| {
-        f.uses().any(|u| {
-            let e = u.edge().id();
-            g.uses().any(|w| w.edge().id() == e)
-        })
-    };
     if patch.len() > 1 && meets_once(patch, origin, k, zone) {
         return vec![patch.to_vec()];
     }
     let mut out = Vec::new();
     let mut left = patch.to_vec();
     while !left.is_empty() {
-        let mut sub = vec![left.remove(0)];
+        let first = left.remove(0);
+        // the edges of the faces in it: a face with one of them shares it
+        let mut held: BTreeSet<EdgeId> = first.0.uses().map(|u| u.edge().id()).collect();
+        let mut sub = vec![first];
         loop {
             let mut grew = false;
-            let mut i = 0;
-            while i < left.len() {
-                let Some(&(f, s)) = left.get(i) else { break };
-                if sub.iter().any(|&(g, _)| meet(f, g)) {
-                    let mut trial = sub.clone();
-                    trial.push((f, s));
-                    if meets_once(&trial, origin, k, zone) {
-                        sub = trial;
-                        left.remove(i);
-                        grew = true;
-                        continue;
-                    }
+            left.retain(|&(f, s)| {
+                if !f.uses().any(|u| held.contains(&u.edge().id())) {
+                    return true;
                 }
-                i += 1;
-            }
+                sub.push((f, s));
+                if meets_once(&sub, origin, k, zone) {
+                    held.extend(f.uses().map(|u| u.edge().id()));
+                    grew = true;
+                    return false;
+                }
+                sub.pop();
+                true
+            });
             if !grew {
                 break;
             }
@@ -651,13 +646,16 @@ fn meets_once(patch: &[(Face<'_>, f64)], origin: Point3, k: Vec3, zone: f64) -> 
     }
     // every use of the patch, and how many uses each edge has in it
     let uses: Vec<_> = patch.iter().flat_map(|(f, _)| f.uses()).collect();
-    let count = |e| uses.iter().filter(|u| u.edge().id() == e).count();
-    if uses.iter().any(|u| count(u.edge().id()) > 2) {
+    let mut counts: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for u in &uses {
+        *counts.entry(u.edge().id()).or_default() += 1;
+    }
+    if counts.values().any(|&n| n > 2) {
         return false;
     }
     let rim: Vec<_> = uses
         .iter()
-        .filter(|u| count(u.edge().id()) == 1)
+        .filter(|u| counts.get(&u.edge().id()) == Some(&1))
         .copied()
         .collect();
     // the rim as one cycle through each of its vertices once: one rim use leaves each
