@@ -5570,6 +5570,12 @@ impl Work<'_, '_> {
                     );
                 let run = match run.as_ref().filter(|_| !across) {
                     Some((e, run)) if self.ends_short(*e, v, t, &s) => Some(OnRun::Never(run)),
+                    Some((e, run))
+                        if matches!(c, Curve::Line(_))
+                            && let Some(start) = self.chord_start(*e, v, t, &s) =>
+                    {
+                        Some(OnRun::Chord { run, start })
+                    }
                     Some((_, run)) => Some(OnRun::First(run)),
                     None => None,
                 };
@@ -5977,6 +5983,16 @@ impl Work<'_, '_> {
             Some(OnRun::Never(run)) => {
                 hits.retain(|&(t, _, _)| !self.on_run(c, run, t));
                 None
+            }
+            Some(OnRun::Chord { run, start }) => {
+                if let [(u, _, HitContact::Crossing), (v, _, HitContact::Crossing)] =
+                    hits.as_slice()
+                    && u != v
+                {
+                    let pick = if (*u < *v) == start { *u } else { *v };
+                    hits.retain(|(t, _, _)| *t == pick);
+                }
+                Some(run)
             }
             Some(OnRun::First(run)) => Some(run),
             None => None,

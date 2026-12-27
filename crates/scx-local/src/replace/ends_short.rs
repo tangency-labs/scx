@@ -33,6 +33,9 @@ use super::{SQUARE, Work};
 /// How the crossings on an unchanged edge's run stand to those past it.
 #[derive(Clone, Copy)]
 pub(super) enum OnRun<'r> {
+    /// Both ends of a straight chord belong to the same cylinder.
+    /// Two crossings follow the line's parameter order.
+    Chord { run: &'r Extent1d, start: bool },
     /// They come first.
     First(&'r Extent1d),
     /// None of them is the edge's end.
@@ -40,6 +43,38 @@ pub(super) enum OnRun<'r> {
 }
 
 impl Work<'_, '_> {
+    /// On a line meeting a cylinder twice, the ends keep their order
+    /// until the chord collapses. If one hit moves just past the old
+    /// interval, favouring the remaining hit would place both ends there.
+    /// This does not apply to a line with only one end on the cylinder.
+    pub(super) fn chord_start(
+        &self,
+        e: EdgeId,
+        v: VertexId,
+        f: FaceId,
+        to: &Surface,
+    ) -> Option<bool> {
+        if self.inverts
+            || !self.new.contains_key(&f)
+            || !matches!(to, Surface::Cylinder(_))
+            || !matches!(self.body.face(f)?.surface(), Surface::Cylinder(_))
+        {
+            return None;
+        }
+        let [a, b] = self.body.edge(e)?.ends();
+        let other = match (a == v, b == v) {
+            (true, false) => b,
+            (false, true) => a,
+            _ => return None,
+        };
+        let on_wall = self
+            .body
+            .vertex(other)?
+            .edges()
+            .any(|edge| edge.fins().any(|fin| fin.face == f));
+        on_wall.then_some(a == v)
+    }
+
     /// Whether the unchanged edge `e` must run on past its end `v` to meet `to`, the plane that
     /// `f`'s moves to, parallel to itself: `v` is on the side of `to` that the edge is on, by more
     /// than the tolerance. The edge's side is the one it leaves the old plane to. `false` for any
