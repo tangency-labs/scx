@@ -1980,6 +1980,7 @@ fn plan(
                 || apart_on_ball(body, &faces, f, work.tol).is_some()
                 || rim_apart(body, f, held, &hull, zone, work.tol).unwrap_or(false)
                 || outside_trim(work, f, held, &hull)?
+                || beside_rail(work, f, &added.pieces, &faces, touch)?
             {
                 clear.insert(f);
             }
@@ -3792,6 +3793,99 @@ fn cap_misses_plane(
     let lead = h.sub(&pad).mul(&mm).sub(&k.mul(&nm));
     let across = nn.mul(&mm).sub(&square(&nm));
     (lead.sign() > 0 && square(&lead).sub(&across.mul(&disc)).sign() > 0).then_some(())
+}
+
+/// Like the ruled case of `gap_box`, also for a stored blend whose
+/// actual net is linear across the section. Each ruling reaches the
+/// rim, so the box of all the edges encloses the face. The section
+/// named in the blend record alone would not prove this.
+fn rail_box(body: &Brep, held: Held, id: FaceId) -> Option<Extent3d> {
+    let face = body.face(id)?;
+    if let Surface::Procedural(p) = face.surface()
+        && let scx_surface::Definition::Blend(s) = p.definition()
+    {
+        let n = s.net();
+        if n.degree(ParamAxis::V) != 1
+            || n.knot_vector(ParamAxis::V).span_count() != 1
+            || n.weights()
+                .is_some_and(|w| !w.points().iter().all(|&x| x > 0.))
+        {
+            return None;
+        }
+        let uses: Vec<_> = face.uses().map(|u| u.record().clone()).collect();
+        let grow = face.accuracy().map_or(0., |a| a.length().mm()) + body.resolution().zone().mm();
+        return edges_box(body, held, &uses).ok()?.expanded(grow);
+    }
+    gap_box(body, held, id).ok()
+}
+
+/// A flat can end exactly at the tip of a patch. In the frame of the
+/// whole gap its rim can then appear to run through the patch. Test
+/// the same overlap along the in-plane normal to a straight rail at
+/// that tip. The deleted faces together with the actual added pieces
+/// enclose the entire change, including the space between them.
+/// Only the wide overlap is in question here: the checks on near
+/// faces, including crossings of the carriers, have already run.
+fn beside_rail(
+    work: &mut Work<'_, '_>,
+    f: FaceId,
+    pieces: &[(Brep, Vec<FaceId>)],
+    gone: &[FaceId],
+    touch: f64,
+) -> Result<bool, LocalError> {
+    if pieces.is_empty() {
+        return Ok(false);
+    }
+    let body = work.body;
+    let flat = body.face(f).ok_or_else(|| absent(f.into()))?;
+    let Surface::Plane(plane) = flat.surface() else {
+        return Ok(false);
+    };
+    if flat.record().is_bounded_region() != Some(true) {
+        return Ok(false);
+    }
+    let z = plane.frame().z().as_vec();
+    for u in flat.uses() {
+        let EdgeShape::Curve {
+            curve: Curve::Line(line),
+            ..
+        } = u.edge().shape()
+        else {
+            continue;
+        };
+        if ![u.start(), u.end()]
+            .into_iter()
+            .any(|v| v.edges().any(|e| e.fins().any(|a| gone.contains(&a.face))))
+        {
+            continue;
+        }
+        let Some(x) = line.direction().cross(z).normalized() else {
+            continue;
+        };
+        let held = Held::along([*x, z.cross(*x), z]);
+        let Some(own) = rail_box(body, held, f) else {
+            return Ok(false);
+        };
+        let mut reach = None::<Extent3d>;
+        let all = pieces
+            .iter()
+            .flat_map(|(b, ids)| ids.iter().map(move |&id| (b, id)))
+            .chain(gone.iter().map(|&id| (body, id)));
+        for (b, id) in all {
+            work.stop.check().map_err(|_| LocalError::Stopped)?;
+            work.budget.charge(1).map_err(CurveError::Exhausted)?;
+            let Some(item) = rail_box(b, held, id) else {
+                return Ok(false);
+            };
+            reach = Some(reach.map_or(item, |r| r.union(item)));
+        }
+        if reach.is_some_and(|patch| {
+            own.min().x > patch.max().x + touch || own.max().x < patch.min().x - touch
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether plane face `f` keeps apart from the heal where the closure built its patch as faces

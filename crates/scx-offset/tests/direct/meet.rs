@@ -1333,3 +1333,98 @@ fn a_chord_on_the_end_of_a_round_along_an_arc_is_refused_alone() {
         }
     });
 }
+
+fn bevel_at_a_leaning_end(s: f64, t: f64, r: f64, w: f64, cx: &mut Cx<'_>) -> (Brep, Brep) {
+    let mut p = Vec::new();
+    for z in [0., 20.] {
+        for (x, y) in [(0., 0.), (20., 0.), (20., 20.), (0., 20.)] {
+            p.push(Point3::new(x, y, if z == 0. { s * x + t * y } else { z }));
+        }
+    }
+    let mut rings = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        rings.push(vec![i, j, j + 4, i + 4]);
+    }
+    let b = scx_make::polyhedron(&p, &rings, cx).unwrap().body;
+    let edge = b
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()]
+                .iter()
+                .all(|v| v.point().x.abs() < 1e-8 && v.point().y.abs() < 1e-8)
+        })
+        .unwrap()
+        .id();
+    let round = scx_blend::blend(
+        &b,
+        &[BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body;
+    let arc = round
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()]
+                .iter()
+                .all(|v| v.point().x < r + 1e-5 && v.point().y < r + 1e-5 && v.point().z < 1.)
+        })
+        .unwrap()
+        .id();
+    let h = scx_blend::blend(
+        &round,
+        &[BlendAsk {
+            edges: vec![arc],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(w))),
+            section: Section::Chord,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body;
+    (round, h)
+}
+
+#[test]
+fn the_sides_at_a_chamfer_tip_keep_clear_when_turned() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (stock, cut) = bevel_at_a_leaning_end(0.04, 0.04, 0.5, 0.25, cx);
+    let volume = valid(&stock, cx);
+    for angle in [0., 0.38, 1.22] {
+        let map = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), angle).unwrap();
+        let mut edit = cut.edit();
+        edit.transform(&map, &doc).unwrap();
+        let turned = edit.finish(&doc).unwrap().0;
+        let bytes = scx_record::encode(&turned).unwrap();
+        let b = scx_record::decode(&bytes, &doc, scx_record::Limits::default()).unwrap();
+        let mut faces: Vec<_> = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Procedural(_)) || f.uses().count() == 3)
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(faces.len(), 3);
+        for _ in 0..2 {
+            let out = direct::delete_faces(&b, &faces, cx).unwrap();
+            assert!((valid(&out.body, cx) - volume).abs() < 1e-6);
+            assert_eq!(out.body.faces().len(), stock.faces().len());
+            assert_eq!(out.body.edges().len(), stock.edges().len());
+            for v in stock.vertices() {
+                let p = map.apply(v.point());
+                assert!(out.body.vertices().any(|q| q.point().distance(p) < 1e-6));
+            }
+            for &id in &faces {
+                assert!(out.changes.faces.kept(id).is_empty());
+            }
+            faces.reverse();
+        }
+    }
+}
