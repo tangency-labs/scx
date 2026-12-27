@@ -283,7 +283,7 @@ where
     // Unique in `x`: refine, keeping the tight box only where it lies in `x`.
     let mut root = k;
     for (r, xi) in root.iter_mut().zip(x) {
-        *r = meet(*r, *xi);
+        *r = r.narrowed(*xi);
     }
     let coarse = ProvedRoot { root, region: *x };
     let point = |p: [f64; N]| -> Result<_, SsiError> {
@@ -441,12 +441,6 @@ fn within<const N: usize>(x: &[Ivl; N], y: &[Ivl; N]) -> bool {
 /// Whether `x` and `y` meet.
 pub(crate) fn meets<const N: usize>(x: &[Ivl; N], y: &[Ivl; N]) -> bool {
     x.iter().zip(y).all(|(a, b)| a.lo <= b.hi && b.lo <= a.hi)
-}
-
-/// The overlap of two intervals that meet (`a` where they do not).
-fn meet(a: Ivl, b: Ivl) -> Ivl {
-    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    if lo <= hi { Ivl::new(lo, hi) } else { a }
 }
 
 #[cfg(test)]

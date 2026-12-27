@@ -431,12 +431,6 @@ fn skew(a: Vec3<Ivl>, b: Vec3<Ivl>) -> bool {
     clear(a.y * b.z - a.z * b.y) || clear(a.z * b.x - a.x * b.z) || clear(a.x * b.y - a.y * b.x)
 }
 
-/// What both hold; `a` when rounding leaves nothing (they enclose one value).
-fn meet(a: Ivl, b: Ivl) -> Ivl {
-    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    if lo <= hi { Ivl::new(lo, hi) } else { a }
-}
-
 /// Directions on the surface where two pieces meet (module doc).
 #[derive(Clone, Copy)]
 struct Frame {
@@ -539,10 +533,9 @@ impl<'a> Graph<'a> {
         // (two edges round a tube, apart along its normal, PF1541).
         let m = lo + 0.5 * (hi - lo);
         let off = Ivl::new(round_down(lo - m), round_up(hi - m));
-        let z = meet(
-            f.at(f.up, p),
-            f.at(f.up, b.curve.point_over(Ivl::from(m))) + along(f.up, d) * off,
-        );
+        let z = f
+            .at(f.up, p)
+            .narrowed(f.at(f.up, b.curve.point_over(Ivl::from(m))) + along(f.up, d) * off);
         let mut g = Self {
             curve: b.curve,
             frame: f,
@@ -563,7 +556,7 @@ impl<'a> Graph<'a> {
             let m = left.0.hull(right.0).mid();
             let (_, at) = g.read(m);
             let s = at + bend * (left.0.hull(right.0) - Ivl::from(m));
-            g.slope = meet(g.slope, s);
+            g.slope = g.slope.narrowed(s);
         }
         Some(g)
     }
@@ -590,7 +583,7 @@ impl<'a> Graph<'a> {
         let off = Ivl::from(x) - f.at(f.t, j.point);
         let y = f.at(f.n, j.point) + self.slope * off;
         let slope = self.bend.map_or(self.slope, |b| {
-            meet(self.slope, along(f.n, d) / along(f.t, d) + b * off)
+            self.slope.narrowed(along(f.n, d) / along(f.t, d) + b * off)
         });
         (y, slope)
     }
@@ -630,12 +623,12 @@ impl Window {
         let mut slope = a.slope - b.slope;
         let bend = a.bend.zip(b.bend).map(|(x, y)| x - y);
         if let Some(c) = bend {
-            slope = meet(slope, sm + c * off);
+            slope = slope.narrowed(sm + c * off);
         }
         let mut all = ym + slope * off;
         if let Some(c) = bend {
             let sq = Ivl::new(0.0, round_up(off.mag() * off.mag()));
-            all = meet(all, ym + sm * off + c * sq * Ivl::from(0.5));
+            all = all.narrowed(ym + sm * off + c * sq * Ivl::from(0.5));
         }
         let ends = |x: f64, p: (Ivl, bool), q: (Ivl, bool)| {
             // The edge whose piece stops there, if it is the edge's end.

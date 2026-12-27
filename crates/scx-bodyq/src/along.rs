@@ -1454,8 +1454,7 @@ impl Claim {
 /// Two brackets of one value, intersected (the second where they miss, which two
 /// enclosures of one value cannot).
 fn meet(a: Ivl, b: Ivl) -> Ivl {
-    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    if lo <= hi { Ivl::new(lo, hi) } else { b }
+    a.meet(b).unwrap_or(b)
 }
 
 /// What a claim reads of each side, least first: each reads all that the ones before it do.

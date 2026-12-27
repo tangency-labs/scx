@@ -90,12 +90,6 @@ fn at(x: f64) -> Ivl {
     Ivl::from(x)
 }
 
-/// The overlap of two intervals, when they share a point.
-fn intersect(a: Ivl, b: Ivl) -> Option<Ivl> {
-    let result = Ivl::new(a.lo.max(b.lo), a.hi.min(b.hi));
-    (result.lo <= result.hi).then_some(result)
-}
-
 /// `x` times `factor`, rounded outward; exact for `1` and `-1`.
 fn scale(x: Ivl, factor: f64) -> Ivl {
     if factor == -1.0 {
@@ -979,7 +973,8 @@ pub(crate) fn certify_net(
                         let bound: Ivl = *bounds
                             .get(axis)
                             .ok_or_else(|| bad("regularity corner component"))?;
-                        *coefficient = intersect(*coefficient, bound)
+                        *coefficient = coefficient
+                            .meet(bound)
                             .ok_or_else(|| bad("regularity exact corner bounds disagree"))?;
                     }
                 }

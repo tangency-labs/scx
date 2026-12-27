@@ -5634,7 +5634,7 @@ fn pole_read_by(
             let m = match (middle, about.map(|c| c.sum())) {
                 (Some(mut a), Some(b)) => {
                     for (x, y) in a.iter_mut().zip(b) {
-                        *x = meet(*x, y);
+                        *x = x.narrowed(y);
                     }
                     a
                 }
@@ -5644,7 +5644,7 @@ fn pole_read_by(
             let (up, gx, gy) = slope_of(m)?;
             // the gradient about the corner, where its terms are each kept from the plane
             let (gx, gy) = match about.and_then(|c| slope_about(&c)) {
-                Some((u, x, y)) if u == up => (meet(gx, x), meet(gy, y)),
+                Some((u, x, y)) if u == up => (gx.narrowed(x), gy.narrowed(y)),
                 _ => (gx, gy),
             };
             Some((read, up, gx, gy, rest, delta, uv))
@@ -5793,13 +5793,6 @@ fn slope_about(c: &scx_nurbs_surface::CornerTerms) -> Option<(bool, Ivl, Ivl)> {
         };
     }
     out
-}
-
-/// The common part of two enclosures of one quantity (`a` where they do not meet, which only
-/// a non-finite end can make).
-fn meet(a: Ivl, b: Ivl) -> Ivl {
-    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    if lo <= hi { Ivl::new(lo, hi) } else { a }
 }
 
 /// The tangent case's expansion of a pole face and the regular face beside it, both about

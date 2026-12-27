@@ -292,6 +292,20 @@ impl Ivl {
         Self::new(cmin(self.lo, b.lo), cmax(self.hi, b.hi))
     }
 
+    /// The part common to both, or `None` where they do not meet.
+    #[must_use]
+    pub fn meet(self, b: Self) -> Option<Self> {
+        let (lo, hi) = (self.lo.max(b.lo), self.hi.min(b.hi));
+        (lo <= hi).then(|| Self::new(lo, hi))
+    }
+
+    /// `self` cut down to `b`, a second enclosure of the same quantity: two such meet, and
+    /// where rounding alone puts them apart `self` stands.
+    #[must_use]
+    pub fn narrowed(self, b: Self) -> Self {
+        self.meet(b).unwrap_or(self)
+    }
+
     /// Enclose the exact difference of two binary64 inputs. Keep exact results
     /// as point intervals and widen only toward the residual otherwise.
     /// Nonfinite input or overflow returns the whole line.
@@ -648,6 +662,21 @@ mod tests {
     use super::*;
 
     /// The pin's `tight_root_and_norm_keep_extreme_magnitudes` (cad-geom interval/rounded.rs).
+    #[test]
+    fn two_intervals_meet_in_their_common_part_or_not_at_all() {
+        let a = Ivl::new(0.0, 2.0);
+        for (b, common) in [
+            (Ivl::new(1.0, 3.0), Some(Ivl::new(1.0, 2.0))),
+            (Ivl::new(2.0, 3.0), Some(Ivl::new(2.0, 2.0))),
+            (Ivl::new(-1.0, 5.0), Some(a)),
+            (Ivl::new(2.5, 3.0), None),
+            (Ivl::new(f64::NAN, f64::NAN), Some(a)),
+        ] {
+            assert_eq!(a.meet(b), common, "{b:?}");
+            assert_eq!(a.narrowed(b), common.unwrap_or(a), "{b:?}");
+        }
+    }
+
     #[test]
     fn tight_root_and_norm_keep_extreme_magnitudes() {
         assert_eq!(Ivl::from(0.0).sqrt_ulp(), Ivl::from(0.0));

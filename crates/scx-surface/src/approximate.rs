@@ -1770,13 +1770,6 @@ fn greville(k: &KnotVector) -> Option<Vec<f64>> {
     Some(out)
 }
 
-/// The intersection of two enclosures of one value; the first where they miss (only NaN can
-/// make them).
-fn meet(a: Ivl, b: Ivl) -> Ivl {
-    let m = Ivl::new(a.lo.max(b.lo), a.hi.min(b.hi));
-    if m.lo <= m.hi { m } else { a }
-}
-
 // ---------------------------------------------------------------- certified
 
 /// The certified measure: the branch and bound over a [`SurfaceFn`].
@@ -1995,7 +1988,7 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
                     else {
                         continue;
                     };
-                    *o = meet(*o, m + x * du + y * dv);
+                    *o = o.narrowed(m + x * du + y * dv);
                 }
                 out
             };
@@ -2046,7 +2039,7 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
                     ];
                     for o in others {
                         for (m, y) in m.iter_mut().zip(o) {
-                            *m = meet(*m, y);
+                            *m = m.narrowed(y);
                         }
                     }
                     m
