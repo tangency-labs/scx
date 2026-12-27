@@ -1220,33 +1220,46 @@ fn strip_cross(a: Vec3, b: Vec3) -> [Ivl; 3] {
     [y * w - z * v, z * u - x * w, x * v - y * u]
 }
 
-/// Follow a tip on the moving rail. For a displacement h of the side
-/// p and d of the end c, its shift solves n.delta=0, p.delta=h,
-/// c.delta=d. A small residual on the end plane does not bound the
-/// shift along a nearly parallel rail. Enclose the whole intersection
-/// instead, including the division by c.(n cross p).
+/// Enclose the height on the stored plane even at a distant origin.
+fn strip_level(p: Plane, q: Point3) -> Ivl {
+    use scx_num::expansion::Expansion;
+    let term = |a, b, n| Expansion::difference(a, b).mul(&Expansion::of(n));
+    term(q.x, p.origin.x, p.normal.x)
+        .add(&term(q.y, p.origin.y, p.normal.y))
+        .add(&term(q.z, p.origin.z, p.normal.z))
+        .enclosure()
+}
+
+/// Follow a tip on the moving rail. Its displacement solves
+/// n.delta=0, p.delta=h, c.delta=d, less each initial residual.
+/// A small residual on the end plane does not bound the shift along
+/// a nearly parallel rail. Enclose the intersection, including the
+/// division by c.(n cross p), around the nominal translated point.
 fn strip_tip(
-    v: Point3,
-    n: Vec3,
+    (v, acc): (Point3, f64),
+    [n, p, c]: [Plane; 3],
     rail: [Ivl; 3],
-    c: Vec3,
     h: Ivl,
     moving: bool,
     tol: f64,
 ) -> Option<(Point3, f64)> {
     let [a, b, d] = rail;
-    let rate = a * Ivl::from(c.x) + b * Ivl::from(c.y) + d * Ivl::from(c.z);
-    let across = strip_cross(c, n);
-    let along = if moving { rail } else { [Ivl::from(0.); 3] };
-    let at = |x: f64, y: Ivl, z: Ivl| Ivl::from(x) + h * (y + z) / rate;
-    let [i, j, k] = across;
-    let [r, s, t] = along;
-    let point = [at(v.x, i, r), at(v.y, j, s), at(v.z, k, t)];
-    if !point.iter().all(|q| q.is_finite()) {
+    let rate = a * Ivl::from(c.normal.x) + b * Ivl::from(c.normal.y) + d * Ivl::from(c.normal.z);
+    let [i, j, k] = strip_cross(c.normal, n.normal);
+    let [r, s, t] = strip_cross(p.normal, c.normal);
+    let [rn, rp, rc] = [n, p, c].map(|plane| strip_level(plane, v) + Ivl::new(-acc, acc));
+    let at = |x: f64, off: Ivl, across: Ivl, along: Ivl| {
+        let travel = if moving { across + along } else { across };
+        let q = Ivl::from(x) + h * travel / rate;
+        let error = (rn * off + rp * across + rc * along) / rate;
+        (q.mid(), q.hull(q - error))
+    };
+    let point = [at(v.x, r, i, a), at(v.y, s, j, b), at(v.z, t, k, d)];
+    if !point.iter().all(|(x, q)| x.is_finite() && q.is_finite()) {
         return None;
     }
-    let error = norm3_upper(point.map(|q| (q - Ivl::from(q.mid())).mag()));
-    (error <= tol).then(|| (Point3::from_array(point.map(Ivl::mid)), error))
+    let error = norm3_upper(point.map(|(x, q)| (q - Ivl::from(x)).mag()));
+    (error <= tol).then(|| (Point3::from_array(point.map(|(x, _)| x)), error))
 }
 
 /// A flat strip whose side or end planes move together. In its own plane
@@ -1264,7 +1277,8 @@ fn sliding_strip(
     if moved.asked.len() < 2 || face.loops().len() != 1 || face.uses().take(5).count() != 4 {
         return None;
     }
-    let n = outward_plane_of(face)?;
+    let strip = outward_plane(body, face.id())?;
+    let n = strip.normal;
     let mut sides = Vec::with_capacity(4);
     for u in face.uses() {
         let edge = u.edge();
@@ -1350,12 +1364,7 @@ fn sliding_strip(
         // A far origin along the rail can cancel most of the height.
         // Enclose both levels using exact dot products on stored data,
         // including the actual rounded travel used by the event.
-        let level = |v: scx_brep::Vertex<'_>| {
-            use scx_num::expansion::Expansion;
-            let d = Expansion::between(p.origin, v.point());
-            Expansion::dot(&d, &Expansion::vector(p.normal)).enclosure()
-        };
-        let dh = level(base).hull(level(top));
+        let dh = strip_level(p, base.point()).hull(strip_level(p, top.point()));
         let height_range = (fraction * dh).hull(Ivl::from(travel));
         // The allowance for two rounded copies includes coordinates
         // along the rail. At a far origin it may exceed the zone. In
@@ -1374,24 +1383,23 @@ fn sliding_strip(
             }
             told = error.mag();
         }
-        let tip = |v: Point3, id, cap: Plane| {
+        let tip = |v: scx_brep::Vertex<'_>, id, cap: Plane| {
             if cap.normal.dot(axis).abs() <= TANGENT_ANGLE {
                 return None;
             }
             strip_tip(
-                v,
-                n,
+                (v.point(), v.accuracy().map_or(0., |r| r.acc.length().mm())),
+                [strip, p, cap],
                 rail,
-                cap.normal,
                 height_range,
                 moved.contains(id),
                 tol,
             )
         };
-        let Some((u, ue)) = tip(lo.point(), start, s) else {
+        let Some((u, ue)) = tip(lo, start, s) else {
             continue;
         };
-        let Some((v, ve)) = tip(hi.point(), end, r) else {
+        let Some((v, ve)) = tip(hi, end, r) else {
             continue;
         };
         let span = (v - u).dot(axis);
@@ -2082,6 +2090,40 @@ mod tests {
     }
 
     #[test]
+    fn a_small_initial_gap_can_exhaust_a_long_rail() {
+        let n = Vec3::Z;
+        let p = Vec3::X;
+        let c = *Vec3::new(1., 1e-4, 0.).normalized().unwrap();
+        let rail = strip_cross(n, p);
+        let go = |gap, acc| {
+            let strip = Plane {
+                origin: Point3::ORIGIN,
+                normal: n,
+            };
+            let side = Plane {
+                origin: Point3::ORIGIN,
+                normal: p,
+            };
+            let cap = Plane {
+                origin: Point3::new(gap, 0., 0.),
+                normal: c,
+            };
+            strip_tip(
+                (Point3::ORIGIN, acc),
+                [strip, side, cap],
+                rail,
+                Ivl::from(0.25),
+                true,
+                1e-5,
+            )
+        };
+        // At this angle a 2e-9 end residual means 2e-5 along the rail.
+        assert!(go(2e-9, 0.).is_none());
+        assert!(go(0., 2e-9).is_none());
+        assert!(go(2e-10, 0.).unwrap().1 >= 2e-6);
+    }
+
+    #[test]
     fn a_sliding_tip_needs_a_bound_along_the_rail() {
         let axis = *Vec3::new(1., 2., 3.).normalized().unwrap();
         let x = *Vec3::new(2., -1., 0.).normalized().unwrap();
@@ -2091,7 +2133,18 @@ mod tests {
         let go = |slope: f64| {
             let end = *(axis * slope - x).normalized().unwrap();
             assert!(end.dot(axis) > TANGENT_ANGLE);
-            strip_tip(Point3::ORIGIN, n, rail, end, Ivl::from(0.25), true, 1e-5)
+            let planes = [n, p, end].map(|normal| Plane {
+                origin: Point3::ORIGIN,
+                normal,
+            });
+            strip_tip(
+                (Point3::ORIGIN, 0.),
+                planes,
+                rail,
+                Ivl::from(0.25),
+                true,
+                1e-5,
+            )
         };
         // At this angle the axial uncertainty exceeds the zone even
         // though the end plane residual alone can be tiny.
