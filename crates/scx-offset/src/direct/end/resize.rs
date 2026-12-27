@@ -34,8 +34,8 @@ fn height(wall: &Cylinder, cap: Side, side: Side) -> Ivl {
 // impossible on either end disk, and thus on their convex hull.
 fn apart(wall: &Cylinder, ends: [Side; 2], first: Side, other: Side, zone: f64) -> bool {
     let disk = super::flat::support::Wall::new(wall.frame(), wall.radius().mm());
-    ends.into_iter()
-        .all(|cap| disk.apart(cap, first, other, [1., 1.], zone))
+    let disks = ends.into_iter().map(|cap| (&disk, cap));
+    super::flat::support::separated(disks, wall.frame().z().as_vec(), first, other, zone)
 }
 
 fn chords(

@@ -133,6 +133,51 @@ pub(super) fn over(x: Point3, (q, m): Side) -> Ivl {
     dot(between(q, x), stored(m))
 }
 
+/// A point past both sides would be past any positive combination of
+/// them. Use the *same* weights at every end, so the bound holds on
+/// their whole convex hull, including a cap that moves between stations.
+pub(in crate::direct::end) fn separated<'a>(
+    disks: impl Iterator<Item = (&'a Wall, Side)> + Clone,
+    axis: Vec3,
+    first: Side,
+    other: Side,
+    clear: f64,
+) -> bool {
+    let mut candidates = disks.clone();
+    let proves = move |by| {
+        disks
+            .clone()
+            .all(|(wall, cap)| wall.apart(cap, first, other, by, clear))
+    };
+    if proves([1., 1.]) {
+        return true;
+    }
+    let (a, b) = (axis.cross(first.1), axis.cross(other.1));
+    if proves([b.length(), a.length()]) {
+        return true;
+    }
+    // With unequal chords the bisector can still cross the disk. Try
+    // the direction of their intersection from the centre instead.
+    // In the end section solve the two normal equations for the
+    // coefficients of that direction, dropping the common determinant.
+    // Rounding only chooses weights. The enclosure above decides.
+    candidates.any(|(wall, cap)| {
+        let chord = |(p, n): Side| {
+            let (centre, normal) = wall.end(cap, stored(n));
+            let h = sub(dot(between(wall.o, p), stored(n)), centre).mid();
+            (
+                h,
+                Vec3::new(normal[0].mid(), normal[1].mid(), normal[2].mid()),
+            )
+        };
+        let ((h, a), (k, b)) = (chord(first), chord(other));
+        let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b));
+        let (u, v) = (bb * h - ab * k, aa * k - ab * h);
+        let sum = u + v;
+        u > 0. && v > 0. && sum.is_finite() && proves([u / sum, v / sum])
+    })
+}
+
 /// The wall of a round bar.
 pub(in crate::direct::end) struct Wall {
     o: Point3,
@@ -252,14 +297,7 @@ impl Wall {
 
     /// Whether nothing of the bar at `cap` lies past both planes, by more than `clear`. A
     /// point past both has `(y - p).n u + (y - q).m v >= 0` for any weights `u, v >= 0`.
-    pub(in crate::direct::end) fn apart(
-        &self,
-        cap: Side,
-        (p, n): Side,
-        (q, m): Side,
-        [u, v]: [f64; 2],
-        clear: f64,
-    ) -> bool {
+    fn apart(&self, cap: Side, (p, n): Side, (q, m): Side, [u, v]: [f64; 2], clear: f64) -> bool {
         let (n, m) = (scaled(stored(n), u.into()), scaled(stored(m), v.into()));
         let [centre, rim] = self.top(cap, plus(n, m));
         let to = add(dot(between(p, self.o), n), dot(between(q, self.o), m));
@@ -394,6 +432,42 @@ fn known(bounds: [f64; 2]) -> Option<[f64; 2]> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn one_separator_must_hold_at_both_ends() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let wall = Wall::new(&frame, 10.);
+        let ends = [
+            (Point3::new(0., 0., -8.), -Vec3::Z),
+            (Point3::new(0., 0., 8.), Vec3::Z),
+        ];
+        let apart = |a, b| {
+            separated(
+                ends.into_iter().map(|end| (&wall, end)),
+                Vec3::Z,
+                a,
+                b,
+                1e-6,
+            )
+        };
+        let y = (Point3::new(0., 9.8, 0.), Vec3::Y);
+        for (x, clear) in [(2.1, true), (1.9, false)] {
+            let side = (Point3::new(x, 0., 0.), Vec3::X);
+            assert_eq!(apart(y, side), clear);
+            assert_eq!(apart(side, y), clear);
+        }
+        // At the ends these planes cut at (9.9, 1.9) and (1.9, 9.9),
+        // both outside the disk. In the middle they meet at (5.9, 5.9).
+        let a = (
+            Point3::new(5.9, 0., 0.),
+            Vec3::new(2., 0., 1.) / 5_f64.sqrt(),
+        );
+        let b = (
+            Point3::new(0., 5.9, 0.),
+            Vec3::new(0., 2., -1.) / 5_f64.sqrt(),
+        );
+        assert!(!apart(a, b));
+    }
 
     #[test]
     fn an_operation_that_does_not_round_leaves_one_double() {

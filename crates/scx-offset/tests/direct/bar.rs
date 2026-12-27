@@ -2106,3 +2106,60 @@ fn resize_across_one_chord_and_back() {
         }
     }
 }
+
+/// Two side cuts, y = 9.8 and x = 2.1, miss each other on a bar
+/// of radius 10 even though their bisector cuts deeply into it.
+#[test]
+fn unequal_flats_leave_one_at_a_time() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let post = scx_make::cylinder(&frame(0., 0., -8.), mm(10.), mm(16.), cx)
+        .unwrap()
+        .body;
+    let slab = scx_make::block(&frame(-12., -12., -10.), [mm(14.1), mm(21.8), mm(20.)], cx)
+        .unwrap()
+        .body;
+    let stock = scx_boolean::boolean(&post, &slab, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let plane = |b: &Brep, n: Vec3| {
+        b.faces().find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n) > 0.99999)).unwrap().id()
+    };
+    for tilt in [0., 0.015, -0.015] {
+        let b = if tilt == 0. {
+            stock.clone()
+        } else {
+            let cap = plane(&stock, Vec3::Z);
+            let turn = Affine::rotation(Point3::new(0., 0., 8.), Vec3::Y, tilt).unwrap();
+            let to = stock
+                .face(cap)
+                .unwrap()
+                .surface()
+                .transformed(&turn)
+                .unwrap()
+                .0;
+            direct::replace_faces(&stock, &[(cap, to)], cx)
+                .unwrap()
+                .body
+        };
+        // At every x the height is 16 - x tan(tilt). The second
+        // term integrates to zero on the symmetric Y segment.
+        let original = valid(&b, cx);
+        let segment = |y: f64| {
+            let h = ((10. - y) * (10. + y)).sqrt();
+            16. * (100. * scx_num::fmath::atan2(h, y) - y * h)
+        };
+        let id = plane(&b, Vec3::Y);
+        let fixed = plane(&b, Vec3::X);
+        let drag = direct::prepare(&b, &[id], cx).unwrap();
+        for d in [0.19, 0.2, 0.25, 0.1] {
+            let made = drag.apply(Motion::Offset(mm(d)), cx).unwrap();
+            no_tool(&made.changes);
+            assert_eq!(made.changes.faces.kept(id).is_empty(), d >= 0.2);
+            assert_eq!(made.changes.faces.kept(fixed).len(), 1);
+            let want = original + segment(9.8) - segment((9.8 + d).min(10.));
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6);
+        }
+    }
+}
