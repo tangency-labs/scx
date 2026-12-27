@@ -44,11 +44,11 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Point3;
+use scx_num::matrix::Matrix;
 use scx_num::tol::SmallTopoType;
 use scx_num::vector3d::{UnitVec3, Vec3, sqrt};
 use scx_num::{Length, Resolution};
 
-use super::fit::{PointSetType, best_fit_plane};
 use super::line::{line_line_closest_point, line_point_distance};
 use super::plane::cramer;
 
@@ -623,11 +623,14 @@ pub struct FittedPlane {
 ///
 /// For exactly three points this reduces to [`plane_through_points`] with its frame (origin at
 /// the first point) and zero deviations. For four or more points it fits the least-squares
-/// plane ([`best_fit_plane`]) with origin at the points' centroid, and derives `x` and the
-/// normal's facing from the order of the points projected into the plane so the whole frame
-/// turns rigidly with the points: `x` runs from the first point towards the first projected
-/// point well separated from it, and `z` faces the side from which the first projected point
-/// well off that line lies to its left.
+/// plane (normalized by the point cloud's spread so small and large extents solve accurately)
+/// with origin at the points' centroid, and derives `x` and the normal's facing from the order
+/// of the points projected into the plane so the whole frame turns rigidly with the points:
+/// `x` runs from the first point towards the first projected point well separated from it, and
+/// `z` faces the side from which the first projected point well off that line lies to its left.
+/// When the smallest scatter eigenvalue is repeated (a symmetric 3-D point set with no unique
+/// least-squares normal), the normal is selected within the tied minimum-eigenvalue subspace
+/// from the ordered point directions so rigid equivariance still holds.
 ///
 /// # Errors
 ///
@@ -636,11 +639,17 @@ pub struct FittedPlane {
 /// when two of three points coincide; [`DatumError::CollinearPoints`] when the points lie
 /// within `tol.linear` of a point or a single line.
 pub fn plane_nearest_points(points: &[Point3], tol: &Tolerances) -> Result<FittedPlane> {
-    // Share of the largest in-plane separation that counts as well separated, chosen away from
-    // simple fractions (1/2, 1/3) that regularly occur on grids so small noise does not flip
-    // axis selection.
+    // Share of the largest separation that counts as well separated, chosen away from simple
+    // fractions (1/2, 1/3) that regularly occur on grids so small noise does not flip axis
+    // selection.
     const WELL_AWAY: f64 = 0.37;
+    // Relative gap below which two scatter eigenvalues are treated as tied.
+    const TIE_REL: f64 = 1e-9;
 
+    let linear = tol.linear.mm();
+    if !(linear.is_finite() && linear >= 0.0) {
+        return Err(DatumError::NotFinite);
+    }
     let [first, _, _, ..] = points else {
         return Err(DatumError::TooFewPoints);
     };
@@ -652,60 +661,133 @@ pub fn plane_nearest_points(points: &[Point3], tol: &Tolerances) -> Result<Fitte
         });
     }
     check_finite(points, &[])?;
-    let linear = tol.linear.mm();
-    if !(linear.is_finite() && linear >= 0.0) {
+
+    // Compute the centroid relative to `first` to preserve precision far from the origin.
+    // a count of points is exact in an f64 up to 2^53
+    #[allow(clippy::cast_precision_loss)]
+    let count = points.len() as f64;
+    let mut mean_offset = Vec3::ZERO;
+    for p in points {
+        let diff = *p - *first;
+        if !diff.is_finite() {
+            return Err(DatumError::NotFinite);
+        }
+        mean_offset += diff * (1.0 / count);
+    }
+    let origin = *first + mean_offset;
+    if !origin.is_finite() {
         return Err(DatumError::NotFinite);
     }
-    let fit = best_fit_plane(points, linear).map_err(|_| DatumError::NotFinite)?;
-    let (PointSetType::Planar | PointSetType::Scattered, Some(n)) = (fit.set_type, fit.direction)
-    else {
+
+    // Normalize offsets by the maximum radius from the centroid so the scatter matrix trace
+    // lies in [1, N], independent of whether the point cloud spans 1e-6 mm or 1e100 mm.
+    let mut max_radius = 0.0_f64;
+    for p in points {
+        let r = (*p - origin).length();
+        if !r.is_finite() {
+            return Err(DatumError::NotFinite);
+        }
+        max_radius = max_radius.max(r);
+    }
+    if max_radius <= linear {
         return Err(DatumError::CollinearPoints);
+    }
+
+    let mut m = Matrix::new(3, 3);
+    let inv_r = 1.0 / max_radius;
+    for p in points {
+        let u = (*p - origin) * inv_r;
+        m.add_to(0, 0, u.x * u.x)
+            .map_err(|_| DatumError::NotFinite)?;
+        m.add_to(0, 1, u.x * u.y)
+            .map_err(|_| DatumError::NotFinite)?;
+        m.add_to(0, 2, u.x * u.z)
+            .map_err(|_| DatumError::NotFinite)?;
+        m.add_to(1, 1, u.y * u.y)
+            .map_err(|_| DatumError::NotFinite)?;
+        m.add_to(1, 2, u.y * u.z)
+            .map_err(|_| DatumError::NotFinite)?;
+        m.add_to(2, 2, u.z * u.z)
+            .map_err(|_| DatumError::NotFinite)?;
+    }
+    m.set_at(1, 0, m.at(0, 1).map_err(|_| DatumError::NotFinite)?)
+        .map_err(|_| DatumError::NotFinite)?;
+    m.set_at(2, 0, m.at(0, 2).map_err(|_| DatumError::NotFinite)?)
+        .map_err(|_| DatumError::NotFinite)?;
+    m.set_at(2, 1, m.at(1, 2).map_err(|_| DatumError::NotFinite)?)
+        .map_err(|_| DatumError::NotFinite)?;
+
+    let (evals, evecs) = m
+        .compute_3x3_eigen_vectors()
+        .map_err(|_| DatumError::NotFinite)?;
+    let major = unit_or_no_direction(evecs[2])?;
+
+    // Points lying within `linear` of their best-fit line do not define a plane.
+    let mut max_line_gap = 0.0_f64;
+    for p in points {
+        let d = (*p - origin).cross(*major).length();
+        if !d.is_finite() {
+            return Err(DatumError::NotFinite);
+        }
+        max_line_gap = max_line_gap.max(d);
+    }
+    if max_line_gap <= linear {
+        return Err(DatumError::CollinearPoints);
+    }
+
+    let well_away = |of: &dyn Fn(&Point3) -> Vec3| -> Result<Vec3> {
+        let longest = points
+            .iter()
+            .map(|p| of(p).length())
+            .fold(0.0_f64, f64::max);
+        if !longest.is_finite() {
+            return Err(DatumError::NotFinite);
+        }
+        if longest == 0.0 {
+            return Err(DatumError::CollinearPoints);
+        }
+        points
+            .iter()
+            .map(of)
+            .find(|v| v.length() >= WELL_AWAY * longest)
+            .ok_or(DatumError::CollinearPoints)
     };
+
+    // Select a unit normal in the minimum-eigenvalue subspace; break repeated-eigenvalue ties
+    // from the ordered points so the chosen plane rotates rigidly with the input.
+    let tie_tol = TIE_REL * evals[2].max(1.0);
+    let n = if evals[2] - evals[0] <= tie_tol {
+        // 3-fold tie: every plane through the centroid has identical RMS.
+        let along3 = unit_or_no_direction(well_away(&|p| *p - *first)?)?;
+        let side3 = well_away(&|p| along3.as_vec().cross(*p - *first))?;
+        unit_or_no_direction(side3)?
+    } else if evals[1] - evals[0] <= tie_tol {
+        // 2-fold tie: every plane containing `major` has identical RMS; pick a direction
+        // orthogonal to `major` from the ordered points.
+        let major_vec = major.as_vec();
+        let u = well_away(&|p| {
+            let v = *p - *first;
+            v - major_vec * major_vec.dot(v)
+        })?;
+        unit_or_no_direction(major_vec.cross(u))?
+    } else {
+        unit_or_no_direction(evecs[0])?
+    };
+
     let n_vec = n.as_vec();
     let projected = |p: &Point3| {
         let v = *p - *first;
         v - n_vec * n_vec.dot(v)
     };
-    let longest_along = points
-        .iter()
-        .map(|p| projected(p).length())
-        .fold(0.0_f64, f64::max);
-    if !longest_along.is_finite() {
-        return Err(DatumError::NotFinite);
-    }
-    if longest_along == 0.0 {
-        return Err(DatumError::CollinearPoints);
-    }
-    let along = points
-        .iter()
-        .map(projected)
-        .find(|v| v.length() >= WELL_AWAY * longest_along)
-        .ok_or(DatumError::CollinearPoints)?;
-    let along_unit = unit_or_no_direction(along)?;
-
-    let side_vec = |p: &Point3| along_unit.as_vec().cross(projected(p));
-    let longest_side = points
-        .iter()
-        .map(|p| side_vec(p).length())
-        .fold(0.0_f64, f64::max);
-    if !longest_side.is_finite() {
-        return Err(DatumError::NotFinite);
-    }
-    if longest_side == 0.0 {
-        return Err(DatumError::CollinearPoints);
-    }
-    let side = points
-        .iter()
-        .map(side_vec)
-        .find(|v| v.length() >= WELL_AWAY * longest_side)
-        .ok_or(DatumError::CollinearPoints)?;
+    let along_unit = unit_or_no_direction(well_away(&projected)?)?;
+    let side = well_away(&|p| along_unit.as_vec().cross(projected(p)))?;
 
     let normal = if n_vec.dot(side) < 0.0 { -n } else { n };
-    let fitted = frame(fit.point, normal, along_unit)?;
+    let fitted = frame(origin, normal, along_unit)?;
 
     let mut largest = 0.0_f64;
     for p in points {
-        let d = normal.dot(*p - fit.point).abs();
+        let d = normal.dot(*p - origin).abs();
         if !d.is_finite() {
             return Err(DatumError::NotFinite);
         }
@@ -714,13 +796,10 @@ pub fn plane_nearest_points(points: &[Point3], tol: &Tolerances) -> Result<Fitte
     let rms = if largest == 0.0 {
         0.0
     } else {
-        // a count of points is exact in an f64 up to 2^53
-        #[allow(clippy::cast_precision_loss)]
-        let count = points.len() as f64;
         let sum_sq: f64 = points
             .iter()
             .map(|p| {
-                let scaled = normal.dot(*p - fit.point) / largest;
+                let scaled = normal.dot(*p - origin) / largest;
                 scaled * scaled
             })
             .sum();

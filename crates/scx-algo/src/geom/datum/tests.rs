@@ -954,11 +954,109 @@ fn plane_nearest_points_refuses_too_few_collinear_and_non_finite_inputs() {
         linear: Length::from_mm(-1.0),
         reach: tol.reach,
     };
-    assert_refuses(
-        plane_nearest_points(
-            &[ORIGIN, p(1.0, 0.0, 0.0), p(1.0, 1.0, 0.0), p(0.0, 1.0, 0.0)],
-            &bad_tol,
-        ),
-        DatumError::NotFinite,
+    let nan_tol = Tolerances {
+        linear: Length::from_mm(f64::NAN),
+        reach: tol.reach,
+    };
+    let tri = [ORIGIN, p(1.0, 0.0, 0.0), p(0.0, 1.0, 0.0)];
+    let quad = [ORIGIN, p(1.0, 0.0, 0.0), p(1.0, 1.0, 0.0), p(0.0, 1.0, 0.0)];
+    for bad in [&bad_tol, &nan_tol] {
+        assert_refuses(plane_nearest_points(&tri, bad), DatumError::NotFinite);
+        assert_refuses(plane_nearest_points(&quad, bad), DatumError::NotFinite);
+    }
+}
+
+#[test]
+fn plane_nearest_points_handles_tiny_extents_accurately() {
+    let tol = tight();
+    let want_n = Vec3::new(-1.0, -1.0, 1.0)
+        .normalized()
+        .expect("unit")
+        .as_vec();
+    for s in [1e-6, 1e-5] {
+        let pts = [
+            p(0.0, 0.0, 0.0),
+            p(s, 0.0, s),
+            p(s, s, 2.0 * s),
+            p(0.0, s, s),
+        ];
+        let fitted = plane_nearest_points(&pts, &tol).expect("tiny coplanar quad");
+        assert_close(*fitted.frame.z(), want_n, 1e-12);
+        assert!(fitted.rms < 1e-15, "s={s}: rms={}", fitted.rms);
+        assert!(fitted.largest < 1e-15, "s={s}: largest={}", fitted.largest);
+    }
+}
+
+#[test]
+fn plane_nearest_points_resolves_tied_eigenvalues_rigidly() {
+    use scx_num::math::Affine;
+
+    let tol = tight();
+
+    // 3-fold eigenvalue tie: regular tetrahedron (all three scatter eigenvalues equal 4).
+    let tetra = [
+        p(1.0, 1.0, 1.0),
+        p(1.0, -1.0, -1.0),
+        p(-1.0, 1.0, -1.0),
+        p(-1.0, -1.0, 1.0),
+    ];
+    let base_tetra = plane_nearest_points(&tetra, &tol).expect("tetrahedron");
+    assert!((base_tetra.rms - 1.0).abs() < 1e-12);
+    // Cyclic coordinate permutation (x, y, z) -> (z, x, y), an exact proper rotation.
+    let perm = Affine::from_axes(Y, Z, X, ORIGIN);
+    let perm_pts = tetra.map(|q| perm.apply(q));
+    let perm_fit = plane_nearest_points(&perm_pts, &tol).expect("permuted tetrahedron");
+    assert_at(
+        perm_fit.frame.origin(),
+        perm.apply(base_tetra.frame.origin()),
+        1e-12,
     );
+    assert_close(
+        *perm_fit.frame.x(),
+        perm.apply_vec(*base_tetra.frame.x()),
+        1e-12,
+    );
+    assert_close(
+        *perm_fit.frame.y(),
+        perm.apply_vec(*base_tetra.frame.y()),
+        1e-12,
+    );
+    assert_close(
+        *perm_fit.frame.z(),
+        perm.apply_vec(*base_tetra.frame.z()),
+        1e-12,
+    );
+
+    // 2-fold eigenvalue tie: elongated square prism (λ0 = λ1 = 8 < λ2 = 200).
+    let prism = [
+        p(1.0, 1.0, -5.0),
+        p(-1.0, 1.0, -5.0),
+        p(-1.0, -1.0, -5.0),
+        p(1.0, -1.0, -5.0),
+        p(1.0, 1.0, 5.0),
+        p(-1.0, 1.0, 5.0),
+        p(-1.0, -1.0, 5.0),
+        p(1.0, -1.0, 5.0),
+    ];
+    let base_prism = plane_nearest_points(&prism, &tol).expect("prism");
+    assert!((base_prism.rms - 1.0).abs() < 1e-12);
+
+    for step in 0..24 {
+        let angle = core::f64::consts::TAU * f64::from(step) / 24.0;
+        let rx = Affine::rotation(ORIGIN, X, angle).expect("rx");
+        let rz = Affine::rotation(ORIGIN, Z, 0.7 * angle + 0.3).expect("rz");
+        let shift = Affine::translation(Vec3::new(-4.0, 9.0, 2.5));
+        let motion = shift * rz * rx;
+
+        for (pts, base) in [(&tetra[..], base_tetra), (&prism[..], base_prism)] {
+            let moved: Vec<Point3> = pts.iter().map(|&q| motion.apply(q)).collect();
+            let got = plane_nearest_points(&moved, &tol).expect("moved symmetric fit");
+            assert_at(got.frame.origin(), motion.apply(base.frame.origin()), 1e-9);
+            assert_close(*got.frame.x(), motion.apply_vec(*base.frame.x()), 1e-9);
+            assert_close(*got.frame.y(), motion.apply_vec(*base.frame.y()), 1e-9);
+            assert_close(*got.frame.z(), motion.apply_vec(*base.frame.z()), 1e-9);
+            assert!((got.rms - base.rms).abs() < 1e-9);
+            assert!((got.largest - base.largest).abs() < 1e-9);
+        }
+    }
 }
