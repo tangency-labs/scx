@@ -448,8 +448,8 @@ impl Within {
     }
 }
 
-/// The least part of a chain's length, turned towards the other side, that says a blend goes back
-/// over its face: below it the chain faces both ways alike.
+/// How far a chain's parts that face one way and those that face the other can differ, as a part
+/// of them all, and still cancel out: the chain then faces both ways alike.
 const EVEN: f64 = 1e-3;
 
 /// How near an edge's end a station counts as on it, in lengths of the edge's interval.
@@ -671,10 +671,8 @@ impl Walk {
         faces: &[FaceId],
         toward: Vec3,
     ) -> Result<bool, SheetBlendError> {
-        let (mut sum, mut total) = (0.0, 0.0);
+        let (mut sum, mut size) = (0.0, 0.0);
         for (run, (r, &face)) in self.runs.iter().zip(faces).enumerate() {
-            #[allow(clippy::cast_precision_loss)] // a small count
-            let share = r.length() / PIECES as f64;
             for k in 0..PIECES {
                 let (a, b) = piece_ends(r.interval, r.backwards, k);
                 let t = 0.5 * (a + b);
@@ -683,13 +681,23 @@ impl Walk {
                     t,
                     p: r.curve.point(t),
                 };
-                if let Some(out) = self.on_face(body, face, &s)?.outward() {
-                    sum += share * out.dot(toward);
-                    total += share;
-                }
+                let on = self.on_face(body, face, &s)?;
+                let Some(n) = on.normal() else {
+                    continue;
+                };
+                // `tangent x n` summed over the piece: its chord, whatever the curve's speed
+                let chord = r.curve.point(b) - r.curve.point(a);
+                let along = if chord.dot(on.tangent) < 0.0 {
+                    -chord
+                } else {
+                    chord
+                };
+                let part = along.cross(n).dot(toward);
+                sum += part;
+                size += part.abs();
             }
         }
-        Ok(sum >= -EVEN * total)
+        Ok(sum >= -EVEN * size)
     }
 
     /// The station `s` on `face`.

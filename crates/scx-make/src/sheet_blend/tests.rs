@@ -1481,3 +1481,66 @@ fn frames_at_a_square_fold_leave_the_kept_side() {
         close(f.bend.length(), 0.0, 1e-12);
     }
 }
+
+/// The side a blend leaves its chain on is the one the given direction lies on over the chain's
+/// length, not over its parameter: a quarter of a flat ellipse is mostly its long, slow side.
+#[test]
+fn a_chain_s_side_is_weighed_by_its_length() {
+    let (o, e, n) = (
+        Point2::new(0.0, 0.0),
+        Point2::new(10.0, 0.0),
+        Point2::new(0.0, 1.0),
+    );
+    let rim = Segment::Ellipse {
+        centre: o,
+        major: e - o,
+        ratio: 0.1,
+        start: e,
+        end: n,
+        sense: Sense::Forward,
+    };
+    let sides = vec![
+        rim,
+        Segment::Line { start: n, end: o },
+        Segment::Line { start: o, end: e },
+    ];
+    let region = Region::new(sides, vec![], doc().resolution()).unwrap();
+    let plane = Plane::new(Frame::WORLD);
+    let a = face(
+        &Surface::Plane(plane),
+        &Bound::Region(region),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let edge = edge_at(&a, p(10.0 / SQRT_2, 1.0 / SQRT_2, 0.0));
+    for (toward, out) in [
+        (v(1.0, -0.15, 0.0), -1.0),
+        (v(1.0, -0.05, 0.0), 1.0),
+        (v(-1.0, 0.15, 0.0), 1.0),
+    ] {
+        for f in section_frames_across(&a, &[edge], toward, 9, 0.5).unwrap() {
+            let normal = v(f.p.x / 100.0, f.p.y, 0.0);
+            assert!(out * f.leave.dot(normal) > 0.0, "{toward:?}: {f:?}");
+        }
+    }
+}
+
+/// A direction that lies only a little to one side of a straight edge still says which.
+#[test]
+fn a_straight_edge_is_left_on_the_side_barely_given() {
+    let a = flat(
+        p(0.0, 0.0, 0.0),
+        v(0.0, 0.0, 1.0),
+        v(1.0, 0.0, 0.0),
+        [0.0, 10.0],
+        [0.0, 10.0],
+    );
+    let edge = edge_at(&a, p(10.0, 5.0, 0.0));
+    for x in [-1.0, 1.0] {
+        let toward = v(0.0005 * x, 1.0, 0.0);
+        for f in section_frames_across(&a, &[edge], toward, 5, 0.5).unwrap() {
+            close(f.leave.dot(v(x, 0.0, 0.0)), 1.0, 1e-12);
+        }
+    }
+}
