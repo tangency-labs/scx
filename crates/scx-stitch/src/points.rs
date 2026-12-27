@@ -334,24 +334,8 @@ impl Sets {
         }
     }
 
-    fn root(&mut self, mut i: usize) -> usize {
-        let mut r = i;
-        while let Some(&p) = self.parent.get(r) {
-            if p == r {
-                break;
-            }
-            r = p;
-        }
-        while let Some(&p) = self.parent.get(i) {
-            if p == r {
-                break;
-            }
-            if let Some(slot) = self.parent.get_mut(i) {
-                *slot = r;
-            }
-            i = p;
-        }
-        r
+    fn root(&mut self, i: usize) -> usize {
+        scx_num::union_find::root(&mut self.parent, i)
     }
 
     fn size(&mut self, i: usize) -> usize {

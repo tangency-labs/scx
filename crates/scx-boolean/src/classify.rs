@@ -2679,16 +2679,8 @@ impl Joins {
 
     /// Find a face once, then halve the path to its root using only slots.
     fn find(&mut self, f: FaceId) -> Option<usize> {
-        let mut i = self.faces.binary_search(&f).ok()?;
-        loop {
-            let parent = *self.up.get(i)?;
-            if i == parent {
-                return Some(i);
-            }
-            let grand = *self.up.get(parent)?;
-            *self.up.get_mut(i)? = grand;
-            i = grand;
-        }
+        let i = self.faces.binary_search(&f).ok()?;
+        Some(scx_num::union_find::root(&mut self.up, i))
     }
 
     /// The component's lowest face. A face outside this set stands alone.
@@ -2701,10 +2693,8 @@ impl Joins {
 
     /// Joins the components of two members, keeping the lower root.
     pub(crate) fn join(&mut self, f: FaceId, g: FaceId) {
-        if let (Some(a), Some(b)) = (self.find(f), self.find(g))
-            && let Some(parent) = self.up.get_mut(a.max(b))
-        {
-            *parent = a.min(b);
+        if let (Ok(a), Ok(b)) = (self.faces.binary_search(&f), self.faces.binary_search(&g)) {
+            scx_num::union_find::join(&mut self.up, a, b);
         }
     }
 }

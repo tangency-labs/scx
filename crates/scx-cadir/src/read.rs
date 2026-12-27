@@ -391,24 +391,7 @@ impl<'m> Reader<'m> {
     }
 
     fn root(&mut self, v: usize) -> usize {
-        let mut r = v;
-        while let Some(&p) = self.parent.get(r) {
-            if p == r {
-                break;
-            }
-            r = p;
-        }
-        // Path compression: every vertex on the way points at the root.
-        let mut at = v;
-        while let Some(p) = self.parent.get_mut(at) {
-            if *p == r {
-                break;
-            }
-            let next = *p;
-            *p = r;
-            at = next;
-        }
-        r
+        scx_num::union_find::root(&mut self.parent, v)
     }
 
     fn vertex(&mut self, i: usize) -> Result<[f64; 3], Cause> {

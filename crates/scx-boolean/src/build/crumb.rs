@@ -221,32 +221,16 @@ fn patches(
         for v in ends_of(draft, one.uses.iter().map(|u| u.edge)) {
             budget.charge(1)?;
             let first = *at.entry(v).or_insert(k);
-            let (a, b) = (first_of(&mut joined, first), first_of(&mut joined, k));
-            if let Some(slot) = joined.get_mut(a.max(b)) {
-                *slot = a.min(b);
-            }
+            scx_num::union_find::join(&mut joined, first, k);
         }
     }
     let mut out: BTreeMap<usize, BTreeSet<FaceId>> = BTreeMap::new();
     for (k, f) in crumbs.into_iter().enumerate() {
-        out.entry(first_of(&mut joined, k)).or_default().insert(f);
+        out.entry(scx_num::union_find::root(&mut joined, k))
+            .or_default()
+            .insert(f);
     }
     Ok(out.into_values().collect())
-}
-
-/// The first of the crumbs `k` is joined with, the way to it halved.
-fn first_of(joined: &mut [usize], mut k: usize) -> usize {
-    while let Some(&up) = joined.get(k) {
-        if up == k {
-            break;
-        }
-        let over = joined.get(up).copied().unwrap_or(up);
-        if let Some(slot) = joined.get_mut(k) {
-            *slot = over;
-        }
-        k = over;
-    }
-    k
 }
 
 /// The draft's edges by vertex and its vertices by place, read once for all the patches.

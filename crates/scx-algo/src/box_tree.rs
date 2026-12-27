@@ -171,26 +171,14 @@ struct Groups {
 }
 
 impl Groups {
-    fn root(&mut self, mut x: usize) -> usize {
-        while let Some(&p) = self.parent.get(x) {
-            if p == x {
-                break;
-            }
-            let gp = self.parent.get(p).copied().unwrap_or(p);
-            if let Some(slot) = self.parent.get_mut(x) {
-                *slot = gp;
-            }
-            x = p;
-        }
-        x
+    fn root(&mut self, x: usize) -> usize {
+        scx_num::union_find::root(&mut self.parent, x)
     }
 
     fn join(&mut self, i: usize, j: usize) {
         let (ri, rj) = (self.root(i), self.root(j));
-        if ri != rj
-            && let Some(p) = self.parent.get_mut(ri.max(rj))
-        {
-            *p = ri.min(rj);
+        if ri != rj {
+            scx_num::union_find::join(&mut self.parent, ri, rj);
             self.joins += 1;
         }
     }

@@ -91,26 +91,12 @@ pub(crate) struct Point {
 struct Sets(Vec<usize>);
 
 impl Sets {
-    fn find(&mut self, mut i: usize) -> usize {
-        while let Some(&p) = self.0.get(i) {
-            if p == i {
-                break;
-            }
-            let gp = self.0.get(p).copied().unwrap_or(p);
-            if let Some(slot) = self.0.get_mut(i) {
-                *slot = gp;
-            }
-            i = p;
-        }
-        i
+    fn find(&mut self, i: usize) -> usize {
+        scx_num::union_find::root(&mut self.0, i)
     }
 
     fn join(&mut self, i: usize, j: usize) {
-        let (ri, rj) = (self.find(i), self.find(j));
-        let (lo, hi) = (ri.min(rj), ri.max(rj));
-        if let Some(slot) = self.0.get_mut(hi) {
-            *slot = lo;
-        }
+        scx_num::union_find::join(&mut self.0, i, j);
     }
 }
 

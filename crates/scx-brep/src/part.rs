@@ -586,25 +586,12 @@ impl UnionFind {
         Self((0..n).collect())
     }
 
-    fn find(&mut self, mut i: usize) -> usize {
-        while let Some(&p) = self.0.get(i) {
-            if p == i {
-                break;
-            }
-            let grand = self.0.get(p).copied().unwrap_or(p);
-            if let Some(x) = self.0.get_mut(i) {
-                *x = grand;
-            }
-            i = p;
-        }
-        i
+    fn find(&mut self, i: usize) -> usize {
+        scx_num::union_find::root(&mut self.0, i)
     }
 
     fn union(&mut self, a: usize, b: usize) {
-        let (a, b) = (self.find(a), self.find(b));
-        if let Some(x) = self.0.get_mut(a.max(b)) {
-            *x = a.min(b);
-        }
+        scx_num::union_find::join(&mut self.0, a, b);
     }
 }
 

@@ -609,28 +609,12 @@ fn circle3(points: &[Point3]) -> Option<(Point3, Vec3, f64)> {
 struct Sets(Vec<usize>);
 
 impl Sets {
-    fn find(&mut self, mut i: usize) -> usize {
-        while let Some(&p) = self.0.get(i) {
-            if p == i {
-                break;
-            }
-            // Path halving.
-            let up = self.0.get(p).copied().unwrap_or(p);
-            if let Some(slot) = self.0.get_mut(i) {
-                *slot = up;
-            }
-            i = up;
-        }
-        i
+    fn find(&mut self, i: usize) -> usize {
+        scx_num::union_find::root(&mut self.0, i)
     }
 
     fn join(&mut self, a: usize, b: usize) {
-        let (ra, rb) = (self.find(a), self.find(b));
-        if ra != rb
-            && let Some(slot) = self.0.get_mut(ra.max(rb))
-        {
-            *slot = ra.min(rb);
-        }
+        scx_num::union_find::join(&mut self.0, a, b);
     }
 }
 
