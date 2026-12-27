@@ -414,9 +414,10 @@ pub(super) struct Within {
 
 impl Within {
     /// The side of each parameter the face lies on, `scale` the lengths of the surface's
-    /// derivatives in the two. At an end of the edge the way along it decides, as straight back
-    /// into the face can lie past the next edge; else the way to its left. `None` for a parameter
-    /// that says neither: the edge runs along it there, with the face on both sides.
+    /// derivatives in the two. A parameter the edge does not change has the face on the edge's
+    /// left; one it does change is passed along the edge, which at an end lies one way only, also
+    /// where straight back into the face is past the next edge. `None` for one it changes between
+    /// its ends: the face is on both sides.
     fn sides(&self, scale: [f64; 2]) -> [Option<Approach>; 2] {
         let [u, v] = self.along;
         let (lu, lv) = (u.abs() * scale[0], v.abs() * scale[1]);
@@ -428,15 +429,22 @@ impl Within {
                 Approach::Above
             }
         };
-        let left = [
-            (lv > least).then(|| side(-v)),
-            (lu > least).then(|| side(u)),
-        ];
-        let ahead = |on: bool, d: f64| self.end.filter(|_| on).map(|e| side(e * d));
+        let pick = |runs: bool, d: f64, other: bool, left: f64| {
+            if runs {
+                self.end.map(|e| side(e * d))
+            } else {
+                other.then(|| side(left))
+            }
+        };
         [
-            ahead(lu > least, u).or(left[0]),
-            ahead(lv > least, v).or(left[1]),
+            pick(lu > least, u, lv > least, -v),
+            pick(lv > least, v, lu > least, u),
         ]
+    }
+
+    /// Whether the way `d` in the surface's parameters leaves the face, to the edge's right.
+    fn leaves(&self, d: [f64; 2]) -> bool {
+        self.along[0] * d[1] - self.along[1] * d[0] < 0.0
     }
 }
 
@@ -867,6 +875,14 @@ pub(super) fn frame_and_sides(
             })
         };
         let (su, sv) = (at(1, 0)?, at(0, 1)?);
+        // the face's own side of each parameter comes first: the part cut away can stand square
+        // to `leave`
+        let found = within.sides([su.length(), sv.length()]);
+        let own = [found[0].unwrap_or(sides[0]), found[1].unwrap_or(sides[1])];
+        if own != sides && turn < TURNS {
+            sides = own;
+            continue;
+        }
         let n = su
             .cross(sv)
             .normalized()
@@ -892,18 +908,14 @@ pub(super) fn frame_and_sides(
                 current
             }
         };
-        // the face's own side of each parameter; where the edge runs along one, the face is on
-        // both sides of it and the one `w` runs into, or comes from where it leaves the face, is
-        // read, the last tried where a crease across the edge gives neither
-        let found = within.sides([su.length(), sv.length()]);
-        let back = match found {
-            [Some(Approach::Above), _] => du < 0.0,
-            [Some(Approach::Below), _] => du > 0.0,
-            [None, Some(Approach::Above)] => dv < 0.0,
-            [None, Some(Approach::Below)] => dv > 0.0,
-            [None, None] => false,
+        // where the face is on both sides of a parameter, the one `w` runs into, or comes from
+        // where it leaves the face, is read, the last tried where a crease across the edge gives
+        // neither
+        let way = if within.leaves([du, dv]) {
+            [-du, -dv]
+        } else {
+            [du, dv]
         };
-        let way = if back { [-du, -dv] } else { [du, dv] };
         let own = [
             found[0].unwrap_or_else(|| side(way[0], sides[0])),
             found[1].unwrap_or_else(|| side(way[1], sides[1])),
