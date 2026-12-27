@@ -1276,7 +1276,7 @@ impl<'a> Reader<'a> {
                 // ISO 10303-42 rules only the cone's radius (>= 0): a zero or tiny semi-angle
                 // is the cylinder the same formula gives, or a cone a rounding error from it,
                 // read as written; the build reads one within its accuracy of its cylinder as
-                // that cylinder (`scx_step::geom::cone_cylinder`, #33979).
+                // that cylinder (`scx_step::geom::round_cone::cylinder`, #33979).
                 if radius < 0.0 || !semi_angle.is_finite() || semi_angle.abs() >= MAX_SEMI_ANGLE {
                     return invalid(id, InvalidValue::ConeShape);
                 }

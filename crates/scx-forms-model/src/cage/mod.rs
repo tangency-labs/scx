@@ -91,7 +91,7 @@ pub(crate) fn finite(v: Vec3) -> bool {
 }
 
 /// `v / |v|`, or `None` for a vector not finite or too short (the pin's `unit` and
-/// `VecExt::normalized`, one implementation with [`crate::curves::segment_direction`]).
+/// `VecExt::normalized`, one implementation with [`crate::segment_direction`]).
 pub(crate) use crate::segment_direction as unit;
 
 fn perpendicular(v: Vec3) -> Result<Vec3> {

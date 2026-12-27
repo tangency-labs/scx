@@ -29,7 +29,8 @@
 //! |---|---|
 //! | `crossed::reconstruct`, `refusal` | [`crossed_on`] (`refusal`'s `Failed` split is not needed: a Boolean that refuses or fails declines as [`NotCrossed::Join`], a stop or the budget ends the operation as an error) |
 //! | `crossed::candidate` | [`crossed_on`]; the cap-matching prism reader is `extrusion::cap_prism` (`prism(.., Sides::Any)`) |
-//! | `inside`, `circle`, `convex`, `clear_of_holes`, `distance_to_triangle`, `bounds` | private, same rules |
+//! | `inside`, `circle`, `convex`, `clear_of_holes`, `bounds` | private, same rules |
+//! | `distance_to_triangle` | [`scx_num::line::triangle_point_distance_2d`] |
 //! | the volume check | [`crossed_on`] (whole; `scx_mass::volume` for the pin's `native::volume`) |
 //! | `MAX_WALL_WORK`, `MAX_FACES` caps | none: the work is charged to the budget |
 //!
@@ -48,6 +49,7 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::Budget;
 use scx_num::fmath::{atan2, cos, sin};
 use scx_num::frame::{Frame, Sense};
+use scx_num::line::triangle_point_distance_2d;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
@@ -464,26 +466,9 @@ fn clear_of_holes(axis: &Axis, corners: [Point3; 3], tolerance: f64) -> bool {
     let projected = corners.map(|p| axis.at(p).1);
     axis.holes().all(|hole| {
         circle(hole).is_some_and(|(centre, radius)| {
-            distance_to_triangle(&projected, centre) >= radius - tolerance
+            triangle_point_distance_2d(centre, projected) >= radius - tolerance
         })
     })
-}
-
-/// The distance from `point` to the triangle `corners`, zero on or inside it.
-fn distance_to_triangle(corners: &[Point2; 3], point: Point2) -> f64 {
-    let [a, b, c] = *corners;
-    let sides = [(a, b), (b, c), (c, a)];
-    let turns = sides.map(|(from, to)| {
-        let (d, e) = (to - from, point - from);
-        d.x * e.y - d.y * e.x
-    });
-    if turns.iter().all(|&t| t >= 0.0) || turns.iter().all(|&t| t <= 0.0) {
-        return 0.0;
-    }
-    sides
-        .iter()
-        .map(|&(start, end)| segment_distance(&Segment::Line { start, end }, point))
-        .fold(f64::INFINITY, f64::min)
 }
 
 /// Which part of an extrusion's boundary a triangle may lie on.
@@ -565,7 +550,7 @@ fn circle_certified(points: &[Point2; 3], centre: Point2, radius: f64, tolerance
     {
         return false;
     }
-    distance_to_triangle(points, centre) >= radius - tolerance
+    triangle_point_distance_2d(centre, *points) >= radius - tolerance
 }
 
 /// An arc's start angle and signed sweep.
