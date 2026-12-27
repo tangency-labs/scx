@@ -1029,10 +1029,10 @@ fn a_face_farther_than_an_edge_is_not_measured() {
     assert_eq!((got, work), (alone, least + far.len() as u64));
 }
 
-/// A query stopped before it starts, or with no budget, ends before the first face's box, for
-/// one point and for many.
+/// A query stopped before it starts is cancelled with nothing charged, for one point and for
+/// many, and one with no budget ends at the first face's box.
 #[test]
-fn a_nearest_query_stopped_or_without_budget_does_no_work() {
+fn a_nearest_query_stopped_or_without_budget_charges_nothing() {
     let body = holed(4);
     let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
     let p = pt(0.0, 0.0, 5.0);

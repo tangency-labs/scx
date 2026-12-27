@@ -711,9 +711,12 @@ impl Boxed {
                 unboxed.push(id);
             }
         }
+        let tree = BoxTree::new(&boxes);
+        // set while the tree was built, with no point after it to see it
+        stop.check()?;
         Ok(Self {
             faces: boxed,
-            tree: BoxTree::new(&boxes),
+            tree,
             boxes,
             unboxed,
         })
