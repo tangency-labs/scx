@@ -21,7 +21,7 @@ use crate::op::{Removed, owing};
 use crate::record::{EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, ShellRecord};
 use crate::table::{Id, Table};
 use crate::tables::Tables;
-use crate::view::{At, Body, Edge, Face, Finished, Region, Shell, Stage, Vertex};
+use crate::view::{At, Body, Edge, Face, Finished, Region, Shell, Stage, Use, Vertex};
 
 /// A finished body.
 ///
@@ -477,6 +477,38 @@ impl Brep {
             (Some(a), Some(b), None) => Some([a.face, b.face]),
             _ => None,
         }
+    }
+
+    /// The edges two distinct faces `a` and `b` both bound, ascending. Empty when `a == b` or
+    /// either face is not in the body.
+    #[must_use]
+    pub fn shared_edges(&self, a: FaceId, b: FaceId) -> Vec<EdgeId> {
+        if a == b {
+            return Vec::new();
+        }
+        let Some(face) = self.face(a) else {
+            return Vec::new();
+        };
+        let mut out: Vec<EdgeId> = face
+            .uses()
+            .map(Use::edge)
+            .filter(|e| e.fins().any(|fin| fin.face == b))
+            .map(Edge::id)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// Whether two distinct faces `a` and `b` share an edge. `false` when `a == b` or either face
+    /// is not in the body.
+    #[must_use]
+    pub fn share_an_edge(&self, a: FaceId, b: FaceId) -> bool {
+        a != b
+            && self.face(a).is_some_and(|face| {
+                face.uses()
+                    .any(|u| u.edge().fins().any(|fin| fin.face == b))
+            })
     }
 
     /// The body's own splits (`PF1686`): each edge with exactly two fins on two different

@@ -7229,20 +7229,10 @@ pub(crate) fn one_between(
 
 /// The one edge faces `f` and `g` share, `None` for none or more.
 pub(crate) fn shared_edge(body: &Brep, f: FaceId, g: FaceId) -> Option<EdgeId> {
-    let mut found = None;
-    for lp in body.face(f)?.loops() {
-        for u in lp.uses() {
-            let edge = u.edge();
-            if found == Some(edge.id()) || !edge.fins().any(|fin| fin.face == g) {
-                continue;
-            }
-            if found.is_some() {
-                return None;
-            }
-            found = Some(edge.id());
-        }
+    match body.shared_edges(f, g).as_slice() {
+        [one] => Some(*one),
+        _ => None,
     }
-    found
 }
 
 /// Row `PF6113`: the edge faces `f` and `g` share through vertex `v`: their one shared edge,
@@ -7255,22 +7245,11 @@ pub(crate) fn shared_edge_at(
     g: FaceId,
     v: VertexId,
 ) -> Result<Option<EdgeId>, EdgeId> {
-    let mut shared: Vec<EdgeId> = Vec::new();
-    let Some(face) = body.face(f) else {
-        return Ok(None);
-    };
-    for lp in face.loops() {
-        for u in lp.uses() {
-            let edge = u.edge();
-            if !shared.contains(&edge.id()) && edge.fins().any(|fin| fin.face == g) {
-                shared.push(edge.id());
-            }
-        }
-    }
-    let first = match shared[..] {
+    let shared = body.shared_edges(f, g);
+    let first = match shared.as_slice() {
         [] => return Ok(None),
-        [one] => return Ok(Some(one)),
-        [first, ..] => first,
+        [one] => return Ok(Some(*one)),
+        [first, ..] => *first,
     };
     let mut at = shared
         .into_iter()

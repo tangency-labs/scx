@@ -87,7 +87,7 @@ pub(crate) fn overhang_on_opening(
                     continue;
                 }
                 for &n in &at {
-                    if n == o || n == p || open.contains(&n) || !share_an_edge(body, p, n) {
+                    if n == o || n == p || open.contains(&n) || !body.share_an_edge(p, n) {
                         continue;
                     }
                     let Some(out_n) = normal(n, v)? else {
@@ -101,7 +101,7 @@ pub(crate) fn overhang_on_opening(
             // overhanging within the resolution: S standing on O, its foot on N along an edge
             // on O's plane
             for &s in &at {
-                if s == o || open.contains(&s) || !share_an_edge(body, s, o) {
+                if s == o || open.contains(&s) || !body.share_an_edge(s, o) {
                     continue;
                 }
                 for &n in &at {
@@ -113,7 +113,8 @@ pub(crate) fn overhang_on_opening(
                     {
                         continue;
                     }
-                    let foot_on_plane = shared_edges(body, s, n)
+                    let foot_on_plane = body
+                        .shared_edges(s, n)
                         .into_iter()
                         .any(|e| edge_on_plane(body, e, on_o, out_o, tol));
                     if !foot_on_plane {
@@ -178,28 +179,6 @@ fn faces_at(body: &Brep, v: VertexId) -> Vec<FaceId> {
     out.sort_unstable();
     out.dedup();
     out
-}
-
-/// The edges faces `a` and `b` share.
-fn shared_edges(body: &Brep, a: FaceId, b: FaceId) -> Vec<EdgeId> {
-    let mut out: Vec<EdgeId> = body
-        .face(a)
-        .into_iter()
-        .flat_map(|face| face.uses().map(scx_brep::Use::edge))
-        .filter(|e| e.fins().any(|fin| fin.face == b))
-        .map(scx_brep::Edge::id)
-        .collect();
-    out.sort_unstable();
-    out.dedup();
-    out
-}
-
-/// Whether faces `a` and `b` share an edge.
-fn share_an_edge(body: &Brep, a: FaceId, b: FaceId) -> bool {
-    body.face(a).is_some_and(|face| {
-        face.uses()
-            .any(|u| u.edge().fins().any(|fin| fin.face == b))
-    })
 }
 
 /// Whether edge `e` lies on the plane through `on` of unit normal `n`, within `tol` or the
