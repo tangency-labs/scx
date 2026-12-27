@@ -109,12 +109,15 @@ pub fn without_short(loop_: Vec<Segment>, near: f64) -> Vec<Segment> {
                     before.1 = true;
                 }
             }
-            Some(Sliver::B(cut)) => {
+            Some(Sliver::B(mut cut)) => {
                 kept.remove(0);
-                if let Some(first) = kept.first_mut()
-                    && let Segment::Line { end, .. } = first.0
-                {
-                    first.0 = Segment::line(cut.end(), end);
+                if let Some(first) = kept.first_mut() {
+                    if let Segment::Line { end, .. } = first.0 {
+                        first.0 = Segment::line(cut.end(), end);
+                    } else {
+                        // A curved neighbour keeps its own geometry; the line `cut` meets its start.
+                        cut = Segment::line(cut.start(), first.0.start());
+                    }
                 }
                 if let Some(last) = kept.last_mut() {
                     *last = (cut, true);
@@ -123,6 +126,24 @@ pub fn without_short(loop_: Vec<Segment>, near: f64) -> Vec<Segment> {
             Some(Sliver::Both) => {
                 kept.pop();
                 kept.remove(0);
+                if kept.len() >= 2
+                    && let Some(&(first, _)) = kept.first()
+                {
+                    if let Some((Segment::Line { start, .. }, _)) = kept.last().copied() {
+                        if let Some(last) = kept.last_mut() {
+                            last.0 = Segment::line(start, first.start());
+                        }
+                    } else if let Segment::Line { end, .. } = first {
+                        if let Some(&(before, _)) = kept.last()
+                            && let Some(first_slot) = kept.first_mut()
+                        {
+                            first_slot.0 = Segment::line(before.end(), end);
+                        }
+                    } else if let Some((before, _)) = kept.pop() {
+                        let moved = before.moved_to([before.start(), first.start()]);
+                        kept.extend(moved.segments().iter().map(|&s| (s, false)));
+                    }
+                }
                 if let Some(before) = kept.last_mut() {
                     before.1 = true;
                 }
@@ -208,5 +229,64 @@ impl Region {
             holes.into_iter().map(|h| without_short(h, near)).collect(),
             res,
         )
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn p(x: f64, y: f64) -> Point2 {
+        Point2::new(x, y)
+    }
+
+    #[test]
+    fn sliver_both_with_diagonal_offset_stays_closed() {
+        let res = Resolution::DEFAULT;
+        let d = 0.9 * res.zone().mm();
+        // Horizontal sliver sticking right from (0,0) to (10,0), short vertical tip `d`,
+        // returning slightly longer to (-d, d); main square lies above y = d.
+        let outer = vec![
+            Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+            Segment::line(p(10.0, 0.0), p(10.0, d)),
+            Segment::line(p(10.0, d), p(-d, d)),
+            Segment::line(p(-d, d), p(-d, 10.0)),
+            Segment::line(p(-d, 10.0), p(-10.0, 10.0)),
+            Segment::line(p(-10.0, 10.0), p(-10.0, 0.0)),
+            Segment::line(p(-10.0, 0.0), p(0.0, 0.0)),
+        ];
+        let region = Region::new_collapsing(outer, Vec::new(), res).expect("region closes");
+        assert!(
+            (region.area() - 100.0).abs() < 1e-3,
+            "area {}",
+            region.area()
+        );
+    }
+
+    #[test]
+    fn sliver_b_followed_by_arc_snaps_arc_start() {
+        let res = Resolution::DEFAULT;
+        let near = res.zone().mm();
+        let y0 = near;
+        let y1 = near * (1.0 + 5e-10);
+        // `a`: (0,0)->(10,0), short: (10,0)->(10,y0) (length near <= near),
+        // `b`: (10,y0)->(4,y1) (lb ≈ 6 < la = 10 -> Sliver::B; off(b1, a0, ua) = y1 > near),
+        // followed by a semicircle arc from (4,y1) up to (4, 4+y1), then closing back to (0,0).
+        let outer = vec![
+            Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+            Segment::line(p(10.0, 0.0), p(10.0, y0)),
+            Segment::line(p(10.0, y0), p(4.0, y1)),
+            Segment::arc(
+                p(4.0, 2.0 + y1),
+                p(4.0, y1),
+                p(4.0, 4.0 + y1),
+                Sense::Forward,
+            ),
+            Segment::line(p(4.0, 4.0 + y1), p(0.0, 4.0 + y1)),
+            Segment::line(p(0.0, 4.0 + y1), p(0.0, 0.0)),
+        ];
+        let region = Region::new_collapsing(outer, Vec::new(), res).expect("region closes");
+        assert!(region.area() > 5.0);
     }
 }
