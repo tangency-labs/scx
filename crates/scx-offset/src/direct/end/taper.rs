@@ -474,9 +474,13 @@ pub(in crate::direct) fn trim(
     } else {
         healed.kind::<Moved>()
     };
-    let Some(mut made) = super::section(stock, p.bevel, &p.cut, p.behind, None, cx, budget)? else {
-        return Err(invalid());
-    };
+    let mut made = stage(
+        cx,
+        &mut budget,
+        |cx| super::section(stock, p.bevel, &p.cut, p.behind, None, cx, cx.budget()),
+        |v| v.as_ref().map(|r| &r.report),
+    )?
+    .ok_or_else(invalid)?;
     let [cap] = made.changes.faces.kept(p.lid)[..] else {
         return Err(invalid());
     };
@@ -491,10 +495,6 @@ pub(in crate::direct) fn trim(
         let [wall] = made.changes.faces.kept(mouth.wall)[..] else {
             return Err(invalid());
         };
-        let mut budget = cx.budget();
-        budget
-            .charge(made.report.work)
-            .map_err(|_| OffsetError::Exhausted)?;
         let after = super::scan(cx, &mut budget, |tick| {
             if made.body.faces().len() != b.faces().len() {
                 return None;
@@ -511,7 +511,6 @@ pub(in crate::direct) fn trim(
         if after.wall != wall || after.state != next {
             return Err(invalid());
         }
-        made.report.work = budget.used();
         for (id, origins) in &mut made.changes.edges.created {
             if after.lips.contains(id) {
                 *origins = Origins::new(mouth.lips.iter().copied().map(Origin::Edge).collect());
@@ -533,6 +532,10 @@ pub(in crate::direct) fn trim(
             *origins = Origins::new(p.rims.iter().copied().map(Origin::Edge).collect());
         }
     }
+    made.report = scx_brep::op::Report {
+        work: budget.used(),
+        ..made.report
+    };
     Ok(Some(made))
 }
 

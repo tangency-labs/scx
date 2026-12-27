@@ -791,6 +791,12 @@ fn sideways_countersink() {
             );
             let e = made.body.edge(edge).unwrap();
             assert_eq!(e.start().id() == e.end().id(), x <= 0.5);
+            let vertex = e.start().id();
+            let shared = current.iter().any(|&id| {
+                let lip = made.body.edge(id).unwrap();
+                lip.start().id() == vertex || lip.end().id() == vertex
+            });
+            assert_eq!(shared, x >= 0.5);
             no_tool(&made.changes);
             let back = direct::move_faces(
                 &made.body,
