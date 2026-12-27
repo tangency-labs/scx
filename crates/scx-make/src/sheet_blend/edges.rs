@@ -225,7 +225,7 @@ fn angle_at_stations(
     let mut worst: f64 = 0.0;
     for (k, s) in at.iter().enumerate() {
         let face = walk.faces.first().copied();
-        let Some(Ok((sheet, uv, _))) = face.map(|f| walk.on_face(side.body, f, s)) else {
+        let Some(Ok(on)) = face.map(|f| walk.on_face(side.body, f, s)) else {
             return f64::NAN;
         };
         #[allow(clippy::cast_precision_loss)] // a count of stations
@@ -235,11 +235,11 @@ fn angle_at_stations(
             k as f64 / last
         };
         let n1 = blend.normal(Point2::new(u, v), [Approach::Above; 2]);
-        let n2 = sheet.normal(uv, [Approach::Above; 2]);
+        let n2 = on.normal();
         let (Some(n1), Some(n2)) = (n1, n2) else {
             return f64::NAN;
         };
-        let c = Vec3::from(n1).dot(Vec3::from(n2)).abs().min(1.0);
+        let c = Vec3::from(n1).dot(n2).abs().min(1.0);
         worst = worst.max(scx_num::vector3d::acos(c));
     }
     worst

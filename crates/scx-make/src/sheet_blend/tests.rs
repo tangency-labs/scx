@@ -1371,12 +1371,50 @@ fn the_face_s_side_is_found_on_a_stretched_parameter() {
     for stretch in [1.0, 1e10] {
         let s = NurbsSurface::new(k(1.0), k(stretch), net(), None).unwrap();
         let s = Surface::Nurbs(std::sync::Arc::new(s));
+        // the start of an edge along (1, 1, 0), the face to its left
         let within = Within {
-            out: Some(v(1.0, -1.0, 0.0)),
-            along: Some(v(1.0, 1.0, 0.0)),
+            along: [0.1, 0.1 * stretch],
+            end: Some(1.0),
         };
         let uv = Point2::new(1.0, 0.5 * stretch);
         let f = frame_at(&s, uv, s.point(uv), v(1.0, -1.0, 0.0), &within).unwrap();
         close(f.bend.length(), 0.0, 1e-12);
+    }
+}
+
+/// A face trimmed along a sharp fold of its surface is left as the face is, whichever way the
+/// other side of the fold goes: here it doubles back, so that a direction into the face on one
+/// side of the fold is one out of it on the other.
+#[test]
+fn frames_at_a_fold_are_the_kept_side_s() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let w = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let rows = [[1.0, -1.0], [0.0, 0.0], [1.0, 0.0]];
+    let points = rows
+        .iter()
+        .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    let s = NurbsSurface::new(u, w, Net::new(3, 2, points).unwrap(), None).unwrap();
+    let a = face(
+        &Surface::Nurbs(std::sync::Arc::new(s)),
+        &bx([0.0, 1.0], [0.0, 1.0]),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let edge = edge_at(&a, p(0.0, 0.5, 0.0));
+    let into = v(1.0, 0.0, -1.0) * (1.0 / SQRT_2);
+    let x = v(1.0, 0.0, 0.0);
+    for (frames, want) in [
+        (section_frames(&a, &[edge], x, 5, 0.5), into),
+        (section_frames_across(&a, &[edge], x, 5, 0.5), into),
+        (section_frames_outward(&a, &[edge], x, 5), -into),
+    ] {
+        for f in frames.unwrap() {
+            close(f.leave.dot(want), 1.0, 1e-12);
+            close(f.bend.length(), 0.0, 1e-12);
+        }
     }
 }

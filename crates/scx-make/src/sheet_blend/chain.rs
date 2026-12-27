@@ -492,14 +492,11 @@ impl<'b> ChainLine<'b> {
 
     fn seat(&self, s: &Station) -> Result<Seat<'b>, SheetBlendError> {
         let face = self.faces.get(s.run).copied().ok_or(why("a run's face"))?;
-        let (surface, uv, used) = self.walk.on_face(self.body, face, s)?;
-        let normal = surface
-            .normal(uv, [Approach::Above; 2])
-            .map(Vec3::from)
-            .ok_or(refused(SheetBlendRefusal::NoSupport))?;
+        let on = self.walk.on_face(self.body, face, s)?;
+        let normal = on.normal().ok_or(refused(SheetBlendRefusal::NoSupport))?;
         let own = match self.leave {
             Leave::Along => unit(self.toward - normal * self.toward.dot(normal))?,
-            Leave::Across => across(surface, uv, used, self.toward)?,
+            Leave::Across => across(&on, self.toward)?,
         };
         let side = normal.cross(own);
         let ahead = if side.dot(self.tangent(s)?) < 0.0 {
@@ -508,12 +505,12 @@ impl<'b> ChainLine<'b> {
             side
         };
         Ok(Seat {
-            surface,
-            uv,
+            surface: on.surface,
+            uv: on.uv,
             normal,
             own,
             ahead,
-            within: self.walk.within(s, surface, uv, used)?,
+            within: on.within,
         })
     }
 

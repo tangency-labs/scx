@@ -23,7 +23,6 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -304,40 +303,27 @@ fn frames_leaving(
                     why: "a support face",
                 })?
             };
-            let (surface, uv, tangent) = walk.on_face(body, face, s)?;
+            let on = walk.on_face(body, face, s)?;
             let w = match how {
                 Leave::Along => leave,
-                Leave::Across => across(surface, uv, tangent, leave)?,
+                Leave::Across => across(&on, leave)?,
             };
-            frame_at(surface, uv, s.p, w, &walk.within(s, surface, uv, tangent)?)
+            frame_at(on.surface, on.uv, s.p, w, &on.within)
         })
         .collect()
 }
 
-/// The direction square to an edge running along `tangent` at `uv` in the surface's tangent
-/// plane, on the side `toward` (projected into that plane) points to (the pin's
-/// `frames_on` across reading). `toward` normal to the surface, or a tangent along the normal,
-/// has no such side or direction.
-pub(super) fn across(
-    surface: &Surface,
-    uv: Point2,
-    tangent: Vec3,
-    toward: Vec3,
-) -> Result<Vec3, SheetBlendError> {
-    let n = Vec3::from(
-        surface
-            .normal(uv, [Approach::Above; 2])
-            .ok_or(refused(SheetBlendRefusal::NoSupport))?,
-    );
+/// The direction square to the edge at `on` in the face's tangent plane, on the side `toward`
+/// (projected into that plane) points to (the pin's `frames_on` across reading). `toward` normal
+/// to the face, or an edge along the normal, has no such side or direction.
+pub(super) fn across(on: &On<'_>, toward: Vec3) -> Result<Vec3, SheetBlendError> {
+    let none = || refused(SheetBlendRefusal::NoSupport);
+    let n = on.normal().ok_or_else(none)?;
     let towards = (toward - n * toward.dot(n))
         .normalized()
         .map(Vec3::from)
-        .ok_or(refused(SheetBlendRefusal::NoSupport))?;
-    let out = tangent
-        .cross(n)
-        .normalized()
-        .map(Vec3::from)
-        .ok_or(refused(SheetBlendRefusal::NoSupport))?;
+        .ok_or_else(none)?;
+    let out = on.outward().ok_or_else(none)?;
     Ok(if out.dot(towards) < 0.0 { -out } else { out })
 }
 
@@ -375,10 +361,11 @@ pub fn section_frames_outward(
     let middle = walk.first_middle();
     let mut best: Option<(f64, FaceId)> = None;
     for &f in &walk.faces {
-        let Ok((surface, uv, tangent)) = walk.on_face(body, f, &middle) else {
-            continue;
-        };
-        let Some(out) = outward(surface, uv, tangent) else {
+        let Some(out) = walk
+            .on_face(body, f, &middle)
+            .ok()
+            .and_then(|on| on.outward())
+        else {
             continue;
         };
         let along = out.dot(toward);
@@ -390,38 +377,88 @@ pub fn section_frames_outward(
     walk.stations(stations)?
         .iter()
         .map(|s| {
-            let (surface, uv, tangent) = walk.on_face(body, face, s)?;
-            let w = outward(surface, uv, tangent).ok_or(refused(SheetBlendRefusal::NoSupport))?;
-            frame_at(surface, uv, s.p, w, &walk.within(s, surface, uv, tangent)?)
+            let on = walk.on_face(body, face, s)?;
+            let w = on.outward().ok_or(refused(SheetBlendRefusal::NoSupport))?;
+            frame_at(on.surface, on.uv, s.p, w, &on.within)
         })
         .collect()
 }
 
-/// The direction out of a face across an edge whose use runs along `tangent` (in the use's
-/// sense) at `uv`: the loops run counter-clockwise about the surface's natural normal `n`,
-/// so the face is on the left, `n x tangent`, and outward is `tangent x n`.
-pub(super) fn outward(surface: &Surface, uv: Point2, tangent: Vec3) -> Option<Vec3> {
-    let n = Vec3::from(surface.normal(uv, [Approach::Above; 2])?);
-    let out = tangent.cross(n);
-    out.normalized().map(Vec3::from)
+/// A station on a face it bounds.
+pub(super) struct On<'b> {
+    pub(super) surface: &'b Surface,
+    /// Its place on the surface: the use's pcurve at the edge's parameter.
+    pub(super) uv: Point2,
+    /// The edge's tangent in the use's sense.
+    pub(super) tangent: Vec3,
+    pub(super) within: Within,
 }
 
-/// Where a face lies about a station on one of its edges.
+impl On<'_> {
+    /// The surface's natural unit normal, on the face's side of a crease along the edge.
+    pub(super) fn normal(&self) -> Option<Vec3> {
+        let j = self.surface.jet::<1>(self.uv, [Approach::Above; 2]);
+        let scale = [j.get(1, 0)?.length(), j.get(0, 1)?.length()];
+        let sides = self
+            .within
+            .sides(scale)
+            .map(|s| s.unwrap_or(Approach::Above));
+        self.surface.normal(self.uv, sides).map(Vec3::from)
+    }
+
+    /// The direction out of the face across the edge: the loops run counter-clockwise about the
+    /// surface's natural normal `n`, so the face is on the left, `n x tangent`, and outward is
+    /// `tangent x n`.
+    pub(super) fn outward(&self) -> Option<Vec3> {
+        let out = self.tangent.cross(self.normal()?);
+        out.normalized().map(Vec3::from)
+    }
+}
+
+/// Where a face lies about a station on one of its edges, read in the surface's parameters: a
+/// loop runs with its face on the left there, whatever the surface does across the edge.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Within {
-    /// Out of the face, square to the edge in the tangent plane; `None` where the edge has no
-    /// direction (its curve stands still there), and the span ahead is read.
-    pub(super) out: Option<Vec3>,
-    /// Along the edge from an end of it: the face lies that way and not the other, whatever
-    /// the edge's slant in the surface's parameters. `None` between the ends.
-    pub(super) along: Option<Vec3>,
+    /// The derivative of the edge's pcurve, in the use's sense.
+    pub(super) along: [f64; 2],
+    /// At an end of the edge, the way along it that the face lies: 1 on along `along`, -1 back.
+    /// `None` between the ends.
+    pub(super) end: Option<f64>,
+}
+
+impl Within {
+    /// The side of each parameter the face lies on, `scale` the lengths of the surface's
+    /// derivatives in the two. At an end of the edge the way along it decides, as straight back
+    /// into the face can lie past the next edge; else the way to its left. `None` for a parameter
+    /// that says neither: the edge runs along it there, with the face on both sides.
+    fn sides(&self, scale: [f64; 2]) -> [Option<Approach>; 2] {
+        let [u, v] = self.along;
+        let (lu, lv) = (u.abs() * scale[0], v.abs() * scale[1]);
+        let least = PART * fmath::hypot(lu, lv);
+        let side = |d: f64| {
+            if d < 0.0 {
+                Approach::Below
+            } else {
+                Approach::Above
+            }
+        };
+        let left = [
+            (lv > least).then(|| side(-v)),
+            (lu > least).then(|| side(u)),
+        ];
+        let ahead = |on: bool, d: f64| self.end.filter(|_| on).map(|e| side(e * d));
+        [
+            ahead(lu > least, u).or(left[0]),
+            ahead(lv > least, v).or(left[1]),
+        ]
+    }
 }
 
 /// How near an edge's end a station counts as on it, in lengths of the edge's interval.
 const AT_END: f64 = 1e-9;
 
-/// The least part of a direction in one parameter that says a way along it, as lengths in space
-/// (a parameter's own scale says nothing): below it the direction runs along the other parameter.
+/// The least part of an edge's way in one parameter that says a side, as lengths in space (a
+/// parameter's own scale says nothing): below it the edge runs along the other parameter.
 const PART: f64 = 1e-9;
 
 /// One edge of a walked chain.
@@ -539,8 +576,8 @@ impl Walk {
     ) -> Result<FaceId, SheetBlendError> {
         let mut best: Option<(f64, FaceId)> = None;
         for &f in from {
-            let keeps = self.on_face(body, f, s).ok().and_then(|(surface, uv, _)| {
-                let n = Vec3::from(surface.normal(uv, [Approach::Above; 2])?);
+            let keeps = self.on_face(body, f, s).ok().and_then(|on| {
+                let n = on.normal()?;
                 Some((leave - n * leave.dot(n)).length())
             });
             let Some(keeps) = keeps else {
@@ -625,57 +662,44 @@ impl Walk {
         Ok(out)
     }
 
-    /// The support face's surface, the station's uv on it (its use's pcurve at the edge's
-    /// parameter) and the edge's tangent there in the use's sense.
+    /// The station `s` on `face`.
     pub(super) fn on_face<'b>(
         &self,
         body: &'b Brep,
         face: FaceId,
         s: &Station,
-    ) -> Result<(&'b Surface, Point2, Vec3), SheetBlendError> {
+    ) -> Result<On<'b>, SheetBlendError> {
         let run = self.runs.get(s.run).ok_or(SheetBlendError::Defect {
             why: "a station's run",
         })?;
         let f = body.face(face).ok_or(refused(SheetBlendRefusal::NoFace))?;
         let found = f.uses().find(|u| u.record().edge == run.edge);
         let u = found.ok_or(refused(SheetBlendRefusal::NoFace))?;
-        let uv = match u.geom() {
-            UseGeom::Pcurve { curve, .. } => curve.point(s.t),
-            UseGeom::Point(p) => *p,
+        let (uv, along) = match u.geom() {
+            UseGeom::Pcurve { curve, .. } => {
+                let d = curve.jet::<1>(s.t, run.inside(s.t)).d[0];
+                (curve.point(s.t), [d.x, d.y])
+            }
+            UseGeom::Point(p) => (*p, [0.0; 2]),
         };
-        let d = run.direction(s.t);
-        let tangent = match u.sense() {
-            Sense::Forward => d,
-            Sense::Reversed => -d,
-        };
-        Ok((f.surface(), uv, tangent))
-    }
-
-    /// Where the face lies about the station `s`, `tangent` and `uv` as [`Walk::on_face`] gives
-    /// them.
-    pub(super) fn within(
-        &self,
-        s: &Station,
-        surface: &Surface,
-        uv: Point2,
-        tangent: Vec3,
-    ) -> Result<Within, SheetBlendError> {
-        let run = self.runs.get(s.run).ok_or(SheetBlendError::Defect {
-            why: "a station's run",
-        })?;
+        let sense = u.sense().sign();
         let (lo, hi) = (run.interval.min(), run.interval.max());
         let near = (hi - lo) * AT_END;
-        let d = run.direction(s.t);
-        let along = if s.t - lo <= near {
-            Some(d)
+        let end = if s.t - lo <= near {
+            Some(sense)
         } else if hi - s.t <= near {
-            Some(-d)
+            Some(-sense)
         } else {
             None
         };
-        Ok(Within {
-            out: outward(surface, uv, tangent),
-            along,
+        Ok(On {
+            surface: f.surface(),
+            uv,
+            tangent: run.direction(s.t) * sense,
+            within: Within {
+                along: along.map(|d| d * sense),
+                end,
+            },
         })
     }
 }
@@ -684,12 +708,16 @@ impl Run {
     /// The curve's derivative at `t`, read inside the edge's interval: at its upper end from
     /// below, as the curve may go on past it another way.
     pub(super) fn direction(&self, t: f64) -> Vec3 {
-        let side = if t >= self.interval.max() {
+        self.curve.jet::<1>(t, self.inside(t)).d[0]
+    }
+
+    /// The side of `t` that lies inside the edge's interval.
+    fn inside(&self, t: f64) -> Approach {
+        if t >= self.interval.max() {
             Approach::Below
         } else {
             Approach::Above
-        };
-        self.curve.jet::<1>(t, side).d[0]
+        }
     }
 
     /// Its arc length.
@@ -785,6 +813,9 @@ fn arc(curve: &Curve, a: f64, b: f64) -> f64 {
     sum * h.abs()
 }
 
+/// The most a frame's sides are chosen again from what it reads on the ones before.
+const TURNS: usize = 4;
+
 /// The frame at `p` (on `surface` at `uv`) leaving along `leave` projected into the tangent
 /// plane, the face lying as `within` says.
 pub(super) fn frame_at(
@@ -806,7 +837,7 @@ pub(super) fn frame_and_sides(
     within: &Within,
 ) -> Result<(SectionFrame, [Approach; 2]), SheetBlendError> {
     let mut sides = [Approach::Above; 2];
-    for _ in 0..4 {
+    for turn in 0..=TURNS {
         let j = surface.jet::<3>(uv, sides);
         let at = |i: usize, k: usize| {
             j.get(i, k).ok_or(SheetBlendError::Defect {
@@ -828,13 +859,8 @@ pub(super) fn frame_and_sides(
         if det.is_nan() || det <= 0.0 {
             return Err(refused(SheetBlendRefusal::NoSupport));
         }
-        let in_uv = |d: Vec3| {
-            [
-                (c * d.dot(su) - b * d.dot(sv)) / det,
-                (a * d.dot(sv) - b * d.dot(su)) / det,
-            ]
-        };
-        let [du, dv] = in_uv(w);
+        let du = (c * w.dot(su) - b * w.dot(sv)) / det;
+        let dv = (a * w.dot(sv) - b * w.dot(su)) / det;
         let side = |d: f64, current| {
             if d < 0.0 {
                 Approach::Below
@@ -844,20 +870,23 @@ pub(super) fn frame_and_sides(
                 current
             }
         };
-        // the way the face lies from here: ahead where `w` runs over it, else behind
-        let own = if within.out.is_some_and(|out| w.dot(out) > 0.0) {
-            let along = within.along.map_or([0.0; 2], in_uv);
-            let [lu, lv] = [along[0].abs() * su.length(), along[1].abs() * sv.length()];
-            let least = PART * fmath::hypot(lu, lv);
-            [
-                if lu > least { along[0] } else { -du },
-                if lv > least { along[1] } else { -dv },
-            ]
-        } else {
-            [du, dv]
+        // the face's own side of each parameter; where the edge runs along one, the face is on
+        // both sides of it and the one `w` runs into, or comes from where it leaves the face, is
+        // read, the last tried where a crease across the edge gives neither
+        let found = within.sides([su.length(), sv.length()]);
+        let back = match found {
+            [Some(Approach::Above), _] => du < 0.0,
+            [Some(Approach::Below), _] => du > 0.0,
+            [None, Some(Approach::Above)] => dv < 0.0,
+            [None, Some(Approach::Below)] => dv > 0.0,
+            [None, None] => false,
         };
-        let own = [side(own[0], sides[0]), side(own[1], sides[1])];
-        if own != sides {
+        let way = if back { [-du, -dv] } else { [du, dv] };
+        let own = [
+            found[0].unwrap_or_else(|| side(way[0], sides[0])),
+            found[1].unwrap_or_else(|| side(way[1], sides[1])),
+        ];
+        if own != sides && turn < TURNS {
             sides = own;
             continue;
         }
@@ -880,7 +909,7 @@ pub(super) fn frame_and_sides(
         return Ok((frame, sides));
     }
     Err(SheetBlendError::Defect {
-        why: "no span of the face is consistent",
+        why: "a frame's sides",
     })
 }
 
