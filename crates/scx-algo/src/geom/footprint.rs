@@ -165,14 +165,7 @@ fn in_loop(corners: &[Point2], q: Point2) -> bool {
 
 /// How far `q` lies from the segment from `a` to `b`.
 fn to_segment(q: Point2, a: Point2, b: Point2) -> f64 {
-    let d = b - a;
-    let len2 = d.length_squared();
-    let t = if len2 > 0.0 {
-        ((q - a).dot(d) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    q.distance(a + d * t)
+    q.distance(scx_num::line::nearest_on_segment_2d(q, a, b).0)
 }
 
 #[cfg(test)]

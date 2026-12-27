@@ -7740,14 +7740,8 @@ fn floor_kept(ns: &Surface, c: &Chain, curve: &NurbsCurve<3>, t_sag: f64, floor:
 /// The distance from `p` to the segment from `a` to `b`, and the place along it (0 at `a`,
 /// 1 at `b`) of the nearest point.
 fn to_segment(p: Point3, a: Point3, b: Point3) -> (f64, f64) {
-    let ab = b - a;
-    let len2 = ab.dot(ab);
-    let s = if len2 > 0.0 {
-        ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    ((p - (a + ab * s)).length(), s)
+    let (foot, s) = scx_num::line::nearest_on_segment(p, a, b);
+    (p.distance(foot), s)
 }
 
 #[cfg(test)]

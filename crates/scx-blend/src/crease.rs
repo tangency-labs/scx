@@ -9609,14 +9609,7 @@ fn leaves_past(
 
 /// Whether `q` lies within `tol` of the segment `a`-`b`.
 fn near_segment(q: Point3, a: Point3, b: Point3, tol: f64) -> bool {
-    let ab = b - a;
-    let len2 = ab.dot(ab);
-    let t = if len2 > 0.0 {
-        ((q - a).dot(ab) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let off = q - (a + ab * t);
+    let off = q - scx_num::line::nearest_on_segment(q, a, b).0;
     off.dot(off) <= tol * tol
 }
 
