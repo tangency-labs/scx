@@ -3,8 +3,9 @@
 # The toolchain comes from rust-toolchain.toml; cargo installs it on first use.
 #
 # Wall time is the slowest job. `tests` (the tier-1 tests) and `difftest` (the differential suite)
-# are most of the work, so each has a 32 vCPU Blacksmith runner, and so has `bench-compile` (main only);
-# the small jobs have 2 or 4 vCPU ones. `tests` and `difftest` keep their target/ on a sticky disk that only main
+# are most of the work: `difftest` has a 32 vCPU Blacksmith runner, `tests` is built on one and run on four of 16
+# (`tests-build`, `tests-shard`), and `bench-compile` (main and the gates) has one;
+# the small jobs have 2 or 4 vCPU ones. `tests-build` and `difftest` keep their target/ on a sticky disk that only main
 # writes (docs/02-testing.md 8.10), and so does `bench-compile` (the bench crate and the recorder, with the pin).
 # A fork without Blacksmith sets the repository variable CI_RUNNER (say, to ubuntu-24.04).
 # A push to main skips lint, xplat and the test runs when an earlier successful push run of this
@@ -16,6 +17,7 @@
 # `lint` goes first: the jobs on big runners and `xplat` wait for it and do not start when it failed (12-22: in a
 # quarter of the failed runs lint had failed first, with everything else already running). Where lint is
 # not needed (a light lane, or main's tree already passed) it is skipped, and a skipped lint holds nothing back.
+# A commit that is pushed here and in a pull request runs its suites once, in the pull request's run: see `once`.
 # `form-twin` and `sample-census`, asked for by name, and `bench-compile` do not wait.
 name: ci
 on:
@@ -32,7 +34,7 @@ env:
 jobs:
   # On a push to main: has a successful push run of this repository, of this workflow, with the same
   # tree as this commit, run its lint, xplat, tests and difftest (every job passed and the two steps that
-  # run the tests ran)? Then those are not run again here (tests and difftest still build, to keep main's
+  # run the tests ran)? Then those are not run again here (tests-build and difftest still build, to keep main's
   # disks current). Any doubt (no answer, an API error, a run still going, nothing found) is "no":
   # everything runs. Only the repository's own push runs count, never a pull request's or a fork's.
   # Then the lane (`lane`, below): full, or a light lane (lab, lab-view) for a change only to the
@@ -146,11 +148,50 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings # every member, difftest too
       - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' # the lane rules
 
-  tests:
+  # A push to a branch of this repository with an open pull request gets this run and the pull request's, for the same
+  # commit. When that one waits or goes on, the suites below are left to it (`twin`): .github/scripts/ci_once.py.
+  # THE SWITCH is the repository variable RUN_ONCE. Not set (the default): off, every run is full. `on`: for every branch.
+  # A branch's name: for that branch alone, to try it; `on`, in any case, is taken, so a branch of that name cannot be tried alone.
+  # Any doubt is no `twin`, and both run in full. It comes after lint because a pull request is as a rule opened some
+  # seconds after its branch is pushed. Not asked on main, for the queue's requests (`ci/`) and probes, or in a fork.
+  once:
     needs: [gate, lint]
-    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.light != 'true' }}
+    if: ${{ !cancelled() && needs.lint.result == 'success' && (vars.RUN_ONCE == 'on' || vars.RUN_ONCE == github.ref_name) && github.event_name == 'push' && github.repository == 'tangency-labs/scx' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/ci/') }}
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      twin: ${{ steps.look.outputs.twin }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+      - id: look
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          gh api "repos/$REPO/actions/runs?head_sha=$GITHUB_SHA&event=pull_request&per_page=100" > runs.json || { echo "no answer: the suites run here"; exit 0; }
+          pushed=$(gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID" --jq .created_at) || { echo "no answer: the suites run here"; exit 0; }
+          python3 .github/scripts/ci_once.py "$REPO" "$REF" "$GITHUB_SHA" "$pushed" < runs.json > once.txt || exit 0
+          cat once.txt; cat once.txt >> "$GITHUB_OUTPUT"
+          url=$(sed -n 's/^run=//p' once.txt)
+          [ -z "$url" ] || echo "This commit is tested in its pull request's run, $url: the suites are not run here too." >> "$GITHUB_STEP_SUMMARY"
+
+  # The tier-1 tests, on five machines (docs/02-testing.md 8a, "Four machines"): `tests-build` builds every test program once
+  # and packs them, the four of `tests-shard` run a quarter of the tests each, and `tests`, the name everything asks for, passes
+  # only if every test ran exactly once. A fork without Blacksmith has no disk for that: its `tests-build` runs the tests itself.
+  tests-build:
+    needs: [gate, lint, once]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.once.outputs.twin != 'true' && needs.gate.outputs.light != 'true' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 60 }}
+    outputs:
+      packed: ${{ steps.pack.outputs.packed }}
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
@@ -176,9 +217,49 @@ jobs:
       - name: Mark what changed since the disk's tree
         if: vars.CI_RUNNER == ''
         run: cargo xtask warm-target prepare --target target ${{ github.ref == 'refs/heads/main' && '--writer' || '' }}
-      - name: Run the tests
-        if: needs.gate.outputs.passed != 'true'
-        run: cargo xtask tests # every library and test kit and xtask's tests: nextest, then the doctests
+      - name: Build the tests
+        if: needs.gate.outputs.passed != 'true' && vars.CI_RUNNER == ''
+        run: |
+          cargo xtask tests --list target/ci-tests.json # every library and test kit and xtask's tests
+          cargo nextest list --profile shard --binaries-metadata target/ci-tests.json --message-format json > "$RUNNER_TEMP/all.json"
+          python3 .github/scripts/ci_tests.py names < "$RUNNER_TEMP/all.json" > "$RUNNER_TEMP/names.txt"
+          wc -l "$RUNNER_TEMP/names.txt"
+      # the listed programs and the list, nothing else of target/ and nothing of the environment
+      - name: Pack them
+        if: needs.gate.outputs.passed != 'true' && vars.CI_RUNNER == ''
+        run: |
+          set -o pipefail
+          python3 .github/scripts/ci_tests.py files target/ci-tests.json > "$RUNNER_TEMP/files"
+          tar cf - --null --verbatim-files-from -T "$RUNNER_TEMP/files" | zstd -3 -T0 -q -o "$RUNNER_TEMP/programs.tar.zst"
+          echo "$(tr -cd '\0' < "$RUNNER_TEMP/files" | wc -c) files, $(stat -c %s "$RUNNER_TEMP/programs.tar.zst") bytes packed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.gate.outputs.passed != 'true' && vars.CI_RUNNER == ''
+        with:
+          name: tests-programs
+          path: ${{ runner.temp }}/programs.tar.zst
+          compression-level: 0
+          retention-days: 1 # the least there is; to delete it sooner the token would need `actions: write`
+          if-no-files-found: error
+          overwrite: true # when the job is run again
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.gate.outputs.passed != 'true' && vars.CI_RUNNER == ''
+        with:
+          name: tests-names
+          path: ${{ runner.temp }}/names.txt
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+      - name: The four machines may start
+        id: pack
+        if: needs.gate.outputs.passed != 'true' && vars.CI_RUNNER == ''
+        run: echo "packed=true" >> "$GITHUB_OUTPUT"
+      # last, so that a doctest that fails does not keep the other tests from running
+      - name: Run the doctests
+        if: needs.gate.outputs.passed != 'true' && vars.CI_RUNNER == ''
+        run: cargo xtask tests --doc
+      - name: Run the tests on this machine
+        if: needs.gate.outputs.passed != 'true' && vars.CI_RUNNER != ''
+        run: cargo xtask tests # nextest, then the doctests
       - name: Build the tests without running them (the same tree passed)
         if: needs.gate.outputs.passed == 'true'
         env:
@@ -190,9 +271,83 @@ jobs:
         if: success() && github.ref == 'refs/heads/main' && vars.CI_RUNNER == ''
         run: cargo xtask warm-target seal --target target
 
+  tests-shard:
+    name: tests (${{ matrix.shard }}/4)
+    needs: tests-build
+    if: ${{ !cancelled() && needs.tests-build.outputs.packed == 'true' }}
+    runs-on: blacksmith-16vcpu-ubuntu-2404 # four of 32 end 1.4 minutes sooner, for 790 core-minutes more a run
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false # one run names every failure
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7 # tests read the source tree
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-nextest@0.9.150
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tests-programs
+          path: ${{ runner.temp }}
+      - name: Unpack the test programs
+        run: |
+          tar xf "$RUNNER_TEMP/programs.tar.zst"
+          mkdir -p target/tmp # cargo makes it when it builds, and some tests write there
+      - name: Run a quarter of the tests
+        run: cargo nextest run --profile shard --binaries-metadata target/ci-tests.json --partition slice:${{ matrix.shard }}/4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }} # after a failed test too
+        with:
+          name: tests-ran-${{ matrix.shard }}
+          path: target/nextest/shard/junit.xml
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  # The required check. It is skipped only where `tests-build` is (a light lane, a twin, lint failed), and it reports in a cancelled
+  # run too: a skipped check would count as passed. `gate` reads the step "Run the tests" of an earlier run: it is there and
+  # passed only when the tests ran.
+  tests:
+    needs: [gate, tests-build, tests-shard]
+    if: ${{ always() && needs.tests-build.result != 'skipped' }}
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 10
+    env:
+      BUILD: ${{ needs.tests-build.result }}
+      SHARDS: ${{ needs.tests-shard.result }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+      # a file that is missing is told by the check below
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.gate.outputs.passed != 'true' && vars.CI_RUNNER == ''
+        continue-on-error: true
+        with:
+          name: tests-names
+          path: tests-names
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.gate.outputs.passed != 'true' && vars.CI_RUNNER == ''
+        continue-on-error: true
+        with:
+          pattern: tests-ran-*
+          path: tests-ran
+      - name: Run the tests
+        if: needs.gate.outputs.passed != 'true'
+        env:
+          ONE_MACHINE: ${{ vars.CI_RUNNER }}
+        run: |
+          if [ -n "$ONE_MACHINE" ]; then echo "tests-build ran the tests: $BUILD"; [ "$BUILD" = success ]; exit; fi
+          python3 .github/scripts/ci_tests.py check "$BUILD" "$SHARDS" tests-names/names.txt tests-ran | tee check.txt
+          code=${PIPESTATUS[0]}; cat check.txt >> "$GITHUB_STEP_SUMMARY"; exit "$code"
+      - name: The same tree passed, so the tests were only built
+        if: needs.gate.outputs.passed == 'true'
+        run: '[ "$BUILD" = success ]'
+
   xplat:
-    needs: [gate, lint]
-    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.passed != 'true' && needs.gate.outputs.light != 'true' }}
+    needs: [gate, lint, once]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.once.outputs.twin != 'true' && needs.gate.outputs.passed != 'true' && needs.gate.outputs.light != 'true' }}
     name: xplat (${{ matrix.name }})
     runs-on: ${{ vars.CI_RUNNER && matrix.github || matrix.os }} # `github`: the runner of a fork without Blacksmith
     strategy:
@@ -227,8 +382,8 @@ jobs:
         run: cargo nextest run --target ${{ matrix.target }} -p scx-epoch --lib
 
   difftest:
-    needs: [gate, lint]
-    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.light != 'true' }}
+    needs: [gate, lint, once]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.once.outputs.twin != 'true' && needs.gate.outputs.light != 'true' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -282,8 +437,8 @@ jobs:
   # its wall alone, so parts on more runners would not shorten it (docs/02-testing.md 8.2).
   # It mounts `difftest`'s build disk and never writes it.
   rig:
-    needs: [gate, lint]
-    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.passed != 'true' && needs.gate.outputs.light != 'true' }}
+    needs: [gate, lint, once]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.once.outputs.twin != 'true' && needs.gate.outputs.passed != 'true' && needs.gate.outputs.light != 'true' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -380,8 +535,8 @@ jobs:
   # without those marked `runs full` (ci_lane.py). The records of the runs keep the two apart.
   lab:
     name: ${{ startsWith(needs.gate.outputs.points, 'regular') && 'lab (regular)' || 'lab' }}
-    needs: [gate, lint]
-    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.lab != 'false' }}
+    needs: [gate, lint, once]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.once.outputs.twin != 'true' && needs.gate.outputs.lab != 'false' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 90 || 45 }}
     steps:
@@ -427,8 +582,8 @@ jobs:
   # the lab job, so the lab's own build never needs the pin; on the gates and where the changed
   # paths reach it (`pin` of the lane step), never on main or in a light lane.
   lab-pin:
-    needs: [gate, lint]
-    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.pin != 'false' }}
+    needs: [gate, lint, once]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.once.outputs.twin != 'true' && needs.gate.outputs.pin != 'false' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -451,8 +606,8 @@ jobs:
   # (cargo reads its manifests even with the feature off), the browser build links the pin into
   # its worker, and the build without it (`--no-default-features`) is checked too.
   lab-view:
-    needs: [gate, lint]
-    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.view != 'false' }}
+    needs: [gate, lint, once]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.once.outputs.twin != 'true' && needs.gate.outputs.view != 'false' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 90 || 30 }}
     steps:

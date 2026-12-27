@@ -62,3 +62,9 @@ priority = 80
 [[profile.default.overrides]]
 filter = 'package(scx-make) & (test(/^rechart::singular_subdivision_/) | test(=rechart::dissolved_cube_sheets_take_exact_pole_charts_and_close) | test(=rechart::sculpted_subdivision_sheets_keep_their_rim_and_sew_as_the_pins))'
 priority = 70
+
+# CI's four machines of `tests` (docs/02-testing.md 8a, "Four machines"): the default profile, whose settings and
+# overrides it takes over, and a file that names every test that ran, for the count check (.github/scripts/ci_tests.py).
+[profile.shard.junit]
+path = "junit.xml"
+store-failure-output = false

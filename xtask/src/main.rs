@@ -45,6 +45,8 @@
 //!   back to `cargo test` with a warning.
 //! - `tests --no-run`: build every test binary of the selection and run none (CI, when the same tree
 //!   already passed; it keeps the build disks current).
+//! - `tests --list FILE`: build them and write the list `cargo nextest run --binaries-metadata` takes to FILE;
+//!   `tests --doc`: the doctests alone. CI's `tests-build` uses both (docs/02-testing.md 8a, "Four machines").
 //! - `lint` and `tests [crate ... | --except crate ...]`: the two halves of `fast`, which CI runs
 //!   as separate jobs (`tests` shards by crate; `--except` takes the rest, with xtask's
 //!   tests, so named shards and one `--except` shard together run all of `fast`).
@@ -147,7 +149,7 @@ fn main() -> ExitCode {
         Some("parity-table") => parity::run(&root, args.get(1..).unwrap_or(&[])),
         Some("warm-target") => warm_target::run(&root, args.get(1..).unwrap_or(&[])),
         Some("test-list") => test_programs::run(&root, args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <layers | headers | pin | link-pin [dir] | sync-pin-cases [--pin dir] [--check] | sync-sc-calls <dir | --check> | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | lint-static | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | located | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
+        _ => Err("usage: cargo xtask <layers | headers | pin | link-pin [dir] | sync-pin-cases [--pin dir] [--check] | sync-sc-calls <dir | --check> | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | lint-static | diff [--changed-since rev] | tests [--no-run | --list FILE | --doc] [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | located | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
     };
     match result {
         Ok(msg) => {
@@ -1766,9 +1768,7 @@ fn static_checks(root: &Path) -> Result<(), String> {
 /// (the CI shards) adds them only when `crates` is `--except ...`, so the shards together run
 /// exactly what `fast` runs.
 fn tests(root: &Path, args: &[String], extras: bool) -> Result<String, String> {
-    // `--no-run` builds every test binary and runs none (CI keeps its build disks current with it).
-    let no_run = args.iter().any(|a| a == "--no-run");
-    let crates: Vec<String> = args.iter().filter(|a| *a != "--no-run").cloned().collect();
+    let (part, crates) = tests_part(args)?;
     let crates = crates.as_slice();
     let all = || -> Result<Vec<String>, String> {
         Ok(layer_roles(root)?
@@ -1797,9 +1797,9 @@ fn tests(root: &Path, args: &[String], extras: bool) -> Result<String, String> {
         }
     }
     if nextest_available(root) {
-        tests_nextest(root, &libs, extras, no_run)?;
-    } else if no_run {
-        return Err("tests --no-run needs cargo-nextest".to_string());
+        tests_nextest(root, &libs, extras, &part)?;
+    } else if part != TestsPart::All {
+        return Err("tests --no-run, --list and --doc need cargo-nextest".to_string());
     } else {
         println!("{NO_NEXTEST}");
         tests_cargo(root, &libs, extras)?;
@@ -1884,6 +1884,44 @@ fn build_key(manifest: &str) -> Vec<String> {
     key
 }
 
+/// What `tests` does of its work. CI's job `tests` does it in parts (docs/02-testing.md 8a, "Four machines").
+#[derive(Debug, PartialEq)]
+enum TestsPart {
+    /// Build and run every test, then the doctests.
+    All,
+    /// `--no-run`: build every test binary and run none (CI keeps its build disks current with it).
+    Build,
+    /// `--list FILE`: build them and write the merged list `nextest --binaries-metadata` takes to FILE.
+    List(PathBuf),
+    /// `--doc`: the doctests alone.
+    Docs,
+}
+
+/// The part named in the arguments of `tests`, and the arguments that are left (the crates).
+fn tests_part(args: &[String]) -> Result<(TestsPart, Vec<String>), String> {
+    let mut part = None;
+    let mut rest = Vec::new();
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        let named = match a.as_str() {
+            "--no-run" => TestsPart::Build,
+            "--doc" => TestsPart::Docs,
+            "--list" => match args.next() {
+                Some(file) if !file.starts_with("--") => TestsPart::List(PathBuf::from(file)),
+                _ => return Err("tests: --list needs a file".to_string()),
+            },
+            _ => {
+                rest.push(a.clone());
+                continue;
+            }
+        };
+        if part.replace(named).is_some() {
+            return Err("tests: --no-run, --list and --doc exclude each other".to_string());
+        }
+    }
+    Ok((part.unwrap_or(TestsPart::All), rest))
+}
+
 /// One cargo build of tests: the packages it selects and its target selection.
 struct Build {
     packages: Vec<String>,
@@ -1897,8 +1935,13 @@ struct Build {
 /// --binaries-metadata` runs every test of every build in one pool of `NEXTEST_TEST_THREADS`
 /// (default: the cores), so a long single-threaded test never leaves the rest of the machine idle
 /// and no two pools oversubscribe it. The doctests, which nextest does not run, follow as one
-/// `cargo test --doc` per build.
-fn tests_nextest(root: &Path, libs: &[String], extras: bool, no_run: bool) -> Result<(), String> {
+/// `cargo test --doc` per build. `part` says which of these steps to take.
+fn tests_nextest(
+    root: &Path,
+    libs: &[String],
+    extras: bool,
+    part: &TestsPart,
+) -> Result<(), String> {
     use std::collections::BTreeMap;
     let mut by_features: BTreeMap<Vec<String>, Vec<String>> = BTreeMap::new();
     for lib in libs {
@@ -1926,6 +1969,14 @@ fn tests_nextest(root: &Path, libs: &[String], extras: bool, no_run: bool) -> Re
                 targets: vec!["--tests"],
             }),
         }
+    }
+    if *part == TestsPart::Docs {
+        let failed = doctests(root, libs, &builds);
+        return if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        };
     }
     let cargo_bin = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let mut merged: Option<json::Value> = None;
@@ -1959,13 +2010,17 @@ fn tests_nextest(root: &Path, libs: &[String], extras: bool, no_run: bool) -> Re
             None => merged = Some(list),
         }
     }
-    if no_run {
+    if *part == TestsPart::Build {
         // listing built every test binary: nothing more to do
         return Ok(());
     }
     let Some(merged) = merged else {
         return Ok(());
     };
+    if let TestsPart::List(file) = part {
+        return fs::write(root.join(file), merged.write())
+            .map_err(|e| format!("{}: {e}", file.display()));
+    }
     let target = match merged
         .get("rust-build-meta")
         .and_then(|m| m.get("target-directory"))
@@ -1980,8 +2035,18 @@ fn tests_nextest(root: &Path, libs: &[String], extras: bool, no_run: bool) -> Re
     let run = cargo(root, &["nextest", "run", "--binaries-metadata", &list_arg]);
     let _ = fs::remove_file(&list);
     let mut failed: Vec<String> = run.err().into_iter().collect();
-    // The doctests: one `cargo test --doc` per build (the same features), each over all cores.
-    for b in &builds {
+    failed.extend(doctests(root, libs, &builds));
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("; "))
+    }
+}
+
+/// The doctests: one `cargo test --doc` per build (the same features), each over all cores. Returns what failed.
+fn doctests(root: &Path, libs: &[String], builds: &[Build]) -> Vec<String> {
+    let mut failed = Vec::new();
+    for b in builds {
         let docs: Vec<&String> = b
             .packages
             .iter()
@@ -1999,11 +2064,7 @@ fn tests_nextest(root: &Path, libs: &[String], extras: bool, no_run: bool) -> Re
             failed.push(e);
         }
     }
-    if failed.is_empty() {
-        Ok(())
-    } else {
-        Err(failed.join("; "))
-    }
+    failed
 }
 
 /// The tests of `libs` under `cargo test`, when nextest is missing: each crate keeps its own `-p`
@@ -2088,6 +2149,30 @@ mod tests {
         assert_eq!(lint_jobs(Some("999")), most);
         for not_a_number in ["", "-1", "two"] {
             assert_eq!(lint_jobs(Some(not_a_number)), most);
+        }
+    }
+
+    #[test]
+    fn the_parts_of_tests_exclude_each_other() {
+        let of = |a: &[&str]| tests_part(&a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
+        let crates = |c: &[&str]| c.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        assert_eq!(of(&[]), Ok((TestsPart::All, vec![])));
+        assert_eq!(
+            of(&["--except", "a", "--no-run"]),
+            Ok((TestsPart::Build, crates(&["--except", "a"])))
+        );
+        assert_eq!(
+            of(&["--list", "f", "a"]),
+            Ok((TestsPart::List(PathBuf::from("f")), crates(&["a"])))
+        );
+        assert_eq!(of(&["--doc"]), Ok((TestsPart::Docs, vec![])));
+        for bad in [
+            &["--list"][..],
+            &["--list", "--doc"],
+            &["--doc", "--no-run"],
+            &["--doc", "--doc"],
+        ] {
+            assert!(of(bad).is_err(), "{bad:?}");
         }
     }
 
