@@ -592,6 +592,51 @@ pub(super) fn paired(
     Ok(None)
 }
 
+// Opposite square ends of one convex bar bound separate intervals
+// along each ruling. A sloping cut on one end can take a chord from
+// it, or give one back. Use the same event test as for a single end.
+// perf: a plain pair of ends reads their incident faces only.
+pub(super) fn clipped_end(
+    b: &Brep,
+    id: FaceId,
+    d: f64,
+    moved: Option<&Surface>,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<bool> {
+    let face = b.face(id)?;
+    let (p, n) = crate::thin::outward_plane(face)?;
+    let eps = 64. * f64::EPSILON;
+    let mut bar = false;
+    let mut clipped = false;
+    for u in face.uses() {
+        tick()?;
+        let f = b.face(u.edge().fins().find(|f| f.face != id)?.face)?;
+        match f.surface() {
+            Surface::Cylinder(c) if c.frame().z().as_vec().cross(n).length() <= eps => bar = true,
+            Surface::Plane(plane) => clipped |= plane.frame().z().as_vec().dot(n).abs() > eps,
+            _ => return None,
+        }
+    }
+    if !bar || !clipped {
+        return None;
+    }
+    let to = match moved {
+        Some(Surface::Plane(plane)) => {
+            let z = plane.frame().z().as_vec();
+            if z.cross(n).length() > eps {
+                return None;
+            }
+            (plane.frame().origin(), if z.dot(n) > 0. { z } else { -z })
+        }
+        Some(_) => return None,
+        None => (p + n * d, n),
+    };
+    Some(matches!(
+        flat::event(b, id, (p, n), to, d, None, tick)?,
+        flat::Event::Lift(_) | flat::Event::Clear(..) | flat::Event::Inward
+    ))
+}
+
 /// An inward plane can run into a new rim on a neighbouring wall.
 /// Extending only the old rails would then leave a self-crossing
 /// loop. Split only if the moving face supports the whole cap and

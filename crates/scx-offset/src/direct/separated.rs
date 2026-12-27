@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Two inward strokes, one of which opens a round recess onto a wall.
+//! Two disjoint strokes, at least one of which needs a new section.
 use super::{Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface, end};
 use crate::thin::outward_plane;
 use scx_brep::{EdgeShape, FaceSide};
@@ -72,40 +72,49 @@ pub(super) fn pair(
     };
     let (d, h) = (left.mm(), right.mm());
     let zone = body.resolution().zone().mm();
-    // The sum of the two inward clearances is affine, so it is least at
+    let inward = d < -zone && h < -zone;
+    let opposed = n.dot(m) < 0. && n.cross(m).length() <= 64. * f64::EPSILON;
+    if !(inward || (opposed && d > zone && h > zone)) {
+        return Ok(None);
+    }
+    // The sum of the two clearances is affine, so it is least at
     // a corner of a box that holds the whole body. Positive there, the
-    // removed regions cannot touch. Each plane given may stand two zones
+    // strokes cannot touch. Test at the closer pair of levels.
+    // Each plane given may stand two zones
     // off its level (`parallel_target`: one along it, one by its tilt),
     // and each clearance is read at the planes' and the box's coordinates.
-    let separated = d < -zone
-        && h < -zone
-        && body.bounding_box().is_some_and(|bounds| {
-            let far = |x: Point3| x.x.abs().max(x.y.abs()).max(x.z.abs());
-            bounds.corners().into_iter().all(|x| {
-                let size = far(x) + far(p) + far(q) + d.abs() + h.abs();
-                let slack = 4. * zone + 2. * rounding_of_copies(size).mm();
-                (p - x).dot(n) + d + (q - x).dot(m) + h > slack
-            })
-        });
+    let separated = body.bounding_box().is_some_and(|bounds| {
+        let far = |x: Point3| x.x.abs().max(x.y.abs()).max(x.z.abs());
+        bounds.corners().into_iter().all(|x| {
+            let size = far(x) + far(p) + far(q) + d.abs() + h.abs();
+            let slack = 4. * zone + 2. * rounding_of_copies(size).mm();
+            (p - x).dot(n) + d.min(0.) + (q - x).dot(m) + h.min(0.) > slack
+        })
+    });
     if !separated {
         return Ok(None);
     }
     let mut budget = cx.budget();
     let mut order = [(*a, d), (*b, h)];
     order.sort_by_key(|&(id, _)| id);
+    let target = |id| match request {
+        Request::Supports(with) => with.iter().find(|(f, _)| *f == id),
+        Request::Motion(_) => None,
+    };
     let mut first = None;
     for (id, by) in order {
-        if end::scan(cx, &mut budget, |tick| opens(body, id, by, tick))? == Some(true) {
+        if (inward && end::scan(cx, &mut budget, |tick| opens(body, id, by, tick))? == Some(true))
+            || (opposed
+                && end::scan(cx, &mut budget, |tick| {
+                    end::clipped_end(body, id, by, target(id).map(|(_, s)| s), tick)
+                })? == Some(true))
+        {
             first = Some(id);
             break;
         }
     }
     let Some(id) = first else { return Ok(None) };
     let other = if id == *a { *b } else { *a };
-    let target = |id| match request {
-        Request::Supports(with) => with.iter().find(|(f, _)| *f == id),
-        Request::Motion(_) => None,
-    };
     let selected = target(id);
     let ask = selected.map_or(request, |at| Request::Supports(std::slice::from_ref(at)));
     let Some(cut) = cx.metered(&mut budget, |cx| {
@@ -126,5 +135,7 @@ pub(super) fn pair(
         .as_ref()
         .map_or(request, |s| Request::Supports(std::slice::from_ref(s)));
     let rest = cx.metered(&mut budget, |cx| super::bare(&cut.body, &kept, ask, cx))?;
-    Ok(Some(cut.then(rest)))
+    let mut made = cut.then(rest);
+    made.report.work = budget.used();
+    Ok(Some(made))
 }

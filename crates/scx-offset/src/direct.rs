@@ -1332,7 +1332,7 @@ fn without_corners(
             return Ok(include(own(made), prior));
         }
     }
-    // A pair with a face moved out; the next takes only pairs moved in.
+    // A side and an end moving together, before disjoint strokes.
     if let [a, b] = faces {
         let prior = remaining.used();
         if let Some(made) = cx.metered(remaining, |cx| end::paired(body, [*a, *b], request, cx))? {
@@ -1340,7 +1340,7 @@ fn without_corners(
         }
     }
     if faces.len() == 2 {
-        // perf: read for every pair of planes moved in. On a plain block
+        // perf: read for inward planes and opposite ends. On a plain block
         // 0.6% of the edit, where a recess stays clear 0.2%.
         let prior = remaining.used();
         if let Some(made) = cx.metered(remaining, |cx| separated::pair(body, faces, request, cx))? {
