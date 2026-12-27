@@ -333,7 +333,7 @@ fn an_arc_runs_on_to_ends_past_its_own() {
 #[test]
 fn an_arc_starting_many_turns_on_is_cut_the_same() {
     let at = |t: f64| p(fmath::cos(t), fmath::sin(t));
-    for start in [1e8, -1e8, 1000.0 * TAU] {
+    for start in [1e8, -1e8, 1000.0 * TAU, 33_554_432.0] {
         for sweep in [2.0, -2.0] {
             let arc = ArcOf {
                 circle: circle(O, 1.0),
@@ -367,4 +367,52 @@ fn a_whole_circle_cut_at_its_own_start_is_that_piece() {
             }
         }
     }
+}
+
+/// A whole circle that starts many turns on is cut at its own start and end too.
+#[test]
+fn a_whole_circle_starting_many_turns_on_is_cut_at_its_start() {
+    let at = |t: f64| p(fmath::cos(t), fmath::sin(t));
+    for start in [33_554_432.0, -33_554_432.0, 1e8] {
+        for way in [1.0, -1.0] {
+            let arc = ArcOf {
+                circle: circle(O, 1.0),
+                start,
+                sweep: way * TAU,
+            };
+            let mid = at(start + way);
+            let first = arc_between(arc, at(start), mid).expect("the piece from the start");
+            assert!((first.sweep - way).abs() < 1e-7, "{first:?}");
+            let last = arc_between(arc, mid, at(start)).expect("the piece up to the end");
+            assert!((last.sweep - way * (TAU - 1.0)).abs() < 1e-7, "{last:?}");
+        }
+    }
+}
+
+/// A cut from the arc's own end back to a point on it is reversed, though the end's angle rounds
+/// past the arc's; a cut up to that end is kept.
+#[test]
+fn a_cut_from_the_arcs_own_end_is_reversed() {
+    let arc = ArcOf {
+        circle: circle(O, 1.0),
+        start: PI / 6.0,
+        sweep: 4.0 * PI / 3.0,
+    };
+    let (end, on) = (p(0.0, -1.0), p(-1.0, 0.0));
+    assert_eq!(arc_between(arc, end, on), None);
+    let cut = arc_between(arc, on, end).expect("the piece up to the end");
+    assert!((cut.sweep - PI / 2.0).abs() < 1e-12, "{cut:?}");
+}
+
+/// An arc just short of a whole circle keeps its start and its end apart.
+#[test]
+fn an_arc_just_short_of_a_circle_is_not_a_circle() {
+    let arc = |short: f64| ArcOf {
+        circle: circle(O, 1.0),
+        start: 0.0,
+        sweep: TAU - short,
+    };
+    let top = p(0.0, 1.0);
+    assert_eq!(arc_between(arc(2e-10), p(1.0, -8e-10), top), None);
+    assert_eq!(arc_between(arc(8e-10), top, p(1.0, 8e-10)), None);
 }

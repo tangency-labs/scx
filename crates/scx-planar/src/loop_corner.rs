@@ -265,9 +265,11 @@ pub fn arc_between(arc: ArcOf, a: Point2, b: Point2) -> Option<ArcOf> {
     // whole turns go first, for a large one not to round the angles away.
     let whole = arc.sweep.abs();
     let from = arc.start.rem_euclid(TAU);
+    // what an angle on the circle is off by: a few roundings, and the start's own for its turns
+    let rounding = 1e-14 + f64::EPSILON * arc.start.abs();
     let ahead = |angle: f64| ((angle - from) * arc.sweep.signum()).rem_euclid(TAU);
     let past = |off: f64, end: f64| {
-        if off <= whole {
+        if off <= whole + rounding {
             off
         } else {
             let beyond = off - end;
@@ -276,11 +278,13 @@ pub fn arc_between(arc: ArcOf, a: Point2, b: Point2) -> Option<ArcOf> {
     };
     // On a whole circle the start and the end are one place, which a rounding puts on either side.
     let (mut first, mut last) = (ahead(start), ahead(end));
-    if first >= TAU - LEAST_SWEEP {
-        first -= TAU;
-    }
-    if last <= LEAST_SWEEP && whole >= TAU - LEAST_SWEEP {
-        last += TAU;
+    if whole >= TAU - 1e-14 {
+        if first >= TAU - rounding {
+            first -= TAU;
+        }
+        if last <= rounding {
+            last += TAU;
+        }
     }
     // Points that passed each other run the other way: their sweep is the rest of the circle.
     let along = past(last, whole) - past(first, 0.0);
