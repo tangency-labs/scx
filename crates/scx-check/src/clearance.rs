@@ -22,6 +22,7 @@
 
 use std::collections::BTreeMap;
 
+use scx_algo::point_grid::PointGrid;
 use scx_brep::{Brep, Edge, EdgeShape, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -50,7 +51,7 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found
     let n = items.len() as u64;
     let mut starved = budget.remaining() < n || budget.charge(n).is_err();
     let widest = items.iter().map(|it| it.2).fold(0.0, f64::max);
-    let grid = Grid::new(items.iter().map(|it| it.1), widest);
+    let grid = PointGrid::new(items.iter().map(|it| it.1), widest);
     let mut out = Found::default();
     for (i, &(a, p, ra)) in items.iter().enumerate() {
         if i % 1024 == 0 {
@@ -483,82 +484,6 @@ fn line_below(p: Point3, l: &scx_curve::Line) -> f64 {
     } else {
         0.0
     }
-}
-
-/// Points binned in cubes of side twice a reach, by index.
-struct Grid {
-    side: f64,
-    /// `None`: one cube holds every point.
-    cells: Option<BTreeMap<[i64; 3], Vec<usize>>>,
-    all: Vec<usize>,
-}
-
-/// Past this many sides a coordinate's quotient is no longer an exact integer's neighbour.
-const EXACT: f64 = 4_503_599_627_370_496.0;
-
-impl Grid {
-    fn new(points: impl Iterator<Item = Point3>, reach: f64) -> Self {
-        let side = 2.0 * reach;
-        let points: Vec<Point3> = points.collect();
-        let all: Vec<usize> = (0..points.len()).collect();
-        let mut cells: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
-        for (i, &p) in points.iter().enumerate() {
-            let Some(key) = cell(p, side) else {
-                return Self {
-                    side,
-                    cells: None,
-                    all,
-                };
-            };
-            cells.entry(key).or_default().push(i);
-        }
-        Self {
-            side,
-            cells: Some(cells),
-            all,
-        }
-    }
-
-    /// The indices in the cube of `p` and its 26 neighbours: every point within the reach.
-    fn near(&self, p: Point3) -> impl Iterator<Item = usize> + '_ {
-        let (keys, all): (Vec<[i64; 3]>, &[usize]) = match (&self.cells, cell(p, self.side)) {
-            (Some(_), Some([x, y, z])) => {
-                let mut keys = Vec::with_capacity(27);
-                for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        for dz in -1..=1 {
-                            keys.push([x + dx, y + dy, z + dz]);
-                        }
-                    }
-                }
-                (keys, &[])
-            }
-            _ => (Vec::new(), &self.all),
-        };
-        let cells = self.cells.as_ref();
-        all.iter().copied().chain(
-            keys.into_iter()
-                .filter_map(move |k| cells.and_then(|c| c.get(&k)))
-                .flatten()
-                .copied(),
-        )
-    }
-}
-
-/// The cube of `p`; `None` past [`EXACT`] sides or for a zero side.
-fn cell(p: Point3, side: f64) -> Option<[i64; 3]> {
-    if side <= 0.0 || !side.is_finite() {
-        return None;
-    }
-    let k = |c: f64| {
-        let q = (c / side).floor();
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "within 2^52, checked just before"
-        )]
-        (q.is_finite() && q.abs() < EXACT).then_some(q as i64)
-    };
-    Some([k(p.x)?, k(p.y)?, k(p.z)?])
 }
 
 /// The enclosed distance between two stored points; `None` when it overflows.

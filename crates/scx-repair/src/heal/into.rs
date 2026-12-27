@@ -36,7 +36,7 @@ use scx_num::cert::{Basis, Recorded};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 
-use super::{Cluster, Grid, State, cluster, distance, enclosed_distance, reach, root};
+use super::{Cluster, PointGrid, State, cluster, distance, enclosed_distance, reach, root};
 use crate::error::{HealCause, RepairCause, RepairError};
 
 /// `body` with each edge that lies wholly within a vertex accuracy of `other` squeezed into
@@ -78,7 +78,7 @@ pub fn squeezed_into(
     budget
         .charge((balls.len() + body.edges().len()) as u64)
         .map_err(|_| RepairError::Exhausted { item: 0, work: 0 })?;
-    let grid = Grid::new(balls.iter().map(|b| b.0), widest);
+    let grid = PointGrid::new(balls.iter().map(|b| b.0), widest);
     // Each held edge with the least reach of a ball holding it.
     let mut held: BTreeMap<scx_brep::EdgeId, f64> = BTreeMap::new();
     for e in body.edges() {
