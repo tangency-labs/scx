@@ -1303,16 +1303,35 @@ impl Series {
     }
 }
 
-/// `[c, a, b]` with `p(t) = c + a cos t + b sin t`, each enclosed from `p` at `0`, `pi`
-/// and `pi/2` (for a circle or ellipse, whose formula is that).
-fn trig_parts<const N: usize>(p: impl Fn(Ivl) -> [Ivl; N]) -> [[Ivl; N]; 3] {
-    use core::f64::consts::{FRAC_PI_2, PI};
-    let pi = Ivl::new(PI, round_up(PI));
-    let half = Ivl::new(FRAC_PI_2, round_up(FRAC_PI_2));
-    let (p0, pp, ph) = (p(Ivl::from(0.0)), p(pi), p(half));
-    let h = Ivl::from(0.5);
-    let c = each(p0, pp, |a, b| h * (a + b));
-    [c, each(p0, c, |a, b| a - b), each(ph, c, |a, b| a - b)]
+/// Enclose the stored centre and axes directly. Reconstructing the centre
+/// from opposite points widens its enclosure with the major radius, even
+/// for a short arc beside the minor axis.
+fn conic_parts(curve: &Curve) -> Option<[[Ivl; 3]; 3]> {
+    let (frame, a, b, sense) = match curve {
+        Curve::Circle(c) => (c.frame(), c.radius(), c.radius(), c.sense()),
+        Curve::Ellipse(c) => (c.frame(), c.semi_x(), c.semi_y(), c.sense()),
+        _ => return None,
+    };
+    let (r, s) = (Ivl::from(a.mm()), Ivl::from(b.mm() * sense.sign()));
+    Some([
+        vec3(frame.origin().to_vec()),
+        vec3(*frame.x()).map(|x| r * x),
+        vec3(*frame.y()).map(|y| s * y),
+    ])
+}
+
+/// The same basis for a conic in a plane's parameter space.
+fn planar_conic(curve: &Curve2) -> Option<[Series; 2]> {
+    let (frame, a, b, sense) = match curve {
+        Curve2::Circle(c) => (c.frame(), c.radius(), c.radius(), c.sense()),
+        Curve2::Ellipse(c) => (c.frame(), c.semi_x(), c.semi_y(), c.sense()),
+        _ => return None,
+    };
+    let (o, x, y) = (frame.origin(), frame.x(), frame.y());
+    let (r, s) = (Ivl::from(a.mm()), Ivl::from(b.mm() * sense.sign()));
+    let at =
+        |c: f64, u: f64, v: f64| Series::trig(Ivl::from(c), r * Ivl::from(u), s * Ivl::from(v));
+    Some([at(o.x, x.x, y.x), at(o.y, x.y, y.y)])
 }
 
 /// `f` of `a` and `b` coordinate by coordinate.
@@ -1322,20 +1341,6 @@ fn each<const N: usize>(a: [Ivl; N], b: [Ivl; N], f: impl Fn(Ivl, Ivl) -> Ivl) -
         *o = f(*o, y);
     }
     out
-}
-
-/// The edge's curve as series in its parameter, one per world coordinate: a circle or
-/// ellipse only.
-fn conic_series(curve: &Curve) -> Option<[Series; 3]> {
-    if !matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)) {
-        return None;
-    }
-    let [c, a, b] = trig_parts(|t| ivl3(curve.point_over(t)));
-    Some([
-        Series::trig(c[0], a[0], b[0]),
-        Series::trig(c[1], a[1], b[1]),
-        Series::trig(c[2], a[2], b[2]),
-    ])
 }
 
 /// Where a kind's distance is measured from: a centre or an origin, and the line along the frame's
@@ -1470,11 +1475,7 @@ impl<'a> Source<'a> {
                 let (p0, p1) = (at(Ivl::from(0.0)), at(Ivl::from(1.0)));
                 Some((false, [sub3(p0, o), sub3(p1, p0), [Ivl::from(0.0); 3]]))
             }
-            Curve::Circle(_) | Curve::Ellipse(_) => {
-                let [c, a, b] = trig_parts(at);
-                Some((true, [sub3(c, o), a, b]))
-            }
-            _ => None,
+            _ => conic_parts(curve).map(|[c, a, b]| (true, [sub3(c, o), a, b])),
         };
         let Some((trig, [c, a, b])) = coeffs else {
             return Self::Jet { curve, about };
@@ -3188,19 +3189,17 @@ impl Lift {
 
     /// The lift of `pcurve` on `surface` against `curve` over `range`, where it has one.
     fn new(surface: &Surface, pcurve: &Curve2, curve: &Curve, range: (f64, f64)) -> Option<Self> {
-        let c = conic_series(curve)?;
+        let [k, a, b] = conic_parts(curve)?;
+        let c = [
+            Series::trig(k[0], a[0], b[0]),
+            Series::trig(k[1], a[1], b[1]),
+            Series::trig(k[2], a[2], b[2]),
+        ];
         let zero = Ivl::from(0.0);
         let konst = |k: Ivl| Series::trig(k, zero, zero);
-        if let (Surface::Plane(p), Curve2::Circle(_) | Curve2::Ellipse(_)) = (surface, pcurve) {
+        if let Surface::Plane(p) = surface {
             // `S = O + u X + v Y`, exact: no pad.
-            let [k, a, b] = trig_parts(|t| {
-                let q = pcurve.point_over(t);
-                [q.x, q.y]
-            });
-            let (u, v) = (
-                Series::trig(k[0], a[0], b[0]),
-                Series::trig(k[1], a[1], b[1]),
-            );
+            let [u, v] = planar_conic(pcurve)?;
             let f = p.frame();
             let (o, x, y) = (f.origin(), vec3(*f.x()), vec3(*f.y()));
             let o = [o.x, o.y, o.z];

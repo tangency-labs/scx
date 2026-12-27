@@ -122,3 +122,55 @@ fn an_ellipse_too_wide_is_off_by_what_it_is_too_wide() {
     let gap = wave_gap(&wall, &wave, &wide).unwrap();
     assert!(gap.mm() >= 0.01 - 1e-14 && gap.mm() <= 0.010_1, "{gap:?}");
 }
+
+/// Only a fraction of a nanoradian of a very long ellipse is used.
+/// Its long axis lies almost along the ruling of the cylinder.
+#[test]
+fn the_lift_of_a_short_arc_resolves_the_allowance_in_both_directions() {
+    use scx_curve::{AngleWave2, Ellipse2};
+    use scx_num::{
+        frame::Frame2,
+        vector2d::{Point2, Vec2},
+    };
+
+    use scx_num::budget::{Budget, Stop};
+    use scx_surface::{Aim, NEAR, pcurve_edge_gap};
+    let wall = cylinder(Point3::ORIGIN, Vec3::Z, Vec3::X, 11., Sense::Forward);
+    let long = 5.1e9;
+    let x = Vec3::new(11. / long, 0., 1.);
+    let at = Frame::new(Point3::ORIGIN, x.cross(Vec3::Y), x).unwrap();
+    let t = -0.25 * TAU;
+    let span = Extent1d::new(t + 0.8e-10, t + 1.5e-10).unwrap();
+    let allowance = 1e-5;
+    let aim = Aim::Decide {
+        allowance,
+        width: NEAR * allowance,
+    };
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let c = Curve::Ellipse(Ellipse::new(at, mm(long), mm(11.), sense).unwrap());
+        for shift in [0., 2. * allowance] {
+            let wave = AngleWave2::new(wall.arcs(), 0., sense, shift, long, 0.).unwrap();
+            let flat = Frame2::new(Point2::new(shift, 0.), Vec2::new(1., 0.)).unwrap();
+            let uv = Ellipse2::new(flat, mm(long), mm(11.), sense).unwrap();
+            for (surface, pcurve) in [
+                (Surface::Cylinder(wall), Curve2::AngleWave(wave)),
+                (
+                    Surface::Plane(scx_surface::Plane::new(at)),
+                    Curve2::Ellipse(uv),
+                ),
+            ] {
+                let gap = pcurve_edge_gap(
+                    &surface,
+                    &pcurve,
+                    &c,
+                    &span,
+                    aim,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert_eq!(gap.exceeds(allowance), Some(shift > 0.), "{gap:?}");
+            }
+        }
+    }
+}
