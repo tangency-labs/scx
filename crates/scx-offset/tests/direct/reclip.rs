@@ -1,0 +1,229 @@
+// Written for solidcorex. Apache-2.0.
+//! A cap and a clipping plane meeting an arc bevel at its small end.
+use super::*;
+
+fn finish(b: &Brep, y: f64, z: f64, size: Size, section: Section, cx: &mut Cx<'_>) -> Brep {
+    let edges: Vec<_> = b
+        .edges()
+        .filter(|e| {
+            [e.start(), e.end()]
+                .iter()
+                .all(|v| (v.point().z - z).abs() < 1e-5 && v.point().y * y > 0.)
+                && matches!(
+                    e.shape(),
+                    scx_brep::EdgeShape::Curve {
+                        curve: scx_curve::Curve::Circle(_),
+                        ..
+                    }
+                )
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(edges.len(), 1);
+    scx_blend::blend(
+        b,
+        &[BlendAsk {
+            edges,
+            size,
+            section,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body
+}
+
+fn blank(left: f64, right: f64, cx: &mut Cx<'_>) -> Brep {
+    let drum = scx_make::cylinder(&frame(0., 0., 0.), mm(10.), mm(17.), cx)
+        .unwrap()
+        .body;
+    let block = scx_make::block(
+        &frame(-left, -11., -2.),
+        [mm(left + right), mm(22.), mm(22.)],
+        cx,
+    )
+    .unwrap()
+    .body;
+    scx_boolean::boolean(&drum, &block, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body
+}
+
+fn bottom(b: &Brep) -> FaceId {
+    b.faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(p)
+                if p.frame().origin().z.abs() < 1e-6 && p.frame().z().as_vec().z.abs() > 0.99)
+        })
+        .unwrap()
+        .id()
+}
+
+fn rounded(b: &Brep, cx: &mut Cx<'_>) -> Brep {
+    finish(b, 1., 0., Size::Radius(mm(0.15)), Section::Circle, cx)
+}
+
+fn bevel(b: &Brep, w: f64, cx: &mut Cx<'_>) -> Brep {
+    finish(
+        b,
+        -1.,
+        0.,
+        Size::Chamfer(scx_blend::Chamfer::Equal(mm(w))),
+        Section::Chord,
+        cx,
+    )
+}
+
+fn same(a: &Brep, b: &Brep, cx: &mut Cx<'_>) {
+    assert_eq!(a.faces().len(), b.faces().len());
+    assert_eq!(a.edges().len(), b.edges().len());
+    assert_eq!(a.vertices().len(), b.vertices().len());
+    for v in b.vertices() {
+        assert!(
+            a.vertices()
+                .any(|u| v.point().distance(u.point()) < a.resolution().zone().mm())
+        );
+    }
+    assert!((valid(a, cx) - valid(b, cx)).abs() < 1e-6);
+}
+
+#[test]
+fn the_small_parallel_can_lose_and_recover_one_or_both_ends() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for left in [8., 9.] {
+        let stock = blank(left, 9., cx);
+        let b = bevel(&rounded(&stock, cx), 0.5, cx);
+        let cap = bottom(&b);
+        let side = b.faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p)
+                    if (p.frame().origin().x - 9.).abs() < 1e-6 && p.frame().z().as_vec().x.abs() > 0.99)
+            })
+            .unwrap()
+            .id();
+        let cone = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap();
+        let round = b
+            .faces()
+            .find(|f| {
+                !matches!(
+                    f.surface(),
+                    Surface::Cone(_) | Surface::Plane(_) | Surface::Cylinder(_)
+                )
+            })
+            .unwrap()
+            .id();
+        for id in [side, cap] {
+            let d = 0.625;
+            let motion = Motion::Offset(mm(d));
+            let before = cx.scratch.charged();
+            let moved = direct::move_faces(&b, &[id], motion, cx).unwrap();
+            assert_eq!(moved.report.work, cx.scratch.charged() - before);
+            let prep = direct::prepare(&b, &[id], cx).unwrap();
+            let before = cx.scratch.charged();
+            let sample = prep.apply(motion, cx).unwrap();
+            assert_eq!(sample.report.work, cx.scratch.charged() - before);
+            assert_eq!(
+                scx_record::encode(&sample.body).unwrap(),
+                scx_record::encode(&moved.body).unwrap()
+            );
+            let mut short = PlainCx::with_budget(sample.report.work - 1);
+            assert!(prep.apply(motion, &mut short.cx(&doc)).is_err());
+            let tips = if id == cap && left == 9. { 2 } else { 1 };
+            assert_eq!(moved.body.faces().len(), 8 + tips);
+            let picked = moved.changes.faces.kept(id);
+            assert_eq!(picked.len(), 1);
+            assert_eq!(moved.changes.faces.kept(round).len(), 1);
+            let kept = moved.changes.faces.kept(cone.id());
+            let [new] = kept.as_slice() else {
+                panic!("lost the bevel")
+            };
+            assert!(scx_surface::same_surface(
+                cone.surface(),
+                moved.body.face(*new).unwrap().surface(),
+                &moved.body.bounding_box().unwrap(),
+                b.resolution()
+            ));
+            // On moving the side, clip the cylinder first. On moving the
+            // cap instead, the stationary cone needs a different setback.
+            let expected = if id == side {
+                let ready = blank(left, 9. + d, cx);
+                rounded(&bevel(&ready, 0.5, cx), cx)
+            } else {
+                let base = direct::move_faces(&stock, &[bottom(&stock)], Motion::Offset(mm(d)), cx)
+                    .unwrap()
+                    .body;
+                let ready = finish(&base, 1., -d, Size::Radius(mm(0.15)), Section::Circle, cx);
+                finish(
+                    &ready,
+                    -1.,
+                    -d,
+                    Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.5 + d))),
+                    Section::Chord,
+                    cx,
+                )
+            };
+            same(&moved.body, &expected, cx);
+            let text = scx_record::write_text(&moved.body).unwrap();
+            let saved = scx_record::read_text(&text, &doc, scx_record::Limits::default()).unwrap();
+            let back = direct::move_faces(&saved, &picked, Motion::Offset(mm(-d)), cx).unwrap();
+            same(&back.body, &b, cx);
+        }
+    }
+}
+
+#[test]
+fn the_stops_follow_the_part_far_from_the_origin() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = bevel(&blank(9., 9., cx), 0.5, cx);
+    let cap = bottom(&b);
+    let map = Affine::translation(Vec3::new(630_000., -220_500., 693_000.))
+        * Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.42).unwrap();
+    let place = |body: &Brep| {
+        let mut draft = body.edit();
+        draft.transform(&map, &doc).unwrap();
+        draft.finish(&doc).unwrap().0
+    };
+    let mut extend = |body: &Brep| {
+        direct::move_faces(body, &[cap], Motion::Offset(mm(0.625)), cx)
+            .unwrap()
+            .body
+    };
+    let expected = place(&extend(&b));
+    let actual = extend(&place(&b));
+    assert_eq!(actual.faces().len(), 9);
+    assert_eq!(actual.vertices().len(), expected.vertices().len());
+    for v in expected.vertices() {
+        assert!(
+            actual
+                .vertices()
+                .any(|u| v.point().distance(u.point()) < b.resolution().zone().mm())
+        );
+    }
+    valid(&actual, cx);
+}
+
+#[test]
+fn the_side_can_land_on_the_small_circle() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = bevel(&blank(8., 9., cx), 0.5, cx);
+    let side = b.faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(p)
+                if (p.frame().origin().x - 9.).abs() < 1e-6 && p.frame().z().as_vec().x.abs() > 0.99)
+        })
+        .unwrap()
+        .id();
+    let moved = direct::move_faces(&b, &[side], Motion::Offset(mm(0.5)), cx).unwrap();
+    let expected = bevel(&blank(8., 9.5, cx), 0.5, cx);
+    same(&moved.body, &expected, cx);
+}

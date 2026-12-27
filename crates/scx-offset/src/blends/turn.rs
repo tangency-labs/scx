@@ -11,6 +11,7 @@ use scx_local::{LocalError, Offsetting};
 
 mod end_bevel;
 pub(super) mod mixed;
+mod reclip;
 mod stop;
 pub(crate) use stop::a_round_stops;
 
@@ -433,6 +434,26 @@ fn swept_ends(body: &Brep, carried: &[Carried]) -> Vec<FaceId> {
 }
 
 impl Turn {
+    // The clipping plane can also miss the small parallel without
+    // initially having to take a round off its cap.
+    pub(crate) fn without(
+        body: &Brep,
+        cx: &mut Cx<'_>,
+        step: impl Fn(&Brep, &mut Cx<'_>) -> Result<Done<scx_local::Moved>, OffsetError>,
+    ) -> Result<Done<scx_local::Moved>, OffsetError> {
+        let mut budget = cx.budget();
+        match cx.metered(&mut budget, |cx| step(body, cx)) {
+            Ok(done) => Ok(done),
+            Err(error) => {
+                let spent = budget.used();
+                let mut done =
+                    cx.metered(&mut budget, |cx| reclip::retry(body, &[], error, cx, step))?;
+                done.report = done.report.plus_work(spent);
+                Ok(done)
+            }
+        }
+    }
+
     pub(crate) fn set_radius(&mut self, face: FaceId, radius: Length) -> Result<(), OffsetError> {
         let c = self
             .carried
@@ -450,7 +471,7 @@ impl Turn {
         &self,
         body: &Brep,
         cx: &mut Cx<'_>,
-        step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<scx_local::Moved>, OffsetError>,
+        step: impl Fn(&Brep, &mut Cx<'_>) -> Result<Done<scx_local::Moved>, OffsetError>,
     ) -> Result<Done<scx_local::Moved>, OffsetError> {
         move_turn(
             body,
@@ -466,7 +487,7 @@ impl Turn {
         self,
         body: &Brep,
         cx: &mut Cx<'_>,
-        step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<scx_local::Moved>, OffsetError>,
+        step: impl Fn(&Brep, &mut Cx<'_>) -> Result<Done<scx_local::Moved>, OffsetError>,
     ) -> Result<Done<scx_local::Moved>, OffsetError> {
         move_turn(body, &self.carried, self.sharp, self.corner, cx, step)
     }
@@ -478,17 +499,31 @@ fn move_turn(
     sharp: Done<scx_local::Deleted>,
     corner: Option<mixed::Corner>,
     cx: &mut Cx<'_>,
-    step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<scx_local::Moved>, OffsetError>,
+    step: impl Fn(&Brep, &mut Cx<'_>) -> Result<Done<scx_local::Moved>, OffsetError>,
 ) -> Result<Done<scx_local::Moved>, OffsetError> {
     let patch = corner.map(|c| c.patch);
-    let mut out = apply_turn(
-        body,
-        carried,
-        sharp.kind(),
-        (patch.as_slice(), MixedPatch::Current),
-        cx,
-        |b, cx| step(b, cx).map(Some),
-    )?;
+    let mut budget = cx.budget();
+    let mut out = match cx.metered(&mut budget, |cx| {
+        apply_turn(
+            body,
+            carried,
+            sharp.kind(),
+            (patch.as_slice(), MixedPatch::Current),
+            cx,
+            |b, cx| step(b, cx).map(Some),
+        )
+    }) {
+        Ok(done) => done,
+        Err(error) if corner.is_none() => {
+            let spent = budget.used();
+            let mut out = cx.metered(&mut budget, |cx| {
+                reclip::retry(body, carried, error, cx, step)
+            })?;
+            out.report = out.report.plus_work(spent);
+            out
+        }
+        Err(error) => return Err(error),
+    };
     if let Some(c) = corner {
         c.restore(&mut out)
             .ok_or_else(|| unsupported(c.patch, BlendWhy::Supports))?;

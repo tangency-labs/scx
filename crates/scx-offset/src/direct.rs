@@ -326,7 +326,7 @@ fn edit(
         })?;
         cx.metered(&mut budget, |cx| match turn {
             Some(turn) => turn.once(body, cx, step),
-            None => step(body, cx),
+            None => crate::blends::Turn::without(body, cx, step),
         })
     })
 }
@@ -1025,7 +1025,7 @@ impl Prepared<'_> {
         }
         match self.turn.as_ref().map_err(Clone::clone)? {
             Some(turn) => turn.apply(body, cx, step),
-            None => step(body, cx),
+            None => crate::blends::Turn::without(body, cx, step),
         }
     }
 }

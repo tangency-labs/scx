@@ -1138,7 +1138,14 @@ fn crossing_owing(
         // the first crossing, from the sample before
         None if (1..SCAN).contains(&near.0) => {
             let (positive, from) = (lo.1 > 0.0, at(near.0 - 1));
-            let m = least([from, at(near.0 + 1)], positive, side, budget)?;
+            let bracket = [from, at(near.0 + 1)];
+            let m = if matches!(run.exact(), Some(scx_surface::blend::ExactRound::Cone(_)))
+                && let Some(root) = crest_minimum(s, curve, bracket, positive, budget)?
+            {
+                root
+            } else {
+                least(bracket, positive, side, budget)?
+            };
             match side(m, budget)? {
                 Some(g) if g != 0.0 && (g > 0.0) != positive => {
                     touches = false;
@@ -1707,6 +1714,44 @@ fn bisect(
         }
     }
     Ok(0.5 * (a + b))
+}
+
+/// For a circular rail in a plane, the signed distance to a straight
+/// edge is stationary where the rail tangent is parallel to the edge.
+/// Comparing world distances there loses the station to the square
+/// root of the spacing of the coordinates. Bracket the minimum by
+/// the sign of its derivative in the plane's own coordinates. The
+/// ordinary side test still decides between a crest and two crossings.
+fn crest_minimum(
+    s: &Support,
+    curve: &Curve,
+    [a, b]: [f64; 2],
+    positive: bool,
+    budget: &mut Budget,
+) -> Result<Option<f64>, Missed> {
+    let (Surface::Plane(p), Curve::Line(line)) = (s.surface(), curve) else {
+        return Ok(None);
+    };
+    let tangent = p.frame().dir_to_local(line.direction());
+    let scale = if positive == (b > a) { 1. } else { -1. };
+    let slope = |t| {
+        let d = s.rail().jet::<1>(t, Approach::Above).d[0];
+        scale * (tangent.x * d.y - tangent.y * d.x)
+    };
+    budget.charge(2).map_err(Missed::Exhausted)?;
+    if slope(a) < 0. && slope(b) > 0. {
+        return bisect(
+            false,
+            [a, b],
+            |t, b| {
+                b.charge(1).map_err(Missed::Exhausted)?;
+                Ok(Some(slope(t)))
+            },
+            budget,
+        )
+        .map(Some);
+    }
+    Ok(None)
 }
 
 /// Where `g`, on the side `positive` at `a` and `b`, comes least far onto that side in
