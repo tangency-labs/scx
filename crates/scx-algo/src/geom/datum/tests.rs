@@ -785,3 +785,180 @@ fn a_plane_along_a_slot_faces_out_though_an_end_turns_within_one_step() {
     // The halving stops at the read cap: never more than PATH_READS_MAX directions.
     assert!(path_directions(|s| Some(stadium(s))).len() <= PATH_READS_MAX);
 }
+
+#[test]
+fn plane_nearest_points_matches_three_point_plane_exactly() {
+    let tol = tol();
+    let a = p(1.0, 2.0, 3.0);
+    let b = p(5.0, 2.0, 3.0);
+    let c = p(2.0, 6.0, 3.0);
+    let exact = plane_through_points(a, b, c, &tol).expect("three points");
+    let fitted = plane_nearest_points(&[a, b, c], &tol).expect("three-point fit");
+    assert_eq!(fitted.frame, exact);
+    assert_eq!(fitted.rms, 0.0);
+    assert_eq!(fitted.largest, 0.0);
+
+    assert_refuses(
+        plane_nearest_points(&[a, a, c], &tol),
+        DatumError::CoincidentPoints,
+    );
+    assert_refuses(
+        plane_nearest_points(&[a, b, p(9.0, 2.0, 3.0)], &tol),
+        DatumError::CollinearPoints,
+    );
+}
+
+#[test]
+fn plane_nearest_points_fits_noisy_points_and_reports_rms_and_largest() {
+    let tol = tol();
+    // Four corners of a 10 mm square with alternating ±0.1 mm Z noise.
+    let square = [
+        p(0.0, 0.0, 0.1),
+        p(10.0, 0.0, -0.1),
+        p(10.0, 10.0, 0.1),
+        p(0.0, 10.0, -0.1),
+    ];
+    let fitted = plane_nearest_points(&square, &tol).expect("noisy square");
+    assert_at(fitted.frame.origin(), p(5.0, 5.0, 0.0), 1e-12);
+    assert_close(*fitted.frame.z(), Z, 1e-12);
+    assert_close(*fitted.frame.x(), X, 1e-12);
+    assert!((fitted.rms - 0.1).abs() < 1e-12, "rms={}", fitted.rms);
+    assert!(
+        (fitted.largest - 0.1).abs() < 1e-12,
+        "largest={}",
+        fitted.largest
+    );
+
+    // Adding the centroid on the plane lowers rms below largest.
+    let with_center = [square[0], square[1], square[2], square[3], p(5.0, 5.0, 0.0)];
+    let five = plane_nearest_points(&with_center, &tol).expect("five points");
+    let want_rms = sqrt(4.0 * 0.01 / 5.0);
+    assert_at(five.frame.origin(), p(5.0, 5.0, 0.0), 1e-12);
+    assert_close(*five.frame.z(), Z, 1e-12);
+    assert!(
+        (five.largest - 0.1).abs() < 1e-12,
+        "largest={}",
+        five.largest
+    );
+    assert!(
+        (five.rms - want_rms).abs() < 1e-12,
+        "rms={} vs {want_rms}",
+        five.rms
+    );
+    assert!(five.rms < five.largest);
+}
+
+#[test]
+fn plane_nearest_points_skips_point_directly_above_first_and_tracks_winding() {
+    let tol = tol();
+    // Second point sits directly above the first (zero in-plane separation), so X must pick
+    // the third point instead.
+    let pts = [
+        p(0.0, 0.0, 0.05),
+        p(0.0, 0.0, -0.05),
+        p(10.0, 0.0, 0.0),
+        p(10.0, 10.0, 0.0),
+        p(0.0, 10.0, 0.0),
+    ];
+    let ccw = plane_nearest_points(&pts, &tol).expect("ccw");
+    assert_close(*ccw.frame.z(), Z, 1e-12);
+    assert_close(*ccw.frame.x(), X, 1e-12);
+
+    // Mirroring Y reverses the winding, flipping the normal while keeping the same deviations.
+    let cw_pts = pts.map(|q| p(q.x, -q.y, q.z));
+    let cw = plane_nearest_points(&cw_pts, &tol).expect("cw");
+    assert_close(*cw.frame.z(), -Z, 1e-12);
+    assert_close(*cw.frame.x(), X, 1e-12);
+    assert!((cw.rms - ccw.rms).abs() < 1e-12);
+    assert!((cw.largest - ccw.largest).abs() < 1e-12);
+}
+
+#[test]
+fn plane_nearest_points_frame_transforms_rigidly_under_rotation_and_translation() {
+    use scx_num::math::Affine;
+
+    let tol = tol();
+    let base = [
+        p(0.0, 0.0, 0.08),
+        p(12.0, 0.0, -0.06),
+        p(11.0, 9.0, 0.09),
+        p(1.0, 8.0, -0.07),
+        p(6.0, 4.0, -0.04),
+    ];
+    let expected = plane_nearest_points(&base, &tol).expect("base fit");
+
+    for step in 0..24 {
+        let angle = core::f64::consts::TAU * f64::from(step) / 24.0;
+        let rx = Affine::rotation(ORIGIN, X, angle).expect("rx");
+        let rz = Affine::rotation(ORIGIN, Z, 0.7 * angle + 0.3).expect("rz");
+        let shift = Affine::translation(Vec3::new(15.0, -22.0, 7.5));
+        let motion = shift * rz * rx;
+
+        let moved = base.map(|q| motion.apply(q));
+        let got = plane_nearest_points(&moved, &tol).expect("moved fit");
+
+        assert_at(
+            got.frame.origin(),
+            motion.apply(expected.frame.origin()),
+            1e-9,
+        );
+        assert_close(*got.frame.x(), motion.apply_vec(*expected.frame.x()), 1e-9);
+        assert_close(*got.frame.y(), motion.apply_vec(*expected.frame.y()), 1e-9);
+        assert_close(*got.frame.z(), motion.apply_vec(*expected.frame.z()), 1e-9);
+        assert!((got.rms - expected.rms).abs() < 1e-9);
+        assert!((got.largest - expected.largest).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn plane_nearest_points_refuses_too_few_collinear_and_non_finite_inputs() {
+    let tol = tol();
+    assert_refuses(plane_nearest_points(&[], &tol), DatumError::TooFewPoints);
+    assert_refuses(
+        plane_nearest_points(&[ORIGIN], &tol),
+        DatumError::TooFewPoints,
+    );
+    assert_refuses(
+        plane_nearest_points(&[ORIGIN, p(1.0, 0.0, 0.0)], &tol),
+        DatumError::TooFewPoints,
+    );
+    assert_refuses(
+        plane_nearest_points(
+            &[
+                p(0.0, 0.0, 0.0),
+                p(1.0, 2.0, 3.0),
+                p(2.0, 4.0, 6.0),
+                p(3.0, 6.0, 9.0),
+            ],
+            &tol,
+        ),
+        DatumError::CollinearPoints,
+    );
+    assert_refuses(
+        plane_nearest_points(&[ORIGIN; 4], &tol),
+        DatumError::CollinearPoints,
+    );
+    assert_refuses(
+        plane_nearest_points(
+            &[
+                ORIGIN,
+                p(1.0, 0.0, 0.0),
+                p(0.0, 1.0, 0.0),
+                p(f64::NAN, 1.0, 0.0),
+            ],
+            &tol,
+        ),
+        DatumError::NotFinite,
+    );
+    let bad_tol = Tolerances {
+        linear: Length::from_mm(-1.0),
+        reach: tol.reach,
+    };
+    assert_refuses(
+        plane_nearest_points(
+            &[ORIGIN, p(1.0, 0.0, 0.0), p(1.0, 1.0, 0.0), p(0.0, 1.0, 0.0)],
+            &bad_tol,
+        ),
+        DatumError::NotFinite,
+    );
+}

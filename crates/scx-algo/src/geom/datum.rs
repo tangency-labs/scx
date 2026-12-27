@@ -25,7 +25,7 @@
 //! | [`extent`], [`tilt_within`] | `extent`, `tilt_within` |
 //! | [`unit_or_no_direction`] | `unit_or_no_direction` |
 //! | [`line_through_points`], [`planes_meet`], [`three_planes`], [`line_meets_plane`], [`lines_closest`] | the same names |
-//! | [`plane_through_lines`], [`plane_through_points`], [`plane_through_line_and_point`] | the same names |
+//! | [`plane_through_lines`], [`plane_through_points`], [`plane_nearest_points`], [`plane_through_line_and_point`] | the same names (`plane_nearest_points` is new) |
 //! | [`midplane`], [`plane_perpendicular_through_line`], [`plane_square_to_line`] | the same names |
 //! | [`plane_through_point`], [`plane_at_angle`], [`centroid`], [`nearest_point`] | the same names |
 //! | [`plane_onto_line`], [`PLANE_ONTO_LINE_SQUARE_SIN`] | `math::plane_onto_line`, `math::PLANE_ONTO_LINE_SQUARE_SIN` (#6297) |
@@ -45,9 +45,10 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Point3;
 use scx_num::tol::SmallTopoType;
-use scx_num::vector3d::{UnitVec3, Vec3};
+use scx_num::vector3d::{UnitVec3, Vec3, sqrt};
 use scx_num::{Length, Resolution};
 
+use super::fit::{PointSetType, best_fit_plane};
 use super::line::{line_line_closest_point, line_point_distance};
 use super::plane::cramer;
 
@@ -126,7 +127,8 @@ pub enum DatumError {
     /// A coordinate, angle, radius, fraction or tolerance that is not finite (or a radius not
     /// positive, a parameter interval not increasing).
     NotFinite,
-    /// Fewer than two points to take the centroid of.
+    /// Fewer points than the construction requires (fewer than two for [`centroid`], fewer
+    /// than three for [`plane_nearest_points`]).
     TooFewPoints,
     /// A datum is given so far from where it is read, or from the others, that the rounding of a
     /// direction moves it by more than the linear tolerance.
@@ -218,7 +220,7 @@ impl fmt::Display for DatumError {
             }
             Self::NoPieces => f.write_str("a chain of no pieces"),
             Self::NotFinite => f.write_str("a number is not finite"),
-            Self::TooFewPoints => f.write_str("fewer than two points"),
+            Self::TooFewPoints => f.write_str("too few points"),
             Self::PlaceLost => f.write_str(
                 "it is given too far from the others: the rounding of a direction hides where it is",
             ),
@@ -604,6 +606,135 @@ pub fn plane_through_points(a: Point3, b: Point3, c: Point3, tol: &Tolerances) -
         unit_or_no_direction(ab.cross(c - a))?,
         unit_or_no_direction(ab)?,
     )
+}
+
+/// A plane fitted to three or more points, and how far they lie from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FittedPlane {
+    /// The fitted plane's frame: origin on the plane, `x` in the plane, `z` the normal.
+    pub frame: Frame,
+    /// The root mean square of the points' distances from the plane.
+    pub rms: f64,
+    /// The largest distance of any point from the plane.
+    pub largest: f64,
+}
+
+/// The plane nearest three or more points, in the world frame, and how far they lie from it.
+///
+/// For exactly three points this reduces to [`plane_through_points`] with its frame (origin at
+/// the first point) and zero deviations. For four or more points it fits the least-squares
+/// plane ([`best_fit_plane`]) with origin at the points' centroid, and derives `x` and the
+/// normal's facing from the order of the points projected into the plane so the whole frame
+/// turns rigidly with the points: `x` runs from the first point towards the first projected
+/// point well separated from it, and `z` faces the side from which the first projected point
+/// well off that line lies to its left.
+///
+/// # Errors
+///
+/// [`DatumError::TooFewPoints`] for fewer than three points; [`DatumError::NotFinite`] for a
+/// non-finite coordinate or tolerance (or negative tolerance); [`DatumError::CoincidentPoints`]
+/// when two of three points coincide; [`DatumError::CollinearPoints`] when the points lie
+/// within `tol.linear` of a point or a single line.
+pub fn plane_nearest_points(points: &[Point3], tol: &Tolerances) -> Result<FittedPlane> {
+    // Share of the largest in-plane separation that counts as well separated, chosen away from
+    // simple fractions (1/2, 1/3) that regularly occur on grids so small noise does not flip
+    // axis selection.
+    const WELL_AWAY: f64 = 0.37;
+
+    let [first, _, _, ..] = points else {
+        return Err(DatumError::TooFewPoints);
+    };
+    if let [a, b, c] = points {
+        return Ok(FittedPlane {
+            frame: plane_through_points(*a, *b, *c, tol)?,
+            rms: 0.0,
+            largest: 0.0,
+        });
+    }
+    check_finite(points, &[])?;
+    let linear = tol.linear.mm();
+    if !(linear.is_finite() && linear >= 0.0) {
+        return Err(DatumError::NotFinite);
+    }
+    let fit = best_fit_plane(points, linear).map_err(|_| DatumError::NotFinite)?;
+    let (PointSetType::Planar | PointSetType::Scattered, Some(n)) = (fit.set_type, fit.direction)
+    else {
+        return Err(DatumError::CollinearPoints);
+    };
+    let n_vec = n.as_vec();
+    let projected = |p: &Point3| {
+        let v = *p - *first;
+        v - n_vec * n_vec.dot(v)
+    };
+    let longest_along = points
+        .iter()
+        .map(|p| projected(p).length())
+        .fold(0.0_f64, f64::max);
+    if !longest_along.is_finite() {
+        return Err(DatumError::NotFinite);
+    }
+    if longest_along == 0.0 {
+        return Err(DatumError::CollinearPoints);
+    }
+    let along = points
+        .iter()
+        .map(projected)
+        .find(|v| v.length() >= WELL_AWAY * longest_along)
+        .ok_or(DatumError::CollinearPoints)?;
+    let along_unit = unit_or_no_direction(along)?;
+
+    let side_vec = |p: &Point3| along_unit.as_vec().cross(projected(p));
+    let longest_side = points
+        .iter()
+        .map(|p| side_vec(p).length())
+        .fold(0.0_f64, f64::max);
+    if !longest_side.is_finite() {
+        return Err(DatumError::NotFinite);
+    }
+    if longest_side == 0.0 {
+        return Err(DatumError::CollinearPoints);
+    }
+    let side = points
+        .iter()
+        .map(side_vec)
+        .find(|v| v.length() >= WELL_AWAY * longest_side)
+        .ok_or(DatumError::CollinearPoints)?;
+
+    let normal = if n_vec.dot(side) < 0.0 { -n } else { n };
+    let fitted = frame(fit.point, normal, along_unit)?;
+
+    let mut largest = 0.0_f64;
+    for p in points {
+        let d = normal.dot(*p - fit.point).abs();
+        if !d.is_finite() {
+            return Err(DatumError::NotFinite);
+        }
+        largest = largest.max(d);
+    }
+    let rms = if largest == 0.0 {
+        0.0
+    } else {
+        // a count of points is exact in an f64 up to 2^53
+        #[allow(clippy::cast_precision_loss)]
+        let count = points.len() as f64;
+        let sum_sq: f64 = points
+            .iter()
+            .map(|p| {
+                let scaled = normal.dot(*p - fit.point) / largest;
+                scaled * scaled
+            })
+            .sum();
+        largest * sqrt(sum_sq / count)
+    };
+    if !rms.is_finite() {
+        return Err(DatumError::NotFinite);
+    }
+
+    Ok(FittedPlane {
+        frame: fitted,
+        rms,
+        largest,
+    })
 }
 
 /// The plane through a line and a point, in the world frame: origin the line's origin, x
