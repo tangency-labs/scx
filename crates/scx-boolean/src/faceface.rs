@@ -7173,13 +7173,8 @@ fn lone_lens(
                         e.at = hold;
                     }
                 }
-                let mut kept: Vec<([FaceId; 2], Option<usize>)> = Vec::new();
-                out.edge_touches.retain(|e| {
-                    let key = (e.faces, e.point);
-                    let new = !kept.contains(&key);
-                    kept.push(key);
-                    new
-                });
+                let mut kept: BTreeSet<([FaceId; 2], Option<usize>)> = BTreeSet::new();
+                out.edge_touches.retain(|e| kept.insert((e.faces, e.point)));
             }
             if let Some(faces) = gone {
                 dips.push(DipLens {

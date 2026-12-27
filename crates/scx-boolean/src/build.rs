@@ -2985,12 +2985,14 @@ fn net_over(
     // merge onto a net allows (`made_merge::net_cover`), and never more than a thousandth of the
     // zone: far from the origin that rounding passes the zone, and such a shift is a real one.
     let rounding = (192.0 * f64::EPSILON * ops.size()).min(1e-3 * tol);
+    let mut group: Option<BTreeSet<FaceId>> = None;
     for &(f, by) in &moved {
         let sizes = [rounding, tol];
+        let group = group.get_or_insert_with(|| faces.iter().copied().collect());
         // beside a shallow wall, or at a shallow line of two, even a rounding goes far
         if by > 0.0
-            && !(net_edges_stay(m, faces, f, &on, by, sizes, budget, stop)?
-                && net_corners_stay(m, faces, f, &on, by, sizes, budget)?)
+            && !(net_edges_stay(m, group, f, &on, by, sizes, budget, stop)?
+                && net_corners_stay(m, (faces, group), f, &on, by, sizes, budget)?)
         {
             return Ok(None);
         }
@@ -3009,12 +3011,12 @@ fn net_over(
 }
 
 /// Whether no edge of the face `f` moves past `tol` where `f` goes onto the flat net `on`, at most
-/// `by` away: [`edge_stays`] at every face beside `f` but those of the group `faces`, which go onto
+/// `by` away: [`edge_stays`] at every face beside `f` but those of the `group`, which go onto
 /// `on` too.
 #[allow(clippy::too_many_arguments)]
 fn net_edges_stay(
     m: &Imprint,
-    faces: &[FaceId],
+    group: &BTreeSet<FaceId>,
     f: FaceId,
     on: &Surface,
     by: f64,
@@ -3026,7 +3028,7 @@ fn net_edges_stay(
     for u in face.uses() {
         let edge = m.draft.edge(u.record().edge).ok_or_else(defect)?;
         for (x, fin) in edge.uses().zip(edge.fins()) {
-            if faces.contains(&fin.face) {
+            if group.contains(&fin.face) {
                 continue;
             }
             let x = x.ok_or_else(defect)?;
@@ -3051,7 +3053,7 @@ fn net_edges_stay(
 // perf: one scan of the draft's edges, then one box for each use at a vertex.
 fn net_corners_stay(
     m: &Imprint,
-    faces: &[FaceId],
+    (faces, group): (&[FaceId], &BTreeSet<FaceId>),
     f: FaceId,
     on: &Surface,
     by: f64,
@@ -3096,7 +3098,7 @@ fn net_corners_stay(
                 continue;
             };
             for (x, fin) in edge.uses().zip(edge.fins()) {
-                if faces.contains(&fin.face) {
+                if group.contains(&fin.face) {
                     continue;
                 }
                 let x = x.ok_or_else(defect)?;
@@ -3118,7 +3120,7 @@ fn net_corners_stay(
                     face: fin.face,
                     edge: edge.id(),
                     along,
-                    of_group: edge.fins().any(|x| faces.contains(&x.face)),
+                    of_group: edge.fins().any(|x| group.contains(&x.face)),
                 });
             }
         }

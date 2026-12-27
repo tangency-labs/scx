@@ -15,6 +15,7 @@
 //! The pin returns `Error::EmptyRefuted` to the caller. The empty answer here means the
 //! pipeline is wrong, not the input, so it is [`BooleanDefect::EmptyRefuted`].
 
+use scx_algo::point_grid::PointGrid;
 use scx_bodyq::{BodyqError, PointClass, classify_point_under};
 use scx_brep::Brep;
 use scx_num::Proofs;
@@ -61,13 +62,24 @@ pub(crate) fn refute_empty(
             a: from,
             b: against,
         };
+        // perf: only the vertices about a place are asked how far they are, by the most any two
+        // here may stand apart
+        let most = |body: &Brep| {
+            let all = body.vertices().filter_map(|v| recorded(v.accuracy()));
+            all.max_by(|a, b| a.length().mm().total_cmp(&b.length().mm()))
+        };
+        let near: Vec<_> = against.vertices().collect();
+        let grid = PointGrid::new(
+            near.iter().map(|x| x.point()),
+            ops.coincidence(most(against), most(from)),
+        );
         for v in from.vertices() {
             if !v.edges().any(|e| e.fins().len() >= 1) {
                 continue;
             }
             // A vertex within coincidence of a vertex of the other operand is on its boundary
             // (a stage 2 vertex-vertex contact) and decides nothing: not classified.
-            if against.vertices().any(|x| {
+            if grid.near(v.point()).filter_map(|i| near.get(i)).any(|x| {
                 x.point().distance(v.point())
                     <= ops.coincidence(recorded(x.accuracy()), recorded(v.accuracy()))
             }) {
