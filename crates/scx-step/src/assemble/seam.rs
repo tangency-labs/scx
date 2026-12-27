@@ -29,6 +29,8 @@
 //!   ([`Assembler::through_pole`]).
 
 use core::f64::consts::{FRAC_PI_2, PI};
+use std::collections::BTreeMap;
+
 use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, ShellId, VertexId, VertexRecord};
 use scx_curve::arcs::Arcs;
 use scx_curve::{ChartKind, Circle, Curve, Curve2, Ellipse, Line, OnChart};
@@ -56,6 +58,7 @@ use about::{
 };
 
 use outside::Outside;
+use spline_outside::OnSpline;
 
 pub(super) use beside::Neighbours;
 
@@ -63,6 +66,7 @@ mod about;
 pub(crate) mod apple;
 mod bands;
 mod beside;
+mod borne;
 mod folded;
 mod inside_out;
 mod joined;
@@ -73,6 +77,7 @@ mod outside;
 mod round_slit;
 mod slit;
 mod sphere_run;
+mod spline_outside;
 mod tips;
 mod told;
 
@@ -503,9 +508,28 @@ fn seam_curve(surface: &Surface, p0: Point2, p1: Point2) -> Option<(Curve, Exten
 pub(super) struct Work<'w> {
     budget: &'w mut Budget,
     stop: &'w Stop,
+    /// What [`Assembler::crossing`] found of the pairs of faces it was asked about.
+    crossed: BTreeMap<(usize, usize), [bool; 2]>,
+    /// What [`Assembler::all_right`] found of the faces it was asked about.
+    right: BTreeMap<usize, bool>,
 }
 
-impl Work<'_> {
+impl<'w> Work<'w> {
+    fn new(budget: &'w mut Budget, stop: &'w Stop) -> Self {
+        Self {
+            budget,
+            stop,
+            crossed: BTreeMap::new(),
+            right: BTreeMap::new(),
+        }
+    }
+
+    /// Forgets what was found of the faces, whose rims have changed.
+    fn forget(&mut self) {
+        self.crossed.clear();
+        self.right.clear();
+    }
+
     /// Charge `n` units to the budget, after a check of the stop: [`BuildError::Cancelled`]
     /// where it is set, [`BuildError::Exhausted`] where the budget runs out.
     fn charge(&mut self, n: usize) -> Result<()> {
@@ -1421,7 +1445,7 @@ impl Assembler<'_> {
     /// Gives each face on a periodic surface the file leaves without a seam its seam, and
     /// takes each `VERTEX_LOOP` at a pole into the loop there.
     pub(super) fn seams(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
-        let mut work = Work { budget, stop };
+        let mut work = Work::new(budget, stop);
         let bands = self.turn_band_rims(&mut work)?;
         self.read_neighbours(bands, &mut work)?;
         // A face split into bands ([`Self::split_bands`]) adds faces after the last: each is
@@ -1646,9 +1670,27 @@ impl Assembler<'_> {
                     };
                     return self.add_seam(fi, entity, seam);
                 }
+                // One on a spline closed at two poles: the spline's own seam, clear of the loops.
+                match self.closed_spline_outside(&surface, fi, &nat, &lifted, work)? {
+                    OnSpline::Outside(outside) => {
+                        let (started, seam) = *outside;
+                        if let Some(f) = self.faces.get_mut(fi) {
+                            f.surface = started;
+                            f.given.clear();
+                        }
+                        return self.add_seam(fi, entity, seam);
+                    }
+                    OnSpline::NoRoom => return wait(Waits::Seamless),
+                    OnSpline::AsRead => {}
+                }
                 // A rim [`Self::read_neighbours`] could not turn for a slit beside it, now left
                 // out.
-                if self.rim_contradicted(fi, work)? == Some(true) && self.turn_rim(fi) {
+                let said = self.rim_said(fi, work)?;
+                if let Some(gi) = said.refused {
+                    return Err(self.contradicted(fi, gi));
+                }
+                if said.wrong == Some(true) && self.turn_rim(fi) {
+                    self.doubt(fi, &said.doubts, work)?;
                     return self.seam_face(fi, work);
                 }
                 // A face on a spindle torus's part that is the outside of its loops.

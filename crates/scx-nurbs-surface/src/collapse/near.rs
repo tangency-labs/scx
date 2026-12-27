@@ -51,7 +51,7 @@ use core::cmp::Ordering;
 use scx_num::certified::{UNIT, gamma};
 use scx_nurbs::NurbsCurve;
 
-use super::{Collapse, Hom, de_boor, index, indices, norm, other, refused, root};
+use super::{Collapse, Hom, de_boor, index, indices, norm, other, refused, root, sunk};
 use crate::{CollapseCause, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 
 /// How far past its knot range, relative to the range's magnitude (at least 1), a parameter
@@ -96,6 +96,16 @@ fn clamped_end(d: &Dir<'_>, t: f64) -> Option<usize> {
     let last = d.n.checked_sub(1)?;
     (d.k.last() == at && d.k.get(d.n) == at && d.k.get(last).is_some_and(|&k| k < t))
         .then_some(last)
+}
+
+/// Whether the point `p` of weight `w` and its stored product `x` are one rounding of each other in
+/// the range where that is a part in `2^53`: `x` as `w p`, or `p` as `x / w`. Not where either is under
+/// the normal range, nor where a net whose products lost digits there has had its weights scaled up.
+fn rounded_once<const D: usize>(p: &[f64; D], w: f64, x: &[f64; D]) -> bool {
+    let normal = |c: f64| c.abs() >= f64::MIN_POSITIVE;
+    p.iter().zip(x).all(|(&p, &x)| {
+        (x == p * w && normal(x)) || (p == x / w && normal(p)) || (x == 0.0 && p == 0.0)
+    })
 }
 
 fn minus<const D: usize>(a: [f64; D], b: [f64; D]) -> [f64; D] {
@@ -155,7 +165,8 @@ const fn empty_span() -> NurbsSurfaceError {
 /// (the piece continued past its span where `[x0, x1]` runs past it), each with its
 /// rounding. A level whose coefficient `α` lies outside `[0, 1]` grows its inputs by at most
 /// `|1 − α| + |α|`, so the rounding is the inputs' and de Boor's `γ_(12p+4)` of their largest
-/// coordinate, both times the product of the levels' growths. `None` for knots or points
+/// coordinate and what is lost under the normal range
+/// ([`sunk`]), all times the product of the levels' growths. `None` for knots or points
 /// that do not fit.
 fn bezier_piece<const D: usize>(
     p: usize,
@@ -182,9 +193,11 @@ fn bezier_piece<const D: usize>(
     for m in 0..=p {
         let mut d = input;
         let mut growth = 1.0f64;
+        let mut levels = 0;
         for r in 1..=p {
             let x = if r + m <= p { x0 } else { x1 };
             let mut most = 1.0f64;
+            let mut mixed = false;
             for j in (r..=p).rev() {
                 let i = first + j;
                 let lo = *knots.get(i)?;
@@ -194,6 +207,7 @@ fn bezier_piece<const D: usize>(
                 }
                 let a = (x - lo) / span;
                 most = most.max((1.0 - a).abs() + a.abs());
+                mixed |= a != 0.0 && a != 1.0;
                 let prev = *d.get(j - 1)?;
                 let cur = d.get_mut(j)?;
                 for (c, q) in cur.x.iter_mut().zip(prev.x) {
@@ -202,12 +216,13 @@ fn bezier_piece<const D: usize>(
                 cur.w = (1.0 - a) * prev.w + a * cur.w;
             }
             growth *= most;
+            levels += u32::from(mixed);
         }
         // The growth's own products, rounded up.
         let g = growth * (1.0 + gamma(p + 1));
         let mut b = *d.get(p)?;
-        b.ex = g * (ex + gamma(12 * p + 4) * sx);
-        b.ew = g * (ew + gamma(12 * p + 4) * sw);
+        b.ex = g * (ex + gamma(12 * p + 4) * sx + sunk(levels, sx));
+        b.ew = g * (ew + gamma(12 * p + 4) * sw + sunk(levels, sw));
         out.push(b);
     }
     Some(out)
@@ -315,7 +330,13 @@ impl<const D: usize> NurbsSurface<D> {
         self.weights().is_none_or(|w| {
             let first = w.points().first().copied();
             w.points().iter().all(|x| Some(*x) == first)
-        })
+        }) && self
+            .weighted_points()
+            .zip(self.weights())
+            .is_none_or(|(wp, w)| {
+                let stored = wp.points().iter().zip(w.points());
+                (stored.zip(self.points().points())).all(|((x, &w), p)| rounded_once(p, w, x))
+            })
     }
 
     /// `uv` with each periodic direction moved by whole periods onto its range.
@@ -508,7 +529,11 @@ impl<const D: usize> NurbsSurface<D> {
     /// written (the pin's `clamped_row_reach`), and a side whose controls all lie within the
     /// reach is within it, whatever its weights. Of a degree-one row on knots that rise
     /// strictly, every control is a point of the side, so one certified outside the ball is
-    /// an excursion: `Some(false)`. Otherwise (a row not inside, or a piece that is not a
+    /// an excursion: `Some(false)`. A rational net keeps the products `w P` rounded, and its points
+    /// are read as their quotients by `w`: with a weight of `1e-320` those are `2e-4` of the point
+    /// off it. Where a product is more than one rounding off, both must lie within the reach, and the
+    /// quotient tells an excursion.
+    /// Otherwise (a row not inside, or a piece that is not a
     /// whole clamped side) the hull of [`Self::iso_within`] answers `Some(true)` or `None`.
     ///
     /// # Errors
@@ -552,16 +577,32 @@ impl<const D: usize> NurbsSurface<D> {
                     return Ok(None);
                 }
                 let p = *self.points().get(i, j).ok_or_else(empty_span)?;
-                let d = minus(p, centre);
-                // The point as held is within half an ulp of the one written (`x / w` for a
-                // net given homogeneous), and each difference within half an ulp of its own.
-                let e = gamma(2) * (norm(&p) + norm(&d));
-                let n = norm(&d);
-                if (n * (1.0 + gamma(6)) + e).partial_cmp(&reach) != Some(Ordering::Greater) {
+                // The least and the most `q` is from the centre, `lost` off its own number beside
+                // the relative rounding: the point as held is within half an ulp of the one
+                // written (`x / w` for a net given homogeneous), and each difference within half
+                // an ulp of its own.
+                let from_centre = |q: [f64; D], lost: f64| {
+                    let d = minus(q, centre);
+                    let n = norm(&d);
+                    let e = gamma(2) * (norm(&q) + n) + lost;
+                    (n * (1.0 - gamma(6)) - e, n * (1.0 + gamma(6)) + e)
+                };
+                let (mut least, mut most) = from_centre(p, 0.0);
+                if let Some((wp, w)) = self.weighted_points().zip(self.weights()) {
+                    let x = *wp.get(i, j).ok_or_else(empty_span)?;
+                    let w = *w.get(i, j).ok_or_else(empty_span)?;
+                    if !rounded_once(&p, w, &x) {
+                        // The quotient, rounded once, by no less than the least number.
+                        let read = from_centre(x.map(|c| c / w), root(D) * f64::from_bits(1));
+                        least = read.0;
+                        most = if read.1 <= most { most } else { read.1 };
+                    }
+                }
+                if most <= reach {
                     continue;
                 }
                 inside = false;
-                if vertices && n * (1.0 - gamma(6)) - e > reach {
+                if vertices && least > reach {
                     return Ok(Some(false));
                 }
             }

@@ -20,12 +20,12 @@ use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface};
 
 use super::super::{Work, poles};
 use crate::assemble::{Assembler, BoundSpec, Corner, EdgeSpec, FaceSpec, ShellSpec};
-use crate::import::Note;
+use crate::import::{BuildError, Note, Waits};
 use crate::{ProvedTo, ShellRole, SolidOrSheet, Uncertainty};
 
 const O: Point3 = Point3::new(0.0, 0.0, 0.0);
 
-fn assembler(doc: &Document) -> Assembler<'_> {
+pub(in crate::assemble::seam) fn assembler(doc: &Document) -> Assembler<'_> {
     let shell = ShellSpec {
         entity: 1,
         role: ShellRole::Outer,
@@ -42,7 +42,12 @@ fn assembler(doc: &Document) -> Assembler<'_> {
 }
 
 /// The edge `key` on `curve` from `start` to `end`, run the curve's way.
-fn edge(asm: &mut Assembler<'_>, key: u64, curve: Curve, [start, end]: [Corner; 2]) -> EdgeId {
+pub(in crate::assemble::seam) fn edge(
+    asm: &mut Assembler<'_>,
+    key: u64,
+    curve: Curve,
+    [start, end]: [Corner; 2],
+) -> EdgeId {
     let spec = EdgeSpec {
         entity: key,
         curve_entity: key + 1000,
@@ -58,7 +63,7 @@ fn edge(asm: &mut Assembler<'_>, key: u64, curve: Curve, [start, end]: [Corner; 
     e
 }
 
-fn circle(frame: Frame, r: f64) -> Curve {
+pub(in crate::assemble::seam) fn circle(frame: Frame, r: f64) -> Curve {
     Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
 }
 
@@ -69,7 +74,7 @@ fn line(a: Point3, b: Point3) -> Curve {
 
 /// A face on `surface` bounded by `loops`, each a list of edges and whether it runs them their
 /// own way, none marked as the outer one.
-fn face(
+pub(in crate::assemble::seam) fn face(
     asm: &mut Assembler<'_>,
     entity: u64,
     surface: Surface,
@@ -113,10 +118,7 @@ fn ball(z: Vec3, x: Vec3) -> Surface {
 /// Runs the seam pass on the first face alone, the sphere's, once what is beside it is read.
 fn seam_first(asm: &mut Assembler<'_>, case: &str) {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let mut work = Work {
-        budget: &mut budget,
-        stop: &stop,
-    };
+    let mut work = Work::new(&mut budget, &stop);
     asm.read_neighbours(BTreeMap::default(), &mut work).unwrap();
     asm.seam_face(0, &mut work)
         .unwrap_or_else(|e| panic!("{case}: {e:?}"));
@@ -688,5 +690,121 @@ fn the_rest_of_an_open_spline_gets_no_seam_wherever_it_stands() {
         let before = asm.faces[0].loops.clone();
         seam_first(&mut asm, "the rest");
         assert_eq!(asm.faces[0].loops, before, "{h}: left as read");
+    }
+}
+
+/// A rod of radius 3 with a pocket in its side, domed by a ball about the origin at one end and
+/// standing on another at the other, the pocket's floor turned over as a whole, and its `ceiling`. The
+/// faces are the dome (1), the ball (2), the rod (3), the floor (4) and the ceiling (5), in the order
+/// of `list`, with the rims of the two balls written backwards where `wrong` says so.
+fn pocketed_rod(asm: &mut Assembler<'_>, list: [u64; 5], wrong: [bool; 2], turned: bool) {
+    let round = |h: f64| Frame::new(Point3::new(0.0, 0.0, h), Vec3::Z, Vec3::X).unwrap();
+    let (s, c) = fmath::sin_cos(0.5);
+    let at = |side: f64, h: f64| Point3::new(3.0 * c, side * 3.0 * s, h);
+    let mut corner = |k: u64, p: Point3| asm.add_vertex(k, p).unwrap();
+    let [dome, foot] = [4.0, -11.0].map(|h| Point3::new(3.0, 0.0, h));
+    let [dome, foot] = [corner(21, dome), corner(22, foot)];
+    let floor = [-1.0, 1.0].map(|side| corner(if side < 0.0 { 23 } else { 24 }, at(side, -7.0)));
+    let ceiling = [-1.0, 1.0].map(|side| corner(if side < 0.0 { 25 } else { 26 }, at(side, -6.0)));
+    let rims = [
+        edge(asm, 31, circle(round(4.0), 3.0), [dome; 2]),
+        edge(asm, 32, circle(round(-11.0), 3.0), [foot; 2]),
+    ];
+    let level = |asm: &mut Assembler<'_>, k: u64, h: f64, ends: [Corner; 2]| {
+        [
+            edge(asm, k, circle(round(h), 3.0), ends),
+            edge(
+                asm,
+                k + 1,
+                line(ends[1].point(), ends[0].point()),
+                [ends[1], ends[0]],
+            ),
+        ]
+    };
+    let low = level(asm, 33, -7.0, floor);
+    let high = level(asm, 35, -6.0, ceiling);
+    let sides = [0, 1].map(|i| {
+        let ends = [floor[i], ceiling[i]];
+        let curve = line(ends[0].point(), ends[1].point());
+        edge(asm, 37 + u64::try_from(i).unwrap(), curve, ends)
+    });
+    let sphere = |h: f64| {
+        let r = Length::from_mm(5.0);
+        Surface::Sphere(Sphere::new(round(h), r, Sense::Forward).unwrap())
+    };
+    let wall = Cylinder::new(round(0.0), Length::from_mm(3.0), Sense::Forward).unwrap();
+    for entity in list {
+        let (surface, natural, loops) = match entity {
+            1 => (sphere(0.0), true, vec![vec![(rims[0], !wrong[0])]]),
+            2 => (sphere(-15.0), true, vec![vec![(rims[1], wrong[1])]]),
+            3 => {
+                let pocket = vec![
+                    (low[0], false),
+                    (sides[0], true),
+                    (high[0], true),
+                    (sides[1], false),
+                ];
+                let rims = [vec![(rims[1], true)], vec![(rims[0], false)]];
+                let [foot, dome] = rims;
+                (Surface::Cylinder(wall), true, vec![foot, dome, pocket])
+            }
+            // Right, the floor looks up and runs its arc the other way from the rod.
+            4 => {
+                let l = vec![(low[1], false), (low[0], false)];
+                (Surface::Plane(Plane::new(round(-7.0))), false, vec![l])
+            }
+            _ => {
+                let l = vec![(high[0], turned), (high[1], turned)];
+                (Surface::Plane(Plane::new(round(-6.0))), turned, vec![l])
+            }
+        };
+        face(asm, entity, surface, natural, loops);
+    }
+}
+
+/// Two rims of one wall that two flats beside it say is turned over. The
+/// dome's rim turned alone is read so that the wall is right, since the rod would come out through
+/// the rest of the dome's ball, and the ball's so that it is not. Both wrong, the two take the
+/// opposite of one wall for granted, and the file is refused in whatever order its faces are.
+#[test]
+fn two_rims_that_take_the_opposite_of_one_wall_for_granted_are_refused() {
+    let doc = Document::default();
+    let read = |list, wrong, ceiling, limit, stop: &Stop| {
+        let mut asm = assembler(&doc);
+        pocketed_rod(&mut asm, list, wrong, ceiling);
+        let mut budget = Budget::new(limit);
+        let mut work = Work::new(&mut budget, stop);
+        let got = asm.read_neighbours(BTreeMap::default(), &mut work);
+        (got, asm.notes.clone())
+    };
+    let by_count = |face| Note::SideInDoubt { face, beside: 3 };
+    let turned = |face| Note::TurnedFace { face };
+    for list in [
+        [1, 2, 3, 4, 5],
+        [5, 4, 3, 2, 1],
+        [2, 1, 3, 4, 5],
+        [3, 5, 1, 4, 2],
+    ] {
+        let all = |wrong, ceiling| read(list, wrong, ceiling, u64::MAX, &Stop::new());
+        // The dome's rim and the floor turned: one flat for the rod and one against it.
+        let (got, notes) = all([true, false], false);
+        assert!(got.is_ok(), "{list:?}: {got:?}");
+        assert!(notes.contains(&turned(1)), "{list:?}: {notes:?}");
+        assert!(notes.contains(&by_count(1)), "{list:?}: {notes:?}");
+        let (got, _) = all([true, true], true);
+        let refused = |e: &BuildError| {
+            let BuildError::Pending { waits, .. } = e else {
+                return false;
+            };
+            *waits == Waits::Contradicted { beside: Some(3) }
+        };
+        assert!(got.as_ref().is_err_and(refused), "{list:?}: {got:?}");
+        // The reading is charged and stops.
+        let (got, _) = read(list, [true, false], false, 60, &Stop::new());
+        assert!(matches!(got, Err(BuildError::Exhausted(_))), "{got:?}");
+        let stop = Stop::new();
+        stop.set();
+        let (got, _) = read(list, [true, false], false, u64::MAX, &stop);
+        assert!(matches!(got, Err(BuildError::Cancelled)), "{got:?}");
     }
 }

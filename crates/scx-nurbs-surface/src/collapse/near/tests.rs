@@ -937,3 +937,98 @@ fn a_whole_clamped_side_is_read_from_its_control_row() {
     );
     assert!(!side(1, 5, 1e-4).iso_within(u, at, whole, o, 1e-9).unwrap());
 }
+
+/// A side is within reach where the stored products over their weights are, which is where the surface
+/// is read, and its points too. With a weight of `1e-320` the product of `0.1` keeps three digits.
+#[test]
+fn a_side_read_off_its_points_by_a_light_weight_is_not_within_reach() {
+    let round = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+    let row = |light: f64, every: bool, degree: usize| {
+        let rows: Vec<Vec<([f64; 3], f64)>> = round
+            .iter()
+            .enumerate()
+            .map(|(i, [x, y])| {
+                let w = if every || i == 1 { light } else { 1.0 };
+                let above = if every { light } else { 1.0 };
+                vec![([0.1, 0.0, -1.0], w), ([*x, *y, 0.0], above)]
+            })
+            .collect();
+        let around = match degree {
+            1 => vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0],
+            _ => vec![0.0, 0.0, 0.0, 1.0, 3.0, 4.0, 4.0, 4.0],
+        };
+        net([degree, 1], &[around, vec![0.0, 0.0, 1.0, 1.0]], &rows)
+    };
+    let (u, at, whole, end) = (ParamAxis::U, [0.0, 0.0], [0.0, 4.0], [0.1, 0.0, -1.0]);
+    let from = |s: &NurbsSurface<3>, t: f64| {
+        let p = s.point([t, 0.0], [scx_nurbs::Approach::Above; 2]).unwrap();
+        norm(&minus(p, end))
+    };
+    let light = row(1e-320, false, 1);
+    assert!((1.9e-4..2.0e-4).contains(&from(&light, 1.0)));
+    assert_eq!(light.iso_reach(u, at, whole, end, 1e-9), Ok(Some(false)));
+    // Scaled up, the weights are ordinary and the digits still lost.
+    let scaled = light.with_weights_scaled(200).unwrap();
+    assert_eq!(scaled.iso_reach(u, at, whole, end, 1e-9), Ok(Some(false)));
+    let all = row(1e-320, true, 1).with_weights_scaled(1000).unwrap();
+    assert!(!all.iso_within(u, at, [0.0, 3.5], end, 1e-9).unwrap());
+    // Not a point of the side where the degree is two: open, no excursion.
+    let bent = row(1e-320, false, 2);
+    assert_eq!(bent.iso_reach(u, at, whole, end, 1e-9), Ok(None));
+    // Weights that keep the products' digits, light or heavy, one or all of them.
+    for w in [1.0, 1e-12, 1e-290, 1e290] {
+        for (every, degree) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
+            let s = row(w, every, degree);
+            let got = s.iso_reach(u, at, whole, end, 1e-9);
+            assert_eq!(got, Ok(Some(true)), "{w}, {every}, {degree}");
+            // Part of the side is read by its hull. Its rounding is a part of the largest weight
+            // there, so it holds for even ones alone.
+            let part = s.iso_within(u, at, [0.0, 3.5], end, 1e-9).unwrap();
+            assert_eq!(part, every || w == 1.0, "{w}, {every}, {degree}");
+        }
+    }
+    // Neither a hull nor a net of one such weight is proved within it.
+    for every in [false, true] {
+        for s in [row(1e-320, every, 1), row(1e-320, every, 2)] {
+            assert_ne!(s.iso_reach(u, at, [0.0, 3.5], end, 1e-9), Ok(Some(true)));
+            assert_ne!(s.iso_reach(u, at, whole, end, 1e-9), Ok(Some(true)));
+        }
+    }
+}
+
+/// Products under the normal range are rounded by an amount that is no part of them: on the weight
+/// `2^-1060` a point between two controls is up to `6e-5` off, and the bound says so. At a control it is
+/// exact, so an end is still proved a point, or no point, whatever the weight.
+#[test]
+fn the_rounding_under_the_normal_range_is_in_the_bound() {
+    let weights = [f64::from_bits(1 << 14), 1e-310, 1e-300, 1.0];
+    let ends = [[0.0, 3.0, 1.0], [7.0, -5.0, 0.0]];
+    let mut worst = 0.0f64;
+    for w in weights {
+        let at = |i: usize| {
+            let x = ends.get(i)?.map(|c: f64| c * w);
+            Some(Hom {
+                x,
+                w,
+                ex: 0.0,
+                ew: 0.0,
+            })
+        };
+        let knots = [0.0, 0.0, 1.0, 1.0];
+        for t in [0.0, 0.1, 1.0 / 3.0, 0.7, 1.0] {
+            let want: [f64; 3] = core::array::from_fn(|k| ends[0][k] * (1.0 - t) + ends[1][k] * t);
+            let line = de_boor(1, &knots, 2, at, t).unwrap();
+            let piece = bezier_piece(1, &knots, 1, at, [t, 1.0]).unwrap()[0];
+            for h in [line, piece] {
+                let (p, says) = h.euclid().unwrap();
+                let off = norm(&minus(p, want));
+                assert!(off <= says + 1e-13, "{w} at {t}: {off}, {says} stated");
+                if t == 0.0 || t == 1.0 {
+                    assert!(says < 1e-13, "{w} at {t}: {says}");
+                }
+                worst = worst.max(off);
+            }
+        }
+    }
+    assert!(worst > 1e-6, "{worst}");
+}

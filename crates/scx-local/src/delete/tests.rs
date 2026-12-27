@@ -35,9 +35,9 @@ use super::Held;
 use super::flat::Flat;
 use super::{
     Band, Distances, Plan, RING_PIECES, Stretch, Tube, anchored, arc_between, beside_plane,
-    held_toward, in_cone, in_tube, keeps_out, misses_boxes, nearest_run, net_apart, net_held,
-    net_keeps_off, off_rim, off_tube, on_seam, only_joints, outside_trim, planning, read_as,
-    surface_pieces, within,
+    changed_uses, held_toward, in_cone, in_tube, keeps_out, misses_boxes, nearest_run, net_apart,
+    net_held, net_keeps_off, off_rim, off_tube, on_seam, only_joints, outside_trim, planning,
+    read_as, surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError};
 
@@ -2464,6 +2464,51 @@ fn a_plane_with_a_far_origin_is_not_shown_beside_a_box_it_cuts() {
     assert!(!all(&d, &plane(at + n * 0.002 + along)));
 }
 
+/// A cone's apex is on the side its wall narrows to in a mirrored body too: 10 wide at the foot and 5
+/// at the height 10, it is at 20. Read along the frame's z with the slope as stored, it was at -20.
+#[test]
+fn a_mirrored_cones_apex_is_where_it_narrows_to() {
+    let doc = Document::default();
+    let made = scx_make::cone(
+        &upright(),
+        [10.0, 5.0].map(mm),
+        mm(10.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let image = |n: Vec3| {
+        let mut draft = made.edit();
+        let mirror = Affine::reflection(Point3::ORIGIN, n).unwrap();
+        draft.transform(&mirror, &doc).unwrap();
+        draft.finish(&doc).unwrap().0
+    };
+    let bodies = [
+        (made.clone(), 1.0),
+        (image(Vec3::Y), 1.0),
+        (image(Vec3::Z), -1.0),
+    ];
+    for (b, up) in &bodies {
+        let wall = (b.faces())
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap();
+        // every point of the cone from its foot to `top`, and its rims' heights
+        let within = |top: f64| {
+            super::ruled_within(
+                wall,
+                5e-6,
+                |p, by| {
+                    let h = p.z * Ivl::from(*up);
+                    (h - by).lo > -0.1 && (h + by).hi < top
+                },
+                |c, _| (-0.1..top).contains(&(c.frame().origin().z * up)),
+            )
+        };
+        assert!(within(20.1), "{up}");
+        assert!(!within(19.9), "{up}");
+    }
+}
+
 /// Two cylinders of radius 1 are shown apart by where they stand, not by where their axes are written
 /// down (1313C on row PF9445). With origins some 2^43 out, plain numbers put axes 1.9997 apart 2.001
 /// apart. By origins near by the same pair is not shown apart either, and a pair 2.001 apart is.
@@ -2803,4 +2848,88 @@ fn a_piece_not_read_out_is_not_passed_over() {
     let stop = Stop::new();
     stop.set();
     assert_eq!(ask(u64::MAX, &stop).0, Err(LocalError::Stopped));
+}
+
+/// A quarter round of radius 2 and length 4 along x, as a stored blend and as its net, each
+/// continued along its length and its unchanged edges' pcurves fitted again there. The net's
+/// continuation is the same polynomials, so those uses ask for no more of it; the blend's has a
+/// formula of its own past the old end, so there every use counts.
+#[test]
+fn an_old_edge_asks_for_no_more_of_a_net_and_counts_on_a_blend() {
+    use scx_curve::{Line, Line2};
+    use scx_num::vector2d::Vec2;
+    use scx_surface::blend::{Blend, NetFit, Section, Side, Size, Support};
+    use scx_surface::{BlendSurface, ContinueAs, Procedural};
+    let (doc, stop) = (Document::default(), Stop::new());
+    let wall = |z: Vec3| {
+        let plane = Plane::new(Frame::new(Point3::ORIGIN, z, Vec3::X).unwrap());
+        let rail = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+        Support::new(
+            Arc::new(Surface::Plane(plane)),
+            Side::Front,
+            Curve2::Line(rail),
+        )
+    };
+    let round = Blend::new(
+        [wall(Vec3::Z), wall(Vec3::Y)],
+        Curve::Line(Line::new(Point3::new(0.0, 2.0, 2.0), Vec3::X).unwrap()),
+        Size::Constant(mm(2.0)),
+        Section::Circle,
+    )
+    .unwrap()
+    .to_nurbs(
+        Extent1d::new(0.0, 4.0).unwrap(),
+        1e-6,
+        NetFit::Exact,
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap();
+    let net = round.net().clone();
+    let over = net.domain();
+    let stored = Surface::Procedural(Arc::new(
+        Procedural::new(BlendSurface::from(round)).unwrap(),
+    ));
+    let long = scx_surface::extend_sides_over_by(
+        &stored,
+        over,
+        ContinueAs::Tangent,
+        [Some(4.0), Some(4.0), None, None],
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap()
+    .surface;
+    let as_net = Surface::Nurbs(Arc::new(net.clone()));
+    let u = over.x_interval();
+    let by = Extent1d::new(u.min() - 4.0, u.max() + 4.0).unwrap();
+    let long_net = scx_surface::extend(&as_net, Extent2d::from_intervals(by, over.y_interval()))
+        .unwrap()
+        .surface;
+    for (own, wide, count) in [(as_net, long_net, 0), (stored, long, 4)] {
+        let sheet = scx_brep::iso_face::iso_sheet(
+            &own,
+            &net,
+            scx_brep::iso_face::box_loops(&over).unwrap(),
+            true,
+            &mut Budget::unlimited(),
+            Document::default(),
+        )
+        .unwrap()
+        .0;
+        let f = sheet.faces().next().unwrap().id();
+        let mut draft = sheet.edit();
+        draft.edit_face(f, |rec| rec.surface = wide).unwrap();
+        draft
+            .write_pcurves_fitting(
+                f,
+                &doc,
+                scx_brep::op::Proofs::Sample,
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap();
+        let left = changed_uses(&sheet, &draft, f).unwrap();
+        assert_eq!(left.iter().map(|l| l.uses.len()).sum::<usize>(), count);
+    }
 }

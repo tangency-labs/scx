@@ -148,6 +148,7 @@ pub fn offset_faces(
 ) -> Result<Done<Offset>, OffsetError> {
     let picked: Vec<_> = asks.iter().map(|a| a.0).collect();
     let done = something_left(offset_unsaid(body, asks, join, cx)?)?;
+    let done = crate::shells_meet::apart(body, done, cx)?;
     let done = done.say_used_up(body, &picked);
     let goes = |&(f, d): &(FaceId, Length)| (f, scx_local::Goes::Out(d.mm()));
     let goes: Vec<_> = asks.iter().map(goes).collect();
@@ -169,7 +170,7 @@ fn past_ring(e: LocalError) -> Option<OffsetError> {
 }
 
 /// [`offset_faces`], the faces used up on the way stated in the report and not yet said.
-fn offset_unsaid(
+pub(crate) fn offset_unsaid(
     body: &Brep,
     asks: &[(FaceId, Length)],
     join: Join,

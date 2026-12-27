@@ -287,3 +287,59 @@ fn a_spline_seam_off_the_half_plane_keeps_its_own_curve() {
         "{err:?}"
     );
 }
+
+/// The frustum of radius `5 - z / 5` over `0 <= z <= 10`, its top rim rounded 0.5, its wall's seam
+/// a spline: the round taken off, the seam runs on as the wall's ruling, `490 pi / 3`, and in a
+/// mirror the same (the ruling read with its slope turned left the cone: `NotEnclosed`).
+#[test]
+fn a_rim_round_beside_a_cone_s_spline_seam_comes_off_in_a_mirror_too() {
+    let post = with_cx(|cx| scx_make::cone(&Frame::WORLD, [mm(5.0), mm(3.0)], mm(10.0), cx))
+        .unwrap()
+        .body;
+    let rim = post
+        .edges()
+        .find(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            matches!(curve, Curve::Circle(_)) && (curve.point(interval.mid()).z - 10.0).abs() < 1e-9
+        })
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![rim],
+        size: Size::Radius(mm(0.5)),
+        section: Section::Circle,
+    };
+    let b = with_cx(|cx| blend(&post, &[ask], cx)).unwrap().done.body;
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cone(_)))
+        .unwrap()
+        .id();
+    let e = b
+        .edges()
+        .find(|e| e.fins().len() == 2 && e.fins().all(|f| f.face == wall))
+        .unwrap()
+        .id();
+    for n in [None, Some(Vec3::Y), Some(Vec3::Z)] {
+        let doc = Document::default();
+        let mut draft = b.edit();
+        if let Some(n) = n {
+            let mirror = scx_num::math::Affine::reflection(Point3::ORIGIN, n).unwrap();
+            draft.transform(&mirror, &doc).unwrap();
+        }
+        let at = draft.finish(&doc).unwrap().0;
+        let EdgeShape::Curve { curve, interval } = at.edge(e).unwrap().shape() else {
+            panic!()
+        };
+        let form = curve.nurbs_form(*interval).unwrap();
+        let ivl = form.curve.domain();
+        let at = respelled(&at, e, Curve::Nurbs(form.curve), ivl);
+        let done = with_cx(|cx| delete_faces(&at, &tori(&at), cx))
+            .unwrap_or_else(|err| panic!("{n:?}: {err:?}"));
+        solid(&done.body);
+        let (v, want) = (vol(&done.body), 490.0 * PI / 3.0);
+        assert!((v - want).abs() <= 1e-9 * want, "{n:?}: {v}");
+    }
+}

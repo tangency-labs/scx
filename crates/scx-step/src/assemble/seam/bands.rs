@@ -837,8 +837,7 @@ mod tests {
         face(&mut asm, cylinder(3.0), rims);
         let apart = |limit: u64, stop: &Stop| {
             let mut budget = Budget::new(limit);
-            let budget = &mut budget;
-            asm.rims_apart(0, [0, 1], &mut Work { budget, stop })
+            asm.rims_apart(0, [0, 1], &mut Work::new(&mut budget, stop))
         };
         assert!(matches!(apart(1, &Stop::new()), Ok(true)));
         let short = apart(0, &Stop::new());

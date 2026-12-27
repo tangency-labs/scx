@@ -6,7 +6,7 @@
 //! settles the side, a face turned over with its shell has a note that says so. A point at no pole bounds
 //! nothing. Every volume is a closed form, or a figure integrated on its own.
 
-use std::f64::consts::{FRAC_1_SQRT_2, PI};
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 use std::fmt::Write as _;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -1589,10 +1589,10 @@ enum Floor {
     Spline(f64),
 }
 
-/// The ball cut flat at z = 3 with its flat's sense wrong, and a hole of radius 1 and depth 2 in
-/// the flat where it has a `floor`, its wall and floor right. With it, the ball's face as the
-/// file's entity.
-fn ball_with_a_wrong_flat((z, x): (Vec3, Vec3), floor: Option<Floor>) -> (String, u64) {
+/// The ball cut at z = 3 with the sense of its cut wrong, and a hole of radius 1 to z = 1 in the
+/// cut where it has a `floor`, its wall and floor right. With it, the ball's face as the file's
+/// entity. The cut is flat, or where `bulge` is not zero the spline z = 3 + bulge (16 - x² - y²).
+fn ball_with_a_wrong_cut((z, x): (Vec3, Vec3), floor: Option<Floor>, bulge: f64) -> (String, u64) {
     let mut p = Part::new();
     let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
     let sphere = p.sphere(z, x, 5.0);
@@ -1601,7 +1601,7 @@ fn ball_with_a_wrong_flat((z, x): (Vec3, Vec3), floor: Option<Floor>) -> (String
     let ball = u64::from(p.faces[0]);
     let mut bounds = vec![p.marked(rim, true, true)];
     if let Some(floor) = floor {
-        let [mouth, foot] = [3.0, 1.0].map(|h| p.circle(UP * h, UP, ACROSS, 1.0));
+        let [mouth, foot] = [3.0 + 15.0 * bulge, 1.0].map(|h| p.circle(UP * h, UP, ACROSS, 1.0));
         bounds.push(p.bound(mouth, false));
         let a = p.axes(UP, UP, ACROSS);
         let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},1.)"));
@@ -1614,26 +1614,59 @@ fn ball_with_a_wrong_flat((z, x): (Vec3, Vec3), floor: Option<Floor>) -> (String
         let b = p.marked(foot, true, true);
         p.face(&[b], floor, true);
     }
-    let plane = p.plane(UP * 3.0, UP, ACROSS);
-    p.face(&bounds, plane, false);
+    let cut = if bulge == 0.0 {
+        p.plane(UP * 3.0, UP, ACROSS)
+    } else {
+        p.paraboloid(3.0, 4.0, bulge)
+    };
+    p.face(&bounds, cut, false);
     (p.file(1e-5), ball)
 }
 
-/// A drilled ball whose flat is written with the wrong sense: the flat contradicts itself, so the
+/// The volume of `ball_with_a_wrong_cut` between a spline cut and z = 3, but over the hole.
+fn under_the_bulge(bulge: f64) -> f64 {
+    112.5 * PI * bulge
+}
+
+/// A drilled ball whose flat is written with the wrong sense is the drilled ball: both loops of the
+/// flat run against its sense, so that is what is wrong, not the rim. Where the ball's axis lay
+/// along the flat it came in as the cap with a peg where the hole is. So it is with a spline
+/// floor in the hole, and where the import heals.
+#[test]
+fn a_drilled_ball_whose_flat_has_the_wrong_sense_is_the_drilled_ball() {
+    let k = 0.1;
+    for (name, z, x) in AXES {
+        for (floor, hole) in [(Floor::Flat, 2.0), (Floor::Spline(k), 2.0 - k / 2.0)] {
+            let want = 448.0 * PI / 3.0 - hole * PI;
+            let (text, _) = ball_with_a_wrong_cut((vec(z), vec(x)), Some(floor), 0.0);
+            for opts in [ReadOptions::default(), ReadOptions::default().healing()] {
+                let b = read_with(name, &text, &opts);
+                let (v, _) = measured(&b.body);
+                assert!((v - want).abs() < millionth(want), "axis {name}: {v}");
+                assert!(b.findings.list.is_empty(), "{name}: {:?}", b.findings.list);
+                let said = |n: &Note| matches!(n, Note::FaceAndShellTurned { .. });
+                assert!(!b.notes.iter().any(said), "axis {name}: {:?}", b.notes);
+            }
+        }
+    }
+}
+
+/// A drilled ball cut by a spline written with the wrong sense: the cut contradicts itself, so the
 /// ball's side is not settled, and it comes in as the cap with a peg where the hole is, closed.
 /// The ball's face and the shell were both turned over for it, and a note says so beside the
 /// two of the turns, also where the import heals.
 #[test]
-fn a_ball_whose_flat_contradicts_itself_is_noted() {
+fn a_ball_whose_cut_contradicts_itself_is_noted() {
     for (name, z, x) in [AXES[0], AXES[1]] {
-        let (text, ball) = ball_with_a_wrong_flat((vec(z), vec(x)), Some(Floor::Flat));
+        let (text, ball) = ball_with_a_wrong_cut((vec(z), vec(x)), Some(Floor::Flat), 0.01);
         for (how, opts) in [
             ("read", ReadOptions::default()),
             ("read and healed", ReadOptions::default().healing()),
         ] {
             let what = format!("axis {name}, {how}");
             let b = read_with(&what, &text, &opts);
-            found_turned(&what, &b, ball, cap(5.0, 2.0) + 2.0 * PI);
+            let volume = cap(5.0, 2.0) + 2.0 * PI - under_the_bulge(0.01);
+            found_turned(&what, &b, ball, volume);
         }
     }
 }
@@ -1647,7 +1680,7 @@ fn a_ball_whose_flat_contradicts_itself_is_noted() {
 fn a_ball_turned_with_its_shell_is_not_built_again_for_its_spline_floor() {
     let k = 0.1;
     for (name, z, x) in [AXES[0], AXES[1]] {
-        let (text, ball) = ball_with_a_wrong_flat((vec(z), vec(x)), Some(Floor::Spline(k)));
+        let (text, ball) = ball_with_a_wrong_cut((vec(z), vec(x)), Some(Floor::Spline(k)), 0.01);
         let ex = scx_p21::parse(&text).unwrap().exchange;
         let read = |settings: Settings| {
             let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::default());
@@ -1658,7 +1691,7 @@ fn a_ball_turned_with_its_shell_is_not_built_again_for_its_spline_floor() {
             (built, scratch.charged())
         };
         let (proved, whole) = read(Settings::new());
-        let volume = cap(5.0, 2.0) + (2.0 - k / 2.0) * PI;
+        let volume = cap(5.0, 2.0) + (2.0 - k / 2.0) * PI - under_the_bulge(0.01);
         found_turned(name, &proved.unwrap(), ball, volume);
         for proofs in [Proofs::Defer, Proofs::Sample] {
             let what = format!("axis {name}, {proofs:?}");
@@ -2501,22 +2534,37 @@ fn the_balls_are_the_same_in_another_unit() {
 }
 
 /// A drum with `n` by `n` round hollows in its top, the flat a hair below their rims, each
-/// sphere's axis along x. Every ball asks the one flat, which has a loop for each.
-fn dimpled_drum(n: u32) -> (String, f64) {
+/// sphere's axis along x. Every ball asks the one flat, which has a loop for each. With `drilled`
+/// every other hollow is a blind hole of radius 3 to z = 1, its wall's sense and loops both wrong.
+fn dimpled_drum(n: u32, drilled: bool) -> (String, f64) {
     let (hair, wide) = (1e-4, 10.0 * f64::from(n));
     let mut p = Part::new();
     let top = 4.0 - hair;
     let [low, high] = [-6.0, top].map(|h| p.circle(UP * h, UP, ACROSS, wide));
     let mut bounds = vec![p.marked(high, true, true)];
+    let mut taken = 0.0;
     for i in 0..n * n {
         let [at, up] = [i % n, i / n].map(|k| 10.0 * f64::from(k) - 5.0 * f64::from(n - 1));
         let at = ACROSS * at + UP.cross(ACROSS) * up;
         let rim = p.circle(at + UP * 4.0, UP, ACROSS, 3.0);
+        bounds.push(p.bound(rim, false));
+        if drilled && (i % n + i / n) % 2 == 1 {
+            let foot = p.circle(at + UP, UP, ACROSS, 3.0);
+            let a = p.axes(at, UP, ACROSS);
+            let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},3.)"));
+            let round = [p.bound(rim, false), p.bound(foot, true)];
+            p.face(&round, wall, true);
+            let floor = p.plane(at + UP, UP, ACROSS);
+            let b = p.marked(foot, true, true);
+            p.face(&[b], floor, true);
+            taken += 27.0 * PI;
+            continue;
+        }
+        taken += cap(5.0, 1.0);
         let axes = p.axes(at + UP * 8.0, ACROSS, UP);
         let sphere = p.add(&format!("SPHERICAL_SURFACE('',#{axes},5.)"));
         let b = p.marked(rim, true, true);
         p.face(&[b], sphere, false);
-        bounds.push(p.bound(rim, false));
     }
     let flat = p.plane(UP * top, UP, ACROSS);
     p.face(&bounds, flat, true);
@@ -2527,14 +2575,14 @@ fn dimpled_drum(n: u32) -> (String, f64) {
     let floor = p.plane(UP * -6.0, UP * -1.0, ACROSS);
     let b = p.marked(low, false, true);
     p.face(&[b], floor, true);
-    let volume = wide * wide * PI * (top + 6.0) - f64::from(n * n) * cap(5.0, 1.0);
+    let volume = wide * wide * PI * (top + 6.0) - taken;
     (p.file(1e-5), volume)
 }
 
 /// Many balls that ask one flat a hair off their rims are each right.
 #[test]
 fn many_hollows_in_a_flat_a_hair_off_are_hollows() {
-    let (text, volume) = dimpled_drum(4);
+    let (text, volume) = dimpled_drum(4, false);
     // The strip between the flat and each rim is 1e-4 high.
     all_sound([(
         "16 hollows".to_owned(),
@@ -2544,50 +2592,22 @@ fn many_hollows_in_a_flat_a_hair_off_are_hollows() {
     )]);
 }
 
-/// A ball written as a rational spline, its poles on the net's axis, cut flat at z = 3 across
-/// that axis: the ball less its cap, as on a sphere. With the axis along the cut the spline still
-/// comes in as the cap, which this does not hold.
+/// Hollows and blind holes by turns, every hole's wall turned over: the hollows come in right, each
+/// with its own note, though all rest on the same walls.
 #[test]
-fn a_ball_on_a_spline_cut_across_its_axis_is_the_ball_less_the_cap() {
-    let half = [(0.0, -1.0), (1.0, -1.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
-    let square = [
-        (1.0, 0.0),
-        (1.0, 1.0),
-        (0.0, 1.0),
-        (-1.0, 1.0),
-        (-1.0, 0.0),
-        (-1.0, -1.0),
-        (0.0, -1.0),
-        (1.0, -1.0),
-        (1.0, 0.0),
-    ];
-    let weight = |i: usize| if i % 2 == 1 { FRAC_1_SQRT_2 } else { 1.0 };
-    let mut cases = Vec::new();
-    let mut rows = Vec::new();
-    for (i, (c, s)) in square.into_iter().enumerate() {
-        let at = |(r, h): (f64, f64)| ((ACROSS * c + UP.cross(ACROSS) * s) * r + UP * h) * 5.0;
-        let row = half.into_iter().enumerate();
-        rows.push(row.map(|(j, q)| (at(q), weight(i) * weight(j))).collect());
+fn hollows_among_holes_with_their_walls_turned_over_are_each_noted() {
+    for n in [2, 4, 8] {
+        let (text, volume) = dimpled_drum(n, true);
+        let b = try_read(&text).unwrap_or_else(|e| panic!("{n}: {e}"));
+        let (v, _) = measured(&b.body);
+        let hair = f64::from(n * n) * 9.0 * PI * 1e-4;
+        assert!((v - volume).abs() < millionth(volume) + hair, "{n}: {v}");
+        let mut named = disputed(&b);
+        named.sort_unstable();
+        named.dedup();
+        assert_eq!(named.len(), (n * n / 2) as usize, "{n}: {:?}", b.notes);
+        assert_eq!(named.len(), disputed(&b).len(), "{n}");
     }
-    for off in [0.0, 1e-5] {
-        let mut p = Part::new();
-        let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
-        let round = ("(3,2,2,2,3)", "(0.,1.,2.,3.,4.)");
-        let ball = p.net(&rows, [round, ("(3,2,3)", "(0.,1.,2.)")]);
-        let b = p.marked(rim, false, true);
-        p.face(&[b], ball, true);
-        let plane = p.plane(UP * (3.0 + off), UP, ACROSS);
-        let b = p.marked(rim, true, true);
-        p.face(&[b], plane, true);
-        let volume = 448.0 * PI / 3.0 + 16.0 * PI * off;
-        cases.push((
-            format!("off {off:?}"),
-            p.file(1e-5),
-            volume,
-            millionth(volume),
-        ));
-    }
-    all_sound(cases);
 }
 
 /// The same two turns can bring the body in right: a ball cut flat with its sense wrong, and its
@@ -2628,4 +2648,792 @@ fn a_point_two_faces_of_a_body_share_waits() {
     p.face(&bounds, plane, true);
     let e = try_read(&p.file(1e-5)).err().unwrap();
     assert!(e.contains("step_waits_vertex_loop"), "{e}");
+}
+
+/// `text` with its `k`th face turned over: its `sense`, the way round of its `bounds`, or both.
+fn face_turned(text: &str, k: usize, (sense, bounds): (bool, bool)) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let faces = (0..lines.len()).filter(|&i| lines[i].contains("=ADVANCED_FACE("));
+    let at = faces.clone().nth(k).unwrap();
+    let face = lines[at].clone();
+    let flip = |l: &str| match l.strip_suffix(".T.);") {
+        Some(head) => format!("{head}.F.);"),
+        None => format!("{}.T.);", l.strip_suffix(".F.);").unwrap()),
+    };
+    if sense {
+        lines[at] = flip(&face);
+    }
+    if bounds {
+        let list = face
+            .split_once("',(")
+            .unwrap()
+            .1
+            .split_once("),#")
+            .unwrap()
+            .0;
+        for id in list.split(',') {
+            let i = lines.iter().position(|l| l.starts_with(&format!("{id}=")));
+            lines[i.unwrap()] = flip(&lines[i.unwrap()]);
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// `text` with the faces of its shell listed the other way round.
+fn listed_backwards(text: &str) -> String {
+    let shell = text.lines().find(|l| l.contains("CLOSED_SHELL(")).unwrap();
+    let (head, rest) = shell.split_once("',(").unwrap();
+    let mut faces: Vec<&str> = rest.trim_end_matches("));").split(',').collect();
+    faces.reverse();
+    text.replace(shell, &format!("{head}',({}));", faces.join(",")))
+}
+
+/// Bodies of a ball of radius 5 beside a cylinder or a cone, that beside a flat, each with its
+/// volume. The faces are the ball, the wall and the flat.
+fn balls_on_walls(axes: (Vec3, Vec3)) -> [(&'static str, String, f64); 3] {
+    let ball = 500.0 * PI / 3.0;
+    let body = |rims, way| ball_with_wall(axes, rims, way, true);
+    [
+        (
+            "on a post",
+            body([(-4.0, 3.0), (-11.0, 3.0)], (true, false)),
+            ball - cap(5.0, 1.0) + 63.0 * PI,
+        ),
+        (
+            "on a cone",
+            body([(-3.0, 4.0), (-7.0, 1.0)], (true, false)),
+            ball - cap(5.0, 2.0) + frustum(4.0, 4.0, 1.0),
+        ),
+        (
+            "drilled blind",
+            body([(4.0, 3.0), (0.0, 3.0)], (false, true)),
+            ball - cap(5.0, 1.0) - 36.0 * PI,
+        ),
+    ]
+}
+
+/// `text` read, or the refusal's name.
+fn volume_of(text: &str) -> Result<f64, String> {
+    try_read(text).map(|b| measured(&b.body).0)
+}
+
+/// A cylinder or a cone with its sense and its loops both wrong is right in itself and runs the
+/// ball's rim the way the ball does. So does the flat beside it, which says that the wall is the one
+/// turned over. Taken at its word the wall turned the ball's rim, and a post came in with a dimple,
+/// 183.260 for 706.858, closed and with no finding.
+#[test]
+fn a_ball_keeps_its_side_from_a_wall_turned_over_as_a_whole() {
+    let mut faults = Vec::new();
+    for (name, z, x) in AXES {
+        for (what, text, want) in balls_on_walls((vec(z), vec(x))) {
+            // The wall, the flat, and the ball's rim alone: each the one mistake of its file.
+            for (k, how) in [(1, (true, true)), (2, (true, true)), (0, (false, true))] {
+                let turned = face_turned(&text, k, how);
+                for t in [listed_backwards(&turned), turned] {
+                    let got = volume_of(&t);
+                    if !matches!(got, Ok(v) if (v - want).abs() < millionth(want)) {
+                        faults.push(format!("{what}, axis {name}, face {k}: {got:?} for {want}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// Where the flat below the post and the ball's rim are both wrong, or the wall between two balls
+/// is, as many faces speak for one reading as for the other and the shell comes out against the one
+/// taken: the file is refused by name, the wall and the ball it contradicts.
+#[test]
+fn a_wall_that_nothing_bears_out_is_refused() {
+    let wants = |what: &str, text: &str| {
+        let e = volume_of(text).expect_err(what);
+        assert!(e.contains("step_waits_seamless"), "{what}: {e}");
+        assert!(e.contains("contradict"), "{what}: {e}");
+    };
+    for (name, z, x) in AXES {
+        let [(_, post, _), ..] = balls_on_walls((vec(z), vec(x)));
+        let both = face_turned(&post, 0, (false, true));
+        let both = face_turned(&both, 2, (true, true));
+        wants(&format!("a post, axis {name}"), &both);
+        let (text, want) = balls_on_a_bar((vec(z), vec(x)));
+        assert_eq!(fault(&text, want, millionth(want)), None, "axis {name}");
+        wants(
+            &format!("two balls, axis {name}"),
+            &face_turned(&text, 2, (true, true)),
+        );
+    }
+}
+
+/// A ball standing on a round plate, and its volume. The faces are the ball, the flat round its rim,
+/// the plate's wall and its top.
+fn ball_on_a_plate((z, x): (Vec3, Vec3)) -> (String, f64) {
+    let mut p = Part::new();
+    let rim = p.circle(UP * 4.0, UP, ACROSS, 3.0);
+    let [low, high] = [4.0, 6.0].map(|h| p.circle(UP * h, UP, ACROSS, 7.0));
+    let sphere = p.sphere(z, x, 5.0);
+    let b = p.marked(rim, false, true);
+    p.face(&[b], sphere, true);
+    let plane = p.plane(UP * 4.0, UP * -1.0, ACROSS);
+    let bounds = [p.marked(low, false, true), p.bound(rim, true)];
+    p.face(&bounds, plane, true);
+    let a = p.axes(UP * 4.0, UP, ACROSS);
+    let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},7.)"));
+    let bounds = [p.bound(low, true), p.bound(high, false)];
+    p.face(&bounds, wall, true);
+    let plane = p.plane(UP * 6.0, UP, ACROSS);
+    let b = p.marked(high, true, true);
+    p.face(&[b], plane, true);
+    let want = 500.0 * PI / 3.0 - cap(5.0, 1.0) + 98.0 * PI;
+    (p.file(1e-5), want)
+}
+
+/// Two balls of radii 5 and 3.25 joined by a cylinder, and their volume. The faces are the two balls
+/// and the wall.
+fn balls_on_a_bar((z, x): (Vec3, Vec3)) -> (String, f64) {
+    let mut p = Part::new();
+    let rims = [4.0, 11.0].map(|h| p.circle(UP * h, UP, ACROSS, 3.0));
+    for (i, (h, r)) in [(0.0, 5.0), (12.25, 3.25)].into_iter().enumerate() {
+        let a = p.axes(UP * h, z, x);
+        let ball = p.add(&format!("SPHERICAL_SURFACE('',#{a},{r:?})"));
+        let b = p.marked(rims[i], i == 1, true);
+        p.face(&[b], ball, true);
+    }
+    let a = p.axes(UP * 4.0, UP, ACROSS);
+    let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},3.)"));
+    let bounds = [p.bound(rims[0], true), p.bound(rims[1], false)];
+    p.face(&bounds, wall, true);
+    let want = whole_ball(5.0) - cap(5.0, 1.0) + whole_ball(3.25) - cap(3.25, 2.0) + 63.0 * PI;
+    (p.file(1e-5), want)
+}
+
+fn whole_ball(r: f64) -> f64 {
+    4.0 * PI * r * r * r / 3.0
+}
+
+/// A ball standing on a round plate, one face of the plate with its sense, its loops or both wrong:
+/// it is the ball and the plate whichever way the sphere's axes point. With the wrong sense on the
+/// flat round the ball's rim it came in as its cap where they lay along the plate, 293.215 for
+/// 816.814, closed and with no finding.
+#[test]
+fn a_ball_on_a_plate_with_a_wrong_face_is_the_ball_and_the_plate() {
+    let mut faults = Vec::new();
+    for (name, z, x) in AXES {
+        let (text, want) = ball_on_a_plate((vec(z), vec(x)));
+        for k in 1..4 {
+            for how in [(true, false), (false, true), (true, true)] {
+                // A wall that contradicts itself is refused, as without a ball.
+                if k == 2 && how != (true, true) {
+                    continue;
+                }
+                let got = volume_of(&face_turned(&text, k, how));
+                if !matches!(got, Ok(v) if (v - want).abs() < millionth(want)) {
+                    faults.push(format!("axis {name}, face {k}, {how:?}: {got:?}"));
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The faces whose side the read says is in doubt.
+fn disputed(b: &Built) -> Vec<u64> {
+    let faces = b.notes.iter().filter_map(|n| match n {
+        Note::SideInDoubt { face, .. } => Some(*face),
+        _ => None,
+    });
+    faces.collect()
+}
+
+/// `text` read: its volume and its [`disputed`] faces, or `None` refused.
+fn outcome(text: &str) -> Option<(f64, Vec<u64>)> {
+    let b = try_read(text).ok()?;
+    let mut faces = disputed(&b);
+    faces.sort_unstable();
+    Some((measured(&b.body).0, faces))
+}
+
+/// What is wrong with the read of a file of balls and what they stand on, `count` of its faces
+/// turned over in their sense, their loops or both. `text` is the file with none turned and `want`
+/// its volume; its first faces are the balls, of the radii `balls`, the others exact.
+///
+/// Two readings are tried of each ball: the side of its rim that was meant, and the other, which
+/// takes the whole ball from the volume. Both are closed and sound. A flat, a cylinder or a cone whose
+/// sense and loops agree, both written right or both wrong, supports one: with the rim run against
+/// it, the ball's sense says which side the face is. The body meant may come in unsaid. Another
+/// may only where no such face supports a side that was not taken; else the ball's face is to be
+/// named, or the file refused. And that is so whichever way the shell lists its faces.
+fn unsaid(what: &str, text: &str, want: f64, balls: &[f64], count: u32) -> Vec<String> {
+    const HOW: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+    let entities: Vec<u64> = text
+        .lines()
+        .filter(|l| l.contains("=ADVANCED_FACE("))
+        .map(|l| l[1..].split('=').next().unwrap().parse().unwrap())
+        .collect();
+    let faces = entities.len();
+    let mut faults = Vec::new();
+    for code in 0..4usize.pow(u32::try_from(faces).unwrap()) {
+        let wrong: Vec<_> = (0..faces).map(|k| HOW[(code >> (2 * k)) & 3]).collect();
+        let turned = wrong.iter().filter(|&&how| how != HOW[0]).count();
+        if u32::try_from(turned).unwrap() != count {
+            continue;
+        }
+        let mut t = text.to_owned();
+        for (k, &how) in wrong.iter().enumerate() {
+            t = face_turned(&t, k, how);
+        }
+        let got = outcome(&t);
+        let back = outcome(&listed_backwards(&t));
+        let alike = match (&got, &back) {
+            (Some((v, w)), Some((u, x))) => (v - u).abs() < millionth(want) && w == x,
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if !alike {
+            faults.push(format!(
+                "{what}, {wrong:?}: {got:?}, listed backwards {back:?}"
+            ));
+        }
+        let Some((v, named)) = got else { continue };
+        // Which balls have the other side: bit by bit, the volumes all apart.
+        let other = |set: usize, i: usize| (set >> i) & 1 == 1;
+        let taken = (0..1usize << balls.len()).find(|&set| {
+            let gone = balls.iter().enumerate().filter(|&(i, _)| other(set, i));
+            let volume = want - gone.map(|(_, &r)| whole_ball(r)).sum::<f64>();
+            (volume.abs() - v).abs() < millionth(want)
+        });
+        let Some(taken) = taken else {
+            faults.push(format!("{what}, {wrong:?}: {v} is no reading"));
+            continue;
+        };
+        if taken == 0 {
+            continue;
+        }
+        for i in 0..balls.len() {
+            let sense = wrong[i].0;
+            let supported = wrong[balls.len()..]
+                .iter()
+                .any(|&(s, l)| s == l && (sense != s) != other(taken, i));
+            if supported && !named.contains(&entities[i]) {
+                faults.push(format!("{what}, {wrong:?}: {v} for {want}, unsaid"));
+            }
+        }
+    }
+    faults
+}
+
+/// The files with any two faces of a ball and what it stands on written wrong come in as the body
+/// meant, or with a warning where another is taken against a face that supports it, or not at all
+/// ([`unsaid`]).
+#[test]
+fn a_ball_with_two_wrong_faces_beside_it_is_never_another_body_unsaid() {
+    let mut faults = Vec::new();
+    for (name, z, x) in [AXES[0], AXES[2]] {
+        let axes = (vec(z), vec(x));
+        for (what, text, want) in balls_on_walls(axes) {
+            faults.extend(unsaid(
+                &format!("{what}, axis {name}"),
+                &text,
+                want,
+                &[5.0],
+                2,
+            ));
+        }
+        let (text, want) = balls_on_a_bar(axes);
+        faults.extend(unsaid(
+            &format!("a bar, axis {name}"),
+            &text,
+            want,
+            &[5.0, 3.25],
+            2,
+        ));
+        let (text, want) = ball_on_a_plate(axes);
+        faults.extend(unsaid(
+            &format!("a plate, axis {name}"),
+            &text,
+            want,
+            &[5.0],
+            2,
+        ));
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// So do those with three wrong faces of a ball on a plate.
+#[test]
+fn a_ball_on_a_plate_with_three_wrong_faces_is_never_another_body_unsaid() {
+    let mut faults = Vec::new();
+    for (name, z, x) in [AXES[0], AXES[2]] {
+        let (text, want) = ball_on_a_plate((vec(z), vec(x)));
+        faults.extend(unsaid(&format!("axis {name}"), &text, want, &[5.0], 3));
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The post of [`balls_on_walls`] with its wall in two pieces that meet at z = -7.5, the upper and
+/// the lower turned over as `turned` says. The faces are the ball, the two pieces and the foot.
+fn split_post(axes: (Vec3, Vec3), turned: [bool; 2]) -> String {
+    let mut p = Part::new();
+    let rims = [-4.0, -7.5, -11.0].map(|h| p.circle(UP * h, UP, ACROSS, 3.0));
+    let sphere = p.sphere(axes.0, axes.1, 5.0);
+    let b = p.marked(rims[0], true, true);
+    p.face(&[b], sphere, true);
+    for i in [0, 1] {
+        let a = p.axes(UP * -11.0, UP, ACROSS);
+        let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},3.)"));
+        let bounds = [p.bound(rims[i + 1], true), p.bound(rims[i], false)];
+        p.face(&bounds, wall, true);
+    }
+    let foot = p.plane(UP * -11.0, UP * -1.0, ACROSS);
+    let b = p.marked(rims[2], false, true);
+    p.face(&[b], foot, true);
+    let mut text = p.file(1e-5);
+    for (k, _) in turned.iter().enumerate().filter(|&(_, &t)| t) {
+        text = face_turned(&text, 1 + k, (true, true));
+    }
+    text
+}
+
+/// How a wall is cut into faces bears on what the file is read as. The wall of a post turned over in
+/// one piece is outvoted by the foot and the ball. In two pieces, the piece at the ball alone turned
+/// is too, by the other piece. Both turned, each bears nothing out for the other and the piece at the
+/// ball has only the ball against it, so the file is refused.
+#[test]
+fn a_post_with_its_wall_in_two_pieces_is_the_post_or_refused() {
+    let want = 500.0 * PI / 3.0 - cap(5.0, 1.0) + 63.0 * PI;
+    for (name, z, x) in AXES {
+        let axes = (vec(z), vec(x));
+        let [(_, whole, _), ..] = balls_on_walls(axes);
+        let right = |what: &str, text: &str, noted: usize| {
+            let (v, named) = outcome(text).unwrap_or_else(|| panic!("{what}, axis {name}"));
+            assert!(
+                (v - want).abs() < millionth(want),
+                "{what}, axis {name}: {v}"
+            );
+            assert_eq!(named.len(), noted, "{what}, axis {name}");
+        };
+        for listed in [str::to_owned, listed_backwards] {
+            right("as meant", &listed(&split_post(axes, [false; 2])), 0);
+            right("in one", &listed(&face_turned(&whole, 1, (true, true))), 1);
+            right("the upper", &listed(&split_post(axes, [true, false])), 1);
+            let both = volume_of(&listed(&split_post(axes, [true; 2])));
+            let refused = |e: &String| e.contains("contradict") && e.contains("beside it");
+            assert!(
+                both.as_ref().is_err_and(refused),
+                "both, axis {name}: {both:?}"
+            );
+        }
+    }
+}
+
+/// A bulging post with its foot turned over, one wrong face: the foot is right in itself and is all
+/// that tells, so the file is as much the dimpled post with the ball and the wall wrong. It is
+/// refused, naming the ball and the foot.
+#[test]
+fn a_ball_on_a_bulging_post_whose_foot_is_turned_over_is_refused() {
+    for kind in [Barrel::Spline, Barrel::Swapped, Barrel::Turned] {
+        let text = ball_on_a_barrel((ACROSS, UP), kind, [true, false], false, true);
+        let faces: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("=ADVANCED_FACE("))
+            .map(|l| l.split('=').next().unwrap())
+            .collect();
+        let named = format!(
+            "the loops of face {} contradict those of face {},",
+            faces[0], faces[2]
+        );
+        let turned = face_turned(&text, 2, (true, true));
+        for t in [listed_backwards(&turned), turned] {
+            let got = volume_of(&t);
+            let refused = |e: &String| e.contains(&named) && e.contains("step_waits_seamless");
+            assert!(got.as_ref().is_err_and(refused), "{kind:?}: {got:?}");
+        }
+    }
+}
+
+/// A ball of radius 5 on a post of radius 4 that stands on a spindle torus's apple of radii 3 and 5
+/// about the post's axis, as a body or, `void` saying how its shell runs, as the hollow of a drum;
+/// and the volume. The faces are the ball, the wall and the apple.
+fn ball_on_an_apple(
+    (z, x): (Vec3, Vec3),
+    void: Option<bool>,
+    wrong: [(bool, bool); 3],
+) -> (String, f64) {
+    // The apple's rim, about its middle: 3 + 5 cos a = 4 at the height 5 sin a.
+    let up = 24.0_f64.sqrt();
+    let (top, foot) = (-3.0, -8.0);
+    let body = void != Some(false);
+    let mut p = Part::new();
+    let rims = [top, foot].map(|h| p.circle(UP * h, UP, ACROSS, 4.0));
+    let sphere = p.sphere(z, x, 5.0);
+    let b = p.marked(rims[0], body, true);
+    p.face(&[b], sphere, body);
+    let a = p.axes(UP * foot, UP, ACROSS);
+    let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},4.)"));
+    let bounds = [p.bound(rims[1], body), p.bound(rims[0], !body)];
+    p.face(&bounds, wall, body);
+    let a = p.axes(UP * (foot - up), UP, ACROSS);
+    let apple = p.add(&format!("TOROIDAL_SURFACE('',#{a},3.,5.)"));
+    let b = p.marked(rims[1], !body, true);
+    p.face(&[b], apple, body);
+    // Discs of radius 3 + s, s = sqrt(25 - h^2), up to the rim, less the dimple of radius 3 - s
+    // under the lower pole.
+    let under = |h: f64| (h * (25.0 - h * h).max(0.0).sqrt() + 25.0 * fmath::asin(h / 5.0)) / 2.0;
+    let disc = |h: f64, side: f64| 34.0 * h - h * h * h / 3.0 + side * 6.0 * under(h);
+    let round = disc(up, 1.0) - disc(-5.0, 1.0) - (disc(-4.0, -1.0) - disc(-5.0, -1.0));
+    let volume = 500.0 * PI / 3.0 - cap(5.0, 2.0) + 80.0 * PI + PI * round;
+    let whole = if let Some(reversed) = void {
+        p.void(reversed);
+        drum(&mut p, [-20.0, 12.0]);
+        3200.0 * PI - volume
+    } else {
+        volume
+    };
+    let mut text = p.file(1e-5);
+    for (k, how) in wrong.into_iter().enumerate() {
+        text = face_turned(&text, k, how);
+    }
+    (text, whole)
+}
+
+/// A spindle torus's apple closes all round as a ball does, and tells nothing of a ball further on.
+/// With any of the faces written wrong the body is the one meant, or another of the four whose faces
+/// say so, or refused. Another is unsaid only where the wall, right in itself or turned over, does not
+/// support a side that was not taken ([`unsaid`]). So it is as a void, whose shell may run either way,
+/// and whichever way the shell lists its faces.
+#[test]
+fn a_ball_on_a_post_on_an_apple_is_never_another_body_unsaid() {
+    const HOW: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+    // The whole apple: discs of radius 3 + s, less the two dimples of radius 3 - s.
+    let whole = PI * (2.0 * (170.0 - 125.0 / 3.0) + 75.0 * PI)
+        - 2.0 * PI * (34.0 - 61.0 / 3.0 - 6.0 * dimple());
+    let mut faults = Vec::new();
+    for (name, z, x) in [AXES[0], AXES[2]] {
+        for void in [None, Some(true), Some(false)] {
+            for code in 0..32 {
+                let wrong = [HOW[code & 3], HOW[3 * ((code >> 2) & 1)], HOW[code >> 3]];
+                let (text, want) = ball_on_an_apple((vec(z), vec(x)), void, wrong);
+                let what = format!("axis {name}, void {void:?}, {wrong:?}");
+                let (got, back) = (outcome(&text), outcome(&listed_backwards(&text)));
+                let alike = match (&got, &back) {
+                    (Some((v, w)), Some((u, x))) => (v - u).abs() < millionth(want) && w == x,
+                    (a, b) => a.is_none() && b.is_none(),
+                };
+                if !alike {
+                    faults.push(format!("{what}: {got:?}, listed backwards {back:?}"));
+                }
+                let Some((v, named)) = got else {
+                    if wrong == [HOW[0]; 3] {
+                        faults.push(format!("{what}: refused"));
+                    }
+                    continue;
+                };
+                // The ball and the apple, each the other side of its rim or not. A void's volume is
+                // what it takes of the drum.
+                let drum = 3200.0 * PI;
+                let solid = |v: f64| if void.is_some() { drum - v } else { v };
+                let taken = (0..4).find(|set| {
+                    let gone = f64::from(set & 1) * whole_ball(5.0) + f64::from(set >> 1) * whole;
+                    ((solid(want) - gone).abs() - solid(v)).abs() < millionth(want)
+                });
+                let Some(taken) = taken else {
+                    faults.push(format!("{what}: {v} is no reading"));
+                    continue;
+                };
+                let faces: Vec<u64> = text
+                    .lines()
+                    .filter(|l| l.contains("=ADVANCED_FACE("))
+                    .map(|l| l[1..].split('=').next().unwrap().parse().unwrap())
+                    .collect();
+                for (bit, k) in [(1, 0), (2, 2)] {
+                    let supported = (wrong[k].0 != wrong[1].0) != (taken & bit != 0);
+                    if taken != 0 && supported && !named.contains(&faces[k]) {
+                        faults.push(format!("{what}: {v} for {want}, face {k} unsaid"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The integral of `sqrt(25 - h^2)` from 4 to 5.
+fn dimple() -> f64 {
+    (12.5 * PI - 12.0 - 25.0 * fmath::asin(0.8)) / 2.0
+}
+
+/// The post of [`balls_on_walls`] with its foot in one piece or in two halves on one plane, both
+/// turned over as `foot` says, the ball and the wall as `turned` does.
+fn post_on_halves(halves: bool, turned: [(bool, bool); 2], foot: (bool, bool)) -> String {
+    let mut p = Part::new();
+    let rim = p.circle(UP * -4.0, UP, ACROSS, 3.0);
+    let sphere = p.sphere(ACROSS, UP, 5.0);
+    let b = p.marked(rim, true, true);
+    p.face(&[b], sphere, true);
+    let at = UP * -11.0;
+    let ends = [1.0, -1.0].map(|s| p.vertex(at + ACROSS * (3.0 * s)));
+    let arcs = [[0, 1], [1, 0]].map(|[a, b]| p.arc([ends[a], ends[b]], (at, UP, ACROSS), 3.0));
+    let a = p.axes(at, UP, ACROSS);
+    let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},3.)"));
+    let low = p.round(&[(arcs[0], true), (arcs[1], true)], false);
+    let bounds = [low, p.bound(rim, false)];
+    p.face(&bounds, wall, true);
+    let across = p.line(ends, at + ACROSS * 3.0, at - ACROSS * 3.0);
+    let pieces: &[&[(u32, bool)]] = if halves {
+        &[
+            &[(arcs[0], false), (across, true)],
+            &[(across, false), (arcs[1], false)],
+        ]
+    } else {
+        &[&[(arcs[1], false), (arcs[0], false)]]
+    };
+    for l in pieces {
+        let plane = p.plane(at, UP * -1.0, ACROSS);
+        let b = p.round(l, true);
+        p.face(&[b], plane, true);
+    }
+    let mut text = p.file(1e-5);
+    for (k, how) in turned.into_iter().enumerate() {
+        text = face_turned(&text, k, how);
+    }
+    for k in 0..pieces.len() {
+        text = face_turned(&text, 2 + k, foot);
+    }
+    text
+}
+
+/// A flat in two halves says what it says in one piece: the halves are not counted as two.
+#[test]
+fn a_flat_in_two_halves_counts_as_one() {
+    const HOW: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+    let want = 500.0 * PI / 3.0 - cap(5.0, 1.0) + 63.0 * PI;
+    for ball in HOW {
+        for wall in [(false, false), (true, true)] {
+            for foot in [(false, false), (true, true)] {
+                let what = format!("ball {ball:?}, wall {wall:?}, foot {foot:?}");
+                let [whole, halves] =
+                    [false, true].map(|h| outcome(&post_on_halves(h, [ball, wall], foot)));
+                match (whole, halves) {
+                    (Some((v, w)), Some((u, x))) => {
+                        assert!((v - u).abs() < millionth(want), "{what}: {v}, {u}");
+                        assert_eq!(w, x, "{what}");
+                    }
+                    (a, b) => assert_eq!(a, b, "{what}"),
+                }
+            }
+        }
+    }
+}
+
+/// A post whose wall is turned over reads as the ball and the post by a count of the faces beside
+/// the wall, and the dimpled post was possible: the read says so, also where the import heals.
+#[test]
+fn a_side_read_by_a_count_is_warned_of() {
+    let [(_, text, want), ..] = balls_on_walls((ACROSS, UP));
+    let faces: Vec<u64> = text
+        .lines()
+        .filter(|l| l.contains("=ADVANCED_FACE("))
+        .map(|l| l[1..].split('=').next().unwrap().parse().unwrap())
+        .collect();
+    let note = Note::SideInDoubt {
+        face: faces[0],
+        beside: faces[1],
+    };
+    let turned = face_turned(&text, 1, (true, true));
+    for opts in [ReadOptions::default(), ReadOptions::default().healing()] {
+        let b = read_with("a post", &turned, &opts);
+        let (v, _) = measured(&b.body);
+        assert!((v - want).abs() < millionth(want), "{v}");
+        assert!(b.notes.contains(&note), "{:?}", b.notes);
+        let b = read_with("a post", &text, &opts);
+        assert!(disputed(&b).is_empty(), "{:?}", b.notes);
+    }
+}
+
+/// A rod with a domed end and a flat one, the dome's rim and the flat both written wrong, or the
+/// rod's wall alone. The wall runs into the dome's ball and comes out of it at the other end, so
+/// the ball less the rod, which the first file could mean too, is no body: it is the rod.
+#[test]
+fn a_domed_rod_is_never_a_hollow_in_its_ball() {
+    for (name, z, x) in AXES {
+        for foot in [-3.0, -5.0, -9.0] {
+            let rims = [(4.0, 3.0), (foot, 3.0)];
+            let text = ball_with_wall((vec(z), vec(x)), rims, (true, false), true);
+            let rod = 9.0 * PI * (4.0 - foot) + cap(5.0, 1.0);
+            let both = face_turned(&text, 0, (false, true));
+            let both = face_turned(&both, 2, (true, true));
+            for (what, t) in [
+                ("wall", face_turned(&text, 1, (true, true))),
+                ("both", both),
+            ] {
+                let got = volume_of(&t);
+                let right = matches!(got, Ok(v) if (v - rod).abs() < millionth(rod));
+                // To z = -3 the rod lies in the ball, and its hollow is a body.
+                let hollow = foot == -3.0 && what == "both";
+                assert!(
+                    right || hollow,
+                    "{what}, axis {name}, {foot}: {got:?} for {rod}"
+                );
+            }
+        }
+    }
+}
+
+/// The bodies of the walls turned over, written and read back, are the same.
+#[test]
+fn a_ball_on_a_wall_turned_over_is_written_and_read_back() {
+    for (what, text_of, want) in balls_on_walls((ACROSS, UP)) {
+        let b = try_read(&face_turned(&text_of, 1, (true, true))).unwrap();
+        let written = text(&b.body);
+        assert_eq!(fault(&written, want, millionth(want)), None, "{what}");
+    }
+}
+
+/// A ball of radius 5 as a rational spline about `z` from `x`, its poles on `z`, closed round its
+/// first parameter or, `swapped`, its second.
+fn spline_ball(p: &mut Part, (z, x): (Vec3, Vec3), swapped: bool) -> u32 {
+    let half = [(0.0, -1.0), (1.0, -1.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+    let square = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 0.0),
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ];
+    let weight = |i: usize| if i % 2 == 1 { FRAC_1_SQRT_2 } else { 1.0 };
+    let at = |(c, s): (f64, f64), (r, h): (f64, f64)| ((x * c + z.cross(x) * s) * r + z * h) * 5.0;
+    let net = |i: usize, j: usize| (at(square[i], half[j]), weight(i) * weight(j));
+    let round = ("(3,2,2,2,3)", "(0.,1.,2.,3.,4.)");
+    let along = ("(3,2,3)", "(0.,1.,2.)");
+    if swapped {
+        let rows: Vec<Vec<_>> = (0..5)
+            .map(|j| (0..9).map(|i| net(i, j)).collect())
+            .collect();
+        p.net(&rows, [along, round])
+    } else {
+        let rows: Vec<Vec<_>> = (0..9)
+            .map(|i| (0..5).map(|j| net(i, j)).collect())
+            .collect();
+        p.net(&rows, [round, along])
+    }
+}
+
+/// The ball of [`spline_ball`] cut flat `h` above its middle, the flat `off` past the rim.
+fn spline_ball_cut(axes: (Vec3, Vec3), swapped: bool, h: f64, off: f64) -> String {
+    let mut p = Part::new();
+    let rim = p.circle(UP * h, UP, ACROSS, (25.0 - h * h).sqrt());
+    let ball = spline_ball(&mut p, axes, swapped);
+    let b = p.marked(rim, false, true);
+    p.face(&[b], ball, !swapped);
+    let plane = p.plane(UP * (h + off), UP, ACROSS);
+    let b = p.marked(rim, true, true);
+    p.face(&[b], plane, true);
+    p.file(1e-5)
+}
+
+/// The spline's axes with its poles square to the cut, across it and in between, its start on
+/// either side of the rim, across it and clear of it.
+fn spline_axes() -> Vec<(String, (Vec3, Vec3))> {
+    let mut out = Vec::new();
+    for lean in [0.0, 0.3, 0.7, 0.93, 1.2, FRAC_PI_2] {
+        for turn in [0.0, 0.4, FRAC_PI_2, PI, 4.0] {
+            let (s, c) = fmath::sin_cos(lean);
+            let z = ACROSS * s + UP * c;
+            let (e, f) = (ACROSS * c - UP * s, Vec3::new(0.0, 1.0, 0.0));
+            let (s, c) = fmath::sin_cos(turn);
+            out.push((
+                format!("lean {lean:.2}, turn {turn:.2}"),
+                (z, e * c + f * s),
+            ));
+        }
+    }
+    out
+}
+
+/// A ball written as a rational spline is cut as the sphere is, whichever way the line through its
+/// poles lies to the cut and wherever the spline starts round it. Along the cut it came in as the
+/// cap, 54.454 for 469.145, closed and with no finding.
+#[test]
+fn a_ball_on_a_spline_is_the_ball_less_the_cap_wherever_its_poles_are() {
+    let mut cases = Vec::new();
+    for (what, axes) in spline_axes() {
+        for swapped in [false, true] {
+            for (h, off) in [(-3.0, 0.0), (1.0, 0.0), (3.0, 0.0), (3.0, 1e-5), (4.9, 0.0)] {
+                let volume = 500.0 * PI / 3.0 - cap(5.0, 5.0 - h);
+                cases.push((
+                    format!("{what}, swapped {swapped}, h {h}, off {off}"),
+                    spline_ball_cut(axes, swapped, h, off),
+                    volume,
+                    millionth(volume) + 16.0 * PI * off,
+                ));
+            }
+        }
+    }
+    all_sound(cases);
+}
+
+/// A flat or a ball written with one mistake reads on the spline as it does on the sphere.
+#[test]
+fn a_mistake_beside_a_ball_on_a_spline_reads_as_beside_a_sphere() {
+    let axes = (ACROSS, UP);
+    for swapped in [false, true] {
+        for k in [0, 1] {
+            for how in [(true, false), (false, true), (true, true)] {
+                let what = format!("swapped {swapped}, face {k}, {how:?}");
+                let spline = spline_ball_cut(axes, swapped, 3.0, 0.0);
+                let [a, b] = [cut_ball(axes, 0.0, 1e-5, true), spline]
+                    .map(|t| volume_of(&face_turned(&t, k, how)).ok());
+                match (a, b) {
+                    (Some(a), Some(b)) => assert!((a - b).abs() < millionth(a), "{what}: {a}, {b}"),
+                    (a, b) => assert_eq!(a, b, "{what}"),
+                }
+            }
+        }
+    }
+}
+
+/// A ball on a spline written and read back is the same body.
+#[test]
+fn a_ball_on_a_spline_is_written_and_read_back() {
+    let volume = 500.0 * PI / 3.0 - cap(5.0, 2.0);
+    for swapped in [false, true] {
+        let b = try_read(&spline_ball_cut((ACROSS, UP), swapped, 3.0, 0.0)).unwrap();
+        let written = text(&b.body);
+        assert_eq!(
+            fault(&written, volume, millionth(volume)),
+            None,
+            "{swapped}"
+        );
+    }
+}
+
+/// A ball on a spline and an exact ball that meet, no other face beside them: joined, or the lens
+/// in both. Nothing proves that the two cross, so the joined ones are refused by name; they came in
+/// as the lens or as one scooped out by the other.
+#[test]
+fn a_ball_on_a_spline_that_meets_a_ball_is_never_the_wrong_side() {
+    for (what, axes) in spline_axes() {
+        for joined in [true, false] {
+            let mut p = Part::new();
+            let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+            let ball = spline_ball(&mut p, axes, false);
+            let b = p.marked(rim, !joined, true);
+            p.face(&[b], ball, true);
+            let a = p.axes(UP * 6.0, ACROSS, UP);
+            let upper = p.add(&format!("SPHERICAL_SURFACE('',#{a},5.)"));
+            let b = p.marked(rim, joined, true);
+            p.face(&[b], upper, true);
+            let text = p.file(1e-5);
+            if joined {
+                let e = volume_of(&text).expect_err(&what);
+                assert!(e.contains("step_waits_seamless"), "{what}: {e}");
+            } else {
+                let lens = 2.0 * cap(5.0, 2.0);
+                assert_eq!(fault(&text, lens, millionth(lens)), None, "{what}");
+            }
+        }
+    }
 }

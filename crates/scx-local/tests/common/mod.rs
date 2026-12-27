@@ -70,6 +70,18 @@ pub fn one_area(b: &Brep, f: FaceId) -> f64 {
     .value
 }
 
+/// `b` and its images in a mirror across its axis's plane and in one square to it (`z`), its ids
+/// kept: a mirror turns the sense of every round surface.
+pub fn and_mirrored(b: &Brep) -> [Brep; 3] {
+    let image = |n: Vec3| {
+        let mut draft = b.edit();
+        let mirror = scx_num::math::Affine::reflection(Point3::ORIGIN, n).unwrap();
+        draft.transform(&mirror, &doc()).unwrap();
+        draft.finish(&doc()).unwrap().0
+    };
+    [b.clone(), image(Vec3::Y), image(Vec3::Z)]
+}
+
 /// The check's class of the body, after the check reports no finding it counts as an error.
 pub fn class(b: &Brep) -> Class {
     with_cx(|cx| scx_check::check(b, cx, Scope::Import).unwrap().class)

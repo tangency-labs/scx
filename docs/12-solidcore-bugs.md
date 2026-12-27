@@ -9187,6 +9187,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds them, sampled to within the fit's 5e-6 mm over the round's area (3.1e-5 to 1.2e-4 mm3 out at 5) and proved 7e-9 mm3 out at 5.
 - Row: none (scx right; PF9555 and PF9556 are scx's own refusals of it). Evidence: crates/scx-blend/tests/smooth_point_vertex.rs.
 
+### `step-ball-on-a-post-whose-wall-is-turned-over-is-the-hollow`
+
+- Input: a STEP file of a ball, r 5, on a cylinder post, r 3, that ends 11 below the centre of the ball; the cylinder's face is written with the wrong sense and its loops the other way round. The ball's own axis lies across the post.
+- Truth: the ball and the post, 706.858. The post's foot and the ball both say that the cylinder is outside.
+- solidcore (0b976da3bc, run): 183.260, the post with the ball hollowed out of it, closed, with one warning that a face was turned over. With the ball's axis along the post: 706.858. A cone for the post: 33.510 for 557.109; a ball drilled through: 127.758 for 395.841.
+- scx (PF8940): right with the ball's axis along x, y and z, with a note that the side of the rim is in doubt.
+- Row: none (scx right). Evidence: `crates/scx-step/tests/closed_surfaces/sides.rs` `a_ball_keeps_its_side_from_a_wall_turned_over_as_a_whole`.
+
 ### `blend-end-off-a-flat-refused`
 
 **solidcore refuses to move the end of a blend round a cylinder away from the wall it stands at.**
@@ -9376,3 +9384,22 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (e5dbdcde30, every fix on, run): `TooLarge`, `BreaksThrough`, below 0.79; a round of 1 on the plain block with the ball taken out after it builds, and has that volume. With the ball's centre on the side it builds either way.
 - scx: builds both ways, Full clean.
 - Row: PF9820. Evidence: crates/scx-blend/tests/ball_under_round.rs.
+
+### `mitred-net-rounds-not-put-back`
+
+**Two mitred rounds stored as nets are refused when a face or one of them is moved, though their plain twins move.**
+
+- Input: a block 40 x 30 x 20, rounds of 3 on the top edges through (20, 0, 20) and (40, 15, 20), every face turned to a net; Offset Face on both rounds with the top and the front by 2.
+- Truth: 27939.319087, the integral of the finished body's level sections.
+- solidcore (0b976da3bc, every fix on, run): refused, "a continuation that cannot be made exactly"; so are 128 of the 160 moves of such pairs asked (upright walls and one leaning -20, -10 and 20), all 128 built on the plain twins. The other 32 are refused on both. A round alone builds as its twin does, but for 20 of 80 moves.
+- scx (PF9872): builds it, Full clean.
+- Row: none (scx right). Evidence: crates/scx-offset/tests/offset_net_rounds.rs.
+
+### `hollow-s-corner-on-an-edge-left-two-shells`
+
+**A hollow moved until its corner lies on a pocket's edge is left as two shells in one place, called valid.**
+- Input: block 33 x 27 x 9; a pocket x 7 to 11, y to 4, from z 5 up; a closed hollow 2 x 2 x 1 turned by 45 degrees, its corner (9, 4) in plan, its top at 4 moved up by 1.
+- Truth: the two hollows touch at (9, 4, 5), so the edge has a vertex there that both hold (as the same shape has drawn with Booleans here), or the move is refused.
+- solidcore (pin 0b976da3bc, every fix on, run): 7947, the right volume, 24 vertices, check 0. No vertex joins the two. Corner on corner it does join them (23 vertices).
+- scx: refused, `ShellsMeet` with the corner and the edge.
+- Row: PF9487. Evidence: crates/scx-offset/tests/hollow_corner.rs. Seen: pin 0b976da3bc.

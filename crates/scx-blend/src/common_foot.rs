@@ -383,7 +383,7 @@ impl Part {
             Surface::Torus(t) => t.minor().mm().min(t.major().mm() - t.minor().mm()),
             // the way to the axis along the normal is longer than the way straight there
             Surface::Cone(c) => {
-                let slope = c.slope();
+                let slope = c.slope_along_z();
                 let from = s.point(foot.at) - c.frame().origin();
                 let up = from.dot(c.frame().z().into());
                 (c.radius().mm() + slope * up).abs() / (1.0 + slope * slope).sqrt()
@@ -744,6 +744,41 @@ mod tests {
             let got = solve([&flat, &wall, &lean], Point3::new(0.0, 1e-6, h)).unwrap();
             assert!((got.x - 0.1).abs() < 1e-9, "{h}: {got:?}");
             assert!(got.y.abs() < 1e-9 && got.z == h, "{h}: {got:?}");
+        }
+    }
+
+    /// A cone comes back into a ball near its apex and not where it is wide, whichever way its
+    /// sense runs along its frame's z: 0.01 and 2 round at 0.99 below and 1 above its own origin.
+    #[test]
+    fn a_cone_near_its_apex_is_not_the_one_part() {
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let half = core::f64::consts::FRAC_PI_4;
+        let one = scx_num::units::Length::from_mm(1.0);
+        let part = Part {
+            lean: 0.0,
+            over: Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+        };
+        for sense in [
+            scx_num::frame::Sense::Forward,
+            scx_num::frame::Sense::Reversed,
+        ] {
+            let s = Surface::Cone(scx_surface::Cone::new(frame, one, half, sense).unwrap());
+            let alone = |v: f64| {
+                let foot = Foot {
+                    at: Point2::new(0.0, v),
+                    ..Foot::default()
+                };
+                let p = s.point(foot.at);
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                part.only(&s, foot, (p, 0.1), &mut budget, &stop).unwrap()
+            };
+            assert!(!alone(-0.99), "{sense:?}");
+            assert!(alone(1.0), "{sense:?}");
         }
     }
 }

@@ -514,7 +514,7 @@ impl Work<'_, '_> {
         (ra.length() - r).abs() <= self.tol
             && rb.length() < r - self.tol
             && rb.dot(ra - rb) > self.tol * r
-            && (a - b).dot(z) * cone.slope() > self.tol
+            && (a - b).dot(z) * cone.slope_along_z() > self.tol
     }
 
     /// Whether the solid lies behind face `f`, against its natural normal. `None` for a face

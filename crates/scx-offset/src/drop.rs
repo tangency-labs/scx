@@ -198,11 +198,8 @@ pub(crate) fn collapsing(
                 Ok(_) | Err(_) => return Ok(BTreeSet::new()),
             }
         }
-        if convex_end {
-            let around = face.uses().map(scx_brep::Use::edge);
-            if !in_a_corner(face, around, &rails, &mut budget, stop)? {
-                return Ok(BTreeSet::new());
-            }
+        if convex_end && !in_a_corner(face, face.uses(), &rails, &mut budget, stop)? {
+            return Ok(BTreeSet::new());
         }
     }
     if measured && !dropped.is_empty() {
@@ -241,28 +238,28 @@ fn tangent_supports(body: &Brep, f: FaceId) -> Option<BTreeSet<FaceId>> {
 
 /// Whether the round `face` has two rails (to the faces `rails`) or more and no two have normals
 /// within the pin's rail tangency of opposite: a round of a corner, whose supports meet (a half
-/// round's are parallel). `around` is the round's edges, each as often as the round uses it. One
-/// normal is read for each distinct face of `rails`, at the middle of the first edge shared with
+/// round's are parallel). `around` is the round's uses of its edges. One normal is read for
+/// each distinct face of `rails`, at the middle of the first edge shared with
 /// it, also where a trim split that rail. A rail whose normal cannot be read counts as not.
 ///
 /// It chooses the route and proves nothing: the readings do not show the rails nowhere opposite.
 /// The deletion that follows must close the supports on one another, and refuses where a round's
 /// supports do not meet.
 ///
-/// Charged a unit for each fin looked at and each pair compared, and the inversions' own work.
+/// Charged a unit for each fin looked at and each pair compared.
 ///
 /// # Errors
 ///
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
 fn in_a_corner<'a>(
     face: Face<'a>,
-    around: impl Iterator<Item = scx_brep::Edge<'a>>,
+    around: impl Iterator<Item = scx_brep::Use<'a>>,
     rails: &[FaceId],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, OffsetError> {
     // perf: one walk round the face for all its rails, however many pieces they are in
-    let mut first: BTreeMap<FaceId, Option<scx_brep::Edge<'a>>> =
+    let mut first: BTreeMap<FaceId, Option<scx_brep::Use<'a>>> =
         rails.iter().map(|&g| (g, None)).collect();
     if first.len() < 2 {
         return Ok(false);
@@ -271,11 +268,11 @@ fn in_a_corner<'a>(
         stop.check().map_err(|_| OffsetError::Stopped)?;
         budget.charge(1).map_err(|_| OffsetError::Exhausted)
     };
-    for e in around {
-        for n in e.fins() {
+    for u in around {
+        for n in u.edge().fins() {
             work(stop, budget)?;
             if let Some(rail) = first.get_mut(&n.face) {
-                rail.get_or_insert(e);
+                rail.get_or_insert(u);
             }
         }
     }
@@ -285,7 +282,7 @@ fn in_a_corner<'a>(
         let Some(rail) = rail else {
             return Ok(false);
         };
-        let Some(n) = normal_at_middle(face, rail, budget, stop)? else {
+        let Some(n) = normal_at_middle(face, rail) else {
             return Ok(false);
         };
         for m in &normals {
@@ -1230,14 +1227,14 @@ mod tests {
                 .filter(|u| u.edge().fins().any(|n| n.face == t1))
                 .count();
             assert!(split >= 2, "{split}");
-            let around: Vec<_> = face.uses().map(scx_brep::Use::edge).collect();
+            let around: Vec<_> = face.uses().collect();
             for rails in [[t1, t2, other], [other, t2, t1], [t1, other, t2]] {
                 let read = |back: bool, budget: &mut Budget, stop: &Stop| {
-                    let mut edges = around.clone();
+                    let mut uses = around.clone();
                     if back {
-                        edges.reverse();
+                        uses.reverse();
                     }
-                    super::in_a_corner(face, edges.into_iter(), &rails, budget, stop)
+                    super::in_a_corner(face, uses.into_iter(), &rails, budget, stop)
                 };
                 for back in [false, true] {
                     let mut budget = Budget::unlimited();

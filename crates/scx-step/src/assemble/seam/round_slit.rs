@@ -889,10 +889,7 @@ mod tests {
             points,
         });
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let mut work = super::super::Work {
-            budget: &mut budget,
-            stop: &stop,
-        };
+        let mut work = super::super::Work::new(&mut budget, &stop);
         asm.seam_slit_outer(0, &mut work);
         let f = &asm.faces[0];
         f.marked && f.loops[0].first().is_some_and(|u| u.0 == seam)

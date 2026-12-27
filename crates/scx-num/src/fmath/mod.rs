@@ -24,6 +24,7 @@
 //! `cos`, `acos`, `atan`, `atan2` and `cbrt` keep a plain-double fast path ahead of the
 //! double-double, tested the same way. `docs/research/70-fmath-correct-rounding.md` holds the design
 //! and each bound's proof.
+//! `hypot` keeps a shorter double-double root ahead of its double-double one, tested the same way.
 //!
 //! Depends on nothing in the crate but [`crate::eft`], so the two can move to a crate of
 //! their own.
@@ -139,6 +140,10 @@ mod root;
 #[rustfmt::skip]
 mod tables;
 mod trig;
+mod wave;
+#[rustfmt::skip]
+mod wave_table;
+mod whole_power;
 
 /// `e^x`.
 #[inline]
@@ -229,21 +234,21 @@ pub fn log10(x: f64) -> f64 {
 #[inline]
 #[must_use]
 pub fn sin(x: f64) -> f64 {
-    trig::sin(x)
+    wave::sin(x)
 }
 
 /// The cosine, of any finite argument (reduced exactly).
 #[inline]
 #[must_use]
 pub fn cos(x: f64) -> f64 {
-    trig::cos(x)
+    wave::cos(x)
 }
 
 /// `(sin x, cos x)`, sharing one reduction.
 #[inline]
 #[must_use]
 pub fn sin_cos(x: f64) -> (f64, f64) {
-    trig::sin_cos(x)
+    wave::sin_cos(x)
 }
 
 /// `(sin x, cos x)` of a finite `x`, each as three doubles whose exact sum is within `2^-150` of
@@ -392,7 +397,7 @@ pub fn cbrt(x: f64) -> f64 {
 #[inline]
 #[must_use]
 pub fn powi(x: f64, n: i32) -> f64 {
-    pow::powi(x, n)
+    whole_power::powi(x, n)
 }
 
 /// `x^y`.

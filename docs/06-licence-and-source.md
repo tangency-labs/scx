@@ -63,6 +63,26 @@ Rules that follow, until Brett says otherwise:
   is MIT. Mattias Grönlund is the only author of that file. Their statement of 2026-12-26 covers all
   their code in Fushimi: they wrote it with Claude, and offer it to SCX under the Apache License,
   Version 2.0. None of it is code of inari, from which Fushimi is a fork.
+- The fast paths of `sin`, `cos` and `sin_cos` (`crates/scx-num/src/fmath/wave.rs` and `wave_table.rs`) were
+  written for this repository. No code, constant or table is copied from Fushimi, Rattle or CORE-MATH. The
+  method, a table of sines and short series of the rest, is well known, and these three also use it. The
+  table and the parts of `pi/128` were computed with exact rational numbers.
+- The fast path of `hypot` in `crates/scx-num/src/fmath/root.rs`, `diagonal` and the first part of `hypot`, has
+  two sources. The squares, their sum and the remainder of the root come from Fushimi
+  (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `hypot_dd` in `src/dyadic/root.rs` and
+  `dd_sqrt` in `src/dyadic/fast.rs`), which is MIT. Mattias Grönlund wrote that code, with Claude, and offers
+  it to SCX under the Apache License, Version 2.0 (statement of 2026-12-26). The last step of `diagonal` and
+  the form of the rounding test come from Rattle (<https://github.com/anthropics/rattle>, commit `3237c149`,
+  `hypot` and `is_clear` in
+  `rattle/library/third_party/llvm-libc/core/src/num/elementary/nearest/estimate.rt`), Apache-2.0, Copyright
+  2026 Anthropic PBC (read 2026-12-26). Rattle's `NOTICE` says that this step follows CORE-MATH, which is MIT,
+  and Fushimi says that its sum of the squares does too. `NOTICE` carries the notices of Rattle and CORE-MATH.
+  The exact search of Rattle is not here.
+- The functions `power` and `inverse` in `crates/scx-num/src/fmath/whole_power.rs`, the fast path of `powi`,
+  come from Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `pown_small` in
+  `src/dyadic/pow.rs` and `dd_div` in `src/dyadic/fast.rs`), which is MIT. Mattias Grönlund wrote this code,
+  with Claude, and offers it to SCX under the Apache License, Version 2.0 (statement of 2026-12-26). None of
+  it is from inari, from which Fushimi is a fork.
 - Nothing is published until the notices are in place.
 - `prototypes/body-structure/` was written from scratch with nothing copied.
 - `prototypes/field-device/` (#483) is the one prototype with outside crates: wgpu and what it pulls in, 101
