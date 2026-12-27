@@ -28,7 +28,7 @@ use scx_surface::Surface;
 use scx_surface::frames::{is_smooth_joint, smooth_within};
 
 use super::error::{SheetBlendError, SheetBlendRefusal, refused};
-use super::frames::{Leave, Station, Walk, across, frame_and_sides, frame_at};
+use super::frames::{Leave, Station, Walk, Within, across, frame_and_sides, frame_at};
 use crate::blend::{MIN_STATIONS, SectionFrame};
 
 /// A point of a chain: where it lies along it and the point there.
@@ -121,6 +121,8 @@ struct Seat<'b> {
     own: Vec3,
     /// The unit vector square to `own` in the tangent plane, on the side the chain runs to.
     ahead: Vec3,
+    /// Where the face lies about the station.
+    within: Within,
 }
 
 const fn why(why: &'static str) -> SheetBlendError {
@@ -365,13 +367,7 @@ impl<'b> ChainLine<'b> {
     /// The chain's derivative at a station, in the chain's direction.
     fn tangent(&self, s: &Station) -> Result<Vec3, SheetBlendError> {
         let r = self.walk.runs.get(s.run).ok_or(why("a station's run"))?;
-        // read from inside the edge
-        let side = if s.t >= r.interval.max() {
-            Approach::Below
-        } else {
-            Approach::Above
-        };
-        let d = r.curve.jet::<1>(s.t, side).d[0];
+        let d = r.direction(s.t);
         Ok(if r.backwards { -d } else { d })
     }
 
@@ -517,6 +513,7 @@ impl<'b> ChainLine<'b> {
             normal,
             own,
             ahead,
+            within: self.walk.within(s, surface, uv, used)?,
         })
     }
 
@@ -524,12 +521,12 @@ impl<'b> ChainLine<'b> {
     fn frame(&self, s: &Station, turn: Turn) -> Result<SectionFrame, SheetBlendError> {
         let seat = self.seat(s)?;
         if turn == Turn::NONE {
-            return frame_at(seat.surface, seat.uv, s.p, seat.own);
+            return frame_at(seat.surface, seat.uv, s.p, seat.own, &seat.within);
         }
         let (sin, cos) = fmath::sin_cos(turn.angle);
         let w = seat.own * cos + seat.ahead * sin;
         let g = seat.ahead * cos - seat.own * sin;
-        let (f, sides) = frame_and_sides(seat.surface, seat.uv, s.p, w)?;
+        let (f, sides) = frame_and_sides(seat.surface, seat.uv, s.p, w, &seat.within)?;
         let twist = second_form(seat.surface, seat.uv, sides, f.leave, g)?;
         let bend = f.bend + g * turn.bend;
         // a curve whose bend gains `turn.bend g` in the tangent plane turns off the plane faster by
@@ -592,7 +589,7 @@ impl<'b> ChainLine<'b> {
             return Ok(None);
         }
         let read = |s: &Seat<'_>| -> Result<_, SheetBlendError> {
-            let (f, sides) = frame_and_sides(s.surface, s.uv, at.p, w)?;
+            let (f, sides) = frame_and_sides(s.surface, s.uv, at.p, w, &s.within)?;
             // square to `w` in the plane, on the side the chain runs to
             let g = s.ahead * w.dot(s.own) - s.own * w.dot(s.ahead);
             Ok((f, g, second_form(s.surface, s.uv, sides, w, g)?))

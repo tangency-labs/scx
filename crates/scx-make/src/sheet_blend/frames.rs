@@ -14,13 +14,15 @@
 //! (`w`), and the curvature vector and its arc-length derivative of the face's curve through
 //! the point along `w`. The uv is the support face's use's pcurve at the edge's parameter (the
 //! pin projected the point back onto the surface); `S_u du + S_v dv = w` is solved by its
-//! normal equations, and the derivatives up to third order are read on the side of each
-//! parameter `w` leaves into, so a knot that changes the parameter's speed is read on the
-//! outgoing span.
+//! normal equations, and the derivatives up to third order are read on one span of the surface,
+//! the face's own at the station ([`Within`]): the one `w` runs into where it runs over the face,
+//! the one behind it where it leaves the face. The span past a trimmed edge that lies on a knot
+//! is no part of the face, and may bend another way.
 
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -307,7 +309,7 @@ fn frames_leaving(
                 Leave::Along => leave,
                 Leave::Across => across(surface, uv, tangent, leave)?,
             };
-            frame_at(surface, uv, s.p, w)
+            frame_at(surface, uv, s.p, w, &walk.within(s, surface, uv, tangent)?)
         })
         .collect()
 }
@@ -390,7 +392,7 @@ pub fn section_frames_outward(
         .map(|s| {
             let (surface, uv, tangent) = walk.on_face(body, face, s)?;
             let w = outward(surface, uv, tangent).ok_or(refused(SheetBlendRefusal::NoSupport))?;
-            frame_at(surface, uv, s.p, w)
+            frame_at(surface, uv, s.p, w, &walk.within(s, surface, uv, tangent)?)
         })
         .collect()
 }
@@ -403,6 +405,24 @@ pub(super) fn outward(surface: &Surface, uv: Point2, tangent: Vec3) -> Option<Ve
     let out = tangent.cross(n);
     out.normalized().map(Vec3::from)
 }
+
+/// Where a face lies about a station on one of its edges.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Within {
+    /// Out of the face, square to the edge in the tangent plane; `None` where the edge has no
+    /// direction (its curve stands still there), and the span ahead is read.
+    out: Option<Vec3>,
+    /// Along the edge from an end of it: the face lies that way and not the other, whatever
+    /// the edge's slant in the surface's parameters. `None` between the ends.
+    along: Option<Vec3>,
+}
+
+/// How near an edge's end a station counts as on it, in lengths of the edge's interval.
+const AT_END: f64 = 1e-9;
+
+/// The least part of a direction in one parameter that says a way along it, in lengths of the
+/// direction in both: below it the direction runs along the other parameter.
+const PART: f64 = 1e-9;
 
 /// One edge of a walked chain.
 #[derive(Debug, Clone)]
@@ -623,16 +643,55 @@ impl Walk {
             UseGeom::Pcurve { curve, .. } => curve.point(s.t),
             UseGeom::Point(p) => *p,
         };
-        let d = run.curve.jet::<1>(s.t, Approach::Above).d[0];
+        let d = run.direction(s.t);
         let tangent = match u.sense() {
             Sense::Forward => d,
             Sense::Reversed => -d,
         };
         Ok((f.surface(), uv, tangent))
     }
+
+    /// Where the face lies about the station `s`, `tangent` and `uv` as [`Walk::on_face`] gives
+    /// them.
+    pub(super) fn within(
+        &self,
+        s: &Station,
+        surface: &Surface,
+        uv: Point2,
+        tangent: Vec3,
+    ) -> Result<Within, SheetBlendError> {
+        let run = self.runs.get(s.run).ok_or(SheetBlendError::Defect {
+            why: "a station's run",
+        })?;
+        let (lo, hi) = (run.interval.min(), run.interval.max());
+        let near = (hi - lo) * AT_END;
+        let d = run.direction(s.t);
+        let along = if s.t - lo <= near {
+            Some(d)
+        } else if hi - s.t <= near {
+            Some(-d)
+        } else {
+            None
+        };
+        Ok(Within {
+            out: outward(surface, uv, tangent),
+            along,
+        })
+    }
 }
 
 impl Run {
+    /// The curve's derivative at `t`, read inside the edge's interval: at its upper end from
+    /// below, as the curve may go on past it another way.
+    pub(super) fn direction(&self, t: f64) -> Vec3 {
+        let side = if t >= self.interval.max() {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        self.curve.jet::<1>(t, side).d[0]
+    }
+
     /// Its arc length.
     pub(super) fn length(&self) -> f64 {
         self.lengths.last().copied().unwrap_or(0.0)
@@ -727,14 +786,15 @@ fn arc(curve: &Curve, a: f64, b: f64) -> f64 {
 }
 
 /// The frame at `p` (on `surface` at `uv`) leaving along `leave` projected into the tangent
-/// plane.
+/// plane, the face lying as `within` says.
 pub(super) fn frame_at(
     surface: &Surface,
     uv: Point2,
     p: Point3,
     leave: Vec3,
+    within: &Within,
 ) -> Result<SectionFrame, SheetBlendError> {
-    frame_and_sides(surface, uv, p, leave).map(|(f, _)| f)
+    frame_and_sides(surface, uv, p, leave, within).map(|(f, _)| f)
 }
 
 /// [`frame_at`], with the sides of the two parameters it was read on.
@@ -743,6 +803,7 @@ pub(super) fn frame_and_sides(
     uv: Point2,
     p: Point3,
     leave: Vec3,
+    within: &Within,
 ) -> Result<(SectionFrame, [Approach; 2]), SheetBlendError> {
     let mut sides = [Approach::Above; 2];
     for _ in 0..4 {
@@ -767,8 +828,13 @@ pub(super) fn frame_and_sides(
         if det.is_nan() || det <= 0.0 {
             return Err(refused(SheetBlendRefusal::NoSupport));
         }
-        let du = (c * w.dot(su) - b * w.dot(sv)) / det;
-        let dv = (a * w.dot(sv) - b * w.dot(su)) / det;
+        let in_uv = |d: Vec3| {
+            [
+                (c * d.dot(su) - b * d.dot(sv)) / det,
+                (a * d.dot(sv) - b * d.dot(su)) / det,
+            ]
+        };
+        let [du, dv] = in_uv(w);
         let side = |d: f64, current| {
             if d < 0.0 {
                 Approach::Below
@@ -778,9 +844,18 @@ pub(super) fn frame_and_sides(
                 current
             }
         };
-        let outgoing = [side(du, sides[0]), side(dv, sides[1])];
-        if outgoing != sides {
-            sides = outgoing;
+        // the way the face lies from here: ahead where `w` runs over it, else behind
+        let own = if within.out.is_some_and(|out| w.dot(out) > 0.0) {
+            let along = within.along.map_or([0.0; 2], in_uv);
+            let least = PART * fmath::hypot(along[0], along[1]);
+            let pick = |along: f64, back: f64| if along.abs() > least { along } else { back };
+            [pick(along[0], -du), pick(along[1], -dv)]
+        } else {
+            [du, dv]
+        };
+        let own = [side(own[0], sides[0]), side(own[1], sides[1])];
+        if own != sides {
+            sides = own;
             continue;
         }
         let c1 = su * du + sv * dv;
@@ -802,7 +877,7 @@ pub(super) fn frame_and_sides(
         return Ok((frame, sides));
     }
     Err(SheetBlendError::Defect {
-        why: "no outgoing span is consistent",
+        why: "no span of the face is consistent",
     })
 }
 
