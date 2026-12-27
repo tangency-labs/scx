@@ -324,6 +324,18 @@ fn edit(
         let turn = cx.metered(&mut budget, |cx| {
             crate::blends::prepare_turn(body, faces, &[], cx)
         })?;
+        if let Some(done) = cx.metered(&mut budget, |cx| {
+            crate::blends::Turn::at_contact(
+                body,
+                faces,
+                turn.as_ref(),
+                || levels(body, faces, request)?.first().map(|p| p.1),
+                cx,
+                step,
+            )
+        })? {
+            return Ok(done);
+        }
         cx.metered(&mut budget, |cx| match turn {
             Some(turn) => turn.once(body, cx, step),
             None => crate::blends::Turn::without(body, cx, step),
@@ -1023,7 +1035,26 @@ impl Prepared<'_> {
         })? {
             return Ok(done);
         }
-        match self.turn.as_ref().map_err(Clone::clone)? {
+        let turn = self.turn.as_ref().map_err(Clone::clone)?.as_ref();
+        if self.chamfers.is_empty()
+            && let Some(done) = cx.metered(&mut budget, |cx| {
+                crate::blends::Turn::at_contact(
+                    body,
+                    &self.faces,
+                    turn,
+                    || {
+                        levels(body, &self.faces, Request::Motion(by))?
+                            .first()
+                            .map(|p| p.1)
+                    },
+                    cx,
+                    step,
+                )
+            })?
+        {
+            return Ok(done);
+        }
+        match turn {
             Some(turn) => turn.apply(body, cx, step),
             None => crate::blends::Turn::without(body, cx, step),
         }

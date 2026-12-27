@@ -9,6 +9,7 @@ use crate::thin::outward_plane;
 use scx_brep::{EdgeShape, Face};
 use scx_curve::Curve;
 use scx_local::{LocalError, LocalRefusal, Moved, ReplaceRefusal};
+use scx_num::vector3d::{Point3, Vec3};
 
 const EPS: f64 = 128. * f64::EPSILON;
 struct Land {
@@ -121,6 +122,10 @@ fn read(body: &Brep, err: &OffsetError) -> Option<Land> {
         }
         _ => return None,
     };
+    recognize(body, face, gap)
+}
+
+fn recognize(body: &Brep, face: Face<'_>, gap: &[FaceId]) -> Option<Land> {
     let Surface::Cone(cone) = face.surface() else {
         return None;
     };
@@ -227,6 +232,134 @@ pub(super) fn retry(
     let Some(land) = read(body, &error) else {
         return Err(error);
     };
+    recut(body, carried, land, error, cx, step)
+}
+
+// In the cap plane, compare the radius with the distance to the
+// line cut by the side. The two planes need not be perpendicular.
+fn touches(side: Face<'_>, shift: f64, center: Point3, axis: Vec3, radius: f64, zone: f64) -> bool {
+    let Some((point, normal)) = outward_plane(side) else {
+        return false;
+    };
+    let sine = normal.cross(axis).length();
+    sine > EPS && (((point - center).dot(normal) + shift).abs() / sine - radius).abs() <= zone
+}
+
+/// A clipping plane tangent to the small circle leaves no transverse
+/// intersection to follow. Recognize this event on the original body
+/// before tracing the old trim into the contact. The distance is
+/// measured again on the edited stock before the bevel is rebuilt.
+fn grazing(body: &Brep, picked: FaceId, distance: impl FnOnce() -> Option<Length>) -> Option<Land> {
+    let source = body.face(picked)?;
+    outward_plane(source)?;
+    let mut cones = source.uses().filter_map(|u| {
+        let f = across(body, u.edge(), picked)?;
+        matches!(f.surface(), Surface::Cone(_)).then_some(f)
+    });
+    let cone = cones.next()?;
+    if cones.any(|other| other.id() != cone.id()) {
+        return None;
+    }
+    let land = recognize(body, cone, &[])?;
+    let sides @ [a, b] = land.contact?;
+    // Where the cuts share a corner, the shrinking parallel can
+    // cross that corner and split before either line is tangent.
+    // The full taper section must decide which arcs survive there.
+    if body
+        .face(a)?
+        .uses()
+        .any(|u| u.edge().fins().any(|f| f.face == b))
+    {
+        return None;
+    }
+    if picked != land.cap && !sides.contains(&picked) {
+        return None;
+    }
+    let delta = distance()?.mm();
+    let zone = body.resolution().zone().mm();
+    if delta <= zone {
+        return None;
+    }
+    let cap = body.face(land.cap)?;
+    let (_, axis) = outward_plane(cap)?;
+    let rim = cone
+        .uses()
+        .find(|u| u.edge().fins().any(|f| f.face == land.cap))?;
+    let EdgeShape::Curve {
+        curve: Curve::Circle(c),
+        ..
+    } = rim.edge().shape()
+    else {
+        return None;
+    };
+    let lift = if picked == land.cap { delta } else { 0. };
+    let center = c.frame().origin() + axis * lift;
+    let radius = c.radius().mm() - lift;
+    if radius <= zone {
+        return None;
+    }
+    for id in sides {
+        if picked != land.cap && id != picked {
+            continue;
+        }
+        let shift = if id == picked { delta } else { 0. };
+        if touches(body.face(id)?, shift, center, axis, radius, zone) {
+            return Some(land);
+        }
+    }
+    None
+}
+
+impl Land {
+    fn supports(&self, carried: &[Carried]) -> bool {
+        match carried {
+            [] => true,
+            [round] => {
+                round.section == Section::Circle
+                    && matches!(round.size, AskSize::Radius(_))
+                    && round.supports.contains(&self.cap)
+                    && !round.supports.contains(&self.wall)
+            }
+            _ => false,
+        }
+    }
+}
+
+impl super::Turn {
+    pub(crate) fn at_contact(
+        body: &Brep,
+        faces: &[FaceId],
+        turn: Option<&Self>,
+        distance: impl FnOnce() -> Option<Length>,
+        cx: &mut Cx<'_>,
+        step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<Moved>, OffsetError>,
+    ) -> Result<Option<Done<Moved>>, OffsetError> {
+        let [picked] = faces else {
+            return Ok(None);
+        };
+        if turn.is_some_and(|t| t.corner.is_some()) {
+            return Ok(None);
+        }
+        let Some(land) = grazing(body, *picked, distance) else {
+            return Ok(None);
+        };
+        let carried = turn.map_or(&[][..], |t| t.carried.as_slice());
+        if !land.supports(carried) {
+            return Ok(None);
+        }
+        let error = unsupported(land.face, BlendWhy::Supports);
+        recut(body, carried, land, error, cx, step).map(Some)
+    }
+}
+
+fn recut(
+    body: &Brep,
+    carried: &[Carried],
+    land: Land,
+    error: OffsetError,
+    cx: &mut Cx<'_>,
+    step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<Moved>, OffsetError>,
+) -> Result<Done<Moved>, OffsetError> {
     let mut budget = cx.budget();
     // A side moving along the round may not have had to carry it.
     // Read the cap on the original body before stripping both together.
@@ -245,15 +378,7 @@ pub(super) fn retry(
     } else {
         carried
     };
-    if let [round] = carried {
-        if round.section != Section::Circle
-            || !matches!(round.size, AskSize::Radius(_))
-            || !round.supports.contains(&land.cap)
-            || round.supports.contains(&land.wall)
-        {
-            return Err(error);
-        }
-    } else if !carried.is_empty() {
+    if !land.supports(carried) {
         return Err(error);
     }
     let bad = || unsupported(land.face, BlendWhy::Supports);
@@ -328,9 +453,6 @@ pub(super) fn retry(
         else {
             return Err(error);
         };
-        // Distance in the cap plane from the new circle centre to
-        // the line where a clipping plane cuts the cap. A parallel
-        // plane cannot supply such a line.
         let center = c.frame().origin() + n * width;
         let radius = c.radius().mm() - width;
         let zone = body.resolution().zone().mm();
@@ -339,12 +461,7 @@ pub(super) fn retry(
                 moved
                     .body
                     .face(side)
-                    .and_then(outward_plane)
-                    .is_some_and(|(point, normal)| {
-                        let sine = normal.cross(n).length();
-                        sine > EPS
-                            && ((point - center).dot(normal).abs() / sine - radius).abs() <= zone
-                    })
+                    .is_some_and(|f| touches(f, 0., center, n, radius, zone))
             })
         {
             return Err(error);

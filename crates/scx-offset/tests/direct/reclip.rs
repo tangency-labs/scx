@@ -227,3 +227,50 @@ fn the_side_can_land_on_the_small_circle() {
     let expected = bevel(&blank(8., 9.5, cx), 0.5, cx);
     same(&moved.body, &expected, cx);
 }
+
+#[test]
+fn the_cap_can_graze_a_clip_and_keep_the_opposite_round() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let sharp = blank(8., 9., cx);
+    let b = bevel(&rounded(&sharp, cx), 0.5, cx);
+    let id = bottom(&b);
+    let drag = direct::prepare(&b, &[id], cx).unwrap();
+    // The clipping plane x=9 touches the inner circle when the
+    // setback reaches 1. The end panel exists only on the far side.
+    for depth in [0.499, 0.5, 0.501] {
+        let motion = Motion::Offset(mm(depth));
+        let base = direct::move_faces(&sharp, &[bottom(&sharp)], motion, cx)
+            .unwrap()
+            .body;
+        let ready = finish(
+            &base,
+            1.,
+            -depth,
+            Size::Radius(mm(0.15)),
+            Section::Circle,
+            cx,
+        );
+        let expected = finish(
+            &ready,
+            -1.,
+            -depth,
+            Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.5 + depth))),
+            Section::Chord,
+            cx,
+        );
+        let before = cx.scratch.charged();
+        let sample = drag.apply(motion, cx).unwrap();
+        assert_eq!(sample.report.work, cx.scratch.charged() - before);
+        same(&sample.body, &expected, cx);
+        let moved = direct::move_faces(&b, &[id], Motion::Translate(Vec3::Z * -depth), cx).unwrap();
+        same(&moved.body, &expected, cx);
+        let ids = moved.changes.faces.kept(id);
+        assert_eq!(ids.len(), 1);
+        let text = scx_record::write_text(&moved.body).unwrap();
+        let saved = scx_record::read_text(&text, &doc, scx_record::Limits::default()).unwrap();
+        let back = direct::move_faces(&saved, &ids, Motion::Offset(mm(-depth)), cx).unwrap();
+        same(&back.body, &b, cx);
+    }
+}
