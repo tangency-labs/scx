@@ -1296,12 +1296,11 @@ fn without_corners(
             return Ok(include(own(made), prior));
         }
     }
-    if faces.len() <= 2
+    if faces.len() <= 3
         && faces.iter().any(|id| {
             body.face(*id)
                 .is_some_and(|f| matches!(f.surface(), Surface::Cone(_)))
         })
-        || ((2..=3).contains(&faces.len()) && body.faces().len() == 5)
     {
         let prior = remaining.used();
         if let Some(made) =

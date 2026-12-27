@@ -731,17 +731,13 @@ fn a_bevel_stop_on_spline_faces_is_refused() {
     assert!(format!("{err:?}").contains("GapDoesNotClose"), "{err:?}");
 }
 
-#[test]
-fn sideways_countersink() {
-    let doc = Document::default();
-    let mut pc = PlainCx::new();
-    let cx = &mut pc.cx(&doc);
+fn countersink(cx: &mut Cx<'_>) -> Brep {
     let b = bore(&cube(cx), 0., cx);
     let e = b
         .edges()
         .find(|e| e.start().id() == e.end().id() && e.start().point().z > 9.)
         .unwrap();
-    let b = scx_blend::blend(
+    scx_blend::blend(
         &b,
         &[BlendAsk {
             edges: vec![e.id()],
@@ -752,7 +748,15 @@ fn sideways_countersink() {
     )
     .unwrap()
     .done
-    .body;
+    .body
+}
+
+#[test]
+fn sideways_countersink() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = countersink(cx);
     let (lid, cone, arc) = rim(&b);
     let v = valid(&b, cx);
     let lip = |b: &Brep, id| {
@@ -814,6 +818,101 @@ fn sideways_countersink() {
             for id in current {
                 assert_eq!(back.changes.edges.kept(id), lower);
             }
+        }
+    }
+}
+
+#[test]
+fn resize_countersink() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let base = countersink(cx);
+    // In the integral above the bore radius becomes 3k, the
+    // displacement 0.6k and the mouth radius 3.5k + 10(1-k).
+    // For z = 10 - 0.02y, divide that mouth radius by
+    // 1 + 0.02 sin(a) and multiply the integrand by the same factor.
+    // Only the two walls scale. Both cap planes stay put.
+    // With the axis at -0.6k on X and that leaning plane, the
+    // last contact occurs at 10 / (6.5 + max_a (sqrt(9.36 +
+    // 3.6 cos a) + 0.06 sin a)). The maximum is at a ≈ 0.11931206.
+    let square = 10. / 10.1;
+    let tilted = 0.989_747_661_985_261_3;
+    for (k, volume, lean, reverse) in [
+        (0.995, 7_435.505_967_027, false, false),
+        (square, 7_440.500_529_679, false, true),
+        (0.98, 7_450.572_497_474, false, false),
+        (0.985, 7_445.594_233_550, true, false),
+        (tilted, 7_440.827_467_443, true, true),
+        (tilted + 1e-5, 7_440.817_357_016, true, false),
+    ] {
+        let contact = if lean { tilted } else { square };
+        let (cap, _, _) = rim(&base);
+        let b = if lean {
+            let Surface::Plane(old) = base.face(cap).unwrap().surface() else {
+                panic!()
+            };
+            let m = Vec3::new(0., 0.02, 1.) * old.frame().z().as_vec().z.signum();
+            let frame = Frame::new(Point3::new(0., 0., 10.), m, Vec3::X).unwrap();
+            let plane = Surface::Plane(scx_surface::Plane::new(frame));
+            direct::replace_faces(&base, &[(cap, plane)], cx)
+                .unwrap()
+                .body
+        } else {
+            base.clone()
+        };
+        let (_, cone, _) = rim(&b);
+        let b = direct::move_faces(
+            &b,
+            &[cone],
+            Motion::Translate(Vec3::X * if lean { -0.6 } else { 0.6 }),
+            cx,
+        )
+        .unwrap()
+        .body;
+        let (cap, band, edge) = rim(&b);
+        let v = valid(&b, cx);
+        let mut ids = [wall(&b), band];
+        if reverse {
+            ids.reverse();
+        }
+        let mut g = b.clone();
+        let mut rim_id = edge;
+        let mut lid = cap;
+        for (scale, want) in [(k, volume), (1. / k, v)] {
+            let m = Affine::uniform_scaling(Point3::ORIGIN, scale).unwrap();
+            let ask = ids.map(|id| (id, g.face(id).unwrap().surface().transformed(&m).unwrap().0));
+            let made = direct::replace_faces(&g, &ask, cx).unwrap();
+            no_tool(&made.changes);
+            let next = &made.body;
+            assert!((valid(next, cx) - want).abs() < 1e-6);
+            let (top, cut, lip) = rim(next);
+            let e = next.edge(lip).unwrap();
+            assert_eq!(e.start().id() == e.end().id(), scale <= contact);
+            let vertex = e.start().id();
+            let bore = wall(next);
+            let shared = next.face(cut).unwrap().uses().any(|u| {
+                let rail = u.edge();
+                rail.fins().any(|f| f.face == bore)
+                    && (rail.start().id() == vertex || rail.end().id() == vertex)
+            });
+            assert_eq!(shared, scale >= contact);
+            assert_eq!(made.changes.edges.kept(rim_id), [lip]);
+            assert_eq!(made.changes.faces.kept(lid), [top]);
+            assert_eq!(
+                next.face(top).unwrap().surface(),
+                b.face(cap).unwrap().surface()
+            );
+            ids = ids.map(|id| {
+                let [kept] = made.changes.faces.kept(id)[..] else {
+                    panic!()
+                };
+                kept
+            });
+            assert!(ids.contains(&cut) && ids.contains(&wall(next)));
+            g = made.body;
+            rim_id = lip;
+            lid = top;
         }
     }
 }
