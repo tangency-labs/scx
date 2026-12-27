@@ -55,6 +55,7 @@ use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{acos, asin, cos, ln, powf, sin, tan};
 use scx_num::frame::Sense;
+use scx_num::hash::FixedState;
 use scx_num::polygon;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
@@ -5155,12 +5156,14 @@ fn drop_inner(s: &mut Points, leaning: &[[u32; 3]], folded: &[usize]) -> Option<
 #[inline(never)]
 fn across(s: &Points, tris: &[[u32; 3]], leaning: &mut Vec<[u32; 3]>) -> Option<()> {
     let mut had = core::mem::take(leaning).into_iter().peekable();
+    let mut over: Vec<[u32; 2]> = s.across.iter().map(|a| a.0).collect();
+    over.sort_unstable();
     for &t in tris {
         let mut kept = had.next_if_eq(&t).is_some();
         for [p, q] in sides(t) {
             if let (Some(p), Some(q)) = (*s.mesh.get(p as usize)?, *s.mesh.get(q as usize)?) {
                 let side = [p.min(q), p.max(q)];
-                kept |= s.across.iter().any(|a| a.0 == side);
+                kept |= over.binary_search(&side).is_ok();
             }
         }
         if kept {
@@ -5177,10 +5180,12 @@ fn across(s: &Points, tris: &[[u32; 3]], leaning: &mut Vec<[u32; 3]>) -> Option<
 #[inline(never)]
 fn split_apart(s: &mut Points, tris: &[[u32; 3]], surface: &Surface) -> Option<bool> {
     let mut sides: Vec<[u32; 2]> = Vec::new();
+    let mut apart = s.apart.clone();
+    apart.sort_unstable();
     for &[a, b, c] in tris {
         for [p, q] in [[a, b], [b, c], [c, a]] {
             if let (Some(m), Some(n)) = (*s.mesh.get(p as usize)?, *s.mesh.get(q as usize)?)
-                && s.apart.contains(&[m.min(n), m.max(n)])
+                && apart.binary_search(&[m.min(n), m.max(n)]).is_ok()
             {
                 sides.push([p.min(q), p.max(q)]);
             }
@@ -5232,40 +5237,102 @@ fn chords_past(
 /// Adds to `s` the surface's point at the `uv` middle of each of `sides`, cutting a crease's
 /// segment on it there. `None` for an index out of range.
 pub(crate) fn split(s: &mut Points, sides: &[[u32; 2]], surface: &Surface) -> Option<()> {
+    let mut places = (sides.len() >= MANY_CUTS).then(|| Places::of(s));
     for &[p, q] in sides {
         let uv = side_middle(s, [p, q])?;
         let m = u32::try_from(s.uv.len()).ok()?;
         s.push(uv, surface.point(uv), None, false);
-        cut_at(s, [p, q], m);
+        match &mut places {
+            Some(places) => places.cut_at(s, [p, q], m),
+            None => cut_at(s, [p, q], m),
+        }
     }
     Some(())
 }
 
-/// Cuts at the point `m` the segment, crease, guide chain, fan and ring sides of `s` that run
-/// between `p` and `q` (either way round).
-fn cut_at(s: &mut Points, [p, q]: [u32; 2], m: u32) {
-    {
-        for k in 0..s.segments.len() {
-            if let Some(seg) = s.segments.get_mut(k)
-                && (*seg == [p, q] || *seg == [q, p])
-            {
+/// The fewest sides cut at once worth reading [`Places`] for.
+const MANY_CUTS: usize = 16;
+
+/// Where the sides of a face's lists are, to cut many without a look through every list for each.
+/// A side is cut at a point added for it, so none made by a cut is cut after it.
+struct Places {
+    /// The segments on each side, by index.
+    segments: HashMap<[u32; 2], Vec<usize>, FixedState>,
+    /// The sides of the guides, creases, fans and ring.
+    others: std::collections::HashSet<[u32; 2], FixedState>,
+}
+
+impl Places {
+    fn of(s: &Points) -> Self {
+        let side = |p: u32, q: u32| [p.min(q), p.max(q)];
+        let mut segments: HashMap<_, Vec<usize>, _> = HashMap::with_hasher(FixedState);
+        for (k, &[p, q]) in s.segments.iter().enumerate() {
+            segments.entry(side(p, q)).or_default().push(k);
+        }
+        let mut others = std::collections::HashSet::with_hasher(FixedState);
+        for guide in &s.guides {
+            others.extend(
+                guide
+                    .iter()
+                    .zip(guide.iter().skip(1))
+                    .map(|(&p, &q)| side(p, q)),
+            );
+        }
+        others.extend(s.creases.iter().map(|&[p, q]| side(p, q)));
+        others.extend(
+            s.fans
+                .iter()
+                .flat_map(|&t| sides(t))
+                .map(|[p, q]| side(p, q)),
+        );
+        others.extend(s.ring.iter().map(|&([p, q], _)| side(p, q)));
+        Self { segments, others }
+    }
+
+    /// [`cut_at`], the same.
+    fn cut_at(&mut self, s: &mut Points, [p, q]: [u32; 2], m: u32) {
+        let side = [p.min(q), p.max(q)];
+        for k in self.segments.remove(&side).unwrap_or_default() {
+            if let Some(seg) = s.segments.get_mut(k) {
                 let end = seg[1];
                 seg[1] = m;
                 s.segments.push([m, end]);
             }
         }
-        split_chains(&mut s.guides, [p, q], m);
-        if let Some(k) = s.creases.iter().position(|c| *c == [p, q] || *c == [q, p]) {
-            let [a, b] = s.creases.swap_remove(k);
-            s.creases.extend([[a, m], [m, b]]);
+        if self.others.contains(&side) {
+            cut_others_at(s, [p, q], m);
         }
-        split_fans(&mut s.fans, [p, q], m);
-        if let Some(k) = s.ring.iter().position(|r| r.0 == [p, q] || r.0 == [q, p]) {
-            let ([a, b], depth) = s.ring.swap_remove(k);
-            let depth = depth.saturating_add(1);
-            s.ring.push(([a, m], depth));
-            s.ring.push(([m, b], depth));
+    }
+}
+
+/// Cuts at the point `m` the segment, crease, guide chain, fan and ring sides of `s` that run
+/// between `p` and `q` (either way round).
+fn cut_at(s: &mut Points, [p, q]: [u32; 2], m: u32) {
+    for k in 0..s.segments.len() {
+        if let Some(seg) = s.segments.get_mut(k)
+            && (*seg == [p, q] || *seg == [q, p])
+        {
+            let end = seg[1];
+            seg[1] = m;
+            s.segments.push([m, end]);
         }
+    }
+    cut_others_at(s, [p, q], m);
+}
+
+/// [`cut_at`] for the creases, guide chains, fans and ring.
+fn cut_others_at(s: &mut Points, [p, q]: [u32; 2], m: u32) {
+    split_chains(&mut s.guides, [p, q], m);
+    if let Some(k) = s.creases.iter().position(|c| *c == [p, q] || *c == [q, p]) {
+        let [a, b] = s.creases.swap_remove(k);
+        s.creases.extend([[a, m], [m, b]]);
+    }
+    split_fans(&mut s.fans, [p, q], m);
+    if let Some(k) = s.ring.iter().position(|r| r.0 == [p, q] || r.0 == [q, p]) {
+        let ([a, b], depth) = s.ring.swap_remove(k);
+        let depth = depth.saturating_add(1);
+        s.ring.push(([a, m], depth));
+        s.ring.push(([m, b], depth));
     }
 }
 
