@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Plane offsets through full circular chamfers.
+//! Plane offsets through circular and straight chamfers.
 use super::*;
 
 fn stock(cx: &mut Cx<'_>) -> (Brep, [FaceId; 2]) {
@@ -577,5 +577,133 @@ fn the_other_end_can_slide_above_a_traced_conical_cut() {
         }
         let expected = before + 100. * core::f64::consts::PI * dz;
         assert!((valid(&moved.body, cx) - expected).abs() < 1e-7);
+    }
+}
+
+fn with_notch(b: &Brep, cx: &mut Cx<'_>) -> Brep {
+    let ball = scx_make::sphere(&frame(7., 7., 8.), mm(5.), cx)
+        .unwrap()
+        .body;
+    scx_boolean::boolean(b, &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body
+}
+
+// A spherical bite shortens a rail of the first bevel. The other
+// bevel, when present, ends on neither of its support planes.
+#[test]
+fn flat_bevels_run_out_on_their_far_rails() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for dual in [false, true] {
+        let block = cube(cx);
+        let edges = block
+            .edges()
+            .filter(|e| {
+                let at = |p: Point3| (p.x - 10.).abs() < 1e-8 && (p.z - 10.).abs() < 1e-8;
+                let other = |p: Point3| (p.x + 10.).abs() < 1e-8 && (p.y + 10.).abs() < 1e-8;
+                let (a, b) = (e.start().point(), e.end().point());
+                (at(a) && at(b)) || (dual && other(a) && other(b))
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        let ask = BlendAsk {
+            edges,
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(1.))),
+            section: Section::Chord,
+        };
+        let b = with_notch(&scx_blend::blend(&block, &[ask], cx).unwrap().done.body, cx);
+        let cap = |n: Vec3| {
+            b.faces().find(|f|matches!(f.surface(),Surface::Plane(p) if p.frame().z().as_vec().dot(n).abs()>0.99999 && (p.frame().origin()-Point3::ORIGIN).dot(n)>9.9)).unwrap().id()
+        };
+        let mut ids = vec![cap(Vec3::X)];
+        if dual {
+            ids.push(cap(-Vec3::Y));
+        }
+        let bevels:Vec<_>=b.faces().filter(|f|matches!(f.surface(),Surface::Plane(p) if (0.7..0.71).contains(&p.frame().z().as_vec().x.abs()))).map(scx_brep::Face::id).collect();
+        assert_eq!(bevels.len(), ids.len());
+        for depth in [0.999, 1., 1.001, 1.4] {
+            let shift = if dual { depth } else { 0. };
+            let supports: Vec<_> = ids
+                .iter()
+                .rev()
+                .map(|&id| {
+                    let delta = if id == cap(Vec3::X) {
+                        -Vec3::X
+                    } else {
+                        Vec3::Y
+                    };
+                    let plane = b
+                        .face(id)
+                        .unwrap()
+                        .surface()
+                        .transformed(&Affine::translation(delta * depth))
+                        .unwrap()
+                        .0;
+                    (id, plane)
+                })
+                .collect();
+            for moved in [
+                direct::move_faces(&b, &ids, Motion::Offset(mm(-depth)), cx).unwrap(),
+                direct::replace_faces(&b, &supports, cx).unwrap(),
+            ] {
+                let v = valid(&moved.body, cx);
+                let current: Vec<_> = ids
+                    .iter()
+                    .map(|&id| {
+                        let [now] = moved.changes.faces.kept(id)[..] else {
+                            panic!("missing cap at {depth}")
+                        };
+                        let Surface::Plane(plane) = moved.body.face(now).unwrap().surface() else {
+                            panic!("cap changed kind")
+                        };
+                        let normal = if id == cap(Vec3::X) {
+                            Vec3::X
+                        } else {
+                            -Vec3::Y
+                        };
+                        assert!(plane.frame().z().as_vec().dot(normal).abs() > 1. - 1e-10);
+                        assert!(
+                            ((plane.frame().origin() - Point3::ORIGIN).dot(normal) - (10. - depth))
+                                .abs()
+                                < 1e-8
+                        );
+                        now
+                    })
+                    .collect();
+                for &id in &bevels {
+                    assert_eq!(moved.changes.faces.kept(id).is_empty(), depth >= 1.);
+                }
+                if depth < 1. {
+                    assert_eq!(moved.body.faces().len(), b.faces().len());
+                    continue;
+                }
+                // Independent stock, already cut to size before subtracting the ball.
+                let reference = with_notch(
+                    &scx_make::block(
+                        &frame(-10., -10. + shift, -10.),
+                        [mm(20. - depth), mm(20. - shift), mm(20.)],
+                        cx,
+                    )
+                    .unwrap()
+                    .body,
+                    cx,
+                );
+                assert!((v - valid(&reference, cx)).abs() < 1e-7);
+                assert_eq!(moved.body.faces().len(), reference.faces().len());
+                for p in reference.vertices() {
+                    assert!(
+                        moved
+                            .body
+                            .vertices()
+                            .any(|q| q.point().distance(p.point()) <= b.resolution().zone().mm())
+                    );
+                }
+                let next = direct::move_faces(&moved.body, &current, Motion::Offset(mm(-0.1)), cx)
+                    .unwrap();
+                assert!(valid(&next.body, cx) < v);
+            }
+        }
     }
 }

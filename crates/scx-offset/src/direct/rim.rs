@@ -4,6 +4,7 @@
 //! area left. Remove it before asking for the move, which then goes on
 //! as it would on the post with a sharp end, however far: also past the
 //! cylinder's own far end (row PF7789).
+//! A receding plane can likewise use up a flat bevel at its far rail.
 use super::{Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use scx_brep::op::{Closure, Mm, UsedUp};
 use scx_brep::{EdgeId, EdgeShape, Face};
@@ -195,7 +196,7 @@ fn other_end<'a>(
 struct Passed {
     /// Each with where it closed, on the parallel its cap and the cylinder behind it then
     /// share, and how far along its normal the cap had gone.
-    lands: BTreeMap<FaceId, (UsedUp, f64)>,
+    lands: Lands,
     /// Whether a cap reaches the far end of the cylinder behind its land,
     /// or that end is no circle to read it by.
     beyond: bool,
@@ -256,8 +257,7 @@ fn passed(
             // of travel, or absorb a resolvable radial change on a steep cone.
             // The highest point of the asked plane over the circle decides: a
             // plane that may stop short of any of it leaves the band.
-            let step = |t: f64| t.abs().next_up() - t.abs();
-            let space = step(q.x) * n.x.abs() + step(q.y) * n.y.abs() + step(q.z) * n.z.abs();
+            let space = spacing(q, n);
             let noise = (EPS * c.radius().mm()).max(space).min(zone * 1e-4);
             if above.hi * cone.slope().abs().max(1.) > noise {
                 continue;
@@ -316,6 +316,18 @@ pub(super) fn heal(
         return Ok(None);
     }
     let gone = gone.lands;
+    close(body, faces, gone, cx, budget)
+}
+
+type Lands = BTreeMap<FaceId, (UsedUp, f64)>;
+
+fn close(
+    body: &Brep,
+    faces: &[FaceId],
+    gone: Lands,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Option<Done<Moved>>, OffsetError> {
     let ids: Vec<_> = gone.keys().copied().collect();
     let mut healed = super::stage(
         cx,
@@ -340,4 +352,217 @@ pub(super) fn heal(
     let zone = body.resolution().zone().mm();
     healed.report.closed = Closure::events(body, gone.into_values().collect(), zone);
     Ok(Some(healed.kind()))
+}
+
+// One representable step at a point on the far rail, projected
+// along the travel direction. Shared by straight and circular lands.
+fn spacing(q: Point3, n: Vec3) -> f64 {
+    let step = |t: f64| t.abs().next_up() - t.abs();
+    step(q.x) * n.x.abs() + step(q.y) * n.y.abs() + step(q.z) * n.z.abs()
+}
+
+// A straight land between two supporting planes. The cap travels inward,
+// exposing the wall when it reaches the opposite rail. Other trims can
+// include the end of a round or a recess cutting across the land.
+struct Cut {
+    cap: FaceId,
+    target: Target,
+    origin: Point3,
+    normal: Vec3,
+}
+
+impl Cut {
+    // At every point in the stock, write the signed height over the new
+    // cap as a B - c W + residual, where B and W are the heights over the
+    // bevel and the wall. Both coefficients must be positive. The wedge
+    // recovered by healing has B >= 0 and W <= 0, so a lower bound on
+    // the affine residual proves that the cut takes the whole wedge.
+    // Test the box corners to include drift along a nearly parallel rail.
+    fn clears(&self, body: &Brep, bevel: (Point3, Vec3), wall: (Point3, Vec3), q: Point3) -> bool {
+        let n = self.target.normal();
+        let (b, w) = (bevel.1, wall.1);
+        let d = b.cross(w);
+        let dd = d.dot(d);
+        if dd <= scx_local::TANGENT_ANGLE * scx_local::TANGENT_ANGLE {
+            return false;
+        }
+        let a = n.cross(w).dot(d) / dd;
+        let c = n.cross(b).dot(d) / dd;
+        if !(a > 0. && c > 0.) {
+            return false;
+        }
+        let Some(bounds) = body.bounding_box() else {
+            return false;
+        };
+        let noise = (EPS * bounds.max_length())
+            .max(spacing(q, n))
+            .min(body.resolution().zone().mm() * 1e-4);
+        bounds.corners().into_iter().all(|p| {
+            let r = self.target.under(p, Vec3::ZERO) - Ivl::from(a) * height(bevel, p, Vec3::ZERO)
+                + Ivl::from(c) * height(wall, p, Vec3::ZERO);
+            r.is_finite() && r.lo >= -noise * c.min(1.)
+        })
+    }
+
+    fn land(
+        &self,
+        body: &Brep,
+        edge: scx_brep::Edge<'_>,
+        picks: &std::collections::BTreeSet<FaceId>,
+        tick: &mut dyn FnMut() -> Option<()>,
+    ) -> Option<(FaceId, FaceId, Point3, f64)> {
+        use crate::thin::outward_plane;
+        use scx_curve::Curve;
+        let straight = |e: scx_brep::Edge<'_>| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            )
+        };
+        let convex = |e| {
+            matches!(
+                scx_bodyq::convex_mid(body, e, scx_local::TANGENT_ANGLE),
+                Ok(scx_bodyq::Convexity::Convex)
+            )
+        };
+        if !straight(edge) || edge.fins().len() != 2 {
+            return None;
+        }
+        let id = edge.fins().find(|f| f.face != self.cap)?.face;
+        let land = body.face(id)?;
+        let bevel = outward_plane(land)?;
+        if picks.contains(&id)
+            || land.loops().len() != 1
+            || self.normal.dot(bevel.1) <= scx_local::TANGENT_ANGLE
+            || !convex(edge.id())
+        {
+            return None;
+        }
+        let axis = self.normal.cross(bevel.1).normalized()?.as_vec();
+        let zone = body.resolution().zone().mm();
+        let mut opposite = None;
+        let mut farthest = 0_f64;
+        for u in land.uses() {
+            tick()?;
+            let e = u.edge();
+            if e.fins().len() != 2 {
+                return None;
+            }
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return None;
+            };
+            // The whole planar patch lies between its boundary extrema.
+            // Endpoints alone miss the low point of a circular cut.
+            let (lo, hi) =
+                scx_curve::circle_gap::distance_range(curve, *interval, self.origin, self.normal)?;
+            if !lo.is_finite() || !hi.is_finite() || hi > zone {
+                return None;
+            }
+            farthest = farthest.max(-lo);
+            if !matches!(curve, Curve::Line(_)) || e.id() == edge.id() {
+                continue;
+            }
+            let wall = e.fins().find(|f| f.face != id)?.face;
+            let Some(plane) = outward_plane(body.face(wall)?) else {
+                continue;
+            };
+            // Both rail directions come from their supports. A line
+            // fitted through two distant rounded positions can tilt
+            // even when the planes still meet along parallel lines.
+            let along = bevel.1.cross(plane.1).normalized()?.as_vec();
+            if along.cross(axis).length() > EPS {
+                continue;
+            }
+            let q = curve.point(interval.mid());
+            let reach = (self.origin - q).dot(self.normal);
+            if opposite.is_some()
+                || picks.contains(&wall)
+                || reach <= zone
+                || !convex(e.id())
+                || !self.clears(body, bevel, plane, q)
+            {
+                return None;
+            }
+            opposite = Some((id, wall, q, reach));
+        }
+        let hit @ (_, _, q, reach) = opposite?;
+        let noise = (EPS * reach.max(1.))
+            .max(spacing(q, self.normal))
+            .min(zone * 1e-4);
+        (farthest <= reach + noise).then_some(hit)
+    }
+}
+
+pub(super) fn flats(
+    body: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    match request {
+        Request::Supports(_) | Request::Motion(Motion::Translate(_)) => {}
+        Request::Motion(Motion::Offset(d)) if d.mm() < 0. => {}
+        Request::Motion(_) => return Ok(None),
+    }
+    let Some(lands) = super::end::scan(cx, budget, |tick| {
+        let mut gone = Lands::new();
+        let mut picks = std::collections::BTreeSet::new();
+        for &face in faces {
+            tick()?;
+            picks.insert(face);
+        }
+        for (i, &cap) in faces.iter().enumerate() {
+            tick()?;
+            let face = body.face(cap)?;
+            let (origin, normal) = crate::thin::outward_plane(face)?;
+            let target = target(request, i, cap, origin, normal)?;
+            if target.under(origin, Vec3::ZERO).lo <= 0. {
+                return None;
+            }
+            let cut = Cut {
+                cap,
+                target,
+                origin,
+                normal,
+            };
+            for u in face.uses() {
+                tick()?;
+                if let Some((id, wall, q, reach)) = cut.land(body, u.edge(), &picks, tick) {
+                    let used = UsedUp {
+                        face: id,
+                        at: [q.x, q.y, q.z].map(Mm::new),
+                        met: vec![cap, wall],
+                        asked: None,
+                    };
+                    if gone.insert(id, (used, reach)).is_some() {
+                        return None;
+                    }
+                }
+            }
+        }
+        // A connected set needs a construction for its shared corner.
+        if gone.is_empty() {
+            return None;
+        }
+        for &id in gone.keys() {
+            for u in body.face(id)?.uses() {
+                tick()?;
+                if u.edge()
+                    .fins()
+                    .any(|f| f.face != id && gone.contains_key(&f.face))
+                {
+                    return None;
+                }
+            }
+        }
+        Some(gone)
+    })?
+    else {
+        return Ok(None);
+    };
+    close(body, faces, lands, cx, budget)
 }

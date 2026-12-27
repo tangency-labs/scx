@@ -275,12 +275,13 @@ fn a_notch_end_costs_what_it_reports() {
             costs.push((what, entry, work, least.unwrap() - work));
         }
     }
+    // The inward move also reads each pick twice and scans its four rails.
     let pinned = [
-        ("used up", "move", 782, 6),
+        ("used up", "move", 788, 6),
         ("used up", "offset", 885, 6),
         ("stopped", "move", 1256, 10),
         ("stopped", "offset", 1357, 10),
-        ("with the wall", "move", 1843, 6),
+        ("with the wall", "move", 1855, 6),
         ("with the wall", "offset", 1706, 6),
     ];
     assert_eq!(costs, pinned);

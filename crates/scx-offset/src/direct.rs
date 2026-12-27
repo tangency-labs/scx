@@ -1116,10 +1116,16 @@ fn bare(
         })?;
         return Ok(healed.then(moved));
     }
-    if closes.is_none()
-        && let Some(mut healed) = rim::heal(body, faces, (request, false), cx, &mut budget)?
-    {
-        // Account for both searches and closing the old land once.
+    // Decide from the input before building a replacement. A receding
+    // cap can consume either a conical land or a straight bevel.
+    let healed = if closes.is_some() {
+        None
+    } else if let Some(done) = rim::heal(body, faces, (request, false), cx, &mut budget)? {
+        Some(done)
+    } else {
+        rim::flats(body, faces, request, cx, &mut budget)?
+    };
+    if let Some(mut healed) = healed {
         healed.report = scx_brep::op::Report {
             work: budget.used(),
             ..healed.report
@@ -1766,6 +1772,11 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
             .unwrap()
             .is_none()
     );
+    assert!(
+        rim::flats(&cut, &[id], request, &mut scan.cx(&doc), &mut unmetered)
+            .unwrap()
+            .is_none()
+    );
     let vanishing = scan.charged();
     assert!(vanishing > recess);
     // So does the search for flats that part, ahead of every route.
@@ -1864,6 +1875,11 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     let mut unmetered = scx_num::budget::Budget::unlimited();
     assert!(
         vanish::all(&cut, &[id], request, &mut scan.cx(&doc), &mut unmetered)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        rim::flats(&cut, &[id], request, &mut scan.cx(&doc), &mut unmetered)
             .unwrap()
             .is_none()
     );
