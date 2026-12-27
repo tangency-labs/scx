@@ -2858,6 +2858,30 @@ fn share_joint_row(below: &mut Knot, above: &mut Knot, how: How) {
     }
 }
 
+/// Whether either rail's points at the span ends `a` and `b` are within the curve check's inner
+/// pole zone ([`INNER_POLE_ZONE`]) of each other.
+fn at_one_pole(a: &Knot, b: &Knot) -> bool {
+    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
+    [rail_point(a.q.first()), rail_point(a.q.last())]
+        .into_iter()
+        .zip([rail_point(b.q.first()), rail_point(b.q.last())])
+        .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
+}
+
+/// The end of a region's span ends `knots`, of those `ends` asks for, with a knot of the spine
+/// next to it and [`at_one_pole`] with it: the read of [`joint_sliver`] and [`end_sliver`].
+fn sliver_beside(spine: &Spine, knots: &[Knot], ends: [bool; 2]) -> Option<f64> {
+    let n = knots.len();
+    let sliver = |at: usize, end: usize| {
+        let (c, e) = (knots.get(at)?, knots.get(end)?);
+        (n > 2 && breaks::at_spine_knot(spine, c.t) && at_one_pole(c, e)).then_some(e.t)
+    };
+    ends[1]
+        .then(|| sliver(n.saturating_sub(2), n.saturating_sub(1)))
+        .flatten()
+        .or_else(|| ends[0].then(|| sliver(1, 0)).flatten())
+}
+
 /// The spine's knots next to a rail joint that would leave a span an inner pole of the rails,
 /// dropped from a region's first span ends `knots` under the pin's sampled fit (row
 /// `PF2584`). `joint` says which of the region's two ends is a joint.
@@ -2878,17 +2902,11 @@ fn share_joint_row(below: &mut Knot, above: &mut Knot, how: How) {
 /// piece across its knot changes nothing; one only `C0` there turns the feet by the turn of
 /// its tangent over less than the zone, which the span's samples read.
 fn drop_pole_cuts(spine: &Spine, knots: &mut Vec<Knot>, joint: [bool; 2]) {
-    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
-    let pole = |a: &Knot, b: &Knot| {
-        [rail_point(a.q.first()), rail_point(a.q.last())]
-            .into_iter()
-            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
-            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
-    };
     let drop = |knots: &[Knot], at: usize, end: usize| {
         knots.len() > 2
             && knots.get(at).is_some_and(|c| {
-                breaks::at_spine_knot(spine, c.t) && knots.get(end).is_some_and(|e| pole(c, e))
+                breaks::at_spine_knot(spine, c.t)
+                    && knots.get(end).is_some_and(|e| at_one_pole(c, e))
             })
     };
     let n = knots.len();
@@ -2944,22 +2962,7 @@ fn drop_beside(spine: &Spine, knots: &mut Vec<Knot>, at: usize, end: usize) {
 /// it), so this is the guard for a joint read back that does not; the sampled fit drops
 /// the knot ([`drop_pole_cuts`]); a certified net is refused there.
 fn joint_sliver(spine: &Spine, knots: &[Knot], joint: [bool; 2]) -> Option<f64> {
-    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
-    let pole = |a: &Knot, b: &Knot| {
-        [rail_point(a.q.first()), rail_point(a.q.last())]
-            .into_iter()
-            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
-            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
-    };
-    let n = knots.len();
-    let sliver = |at: usize, end: usize| {
-        let (c, e) = (knots.get(at)?, knots.get(end)?);
-        (n > 2 && breaks::at_spine_knot(spine, c.t) && pole(c, e)).then_some(e.t)
-    };
-    joint[1]
-        .then(|| sliver(n.saturating_sub(2), n.saturating_sub(1)))
-        .flatten()
-        .or_else(|| joint[0].then(|| sliver(1, 0)).flatten())
+    sliver_beside(spine, knots, joint)
 }
 
 /// The spine's own domain ends next to the run's ends that would leave a span an inner pole
@@ -2982,18 +2985,11 @@ fn joint_sliver(spine: &Spine, knots: &[Knot], joint: [bool; 2]) -> Option<f64> 
 /// PF2687: an edge cut by the Boolean at a closed face's seam ends one rounding (`3.6e-15`)
 /// past the knot its intersection curve has there, and the round over it stopped there.
 fn drop_end_slivers(spine: &Spine, knots: &mut Vec<Knot>, outer: [bool; 2], how: How) {
-    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
-    let pole = |a: &Knot, b: &Knot| {
-        [rail_point(a.q.first()), rail_point(a.q.last())]
-            .into_iter()
-            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
-            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
-    };
     let sliver = |knots: &[Knot], at: usize, end: usize| {
         knots.len() > 2
             && knots.get(at).is_some_and(|c| {
                 (how.samples() || !breaks::at_spine_knot(spine, c.t))
-                    && knots.get(end).is_some_and(|e| pole(c, e))
+                    && knots.get(end).is_some_and(|e| at_one_pole(c, e))
             })
     };
     let n = knots.len();
@@ -3013,22 +3009,7 @@ fn drop_end_slivers(spine: &Spine, knots: &mut Vec<Knot>, outer: [bool; 2], how:
 /// ([`drop_end_slivers`]); a certified net is refused there, as beside a joint
 /// ([`joint_sliver`]).
 fn end_sliver(spine: &Spine, knots: &[Knot], outer: [bool; 2]) -> Option<f64> {
-    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
-    let pole = |a: &Knot, b: &Knot| {
-        [rail_point(a.q.first()), rail_point(a.q.last())]
-            .into_iter()
-            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
-            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
-    };
-    let n = knots.len();
-    let sliver = |at: usize, end: usize| {
-        let (c, e) = (knots.get(at)?, knots.get(end)?);
-        (n > 2 && breaks::at_spine_knot(spine, c.t) && pole(c, e)).then_some(e.t)
-    };
-    outer[1]
-        .then(|| sliver(n.saturating_sub(2), n.saturating_sub(1)))
-        .flatten()
-        .or_else(|| outer[0].then(|| sliver(1, 0)).flatten())
+    sliver_beside(spine, knots, outer)
 }
 
 /// Feet nearer than this already make one point, as the check reads a nearly singular side
