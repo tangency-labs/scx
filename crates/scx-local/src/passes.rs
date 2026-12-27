@@ -213,7 +213,7 @@ fn closures(
     let used = gone
         .iter()
         .filter(|&&f| !moved.contains(f) && !steps.iter().any(|s| s.warned.contains(&f)))
-        .filter_map(|&f| Some((used_up(body.face(f)?, moved)?, after)))
+        .filter_map(|&f| Some((used_up(body, body.face(f)?, moved)?, after)))
         .collect();
     Closure::events(body, used, body.resolution().zone().mm())
 }
@@ -221,7 +221,15 @@ fn closures(
 /// Where the closing face `face` closes beside the moved planes: at the longest of its edges
 /// that touch none of theirs, which the event leaves where it is, between a moved face and the
 /// face across it, or at a vertex away from them where it has no such edge.
-fn used_up(face: scx_brep::Face<'_>, moved: &Moving) -> Option<UsedUp> {
+fn used_up(body: &Brep, face: scx_brep::Face<'_>, moved: &Moving) -> Option<UsedUp> {
+    if let Some((_, at, met)) = sliding_strip(body, face, moved, body.resolution().zone().mm()) {
+        return Some(UsedUp {
+            face: face.id(),
+            at: [Mm::new(at.x), Mm::new(at.y), Mm::new(at.z)],
+            met: met.to_vec(),
+            asked: None,
+        });
+    }
     let by = |e: scx_brep::Edge<'_>| e.fins().map(|x| x.face).find(|&f| moved.contains(f));
     let mover = face.uses().find_map(|u| by(u.edge()))?;
     let near: BTreeSet<VertexId> = face
@@ -992,8 +1000,8 @@ enum Across {
     /// plane to its far ruling without turning back: the circle's radius and the far ruling's
     /// height above the axis, along the move.
     Arc { radius: f64, far: f64 },
-    /// A cylinder face between two moved planes ([`arc_between`]): it closes where the two
-    /// planes meet on the circle, and one left short of that is not read here.
+    /// A cylinder between moving planes ([`arc_between`]) or a flat
+    /// strip ([`sliding_strip`]). Read only when the rails meet.
     Between,
 }
 
@@ -1151,6 +1159,9 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &Moving, tol: f64) -> Opti
         }
         let beside_moved = e.fins().any(|x| moved.contains(x.face));
         if beside_moved != (ends_far == 0) {
+            if !arc && beside_moved {
+                return sliding_strip(body, face, moved, tol).map(|s| s.0);
+            }
             return None;
         }
         if ends_far == 2 {
@@ -1199,6 +1210,133 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &Moving, tol: f64) -> Opti
         merges,
         across,
     })
+}
+
+/// A flat strip whose side or end planes move together. In its own plane
+/// the two rails are parallel lines. A moving end slides their tips along
+/// the lines, without changing their separation. If both sides move, add
+/// the two speeds across the strip (each is the reciprocal of the sine
+/// of the angle to its support). The ends must still bound a segment
+/// when the rails meet. Return its middle for the closure record.
+fn sliding_strip(
+    body: &Brep,
+    face: scx_brep::Face<'_>,
+    moved: &Moving,
+    tol: f64,
+) -> Option<(Closing, Point3, [FaceId; 2])> {
+    if moved.asked.len() < 2 || face.loops().len() != 1 || face.uses().take(5).count() != 4 {
+        return None;
+    }
+    let n = outward_plane_of(face)?;
+    let mut sides = Vec::with_capacity(4);
+    for u in face.uses() {
+        let edge = u.edge();
+        if !matches!(
+            edge.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        ) || edge.fins().len() != 2
+            || u.start().edges().take(4).count() != 3
+        {
+            return None;
+        }
+        let id = edge.fins().find(|f| f.face != face.id())?.face;
+        sides.push((id, u.start(), outward_plane(body, id)?));
+    }
+    if sides.iter().filter(|s| moved.contains(s.0)).count() < 2 {
+        return None;
+    }
+    for _ in 0..4 {
+        sides.rotate_left(1);
+        let [(a, lo, p), (end, hi, r), (b, top, q), (start, base, s)] = sides[..] else {
+            return None;
+        };
+        if !moved.contains(a)
+            || a == b
+            || start == end
+            || p.normal.dot(n) <= TANGENT_ANGLE
+            || q.normal.dot(n) <= TANGENT_ANGLE
+        {
+            continue;
+        }
+        let Some(axis) = n.cross(p.normal).normalized() else {
+            continue;
+        };
+        let axis = *axis;
+        let x = axis.cross(n);
+        let sa = p.normal.dot(x);
+        let sb = -q.normal.dot(x);
+        if sa <= TANGENT_ANGLE
+            || sb <= TANGENT_ANGLE
+            || q.normal.dot(axis).abs() > gamma(16)
+            || r.normal.dot(axis) * s.normal.dot(axis) >= 0.
+        {
+            continue;
+        }
+        let share = if moved.contains(b) {
+            sb / (sa + sb)
+        } else {
+            1.
+        };
+        let measure = |v: scx_brep::Vertex<'_>| {
+            let point = v.point();
+            let size = [point, p.origin]
+                .into_iter()
+                .flat_map(|u| [u.x.abs(), u.y.abs(), u.z.abs()])
+                .fold(0., f64::max);
+            let (h, error) = height(
+                p,
+                point,
+                v.accuracy().map_or(0., |acc| acc.acc.length().mm()),
+            );
+            (h, error + rounding_of_copies(size).mm())
+        };
+        let (h0, e0) = measure(base);
+        let (h1, e1) = measure(top);
+        if (h0 - h1).abs() > e0 + e1 || h0.abs() <= tol || h1.abs() <= tol || h0 * h1 <= 0. {
+            continue;
+        }
+        let travel = share * if h0.abs() > h1.abs() { h0 } else { h1 };
+        // Follow each end along the moving rail. Its displacement
+        // solves the two plane equations in the strip's frame.
+        let tip = |v: Point3, id, cap: Plane| {
+            let shift = x * (travel / sa);
+            let d = if moved.contains(id) { travel } else { 0. };
+            let rate = cap.normal.dot(axis);
+            (rate.abs() > TANGENT_ANGLE)
+                .then(|| v + shift + axis * ((d - cap.normal.dot(shift)) / rate))
+        };
+        let Some(u) = tip(lo.point(), start, s) else {
+            continue;
+        };
+        let Some(v) = tip(hi.point(), end, r) else {
+            continue;
+        };
+        let span = (v - u).dot(axis);
+        let far = if moved.contains(b) { travel } else { 0. };
+        if !span.is_finite()
+            || span.abs() <= tol
+            || span * (hi.point() - lo.point()).dot(axis) <= 0.
+            || span * (top.point() - base.point()).dot(axis) <= 0.
+            || [u, v]
+                .iter()
+                .any(|&point| (height(q, point, 0.).0 - far).abs() > tol)
+        {
+            continue;
+        }
+        let closing = Closing {
+            height: travel,
+            tolerance: tol,
+            told: share * e0.max(e1),
+            staying: Vec::new(),
+            merges: false,
+            across: Across::Between,
+        };
+        return Some((closing, u + (v - u) * 0.5, [a, b]));
+    }
+    None
 }
 
 /// A cylinder face `face` closing at `top` above the moved plane `p` ([`closes_at`]), read

@@ -1865,3 +1865,72 @@ fn both_carried_sections_of_a_wall_across_a_ring_grow() {
         assert_eq!(class(&back), Class::Solid);
     }
 }
+
+#[test]
+fn an_inside_bevel_closes_with_a_moving_end_or_two_moving_sides() {
+    // The inside corner of the notch is x + y = 20.25. When both sides
+    // advance the width in section goes down twice as fast.
+    let mut points = Vec::new();
+    for z in [0., 20.] {
+        for (x, y) in [
+            (0., 0.),
+            (20., 0.),
+            (20., 10.),
+            (10.25, 10.),
+            (10., 10.25),
+            (10., 20.),
+            (0., 20.),
+        ] {
+            points.push(Point3::new(x, y, z));
+        }
+    }
+    let mut loops = vec![(0..7).rev().collect(), (7..14).collect()];
+    for i in 0..7 {
+        let j = (i + 1) % 7;
+        loops.push(vec![i, j, j + 7, i + 7]);
+    }
+    let b = with_cx(|cx| scx_make::polyhedron(&points, &loops, cx).unwrap().body);
+    let at = |i| b.faces().nth(i).unwrap().id();
+    for (both, cap) in [(false, true), (true, false), (true, true)] {
+        let mut picks = vec![at(6)];
+        if both {
+            picks.push(at(4));
+        }
+        if cap {
+            picks.push(at(0));
+        }
+        let width = if both { 0.125 } else { 0.25 };
+        for d in [-0.3, width - 1e-5, width, width + 1e-5, 0.5] {
+            let y = if both { d } else { 0. };
+            let lower = if cap { d } else { 0. };
+            let left = (0.25_f64 - d - y).max(0.);
+            let area = 400. - (10. - d) * (10. - y) + left * left / 2.;
+            for _ in 0..2 {
+                let out = moved(&b, &picks, Motion::Offset(mm(d)), area * (20. + lower));
+                assert_eq!(out.body.faces().len(), if d >= width { 8 } else { 9 });
+                assert_eq!(out.changes.faces.kept(at(5)).is_empty(), d >= width);
+                for &id in &picks {
+                    assert_eq!(out.changes.faces.kept(id), [id]);
+                }
+                let events = used_up(&b, &out);
+                if d < width {
+                    assert!(events.is_empty());
+                } else {
+                    assert_eq!(events.len(), 1);
+                    assert_eq!(out.report.warnings[0].entity, Entity::Face(at(5)));
+                    near(
+                        events[0],
+                        (
+                            [10. + d, 10. + y, 10. - lower / 2.],
+                            width,
+                            (d + y - 0.25) / std::f64::consts::SQRT_2,
+                            0,
+                        ),
+                    );
+                }
+
+                picks.reverse();
+            }
+        }
+    }
+}

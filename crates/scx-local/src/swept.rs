@@ -767,6 +767,7 @@ fn in_turn<K>(
                 .filter(|g| {
                     let on = least_gap(body, *f, g.id(), size);
                     g.bounding_box().is_none_or(|b| comes_in(b, room, zone, on))
+                        && !clear_of_flat(&s.body, to, *g, on.max(zone))
                 })
                 .map(Face::id),
         );
@@ -812,6 +813,65 @@ fn in_turn<K>(
         return Ok(Swept::Unread);
     }
     sound(body, made, stands.past(), with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
+}
+
+/// A box grown by the zone can reach across a short bevel even while
+/// the swept space and the opposite wall are more than a zone apart.
+/// Try the wall and target normals and their bisectors as separating
+/// axes. Only a strict gap between the full projections counts. The
+/// usual check of the replaced faces still runs on an unread sweep.
+fn clear_of_flat(space: &Brep, target: &Surface, wall: Face<'_>, gap: f64) -> bool {
+    let (Surface::Plane(p), Surface::Plane(q)) = (target, wall.surface()) else {
+        return false;
+    };
+    let origin = q.frame().origin();
+    let span = |f: Face<'_>, axis: Vec3| -> Option<Ivl> {
+        if !matches!(f.surface(), Surface::Plane(_)) || f.record().is_bounded_region() != Some(true)
+        {
+            return None;
+        }
+        // A linear functional on a bounded polygon attains its extrema
+        // at vertices. Enclose each line on its recorded interval too.
+        let mut range = None::<Ivl>;
+        for u in f.uses() {
+            let EdgeShape::Curve {
+                curve: scx_curve::Curve::Line(line),
+                interval,
+            } = u.edge().shape()
+            else {
+                return None;
+            };
+            let t = Ivl::new(interval.min(), interval.max());
+            let h = height(line.origin(), origin, axis) + dot(line.direction(), axis) * t;
+            let v = height(u.start().point(), origin, axis);
+            let span = Ivl::new(h.lo.min(v.lo), h.hi.max(v.hi));
+            range = Some(range.map_or(span, |r| Ivl::new(r.lo.min(span.lo), r.hi.max(span.hi))));
+        }
+        let acc = f.rim_accuracy().unwrap_or(Accuracy::ZERO).length().mm();
+        Some(range? + Ivl::new(-acc, acc) * Ivl::from(dot(axis, axis).hi.max(1.)))
+    };
+    let a = p.frame().z().as_vec();
+    let b = q.frame().z().as_vec();
+    [a, b, a - b, a + b].into_iter().any(|d| {
+        let Some(unit) = d.normalized() else {
+            return false;
+        };
+        let axis = *unit;
+        let Some(r) = span(wall, axis) else {
+            return false;
+        };
+        let margin = (Ivl::from(gap) * Ivl::from(dot(axis, axis).hi.max(1.))).hi;
+        let mut above = true;
+        let mut below = true;
+        space.faces().all(|face| {
+            let Some(s) = span(face, axis) else {
+                return false;
+            };
+            above &= (Ivl::from(s.lo) - Ivl::from(r.hi)).lo > margin;
+            below &= (Ivl::from(r.lo) - Ivl::from(s.hi)).lo > margin;
+            above || below
+        })
+    })
 }
 
 /// Whether the box `b` of a face comes into the box `room` past the zone, or lies on it, within
