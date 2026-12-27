@@ -26,8 +26,10 @@
 //! | `rim_edges` | [`rim_edges`] |
 //! | `turn_to_parallel`: a 1e-6 square test and 1e-9 along-axis test | [`turn_to_parallel`] against a [`Near`] |
 
+use core::ops::ControlFlow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_algo::box_tree::BoxTree;
 use scx_brep::{
     Brep, EdgeId, EdgeShape, Entity, Face, FaceId, FaceRecord, FaceSide, LoopRecord, Region,
     UseGeom, UvSide,
@@ -666,74 +668,197 @@ pub fn closest_to_point(
     stop: &Stop,
 ) -> Result<Option<Nearest>, BodyqError> {
     finite_point(p)?;
-    let (faces, edges): (BTreeSet<_>, BTreeSet<_>) = (
-        faces.iter().copied().collect(),
-        edges.iter().copied().collect(),
-    );
-    let mut best: Option<Nearest> = None;
-    // (the boxes of the members whose own distance is an upper bound only)
-    let mut open: Vec<Option<Extent3d>> = Vec::new();
-    let mut keep = |c: Nearest| {
-        if best.is_none_or(|b| c.distance.mm() < b.distance.mm()) {
-            best = Some(c);
+    let edges: BTreeSet<EdgeId> = edges.iter().copied().collect();
+    nearest_of(body, &Boxed::new(body, faces)?, &edges, p, budget, stop)
+}
+
+/// Faces to measure points against, each once, in a tree of their boxes.
+struct Boxed {
+    /// The faces that have a box, by id.
+    faces: Vec<FaceId>,
+    /// Their boxes, in the same order.
+    boxes: Vec<Extent3d>,
+    tree: BoxTree<Extent3d>,
+    /// The faces with no box (they reach infinity), by id: measured for every point.
+    unboxed: Vec<FaceId>,
+}
+
+impl Boxed {
+    /// Refused for a face the body does not have.
+    fn new(body: &Brep, faces: &[FaceId]) -> Result<Self, BodyqError> {
+        let ids: BTreeSet<FaceId> = faces.iter().copied().collect();
+        let (mut boxed, mut boxes, mut unboxed) = (Vec::new(), Vec::new(), Vec::new());
+        for id in ids {
+            if let Some(b) = face_of(body, id)?.bounding_box() {
+                boxed.push(id);
+                boxes.push(b);
+            } else {
+                unboxed.push(id);
+            }
         }
-    };
-    for id in edges {
+        Ok(Self {
+            faces: boxed,
+            tree: BoxTree::new(&boxes),
+            boxes,
+            unboxed,
+        })
+    }
+
+    /// The place in `faces` of the face whose box is nearest `p`, by the boxes alone.
+    fn nearest_box(&self, p: Point3) -> Option<usize> {
+        let mut best: Option<(f64, usize)> = None;
+        let nearer = |best: &Option<(f64, usize)>, bx: &Extent3d| {
+            best.is_none_or(|(least, _)| box_gap(*bx, p) < least)
+        };
+        match self.tree.visit_pruned(
+            &mut best,
+            |l, r| box_gap(*r, p) < box_gap(*l, p),
+            |best, bx| ControlFlow::Continue(nearer(best, bx)),
+            |best, i| {
+                if let Some(bx) = self.boxes.get(i) {
+                    *best = Some((box_gap(*bx, p), i));
+                }
+                ControlFlow::Continue(())
+            },
+        ) {
+            ControlFlow::Continue(()) | ControlFlow::Break(()) => best.map(|(_, i)| i),
+        }
+    }
+}
+
+/// What a search for the nearest member has so far.
+#[derive(Default)]
+struct Search {
+    best: Option<Nearest>,
+    /// The boxes of the members whose own distance is an upper bound only.
+    open: Vec<Option<Extent3d>>,
+}
+
+impl Search {
+    /// Keeps `c` where it is nearer than the best so far, or as near and first in the order of
+    /// the members (edges, then faces, by id), whichever was measured first.
+    fn keep(&mut self, c: Nearest) {
+        let rank = |m: Entity| (matches!(m, Entity::Face(_)), m);
+        if self.best.is_none_or(|b| {
+            let (new, old) = (c.distance.mm(), b.distance.mm());
+            new < old || (new == old && rank(c.member) < rank(b.member))
+        }) {
+            self.best = Some(c);
+        }
+    }
+
+    /// Whether what lies in `bx` is farther from `p` than the best so far (the box holds a face;
+    /// its distance is rounded, so by a margin).
+    fn past(&self, bx: Extent3d, p: Point3) -> bool {
+        let gap = box_gap(bx, p) * (1.0 - scx_num::certified::gamma(8));
+        self.best.is_some_and(|b| gap > b.distance.mm())
+    }
+}
+
+/// [`closest_to_point`] of a finite `p`. A face whose box is farther than a member already
+/// measured is not measured: it is no nearer, and it leaves the least distance exact
+/// ([`Nearest::exact`]).
+fn nearest_of(
+    body: &Brep,
+    faces: &Boxed,
+    edges: &BTreeSet<EdgeId>,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Nearest>, BodyqError> {
+    let mut search = Search::default();
+    for &id in edges {
         stop.check()?;
         let (point, d) = edge_nearest(body, id, p, budget, stop)?;
-        keep(Nearest {
+        search.keep(Nearest {
             member: Entity::Edge(id),
             point,
             distance: Length::from_mm(d),
             exact: true,
         });
     }
-    for id in faces {
-        stop.check()?;
-        let f = face_of(body, id)?;
-        let foot = face_uv(body, id, p, budget, stop)?;
-        if foot.side == Some(UvSide::Inside) {
-            keep(Nearest {
-                member: Entity::Face(id),
-                point: foot.point,
-                distance: foot.gap,
-                exact: true,
-            });
-            continue;
-        }
-        // The foot is off the face, or the face cannot say: the nearest boundary point.
-        let mut loop_edges: Vec<EdgeId> = f.uses().map(|u| u.edge().id()).collect();
-        loop_edges.sort_unstable();
-        loop_edges.dedup();
-        let mut near: Option<(Point3, f64)> = None;
-        for e in loop_edges {
-            let (q, d) = edge_nearest(body, e, p, budget, stop)?;
-            if near.is_none_or(|(_, b)| d < b) {
-                near = Some((q, d));
+    for &id in &faces.unboxed {
+        measure_face(body, id, p, &mut search, budget, stop)?;
+    }
+    // The face with the nearest box first: it mostly rules out the others.
+    let first = faces.nearest_box(p);
+    if let Some(&id) = first.and_then(|i| faces.faces.get(i)) {
+        measure_face(body, id, p, &mut search, budget, stop)?;
+    }
+    let walked = faces.tree.visit_pruned(
+        &mut search,
+        |l, r| box_gap(*r, p) < box_gap(*l, p),
+        |search, bx| ControlFlow::Continue(!search.past(*bx, p)),
+        |search, i| match faces.faces.get(i) {
+            Some(&id) if Some(i) != first => {
+                match measure_face(body, id, p, search, budget, stop) {
+                    Ok(()) => ControlFlow::Continue(()),
+                    Err(e) => ControlFlow::Break(e),
+                }
             }
-        }
-        let exact = foot.side.is_some() && matches!(f.surface(), Surface::Plane(_));
-        if !exact {
-            open.push(f.bounding_box());
-        }
-        if let Some((point, d)) = near {
-            keep(Nearest {
-                member: Entity::Face(id),
-                point,
-                distance: Length::from_mm(d),
-                exact,
-            });
+            _ => ControlFlow::Continue(()),
+        },
+    );
+    if let ControlFlow::Break(e) = walked {
+        return Err(e);
+    }
+    // A member with an upper bound only is no nearer than the least where its box is farther.
+    let proved = search
+        .open
+        .iter()
+        .all(|bx| bx.is_some_and(|bx| search.past(bx, p)));
+    Ok(search.best.map(|b| Nearest {
+        exact: b.exact && proved,
+        ..b
+    }))
+}
+
+/// Measures `p` against face `id`: its surface's foot where that is inside the face, else the
+/// nearest point of its boundary.
+fn measure_face(
+    body: &Brep,
+    id: FaceId,
+    p: Point3,
+    search: &mut Search,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BodyqError> {
+    stop.check()?;
+    let f = face_of(body, id)?;
+    let foot = face_uv(body, id, p, budget, stop)?;
+    if foot.side == Some(UvSide::Inside) {
+        search.keep(Nearest {
+            member: Entity::Face(id),
+            point: foot.point,
+            distance: foot.gap,
+            exact: true,
+        });
+        return Ok(());
+    }
+    // The foot is off the face, or the face cannot say: the nearest boundary point.
+    let mut loop_edges: Vec<EdgeId> = f.uses().map(|u| u.edge().id()).collect();
+    loop_edges.sort_unstable();
+    loop_edges.dedup();
+    let mut near: Option<(Point3, f64)> = None;
+    for e in loop_edges {
+        let (q, d) = edge_nearest(body, e, p, budget, stop)?;
+        if near.is_none_or(|(_, b)| d < b) {
+            near = Some((q, d));
         }
     }
-    if let Some(b) = &mut best {
-        // A member with an upper bound only is no nearer than the least where its box is
-        // farther (the box holds the face; its distance is rounded, so by a margin).
-        let least = b.distance.mm();
-        b.exact &= open.iter().all(|bx| {
-            bx.is_some_and(|bx| box_gap(bx, p) * (1.0 - scx_num::certified::gamma(8)) > least)
+    let exact = foot.side.is_some() && matches!(f.surface(), Surface::Plane(_));
+    if !exact {
+        search.open.push(f.bounding_box());
+    }
+    if let Some((point, d)) = near {
+        search.keep(Nearest {
+            member: Entity::Face(id),
+            point,
+            distance: Length::from_mm(d),
+            exact,
         });
     }
-    Ok(best)
+    Ok(())
 }
 
 /// The distance from `p` to box `bx`; none inside it.
@@ -749,7 +874,7 @@ fn box_gap(bx: Extent3d, p: Point3) -> f64 {
 }
 
 /// [`closest_to_point`] of each of `points` against the faces `faces`, in order (the pin's
-/// `closest_to_points`, #32523): the faces are checked once for all the points. Each point has
+/// `closest_to_points`, #32523): the faces are checked, and their boxes put in a tree, once for all the points. Each point has
 /// its own answer: a refusal of its own (a point that is not finite), a member the method does
 /// not take or a defect is that point's and leaves the others measured. A spent budget or a
 /// stop is never a point's: it ends the call at the point it comes at, and no later point is
@@ -765,12 +890,11 @@ pub fn closest_to_points(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Result<Option<Nearest>, BodyqError>>, BodyqError> {
-    for &id in faces {
-        face_of(body, id)?;
-    }
+    let (faces, edges) = (Boxed::new(body, faces)?, BTreeSet::new());
     let mut found = Vec::with_capacity(points.len());
     for &p in points {
-        match closest_to_point(body, faces, &[], p, budget, stop) {
+        let one = finite_point(p).and_then(|_| nearest_of(body, &faces, &edges, p, budget, stop));
+        match one {
             // (a stop is the caller's, not this point's: the points after it are not measured)
             Err(e @ (BodyqError::Exhausted { .. } | BodyqError::Cancelled)) => return Err(e),
             one => found.push(one),

@@ -641,6 +641,96 @@ fn closest_to_points_answers_each_point_as_its_own_query() {
     }
 }
 
+/// A plate 4 n by 10, 2 thick, with n holes of radius 1 in a row.
+fn holed(n: u32) -> Brep {
+    use scx_testkit::bodies::made::{Hole, plate};
+    let holes: Vec<Hole> = (0..n)
+        .map(|i| Hole {
+            centre: [4.0 * f64::from(i) + 2.0, 5.0],
+            radius: 1.0,
+        })
+        .collect();
+    let size = [4.0 * f64::from(n), 10.0];
+    plate(&Frame::WORLD, size, mm(2.0), &holes, &doc())
+        .unwrap()
+        .body
+}
+
+/// Leaving out the faces whose boxes are too far changes no answer: over a lattice in, on and
+/// round a plate with holes, the nearest of all its faces is the nearest of each face measured
+/// alone, the lowest id where several are as near, and it is the least of them all where every
+/// face that gives an upper bound only has its box farther.
+#[test]
+fn the_nearest_of_all_faces_is_the_nearest_of_each_alone() {
+    let body = holed(4);
+    let stop = Stop::new();
+    let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+    let mut points = Vec::new();
+    for x in [-3.0, 0.0, 1.0, 2.0, 2.4, 4.0, 9.9, 16.0, 40.0] {
+        for y in [-1.0, 0.0, 4.0, 5.0, 5.3, 10.0, 12.0] {
+            for z in [-2.0, 0.0, 0.7, 1.0, 2.0, 9.0] {
+                points.push(pt(x, y, z));
+            }
+        }
+    }
+    let all = closest_to_points(&body, &faces, &points, &mut b(), &stop).unwrap();
+    let (mut exact, mut bound, mut ties) = (0, 0, 0);
+    for (&p, got) in points.iter().zip(all) {
+        let got = got.unwrap().unwrap();
+        let alone: Vec<_> = faces
+            .iter()
+            .map(|&f| {
+                let one = closest_to_point(&body, &[f], &[], p, &mut b(), &stop);
+                (f, one.unwrap().unwrap())
+            })
+            .collect();
+        let mut want = alone[0].1;
+        for (_, one) in &alone {
+            if one.distance.mm() < want.distance.mm() {
+                want = *one;
+            }
+        }
+        ties += usize::from(
+            alone
+                .iter()
+                .filter(|(_, o)| o.distance == want.distance)
+                .count()
+                > 1,
+        );
+        want.exact &= alone.iter().all(|(f, one)| {
+            let gap = body.face(*f).unwrap().bounding_box().unwrap();
+            one.exact || gap.min_distance_to_point(p) > want.distance.mm()
+        });
+        assert_eq!(got, want, "{p:?}");
+        if got.exact {
+            exact += 1;
+        } else {
+            bound += 1;
+        }
+    }
+    assert!(
+        exact > 50 && bound > 20 && ties > 50,
+        "{exact} {bound} {ties}"
+    );
+}
+
+/// A point costs the faces near it, not every face of the body: beside a plate's end, the same
+/// work with 4 holes along the plate as with 32.
+#[test]
+fn a_points_work_does_not_grow_with_the_faces_far_from_it() {
+    let work = |n: u32| {
+        let body = holed(n);
+        let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        let mut budget = b();
+        let at = [pt(-1.0, 5.0, 1.0)];
+        let got = closest_to_points(&body, &faces, &at, &mut budget, &Stop::new()).unwrap();
+        let got = got[0].as_ref().unwrap().unwrap();
+        assert!(near(got.distance.mm(), 1.0) && got.exact, "{got:?}");
+        budget.used()
+    };
+    assert_eq!(work(4), work(32));
+}
+
 /// The pin's `closest_to_points_stopped_at_a_point_is_the_calls_error` (#32523), in scx's
 /// terms: a stop is the call's error, never one point's beside measured points, and so is a
 /// spent budget; a point's own refusal (a coordinate that is not finite) is that point's, and
