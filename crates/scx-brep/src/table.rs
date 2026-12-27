@@ -148,6 +148,15 @@ impl<I: Id, T: Clone> Table<I, T> {
         Ok(())
     }
 
+    /// Whether `count` more records still get an id: a caller that adds several, or to several
+    /// tables, asks first, so that it refuses before it writes.
+    pub(crate) fn room(&self, count: usize) -> Result<(), TableFull> {
+        let last = self.slots.len().saturating_add(count).saturating_sub(1);
+        u32::try_from(last)
+            .map(|_| ())
+            .map_err(|_| TableFull { kind: I::KIND })
+    }
+
     /// Stores `record` at the next id.
     pub(crate) fn push(&mut self, record: T) -> Result<I, TableFull> {
         let slot = u32::try_from(self.slots.len()).map_err(|_| TableFull { kind: I::KIND })?;
@@ -240,6 +249,20 @@ mod tests {
         assert_eq!(it.len(), 2);
         it.next();
         assert_eq!(it.len(), 1);
+    }
+
+    /// Every id of `u32` is given out, and not one more.
+    #[test]
+    fn room_is_what_the_ids_leave() {
+        let mut t: Table<FaceId, u8> = Table::with_first(1);
+        let Ok(all) = usize::try_from(1_u64 << 32) else {
+            return; // no table here holds that many
+        };
+        assert!(t.room(0).is_ok() && t.room(all - 1).is_ok());
+        assert!(t.room(all).is_err() && t.room(usize::MAX).is_err());
+        // a removed record's id is not given again
+        t.remove(FaceId::from_raw(0));
+        assert!(t.room(all).is_err());
     }
 
     #[test]

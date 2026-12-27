@@ -168,6 +168,7 @@ pub(crate) fn join(
         done,
         made,
         corners,
+        ends: _,
     } = blended;
     let corners = crate::made_corner::traced(corners, &split);
     let mut body = done.body;

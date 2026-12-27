@@ -1,10 +1,12 @@
 // Written for solidcorex. Apache-2.0.
 // Ported from solidcore `crates/geom/src/ball.rs` (pin 303f928276), which has no upstream.
-// Changes: points are `Point3`; points that are not finite are skipped as there. Results
-// unchanged.
+// Changes: points are `Point3`; points that are not finite are skipped as there; very large and
+// very small points are scaled first (the pin's ball left some of them out). Results unchanged
+// otherwise.
 //! The smallest ball holding a set of points (Welzl's algorithm): a measure of a point set's
 //! size that does not move with the points, whatever rigid motion carries them.
 
+use scx_num::rational::scale_by_pow2;
 use scx_num::vector3d::{Point3, Vec3};
 
 /// A ball: every point within `radius` of `center`.
@@ -21,14 +23,60 @@ pub struct Ball {
 /// never taken for one outside it (the pin's `ROUNDING`).
 const ROUNDING: f64 = 1e-12;
 
+/// The largest coordinates that are used as they are. The arithmetic takes products of five
+/// lengths, which overflow above about 1e61 and lose their digits below about 1e-61.
+const PLAIN: core::ops::RangeInclusive<f64> = 1e-60..=1e60;
+
+/// The power of two that is near `size`, the largest coordinate, or 0 where the coordinates
+/// need no scale: `size` is in [`PLAIN`], is 0 or is not finite.
+fn exponent(size: f64) -> i64 {
+    if PLAIN.contains(&size) || size <= 0.0 || !size.is_finite() {
+        return 0;
+    }
+    (size.to_bits() >> 52).cast_signed() - 1023
+}
+
+/// `p` times two to the power `exp`.
+fn scaled(p: Point3, exp: i64) -> Point3 {
+    let by = |x| scale_by_pow2(x, exp);
+    Point3::new(by(p.x), by(p.y), by(p.z))
+}
+
 impl Ball {
     /// The smallest ball holding every finite point of `points` (points that are not finite
     /// are skipped), or `None` when there are none. Welzl's algorithm in its incremental form,
     /// the points taken in a fixed shuffled order: expected `O(n)`. The ball is unique, so the
     /// order only changes the last bits of its centre and radius.
+    ///
+    /// Points whose largest coordinate is above 1e60 or below 1e-60 are scaled by a power of two
+    /// first, to avoid overflow and underflow from the overall scale. The fit is as near as it is at
+    /// other sizes, not exact. `None` also when the radius is larger than
+    /// [`f64::MAX`]. Below about 1e-307 a double has fewer digits, and a point can be outside by
+    /// that rounding.
     #[must_use]
     pub fn enclosing(points: &[Point3]) -> Option<Ball> {
         let mut p: Vec<Point3> = points.iter().copied().filter(|q| q.is_finite()).collect();
+        let exp = exponent(p.iter().map(|q| q.max_dimension()).fold(0.0, f64::max));
+        if exp == 0 {
+            return Self::smallest(p);
+        }
+        for q in &mut p {
+            *q = scaled(*q, -exp);
+        }
+        let ball = Self::smallest(p)?.scaled(exp);
+        (ball.center.is_finite() && ball.radius.is_finite()).then_some(ball)
+    }
+
+    /// The ball times two to the power `exp`.
+    fn scaled(self, exp: i64) -> Self {
+        Self {
+            center: scaled(self.center, exp),
+            radius: scale_by_pow2(self.radius, exp),
+        }
+    }
+
+    /// [`Ball::enclosing`] for finite points that need no scale.
+    fn smallest(mut p: Vec<Point3>) -> Option<Ball> {
         shuffle(&mut p);
         let mut ball = Ball {
             center: *p.first()?,
@@ -38,7 +86,7 @@ impl Ball {
         // the loops outside it on its boundary (Welzl 1991): at most four are, in three
         // dimensions.
         for (i, &pi) in p.iter().enumerate().skip(1) {
-            if ball.holds(pi) {
+            if ball.covers(pi) {
                 continue;
             }
             ball = Ball {
@@ -46,17 +94,17 @@ impl Ball {
                 radius: 0.0,
             };
             for (j, &pj) in p.iter().enumerate().take(i) {
-                if ball.holds(pj) {
+                if ball.covers(pj) {
                     continue;
                 }
                 ball = through(&[pi, pj]);
                 for (k, &pk) in p.iter().enumerate().take(j) {
-                    if ball.holds(pk) {
+                    if ball.covers(pk) {
                         continue;
                     }
                     ball = through(&[pi, pj, pk]);
                     for &pl in p.iter().take(k) {
-                        if !ball.holds(pl) {
+                        if !ball.covers(pl) {
                             ball = through(&[pi, pj, pk, pl]);
                         }
                     }
@@ -75,6 +123,15 @@ impl Ball {
     /// Whether `p` lies in the ball, to the rounding of its arithmetic.
     #[must_use]
     pub fn holds(&self, p: Point3) -> bool {
+        let size = p.max_dimension().max(self.center.max_dimension());
+        match exponent(size.max(self.radius)) {
+            0 => self.covers(p),
+            exp => self.scaled(-exp).covers(scaled(p, -exp)),
+        }
+    }
+
+    /// [`Ball::holds`] for coordinates that need no scale.
+    fn covers(&self, p: Point3) -> bool {
         p.distance(self.center)
             <= self.radius + ROUNDING * (self.radius + self.center.to_vec().length())
     }
@@ -141,7 +198,7 @@ fn circumcentre4(o: Point3, b: Point3, c: Point3, d: Point3) -> Option<Point3> {
 fn smallest_holding(r: &[Point3]) -> Ball {
     let mut best: Option<Ball> = None;
     let mut consider = |ball: Ball| {
-        if r.iter().all(|q| ball.holds(*q)) && best.is_none_or(|b| ball.radius < b.radius) {
+        if r.iter().all(|q| ball.covers(*q)) && best.is_none_or(|b| ball.radius < b.radius) {
             best = Some(ball);
         }
     };
@@ -235,6 +292,38 @@ mod tests {
                 ball.radius
             );
         }
+    }
+
+    /// Points times a power of two have the ball times that power, to rounding, where products of
+    /// their coordinates would overflow or vanish. A ball whose radius is past the largest double
+    /// is refused. Sizes where a double itself has fewer digits (below about 1e-307) are not here.
+    #[test]
+    fn the_ball_scales_with_its_points_at_any_size() {
+        for exp in [-1000, -500, -300, -199, 199, 250, 300, 500, 1000, 1022] {
+            for seed in 1..40 {
+                let p = cloud(3 + seed as usize % 9, seed);
+                let ball = Ball::enclosing(&p).unwrap();
+                let far: Vec<Point3> = p.iter().map(|&q| scaled(q, exp)).collect();
+                let got = Ball::enclosing(&far).unwrap();
+                assert!(far.iter().all(|&q| got.holds(q)), "2^{exp}, seed {seed}");
+                let back = got.scaled(-exp);
+                assert!(
+                    (back.radius - ball.radius).abs() <= 1e-12 * ball.radius,
+                    "2^{exp}, seed {seed}: {back:?} against {ball:?}"
+                );
+                assert!(
+                    p.iter().all(|&q| back.holds(q)),
+                    "2^{exp}, seed {seed}: a point outside"
+                );
+                let out = scaled(ball.center + Vec3::X * (1.001 * ball.radius), exp);
+                assert!(!got.holds(out), "2^{exp}, seed {seed}");
+            }
+        }
+        let m = f64::MAX;
+        let corners = [Point3::new(-m, -m, -m), Point3::new(m, m, m)];
+        assert_eq!(Ball::enclosing(&corners), None);
+        let one = Ball::enclosing(&corners[..1]).unwrap();
+        assert_eq!((one.center, one.radius), (corners[0], 0.0));
     }
 
     #[test]

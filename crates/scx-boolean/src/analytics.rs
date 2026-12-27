@@ -60,8 +60,9 @@ mod poles;
 
 pub use poles::{Repair, poles_stay, repaired};
 
-/// Each NURBS face of `draft` that is a plane, cone, cylinder or sphere, written as that surface
-/// with its loops written again on it.
+/// Each NURBS face of `draft` that `takes_part` and is a plane, cone, cylinder or sphere, written as
+/// that surface with its loops written again on it: a solid the Boolean left as it was keeps its nets
+/// (row `PF9998`).
 ///
 /// # Errors
 ///
@@ -71,10 +72,11 @@ pub(crate) fn add(
     draft: &mut Draft,
     doc: Document,
     proofs: Proofs,
+    takes_part: impl Fn(FaceId) -> bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
-    write(draft, doc, proofs, None, budget, stop)
+    write(draft, doc, proofs, takes_part, None, budget, stop)
 }
 
 /// [`add`]; with `repairs`, the body `draft` edits and what is told of it, a face that reaches a pole its
@@ -87,6 +89,7 @@ fn write(
     draft: &mut Draft,
     doc: Document,
     proofs: Proofs,
+    takes_part: impl Fn(FaceId) -> bool,
     mut repairs: Option<(&Brep, &mut Vec<(FaceId, Repair)>)>,
     budget: &mut Budget,
     stop: &Stop,
@@ -94,7 +97,9 @@ fn write(
     let Some(acc) = Accuracy::new(doc.resolution().zone()) else {
         return Ok(());
     };
-    let faces: Vec<FaceId> = draft.faces().map(scx_brep::Face::id).collect();
+    let faces: Vec<FaceId> = (draft.faces().map(scx_brep::Face::id))
+        .filter(|&f| takes_part(f))
+        .collect();
     for f in faces {
         stop.check()?;
         let Some(view) = draft.face(f) else {
@@ -265,6 +270,7 @@ fn written(
         &mut draft,
         doc,
         proofs,
+        |_| true,
         repairs.map(|r| (body, r)),
         budget,
         stop,

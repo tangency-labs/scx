@@ -21,6 +21,7 @@ use scx_bodyq::{Along, Sides};
 use scx_brep::{Brep, Edge, Face, FaceSide};
 use scx_curve::{Circle, Curve};
 use scx_num::certified::gamma;
+use scx_num::expansion::Expansion as Exact;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -28,6 +29,7 @@ use scx_num::interval::Ivl;
 use scx_num::tol::rounding_of_copies;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_ssi::analytic::{BallAtPlane, ball_at_plane};
 use scx_surface::{Plane, Sphere, Surface};
 
 use crate::contact::bend_bound;
@@ -51,19 +53,24 @@ fn cross(p: Vec3<Ivl>, q: Vec3<Ivl>) -> Vec3<Ivl> {
     )
 }
 
+/// How far `q` stands over the plane `p`, enclosed ([`Exact::height`]).
+fn height(p: &Plane, q: Point3) -> Ivl {
+    Exact::height(p.frame().origin(), p.frame().z().as_vec(), q)
+}
+
 /// From `p` to `q`, both as stored, enclosed.
 fn between(p: Point3, q: Point3) -> Vec3<Ivl> {
     q.map(Ivl::from) - p.map(Ivl::from)
 }
 
-/// The circle two balls cross in, enclosed: every length is read from the differences of the
-/// stored centres, so where the pair stands adds nothing to its bounds.
+/// The circle two balls, or a ball and a plane (PF7694), cross in, enclosed: every length is read
+/// from the differences of the stored origins, so where the pair stands adds nothing to its bounds.
 pub(crate) struct Ring {
     /// The one ball's centre.
     from: Point3,
-    /// From it to the other's, square to the circle.
+    /// From it to the other's, or the plane's normal: square to the circle.
     to: Vec3<Ivl>,
-    /// How far apart the two centres are.
+    /// How long `to` is.
     apart: Ivl,
     /// How far along `to` the circle's centre is.
     along: Ivl,
@@ -102,7 +109,46 @@ impl Ring {
         })
     }
 
-    /// Whether the first ball's surface runs into the other ball on the left of the circle at its
+    /// The circle the ball `k` and the plane `p` cross in, where the pair's own section is that
+    /// circle ([`scx_ssi::analytic::ball_at_plane`], the one decision of what is a touch) and its
+    /// radius is proved positive.
+    pub(crate) fn on_plane(k: &Sphere, p: &Plane, reach: f64, zone: f64) -> Option<Self> {
+        let BallAtPlane::Crosses { along, radius } = ball_at_plane(k, p, reach, zone) else {
+            return None;
+        };
+        let to = p.frame().z().as_vec().map(Ivl::from);
+        let apart = length(to);
+        (apart.is_positive() && radius.is_positive()).then(|| Self {
+            from: k.frame().origin(),
+            to,
+            apart,
+            along,
+            radius,
+        })
+    }
+
+    /// The circle the ball `k` crosses `s` in, a ball ([`Ring::of`]) or a plane
+    /// ([`Ring::on_plane`]); `None` for any other surface.
+    pub(crate) fn with(k: &Sphere, s: &Surface, reach: f64, zone: f64) -> Option<Self> {
+        match s {
+            Surface::Sphere(s) => Self::of(k, s, reach, zone),
+            Surface::Plane(p) => Self::on_plane(k, p, reach, zone),
+            _ => None,
+        }
+    }
+
+    /// Whether the plane the circle lies in runs into the ball on the left of the circle at its
+    /// point `p`, the circle run along `dir` and the plane seen from the side its normal `z` points
+    /// to; `None` where the rounding of `p` leaves that open. However shallow the cap, the disk
+    /// inside the circle is in the ball.
+    fn disk_is_left(&self, p: Point3, dir: Vec3, z: Vec3) -> Option<bool> {
+        let left = cross(z.map(Ivl::from), dir.map(Ivl::from));
+        let on = dot(left, between(p, self.from));
+        (on.is_positive() || on.hi < 0.0).then(|| on.is_positive())
+    }
+
+    /// Whether the first ball's surface runs into the other ball, or to the side the plane's normal
+    /// points to, on the left of the circle at its
     /// point `p`, the circle run along `dir` and the surface seen from outside; `None` where the
     /// rounding of `p` leaves that open. Past the circle's plane towards the other's centre every
     /// point of the one is in the other, however shallow the lens, so no depth is asked.
@@ -117,14 +163,46 @@ impl Ring {
         (on.is_positive() || on.hi < 0.0).then(|| on.is_positive())
     }
 
-    /// Whether `p` is proved farther than `reach` from the circle.
-    pub(crate) fn clear_of(&self, p: Point3, reach: f64) -> bool {
+    /// How far `p` is from the circle, enclosed.
+    fn away(&self, p: Point3) -> Ivl {
         let w = between(self.from, p);
         let unit = self.to.map(|x| x / self.apart);
         let up = dot(w, unit);
         let square = length(w - unit.map(|x| x * up));
-        let away = (up - self.along).square() + (square - self.radius).square();
-        away.sqrt().lo > reach
+        ((up - self.along).square() + (square - self.radius).square()).sqrt()
+    }
+
+    /// Whether `p` is proved farther than `reach` from the circle.
+    pub(crate) fn clear_of(&self, p: Point3, reach: f64) -> bool {
+        self.away(p).lo > reach
+    }
+
+    /// Whether `p` is proved within `reach` of the circle: not the opposite of
+    /// [`Self::clear_of`], as neither may be proved.
+    pub(crate) fn holds(&self, p: Point3, reach: f64) -> bool {
+        self.away(p).hi <= reach
+    }
+
+    /// Whether a face of the plane `p` is proved to meet the ball beside its straight edge `e` alone:
+    /// the circle ([`Ring::on_plane`]) runs no farther than `reach` past the edge into the face, which
+    /// has the edge in the sense `run`. The arc there and the edge are then one place. Where the
+    /// circle's middle is on the face's side of the edge the ball covers more of the face, and the
+    /// sliver of its disk past the edge is no part of the face, however thin.
+    pub(crate) fn ends_at(&self, p: &Plane, (e, run): (&Curve, Sense), reach: f64) -> bool {
+        let Curve::Line(l) = e else {
+            return false;
+        };
+        let d = match run {
+            Sense::Forward => l.direction(),
+            Sense::Reversed => -l.direction(),
+        };
+        // A loop keeps its face on the left, seen from the side the normal points to. The circle's
+        // middle stands off the ball's centre along that normal, so both are as far into the face:
+        // an exact sum, which an origin of the line far along it does not widen.
+        let into = Exact::cross(&Exact::vector(p.frame().z().as_vec()), &Exact::vector(d));
+        let far = Exact::dot(&Exact::between(l.origin(), self.from), &into).enclosure();
+        let off = far / Exact::dot(&into, &into).enclosure().sqrt();
+        (self.radius + off).hi <= reach
     }
 
     /// Whether the circle is proved to run farther than `reach` past the plane of `c` on both
@@ -167,7 +245,7 @@ fn short_arc(e: &Circle, s: &Sphere, near: f64, reach: f64) -> Option<[f64; 2]> 
         to.dot(f.x().as_vec()),
     );
     let span = fmath::atan2(half.sqrt().mid(), chord.mid().abs());
-    lifted(mid, span, near, r, reach)
+    lifted(mid, (span, 0.0), near, r, reach)
 }
 
 /// Where the seam `ed` of a ball of `body`, on the circle `c`, crosses the ball `s` about the
@@ -216,7 +294,7 @@ fn beside(k: &Surface, c: &Circle, p: &Plane, reach: f64) -> Option<[Heights; 2]
     };
     let n = unit(p.frame().z().as_vec())?;
     let (own, r) = (unit(c.frame().z().as_vec())?, Ivl::from(c.radius().mm()));
-    let over = |q| dot(between(p.frame().origin(), q), n);
+    let over = |q| height(p, q);
     let both = |at: &dyn Fn(Ivl) -> Option<Heights>, x: Ivl| Some([at(-x)?, at(x)?]);
     // the cosine of a small turn, by its sine
     let cos = |sin: Ivl| {
@@ -516,13 +594,27 @@ pub(crate) fn dip_clears(
 /// inside the ball may miss a plane the ball's section passes the seam at. The faces may stand
 /// off `k` and `p` by the distance beside each. `None` for a touch, and where either is not
 /// proved.
+///
+/// PF7694: a ball's seam that runs through the cap's deepest point leaves the plane at no slope
+/// across it, and the plane is no farther from the seam than the reach anywhere in a cap the zone
+/// deep. There the pair's own circle ([`Ring::on_plane`]) says that they cross: a seam it passes to
+/// both sides by more than the reach crosses the plane where the circle does.
 pub(crate) fn seam_at_plane(
     (k, off): (&Surface, f64),
     c: &Circle,
     (p, gap): (&Plane, f64),
     near: f64,
-    reach: f64,
+    (reach, zone): (f64, f64),
 ) -> Option<SeamAtPlane> {
+    let ringed = match k {
+        Surface::Sphere(k) if off + gap <= 0.0 => {
+            Ring::on_plane(k, p, reach, zone).is_some_and(|ring| ring.passes(c, reach))
+        }
+        _ => false,
+    };
+    if ringed && met_by(c, (p, gap), reach) == Some(true) {
+        return dip(c, p, near, reach);
+    }
     // how far each of the two runs past the plane at its nearest, below 0 where it stops short
     let [x, y] = beside(k, c, p, reach)?.map(|[h, a]| a - h.square().sqrt());
     // The surface leaves the plane at a slope of `steep` across the seam. It bends by `bend` at
@@ -544,28 +636,108 @@ pub(crate) fn seam_at_plane(
     if least <= loose || !meets {
         return None;
     }
-    // The heights of the seam's circle over the plane: `a + x cos t + y sin t`.
-    let (f, n) = (c.frame(), p.frame().z().as_vec());
-    let a = (f.origin() - p.frame().origin()).dot(n);
-    let r = c.radius().mm();
-    let (x, y) = (
-        r * f.x().as_vec().dot(n),
-        r * f.y().as_vec().dot(n) * c.sense().sign(),
-    );
-    let half = fmath::acos(a.abs() / fmath::hypot(x, y));
-    // the shorter arc's middle: the circle's point farthest past the plane from its centre
-    let to = if a > 0.0 { -1.0 } else { 1.0 };
-    let mid = fmath::atan2(to * y, to * x);
-    lifted(mid, half, near, r, reach).map(SeamAtPlane::Crosses)
+    dip(c, p, near, reach)
+}
+
+/// [`seam_at_plane`] of the ball `k`'s seam over `interval` of `c`, asked where no place of the seam in
+/// the face asked of is a touch: the circle comes nearest the plane within `reach` of it, and that may be
+/// past the face's rim with a crossing still in the face. The crossings are told in the turn about the
+/// seam's own middle, however many turns on it is stored.
+pub(crate) fn seam_past_rim(
+    k: &Surface,
+    (c, interval): (&Circle, Extent1d),
+    (p, gap): (&Plane, f64),
+    (reach, zone): (f64, f64),
+) -> Option<SeamAtPlane> {
+    (matches!(k, Surface::Sphere(_)) && Course::of(c, p).near(reach))
+        .then(|| seam_at_plane((k, 0.0), c, (p, gap), interval.mid(), (reach, zone)))?
+}
+
+/// How a circle runs over a plane: `a + x cos t + y sin t` at its parameter `t`, the height there times
+/// the length of the plane's normal as stored. Each number is an exact sum of products of the stored
+/// ones, all three with that one normal, so nothing is lost where they cancel: a circle that only just
+/// passes the plane has its crossings where `x^2 + y^2 - a^2` puts them, far below the rounding of
+/// either square.
+struct Course {
+    a: Exact,
+    x: Exact,
+    y: Exact,
+    /// The normal's length squared.
+    square: Exact,
+}
+
+impl Course {
+    fn of(c: &Circle, p: &Plane) -> Self {
+        let f = c.frame();
+        let n = Exact::vector(p.frame().z().as_vec());
+        let r = Exact::of(c.radius().mm());
+        let run = |v: Vec3| Exact::dot(&Exact::vector(v), &n).mul(&r);
+        Self {
+            a: Exact::dot(&Exact::between(p.frame().origin(), f.origin()), &n),
+            x: run(f.x().as_vec()),
+            y: run(f.y().as_vec() * c.sense().sign()),
+            square: Exact::dot(&n, &n),
+        }
+    }
+
+    /// `x^2 + y^2 - a^2`: above 0 where the circle crosses the plane.
+    // perf: products of long sums, formed only for a circle that comes near the plane.
+    fn past(&self) -> Exact {
+        let run = self.x.mul(&self.x).add(&self.y.mul(&self.y));
+        run.sub(&self.a.mul(&self.a))
+    }
+
+    /// `a`, `x` and `y`, each rounded once.
+    fn nearest(&self) -> [f64; 3] {
+        [&self.a, &self.x, &self.y].map(once)
+    }
+
+    /// Whether the circle, wider than `reach` over the plane, comes nearest it in passing within
+    /// `reach` of it.
+    fn near(&self, reach: f64) -> bool {
+        let [a, x, y] = self.nearest();
+        let (far, reach) = (fmath::hypot(x, y), reach * once(&self.square).sqrt());
+        far > reach && (a.abs() - far).abs() <= reach
+    }
+
+    /// The shorter arc past the plane: its middle, the circle's point farthest past the plane from its
+    /// centre, half its length, and how far off each of its ends may be by the rounding of both. `None`
+    /// where the circle does not cross.
+    fn arc(&self) -> Option<[f64; 3]> {
+        let past = self.past();
+        if past.sign() <= 0 {
+            return None;
+        }
+        let [a, x, y] = self.nearest();
+        let half = fmath::atan2(once(&past).sqrt(), a.abs());
+        let to = if a > 0.0 { -1.0 } else { 1.0 };
+        let mid = fmath::atan2(to * y, to * x);
+        // a rounding allowance under scx-num's arithmetic assumptions: every number read is right to a
+        // few units in its last place, so both angles are
+        Some([mid, half, gamma(8) * (mid.abs() + half)])
+    }
+}
+
+/// The exact number `x`, rounded once.
+fn once(x: &Exact) -> f64 {
+    x.quotient(&Exact::of(1.0))
+}
+
+/// The two crossings of the circle `c` with the plane `p`, which it is proved to meet
+/// ([`met_by`]), in the turn about `near`, the shorter arc between them ([`lifted`]).
+fn dip(c: &Circle, p: &Plane, near: f64, reach: f64) -> Option<SeamAtPlane> {
+    let [mid, half, off] = Course::of(c, p).arc()?;
+    lifted(mid, (half, off), near, c.radius().mm(), reach).map(SeamAtPlane::Crosses)
 }
 
 /// The two places `half` either side of the angle `mid` on a circle of radius `r`, in the turn
-/// about `near`. `None` where the parameters there are too coarse to put each place within `reach`
-/// of where it is, or to tell the two apart (review 1275G): from about 1e9 on for `r` 11.
-fn lifted(mid: f64, half: f64, near: f64, r: f64, reach: f64) -> Option<[f64; 2]> {
+/// about `near`, each known to `own` before it is lifted. `None` where the parameters there are too
+/// coarse to put each place within `reach` of where it is, or to tell the two apart (review 1275G):
+/// from about 1e9 on for `r` 11.
+fn lifted(mid: f64, (half, own): (f64, f64), near: f64, r: f64, reach: f64) -> Option<[f64; 2]> {
     let mid = near + (mid - near + PI).rem_euclid(TAU) - PI;
     let at = [mid - half, mid + half];
-    let off = lift_error(near, mid);
+    let off = own + lift_error(near, mid);
     (r * off <= reach && at[1] - at[0] > 2.0 * off).then_some(at)
 }
 
@@ -578,26 +750,27 @@ fn lift_error(near: f64, mid: f64) -> f64 {
 /// Whether the circle `c`, as stored, meets the plane `p`, which may stand `gap` off: `true` at
 /// two places proved farther apart than `reach`, `false` nowhere, `None` where neither is proved.
 fn met_by(c: &Circle, (p, gap): (&Plane, f64), reach: f64) -> Option<bool> {
-    let n = p.frame().z().as_vec().map(Ivl::from);
-    let unit = length(n);
-    if !unit.is_positive() {
+    let course = Course::of(c, p);
+    let square = course.square.enclosure();
+    if !square.is_positive() {
         return None;
     }
-    let (f, r) = (c.frame(), Ivl::from(c.radius().mm()));
-    let along = |v: Vec3| dot(v.map(Ivl::from), n) / unit;
-    // the centre's height, and how far the circle runs up and down from it
-    let centre = dot(between(p.frame().origin(), f.origin()), n) / unit + Ivl::new(-gap, gap);
-    let (x, y) = (r * along(f.x().as_vec()), r * along(f.y().as_vec()));
-    let reached = (x.square() + y.square()).sqrt();
-    if centre.mig() > reached.hi {
+    let a = course.a.enclosure() / square.sqrt();
+    // what the plane's standing `gap` off may take from the height squared, or add to it
+    let gap = Ivl::new(-gap, gap);
+    let moved = a * Ivl::from(2.0) * gap + gap.square();
+    // of the half chord over the plane, squared, as the circle's run up and down has it
+    let left = course.past().enclosure() / square - moved;
+    if left.hi < 0.0 {
         return Some(false);
     }
-    let left = reached.square() - centre.square();
+    let run = course.x.enclosure().square() + course.y.enclosure().square();
+    let reached = (run / square).sqrt();
     if !(left.is_positive() && reached.is_positive()) {
         return None;
     }
     // half the chord between the two places
-    let half = r * left.sqrt() / reached;
+    let half = Ivl::from(c.radius().mm()) * left.sqrt() / reached;
     (half.lo * 2.0 > reach).then_some(true)
 }
 
@@ -611,8 +784,8 @@ pub(crate) fn seam_surface<'b>(body: &'b Brep, ed: Edge<'b>) -> Option<&'b Surfa
 }
 
 /// The other body's region on each side of the ball's face `mine` along its section `along` with
-/// the ball's face `theirs`, where the two balls cross in a circle ([`Ring`]); `None` for any other
-/// pair. The crossing is the pair's own decision, so its depth is not asked again here:
+/// the ball's face `theirs`, where the two balls cross in a circle ([`Ring`]), and the same of a
+/// ball's face and a plane's, either of them `mine` (PF7694); `None` for any other pair. The crossing is the pair's own decision, so its depth is not asked again here:
 /// [`scx_bodyq::sides_along`] asks it of the reach, which grows with the coordinates, and finds
 /// no side on a lens the zone deep 10 m from the origin.
 pub(crate) fn sides(
@@ -621,18 +794,32 @@ pub(crate) fn sides(
     along: &Along<'_>,
     zone: f64,
 ) -> Option<Sides> {
-    let (Surface::Sphere(k), Surface::Sphere(s)) = (mine.surface(), theirs.surface()) else {
-        return None;
-    };
-    let ring = Ring::of(k, s, along.coincidence.mm(), zone)?;
+    let reach = along.coincidence.mm();
     let t = along.span.mid();
-    let dir = along.curve.tangent_dir(t, Approach::Above)?.as_vec();
-    let out = ring.left_is_in(along.curve.point(t), dir)?;
-    // seen from the face's front, which is the ball's inside where the surface is reversed
-    let left_in = out == (k.sense() == Sense::Forward);
-    let (within, beyond) = match s.sense() {
+    let at = along.curve.point(t);
+    let dir = || Some(along.curve.tangent_dir(t, Approach::Above)?.as_vec());
+    // of a ball: its inside, then its outside
+    let of_ball = |s: &Sphere| match s.sense() {
         Sense::Forward => (FaceSide::Back, FaceSide::Front),
         Sense::Reversed => (FaceSide::Front, FaceSide::Back),
+    };
+    let (left_in, (within, beyond)) = match (mine.surface(), theirs.surface()) {
+        (Surface::Sphere(k), s @ (Surface::Sphere(_) | Surface::Plane(_))) => {
+            let out = Ring::with(k, s, reach, zone)?.left_is_in(at, dir()?)?;
+            // seen from the face's front, which is the ball's inside where the surface is reversed
+            let left_in = out == (k.sense() == Sense::Forward);
+            let sides = match s {
+                Surface::Sphere(s) => of_ball(s),
+                _ => (FaceSide::Front, FaceSide::Back),
+            };
+            (left_in, sides)
+        }
+        (Surface::Plane(p), Surface::Sphere(k)) => {
+            let ring = Ring::on_plane(k, p, reach, zone)?;
+            let z = p.frame().z().as_vec();
+            (ring.disk_is_left(at, dir()?, z)?, of_ball(k))
+        }
+        _ => return None,
     };
     let region = |side| theirs.shell(side).region().id();
     let (left, right) = if left_in {

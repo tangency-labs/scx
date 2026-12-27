@@ -315,9 +315,7 @@ pub(super) fn slide(
                 moving.insert(other);
                 continue;
             }
-            let Recognised::Found(chain) =
-                scx_local::blend::identify(b, other, cx).map_err(OffsetError::Local)?
-            else {
+            let Recognised::Found(chain) = crate::blends::identified(b, other, cx)? else {
                 return Ok(None);
             };
             if matches!(chain.how(), Identified::Sampled) {

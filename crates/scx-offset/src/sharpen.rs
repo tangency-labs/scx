@@ -37,7 +37,7 @@ use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, FaceId, FaceSide};
-use scx_local::blend::{Recognised, RoundKind, identify};
+use scx_local::blend::{Recognised, RoundKind};
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
@@ -52,7 +52,7 @@ use crate::error::OffsetError;
 /// # Errors
 ///
 /// [`OffsetError::Local`] from the fillet reading (a stop, a tangency proof refusing an edge of
-/// a valid body).
+/// a valid body); [`OffsetError::Exhausted`] where that reading ran out of work.
 pub(crate) fn hair_rounds(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
@@ -148,7 +148,7 @@ fn hair_round(
     if front_solid == back_solid || (sense == Sense::Forward) == front_solid {
         return Ok(false);
     }
-    let chain = match identify(body, f, cx).map_err(OffsetError::Local)? {
+    let chain = match crate::blends::identified(body, f, cx)? {
         Recognised::Found(chain) => chain,
         Recognised::NotRecognised { .. } => return Ok(false),
     };
@@ -289,4 +289,73 @@ fn unit(a: V) -> Option<V> {
         return None;
     }
     Some([a[0] / len, a[1] / len, a[2] / len])
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_blend::{BlendAsk, Size, blend};
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::blend::Section;
+
+    use super::*;
+
+    /// Row `PF10409`: a round 1e-5 over the wall on a block's top edge is one the shell takes off.
+    /// On one unit of work it is not read, which is `Exhausted` and never "no such round".
+    #[test]
+    fn a_round_not_read_on_a_short_budget_is_not_left_on() {
+        let (doc, stop) = (Document::default(), Stop::new());
+        let with = |limit: Option<u64>, f: &mut dyn FnMut(&mut Cx<'_>)| {
+            let settings = limit.map_or_else(Settings::new, |n| Settings::new().with_budget(n));
+            let mut scratch = Scratch::new();
+            f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace));
+        };
+        let mm = Length::from_mm;
+        let mut made = None;
+        with(None, &mut |cx| {
+            let at = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            let size = [mm(60.0), mm(40.0), mm(25.0)];
+            let block = scx_make::block(&at, size, cx).unwrap().body;
+            let edges = block
+                .edges()
+                .filter(|e| {
+                    let m = e.middle().unwrap();
+                    m.y.abs() < 1e-9 && (m.z - 25.0).abs() < 1e-9
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            let ask = BlendAsk {
+                edges,
+                size: Size::Radius(mm(3.000_01)),
+                section: Section::Circle,
+            };
+            made = Some(blend(&block, &[ask], cx).unwrap().done.body);
+        });
+        let body = made.unwrap();
+        let low = |f: &scx_brep::Face<'_>| f.bounding_box().is_some_and(|b| b.max().z < 1.0);
+        let bottom = body.faces().filter(low).map(scx_brep::Face::id).collect();
+        let round: BTreeSet<FaceId> = body
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(round.len(), 1);
+        let read = |limit| {
+            let mut told = None;
+            with(limit, &mut |cx| {
+                told = Some(hair_rounds(&body, &bottom, 3.0, cx));
+            });
+            told.unwrap()
+        };
+        assert_eq!(read(Some(1)), Err(OffsetError::Exhausted));
+        for enough in [Some(2), None] {
+            assert_eq!(read(enough), Ok(round.clone()), "{enough:?}");
+        }
+    }
 }

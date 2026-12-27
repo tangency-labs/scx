@@ -111,7 +111,18 @@ impl Reader<'_> {
     /// of its usages) taken from `left` before it is walked; `None` where one is more than that:
     /// then no more is taken, and nothing of what was found before is given.
     pub(crate) fn items_within(&self, aspect: u64, left: &mut usize) -> Option<Why<Vec<FileItem>>> {
-        let mut found = Found::new(left);
+        self.items_on_part_within(None, aspect, left)
+    }
+
+    /// [`Reader::items_within`], each item of the definition `part` itself, where there is one, as
+    /// in [`Reader::items_on_part`]. What that takes to ask comes from `left` too.
+    pub(super) fn items_on_part_within(
+        &self,
+        part: Option<u64>,
+        aspect: u64,
+        left: &mut usize,
+    ) -> Option<Why<Vec<FileItem>>> {
+        let mut found = Found::of(part, left);
         let walked = self.walk(aspect, &mut found, false);
         Some(match walked {
             Err(Skip::TooManyItems) => return None,

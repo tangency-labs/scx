@@ -92,8 +92,9 @@ fn near_cap_foot_does_not_hide_the_closer_inside_wall() -> Result<(), String> {
         solid.query(almost_on, &mut Budget::new(50_000), &stop),
         Err(scx_field::Error::Unknown)
     );
+    let mut work = Budget::new(50_000);
     let report = solid
-        .distance_report_at(Point3::from(almost_on), &mut Budget::new(50_000), &stop)
+        .distance_report_at(Point3::from(almost_on), &mut work, &stop)
         .map_err(explain)?;
     let DistanceReport::Undecided {
         limit:
@@ -110,6 +111,19 @@ fn near_cap_foot_does_not_hide_the_closer_inside_wall() -> Result<(), String> {
     let distance = 1. - almost_on[1];
     assert!(range.lo <= distance && distance <= range.hi);
     assert!(range.lo < 0. && range.hi > 0.);
+    // A box enclosing a single interior wall point rules out the
+    // millimetre-scale upper bound from the entire wall.
+    let zone = solid.body().resolution().zone().mm();
+    assert!(range.lo <= -zone && range.hi >= zone);
+    assert!(range.lo > -2. * zone && range.hi < 2. * zone);
+    assert_eq!(
+        solid.distance_report_at(
+            Point3::from(almost_on),
+            &mut Budget::new(work.used() - 1),
+            &stop
+        ),
+        Err(scx_field::Error::Limit)
+    );
     Ok(())
 }
 

@@ -49,6 +49,9 @@
 //! - `add_interval` adding to an empty extent sets `min = from`, `max = to` and
 //!   `full_period = false` unless the interval spans the full period (WR-6); upstream
 //!   reads the empty extent's own `max - min` and takes the full period.
+//! - `add_interval` with an extent and a span that both cross the seam takes the full period
+//!   where their other ends meet, to the period's scaled zero. Upstream takes it only where
+//!   they overlap by more, and gives the point where they meet.
 
 use crate::error::NumFailure;
 use crate::error::{Invalid, NumError, Result};
@@ -346,8 +349,8 @@ impl PeriodicExtent1d {
                 if to > self.max {
                     self.max = to;
                 }
-                if self.min < self.max - sz {
-                    // full case
+                if self.min < self.max + sz {
+                    // full case, also where the ends only meet (upstream: a point)
                     self.set_full();
                     return Ok(());
                 }
@@ -622,6 +625,25 @@ mod tests {
         e.add_interval(0.2, 0.3, true).unwrap();
         assert!(!e.is_full_period());
         assert_eq!((e.min(), e.max()), (0.2, 0.3));
+    }
+
+    /// Two spans across the seam that meet at their other ends cover the full circle. A gap
+    /// between those ends stays.
+    #[test]
+    fn two_spans_across_the_seam_that_meet_are_the_full_period() {
+        for (extent, from, to) in [
+            (pe(0.5, 0.1), 0.9, 0.5),
+            (pe(0.9, 0.5), 0.5, 0.1),
+            (pe(0.5, 0.1), 0.9, 0.5 - 1e-13),
+            (pe(0.5, 0.1), 0.9, 0.6),
+        ] {
+            let mut e = extent;
+            e.add_interval(from, to, true).unwrap();
+            assert_eq!(e, PeriodicExtent1d::full(1.0), "{extent:?} {from} {to}");
+        }
+        let mut e = pe(0.5, 0.1);
+        e.add_interval(0.9, 0.4, true).unwrap();
+        assert_eq!(e, pe(0.5, 0.4));
     }
 
     #[test]

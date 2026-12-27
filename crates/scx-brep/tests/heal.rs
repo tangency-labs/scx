@@ -1290,6 +1290,204 @@ fn an_edge_split_into_pieces_on_their_own_parameters() {
 }
 
 #[test]
+fn split_edge_into_with_zero_length_piece_leaves_draft_unchanged() {
+    let (mut d, _, ids) = line_and_arc_plate(true);
+    let line = ids[0];
+    let EdgeShape::Curve { interval, .. } = d.edge(line).unwrap().shape().unwrap().clone() else {
+        panic!("a curve");
+    };
+    let (lo, hi) = (interval.min(), interval.max());
+    let mid = 0.5 * (lo + hi);
+    let before = (counts(&d), dump(&d));
+    let none = scx_curve::ParamShift::NONE;
+    let bad = [
+        (Extent1d::new(lo, mid).unwrap(), none),
+        (Extent1d::point(mid).unwrap(), none),
+        (Extent1d::new(mid, hi).unwrap(), none),
+    ];
+    let err = d.split_edge_into(line, &bad).unwrap_err();
+    assert_eq!(err.name(), "split_edge_not_inside");
+    assert_eq!(counts(&d), before.0);
+    assert_eq!(dump(&d), before.1);
+}
+
+#[test]
+fn split_edge_into_refuses_pending_edge_for_one_piece() {
+    use scx_brep::{Draft, VertexRecord};
+    use scx_curve::Line;
+    let mut d = Draft::new();
+    let v0 = d
+        .add_vertex(VertexRecord::new(Point3::new(0.0, 0.0, 0.0)))
+        .unwrap();
+    let v1 = d
+        .add_vertex(VertexRecord::new(Point3::new(1.0, 0.0, 0.0)))
+        .unwrap();
+    let e = d.add_edge_pending([v0, v1]).unwrap();
+    let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+    let interval = Extent1d::new(0.0, 1.0).unwrap();
+    d.edge_mut(e).unwrap().shape = EdgeShape::Curve {
+        curve: line,
+        interval,
+    };
+    let err = d
+        .split_edge_into(e, &[(interval, scx_curve::ParamShift::NONE)])
+        .unwrap_err();
+    assert_eq!(err.name(), "split_edge_no_curve");
+}
+
+#[test]
+fn split_edge_on_wire_keeps_both_pieces_in_shell() {
+    use scx_brep::{Draft, RegionId, ShellRecord, VertexRecord};
+    use scx_curve::Line;
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let v0 = d
+        .add_vertex(VertexRecord::new(Point3::new(0.0, 0.0, 0.0)))
+        .unwrap();
+    let v1 = d
+        .add_vertex(VertexRecord::new(Point3::new(2.0, 0.0, 0.0)))
+        .unwrap();
+    let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+    let wire = d
+        .add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: line,
+                interval: Extent1d::new(0.0, 2.0).unwrap(),
+            },
+            [v0, v1],
+        ))
+        .unwrap();
+    let mut shell_rec = ShellRecord::new(RegionId::OUTSIDE);
+    shell_rec.wires.push(wire);
+    let shell = d.add_shell(shell_rec).unwrap();
+    let (_, new_wire) = d.split_edge(wire, 1.0).unwrap();
+    let (body, _) = d.finish(&doc).expect("split wire body finishes cleanly");
+    let wires: Vec<_> = body
+        .shell(shell)
+        .unwrap()
+        .wires()
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(wires, vec![wire, new_wire]);
+}
+
+/// A draft of wires: a straight one from x = 0 to 4 between two others that run on from its ends,
+/// all in one shell, and a second shell of a closed circle and a straight one from its vertex. The
+/// first edge is the one between the others, then the circle, then the one beside it.
+fn wires_in_two_shells() -> (Draft, [ShellId; 2], [EdgeId; 3], [EdgeId; 2]) {
+    let mut d = Draft::new();
+    let at = |x: f64| VertexRecord::new(Point3::new(x, 0.0, 0.0));
+    let vs = [-4.0, 0.0, 4.0, 8.0, 22.0, 26.0].map(|x| d.add_vertex(at(x)).unwrap());
+    // the edge from `vs[i]` to the next vertex, on the x axis from there
+    let mut line = |i: usize| {
+        let from = d.vertex(vs[i]).unwrap().point();
+        let shape = EdgeShape::Curve {
+            curve: Line::new(from, Vec3::X).unwrap().into(),
+            interval: Extent1d::new(0.0, 4.0).unwrap(),
+        };
+        d.add_edge(EdgeGeom::new(shape, [vs[i], vs[i + 1]]))
+            .unwrap()
+    };
+    let [first, cut, last, other] = [0, 1, 2, 4].map(&mut line);
+    let frame = Frame::new(Point3::new(20.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let circle = Circle::new(frame, Length::from_mm(2.0), Sense::Forward).unwrap();
+    let shape = EdgeShape::Curve {
+        curve: circle.into(),
+        interval: Extent1d::new(0.0, TAU).unwrap(),
+    };
+    let ring = d.add_edge(EdgeGeom::new(shape, [vs[4], vs[4]])).unwrap();
+    let mut shell = |wires: Vec<EdgeId>| {
+        let mut rec = ShellRecord::new(RegionId::OUTSIDE);
+        rec.wires = wires;
+        d.add_shell(rec).unwrap()
+    };
+    let shells = [shell(vec![first, cut, last]), shell(vec![other, ring])];
+    (d, shells, [cut, ring, other], [first, last])
+}
+
+/// Wires cut more than once, by `split_edge` and by `split_edge_into`, a closed one among them:
+/// each piece follows the one before it in its own shell's list, the others stay where they
+/// are, and the body finishes.
+#[test]
+fn wires_cut_again_stay_in_order_in_their_own_shells() {
+    let none = scx_curve::ParamShift::NONE;
+    let over = |a: f64, b: f64| (Extent1d::new(a, b).unwrap(), none);
+    let (mut d, shells, [cut, ring, other], [first, last]) = wires_in_two_shells();
+    let list = |d: &Draft, i: usize| d.shell(shells[i]).unwrap().record().wires.clone();
+    // the wire at 2, then its first half at 1 and its second at 3
+    let (_, far) = d.split_edge(cut, 2.0).unwrap();
+    let (_, near) = d.split_edge(cut, 1.0).unwrap();
+    let (_, end) = d.split_edge(far, 3.0).unwrap();
+    assert_eq!(list(&d, 0), [first, cut, near, far, end, last]);
+    assert_eq!(list(&d, 1), [other, ring]);
+    let arcs = d
+        .split_edge_into(ring, &[over(0.0, 1.0), over(1.0, 5.0), over(5.0, TAU)])
+        .unwrap();
+    assert_eq!((arcs.len(), arcs[0]), (3, ring));
+    assert_eq!(list(&d, 1), [other, arcs[0], arcs[1], arcs[2]]);
+    assert_eq!(list(&d, 0).len(), 6);
+    let (body, _) = d.finish(&doc()).map_err(|u| u.cause).unwrap();
+    // the pieces of each wire run end to end, the ring's back to its start
+    let ends = |e: EdgeId| body.edge(e).unwrap().ends();
+    for run in [&[cut, near, far, end][..], &arcs] {
+        for w in run.windows(2) {
+            assert_eq!(ends(w[0])[1], ends(w[1])[0]);
+        }
+    }
+    assert_eq!(ends(arcs[2])[1], ends(arcs[0])[0]);
+}
+
+/// Every refusal of `split_edge_into` that comes after its pieces are read leaves the wires and
+/// the plate's records as they were: an empty piece first, in the middle and last, pieces that
+/// part, overlap, run backwards or fall short, none at all, and a curve that takes no shift.
+#[test]
+fn a_refused_split_into_pieces_changes_nothing() {
+    let none = scx_curve::ParamShift::NONE;
+    let by = scx_curve::ParamShift::try_affine(1.0, 1.0).unwrap();
+    let over = |a: f64, b: f64| (Extent1d::new(a, b).unwrap(), none);
+    let whole = |d: &Draft| {
+        let shells: Vec<_> = d.shells().map(|s| s.record().clone()).collect();
+        let points: Vec<_> = d.vertices().map(scx_brep::Vertex::point).collect();
+        format!("{} {shells:?} {points:?}", dump(d))
+    };
+    let try_all = |d: &mut Draft, edge: EdgeId, lo: f64, hi: f64| {
+        let mid = 0.5 * (lo + hi);
+        let shifted = (Extent1d::new(mid, hi).unwrap(), by);
+        let bad = [
+            (vec![over(lo, lo), over(lo, hi)], Some(lo)),
+            (
+                vec![over(lo, mid), over(mid, mid), over(mid, hi)],
+                Some(mid),
+            ),
+            (vec![over(lo, mid), over(mid, hi), over(hi, hi)], Some(hi)),
+            (vec![over(lo, mid), over(0.5 * (mid + hi), hi)], Some(lo)),
+            (vec![over(lo, mid), over(0.5 * (lo + mid), hi)], Some(lo)),
+            (vec![over(mid, hi), over(lo, mid)], Some(lo)),
+            (vec![over(lo, mid)], Some(lo)),
+            (vec![], Some(lo)),
+            (vec![over(lo, mid), shifted], None),
+        ];
+        for (pieces, at) in bad {
+            let before = whole(d);
+            let err = d.split_edge_into(edge, &pieces).unwrap_err();
+            match at {
+                Some(t) => assert_eq!(err, scx_brep::SplitError::NotInside { edge, t }),
+                None => assert_eq!(err, scx_brep::SplitError::Piece { edge }),
+            }
+            assert_eq!(whole(d), before, "{pieces:?}");
+        }
+    };
+    let (mut d, _, [cut, ring, _], _) = wires_in_two_shells();
+    try_all(&mut d, cut, 0.0, 4.0);
+    try_all(&mut d, ring, 0.0, TAU);
+    let (mut d, _, ids) = line_and_arc_plate(true);
+    let EdgeShape::Curve { interval, .. } = d.edge(ids[0]).unwrap().shape().unwrap().clone() else {
+        panic!("a curve");
+    };
+    try_all(&mut d, ids[0], interval.min(), interval.max());
+}
+
+#[test]
 fn a_split_spline_arc_joins_back_as_a_circle() {
     // The plate's NURBS quarter arc split in two, its second piece on its own record, and
     // joined back (row PF1025): both pieces are B-splines, so the pin joins their B-spline

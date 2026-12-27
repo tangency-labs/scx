@@ -168,11 +168,10 @@ impl BrepSolid {
                 // on a single spline, or the axis of a round wall.
                 isolated &= match face.surface() {
                     Surface::Plane(_) => true,
-                    Surface::Sphere(s) => p.distance(s.frame().origin()) > zone,
-                    Surface::Cylinder(_) => {
+                    Surface::Sphere(s) => support::sphere_isolated(s, p, zone),
+                    Surface::Cylinder(wall) => {
                         let c = cylinder_face(&self.body, id).map_err(query_error)?;
-                        let rho = support::cylinder(c, p).add_ulp(Ivl::from(c.radius.mm()));
-                        rho.is_finite() && rho.lo > zone
+                        support::cylinder_isolated(c, wall.frame(), p, zone)
                     }
                     _ => false,
                 };
@@ -190,8 +189,9 @@ impl BrepSolid {
                     outward_plane(&self.body, id).map_err(query_error)?,
                     p,
                 )),
-                Surface::Cylinder(_) => Some(support::cylinder(
+                Surface::Cylinder(wall) => Some(support::cylinder(
                     cylinder_face(&self.body, id).map_err(query_error)?,
+                    wall.frame(),
                     p,
                 )),
                 Surface::Sphere(s) => Some(support::sphere(s, p)),

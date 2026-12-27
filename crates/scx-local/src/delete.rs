@@ -100,6 +100,7 @@ use scx_brep::{
     LoopRecord, ShellId, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::plane_of::PlaneError;
+use scx_curve::proximity::Overlap;
 use scx_curve::{Curve, Curve2, CurveError, Unsupported as CurveUnsupported};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Mark, Proofs, Recorded};
@@ -136,6 +137,9 @@ mod across_seam;
 mod ball_gap;
 mod chord;
 mod cut_edges;
+mod end_panels;
+use end_panels::EndPanels;
+pub use end_panels::{ChordEnds, chord_ends, name_ends_left};
 pub(crate) mod extended;
 mod flat;
 mod frustum;
@@ -440,9 +444,9 @@ pub enum DeleteUnsupported {
         cause: &'static str,
     },
     /// A flat at an end of a deleted bevel across a round's end arc goes with the bevel only
-    /// where the round, run on to the cap, is shown to cover the whole of it. This one is not
-    /// picked and is not shown so: it has a hole or an edge more of its own, or reaches past the
-    /// round (row `PF9798`).
+    /// where the faces beside it, run on, are shown to cover the whole of it. This one is not
+    /// picked and is not shown so: it has a hole or an edge more of its own, or reaches past
+    /// them (rows `PF9798` and `PF9761`).
     BevelEndStays {
         /// The flat.
         face: FaceId,
@@ -496,6 +500,10 @@ fn left_open(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Done<Dele
 ///
 /// `faces` may come in any order; a face listed twice is one pick. The work in the report is the
 /// closed-form surface intersections plus the curve-surface intersections made.
+/// A triangle at the end of a stored chord chamfer is gone with it where the chamfer's
+/// supports, carried on, close over it: it shrinks to the point its two rails met in. No other
+/// face goes that was not picked. Each one is said, one
+/// [`WarningKind::FaceUsedUp`](scx_brep::op::WarningKind::FaceUsedUp) (row `PF9761`).
 ///
 /// The two flat ends of a chamfer along the outer half of two mitred tubes go with it, where nothing of
 /// them is left once the tubes meet again; each one not picked is said, one
@@ -613,16 +621,24 @@ pub fn delete_faces_within(
 ) -> Result<Done<Deleted>, LocalError> {
     let mut budget = cx.budget();
     if !reach.is_empty() {
+        // a reach holds the faces that would close over an end, so nothing more goes
         return delete_named(body, faces, reach, &mut budget, cx);
     }
     // A chamfer between two tubes goes with the caps it ends in where they turn tangent (row PF9744), each
     // one said; the picks stay what was asked.
-    let caps = tips::caps(body, &faces.iter().copied().collect(), &mut budget, cx.stop)?;
+    let mut caps = counted(&mut budget, cx, |budget, stop| {
+        tips::caps(body, &faces.iter().copied().collect(), budget, stop)
+    })?;
+    let taken: Vec<FaceId> = caps.iter().map(|c| c.face).collect();
+    let ends = counted(&mut budget, cx, |b, stop| {
+        EndPanels::of(body, faces, &taken, b, stop)
+    })?;
+    caps.retain(|c| !ends.closes(c.face));
     let all: Vec<FaceId> = (faces.iter().copied())
         .chain(caps.iter().map(|c| c.face))
         .collect();
-    let mut done = delete_named(body, &all, reach, &mut budget, cx)
-        .map_err(|e| tips::named(body, faces, &caps, e))?;
+    let mut done = delete_ending(body, &all, &ends, &mut budget, cx)
+        .map_err(|e| tips::named(body, &ends.with(faces), &caps, e))?;
     if let Some(c) = caps.iter().find(|c| !tips::closed_at(body, &done.body, c)) {
         let (face, by) = (c.face, c.by);
         return Err(DeleteUnsupported::BevelEndStays { face, by }.into());
@@ -632,6 +648,51 @@ pub fn delete_faces_within(
         done.report.warnings.sort();
     }
     Ok(done)
+}
+
+/// [`delete_picks_alone`] of a person's picks: the triangles at the ends of a chord chamfer that close
+/// go with it, and each one not picked is said, as in [`delete_faces`] (row `PF9761`).
+///
+/// # Errors
+///
+/// Those of [`delete_faces`].
+pub fn delete_picks_and_ends(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Deleted>, LocalError> {
+    let mut budget = cx.budget();
+    let ends = counted(&mut budget, cx, |b, stop| {
+        EndPanels::of(body, faces, &[], b, stop)
+    })?;
+    delete_ending(body, faces, &ends, &mut budget, cx)
+}
+
+/// Runs `f`, a read that charges `budget` itself, and notes what it charged in the scratch, so
+/// that a caller that meters the operation ([`Cx::metered`]) pays for it.
+fn counted<R>(budget: &mut Budget, cx: &mut Cx<'_>, f: impl FnOnce(&mut Budget, &Stop) -> R) -> R {
+    let had = budget.used();
+    let read = f(budget, cx.stop);
+    let spent = budget.used().saturating_sub(had);
+    cx.scratch.note_charged(spent);
+    read
+}
+
+/// The deletion of `faces` and of those of `ends` that close with them, which are said.
+fn delete_ending(
+    body: &Brep,
+    faces: &[FaceId],
+    ends: &EndPanels,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Deleted>, LocalError> {
+    let gone = ends.with(faces);
+    match delete_named(body, &gone, &BTreeMap::new(), budget, cx) {
+        Ok(done) => Ok(ends.say(done, body, faces)),
+        Err(e) => Err(counted(budget, cx, |b, stop| {
+            ends.named(body, &gone, e, b, stop)
+        })),
+    }
 }
 
 /// The deletion of `faces` itself, a refusal named by the underside where one is
@@ -924,6 +985,7 @@ fn planning<'a, 'b>(
         given: BTreeMap::new(),
         images: BTreeMap::new(),
         touching: BTreeMap::new(),
+        moves: crate::replace::Moves::default(),
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
@@ -5363,6 +5425,18 @@ fn ring(
             [] => {}
             [s] => {
                 let edge = body.edge(s).ok_or_else(|| absent(s.into()))?;
+                // At a shared vertex a seam belongs to only one of
+                // the two neighbours. Visit it on that cycle so the
+                // hit below is against the other surface, independent
+                // of the order in which the cycles were found.
+                let other = nth(&b, 1 - i)?.face;
+                if b[0].from == b[1].from
+                    && b[0].face != b[1].face
+                    && edge.fins().len() == 2
+                    && edge.fins().all(|f| f.face == other)
+                {
+                    continue;
+                }
                 let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
                     return Err(DeleteUnsupported::Junction { vertex: x.from }.into());
                 };
@@ -10204,6 +10278,50 @@ fn meet_point(
     }))
 }
 
+/// Whether the new edge `curve` over `ivl`, from the junction the runs `left` and `right` keep,
+/// goes back over an edge the two faces keep there: then it is no edge of a closure, as the
+/// face would have the two on top of each other. Proved for any two curves, over the length
+/// they share, to the zone the full check asks of them ([`Curve::proved_overlap`]); a run
+/// that is not proved is left to that check. Only the edges off the gap count: the two on it
+/// are being removed.
+///
+/// [`Curve::proved_overlap`]: scx_curve::Curve::proved_overlap
+fn retraces(
+    work: &mut Work<'_, '_>,
+    left: &Run,
+    right: &Run,
+    (curve, ivl): (&Curve, &Extent1d),
+) -> Result<bool, LocalError> {
+    let body = work.body;
+    let incoming = left.bounds.last().ok_or(LocalDefect::Boundary)?;
+    let outgoing = right.bounds.first().ok_or(LocalDefect::Boundary)?;
+    let removed = [
+        bound_use(body, incoming)?.edge,
+        bound_use(body, outgoing)?.edge,
+    ];
+    let at = body.vertex(left.junction).ok_or(LocalDefect::Boundary)?;
+    let zone = body.resolution().zone().mm();
+    for e in at.edges() {
+        let ours = |f: FaceId| f == left.face || f == right.face;
+        if removed.contains(&e.id()) || !e.fins().any(|fin| ours(fin.face)) {
+            continue;
+        }
+        let EdgeShape::Curve {
+            curve: kept,
+            interval,
+        } = e.shape()
+        else {
+            continue;
+        };
+        match curve.proved_overlap(ivl, kept, interval, zone, work.budget, work.stop) {
+            Ok(Overlap::Proved(run)) if run.intervals[0].length() > 0.0 => return Ok(true),
+            Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => return Err(e.into()),
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Ok(false)
+}
+
 /// Three runs closing at one point `T` with one junction kept (#26099: a notch's ceiling and
 /// wall deleted beside a wall that rises past them and a plug whose top meets the wall at the
 /// ceiling's corner): the kept junction, run `q`'s, has two edges off the gap onto a face
@@ -10283,6 +10401,9 @@ fn kept_corner(
     let Some((curve, ivl)) = found else {
         return Ok(None);
     };
+    if retraces(work, ra, rb, (&curve, &ivl))? {
+        return Ok(None);
+    }
     let others: Vec<VertexId> = spoke_at
         .iter()
         .map(|&x| nth(runs, x).map(|r| r.junction))
@@ -10458,6 +10579,9 @@ fn kept_side(
     let Some((kept_curve, kept_ivl)) = found else {
         return Ok(None);
     };
+    if retraces(work, rq, rq1, (&kept_curve, &kept_ivl))? {
+        return Ok(None);
+    }
     let keep_far = vf.min(vg);
     let mut moved: BTreeMap<VertexId, Point3> = BTreeMap::from([(vn, t), (vf, t2), (vg, t2)]);
     moved.extend(lifted.iter().map(|(p, c)| (c.vertex, *p)));
@@ -11833,7 +11957,7 @@ fn apply(
         let rec = draft.face_mut(f).ok_or_else(|| absent(f.into()))?;
         if uses_within(&changed, &own) {
             rec.surface = own;
-        } else if let Some(kept) = continued_to_uses(&changed, &own) {
+        } else if let Some(kept) = continued_to_uses(&changed, &own, budget)? {
             rec.surface = kept;
             pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
         }
@@ -12195,11 +12319,20 @@ fn changed_uses(body: &Brep, draft: &Draft, f: FaceId) -> Option<Vec<LoopRecord>
 /// The net `own` continued as far as `loops`' uses run past its domain and no farther, on the
 /// same parameters ([`scx_surface::extend`]). A side run past by no more than
 /// [`uses_within`] allows, a billionth of the net's own range (an allowance in its parameter, not
-/// a length), stays where it is: a span that narrow is read as a pole of the net. `None`
-/// for any other surface, or where the net is not continued so.
-fn continued_to_uses(loops: &[LoopRecord], own: &Surface) -> Option<Surface> {
+/// a length), stays where it is: a span that narrow is read as a pole of the net. So is one that is wider
+/// but whose control points the check still takes for one ([`wide_enough`]): it goes on until they are not.
+/// `None` for any other surface, or where the net is not continued so.
+///
+/// # Errors
+///
+/// A spent budget.
+fn continued_to_uses(
+    loops: &[LoopRecord],
+    own: &Surface,
+    budget: &mut Budget,
+) -> Result<Option<Surface>, LocalError> {
     let Surface::Nurbs(n) = own else {
-        return None;
+        return Ok(None);
     };
     let d = n.domain();
     let (mut lo, mut hi) = (d.min(), d.max());
@@ -12220,13 +12353,119 @@ fn continued_to_uses(loops: &[LoopRecord], own: &Surface) -> Option<Surface> {
     ];
     let low = |own: f64, run: f64, slack: f64| if run < own - slack { run } else { own };
     let high = |own: f64, run: f64, slack: f64| if run > own + slack { run } else { own };
-    let to = Extent2d::from_bounds(
+    let to = [
         low(d.min().x, lo.x, slack[0]),
         low(d.min().y, lo.y, slack[1]),
         high(d.max().x, hi.x, slack[0]),
         high(d.max().y, hi.y, slack[1]),
-    )?;
-    Some(scx_surface::extend(own, to).ok()?.surface)
+    ];
+    let grown = |[a, b, c, d]: [f64; 4]| -> Option<Surface> {
+        let to = Extent2d::from_bounds(a, b, c, d)?;
+        Some(scx_surface::extend(own, to).ok()?.surface)
+    };
+    let Some(kept) = grown(to) else {
+        return Ok(None);
+    };
+    let pole = |s: &Surface| match s {
+        Surface::Nurbs(n) => scx_surface::internal_pole_of(n).is_some(),
+        _ => false,
+    };
+    // perf: a comparison of the net's control points; more only where the uses ask for a sliver of it
+    let read = n.points().nrows() as u64 * n.points().ncols() as u64;
+    budget.charge(read).map_err(CurveError::Exhausted)?;
+    if !pole(&kept) || pole(own) {
+        return Ok(Some(kept));
+    }
+    let of = [d.min().x, d.min().y, d.max().x, d.max().y];
+    let own_net: &NurbsSurface<3> = n;
+    let mut wide = to;
+    for (side, (to, own)) in to.into_iter().zip(of).enumerate() {
+        let alone = |run: f64| {
+            let mut one = of;
+            if let Some(x) = one.get_mut(side) {
+                *x = own + run;
+            }
+            one
+        };
+        if to.total_cmp(&own).is_eq() {
+            continue;
+        }
+        if let Some(run) = wide_enough(to - own, |run| {
+            budget.charge(read).map_err(CurveError::Exhausted)?;
+            Ok(grown(alone(run)).map(|s| point_wide(&s, own_net, side)))
+        })? && let Some(x) = wide.get_mut(side)
+        {
+            *x = own + run;
+        }
+    }
+    Ok(Some(grown(wide).unwrap_or(kept)))
+}
+
+/// Whether the strip that `s` has beside `own`, the net it continues past `side` (the least u and v, then the
+/// greatest), is a point at one of its lines across: all the control points of its span there within
+/// [`scx_surface::NET_TOL`] of the first, as the check of a net reads a pole. A line on which the net is a point
+/// already is not asked.
+fn point_wide(s: &Surface, own: &NurbsSurface<3>, side: usize) -> bool {
+    let Surface::Nurbs(s) = s else {
+        return false;
+    };
+    let axis = if side.is_multiple_of(2) {
+        ParamAxis::U
+    } else {
+        ParamAxis::V
+    };
+    let span = |net: &NurbsSurface<3>, line: usize| -> Option<bool> {
+        let points = net.points();
+        let along = match axis {
+            ParamAxis::U => points.nrows(),
+            ParamAxis::V => points.ncols(),
+        };
+        let at = |k: usize| {
+            let k = if side < 2 {
+                k
+            } else {
+                along.checked_sub(k + 1)?
+            };
+            let (i, j) = match axis {
+                ParamAxis::U => (k, line),
+                ParamAxis::V => (line, k),
+            };
+            points.get(i, j).map(|&p| Point3::from_array(p))
+        };
+        let first = at(0)?;
+        Some(
+            (1..=net.degree(axis))
+                .all(|k| at(k).is_some_and(|p| p.distance(first) <= scx_surface::NET_TOL)),
+        )
+    };
+    let lines = match axis {
+        ParamAxis::U => s.points().ncols(),
+        ParamAxis::V => s.points().nrows(),
+    };
+    (0..lines).any(|l| span(s, l) == Some(true) && span(own, l) != Some(true))
+}
+
+/// How far past its end a net goes on where a use asks for `run` more of it, `pole` telling whether the strip
+/// that is so wide is a point somewhere across ([`point_wide`]): `run` itself, but where it is one, twice the
+/// first of its doublings that is none. Read on the continuation's own control points, weights and all, so it is
+/// as wide as the check needs and no wider than four times that, whatever the spans of the net. `None` where
+/// twenty doublings don't reach that, or the net is not continued so far.
+fn wide_enough(
+    run: f64,
+    mut pole: impl FnMut(f64) -> Result<Option<bool>, LocalError>,
+) -> Result<Option<f64>, LocalError> {
+    /// Past the slack of a billionth of the range, this many doublings are a thousandth of it.
+    const DOUBLINGS: usize = 20;
+    let mut wide = run;
+    for k in 0..DOUBLINGS {
+        match pole(wide)? {
+            None => return Ok(None),
+            Some(false) if k == 0 => return Ok(Some(run)),
+            Some(false) => return Ok(Some(2.0 * wide)),
+            Some(true) => wide *= 2.0,
+        }
+    }
+    Ok(None)
 }
 
 /// Writes face `f`'s pcurves, preferring exact analytic trims.

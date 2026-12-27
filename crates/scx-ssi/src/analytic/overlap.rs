@@ -51,6 +51,19 @@ pub(super) fn planes(
     Some(on_both(a, ae, b, be, &poly))
 }
 
+/// What `b`'s rectangle, carried into `a`'s uv, shares with `a`'s grown by `slack`, each point put back
+/// into both: where two rectangles that share no region stand within `slack` of each other.
+pub(super) fn beside(
+    a: &Plane,
+    ae: &Extent2d,
+    b: &Plane,
+    be: &Extent2d,
+    slack: f64,
+) -> Option<Overlap> {
+    let poly = clip(&carried(a, b, be), ae, slack);
+    (!poly.is_empty()).then(|| on_both(a, ae, b, be, &poly))
+}
+
 /// The exact overlap of two planes' rectangles as a polygon in `a`'s uv, `b`'s rectangle
 /// carried in and cut to `ae` with no slack: empty where they share no region. The shallow
 /// crossing's band reads the gap over it ([`super::band::planes`]).

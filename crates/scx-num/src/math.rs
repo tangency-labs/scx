@@ -331,11 +331,22 @@ impl Affine {
     }
 
     /// The lengths of the images of the axes (the linear part's columns), each within
-    /// `gamma_4` of exact, relatively.
+    /// `gamma_4` of exact, relatively. A length below [`f64::MIN_POSITIVE`] is also rounded to
+    /// a subnormal number, and a length past [`f64::MAX`] is infinite. An image with an entry
+    /// not finite has a length not finite.
     #[must_use]
     pub fn axis_lengths(&self) -> [f64; 3] {
-        self.axes
-            .map(|a| (a.x * a.x + a.y * a.y + a.z * a.z).sqrt())
+        self.axes.map(|a| {
+            // perf: the test costs some 14 instructions an axis over the plain root
+            let squares = a.x * a.x + a.y * a.y + a.z * a.z;
+            if crate::dense::in_plain_range(squares) {
+                return squares.sqrt();
+            }
+            // by a power of two, so that no square that counts leaves the range
+            let scale = crate::dense::unit_scale(a.x.abs().max(a.y.abs()).max(a.z.abs()));
+            let a = a * scale;
+            (a.x * a.x + a.y * a.y + a.z * a.z).sqrt() / scale
+        })
     }
 
     /// Not upstream: whether the map is regular, proved: every entry finite and its linear
@@ -867,6 +878,12 @@ impl From<Affine> for [[f64; 4]; 4] {
 /// # Errors
 /// Non-finite coordinates or an `x` of no length.
 pub fn orthonormal_frame(x: Vec3, y: Vec3) -> crate::error::Result<[Vec3; 2]> {
+    if !y.is_finite() {
+        return Err(crate::error::NumError::invalid_input(
+            "math::orthonormal_frame",
+            crate::error::Invalid::NotFinite,
+        ));
+    }
     let [x, y, _] = x.make_unit_ortho_vectors(Some(y))?;
     Ok([x.as_vec(), y.as_vec()])
 }
@@ -1021,16 +1038,22 @@ pub fn rectangle_corner(
 }
 
 /// A three-point rectangle's base `b - a`, cursor offset `h - a`, the base's unit left
-/// normal, its length and the cursor's signed height along that normal.
+/// normal, its length, the exact sign of the edge and cursor's cross product (which side of
+/// the edge's line the cursor is on, 0 on it) and the cursor's signed height along that normal.
 struct RectangleFrame {
     edge: Vec2,
-    cursor: Vec2,
     normal: Vec2,
     length: f64,
+    side: i32,
     height: f64,
 }
 
+/// The part of its two products that a height must keep to be read from them: their rounding,
+/// a few units of `2^-53`, is then at most some `2^-30` of the height.
+const HEIGHT_KEPT: f64 = 1.0 / (1u64 << 20) as f64;
+
 fn rectangle_frame(a: Point2, b: Point2, h: Point2) -> Option<RectangleFrame> {
+    use crate::expansion::Expansion;
     if ![a, b, h].iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
         return None;
     }
@@ -1040,12 +1063,32 @@ fn rectangle_frame(a: Point2, b: Point2, h: Point2) -> Option<RectangleFrame> {
         return None;
     }
     let normal = Vec2::new(-edge.y / length, edge.x / length);
-    let height = normal.x * cursor.x + normal.y * cursor.y;
+    let (along_x, along_y) = (normal.x * cursor.x, normal.y * cursor.y);
+    let dot = along_x + along_y;
+    // Beside the line the two products cancel and leave their rounding, and one below the normal
+    // range is lost with what it would cancel. Elsewhere a few units of rounding change neither
+    // the height nor its sign.
+    let whole = |x: f64, of: [f64; 2]| x.abs() >= f64::MIN_POSITIVE || of.contains(&0.0);
+    let kept = whole(normal.x, [edge.y, cursor.x])
+        && whole(normal.y, [edge.x, cursor.y])
+        && whole(along_x, [normal.x, cursor.x])
+        && whole(along_y, [normal.y, cursor.y])
+        && dot.abs() > HEIGHT_KEPT * (along_x.abs() + along_y.abs());
+    let (side, height) = if kept {
+        (if dot < 0.0 { -1 } else { 1 }, dot)
+    } else {
+        // Of the points as given: their differences are rounded in `edge` and `cursor`. The
+        // exact product over the length has no such loss, and it is 0 on the line.
+        let across = Expansion::difference(b.x, a.x)
+            .mul(&Expansion::difference(h.y, a.y))
+            .sub(&Expansion::difference(b.y, a.y).mul(&Expansion::difference(h.x, a.x)));
+        (across.sign(), across.quotient(&Expansion::of(length)))
+    };
     height.is_finite().then_some(RectangleFrame {
         edge,
-        cursor,
         normal,
         length,
+        side,
         height,
     })
 }
@@ -1064,26 +1107,24 @@ pub fn rectangle_three_point_dimensions(a: Point2, b: Point2, h: Point2) -> Opti
 /// turn as the other side; otherwise the height is the cursor's projection onto the edge's
 /// unit normal. The cursor chooses the side of the edge; a cursor on the edge chooses its
 /// left for a square. Which side is decided by the exact sign of the edge and cursor's cross
-/// product ([`Expansion`](crate::expansion::Expansion)), so normalising the edge cannot flip
-/// the square at a collinear cursor, and products need not fit in a double. Returns the
+/// product ([`Expansion`](crate::expansion::Expansion)), of the points as given: neither their
+/// differences nor the edge's length round before it, so they cannot flip the square at a
+/// collinear cursor, and products need not fit in a double. The same sign tells
+/// whether a cursor is on the edge's line, where only a square has a height. Returns the
 /// corners `[a, b, far_from_b, far_from_a]`; `None` for geometry not finite, overflowing or
 /// collapsed. No unit-dependent tolerance is imposed here.
 #[must_use]
 pub fn rectangle_three_point(a: Point2, b: Point2, h: Point2, square: bool) -> Option<[Point2; 4]> {
-    use crate::expansion::Expansion;
     let RectangleFrame {
         edge,
-        cursor,
         normal,
+        side,
         height,
         ..
     } = rectangle_frame(a, b, h)?;
     // For a square the unnormalised quarter turn is exact when the base coordinates are.
     let off = if square {
-        let cross = Expansion::of(edge.x)
-            .mul(&Expansion::of(cursor.y))
-            .sub(&Expansion::of(edge.y).mul(&Expansion::of(cursor.x)));
-        let sign = if cross.sign() < 0 { -1.0 } else { 1.0 };
+        let sign = if side < 0 { -1.0 } else { 1.0 };
         Vec2::new(-edge.y * sign, edge.x * sign)
     } else {
         if height == 0.0 {
@@ -1136,6 +1177,9 @@ fn own_direction(placement: &Affine, axis: Vec3) -> Result<Vec3, AxisRefusal> {
 /// origin does not overflow on its ends). Tight when `axis` runs along one of the body's own
 /// axes ([`axis_along_own_axes`]).
 ///
+/// This is a length in the body's own frame. It is the reach in the outer frame only for a
+/// `placement` that keeps lengths: a unit cube placed by a scale of 2 gives 1.
+///
 /// # Errors
 /// [`AxisRefusal`]: a number not finite (also the box's, or an extent not finite), a zero
 /// `axis`, or a `placement` that flattens space.
@@ -1175,6 +1219,9 @@ pub fn axis_along_own_axes(placement: &Affine, axis: Vec3) -> Result<bool, AxisR
 /// origin when the placed normal is parallel to `axis` (the unit vectors' cross product no
 /// longer than `1e-9`), `None` when it is not, or when `origin` or `normal` is not finite or
 /// `normal` or the placed unit normal has no direction.
+///
+/// `placement` moves `normal` as a vector, so the answer is right only for a `placement` that
+/// keeps angles. The offset is not finite where it is too large for a double.
 ///
 /// # Errors
 /// [`AxisRefusal`] for a `placement` or `axis` with a number not finite, or a zero `axis`.
@@ -2848,6 +2895,70 @@ mod tests {
             rectangle_three_point(o, q(1.0, 0.0), q(2.0, 0.0), false),
             None
         );
+        // On the base's line, where the unit normal's rounding gives a height that is not 0.
+        assert_eq!(
+            rectangle_three_point(o, q(1.0, 3.0), q(3.0, 9.0), false),
+            None
+        );
+        let (_, height) = rectangle_three_point_dimensions(o, q(1.0, 3.0), q(3.0, 9.0)).unwrap();
+        assert_eq!(height, 0.0);
+        // The points decide, not their differences, which round. All on `y = 3 x`: no height,
+        // and the square on the left.
+        let u = (1_u64 << 36) as f64;
+        let b = q(u, 3.0 * u);
+        let on = q(-0.5 * f64::EPSILON * u, -1.5 * f64::EPSILON * u);
+        let h = q(2.0 * u, 6.0 * u);
+        let (_, height) = rectangle_three_point_dimensions(on, b, h).unwrap();
+        assert_eq!(height, 0.0);
+        assert_eq!(rectangle_three_point(on, b, h, false), None);
+        let [_, _, c, _] = rectangle_three_point(on, b, h, true).unwrap();
+        assert!(c.x < b.x && c.y > b.y);
+        // Off it by 6.1e-5, where both differences are on it. The height is the exact product
+        // over the length; mirrored, it changes its sign and the square its side.
+        let off = q(
+            -1.110_223_024_625_156_5e-16 * u,
+            1.350_442_217_560_132e-16 * u,
+        );
+        let h = q(7.0 * u, 21.0 * u);
+        let want = 6.103_515_625e-5;
+        for m in [1.0, -1.0] {
+            let [off, b, h] = [off, b, h].map(|p| q(m * p.x, p.y));
+            let (_, height) = rectangle_three_point_dimensions(off, b, h).unwrap();
+            assert!((height - m * want).abs() < 1e-15 * want, "{height:e}");
+            assert!(rectangle_three_point(off, b, h, false).is_some());
+            let [_, _, c, _] = rectangle_three_point(off, b, h, true).unwrap();
+            assert!(m * c.x < m * b.x, "{c:?}");
+        }
+        // A base so near an axis that a coordinate of its unit normal is below every double:
+        // on its line there is no height, and beside it the lost coordinate decides the side.
+        let b = q(crate::fmath::powi(2.0, 1000), crate::fmath::powi(2.0, -100));
+        for (m, n) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+            for swap in [false, true] {
+                let at = |x: f64, y: f64| {
+                    let (x, y) = (m * x, n * y);
+                    if swap { q(y, x) } else { q(x, y) }
+                };
+                let turned = if swap { -m * n } else { m * n };
+                let base = at(b.x, b.y);
+                for k in [2.0, 0.5, -1.0] {
+                    let on = at(k * b.x, k * b.y);
+                    let (_, height) = rectangle_three_point_dimensions(o, base, on).unwrap();
+                    assert_eq!(height, 0.0, "{base:?} {k}");
+                    assert_eq!(rectangle_three_point(o, base, on, false), None);
+                }
+                // half as high as the base, and twice: below its line and above it
+                for (k, want) in [(0.5, -0.5 * b.y), (2.0, b.y)] {
+                    let off = at(b.x, k * b.y);
+                    let (_, height) = rectangle_three_point_dimensions(o, base, off).unwrap();
+                    assert_eq!(height, turned * want, "{base:?} {k}");
+                    let [_, _, c, d] = rectangle_three_point(o, base, off, false).unwrap();
+                    assert_eq!((c, d), (off, at(0.0, want)), "{base:?} {k}");
+                }
+            }
+        }
+        // Far too small for its cross product to be a double, and still a rectangle.
+        let tiny = 1e-200;
+        assert!(rectangle_three_point(o, q(tiny, 0.0), q(0.0, tiny), false).is_some());
         assert_eq!(
             rectangle_corner(q(f64::MAX, 0.0), q(-f64::MAX, 1.0), false, true, None, None),
             None
@@ -3272,6 +3383,34 @@ mod tests {
             assert!((r - 1.0).abs() <= 1e-14);
         }
         assert_eq!(turn.is_regular(1e-9), Verdict::Yes);
+    }
+
+    /// The lengths of axis images whose squares leave the range.
+    #[test]
+    fn axis_lengths_hold_at_any_scale() {
+        for s in [1e-300, 1e-170, 1e-160, 1.0, 1e155, 1e300] {
+            let map = Affine::from_axes(
+                Vec3::new(3.0 * s, 0.0, 4.0 * s),
+                Vec3::new(0.0, -s, 0.0),
+                Vec3::ZERO,
+                Point3::ORIGIN,
+            );
+            let [x, y, z] = map.axis_lengths();
+            assert!((x / s - 5.0).abs() <= 4e-15, "{s:e}: {x:e}");
+            assert_eq!((y, z), (s, 0.0));
+        }
+        // the same bits on both sides of where the scale begins
+        let image = Vec3::new(0.3, -1.7, 0.9);
+        let length = |v: Vec3| Affine::from_axes(v, v, v, Point3::ORIGIN).axis_lengths()[0];
+        for e in -900..=900 {
+            let s = crate::fmath::powi(2.0, e);
+            assert_eq!(length(image * s), length(image) * s, "2^{e}");
+        }
+        let least = Affine::from_axes(Vec3::X * 5e-324, Vec3::Y, Vec3::Z, Point3::ORIGIN);
+        assert_eq!(least.axis_lengths(), [5e-324, 1.0, 1.0]);
+        let axes = [Vec3::X * f64::INFINITY, Vec3::Y * f64::NAN];
+        let bad = Affine::from_axes(axes[0], axes[1], Vec3::Z, Point3::ORIGIN).axis_lengths();
+        assert!(!bad[0].is_finite() && bad[1].is_nan() && bad[2] == 1.0);
     }
 
     #[test]

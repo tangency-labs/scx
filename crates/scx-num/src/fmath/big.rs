@@ -7,19 +7,25 @@
 //! first, its top bit set (`m` in `[1/2, 1)`), or zero. Every operation truncates its
 //! exact result toward zero to `p` limbs, so its relative error is below `2^(1 - 64p)`,
 //! and is exact when the exact result fits (sums and products of a few doubles, which the
-//! exact fallbacks of `hypot`, `cbrt` and `powf` rely on). [`Big::to_f64`] rounds
+//! exact fallbacks of `hypot`, `cbrt` and `powf` rely on). One exception: a sum drops what the
+//! smaller operand has below `2^-1088` of the larger one, so a difference can be that much
+//! above the exact one. [`Big::to_f64`] rounds
 //! correctly (to nearest, ties to even, subnormals and overflow included), and
 //! [`round_ball`] rounds only when every value within a stated error does so the same way.
 //!
-//! Integer arithmetic only, so the bits do not depend on the platform; the exponent is an
-//! `i64`, so nothing overflows or underflows on the way (`sinh 710` squares `e^710`).
+//! Integer arithmetic only, but for the start of [`Big::recip`] and [`Big::sqrt`], so the bits
+//! do not depend on the platform; the exponent is an `i64`, so nothing overflows or underflows
+//! on the way (`sinh 710` squares `e^710`).
+//!
+//! This file has a proof, up to [`round_ball_abs`] (research note 70, section 4.0, says where).
 
 use core::cmp::Ordering;
 
-use super::dd;
-
 /// The most limbs a [`Big`] carries.
 pub(super) const LIMBS: usize = 8;
+
+/// The limbs of a product.
+const WIDE: usize = 2 * LIMBS;
 
 /// The working buffer of a sum: one limb of carry, the larger operand, and room for the
 /// smaller one shifted by up to `64 (BUF - 1 - LIMBS)` bits before its tail is dropped.
@@ -47,6 +53,144 @@ fn limb(s: &[u64], i: usize) -> u64 {
     s.get(i).copied().unwrap_or(0)
 }
 
+/// Limb `i` of `s` becomes `w`. Past the end of `s` nothing changes.
+#[inline]
+fn put(s: &mut [u64], i: usize, w: u64) {
+    if let Some(x) = s.get_mut(i) {
+        *x = w;
+    }
+}
+
+#[inline]
+fn low_word(wide: u128) -> u64 {
+    (wide % 0x1_0000_0000_0000_0000) as u64
+}
+
+/// The low and the high word of `a b + c + d`.
+#[inline]
+fn mul_add(a: u64, b: u64, c: u64, d: u64) -> (u64, u64) {
+    let wide = u128::from(a) * u128::from(b) + u128::from(c) + u128::from(d);
+    (low_word(wide), (wide >> 64) as u64)
+}
+
+/// Adds `a` times the first `p` limbs of `row` to `r`, with their last limb at limb `i + p`.
+/// Limb `i` of `r` takes the carry.
+#[inline]
+fn add_row(r: &mut [u64; WIDE], row: &[u64; LIMBS], a: u64, i: usize, p: usize) {
+    let mut carry = 0;
+    let mut j = p;
+    while j > 0 {
+        let (low, high) = mul_add(a, limb(row, j - 1), limb(r, i + j), carry);
+        put(r, i + j, low);
+        carry = high;
+        j -= 1;
+    }
+    put(r, i, carry);
+}
+
+/// `x / k` and `x % k`, for `x` below `2^32 k`, where `inverse` is `(2^64 - 1) / k`.
+#[inline]
+fn quotient_and_rest(x: u64, k: u64, inverse: u64) -> (u64, u64) {
+    // The high word of `x inverse`, from halves: wasm32 makes a call for a product of 128
+    // bits. It is the quotient or one less.
+    let (a, b) = (x >> 32, x % 0x1_0000_0000);
+    let (c, d) = (inverse >> 32, inverse % 0x1_0000_0000);
+    let guess = (a * inverse + b * c + ((b * d) >> 32)) >> 32;
+    let rest = x - guess * k;
+    if rest < k {
+        (guess, rest)
+    } else {
+        (guess + 1, rest - k)
+    }
+}
+
+/// `2^64 rem + w` divided by `k`, and what is left, for `rem < k`, where `inverse` is
+/// `(2^64 - 1) / k`. A `k` below `2^32`, as the series have, needs no division here: the two
+/// halves of the quotient come from products, in turn.
+#[inline]
+fn divide(rem: u64, w: u64, k: u64, inverse: u64) -> (u64, u64) {
+    if k < 0x1_0000_0000 {
+        let (high, rest) = quotient_and_rest((rem << 32) + (w >> 32), k, inverse);
+        let (low, rest) = quotient_and_rest((rest << 32) + w % 0x1_0000_0000, k, inverse);
+        ((high << 32) + low, rest)
+    } else {
+        let wide = (u128::from(rem) << 64) + u128::from(w);
+        let times = wide / u128::from(k);
+        (times as u64, (wide - times * u128::from(k)) as u64)
+    }
+}
+
+/// The first `p` limbs of `m` after one limb of carry, moved right by `d` bits. What goes past
+/// the buffer's end is dropped.
+#[inline]
+fn shifted(m: &[u64; LIMBS], p: usize, d: u64) -> [u64; BUF] {
+    let (q, r) = ((d / 64) as usize, d % 64);
+    let mut y = [0u64; BUF];
+    let mut low = 0;
+    let mut j = 0;
+    while j <= p && q + j + 1 < BUF {
+        let w = limb(m, j);
+        put(&mut y, q + j + 1, low + (w >> r));
+        low = (w << 1) << (63 - r);
+        j += 1;
+    }
+    y
+}
+
+/// `x + y`, where the sum fits.
+#[inline]
+fn add_to(x: &mut [u64; BUF], y: &[u64; BUF]) {
+    let mut carry = 0;
+    let mut i = BUF;
+    while i > 0 {
+        i -= 1;
+        let wide = u128::from(limb(x, i)) + u128::from(limb(y, i)) + carry;
+        put(x, i, low_word(wide));
+        carry = wide >> 64;
+    }
+}
+
+/// `x - y`, where `x` is not less than `y`.
+#[inline]
+fn take_from(x: &mut [u64; BUF], y: &[u64; BUF]) {
+    let mut kept = 1;
+    let mut i = BUF;
+    while i > 0 {
+        i -= 1;
+        // One less than 2^64, and one more unless the limb after this one had to borrow.
+        let wide = 0xffff_ffff_ffff_ffff + kept + u128::from(limb(x, i)) - u128::from(limb(y, i));
+        put(x, i, low_word(wide));
+        kept = wide >> 64;
+    }
+}
+
+/// Whether `a` is less than `b`, as fractions.
+#[inline]
+fn is_less(a: &[u64; LIMBS], b: &[u64; LIMBS]) -> bool {
+    let mut i = 0;
+    while i < LIMBS {
+        let (x, y) = (limb(a, i), limb(b, i));
+        if x != y {
+            return x < y;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Whether every limb after the first is zero.
+#[inline]
+fn ends(m: &[u64; LIMBS]) -> bool {
+    let mut i = 1;
+    while i < LIMBS {
+        if limb(m, i) != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 impl Big {
     /// Zero at precision `p`.
     pub(super) fn zero(p: usize) -> Self {
@@ -54,48 +198,50 @@ impl Big {
             neg: false,
             exp: 0,
             m: [0; LIMBS],
-            p: p.clamp(1, LIMBS),
+            p: if p == 0 { 1 } else { p.min(LIMBS) },
         }
     }
 
     /// `±0.buf 2^exp` for limbs `buf` (most significant first, any length, leading zeros
     /// allowed), truncated to `p` limbs.
     pub(super) fn from_parts(neg: bool, exp: i64, buf: &[u64], p: usize) -> Self {
-        let z = buf.iter().take_while(|&&w| w == 0).count();
-        let rest = buf.get(z..).unwrap_or(&[]);
-        let Some(&first) = rest.first() else {
-            return Self::zero(p);
-        };
-        let lz = first.leading_zeros();
-        let mut out = Self::zero(p);
-        for (i, slot) in out.m.iter_mut().take(out.p).enumerate() {
-            let hi = limb(rest, i);
-            *slot = if lz == 0 {
-                hi
-            } else {
-                (hi << lz) | (limb(rest, i + 1) >> (64 - lz))
-            };
+        let zero = Self::zero(p);
+        let mut z = 0;
+        while z < buf.len() && limb(buf, z) == 0 {
+            z += 1;
         }
-        out.neg = neg;
-        out.exp = exp - 64 * z as i64 - i64::from(lz);
-        out
+        if z == buf.len() {
+            return zero;
+        }
+        let p = zero.p;
+        let lz = limb(buf, z).leading_zeros();
+        let mut m = [0; LIMBS];
+        let mut high = limb(buf, z) << lz;
+        let mut i = 0;
+        // Always all limbs: the compiler then makes no loop, and keeps the limbs in registers.
+        while i < LIMBS {
+            let next = limb(buf, z + i + 1);
+            let w = high + ((next >> 1) >> (63 - lz));
+            put(&mut m, i, if i < p { w } else { 0 });
+            high = next << lz;
+            i += 1;
+        }
+        let exp = exp - 64 * z as i64 - i64::from(lz);
+        Self { neg, exp, m, p }
     }
 
     /// `x` exactly, for a finite `x`.
     pub(super) fn from_f64(x: f64, p: usize) -> Self {
-        if x == 0.0 {
-            return Self::zero(p);
-        }
         let b = x.to_bits();
-        let field = ((b >> 52) & 0x7ff) as i64;
-        let frac = b & 0x000f_ffff_ffff_ffff;
-        // x = mant 2^e with mant an integer below 2^53.
+        let field = (b >> 52) % 0x800;
+        let frac = b % 0x10_0000_0000_0000;
+        // |x| = mant 2^(e - 64) with mant an integer below 2^53.
         let (mant, e) = if field == 0 {
-            (frac, -1074)
+            (frac, -1010)
         } else {
-            (frac | (1 << 52), field - 1075)
+            (frac + 0x10_0000_0000_0000, field as i64 - 1011)
         };
-        Self::from_parts(x < 0.0, e + 64, &[mant], p)
+        Self::from_parts(b >> 63 == 1, e, &[mant], p)
     }
 
     /// `k`.
@@ -115,7 +261,7 @@ impl Big {
 
     /// Whether the value is zero.
     pub(super) fn is_zero(&self) -> bool {
-        self.m.first().is_none_or(|&w| w == 0)
+        limb(&self.m, 0) == 0
     }
 
     /// Whether the value is below zero.
@@ -130,34 +276,47 @@ impl Big {
 
     /// `-self`.
     #[must_use]
-    pub(super) fn neg(mut self) -> Self {
-        self.neg = !self.neg;
-        self
+    pub(super) fn neg(self) -> Self {
+        self.with_sign(!self.neg)
     }
 
     /// `|self|`, negated when `neg`.
     #[must_use]
-    pub(super) fn with_sign(mut self, neg: bool) -> Self {
-        self.neg = neg;
-        self
+    pub(super) fn with_sign(self, neg: bool) -> Self {
+        let mut x = self;
+        x.neg = neg;
+        x
     }
 
     /// `self 2^k`, exactly.
     #[must_use]
-    pub(super) fn mul_pow2(mut self, k: i64) -> Self {
-        if !self.is_zero() {
-            self.exp += k;
+    pub(super) fn mul_pow2(self, k: i64) -> Self {
+        let mut x = self;
+        if !x.is_zero() {
+            x.exp += k;
         }
-        self
+        x
+    }
+
+    /// Whether `|self| < |o|`.
+    fn is_smaller(&self, o: &Self) -> bool {
+        if self.is_zero() || o.is_zero() {
+            return self.is_zero() && !o.is_zero();
+        }
+        if self.exp != o.exp {
+            return self.exp < o.exp;
+        }
+        is_less(&self.m, &o.m)
     }
 
     /// `|self|` against `|o|`.
     pub(super) fn cmp_mag(&self, o: &Self) -> Ordering {
-        match (self.is_zero(), o.is_zero()) {
-            (true, true) => Ordering::Equal,
-            (true, false) => Ordering::Less,
-            (false, true) => Ordering::Greater,
-            (false, false) => self.exp.cmp(&o.exp).then(self.m.cmp(&o.m)),
+        if self.is_smaller(o) {
+            Ordering::Less
+        } else if o.is_smaller(self) {
+            Ordering::Greater
+        } else {
+            Ordering::Equal
         }
     }
 
@@ -170,47 +329,24 @@ impl Big {
         if self.is_zero() {
             return o;
         }
-        let (a, b) = if self.cmp_mag(&o) == Ordering::Less {
-            (o, self)
+        let (a, b) = if self.is_smaller(&o) {
+            (&o, &self)
         } else {
-            (self, o)
+            (&self, &o)
         };
-        let sub = a.neg != b.neg;
-        // 0.x 2^(a.exp + 64): a's limbs after one limb of carry, b's shifted right by d.
-        let mut x = [0u64; BUF];
-        for (s, &w) in x.iter_mut().skip(1).zip(a.m.iter().take(a.p)) {
-            *s = w;
-        }
         let d = a.exp - b.exp;
         if d >= 64 * (BUF as i64 - 1) {
-            // b is below the buffer's last bit: below 2^-1088 of a.
-            return a;
+            // b is below the buffer's last bit: below 2^-1087 of a.
+            return *a;
         }
-        let (q, r) = ((d / 64) as usize, (d % 64) as u32);
-        let mut y = [0u64; BUF];
-        for (j, &w) in b.m.iter().take(b.p).enumerate() {
-            if let Some(s) = y.get_mut(1 + q + j) {
-                *s |= w >> r;
-            }
-            if r > 0
-                && let Some(s) = y.get_mut(2 + q + j)
-            {
-                *s |= w << (64 - r);
-            }
-        }
-        let mut carry = false;
-        for (xi, &yi) in x.iter_mut().zip(y.iter()).rev() {
-            if sub {
-                let (v, b1) = xi.overflowing_sub(yi);
-                let (v, b2) = v.overflowing_sub(u64::from(carry));
-                *xi = v;
-                carry = b1 || b2;
-            } else {
-                let (v, c1) = xi.overflowing_add(yi);
-                let (v, c2) = v.overflowing_add(u64::from(carry));
-                *xi = v;
-                carry = c1 || c2;
-            }
+        // 0.x 2^(a.exp + 64) and 0.y 2^(a.exp + 64): one limb of carry, then a's limbs, and
+        // b's moved right by d.
+        let mut x = shifted(&a.m, a.p, 0);
+        let y = shifted(&b.m, b.p, d as u64);
+        if a.neg == b.neg {
+            add_to(&mut x, &y);
+        } else {
+            take_from(&mut x, &y);
         }
         Self::from_parts(a.neg, a.exp + 64, &x, a.p)
     }
@@ -222,80 +358,63 @@ impl Big {
     }
 
     /// `self o`.
+    // Not inline: a copy in each caller makes `erfc` and `ln_gamma` slower.
     #[must_use]
+    #[inline(never)]
     pub(super) fn mul(self, o: Self) -> Self {
         if self.is_zero() || o.is_zero() {
             return Self::zero(self.p);
         }
-        let p = self.p;
-        // Little-endian schoolbook product of the two significands, 2p limbs.
-        let mut r = [0u64; 2 * LIMBS];
-        for i in 0..p {
-            let ai = u128::from(limb(&self.m, p - 1 - i));
-            let mut carry = 0u128;
-            for j in 0..p {
-                let bj = u128::from(limb(&o.m, p - 1 - j));
-                let t = ai * bj + u128::from(limb(&r, i + j)) + carry;
-                if let Some(s) = r.get_mut(i + j) {
-                    *s = t as u64;
-                }
-                carry = t >> 64;
-            }
-            if let Some(s) = r.get_mut(i + p) {
-                *s = carry as u64;
-            }
+        // Schoolbook product of the two significands, 2p limbs.
+        let mut r = [0u64; WIDE];
+        let p = self.p.min(LIMBS);
+        let mut i = p;
+        while i > 0 {
+            i -= 1;
+            add_row(&mut r, &o.m, limb(&self.m, i), i, p);
         }
-        let mut be = [0u64; 2 * LIMBS];
-        for (k, s) in be.iter_mut().take(2 * p).enumerate() {
-            *s = limb(&r, 2 * p - 1 - k);
-        }
-        Self::from_parts(
-            self.neg != o.neg,
-            self.exp + o.exp,
-            be.get(..2 * p).unwrap_or(&[]),
-            p,
-        )
+        Self::from_parts(self.neg != o.neg, self.exp + o.exp, &r, self.p)
     }
 
     /// `self k`.
     #[must_use]
     pub(super) fn mul_small(self, k: u64) -> Self {
-        let p = self.p;
         let mut out = [0u64; LIMBS + 1];
-        let mut carry = 0u128;
-        for i in (0..p).rev() {
-            let t = u128::from(limb(&self.m, i)) * u128::from(k) + carry;
-            if let Some(s) = out.get_mut(i + 1) {
-                *s = t as u64;
-            }
-            carry = t >> 64;
+        // `add_row` for a row of zeros.
+        let p = self.p.min(LIMBS);
+        let mut carry = 0;
+        let mut i = p;
+        while i > 0 {
+            let (low, high) = mul_add(k, limb(&self.m, i - 1), 0, carry);
+            put(&mut out, i, low);
+            carry = high;
+            i -= 1;
         }
-        if let Some(s) = out.first_mut() {
-            *s = carry as u64;
-        }
-        Self::from_parts(self.neg, self.exp + 64, out.get(..=p).unwrap_or(&[]), p)
+        put(&mut out, 0, carry);
+        Self::from_parts(self.neg, self.exp + 64, &out, self.p)
     }
 
     /// `self / k`, for `k >= 1`.
     #[must_use]
     pub(super) fn div_small(self, k: u64) -> Self {
-        let p = self.p;
-        let k = u128::from(k.max(1));
+        let k = k.max(1);
+        let inverse = 0xffff_ffff_ffff_ffff / k;
         let mut out = [0u64; LIMBS + 2];
-        let mut rem = 0u128;
-        for (i, s) in out.iter_mut().take(p + 2).enumerate() {
-            let cur = (rem << 64) | u128::from(limb(&self.m, i));
-            *s = (cur / k) as u64;
-            rem = cur % k;
+        let mut rem = 0;
+        let mut i = 0;
+        while i < self.p + 2 {
+            let (times, rest) = divide(rem, limb(&self.m, i), k, inverse);
+            put(&mut out, i, times);
+            rem = rest;
+            i += 1;
         }
-        Self::from_parts(self.neg, self.exp, out.get(..p + 2).unwrap_or(&[]), p)
+        Self::from_parts(self.neg, self.exp, &out, self.p)
     }
 
-    /// The value as `f 2^e` with `f` in `[1/2, 1)` (signed) good to 53 bits, for a
-    /// starting guess.
-    fn approx(&self) -> (f64, i64) {
-        let f = (limb(&self.m, 0) >> 11) as f64 * dd::pow2(-53);
-        (if self.neg { -f } else { f }, self.exp)
+    /// The first 53 bits of the significand, a double in `[1/2, 1)`, for a starting guess. The
+    /// value must not be zero.
+    fn lead(&self) -> f64 {
+        f64::from_bits(1021 * 0x10_0000_0000_0000 + (limb(&self.m, 0) >> 11))
     }
 
     /// `1 / self`, for a nonzero value: Newton's iteration `y + y (1 - self y)` from a
@@ -303,9 +422,9 @@ impl Big {
     #[must_use]
     pub(super) fn recip(self) -> Self {
         let p = self.p;
-        let (f, e) = self.approx();
         let one = Self::from_u64(1, p);
-        let mut y = Self::from_f64(1.0 / f, p).mul_pow2(-e);
+        let start = Self::from_f64(1.0 / self.lead(), p).with_sign(self.neg);
+        let mut y = start.mul_pow2(-self.exp);
         let mut good = 52;
         while good < 64 * p + 4 {
             y = y.add(y.mul(one.sub(self.mul(y))));
@@ -328,8 +447,8 @@ impl Big {
         if self.is_zero() {
             return self;
         }
-        let (f, e) = self.approx();
-        let f = f.abs();
+        let f = self.lead();
+        let e = self.exp;
         // self = g 2^h with h even.
         let (g, h) = if e % 2 == 0 { (f, e) } else { (2.0 * f, e - 1) };
         let one = Self::from_u64(1, p);
@@ -346,28 +465,30 @@ impl Big {
     /// The double nearest the value (ties to even), with subnormals and overflow to
     /// infinity as IEEE 754 rounds them.
     pub(super) fn to_f64(self) -> f64 {
-        if self.is_zero() {
-            return if self.neg { -0.0 } else { 0.0 };
-        }
-        let sign = |r: f64| if self.neg { -r } else { r };
-        // Bits kept: 53 for a normal result, down to the weight 2^-1074 for a subnormal.
-        let q = (self.exp + 1074).min(53);
-        if q < 0 {
+        let size = f64::from_bits(self.size_bits());
+        if self.neg { -size } else { size }
+    }
+
+    /// The bits of the double nearest `|self|`.
+    fn size_bits(&self) -> u64 {
+        if self.is_zero() || self.exp < -1074 {
             // Below 2^-1075: rounds to zero.
-            return sign(0.0);
+            return 0;
         }
-        let q = q as u32;
-        let m0 = limb(&self.m, 0);
-        let mut k = if q == 0 { 0 } else { m0 >> (64 - q) };
-        let round = (m0 >> (63 - q)) & 1 == 1;
-        let below = m0 & ((1u64 << (63 - q)) - 1);
-        let sticky = below != 0 || self.m.iter().skip(1).any(|&w| w != 0);
-        if round && (sticky || k & 1 == 1) {
-            k += 1;
+        if self.exp > 1024 {
+            return 0x7ff0_0000_0000_0000;
         }
-        // k 2^(exp - q), exact when representable (k <= 2^53), infinite past the top.
-        let shift = (self.exp - i64::from(q)).clamp(-3000, 3000) as i32;
-        sign(dd::scale(k as f64, shift))
+        // Bits kept: 53 for a normal result, down to the weight 2^-1074 for a subnormal.
+        let q = (self.exp + 1074).min(53) as u64;
+        let twos = (self.exp + 1021).max(0) as u64;
+        let first = limb(&self.m, 0);
+        let halves = first >> (63 - q);
+        let kept = halves / 2;
+        let below = first % (1 << (63 - q));
+        let up = halves % 2 == 1 && (kept % 2 == 1 || below != 0 || !ends(&self.m));
+        // A carry out of the significand goes into the exponent, and past the top it gives
+        // the bits of infinity.
+        twos * 0x10_0000_0000_0000 + if up { kept + 1 } else { kept }
     }
 }
 

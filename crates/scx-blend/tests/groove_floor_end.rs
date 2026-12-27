@@ -26,7 +26,7 @@ use scx_surface::blend::Section;
 /// wall in the plane y = 0, a floor of radius 5 from (y, z) = (0, 0) turning up by `ramp` degrees, and
 /// on from it a flat ramp to the top at z = 10, turned from the floor's end by `kink` radians. With the
 /// edge of the floor on the disc's wall.
-fn grooved(ramp: f64, kink: f64) -> (Brep, EdgeId) {
+pub(crate) fn grooved(ramp: f64, kink: f64) -> (Brep, EdgeId) {
     let turn = ramp.to_radians();
     let (s, c) = (fmath::sin(turn), fmath::cos(turn));
     let low = [5.0 * s, 5.0 * (1.0 - c)];

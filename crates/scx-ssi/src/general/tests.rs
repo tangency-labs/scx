@@ -2406,3 +2406,335 @@ fn a_search_that_lands_on_no_start_owes_its_empty_answer() {
     );
     assert_eq!(owed, Owed::InteriorStart);
 }
+
+/// Two sheets over `x` from 0 to 62.5 and `y` from 0 to 40: the first with the given heights over
+/// `x` and slopes at six knots 12.5 apart, less `(y - 13)^2 / 50`, the second flat. Both are
+/// twisted by `t (x - 25) (y - 13)`, which leaves where they cross as it is and neither a plane.
+fn bumps_over_flat(heights: [(f64, f64); 6], t: f64) -> ([Surface; 2], Extent2d) {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    const STEP: f64 = 12.5;
+    let mut along = vec![(0.0, heights[0].0)];
+    let mut knots = vec![0.0];
+    for (k, w) in (0_u8..).zip(heights.windows(2)) {
+        let (x, [(p, dp), (q, dq)]) = (f64::from(k) * STEP, [w[0], w[1]]);
+        knots.extend([x; 3]);
+        along.push((x + STEP / 3.0, p + dp * STEP / 3.0));
+        along.push((x + 2.0 * STEP / 3.0, q - dq * STEP / 3.0));
+        along.push((x + STEP, q));
+    }
+    let end = STEP * 5.0;
+    knots.extend([end; 4]);
+    // `(y - 13)^2 / 50` over `y` from 0 to 40, taken off.
+    let across = [(0.0, 169.0), (20.0, -351.0), (40.0, 729.0)];
+    let net = |rows: &[(f64, f64)], ku: Vec<f64>, off: f64| {
+        let points = (rows.iter())
+            .flat_map(|&(x, z)| {
+                across.map(|(y, w)| [x, y, z - off * w / 50.0 + t * (x - 25.0) * (y - 13.0)])
+            })
+            .collect();
+        let s = NurbsSurface::new(
+            KnotVector::new(if rows.len() == 2 { 1 } else { 3 }, ku).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 40.0, 40.0, 40.0]).unwrap(),
+            Net::new(rows.len(), 3, points).unwrap(),
+            None,
+        );
+        Surface::Nurbs(Arc::new(s.unwrap()))
+    };
+    let bumps = net(&along, knots, 1.0);
+    let flat = net(&[(0.0, 0.0), (end, 0.0)], vec![0.0, 0.0, end, end], 0.0);
+    let e = Extent2d::from_bounds(0.0, 0.0, end, 40.0).unwrap();
+    ([bumps, flat], e)
+}
+
+/// How many of the branches are open and how many closed.
+fn open_and_closed(t: &Traced) -> [usize; 2] {
+    let closed = |b: &&super::Branch| matches!(b.ends, super::Ends::Closed);
+    let n = t.branches.iter().filter(closed).count();
+    [t.branches.len() - n, n]
+}
+
+/// A small loop beside another curve, in the search of pairs with no plans (row PF9780): two sheets
+/// cross along a line near `x = 55` and share a closed lens 1e-3 deep about (25, 13), on a knot line
+/// of one and off every middle of a piece. The search landed on the long curve alone and answered it
+/// with nothing said of the lens. (No pair asked by the front door is known to come here and be
+/// answered with a second curve; the search is asked itself.)
+#[test]
+fn a_search_that_finds_one_curve_keeps_the_small_loop_beside_it() {
+    // The lens is at the third knot.
+    let heights = [
+        (-2.0, 0.0),
+        (-1.0, 0.1),
+        (1e-3, 0.0),
+        (-1.0, -0.1),
+        (-1.0, 0.1),
+        (1.0, 0.0),
+    ];
+    let ([bumps, flat], e) = bumps_over_flat(heights, 0.0);
+    for [a, b] in [[&bumps, &flat], [&flat, &bumps]] {
+        let got = super::searched(
+            [a, b],
+            [&e, &e],
+            [Accuracy::ZERO; 2],
+            res(),
+            zone(),
+            super::Rule::SAMPLED,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        let (t, _) = got.unwrap().expect("the search answers");
+        assert_eq!(open_and_closed(&t), [1, 1]);
+    }
+}
+
+/// The planned march keeps a loop that a critical point's empty ray tells of, though no point solve
+/// from the pieces' middles finds the common normal in it (rows PF9670, PF9787): sheets as above,
+/// neither a plane, the bump leaning so that the solve misses. At `x` = 25 they cross at `y` = 13
+/// less and plus the root of 0.05.
+#[test]
+fn a_leaning_bump_keeps_its_small_loop_beside_a_long_curve() {
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    for slope in [0.0, 0.01, 0.05] {
+        let heights = [
+            (-2.0, 0.0),
+            (-1.0, slope),
+            (1e-3, -0.005),
+            (-1.0, -slope),
+            (-1.0, 0.1),
+            (1.0, 0.0),
+        ];
+        for twist in [1e-4, 1e-3, 1e-2] {
+            let ([bumps, flat], e) = bumps_over_flat(heights, twist);
+            for [a, b] in [[&bumps, &flat], [&flat, &bumps]] {
+                let (t, _) = super::moved(
+                    a,
+                    &e,
+                    b,
+                    &e,
+                    [Accuracy::ZERO; 2],
+                    None,
+                    &[],
+                    res,
+                    res.approx(),
+                    true,
+                    false,
+                    None,
+                    super::Rule::SAMPLED,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert_eq!(open_and_closed(&t), [1, 1], "slope {slope} twist {twist}");
+            }
+        }
+    }
+}
+
+/// The starts about a common normal lie on both surfaces, wherever the pair's pieces end (row
+/// PF9780): a sheet whose curvature across `v` jumps at a knot, with its lowest line 4e-6 past the
+/// knot, over a flat one. The pair of the piece below the knot counts the common normal in, within
+/// the coincidence, and takes no ray from it: on its own formula the ray's root was 1.6e-4 off the
+/// surface. The pair of the piece above holds it and has its ray. A budget that runs out names the
+/// caller's limit.
+#[test]
+fn a_ray_from_a_common_normal_stays_on_its_own_piece() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    const PAST: f64 = 4e-6;
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    for w in [1e-3, 1e-4, 2e-5] {
+        for k in [1e6, 1e7] {
+            let (kv, off) = (
+                vec![-w, -w, -w, 0.0, 0.0, 1.0, 1.0, 1.0],
+                PAST * PAST - 5e-4,
+            );
+            // `(u - 0.3)^2 - 5e-4 + d^2 - 2 d v + c v^2`, `c` being `k` below 0 and 1 above.
+            let along = [(0.0, 0.09), (0.5, -0.21), (1.0, 0.49)];
+            let across = [
+                (-w, 2.0 * PAST * w + k * w * w),
+                (-0.5 * w, PAST * w),
+                (0.0, 0.0),
+                (0.5, -PAST),
+                (1.0, 1.0 - 2.0 * PAST),
+            ];
+            let net = |on: f64| {
+                let points = (along.iter())
+                    .flat_map(|&(x, p)| across.map(|(y, q)| [x, y, on * (p + q + off)]))
+                    .collect();
+                let s = NurbsSurface::new(
+                    KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                    KnotVector::new(2, kv.clone()).unwrap(),
+                    Net::new(3, 5, points).unwrap(),
+                    None,
+                );
+                Surface::Nurbs(Arc::new(s.unwrap()))
+            };
+            let (a, b) = (net(1.0), net(0.0));
+            let e = Extent2d::from_bounds(0.0, -w, 1.0, 1.0).unwrap();
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let acc = [Accuracy::ZERO; 2];
+            let survey = super::Survey::new(&a, &e, &b, &e, acc, res, &mut budget, &stop).unwrap();
+            let tol = survey.candidates().tolerance();
+            let mut asked = [0, 0];
+            for p in survey.candidates().pairs() {
+                let above = p.a.uv.y_min() >= 0.0;
+                if p.b.uv.y_min() < 0.0 {
+                    continue;
+                }
+                let seeds = survey.loop_starts(p, &mut budget, &stop).unwrap();
+                let rays = (seeds.iter())
+                    .filter(|s| s.site == super::loops::Site::Ray)
+                    .count();
+                assert_eq!(rays, usize::from(above), "w {w} k {k}");
+                for s in &seeds {
+                    let [on_a, on_b] = [a.point(s.uv[0]), b.point(s.uv[1])];
+                    let apart = (s.point - on_a).length().max((s.point - on_b).length());
+                    assert!(apart <= tol, "{s:?}: {apart}");
+                }
+                asked[usize::from(above)] += 1;
+
+                let mut one = Budget::new(1);
+                let limit = SsiError::Budget(Exhausted { limit: 1 });
+                assert_eq!(survey.loop_starts(p, &mut one, &stop), Err(limit));
+                assert_eq!(one.used(), 2);
+            }
+            assert_eq!(asked, [1, 1], "w {w} k {k}");
+        }
+    }
+}
+
+/// A common normal at a saddle of the height between two surfaces has no loop about it and is not
+/// taken; one that is not told from a flat place is, as an extreme's is (row PF9787). Two sheets
+/// both curved by 1/6 along `y`, one more than the other by `c`, and curved apart along `x`: at `c`
+/// about 0 they are tangent along a line but for rounding, and the sign of `c` says nothing. Turned
+/// off the axes, so that nothing is exact.
+#[test]
+fn a_common_normal_is_passed_over_at_a_clear_saddle_only() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let turned = frame([3.0, -7.0, 11.0], [0.3, -0.5, 0.8], [1.0, 0.4, 0.1]);
+    // `p x^2 + q y^2 + off` over -1 to 1.
+    let sheet = |p: f64, q: f64, off: f64| {
+        let at = |c: f64, i: i32| if i == 0 { -c } else { c };
+        let points = (-1..=1)
+            .flat_map(|i| (-1..=1).map(move |j| (i, j)))
+            .map(|(i, j)| {
+                let z = at(p, i) + at(q, j) + off;
+                let w = turned.to_world(Point3::new(f64::from(i), f64::from(j), z));
+                [w.x, w.y, w.z]
+            })
+            .collect();
+        let k = || KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+        let s = NurbsSurface::new(k(), k(), Net::new(3, 3, points).unwrap(), None);
+        Surface::Nurbs(Arc::new(s.unwrap()))
+    };
+    let e = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    for (c, taken) in [
+        (-0.1, false),
+        (-1e-3, false),
+        (-1e-9, true),
+        (1e-9, true),
+        (1e-3, true),
+        (0.1, true),
+    ] {
+        let (a, b) = (
+            sheet(0.25, 1.0 / 12.0 + c, -1e-3),
+            sheet(0.0, 1.0 / 12.0, 0.0),
+        );
+        for [a, b] in [[&a, &b], [&b, &a]] {
+            let acc = [Accuracy::ZERO; 2];
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let survey = super::Survey::new(a, &e, b, &e, acc, res, &mut budget, &stop).unwrap();
+            let found = survey.candidates();
+            let any = (found.pairs().iter()).any(|p| {
+                super::interior::common_normal([a, b], [&e, &e], p, found.tolerance()).is_some()
+            });
+            assert_eq!(any, taken, "c {c}");
+        }
+    }
+}
+
+/// A common normal at a strict extreme is taken however the second surface's parameters lie (row
+/// PF9787, review 1341Z): the height `2^-14 - (x^2 + y^2) / 2` between a saddle sheet and one whose
+/// two tangents are 1.1e-8 apart in direction. A change of parameters worked out through the squares
+/// of those tangents made a saddle of it, with the saddle sheet asked first.
+#[test]
+fn a_common_normal_at_an_extreme_is_taken_in_skew_parameters() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let sheet = |w: f64, at: &dyn Fn([f64; 2], [f64; 2]) -> [f64; 3]| {
+        // Controls of the coordinate and of its square over -w to w.
+        let row = [(-w, w * w), (0.0, -w * w), (w, w * w)];
+        let points = (row.iter())
+            .flat_map(|&(u, uu)| row.map(|(v, vv)| at([u, uu], [v, vv])))
+            .collect();
+        let k = || KnotVector::new(2, vec![-w, -w, -w, w, w, w]).unwrap();
+        let s = NurbsSurface::new(k(), k(), Net::new(3, 3, points).unwrap(), None);
+        Surface::Nurbs(Arc::new(s.unwrap()))
+    };
+    // 3 / 2^28 and 1 / 2^14.
+    let (d, h) = (3.0 / 268_435_456.0, 1.0 / 16_384.0);
+    // 2^21.
+    let wide = 2_097_152.0;
+    let a = sheet(1.0, &|[x, xx], [y, yy]| [x, y, h + (yy - xx) / 2.0]);
+    let b = sheet(wide, &|[u, _], [v, vv]| [u + v, d * v, d * d * vv]);
+    let over = |w: f64| Extent2d::from_bounds(-w, -w, w, w).unwrap();
+    let (ae, be) = (over(1.0), over(wide));
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    for ([a, b], [ae, be]) in [([&a, &b], [&ae, &be]), ([&b, &a], [&be, &ae])] {
+        let acc = [Accuracy::ZERO; 2];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let survey = super::Survey::new(a, ae, b, be, acc, res, &mut budget, &stop).unwrap();
+        let found = survey.candidates();
+        let any = (found.pairs().iter()).any(|p| {
+            super::interior::common_normal([a, b], [ae, be], p, found.tolerance()).is_some()
+        });
+        assert!(any);
+    }
+}
+
+/// The veto at a saddle reads a net's spans only where they are few (row PF9787, review 1343U): a
+/// saddle over a flat net whose `n` spans along x lie within 2^-24, all inside the box asked about.
+/// Of more than sixteen none is read, and the place stays a reason to look, paid for by the caller.
+#[test]
+fn a_common_normal_on_a_crowded_net_reads_none_of_its_spans() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let net = |ku: KnotVector, kv: KnotVector, rows: Vec<Vec<[f64; 3]>>| {
+        let points = Net::new(rows.len(), rows[0].len(), rows.concat()).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, points, None).unwrap()))
+    };
+    // (u, v, (u^2 - v^2) / 4) over -1 to 1: the controls of a square are 1, -1, 1.
+    let k = || KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+    let row = [(-1.0, 1.0), (0.0, -1.0), (1.0, 1.0)];
+    let at = |(u, uu): (f64, f64)| row.map(|(v, vv)| [u, v, (uu - vv) / 4.0]).to_vec();
+    let a = net(k(), k(), row.map(at).to_vec());
+    let ae = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    // 2^-25.
+    let w = 1.0 / 33_554_432.0;
+    let be = Extent2d::from_bounds(-w, -1.0, w, 1.0).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    for (n, taken) in [(9, false), (33, true), (129, true), (513, true)] {
+        let xs = (0..=n).map(|i| w * (f64::from(2 * i - n) / f64::from(n)));
+        let xs: Vec<f64> = xs.collect();
+        let ku = [&[-w], xs.as_slice(), &[w]].concat();
+        let kv = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+        let rows = (xs.iter()).map(|&x| vec![[x, -1.0, 0.0], [x, 1.0, 0.0]]);
+        let b = net(KnotVector::new(1, ku).unwrap(), kv, rows.collect());
+        let acc = [Accuracy::ZERO; 2];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let survey = super::Survey::new(&a, &ae, &b, &be, acc, res, &mut budget, &stop).unwrap();
+        let found = survey.candidates();
+        let off = |p: &super::pieces::PiecePair| p.b.uv.mid().x.abs() + p.a.uv.mid().x.abs();
+        let pair = (found.pairs().iter()).min_by(|p, q| off(p).total_cmp(&off(q)));
+        let pair = pair.unwrap();
+        let place = super::interior::common_normal([&a, &b], [&ae, &be], pair, found.tolerance());
+        assert_eq!(place.is_some(), taken, "{n} spans");
+        let got = survey.loop_starts(pair, &mut Budget::new(0), &stop);
+        assert_eq!(got.is_err(), taken, "{n} spans: {got:?}");
+        if taken {
+            assert_eq!(got, Err(SsiError::Budget(Exhausted { limit: 0 })));
+        }
+    }
+}

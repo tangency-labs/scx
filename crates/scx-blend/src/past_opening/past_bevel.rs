@@ -56,7 +56,7 @@ use crate::corner::{CornerEvent, CornerRoute};
 use crate::crease::{NarrowEnd, Reach, narrow_ends};
 use crate::insert::{Blended, InsertError, OverOpeningWhy};
 use crate::overflow::RollWhy;
-use crate::plan::Plan;
+use crate::plan::{Earlier, Plan};
 use crate::set_aside::{Apart, apart};
 use crate::{Bend, BlendAsk, BlendOptions, CornerKind, JoinKind};
 
@@ -87,7 +87,7 @@ pub(crate) fn carried(
     plan: &Plan,
     asks: &[BlendAsk],
     routes: &[(VertexId, CornerRoute)],
-    opts: &BlendOptions,
+    (opts, earlier): (&BlendOptions, &[FaceId]),
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Past, InsertError> {
@@ -118,7 +118,7 @@ pub(crate) fn carried(
     }
     let mark = cx.scratch.owed_mark();
     let mut meter = Meter::new(cx, budget.used(), false, None)?;
-    let done = on_fills(body, plan, asks, &ends, opts, &mut meter, cx);
+    let done = on_fills(body, plan, asks, &ends, (opts, earlier), &mut meter, cx);
     budget.record(meter.used().saturating_sub(budget.used()));
     let mut done = match done? {
         Some(Some(done)) => done,
@@ -136,6 +136,7 @@ pub(crate) fn carried(
         done,
         made,
         corners,
+        ends: _,
     } = done;
     let report = Report::new(warnings, Vec::new(), Vec::new(), work);
     Ok(Past::Made(Box::new(Blended::new(
@@ -323,7 +324,7 @@ fn on_fills(
     plan: &Plan,
     asks: &[BlendAsk],
     ends: &[NarrowEnd],
-    opts: &BlendOptions,
+    how: (&BlendOptions, &[FaceId]),
     m: &mut Meter,
     cx: &mut Cx<'_>,
 ) -> Step<Option<Blended>> {
@@ -351,7 +352,7 @@ fn on_fills(
             return Ok(None);
         }
     }
-    let Some(mut done) = built(part, asks, ends, &fills, opts, m, cx)? else {
+    let Some(mut done) = built(part, asks, ends, &fills, how, m, cx)? else {
         return Ok(None);
     };
     match set_aside {
@@ -521,13 +522,14 @@ fn filled(
 }
 
 /// The asks blended on the part with `fills` at `ends`, which stand clear of it, the fills cut
-/// away again; `None` where a step gives nothing.
+/// away again; `None` where a step gives nothing. The faces an earlier pass made are the same
+/// blend's on the filled part too (row `PF9234`).
 fn built(
     body: &Brep,
     asks: &[BlendAsk],
     ends: &[NarrowEnd],
     fills: &[Brep],
-    opts: &BlendOptions,
+    (opts, earlier): (&BlendOptions, &[FaceId]),
     m: &mut Meter,
     cx: &mut Cx<'_>,
 ) -> Step<Blended> {
@@ -538,15 +540,20 @@ fn built(
     if !run_on(body, &filled, asks, ends) {
         return Ok(None);
     }
+    let made: Vec<FaceId> = (earlier.iter())
+        .flat_map(|&f| before.faces.kept(f))
+        .collect();
+    let earlier = Earlier::of(opts, &made, &[]);
     let blended = m.run(
         cx,
-        |cx| crate::insert::blend_once(&filled, asks, opts, cx),
+        |cx| crate::insert::blend_after(&filled, asks, opts, earlier, cx),
         |r| r.as_ref().map_or(0, |b| b.done.report.work),
     )?;
     let Blended {
         done,
         mut made,
         mut corners,
+        ends: _,
     } = match blended {
         Ok(done) => done,
         // a stop, the budget's end or a defect is the answer

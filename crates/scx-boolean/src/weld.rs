@@ -63,7 +63,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_ssi::analytic::{Contact, Intersection, IntersectionCurve};
+use scx_ssi::analytic::{BallAtPlane, Contact, Intersection, IntersectionCurve, ball_at_plane};
 use scx_surface::{Closed, Surface, UvMap};
 
 use crate::contact::On;
@@ -563,7 +563,13 @@ fn clipped_ball_touch(ops: Operands<'_>, faces: [Face<'_>; 2]) -> Option<Point3>
     let ((da, ca), (db, cb)) = (outside(fa, sa, at)?, outside(fb, sb, at)?);
     let depth = -(da + db);
     let rounding = crate::guard::feet_rounding(faces, at);
-    if !(ca && cb && depth > rounding && depth < ops.a.resolution().zone().mm()) {
+    let told = ball_at_plane(
+        k,
+        plane,
+        ops.coincidence(None, None),
+        ops.a.resolution().zone().mm(),
+    );
+    if !(ca && cb && depth > rounding && matches!(told, BallAtPlane::Touch { .. })) {
         return None;
     }
     let lens = (depth * (2.0 * big - depth)).sqrt();
@@ -644,17 +650,24 @@ pub(crate) fn weld(
     // The sum of the two distances is constant along the common normal through the touch,
     // so the overlap there is read exactly at the touch the closed form gives.
     let depth = -(da + db);
-    // At the resolution and under it (PF2958): the pin welds a ball r5 sunk exactly the
-    // resolution (and 1e-9 either side of it) into a block, one solid, valid. Welds follow
-    // the pin here; a union of parallel cylinders at the resolution keeps its touch by the
-    // 12-15 ruling, and `outside` reads no cylinder, so those are not moved.
+    // Under the resolution. A ball and a plane are not asked again (PF7694): the section gave a touch
+    // because it proved their cap thinner than the zone ([`scx_ssi::analytic::ball_at_plane`]), and
+    // the depth read here at the stored touch may round past it. At the zone they cross, and there
+    // is no touch to weld.
     let res = ops.a.resolution().zone().mm();
     let rounding = crate::guard::feet_rounding(faces, at);
     let overlap = depth > rounding;
     // The gap side: solids apart by under the resolution, welded across the gap. Off until
     // approved ([`WELD_GAPS`]).
     let gap_side = WELD_GAPS && depth < -rounding && -depth < res;
-    if !(ca && cb) || !(overlap || gap_side) || depth > res {
+    let reach = ops.coincidence(acc[0], acc[1]);
+    let told = match (sa, sb) {
+        (Surface::Sphere(k), Surface::Plane(p)) | (Surface::Plane(p), Surface::Sphere(k)) => {
+            matches!(ball_at_plane(k, p, reach, res), BallAtPlane::Touch { .. })
+        }
+        _ => depth <= res,
+    };
+    if !(ca && cb) || !(overlap || gap_side) || !told {
         return Ok((answer, Welded::No));
     }
     let gap = 0.5 * ops.coincidence(acc[0], acc[1]);

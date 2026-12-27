@@ -185,6 +185,83 @@ fn line(lo: f64, hi: f64) -> Aabb {
 }
 
 #[test]
+fn rescaling_a_thin_shell_preserves_both_crossings_and_the_clearance() -> Result<(), Error> {
+    use crate::{EdgeRoots, isolate_axis_edge};
+    use scx_field::{Field, Node::*};
+
+    let edge = line(9.9, 10.1);
+    let mid = [10., 0., 0.];
+    let stop = Stop::new();
+    for scale in [1., 2.] {
+        let scaled = |mut nodes: Vec<Node>| {
+            if scale == 2. {
+                let i = nodes.len() as u32;
+                nodes.extend([Constant(2.), Mul(i - 1, i)]);
+            }
+            plan(nodes)
+        };
+        let sphere = Sphere {
+            center: [0.; 3],
+            radius: 10.,
+        };
+        let shell = scaled(vec![sphere, Abs(0), Constant(0.05), Sub(1, 2)])?;
+        // On this positive X edge the norm equals x. This restriction
+        // supplies interval slopes even when the sphere supplies only signs.
+        let axial = scaled(vec![
+            X,
+            Constant(10.),
+            Sub(0, 1),
+            Abs(2),
+            Constant(0.05),
+            Sub(3, 4),
+        ])?;
+        for p in [edge.min, mid, edge.max] {
+            let v = shell.sample(p)?;
+            assert_eq!(v, axial.sample(p)?);
+            assert_eq!(v, scale * ((p[0] - 10.).abs() - 0.05));
+        }
+        // The complete graph may lack slope evidence. Neither query
+        // may return an empty or partial list, even with equal end signs.
+        for (field, required) in [(&shell, false), (&axial, true)] {
+            let mut work = Budget::unlimited();
+            let EdgeRoots::Isolated(roots) = isolate_axis_edge(field, edge, &mut work, &stop)?
+            else {
+                assert!(!required, "the restricted shell has enough evidence");
+                continue;
+            };
+            let [inner, outer] = roots.as_slice() else {
+                return Err(Error::Defect);
+            };
+            assert!(inner.max[0] <= outer.min[0]);
+            for (b, offset, slope) in [(inner, -0.05, -scale), (outer, 0.05, scale)] {
+                assert!(edge.min[0] <= b.min[0] && b.max[0] <= edge.max[0]);
+                assert_eq!((b.min[1], b.min[2], b.max[1], b.max[2]), (0., 0., 0., 0.));
+                // Subtraction is exact here. The rounded literals 9.95 or
+                // 10.05 can themselves be endpoints with strict signs.
+                assert!(b.min[0] - 10. < offset && offset < b.max[0] - 10.);
+                assert!(shell.sample(b.min)? * slope < 0.);
+                assert!(shell.sample(b.max)? * slope > 0.);
+                assert_eq!(shell.gradient([10. + offset, 0., 0.])?, [slope, 0., 0.]);
+            }
+            // Exhaustion while finding the second root cannot publish the first.
+            let mut short = Budget::new(work.used() - 1);
+            assert_eq!(
+                isolate_axis_edge(field, edge, &mut short, &stop),
+                Err(Error::Limit)
+            );
+        }
+
+        // The slope bound doubles with the sample. The physical step stays 0.05 mm.
+        let step = shell.sample(mid)?.abs() / scale;
+        assert_eq!(step, 0.05);
+        let (d, _, _) = unresolved(search(&shell, mid, edge, 1e-6, 1)?)?;
+        assert!(d.lo <= step && step <= d.hi);
+        check(search(&shell, mid, edge, 1e-6, 256)?, step, 1e-6)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn clipped_empty_exact_and_extreme_distances() -> Result<(), Error> {
     let e = plan(vec![Node::X])?;
     let clear = search(&e, [0.; 3], line(1., 2.), 0.01, 1)?;

@@ -125,9 +125,7 @@ pub(super) fn foot(
             .filter(|(_, z)| *z > from + zone)
             .min_by(|x, y| x.1.total_cmp(&y.1));
         let Some((g, to)) = tread else { continue };
-        if let Recognised::Found(_) =
-            scx_local::blend::identify(b, id, cx).map_err(OffsetError::Local)?
-        {
+        if let Recognised::Found(_) = crate::blends::identified(b, id, cx)? {
             rounds.push(Round { face: id, from, to });
             treads.insert(g);
         }

@@ -2,7 +2,7 @@
 //! What makes two balls cross in a circle, wherever the pair stands, and what is clear of it.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use core::f64::consts::TAU;
+use core::f64::consts::{FRAC_PI_2, TAU};
 
 use scx_curve::Circle;
 use scx_num::extent1d::Extent1d;
@@ -12,7 +12,9 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Sphere, Surface, Torus};
 
-use super::{Ring, SeamAtPlane, dip_clears, on_edge, passes_by, seam_at_plane, short_arc};
+use super::{
+    Ring, SeamAtPlane, dip_clears, on_edge, passes_by, seam_at_plane, seam_past_rim, short_arc,
+};
 
 const ZONE: f64 = 1e-5;
 
@@ -167,7 +169,7 @@ fn about(near: f64, up: f64, grown: f64, off: f64, gap: f64) -> Option<SeamAtPla
         &seam,
         (&plane, gap),
         near,
-        1.1e-5,
+        (1.1e-5, 1e-5),
     )
 }
 
@@ -272,7 +274,7 @@ fn ring_seam(round: bool, at: f64, lean: f64, past: f64) -> Option<SeamAtPlane> 
         &seam.unwrap(),
         (&plane, 0.0),
         at,
-        1e-5,
+        (1e-5, 1e-5),
     )
 }
 
@@ -447,7 +449,7 @@ fn a_dipping_seam_many_turns_on_is_charged_the_lift_of_its_crossings() {
     let plane = Plane::new(Frame::new(at, n, Vec3::Y).unwrap());
     let clear = |mid: f64, b: f64| {
         let arc = Extent1d::new(mid - 0.1, mid + 0.1).unwrap();
-        let told = seam_at_plane((&ball, 0.0), &c, (&plane, 0.0), mid, 1e-5);
+        let told = seam_at_plane((&ball, 0.0), &c, (&plane, 0.0), mid, (1e-5, 1e-5));
         let Some(SeamAtPlane::Crosses(dip)) = told else {
             panic!("{mid}: {told:?}");
         };
@@ -479,4 +481,197 @@ fn a_rational_curve_beside_a_dipping_seam_is_bounded_by_its_stored_products() {
     };
     assert!(!clear(Some([f64::from_bits(10_000); 2])));
     assert!(clear(None) && clear(Some([1.0, 3.0])) && clear(Some([1e-9, 1e-9])));
+}
+
+/// The plane `x = at` through `(at, y, 0)`, its normal along x turned by `flip`.
+fn wall(at: f64, y: f64, flip: f64) -> Plane {
+    let o = Point3::new(at, y, 0.0);
+    Plane::new(Frame::new(o, Vec3::new(flip, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap())
+}
+
+/// A ball and a plane (PF7694): their circle is there from the zone on, whichever way the plane faces
+/// and wherever the pair stands, and the ball's pole in the middle of it is clear of it.
+#[test]
+fn a_ball_s_circle_on_a_plane_is_told_as_two_balls_is() {
+    for y in [0.0_f64, 1e8, -1e8] {
+        let reach = ZONE + rounding_of_copies(y.abs() + 15.0).mm();
+        for (side, flip) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+            let ring = |deep: f64| {
+                Ring::on_plane(
+                    &ball(0.0, y),
+                    &wall(side * (5.0 - deep), y, flip),
+                    reach,
+                    ZONE,
+                )
+            };
+            for deep in [-1.0, -1e-6, 0.0, 1e-9, 9.9e-6, 0.999_999 * ZONE] {
+                assert!(ring(deep).is_none(), "{deep:e} at {y:e}");
+            }
+            for deep in [ZONE, 1.01e-5, 1e-3, 1.0] {
+                let ring = ring(deep).unwrap();
+                let half = (deep * (10.0 - deep)).sqrt();
+                let x = side * (5.0 - deep);
+                assert!(ring.clear_of(Point3::new(side * 5.0, y, 0.0), reach));
+                for within in [0.0, 0.9] {
+                    let p = Point3::new(x, y, half - within * reach);
+                    assert!(!ring.clear_of(p, reach) && ring.holds(p, reach));
+                }
+                let p = Point3::new(x, y, half - 1.2 * reach);
+                assert!(ring.clear_of(p, reach) && !ring.holds(p, reach));
+                // at the circle's top, run along +y: the disk is below it, and the ball's own left
+                // side, seen from outside, is towards +x
+                let (p, along) = (Point3::new(x, y, half), Vec3::new(0.0, 1.0, 0.0));
+                let z = Vec3::new(flip, 0.0, 0.0);
+                let below = z.cross(along).z < 0.0;
+                assert_eq!(ring.disk_is_left(p, along, z), Some(below));
+                assert_eq!(ring.disk_is_left(p, along * -1.0, z), Some(!below));
+                let left = Vec3::new(x, 0.0, half).cross(along).x * flip > 0.0;
+                assert_eq!(ring.left_is_in(p, along), Some(left));
+            }
+        }
+    }
+}
+
+/// A ball's seam through the middle of a cap the zone deep crosses the plane where the circle does,
+/// though it is nowhere farther than the reach from it; in a cap under the zone it touches.
+#[test]
+fn a_seam_through_the_middle_of_a_cap_crosses_at_its_rim() {
+    let k = Surface::Sphere(ball(0.0, 0.0));
+    let seam = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let seam = Circle::new(seam, Length::from_mm(5.0), Sense::Forward).unwrap();
+    let met = |deep: f64| {
+        let plane = wall(5.0 - deep, 0.0, 1.0);
+        seam_at_plane((&k, 0.0), &seam, (&plane, 0.0), 0.0, (1.000_01e-5, ZONE))
+    };
+    for deep in [ZONE, 1.1e-5, 1e-3] {
+        let Some(SeamAtPlane::Crosses([lo, hi])) = met(deep) else {
+            panic!("{deep:e}: {:?}", met(deep));
+        };
+        let half = scx_num::fmath::acos(1.0 - deep / 5.0);
+        assert!((hi - half).abs() < 1e-3 * half && (lo + half).abs() < 1e-3 * half);
+    }
+    assert_eq!(met(9e-6), None);
+}
+
+/// An edge stands for the ball's arc only where the arc is proved to run into the face by no more
+/// than the reach, whichever way the edge runs and wherever along it its line starts (PF7694).
+#[test]
+fn an_edge_stands_for_the_arc_beside_it_wherever_its_line_starts() {
+    let k = ball(0.0, 0.0);
+    let up = Frame::new(Point3::new(0.0, 0.0, 3.0), Vec3::Z, Vec3::X).unwrap();
+    let plane = Plane::new(up);
+    let reach = ZONE + rounding_of_copies(20.0).mm();
+    let ring = Ring::on_plane(&k, &plane, reach, ZONE).unwrap();
+    // the circle of radius 4 runs 1.52e-5 past the first line and 0.98e-5 past the second
+    let far = 5.656_832_695_007_324_218_75;
+    for (off, stands) in [(far, false), (far + 1.0 / 131_072.0, true)] {
+        for h in [0.0, 1.0, -4_294_967_296.0, 4_294_967_296.0] {
+            for (d, run) in [(1.0, Sense::Forward), (-1.0, Sense::Reversed)] {
+                let o = Point3::new(h, h + off, 3.0);
+                let line = scx_curve::Line::new(o, Vec3::new(d, d, 0.0)).unwrap();
+                let line = scx_curve::Curve::Line(line);
+                let told = ring.ends_at(&plane, (&line, run), reach);
+                assert_eq!(told, stands, "{off} from {h:e}, {run:?}");
+                // the same edge of the face past it: there the ball covers the face to the edge
+                let other = match run {
+                    Sense::Forward => Sense::Reversed,
+                    Sense::Reversed => Sense::Forward,
+                };
+                assert!(!ring.ends_at(&plane, (&line, other), reach));
+            }
+        }
+    }
+}
+
+/// A seam nearest a plane past the rim of the face has its crossing in the face, on whichever turn the
+/// seam is stored and either way it runs; so far on that a turn is not told, none is given (PF7694).
+#[test]
+fn a_seam_nearest_past_the_rim_crosses_on_its_own_turn() {
+    let k = Surface::Sphere(ball(0.0, 0.0));
+    let plane = wall(5.0 - ZONE, 0.0, 1.0);
+    let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let seam = Circle::new(at, Length::from_mm(5.0), sense).unwrap();
+        let met = |turns: f64| {
+            let m = turns * TAU;
+            let half = Extent1d::new(m - FRAC_PI_2, m + FRAC_PI_2).unwrap();
+            let read = (1.000_01e-5, ZONE);
+            (half, seam_past_rim(&k, (&seam, half), (&plane, 0.0), read))
+        };
+        for turns in [0.0, 1.0, 2.0, -3.0, 1000.0] {
+            let (half, met) = met(turns);
+            let Some(SeamAtPlane::Crosses(two)) = met else {
+                panic!("{turns} turns: {met:?}");
+            };
+            for (t, y) in two.into_iter().zip([-1.0, 1.0]) {
+                let t = on_edge(t, half, 2e-6).unwrap();
+                assert!(
+                    (t - turns * TAU - y * 0.002_000_000_333_3).abs() < 1e-11,
+                    "{turns}: {t}"
+                );
+            }
+        }
+        assert_eq!(met(1e10).1, None);
+    }
+}
+
+/// The seam's crossings are where its own circle and the stored plane put them, however large the ball
+/// (review 1345C): read by the angle's cosine they were off by up to 2.5e-4 mm, and one 1e-4 mm inside
+/// the seam's end was lost. A normal three units longer than 1, or turned round, is the same plane.
+#[test]
+fn a_large_ball_s_seam_crosses_where_the_plane_as_stored_cuts_it() {
+    let stretched = 1.0 + 3.0 * f64::EPSILON;
+    for (r, y) in [
+        (4e5, 2.828_429_661_441),
+        (2e6, 6.324_579_399_425),
+        (1e7, 14.142_518_733_391),
+    ] {
+        let p = r - ZONE;
+        assert!((((r - p) * (r + p)).sqrt() - y).abs() < 1e-11, "{r}");
+        let at = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
+        let k = Sphere::new(at, Length::from_mm(r), Sense::Forward).unwrap();
+        let k = Surface::Sphere(k);
+        let read = (ZONE + rounding_of_copies(r).mm(), ZONE);
+        // on the largest ball the seam ends 1.01e-4 past the crossing
+        let end = if r > 5e6 { 14.142_62 / r } else { FRAC_PI_2 };
+        let on = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        for (sense, way) in [(Sense::Forward, 1.0), (Sense::Reversed, -1.0)] {
+            let c = Circle::new(on, Length::from_mm(r), sense).unwrap();
+            // the same piece of the seam, run either way
+            let (s, t) = (-FRAC_PI_2 * way, end * way);
+            let piece = Extent1d::new(s.min(t), s.max(t)).unwrap();
+            for long in [1.0, stretched, -1.0, -stretched] {
+                let of = format!("{r} {sense:?} {long}");
+                let from = Point3::new(p, 0.0, 0.0);
+                let plane = Frame::from_axes(from, Vec3::Y, Vec3::X * long).unwrap();
+                let met = seam_past_rim(&k, (&c, piece), (&Plane::new(plane), 0.0), read);
+                let Some(SeamAtPlane::Crosses(two)) = met else {
+                    panic!("{of}: {met:?}");
+                };
+                for (t, to) in two.into_iter().zip([-y, y]) {
+                    // (the sine of so small an angle is the angle, to 1e-11 of these)
+                    let t = on_edge(t, piece, read.0 / r).unwrap();
+                    let up = r * scx_num::fmath::sin(t);
+                    assert!((up - to).abs() < 1e-9, "{of}: {up} {to}");
+                }
+            }
+        }
+    }
+}
+
+/// A seam stored a hair off its ball crosses the plane on its own circle, not on the ball's.
+#[test]
+fn a_seam_off_its_ball_crosses_on_its_own_circle() {
+    let Some(SeamAtPlane::Crosses([s, t])) = against_seam(-4e-7, 1e-8, 0.0, 0.0) else {
+        panic!("the seam crosses");
+    };
+    // the plane's height over the seam's radius, both along the seam's own plane
+    let r = 11.0 + 1e-8;
+    let cos = scx_num::fmath::cos(0.02);
+    let level = (11.0 * cos - 4e-7) / cos;
+    let half = scx_num::fmath::atan2(((r - level) * (r + level)).sqrt(), level);
+    assert!(
+        (s + half).abs() < 1e-11 && (t - half).abs() < 1e-11,
+        "{s} {t} {half}"
+    );
 }

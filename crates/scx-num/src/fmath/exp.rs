@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! `exp` and `exp2`, and the double-double exponential that `powf` and the hyperbolic
-//! functions build on.
+//! functions build on. The fast paths of the hyperbolic functions (`hyper_fast`) take [`fast_exp`].
 //!
 //! `exp` and `exp2` share a fast path of their own ([`fast_exp`]); the rest share
 //! [`exp_core`].
@@ -37,6 +37,7 @@ pub(super) fn exp_reduced(k: i32, rh: f64, rl: f64) -> ((f64, f64), i32) {
 
 /// `e^(xh + xl)` as `((hi, lo), m)`, meaning `(hi + lo) * 2^m`, for a double-double with
 /// `|xh| < 1400`. Relative error below `2^-68` (the largest seen is `2^-69.2`).
+#[inline] // without it, wasm32 calls it out of line, and `sinh` of 50 to 700 takes 10 ns more
 pub(super) fn exp_core(xh: f64, xl: f64) -> ((f64, f64), i32) {
     let k = round_int(xh * INV_LN2_128);
     // k * LN2_128_HI is exact (35 + 18 bits) and xh - k * LN2_128_HI is exact
@@ -102,7 +103,7 @@ const SUB_FAR: f64 = 16_385.0 / 147_573_952_589_676_412_928.0;
 /// `z = k ln(2)/4096 + r` with `k = 4096 e + 64 j + i` and `|r| < 2^-13`, so
 /// `e^z = 2^e 2^(j/64) 2^(i/4096) e^r`.
 #[inline]
-fn fast_exp(zh: f64, zl: f64) -> Option<(f64, f64, i32)> {
+pub(super) fn fast_exp(zh: f64, zl: f64) -> Option<(f64, f64, i32)> {
     if !(-707.0..=709.0).contains(&zh) {
         return None;
     }

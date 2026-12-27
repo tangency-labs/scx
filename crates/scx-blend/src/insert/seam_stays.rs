@@ -96,8 +96,14 @@ fn blended((w, d, turn): (f64, f64, f64), fillet: f64, proofs: Proofs, reversed:
         section: Section::Circle,
     }];
     with_cx(proofs, |cx| {
-        let Blended { done, .. } = blend_run_on(&body, &asks, &BlendOptions::default(), cx)
-            .unwrap_or_else(|e| panic!("{w} x {d} turned {turn}, reversed {reversed}: {e}"));
+        let Blended { done, .. } = blend_run_on(
+            &body,
+            &asks,
+            &BlendOptions::default(),
+            crate::plan::Earlier::default(),
+            cx,
+        )
+        .unwrap_or_else(|e| panic!("{w} x {d} turned {turn}, reversed {reversed}: {e}"));
         done.body
     })
 }

@@ -55,6 +55,14 @@
 //! not proved, and the pair is not taken. At #21215's split corners only one pair passes,
 //! the pin's topology.
 //!
+//! **A corner of the air** (row PF9234). The two corners stand inside or outside the other two faces
+//! together: the same faces bound the body's complement, and part there alike. A step's fillet with a
+//! chamfer on its end, stopped square, and the step's floor raised: the fillet and the flat meet at
+//! the corner with the air between them, and both new corners stand on the air's side. Told from the
+//! plane faces there, as with four planes: one whose two edges off it both leave to its outer side
+//! (one may run in it, a tangent edge), and none with both to its inner side. Where no plane face
+//! tells, inside is read as the pin does.
+//!
 //! **At the mitre** (row PF4402, SolidCraft's shell of a plate whose front runs tangent into
 //! a round, with a lip ending on the tangent line). Where neither pair passes the cone test,
 //! the pin's vertex still has a place: its mitre (`construction::mitres::vertices::
@@ -189,6 +197,33 @@ impl Flat {
     }
 }
 
+/// Which side of a plane of unit normal `out` a curve is on as it leaves a point of the plane with the
+/// derivatives `d1` and `d2`: 1 over it, -1 under it, 0 in it. Told at that point alone, so that it is one
+/// answer wherever the curve ends or is split. Its direction tells it, and its bend only where the direction
+/// is in the plane: within [`TANGENT_ANGLE`], or so near that a line would leave the plane by no more
+/// than `tol` across a part of `size`. `None` where the two tell against each other and, by the
+/// curve's quadratic at that point, it is back in the plane before it has risen by `tol`. That is a local
+/// estimate: how high a general curve rises before it comes back, no two derivatives at one end bound.
+fn side_left_to(out: Vec3, [d1, d2]: [Vec3; 2], size: f64, tol: f64) -> Option<i8> {
+    let speed = d1.length();
+    if speed.is_nan() || speed <= 0.0 {
+        return None;
+    }
+    let sign = |x: f64| if x > 0.0 { 1 } else { -1 };
+    let way = d1 * (1.0 / speed);
+    let slope = out.dot(way);
+    let bend = out.dot(d2 - way * d2.dot(way)) / (speed * speed);
+    if slope.abs() <= TANGENT_ANGLE.max(tol / size) {
+        let sag = 0.5 * bend * size * size;
+        return Some(if sag.abs() > tol { sign(bend) } else { 0 });
+    }
+    // the most it rises before it turns back
+    if slope * bend < 0.0 && slope * slope <= 2.0 * bend.abs() * tol {
+        return None;
+    }
+    Some(sign(slope))
+}
+
 /// Where three planes meet, by Cramer's rule, held on each within `tol`; `None` where they
 /// share a direction.
 fn meet([p, q, r]: [Flat; 3], tol: f64) -> Option<Point3> {
@@ -319,8 +354,20 @@ impl Work<'_, '_> {
         }
         // With a curved face, inside is below every face's outward normal, as the pin's
         // `inside_surf` reads it: an edge off a round may leave on either side of its
-        // continued surface, so the edges tell nothing.
-        let side = [-1.0; 4];
+        // continued surface, so the edges tell nothing. Where the plane faces tell which side of
+        // them the corner is on, it is that side of every face, seen from the solid (module docs,
+        // "A corner of the air").
+        let mut side = [-1.0; 4];
+        if let Some(air) = self.of_air(v, &at, &edge)? {
+            for (i, s) in side.iter_mut().enumerate() {
+                // a face may be stored with the solid on either side of its normal
+                *s = if (self.solid_behind(at(i)?) == Some(false)) == air {
+                    -1.0
+                } else {
+                    1.0
+                };
+            }
+        }
         let mut found: Option<(usize, Point3, Point3)> = None;
         let mut pairs: Vec<(usize, Point3, Point3)> = Vec::new();
         for k in 0..2 {
@@ -413,6 +460,47 @@ impl Work<'_, '_> {
             picks.is_some_and(|ps| ps.certified().iter().any(|p| p.contact == Contact::Tangent))
         });
         Ok(Some(split))
+    }
+
+    /// Whether the corner `v` at `old` with a curved face is one of the air (module docs): on which side
+    /// of the solid each plane face there has the two edges off it, as they leave the corner
+    /// ([`side_left_to`]): where one ends says nothing of it. `None` where no plane face has
+    /// both on one side, or two disagree.
+    fn of_air(
+        &self,
+        v: VertexId,
+        at: &dyn Fn(usize) -> Result<FaceId, LocalError>,
+        edge: &dyn Fn(usize) -> Result<EdgeId, LocalError>,
+    ) -> Result<Option<bool>, LocalError> {
+        let size = (self.body.bounding_box()).map_or(0.0, |b| (b.max() - b.min()).length());
+        let mut told = None;
+        for i in 0..4 {
+            let f = at(i)?;
+            let was = self.body.face(f).and_then(|f| Flat::of(f.surface()));
+            let (Some(was), Some(behind)) = (was, self.solid_behind(f)) else {
+                continue;
+            };
+            let out = if behind { was.n } else { -was.n };
+            // the edges off face `i`: `i + 1` and `i + 2`
+            let mut sides = [None; 2];
+            for (side, j) in sides.iter_mut().zip([i + 1, i + 2]) {
+                let Some(leaves) = self.leaving(edge(j)?, v) else {
+                    return Ok(None);
+                };
+                *side = side_left_to(out, leaves, size, self.tol);
+            }
+            // an edge that tells no side leaves the face no vote
+            let air = match sides {
+                [Some(a), Some(b)] if a.min(b) < 0 && a.max(b) <= 0 => false,
+                [Some(a), Some(b)] if a.max(b) > 0 && a.min(b) >= 0 => true,
+                _ => continue,
+            };
+            if told.is_some_and(|t| t != air) {
+                return Ok(None);
+            }
+            told = Some(air);
+        }
+        Ok(told)
     }
 
     /// A bevel ending at an axial wall. The cylinder and the cone share
@@ -1618,6 +1706,72 @@ mod tests {
     use scx_surface::Plane;
 
     const TOL: f64 = 2e-5;
+
+    /// How the curve `c` leaves its point at `t`, towards greater parameters or, `back`, to smaller ones, as
+    /// [`Work::leaving`] reads it.
+    fn leaves(c: &Curve, t: f64, back: bool) -> [Vec3; 2] {
+        let [d1, d2] = c.jet::<2>(t, Approach::Above).d;
+        [if back { -d1 } else { d1 }, d2]
+    }
+
+    /// The circle of `radius` that leaves the origin at the parameter 0 with the slope `s` over the plane z = 0,
+    /// and bends down; `turned`, the same circle run the other way.
+    fn dome(radius: f64, s: f64, turned: bool) -> Curve {
+        let c = (1.0 - s * s).sqrt();
+        let from = Vec3::new(-s, 0.0, c);
+        let way = Vec3::new(c, 0.0, s);
+        let frame = Frame::new(
+            Point3::new(s * radius, 0.0, -c * radius),
+            if turned {
+                way.cross(from)
+            } else {
+                from.cross(way)
+            },
+            from,
+        )
+        .unwrap();
+        let circle = Circle::new(frame, Length::from_mm(radius), Sense::Forward).unwrap();
+        Curve::Circle(circle)
+    }
+
+    /// The side an edge leaves to is one answer wherever it ends, however it is split and whichever way it is
+    /// stored. t2's arc rises by 1.25e-7 before it turns down: it tells no side, trimmed at 0.1, where it ends
+    /// under the plane by more than the tolerance, or at 0.01. One that rises by more than the tolerance is
+    /// over the plane, wherever it goes after; one that leaves along the plane is on the side it bends to.
+    #[test]
+    fn an_edge_is_on_the_side_it_leaves_to_wherever_it_ends() {
+        use core::f64::consts::{FRAC_PI_2, PI};
+
+        const TOL: f64 = 1e-5;
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        for (radius, slope, ends, want) in [
+            (1.0, 0.0005, [0.1, 0.01], None),
+            (1.0, 0.01, [0.1, 0.01], Some(1)),
+            (10.0, 1.0, [1.5 * PI, FRAC_PI_2], Some(1)),
+            (10.0, 0.0, [0.1, 0.01], Some(-1)),
+            (10.0, -0.0005, [0.1, 0.01], Some(-1)),
+        ] {
+            let [whole, turned] = [false, true].map(|t| dome(radius, slope, t));
+            assert!(whole.point(0.0).to_vec().length() < 1e-12);
+            if want.is_none() {
+                assert!(whole.point(ends[0]).z < -TOL);
+            }
+            for out in [up, -up] {
+                let want = want.map(|w: i8| if out.z > 0.0 { w } else { -w });
+                for end in ends {
+                    // the piece as trimmed there, and the same stored from its far end
+                    assert!(whole.point(end).distance(turned.point(-end)) < 1e-12);
+                    let there = side_left_to(out, leaves(&whole, 0.0, false), 30.0, TOL);
+                    assert_eq!(there, want, "{radius} {slope} to {end}");
+                    let back = side_left_to(out, leaves(&turned, 0.0, true), 30.0, TOL);
+                    assert_eq!(back, want, "{radius} {slope} back from {end}");
+                }
+            }
+        }
+        // a line in the plane is on neither side
+        let line = [Vec3::new(10.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.0)];
+        assert_eq!(side_left_to(up, line, 30.0, TOL), Some(0));
+    }
 
     /// The plane z = 98, its uv the point's x and y.
     fn top() -> Surface {

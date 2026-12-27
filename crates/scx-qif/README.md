@@ -12,7 +12,9 @@ joins a model, what is required of it and what was measured, and reads each of t
 - The part's dimensions and tolerances as requirements. One that says more than the output can hold
   is left out and named.
 - The measured lengths and angles of a document, in mm and radians, each with its verdict and the
-  requirement it answers.
+  requirement it answers. Each result set keeps its own report number and plan reference.
+  The plan can be in this file or named by an instance identifier and an optional list of
+  document identifiers. The reader never fetches a plan.
 - The part of a document of any system: its bodies, built and checked by
   [scx-step](../scx-step/README.md), their persistent identifiers and its requirements. What is not
   read, or what the document leaves open, is named.

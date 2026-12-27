@@ -31,8 +31,8 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::{
-    AskSize, BlendWhy, Carried, OffsetError, Route, at_an_angle, rail_middle, rail_normal,
-    unsupported,
+    AskSize, BlendWhy, Carried, OffsetError, Route, at_an_angle, identified, rail_middle,
+    rail_normal, unsupported,
 };
 use crate::margin::outward_sign;
 use crate::round_left::Left;
@@ -140,8 +140,7 @@ pub(super) fn picked(
                         group.push((n, other));
                     }
                 } else if !matches!(face.surface(), Surface::Plane(_))
-                    && let Recognised::Found(chain) =
-                        scx_local::blend::identify(body, n, cx).map_err(OffsetError::Local)?
+                    && let Recognised::Found(chain) = identified(body, n, cx)?
                     && !chain
                         .faces()
                         .iter()
@@ -248,7 +247,7 @@ fn round(
         read.insert(f, None);
         return Ok(None);
     }
-    let chain = match scx_local::blend::identify(body, f, cx).map_err(OffsetError::Local)? {
+    let chain = match identified(body, f, cx)? {
         Recognised::Found(chain) => chain,
         Recognised::NotRecognised { .. } => {
             read.insert(f, None);

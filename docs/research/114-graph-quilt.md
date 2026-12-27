@@ -276,6 +276,147 @@ bound fitted gap error by 0.000228 mm. Rational integration gave
 one volume per file, with 1,024 positive-Jacobian tetrahedra each. The
 largest residual across 122,412 cap samples was below 0.000135 mm.
 
+## From spline supports to a portable field
+
+`scx_hybrid::quilt::graph_between_caps` takes two full model-space
+surfaces and a height axis. It builds a closed sign field using only
+coordinates, constants, arithmetic, min and max. The new graph carries
+both heights and all four sides. It needs no external body, registry,
+meshing or inverse surface solve at evaluation time.
+
+For each transverse direction let n be the number of spans. A clamped
+uniform quadratic with simple interior knots has Greville fractions
+0, 1/(2n), 3/(2n), …, (2n−1)/(2n), 1. Linear reproduction gives an
+affine projection if each transverse control coordinate is the affine
+image of its fraction, independent of the other index. Check the knots
+and the transverse residuals by exact cross multiplication with `Expansion`.
+Transpose parameter order if needed. Require strictly increasing, separable
+coordinates, common dimensions and identical footprint endpoints on both
+nonrational nets. These conditions give each cap its own one-to-one
+projection onto the same rectangle.
+
+Repeated halving of a 12.7 mm interval rounds interior coordinates. For
+each direction allow one spacing below max(|a|, |b|) per halving level
+ceil(log₂(2n)), always less than half a sample step. Uneven refinement
+remains unsupported. For each cap, let δ be the maximum actual coordinate
+drift and D the largest absolute difference of adjacent height controls
+in that direction. The displacement between corresponding points of
+the stored and affine projections is at most δ by convexity. On the
+affine grid the degree-two derivative coefficients have magnitude at
+most 2nD/(b−a), including the clamped ends. Hence the height error at a
+fixed physical point is bounded by the sum of 2nδD/(b−a) over both
+directions. We measure 2nδ directly and round the bound outward.
+
+On the affine grid the fitted gap is a convex combination of control
+gaps. Require its smallest coefficient to exceed the sum of both
+caps' error bounds. The larger error, `CapField::height_error`, bounds
+the change in the scalar field since max preserves this bound. Serialize
+it separately if needed. SCFG stores only the graph.
+
+Set tᵢ = clamp(n(x−a)/(b−a)−i, 0, 1) on the physical interval [a,b].
+Write Lᵢ = (1−tᵢ)², Mᵢ = 2tᵢ(1−tᵢ) and Rᵢ = tᵢ². The Bernstein control
+at a simple interior join averages adjacent middle controls. Its weight
+is min(Rᵢ, Lᵢ₊₁). On each incident span the other argument is 1, and
+outside both spans one argument is zero. Add half the join weight to
+each incident M. Use L₀ and the last R for the endpoints. Take tensor
+products by summing rows, sharing both basis vectors between caps.
+The final max combines the four rectangle inequalities, z−top and
+bottom−z. Clamping extends the heights beyond the footprint, where
+at least one side inequality already excludes the point.
+
+For exact affine grids this reconstructs the **stored fits** in real arithmetic. Floating
+evaluation can round near a zero. Neither a distance metric nor a
+unique derivative at a branch tie follows from this expression. A
+support alone omits all trims. The STEP example knows that its caps
+are full and its walls are prescribed. If import promotes the planar
+base it checks the plane and represents it on the other cap's grid.
+Do not use face supports to infer membership of an arbitrary solid.
+
+### Reproduce the independent sign checks
+
+From the workspace run the example with each of these argument lists
+after `cargo run -p scx-hybrid --example quilt_solid --`. Use fresh
+paths for the outputs.
+
+```text
+--scfg solid.scfg solid.step z
+--scfg layer.scfg layer.step z --layer
+--scfg thin.scfg thin.step z --layer 0.25
+--scfg taper.scfg taper.step z --taper
+```
+
+Run `python crates/scx-hybrid/examples/verify_fields.py . --gmsh` in
+the workspace if the outputs are there, or replace the dot by their
+directory. The independent scalar reader also works without Gmsh.
+Before sharing weights each 18 × 18 pair emitted 2,420 nodes and
+21,769 bytes at a cost of 3,153 units, one initial check plus one per
+knot, control and node.
+There were 7,168 matching signs across these four solids with Gmsh
+5.0.0 and Open CASCADE, including both sides of each cap and wall
+at 0.001 mm coordinate offsets from the ideal equations. The smallest
+sampled absolute scalar exceeded 0.00078. These are sample checks only.
+The Rust comparison with direct surface evaluation uses a separate
+3 × 2 span fixture with unequal domains and checks 7,650 values.
+
+## Shared weights and the GPU preview limit
+
+The row graph above exceeded the GPU preview compiler's 2,048-node
+limit. The compiler returned `Limit` for the 0.75 mm layer. Repeated
+control heights allow a smaller representation without quantizing a
+coefficient. Group cells by the pair of binary64 bit patterns (top,
+bottom). Sum their tensor weights once, then multiply that sum by
+each of the two coefficients. Assign groups in first occurrence order.
+Matching only the top would lose detail on an asymmetric bottom.
+
+For C cells, R rows and G distinct pairs the grouped heights take C
+basis products, C−G additions and 6G−2 nodes for both weighted sums,
+including constants. Row evaluation takes 6C+2R−2 nodes. Keep the
+row path whenever it is no larger. The lookup costs one work unit per
+cell regardless of the path, with O(C log(G+1)) time for the ordered
+map and O(C) memory. The two forms agree in real arithmetic.
+Reassociation can change rounded values.
+
+Intervals can also get wider where the heights of a cap have both
+signs, because the grouped sum no longer cancels within a row. On
+18 × 18 controls and 2,000 boxes at each of five sizes, the interval
+width of smooth shapes of both signs increased by up to 0.4 % on
+average over a size and by at most 19 % on one box. For waves of
+both signs the increases were 5.8 % and 66 %, for a checkerboard of
++1 and −1 27 % and 96 %. Heights of one sign showed no increase.
+These are the largest increases in the sample and bound nothing: other
+heights or boxes can widen more.
+
+Counted apart, the boxes whose sign was proved fell, at the size that
+lost most, from 468 to 465 for the smooth shapes, from 488 to 453 for
+the waves and from 633 to 530 for the checkerboard. The intervals still
+hold the true value, so a sign is proved less often but never wrongly.
+Smaller boxes can recover a sign, not at a zero or within the height
+error.
+
+| Z example | Pairs | Nodes | SCFG bytes | Build work | Largest sampled GPU absolute difference |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| solid | 170 | 1,938 | 17,431 | 2,995 | 4.64e−7 |
+| layer | 171 | 1,943 | 17,476 | 3,000 | 4.64e−7 |
+| thin | 171 | 1,943 | 17,476 | 3,000 | 5.68e−7 |
+| taper | 170 | 1,938 | 17,431 | 2,995 | 5.68e−7 |
+
+For each of the four files generated above the STEP bytes stayed
+identical. Gmsh membership matched the new graphs on all 7,168 probes.
+An RTX 4090 with driver 621.01, Vulkan and wgpu-py 0.33.0 also gave the
+expected signs on all of them. The last column rounds up the largest
+difference from the independent binary64 graph reader at the actual
+binary32 inputs. The GPU result is a preview. These finite checks
+neither certify a neighbourhood of a zero nor imply a speedup.
+
+Build the preview example and give the optional Python check its path
+and the directory of the four graphs. Run from the workspace root.
+Adjust the path for the target directory and platform.
+
+```text
+cargo build -p scx-field-gpu --example preview
+python crates/scx-hybrid/examples/verify_preview.py target/debug/examples/preview .
+```
+
 ## Limits
 
 General closed level sets still require chart selection, trim and seam

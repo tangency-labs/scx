@@ -36,6 +36,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_planar::{Region, RegionBooleanError, Segment};
 
+use super::walls::crossing::{Asks, Swept, clear};
 use super::walls::{self, SweepFaces};
 use super::{PathFrame, Placement, Shape, placements};
 use crate::Made;
@@ -53,6 +54,31 @@ pub(super) fn plain(
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
     halves(profile, joins, plane, path, false, cx)
+}
+
+/// The plain sweep along `path`, one with a corner or closed, its runs cut at their corners
+/// (`cut`) or its walls in one piece. Two pieces found to meet are one volume of the union of
+/// the runs between their corners (issue 638); most paths have none. An error is no such finding
+/// and ends the sweep. `asks` is one allowance for all that is asked of the pieces that come back
+/// to each other, over every run and both ways of building.
+pub(super) fn legs(
+    profile: &Region,
+    joins: &[Vec<bool>],
+    plane: &Frame,
+    (path, cut): (&Path, bool),
+    asks: &mut Asks<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SweepFaces>, MakeError> {
+    let swept = if cut {
+        super::cornered::plain(profile, joins, plane, path, asks, cx)?
+    } else {
+        let made = walls::build(profile, joins, plane, path, *cx.doc)?;
+        clear(made, profile, plane, path, asks, cx)?
+    };
+    match swept {
+        Swept::Made(made) => Ok(made),
+        Swept::Meet(met) => super::cornered::parted(profile, joins, plane, path, met, asks, cx),
+    }
 }
 
 /// [`plain`] past its bent and cornered routes: the walls in one piece, or (a smooth open path
@@ -87,13 +113,15 @@ fn halves(
         // are strict
         return super::bent::plain(profile, joins, plane, path, closed, cx);
     }
-    if super::cornered::takes_region(profile, plane, path, res)? {
-        return super::cornered::plain(profile, joins, plane, path, cx);
+    let cut = super::cornered::takes_region(profile, plane, path, res)?;
+    if cut || closed || path.corners().next().is_some() {
+        let mut budget = cx.budget();
+        let mut asks = Asks::new(&mut budget);
+        let made = legs(profile, joins, plane, (path, cut), &mut asks, cx);
+        cx.scratch.note_charged(budget.used().min(budget.limit()));
+        return made;
     }
     let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
-    if path.is_closed(res) || path.corners().next().is_some() {
-        return walls::build(profile, joins, plane, path, doc);
-    }
     if pieces.len() < 2 {
         if half {
             sections_apart(profile, plane, path, res.zone().mm())?.map_err(MakeError::Refused)?;

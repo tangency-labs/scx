@@ -1140,6 +1140,8 @@ pub(crate) fn whole(
         done,
         mut made,
         corners,
+        // told by the step the blend is one of, on the body given
+        ends: _,
     } = blended;
     let Done {
         mut body,

@@ -46,7 +46,7 @@ use scx_surface::{
 };
 
 use crate::ball_ring::{
-    Ring, SeamAtPlane, on_edge, passes_by, seam_at_plane, seam_dip, seam_surface,
+    Ring, SeamAtPlane, on_edge, passes_by, seam_at_plane, seam_dip, seam_past_rim, seam_surface,
 };
 use crate::clear::Clear;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
@@ -781,7 +781,7 @@ impl Sampling {
     }
 
     /// Keeps that the result owes `owed` for a search between these faces.
-    fn owe_on(&mut self, owed: Owed, faces: Vec<(Side, FaceId)>) {
+    pub(crate) fn owe_on(&mut self, owed: Owed, faces: Vec<(Side, FaceId)>) {
         let what = Rests::Search(owed);
         let taken = Taken { what, faces };
         if !self.taken.contains(&taken) {
@@ -2896,6 +2896,23 @@ fn vertex_on_edge(
     else {
         return Ok(None);
     };
+    // PF7694: a pole on the arc its ball cuts within the reach beside the edge is on the edge, which
+    // stands for that arc ([`crate::faceface::dip_closed`]), whatever the edge's other face says.
+    // perf: a read of the vertex's faces per vertex on an edge; two closed forms only for a pole.
+    let zone = ops.a.resolution().zone().mm();
+    if let (Some((k, at)), EdgeShape::Curve { curve, .. }) = (pole_of(ops.of(side), v), ed.shape())
+        && ed.fins().any(|fin| {
+            let wall = ops.of(side.other()).face(fin.face).map(Face::surface);
+            let Some(Surface::Plane(p)) = wall else {
+                return false;
+            };
+            Ring::on_plane(k, p, reach, zone).is_some_and(|ring| {
+                ring.ends_at(p, (curve, fin.sense), reach) && ring.holds(at, reach)
+            })
+        })
+    {
+        return Ok(Some((foot, reach)));
+    }
     // PF2882: a sphere's pole apart from a face the edge lies on is apart from the edge.
     for fin in ed.fins() {
         if let Some(g) = ops.of(side.other()).face(fin.face)
@@ -3363,8 +3380,10 @@ fn clear_of(
     if p.distance(at) > reach {
         return Ok(Some(false));
     }
-    if let (Surface::Sphere(k), Surface::Sphere(s)) = (k, other.surface())
-        && Ring::of(k, s, reach, ops.a.resolution().zone().mm())
+    // PF7694: a pole inside the cap a ball sinks through a plane, away from the rim, as inside the lens
+    // of two balls: however shallow, the two meet on their circle alone.
+    if let Surface::Sphere(k) = k
+        && Ring::with(k, other.surface(), reach, ops.a.resolution().zone().mm())
             .is_some_and(|ring| ring.clear_of(p, reach))
     {
         return Ok(Some(true));
@@ -4918,9 +4937,13 @@ fn on_face(
                 Some(Surface::Nurbs(_)) => net_turned(ops, side, ed, promotes, budget, stop)?,
                 k => k.map(|k| (k.clone(), 0.0)),
             }
-            .and_then(|(k, off)| seam_at_plane((&k, off), c, (p, gap), *t, reach))
+            .and_then(|(k, off)| seam_at_plane((&k, off), c, (p, gap), *t, (reach, zone)))
             .map(|met| (c, met))
         }
+        // PF7694: the touch may be past the face's rim, with a crossing still in the face.
+        (Curve::Circle(c), Surface::Plane(p), []) => seam_surface(ops.of(side), ed)
+            .and_then(|k| seam_past_rim(k, (c, *interval), (p, gap), (reach, zone)))
+            .map(|met| (c, met)),
         _ => None,
     };
     if let Some((c, met)) = met {

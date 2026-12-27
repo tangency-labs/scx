@@ -1397,7 +1397,8 @@ fn verdict(c: &Call, l: &Land) -> Verdict {
 }
 
 /// The calls with no truth that the pin refuses and scx builds proved: `(case, call, volume)`,
-/// scx's volume under Prove with nothing Sampled. A Sampled build of one is judged by it, in the
+/// scx's volume under Prove with nothing Sampled, or the exact one where the entry says so. A Sampled
+/// build of one is judged by it, in the
 /// place of the pin's. That is a comparison with Prove only: no truth and no pin volume stands
 /// behind it, so `sampled` on such a line says that the two modes agree, not that either is right.
 const PROVED_VOLUMES: &[(&str, usize, f64)] = &[
@@ -1416,6 +1417,15 @@ const PROVED_VOLUMES: &[(&str, usize, f64)] = &[
         3,
         49_713.282_476,
     ),
+    // Exact, not Prove's: the pin test open_sloped_boss_end_refusals_name_the_interior_peak_that_fits,
+    // a boss of radius 3 under a top sloped by 30 degrees, a slot beside it. The rail of these radii
+    // stays short of the slot's wall, and the round ends on the ball's section at the crest. The pin
+    // refuses them as too large. The volume is the solid's closed form less the ball's own sections,
+    // integrated over the picked part of the rim: Prove's is within 5e-7 mm3 of it, Sample's 1.6e-5
+    ("pt-30766d488d4148e4", 0, 206.062_638),
+    ("pt-9f5de007e06e2541", 0, 200.802_625),
+    ("pt-3af10bc29d5fecdf", 0, 206.351_087),
+    ("pt-4637a29d1934c95a", 0, 200.964_015),
 ];
 
 /// Named open sheets whose area is compared with the one recorded under Prove, in the place of the

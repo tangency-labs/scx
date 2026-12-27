@@ -13,7 +13,8 @@ use scx_step::pmi::{
     AffectedPlane, Allowed, AngleSide, Applies, Bound, Cell, Compartment, Datum, DatumModifier,
     DatumRef, Dimension, DimensionModifier, Format, Formats, General, Item, Limit, Limits,
     Location, Material, Measured, Note, NoteOn, On, PerUnit, Pmi, Principle, Projection, Qualifier,
-    Range, Record, Size, Standard, Tolerance, ToleranceKind, ToleranceModifier, Unit, Zone,
+    Range, Record, Runout, RunoutReference, Size, Standard, Tolerance, ToleranceKind,
+    ToleranceModifier, Unit, Zone, ZoneDirection, ZoneWithDatum,
 };
 use scx_step::write::{Body, Part, WriteOptions, write};
 
@@ -250,7 +251,21 @@ pub fn product_data() -> Result<String, String> {
                 non_uniform: true,
                 projected: vec![Projection {
                     length_mm: 5.0,
+                    offset_mm: Some(-1.5),
                     from: of(&faces, 2),
+                }],
+                zone_with_datum: Some(ZoneWithDatum {
+                    direction: ZoneDirection::OrientedAngular(0.5),
+                    datums: vec![to("B", None)],
+                }),
+                runout: vec![Runout {
+                    angle_rad: 0.25,
+                    reference: Some(RunoutReference {
+                        name: "from".to_owned(),
+                        description: None,
+                        relating: of(&faces, 3),
+                        related: of(&faces, 4),
+                    }),
                 }],
                 affected_planes: vec![AffectedPlane::Plane(frame)],
                 modifiers: vec![ToleranceModifier::EachRadialElement],

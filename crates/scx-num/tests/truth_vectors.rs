@@ -1175,6 +1175,12 @@ fn orthonormal_frame_is_the_nearest_orthonormal_pair() {
         }
     }
     assert!(math::orthonormal_frame(Vec3::ZERO, Vec3::X).is_err());
+    // A coordinate that is not finite is refused, in the first vector and in the second.
+    for bad in [f64::NAN, f64::INFINITY] {
+        let bad = Vec3::new(bad, 0.0, 0.0);
+        assert!(math::orthonormal_frame(bad, Vec3::Y).is_err());
+        assert!(math::orthonormal_frame(Vec3::X, bad).is_err());
+    }
 }
 
 // ------------------------------------------------------------------------------------------

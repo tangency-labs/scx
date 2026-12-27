@@ -2927,7 +2927,13 @@ mod tests {
             let (stop, mut outer) = (Stop::new(), Budget::new(u64::MAX));
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let made = cx.metered(&mut outer, |cx| {
-                crate::insert::blend_clean(b, asks, &BlendOptions::default(), cx)
+                crate::insert::blend_clean(
+                    b,
+                    asks,
+                    &BlendOptions::default(),
+                    crate::plan::Earlier::default(),
+                    cx,
+                )
             });
             let work = made.unwrap().done.report.work;
             (work, outer.used(), scratch.unreported())
@@ -2956,7 +2962,13 @@ mod tests {
             let made = cx.metered(&mut outer, |cx| {
                 crate::insert::after_spending(spent, cx, |cx| {
                     let opts = BlendOptions::default();
-                    let made = crate::insert::blend_whole(&b, &asks, &opts, cx);
+                    let made = crate::insert::blend_whole(
+                        &b,
+                        &asks,
+                        &opts,
+                        crate::plan::Earlier::default(),
+                        cx,
+                    );
                     if builds {
                         made
                     } else {

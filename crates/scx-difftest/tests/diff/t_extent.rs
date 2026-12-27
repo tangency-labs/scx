@@ -1357,6 +1357,7 @@ diff!(
 diff!(
     pe_add_interval,
     recorded,
+    pin_defect = crate::pin_defects::pe_add_interval,
     |a: V, f: bool, x: f64, y: f64, fw: bool| {
         let mut e = m::pe(a, f);
         (e.add_interval(x, y, fw), e)

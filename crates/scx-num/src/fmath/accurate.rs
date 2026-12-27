@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The accurate phase of every `fmath` function: the value recomputed in [`Big`] at 128
 //! bits, then 512 ([`ziv`]), when the double-double result's rounding test fails, and
-//! the exact checks that decide the cases no precision can (`hypot` and `cbrt` midpoints,
-//! `powf`'s exact powers). Each function is `#[cold]`: it runs for about one input in
+//! the exact checks that decide the cases no precision can (`powf`'s exact powers, the
+//! midpoints of `unit2`; `exact_root` has those of `hypot` and `cbrt`). Each function is `#[cold]`: it runs for about one input in
 //! 10^3 to 10^4 (`docs/research/70-fmath-correct-rounding.md`).
 //!
 //! The formulas are chosen so nothing cancels badly: `e^z = 2^k (1 + t)` with `t` from the
@@ -18,7 +18,8 @@ use super::dd;
 use super::tables::{INV_LN2, LN2_BIG, LN10_BIG, PIO2_BIG, TWO_OVER_PI_BITS};
 
 /// The error constant of every accurate value: within `2^(C - 1 - 64p)` relative of the
-/// true one, `2^47` units of the last place. The largest budget below is under `2^16`.
+/// true one, `2^47` units of the last place. The largest budget that the proofs give is
+/// `2^34`, for the product of up to `2^31` factors in [`powi`].
 const C: i64 = 48;
 
 pub(super) fn one(p: usize) -> Big {
@@ -75,14 +76,22 @@ pub(super) fn expm1(z: Big, p: usize) -> Big {
     }
 }
 
-/// `e^x`, correctly rounded, for finite `x`.
+/// `e^z`, for `|z| < 2^20`.
+pub(super) fn exp_big(z: Big, p: usize) -> Big {
+    let (k, t) = exp_parts(z, p);
+    t.add(one(p)).mul_pow2(k)
+}
+
+/// `e^x`, correctly rounded, for `|x| <= 2^20`.
 #[cold]
 #[inline(never)]
 pub(super) fn exp(x: f64) -> f64 {
-    ziv(C, |p| {
-        let (k, t) = exp_parts(Big::from_f64(x, p), p);
-        t.add(one(p)).mul_pow2(k)
-    })
+    ziv(C, |p| exp_at(x, p))
+}
+
+/// The value of [`exp`] at `p` limbs.
+fn exp_at(x: f64, p: usize) -> Big {
+    exp_big(Big::from_f64(x, p), p)
 }
 
 /// `2^x`, correctly rounded, for `x` in `[-1100, 1100]`.
@@ -96,44 +105,60 @@ pub(super) fn exp2(x: f64) -> f64 {
     }
     // x - k is exact.
     let f = x - k;
-    ziv(C, |p| {
-        let z = Big::from_f64(f, p).mul(Big::constant(&LN2_BIG, p));
-        let (j, t) = exp_parts(z, p);
-        t.add(one(p)).mul_pow2(k as i64 + j)
-    })
+    let n = k as i64;
+    ziv(C, |p| exp2_at(f, n, p))
 }
 
-/// `sinh x`, correctly rounded, for finite `x`: `E (E + 2) / (2 (E + 1))`.
+/// The value of `2^(n + f)` at `p` limbs, for `|f| <= 1/2`.
+fn exp2_at(f: f64, n: i64, p: usize) -> Big {
+    let z = Big::from_f64(f, p).mul(Big::constant(&LN2_BIG, p));
+    exp_big(z, p).mul_pow2(n)
+}
+
+/// `sinh x`, correctly rounded, for `|x| <= 2^20`: `E (E + 2) / (2 (E + 1))` with `E = e^|x| - 1`.
 #[cold]
 #[inline(never)]
 pub(super) fn sinh(x: f64) -> f64 {
-    let r = ziv(C, |p| {
-        let e = expm1(Big::from_f64(x.abs(), p), p);
-        let two = Big::from_u64(2, p);
-        e.mul(e.add(two)).div(e.add(one(p)).mul_pow2(1))
-    });
+    let a = x.abs();
+    let r = ziv(C, |p| sinh_at(a, p));
     if x < 0.0 { -r } else { r }
 }
 
-/// `cosh x`, correctly rounded, for finite `x`: `1 + E^2 / (2 (E + 1))`.
+/// The value of [`sinh`] at `p` limbs, for `a >= 0`.
+fn sinh_at(a: f64, p: usize) -> Big {
+    let e = expm1(Big::from_f64(a, p), p);
+    let two = Big::from_u64(2, p);
+    e.mul(e.add(two)).div(e.add(one(p)).mul_pow2(1))
+}
+
+/// `cosh x`, correctly rounded, for `|x| <= 2^20`: `1 + E^2 / (2 (E + 1))` with `E = e^|x| - 1`.
 #[cold]
 #[inline(never)]
 pub(super) fn cosh(x: f64) -> f64 {
-    ziv(C, |p| {
-        let e = expm1(Big::from_f64(x.abs(), p), p);
-        one(p).add(e.mul(e).div(e.add(one(p)).mul_pow2(1)))
-    })
+    let a = x.abs();
+    ziv(C, |p| cosh_at(a, p))
 }
 
-/// `tanh x`, correctly rounded, for finite `x`: `F / (F + 2)` with `F = e^(2|x|) - 1`.
+/// The value of [`cosh`] at `p` limbs, for `a >= 0`.
+fn cosh_at(a: f64, p: usize) -> Big {
+    let e = expm1(Big::from_f64(a, p), p);
+    one(p).add(e.mul(e).div(e.add(one(p)).mul_pow2(1)))
+}
+
+/// `tanh x`, correctly rounded, for `|x| <= 2^19`: `F / (F + 2)` with `F = e^(2|x|) - 1`.
 #[cold]
 #[inline(never)]
 pub(super) fn tanh(x: f64) -> f64 {
-    let r = ziv(C, |p| {
-        let f = expm1(Big::from_f64(2.0 * x.abs(), p), p);
-        f.div(f.add(Big::from_u64(2, p)))
-    });
+    let a = x.abs();
+    let twice = a + a;
+    let r = ziv(C, |p| tanh_at(twice, p));
     if x < 0.0 { -r } else { r }
+}
+
+/// The value of `tanh(twice / 2)` at `p` limbs, for `twice >= 0`.
+fn tanh_at(twice: f64, p: usize) -> Big {
+    let f = expm1(Big::from_f64(twice, p), p);
+    f.div(f.add(Big::from_u64(2, p)))
 }
 
 /// `ln x = e ln 2 + ln m` for a finite positive `x`, as `(e, ln m)`, with `m` in
@@ -204,18 +229,27 @@ fn ln_of(v: Big, p: usize) -> Big {
     ln2_times(k, p).add(ln_big(c, p)).add(rest)
 }
 
-/// `e^x - 1`, correctly rounded, for a finite nonzero `x`.
+/// `e^x - 1`, correctly rounded, for a nonzero `x` with `|x| <= 2^20`.
 #[cold]
 #[inline(never)]
 pub(super) fn exp_m1(x: f64) -> f64 {
-    ziv(C, |p| expm1(Big::from_f64(x, p), p))
+    ziv(C, |p| exp_m1_at(x, p))
+}
+
+/// The value of [`exp_m1`] at `p` limbs.
+fn exp_m1_at(x: f64, p: usize) -> Big {
+    expm1(Big::from_f64(x, p), p)
 }
 
 /// `ln(1 + x)`, correctly rounded, for a finite nonzero `x > -1`.
 #[cold]
 #[inline(never)]
 pub(super) fn ln_1p(x: f64) -> f64 {
-    ziv(C, |p| ln1p_big(Big::from_f64(x, p), p))
+    ziv(C, |p| ln_1p_big(x, p))
+}
+
+fn ln_1p_big(x: f64, p: usize) -> Big {
+    ln1p_big(Big::from_f64(x, p), p)
 }
 
 /// `ln x / ln base`, correctly rounded, for finite positive `x` and `base`, neither of them 1.
@@ -226,7 +260,11 @@ pub(super) fn ln_1p(x: f64) -> f64 {
 #[cold]
 #[inline(never)]
 pub(super) fn log(x: f64, base: f64) -> f64 {
-    ziv(C, |p| ln_big(x, p).div(ln_big(base, p)))
+    ziv(C, |p| log_big(x, base, p))
+}
+
+fn log_big(x: f64, base: f64, p: usize) -> Big {
+    ln_big(x, p).div(ln_big(base, p))
 }
 
 /// `asinh x`, correctly rounded, for a finite nonzero `x`:
@@ -234,13 +272,16 @@ pub(super) fn log(x: f64, base: f64) -> f64 {
 #[cold]
 #[inline(never)]
 pub(super) fn asinh(x: f64) -> f64 {
-    let r = ziv(C, |p| {
-        let a = Big::from_f64(x.abs(), p);
-        let a2 = a.mul(a);
-        let root = a2.add(one(p)).sqrt();
-        ln1p_big(a.add(a2.div(root.add(one(p)))), p)
-    });
+    let r = ziv(C, |p| asinh_big(x, p));
     if x < 0.0 { -r } else { r }
+}
+
+/// `asinh |x|`.
+fn asinh_big(x: f64, p: usize) -> Big {
+    let a = Big::from_f64(x.abs(), p);
+    let a2 = a.mul(a);
+    let root = a2.add(one(p)).sqrt();
+    ln1p_big(a.add(a2.div(root.add(one(p)))), p)
 }
 
 /// `acosh x`, correctly rounded, for a finite `x > 1`: `ln(1 + d + sqrt(d (x + 1)))`,
@@ -248,147 +289,140 @@ pub(super) fn asinh(x: f64) -> f64 {
 #[cold]
 #[inline(never)]
 pub(super) fn acosh(x: f64) -> f64 {
-    ziv(C, |p| {
-        let x = Big::from_f64(x, p);
-        let d = x.sub(one(p));
-        ln1p_big(d.add(d.mul(x.add(one(p))).sqrt()), p)
-    })
+    ziv(C, |p| acosh_big(x, p))
+}
+
+fn acosh_big(x: f64, p: usize) -> Big {
+    let x = Big::from_f64(x, p);
+    let d = x.sub(one(p));
+    ln1p_big(d.add(d.mul(x.add(one(p))).sqrt()), p)
 }
 
 /// `atanh x`, correctly rounded, for `0 < |x| < 1`: `ln(1 + 2a / (1 - a)) / 2`, `a = |x|`.
 #[cold]
 #[inline(never)]
 pub(super) fn atanh(x: f64) -> f64 {
-    let r = ziv(C, |p| {
-        let a = Big::from_f64(x.abs(), p);
-        ln1p_big(a.mul_pow2(1).div(one(p).sub(a)), p).mul_pow2(-1)
-    });
+    let r = ziv(C, |p| atanh_big(x, p));
     if x < 0.0 { -r } else { r }
+}
+
+/// `atanh |x|`.
+fn atanh_big(x: f64, p: usize) -> Big {
+    let a = Big::from_f64(x.abs(), p);
+    ln1p_big(a.mul_pow2(1).div(one(p).sub(a)), p).mul_pow2(-1)
 }
 
 /// `log2 x`, correctly rounded, for a finite positive `x`.
 #[cold]
 #[inline(never)]
 pub(super) fn log2(x: f64) -> f64 {
-    ziv(C, |p| {
-        let (e, lm) = ln_parts(x, p);
-        Big::from_i64(e, p).add(lm.div(Big::constant(&LN2_BIG, p)))
-    })
+    ziv(C, |p| log2_big(x, p))
+}
+
+fn log2_big(x: f64, p: usize) -> Big {
+    let (e, lm) = ln_parts(x, p);
+    Big::from_i64(e, p).add(lm.div(Big::constant(&LN2_BIG, p)))
 }
 
 /// `log10 x`, correctly rounded, for a finite positive `x`.
 #[cold]
 #[inline(never)]
 pub(super) fn log10(x: f64) -> f64 {
-    ziv(C, |p| ln_big(x, p).div(Big::constant(&LN10_BIG, p)))
+    ziv(C, |p| log10_big(x, p))
 }
 
-/// Bits `b_(i-63) .. b_i` of `2/pi = 0.b_1 b_2 ...` as one word (`b_i` lowest), the bits
-/// before `b_i0` cleared.
-fn two_over_pi_chunk(i: i64, i0: i64) -> u64 {
-    let start = i - 63;
-    let pos = start - 1;
-    let (w, off) = (pos.div_euclid(64), pos.rem_euclid(64) as u32);
-    let word = |k: i64| -> u64 {
-        if k < 0 {
-            0
-        } else {
-            dd::at(&TWO_OVER_PI_BITS, k as usize)
-        }
-    };
-    let mut c = if off == 0 {
-        word(w)
-    } else {
-        (word(w) << off) | (word(w + 1) >> (64 - off))
-    };
-    if start < i0 {
-        let drop = i0 - start;
-        c = if drop >= 64 {
-            0
-        } else {
-            c & (u64::MAX >> drop)
-        };
+fn log10_big(x: f64, p: usize) -> Big {
+    ln_big(x, p).div(Big::constant(&LN10_BIG, p))
+}
+
+/// The words of the product in [`reduce`]: `p + 3` of them, for up to 8 limbs.
+const WORDS: usize = 11;
+
+/// Word `i` of `s`, zero past its end.
+#[inline]
+fn limb(s: &[u64], i: usize) -> u64 {
+    s.get(i).copied().unwrap_or(0)
+}
+
+/// Word `i` of `s` becomes `w`. Past the end of `s` nothing changes.
+#[inline]
+fn put(s: &mut [u64], i: usize, w: u64) {
+    if let Some(x) = s.get_mut(i) {
+        *x = w;
     }
-    c
+}
+
+/// Word `i` of 128 zero bits and then the bits of `2/pi = 0.b_1 b_2 ...`.
+fn two_over_pi_word(i: usize) -> u64 {
+    if i < 2 {
+        0
+    } else {
+        limb(&TWO_OVER_PI_BITS, i - 2)
+    }
+}
+
+/// The 64 bits of `2/pi` up to `b_(k - 64)`, that bit lowest. The bits before `b_1` are zeros.
+fn two_over_pi_chunk(k: usize) -> u64 {
+    let (w, off) = (k / 64, k % 64);
+    (two_over_pi_word(w) << off) + ((two_over_pi_word(w + 1) >> 1) >> (63 - off))
+}
+
+/// `mant W` modulo `2^(64 n)` as `n` words, the highest first, where `W` has the bits of `2/pi`
+/// up to `b_(first + 64 n - 128)`.
+fn times_two_over_pi(mant: u64, first: usize, n: usize) -> [u64; WORDS] {
+    let mut r = [0u64; WORDS];
+    let mut carry = 0;
+    let mut i = n;
+    while i > 0 {
+        i -= 1;
+        let word = two_over_pi_chunk(first + 64 * i);
+        let wide = u128::from(mant) * u128::from(word) + carry;
+        put(&mut r, i, (wide % 0x1_0000_0000_0000_0000) as u64);
+        carry = wide >> 64;
+    }
+    r
+}
+
+/// The number in the first `n` words of `r` is taken from `2^(64 n)`. It must not be zero.
+fn complement(r: &mut [u64; WORDS], n: usize) {
+    let mut carry = 1;
+    let mut i = n;
+    while i > 0 {
+        i -= 1;
+        let wide = 0xffff_ffff_ffff_ffff - u128::from(limb(r, i)) + carry;
+        put(r, i, (wide % 0x1_0000_0000_0000_0000) as u64);
+        carry = wide >> 64;
+    }
 }
 
 /// `(n mod 4, y)` with `a = n pi/2 + y`, `|y| <= pi/4`, for a finite `a >= 0`.
 ///
-/// Payne-Hanek, exactly: `a = mant 2^q` with `mant` an integer, and the bits `b_i` of
-/// `2/pi` with `i < q - 1` only add multiples of 4 to `a 2/pi`, so the window starts there
-/// and runs to `F = 64p + 80` bits past the binary point (the tail is below `2^-F`). No
-/// double lies within `2^-62` of a multiple of `pi/2` (`docs/research/70`), so `y` keeps
-/// `64p + 17` bits.
+/// Payne-Hanek, exactly: `a = mant 2^(j - 53)` with `mant` and `j` whole numbers. With the bits
+/// of `2/pi` up to `b_(j + F)`, for `F = 64p + 80`, the product has `53 + F = 64 (p + 2) + 5`
+/// bits after the point, and the bits that are left out add less than `2^-F`. The first of
+/// `p + 3` words has the first 5 bits of the fraction, below the count of quarter turns. The
+/// words above it only add multiples of 4 to that count. No double lies within `2^-62` of a
+/// multiple of `pi/2` (`docs/research/70`), so `y` keeps `64p + 17` bits.
 pub(super) fn reduce(a: f64, p: usize) -> (u32, Big) {
     if a < 0.78 {
         return (0, Big::from_f64(a, p));
     }
     let bits = a.to_bits();
-    let mant = (bits & 0x000f_ffff_ffff_ffff) | (1 << 52);
-    let q = ((bits >> 52) as i64) - 1075;
-    let f_bits = 64 * p as i64 + 80;
-    let i_end = q + 53 + f_bits;
-    let i0 = (q - 1).max(1);
-    let len = i_end - i0 + 1;
-    let nl = len.div_euclid(64) as usize + 1;
-    // W = sum b_i 2^(i_end - i), little-endian, then P = mant W.
-    let mut prod = [0u64; 16];
-    let mut carry = 0u128;
-    for (j, s) in prod.iter_mut().take(nl + 1).enumerate() {
-        let w = if j < nl {
-            two_over_pi_chunk(i_end - 64 * j as i64, i0)
-        } else {
-            0
-        };
-        let t = u128::from(w) * u128::from(mant) + carry;
-        *s = t as u64;
-        carry = t >> 64;
+    let mant = bits % 0x10_0000_0000_0000 + 0x10_0000_0000_0000;
+    // The exponent field is j + 1022, and the first word ends 48 bits before b_j.
+    let mut r = times_two_over_pi(mant, (bits >> 52) as usize - 1006, p + 3);
+    let top = limb(&r, 0) % 128;
+    put(&mut r, 0, top % 32);
+    // From a half up, the rest is taken from the next quarter turn.
+    let up = top / 16 % 2 == 1;
+    if up {
+        complement(&mut r, p + 3);
+        let first = limb(&r, 0) % 32;
+        put(&mut r, 0, first);
     }
-    // P 2^-sh is a 2/pi mod 4 (plus multiples of 4), sh = i_end - q.
-    let sh = i_end - q;
-    let bit = |k: i64| -> u64 { (big_limb(&prod, k.div_euclid(64)) >> k.rem_euclid(64)) & 1 };
-    let mut n = (bit(sh) | (bit(sh + 1) << 1)) as u32;
-    let half = bit(sh - 1) == 1;
-    // The fraction: the low sh bits of P, as fl limbs.
-    let fl = (sh as usize).div_ceil(64);
-    let mut fr = [0u64; 16];
-    for (d, s) in fr.iter_mut().zip(prod.iter()).take(fl) {
-        *d = *s;
-    }
-    let top_bits = sh % 64;
-    let mask_top = |fr: &mut [u64; 16]| {
-        if top_bits != 0
-            && let Some(t) = fr.get_mut(fl - 1)
-        {
-            *t &= (1u64 << top_bits) - 1;
-        }
-    };
-    mask_top(&mut fr);
-    if half {
-        // f - 1 < 0: its magnitude is 2^sh - frac (two's complement in sh bits).
-        n += 1;
-        let mut borrow = true;
-        for s in fr.iter_mut().take(fl) {
-            let (v, b) = (!*s).overflowing_add(u64::from(borrow));
-            *s = v;
-            borrow = b;
-        }
-        mask_top(&mut fr);
-    }
-    let mut be = [0u64; 16];
-    for (k, s) in be.iter_mut().take(fl).enumerate() {
-        *s = big_limb(&fr, (fl - 1 - k) as i64);
-    }
-    let f = Big::from_parts(half, 64 * fl as i64 - sh, be.get(..fl).unwrap_or(&[]), p);
-    (n & 3, f.mul(Big::constant(&PIO2_BIG, p)))
-}
-
-fn big_limb(s: &[u64; 16], i: i64) -> u64 {
-    if i < 0 {
-        0
-    } else {
-        s.get(i as usize).copied().unwrap_or(0)
-    }
+    let f = Big::from_parts(up, 59, &r, p);
+    let n = ((top + 16) / 32 % 4) as u32;
+    (n, f.mul(Big::constant(&PIO2_BIG, p)))
 }
 
 /// `sin y` by its series, for `|y| <= pi/4`.
@@ -430,23 +464,25 @@ pub(super) fn sin_quadrant(x: f64, quarters: u32) -> f64 {
     ziv(C, |p| sin_big(x, quarters, p))
 }
 
-/// `sin(x + quarters pi/2)` at precision `p`, within the error of [`C`], for a finite `x`.
-fn sin_big(x: f64, quarters: u32, p: usize) -> Big {
-    let neg = x < 0.0;
-    let (n, y) = reduce(x.abs(), p);
-    // sin(-a + q pi/2) = -sin(a - q pi/2) = -sin(a + (4 - q) pi/2)... by quadrant:
-    let q = if neg {
-        (n + 4 - (quarters & 3)) & 3
-    } else {
-        (n + quarters) & 3
-    };
-    let v = match q {
+/// `sin(y + quarters pi/2)`, for `|y| <= pi/4`.
+fn sin_from(y: Big, quarters: u32, p: usize) -> Big {
+    match quarters % 4 {
         0 => sin_series(y, p),
         1 => cos_series(y, p),
         2 => sin_series(y, p).neg(),
         _ => cos_series(y, p).neg(),
-    };
-    if neg { v.neg() } else { v }
+    }
+}
+
+/// `sin(x + quarters pi/2)` at precision `p`, within the error of [`C`], for a finite `x`.
+fn sin_big(x: f64, quarters: u32, p: usize) -> Big {
+    let (n, y) = reduce(x.abs(), p);
+    if x < 0.0 {
+        // sin(-a + q pi/2) = -sin(a - q pi/2) = -sin(a + (4 - q) pi/2)
+        sin_from(y, n + 4 - quarters % 4, p).neg()
+    } else {
+        sin_from(y, n + quarters % 4, p)
+    }
 }
 
 /// `sin(x + quarters pi/2)` as the sum of three doubles, for a finite `x`: at 256 bits, within
@@ -454,42 +490,43 @@ fn sin_big(x: f64, quarters: u32, p: usize) -> Big {
 #[cold]
 #[inline(never)]
 pub(super) fn sin_quadrant_terms(x: f64, quarters: u32) -> [f64; 3] {
-    let mut rest = sin_big(x, quarters, 4);
-    [(); 3].map(|()| {
-        let head = rest.to_f64();
-        rest = rest.sub(Big::from_f64(head, 4));
-        head
-    })
+    let all = sin_big(x, quarters, 4);
+    let first = all.to_f64();
+    let rest = all.sub(Big::from_f64(first, 4));
+    let second = rest.to_f64();
+    let last = rest.sub(Big::from_f64(second, 4));
+    [first, second, last.to_f64()]
 }
 
 /// `sin(a + quarters 90 deg)` for `a = 90 n + r` degrees, correctly rounded: `r` a nonzero
-/// double with `|r| <= 46`, `n` its quadrant. `y = r pi/180` in [`Big`] (`pi/2` truncated to
-/// `p` limbs, divided by 90, multiplied by `r`: each a unit or two of `2^(1 - 64p)`, far
-/// inside [`C`]), then the series.
+/// double with `|r| <= 45`, `n` its quadrant.
 #[cold]
 #[inline(never)]
 pub(super) fn sin_quadrant_deg(n: u32, r: f64, quarters: u32) -> f64 {
-    ziv(C, |p| {
-        let y = Big::from_f64(r, p).mul(Big::constant(&PIO2_BIG, p).div_small(90));
-        match (n + quarters) & 3 {
-            0 => sin_series(y, p),
-            1 => cos_series(y, p),
-            2 => sin_series(y, p).neg(),
-            _ => cos_series(y, p).neg(),
-        }
-    })
+    ziv(C, |p| sin_deg_big(n % 4 + quarters % 4, r, p))
+}
+
+/// `sin(r deg + quarters pi/2)` at precision `p`. `y = r pi/180` in [`Big`] (`pi/2` truncated to
+/// `p` limbs, divided by 90, multiplied by `r`: each a unit or two of `2^(1 - 64p)`, far
+/// inside [`C`]), then the series.
+fn sin_deg_big(quarters: u32, r: f64, p: usize) -> Big {
+    let y = Big::from_f64(r, p).mul(Big::constant(&PIO2_BIG, p).div_small(90));
+    sin_from(y, quarters, p)
 }
 
 /// `tan x`, correctly rounded, for a finite nonzero `x`.
 #[cold]
 #[inline(never)]
 pub(super) fn tan(x: f64) -> f64 {
-    let r = ziv(C, |p| {
-        let (n, y) = reduce(x.abs(), p);
-        let (s, c) = (sin_series(y, p), cos_series(y, p));
-        if n & 1 == 0 { s.div(c) } else { c.div(s).neg() }
-    });
-    if x < 0.0 { -r } else { r }
+    ziv(C, |p| tan_big(x, p))
+}
+
+/// `tan x` at precision `p`, within the error of [`C`], for a finite nonzero `x`.
+fn tan_big(x: f64, p: usize) -> Big {
+    let (n, y) = reduce(x.abs(), p);
+    let (s, c) = (sin_series(y, p), cos_series(y, p));
+    let v = if n % 2 == 0 { s.div(c) } else { c.div(s).neg() };
+    if x < 0.0 { v.neg() } else { v }
 }
 
 /// `atan t` for `t >= 0`: `pi/2 - atan(1/t)` above 1, three halvings
@@ -498,11 +535,26 @@ pub(super) fn atan_big(t: Big, p: usize) -> Big {
     if t.is_zero() {
         return t;
     }
-    let inv = t.cmp_mag(&one(p)) == core::cmp::Ordering::Greater;
-    let mut u = if inv { t.recip() } else { t };
-    for _ in 0..3 {
-        u = u.div(one(p).add(one(p).add(u.mul(u)).sqrt()));
+    if t.cmp_mag(&one(p)) == core::cmp::Ordering::Greater {
+        Big::constant(&PIO2_BIG, p).sub(atan_flat(t.recip(), p))
+    } else {
+        atan_flat(t, p)
     }
+}
+
+/// `atan t` for `0 < t <= 1.01`.
+fn atan_flat(t: Big, p: usize) -> Big {
+    let u = halved_slope(halved_slope(halved_slope(t, p), p), p);
+    atan_series(u, p).mul_pow2(3)
+}
+
+/// `tan(a / 2)` for `t = tan a`.
+fn halved_slope(t: Big, p: usize) -> Big {
+    t.div(one(p).add(one(p).add(t.mul(t)).sqrt()))
+}
+
+/// `atan u` for `0 < u <= 1/8`: `u - u^3/3 + u^5/5 - ..`.
+fn atan_series(u: Big, p: usize) -> Big {
     let u2 = u.mul(u);
     let mut sum = u;
     let mut term = u;
@@ -516,20 +568,21 @@ pub(super) fn atan_big(t: Big, p: usize) -> Big {
         sum = sum.add(q);
         k += 1;
     }
-    let a = sum.mul_pow2(3);
-    if inv {
-        Big::constant(&PIO2_BIG, p).sub(a)
-    } else {
-        a
-    }
+    sum
 }
 
 /// `atan x`, correctly rounded, for a finite nonzero `x`.
 #[cold]
 #[inline(never)]
 pub(super) fn atan(x: f64) -> f64 {
-    let r = ziv(C, |p| atan_big(Big::from_f64(x.abs(), p), p));
+    let a = x.abs();
+    let r = ziv(C, |p| atan_at(a, p));
     if x < 0.0 { -r } else { r }
+}
+
+/// `atan a` for a finite `a > 0`.
+fn atan_at(a: f64, p: usize) -> Big {
+    atan_big(Big::from_f64(a, p), p)
 }
 
 /// `asin x`, correctly rounded, for `0 < |x| <= 1`: `atan(|x| / sqrt((1 - |x|)(1 + |x|)))`.
@@ -537,36 +590,43 @@ pub(super) fn atan(x: f64) -> f64 {
 #[inline(never)]
 pub(super) fn asin(x: f64) -> f64 {
     let a = x.abs();
-    let r = ziv(C, |p| {
-        if a == 1.0 {
-            return Big::constant(&PIO2_BIG, p);
-        }
-        let ab = Big::from_f64(a, p);
-        let c = one(p).sub(ab).mul(one(p).add(ab)).sqrt();
-        atan_big(ab.div(c), p)
-    });
+    let r = ziv(C, |p| asin_at(a, p));
     if x < 0.0 { -r } else { r }
+}
+
+/// `asin a` for `0 < a <= 1`.
+fn asin_at(a: f64, p: usize) -> Big {
+    if a == 1.0 {
+        return Big::constant(&PIO2_BIG, p);
+    }
+    let ab = Big::from_f64(a, p);
+    let c = one(p).sub(ab).mul(one(p).add(ab)).sqrt();
+    atan_big(ab.div(c), p)
 }
 
 /// `acos x`, correctly rounded, for `|x| <= 1`: `2 atan(sqrt((1 - x)/(1 + x)))`.
 #[cold]
 #[inline(never)]
 pub(super) fn acos(x: f64) -> f64 {
-    ziv(C, |p| {
-        if x == -1.0 {
-            return Big::constant(&PIO2_BIG, p).mul_pow2(1);
-        }
-        let xb = Big::from_f64(x, p);
-        let t = one(p).sub(xb).div(one(p).add(xb)).sqrt();
-        atan_big(t, p).mul_pow2(1)
-    })
+    ziv(C, |p| acos_at(x, p))
+}
+
+/// `acos x` for `|x| <= 1`.
+fn acos_at(x: f64, p: usize) -> Big {
+    if x == -1.0 {
+        return Big::constant(&PIO2_BIG, p).mul_pow2(1);
+    }
+    let xb = Big::from_f64(x, p);
+    let t = one(p).sub(xb).div(one(p).add(xb)).sqrt();
+    atan_big(t, p).mul_pow2(1)
 }
 
 /// `atan2(y, x)`, correctly rounded, for finite nonzero `y` and `x`.
 #[cold]
 #[inline(never)]
 pub(super) fn atan2(y: f64, x: f64) -> f64 {
-    if x > 0.0 && y.abs() < x.abs() {
+    let (a, b) = (y.abs(), x.abs());
+    if x > 0.0 && a < b {
         // q = |y|/x, and t is q to within q 2^-187 (3 limbs). Where t is below 2^-61, atan q is
         // below q by less than q^3/3 < q 2^-123. q may be a midpoint of two doubles (if it is
         // subnormal), which no ball around atan q decides, so what is rounded is t (1 - 2^-115).
@@ -574,119 +634,120 @@ pub(super) fn atan2(y: f64, x: f64) -> f64 {
         // between it and q: |y| - m x is a whole number of units, and m x is below 2^107 of these,
         // as m has at most 54 bits and x has 53. So a q that is not m is a part in 2^107 above it at
         // least, and 2^-115 is far below that. Both numbers then round alike.
-        let t = Big::from_f64(y.abs(), 3).div(Big::from_f64(x, 3));
+        let t = Big::from_f64(a, 3).div(Big::from_f64(b, 3));
         if t.exponent() < -60 {
             let r = t.sub(t.mul_pow2(-115)).to_f64();
             return if y < 0.0 { -r } else { r };
         }
     }
-    let r = ziv(C, |p| {
-        let (a, b) = (Big::from_f64(y.abs(), p), Big::from_f64(x.abs(), p));
-        let pio2 = Big::constant(&PIO2_BIG, p);
-        let th = if y.abs() <= x.abs() {
-            atan_big(a.div(b), p)
-        } else {
-            pio2.sub(atan_big(b.div(a), p))
-        };
-        if x < 0.0 {
-            pio2.mul_pow2(1).sub(th)
-        } else {
-            th
-        }
-    });
+    let r = ziv(C, |p| atan2_at(a, b, x < 0.0, p));
     if y < 0.0 { -r } else { r }
+}
+
+/// The angle of the point `(b, a)`, or of `(-b, a)` if `left`, for finite `a > 0` and `b > 0`.
+fn atan2_at(a: f64, b: f64, left: bool, p: usize) -> Big {
+    let (ab, bb) = (Big::from_f64(a, p), Big::from_f64(b, p));
+    let pio2 = Big::constant(&PIO2_BIG, p);
+    let th = if a <= b {
+        atan_big(ab.div(bb), p)
+    } else {
+        pio2.sub(atan_big(bb.div(ab), p))
+    };
+    if left { pio2.mul_pow2(1).sub(th) } else { th }
 }
 
 /// `x^y` in [`Big`] for a finite positive `x`: `e^(y ln x)`, for `|y ln x| < 2^20`.
 pub(super) fn pow_big(x: f64, y: f64, p: usize) -> Big {
-    let z = Big::from_f64(y, p).mul(ln_big(x, p));
-    let (k, t) = exp_parts(z, p);
-    t.add(one(p)).mul_pow2(k)
+    exp_big(Big::from_f64(y, p).mul(ln_big(x, p)), p)
 }
 
 /// `x = mant 2^e` with `mant` odd, for a finite nonzero `x` (sign dropped).
 fn odd_split(x: f64) -> (u64, i64) {
-    let b = x.to_bits() & 0x7fff_ffff_ffff_ffff;
-    let field = (b >> 52) as i64;
-    let frac = b & 0x000f_ffff_ffff_ffff;
+    let b = x.to_bits();
+    let field = (b >> 52) % 0x800;
+    let frac = b % 0x10_0000_0000_0000;
     let (m, e) = if field == 0 {
         (frac, -1074)
     } else {
-        (frac | (1 << 52), field - 1075)
+        (frac + 0x10_0000_0000_0000, field as i64 - 1075)
     };
     let tz = m.trailing_zeros();
     (m >> tz, e + i64::from(tz))
 }
 
-/// `r` with `r^2 = m`, if `m` is a perfect square.
+/// `r` with `r^2 = m`, if `m` is a perfect square, for `m` below `2^53`.
 fn exact_sqrt(m: u64) -> Option<u64> {
-    let r = (m as f64).sqrt() as u64;
-    (r.saturating_sub(1)..=r + 1).find(|&c| u128::from(c) * u128::from(c) == u128::from(m))
+    let r = dd::round_int((m as f64).sqrt()) as u64;
+    if r * r == m { Some(r) } else { None }
 }
 
-/// `|x|^y` rounded, when it is a dyadic rational (so possibly exactly representable or
-/// exactly half-way between two doubles, which no precision decides), for finite `x`,
-/// `y` with `x` nonzero; `None` when it is irrational or not dyadic.
+/// The root of order `2^k` of `m 2^e`, as `(r, d)` for `r 2^d`, if it is such a number.
+fn exact_root(m: u64, e: i64, k: i64) -> Option<(u64, i64)> {
+    let mut r = m;
+    let mut d = e;
+    let mut left = k;
+    while left > 0 {
+        if d % 2 != 0 {
+            return None;
+        }
+        r = exact_sqrt(r)?;
+        d /= 2;
+        left -= 1;
+    }
+    Some((r, d))
+}
+
+/// `r^n`, if it is below `2^64`.
+fn small_power(r: u64, n: u64) -> Option<u64> {
+    let mut w = 1u64;
+    let mut left = n;
+    while left > 0 {
+        w = w.checked_mul(r)?;
+        left -= 1;
+    }
+    Some(w)
+}
+
+/// `(m 2^e)^y` as `(w, g)` for `w 2^g`, for `y = n 2^f`, or `-n 2^f` if `below`, and odd `m` and `n`.
 ///
-/// `|x| = M 2^E` with `M` odd. `M = 1`: `2^(E y)`, dyadic only for an integer `E y`. `M >=
-/// 3`: `y` must be positive, and `y = N / 2^K` with `N` odd and `M` a perfect `2^K`-th
-/// power `R^(2^K)` (`K <= 5`, as `3^64 > 2^53`) with `2^K | E`, giving `R^N 2^(E N / 2^K)`,
-/// which needs `R^N < 2^64` to be close to a double at all.
-fn exact_pow(x: f64, y: f64) -> Option<f64> {
-    let (m, e) = odd_split(x);
-    let (yn, yf) = odd_split(y);
-    let y_neg = y < 0.0;
-    if m == 1 {
-        // 2^(e y), y = yn 2^yf with yn odd: an integer exactly when 2^-yf divides e.
-        let g = if yf >= 0 {
-            if yf > 12 && e != 0 {
-                return None;
-            }
-            (i128::from(e) * i128::from(yn)) << yf.clamp(0, 12)
-        } else {
-            let k = -yf;
-            if k > 11 || e % (1i64 << k) != 0 {
-                return None;
-            }
-            i128::from(e >> k) * i128::from(yn)
-        };
-        let g = if y_neg { -g } else { g };
+/// Such a `w` is odd. If `m` is 1, then `w` is 1, and `e y` must be an integer. For a larger `m` no power below 0
+/// is dyadic, and for `f = -k` below 0 the root of order `2^k` of `m 2^e` must be dyadic too, as `n` is odd.
+/// `None` says that the power is no `w 2^g` with `w < 2^54` and `|g| <= 1200`. So it is no double and no
+/// midpoint of two doubles.
+fn exact_parts(m: u64, e: i64, n: u64, f: i64, below: bool) -> Option<(u64, i64)> {
+    if m == 1 && e == 0 {
+        return Some((1, 0));
+    }
+    // |e| < 2^11, and m < 2^53 has no root of order 2^11.
+    if f > 11 || -f > 10 {
+        return None;
+    }
+    let (r, d) = exact_root(m, e, -f)?;
+    let n = if f > 0 { n << f } else { n };
+    // r 2^d is not 1, so its power has |g| or w above the limit.
+    if n > 3000 {
+        return None;
+    }
+    let g = d * n as i64;
+    if r == 1 {
         if g.abs() > 3000 {
             return None;
         }
-        return Some(Big::from_u64(1, 1).mul_pow2(g as i64).to_f64());
+        return Some((1, if below { -g } else { g }));
     }
-    if y_neg {
+    if below {
         return None;
     }
-    // y = N 2^yf; root of order 2^K for K = -yf.
-    let (n, k) = if yf >= 0 {
-        if yf > 6 {
-            return None;
-        }
-        (yn << yf, 0)
-    } else {
-        (yn, (-yf) as u32)
-    };
-    if k > 5 || n > 64 {
-        return None;
-    }
-    let mut r = m;
-    for _ in 0..k {
-        r = exact_sqrt(r)?;
-    }
-    if e % (1i64 << k) != 0 {
-        return None;
-    }
-    let mut w = 1u128;
-    for _ in 0..n {
-        w = w.checked_mul(u128::from(r))?;
-        if w >= 1 << 64 {
-            return None;
-        }
-    }
-    let g = e * n as i64 / (1i64 << k);
-    Some(Big::from_u64(w as u64, 2).mul_pow2(g).to_f64())
+    Some((small_power(r, n)?, g))
+}
+
+/// `|x|^y` rounded, where it can be a double or half-way between two doubles, which no precision decides, for
+/// finite nonzero `x` and `y`. `None` says that it is neither ([`exact_parts`]).
+fn exact_pow(x: f64, y: f64) -> Option<f64> {
+    let (m, e) = odd_split(x);
+    let (n, f) = odd_split(y);
+    let (w, g) = exact_parts(m, e, n, f, y < 0.0)?;
+    Some(Big::from_u64(w, 1).mul_pow2(g).to_f64())
 }
 
 /// `|x|^y`, correctly rounded, for finite nonzero `x` and `y` with `|y ln |x||` below
@@ -910,8 +971,8 @@ fn stirling_series(y: Big, terms: usize, p: usize) -> Big {
     sum
 }
 
-/// `|x|^n`, correctly rounded, for a finite nonzero `x`: the exact check, then squaring
-/// in [`Big`] (at most 62 products and a reciprocal, each one unit).
+/// `|x|^n`, correctly rounded, for a finite nonzero `x` and a nonzero `n`: the exact check, then
+/// squaring in [`Big`].
 #[cold]
 #[inline(never)]
 pub(super) fn powi(x: f64, n: i32) -> f64 {
@@ -919,29 +980,33 @@ pub(super) fn powi(x: f64, n: i32) -> f64 {
     if let Some(r) = exact_pow(a, f64::from(n)) {
         return r;
     }
-    ziv(C, |p| {
-        let mut base = Big::from_f64(a, p);
-        let mut acc = one(p);
-        let mut k = n.unsigned_abs();
-        while k > 0 {
-            if k & 1 == 1 {
-                acc = acc.mul(base);
-            }
-            k >>= 1;
-            if k > 0 {
-                base = base.mul(base);
-            }
+    ziv(C, |p| powi_big(a, n, p))
+}
+
+/// `a^n` in [`Big`] for a finite positive `a`: at most 62 products and a reciprocal. A square doubles the
+/// error of its base, so the error is up to `4 |n| + 18` units, below `2^34`.
+fn powi_big(a: f64, n: i32, p: usize) -> Big {
+    let mut base = Big::from_f64(a, p);
+    let mut acc = one(p);
+    let mut k = n.unsigned_abs();
+    while k > 0 {
+        if k & 1 == 1 {
+            acc = acc.mul(base);
         }
-        if n < 0 { acc.recip() } else { acc }
-    })
+        k >>= 1;
+        if k > 0 {
+            base = base.mul(base);
+        }
+    }
+    if n < 0 { acc.recip() } else { acc }
 }
 
 /// The double nearest `sqrt(a^2 + b^2)`, given `r` within one ulp of it, for finite
 /// nonnegative `a` and `b` (not both zero): `r` moved to a neighbour while the square of
 /// the midpoint between them says the root lies past it, a tie to even. Exact: the sum of
-/// squares spans under 240 bits and the midpoints' squares 108, inside 320.
-#[cold]
-#[inline(never)]
+/// squares spans under 240 bits and the midpoints' squares 108, inside 320. The reference of
+/// `hypot`'s tests; `hypot` itself ends in `exact_root`.
+#[cfg(test)]
 pub(super) fn hypot_exact(a: f64, b: f64, r: f64) -> f64 {
     const P: usize = 5;
     let (ba, bb) = (Big::from_f64(a, P), Big::from_f64(b, P));
@@ -973,9 +1038,9 @@ pub(super) fn unit_exact(c: f64, sx: f64, sn: f64, r: f64) -> f64 {
     })
 }
 
-/// Whether the positive subnormal `t = fl(mn / mx)` came from a quotient lying exactly on
-/// a midpoint between subnormals (an odd multiple of `2^-1075`): `mn = mid mx` exactly,
-/// for the midpoint on either side of `t`.
+/// Whether `t = fl(mn / mx)`, positive and at most the least normal, came from a quotient lying
+/// exactly on a midpoint below that number (an odd multiple of `2^-1075`): `mn = mid mx`
+/// exactly, for the midpoint on either side of `t`.
 #[cold]
 #[inline(never)]
 pub(super) fn is_midpoint_ratio(mn: f64, mx: f64, t: f64) -> bool {
@@ -1003,9 +1068,8 @@ pub(super) fn below_midpoint(mn: f64, mx: f64, t: f64) -> f64 {
 
 /// The double nearest `cbrt(x)` for a finite positive `x`, given `r` within one ulp of
 /// it, as [`hypot_exact`]: the cube of a 54-bit midpoint is 162 bits, inside 256, and
-/// never equals a double, so no tie arises.
-#[cold]
-#[inline(never)]
+/// never equals a double, so no tie arises. The reference of `cbrt`'s tests, as [`hypot_exact`].
+#[cfg(test)]
 pub(super) fn cbrt_exact(x: f64, r: f64) -> f64 {
     const P: usize = 4;
     let bx = Big::from_f64(x, P);
@@ -1065,13 +1129,6 @@ fn nearest_root(r: f64, past: impl Fn(f64, bool) -> Big) -> f64 {
         return r;
     }
     r
-}
-
-/// `e^z`, for the tests of the tables.
-#[cfg(test)]
-pub(super) fn exp_big(z: Big, p: usize) -> Big {
-    let (k, t) = exp_parts(z, p);
-    t.add(one(p)).mul_pow2(k)
 }
 
 /// `2 / sqrt(pi)`, for the tests of the tables.

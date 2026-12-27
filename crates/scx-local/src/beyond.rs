@@ -212,25 +212,54 @@ pub fn outward_normal(body: &Brep, f: FaceId) -> Option<(Vec3, Vec3)> {
 /// `Some(false)`.
 #[must_use]
 pub fn covers(body: &Brep, support: FaceId, corners: &[Point3], tip: Point3) -> Option<bool> {
-    let zone = Ivl::from(body.resolution().zone().mm());
+    let exact: Vec<(Point3, f64)> = corners.iter().map(|&p| (p, 0.0)).collect();
+    covers_hull(body, support, &exact, tip)
+}
+
+/// Whether `x` is positive, where its sign is shown.
+fn sign(x: Ivl) -> Option<bool> {
+    (x.lo > 0.0 || x.hi < 0.0).then_some(x.lo > 0.0)
+}
+
+/// `p`, off by at most `by` along each axis, from `o`.
+fn from(o: Point3, p: Point3, by: f64) -> Vec3<Ivl> {
+    let off = |p: f64, o: f64| Ivl::difference(p, o) + Ivl::new(-by, by);
+    Vec3::new(off(p.x, o.x), off(p.y, o.y), off(p.z, o.z))
+}
+
+/// Whether the material behind the face `support`, carried on, is convex: behind a plane, and
+/// inside a cylinder with its material inside. `None` as in [`covers`].
+pub(crate) fn convex_behind(body: &Brep, support: FaceId) -> Option<bool> {
     let (on, out) = outward_normal(body, support)?;
-    let (on, out) = (on.to_point(), out.map(Ivl::from));
-    let from = |o: Point3, p: Point3| {
-        Vec3::new(
-            Ivl::difference(p.x, o.x),
-            Ivl::difference(p.y, o.y),
-            Ivl::difference(p.z, o.z),
-        )
-    };
-    // whether `x` is positive, where its sign is shown
-    let sign = |x: Ivl| (x.lo > 0.0 || x.hi < 0.0).then_some(x.lo > 0.0);
+    let out = out.map(Ivl::from);
+    match body.face(support)?.surface() {
+        Surface::Plane(p) => sign(p.frame().z().as_vec().map(Ivl::from).dot(out)).map(|_| true),
+        Surface::Cylinder(c) => {
+            let axis = c.frame().z().as_vec().map(Ivl::from);
+            let arm = from(c.frame().origin(), on.to_point(), 0.0).cross(axis);
+            sign(arm.dot(out.cross(axis)))
+        }
+        _ => None,
+    }
+}
+
+/// [`covers`] for the hull of `points`, each off by at most the length beside it along each
+/// axis.
+pub(crate) fn covers_hull(
+    body: &Brep,
+    support: FaceId,
+    points: &[(Point3, f64)],
+    tip: Point3,
+) -> Option<bool> {
+    let zone = Ivl::from(body.resolution().zone().mm());
+    let convex = convex_behind(body, support)?;
     match body.face(support)?.surface() {
         Surface::Plane(p) => {
             let (o, n) = (p.frame().origin(), p.frame().z().as_vec().map(Ivl::from));
-            let outward = sign(n.dot(out))?;
+            let outward = sign(n.dot(outward_normal(body, support)?.1.map(Ivl::from)))?;
             let most = zone * n.norm();
-            Some(corners.iter().all(|&v| {
-                let height = from(o, v).dot(n);
+            Some(points.iter().all(|&(v, by)| {
+                let height = from(o, v, by).dot(n);
                 let height = if outward { height } else { -height };
                 height.hi <= most.lo
             }))
@@ -238,15 +267,23 @@ pub fn covers(body: &Brep, support: FaceId, corners: &[Point3], tip: Point3) -> 
         Surface::Cylinder(c) => {
             let (o, axis) = (c.frame().origin(), c.frame().z().as_vec().map(Ivl::from));
             // at a right angle to the axis, as long as `p` is far from it times the axis' length
-            let arm = |p: Point3| from(o, p).cross(axis);
+            let arm = |p: Point3, by: f64| from(o, p, by).cross(axis);
             let r = Ivl::from(c.radius().mm());
-            if sign(arm(on).dot(out.cross(axis)))? {
+            if convex {
                 let most = (r + zone) * axis.norm();
-                return Some(corners.iter().all(|&v| arm(v).norm().hi <= most.lo));
+                return Some(
+                    points
+                        .iter()
+                        .all(|&(v, by)| arm(v, by).norm().hi <= most.lo),
+                );
             }
-            let side = arm(tip);
+            let side = arm(tip, 0.0);
             let least = (r - zone) * axis.norm() * side.norm();
-            Some(corners.iter().all(|&v| arm(v).dot(side).lo >= least.hi))
+            Some(
+                points
+                    .iter()
+                    .all(|&(v, by)| arm(v, by).dot(side).lo >= least.hi),
+            )
         }
         _ => None,
     }

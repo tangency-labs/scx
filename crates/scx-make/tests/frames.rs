@@ -375,3 +375,37 @@ fn paths_pieces_and_fractions_out_of_range_are_refused() {
     assert!(near(end.turn.apply(Vec3::X), Vec3::X, 1e-12));
     let _ = PI;
 }
+
+/// Stations asked together are those asked one at a time, to the last bit, in whatever order:
+/// `frames` walks on from the stop before where it can.
+#[test]
+fn stations_asked_together_are_those_asked_alone() {
+    let quarter = Piece::Arc {
+        centre: p(10.0, 5.0, 0.0),
+        axis: unit(Vec3::Z),
+        start: p(10.0, 0.0, 0.0),
+        angle: FRAC_PI_2,
+    };
+    let path = path(&[
+        line([0.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
+        quarter,
+        line([15.0, 5.0, 0.0], [15.0, 5.0, 7.0]),
+        line([15.0, 5.0, 7.0], [18.0, 9.0, 7.0]),
+        line([18.0, 9.0, 7.0], [18.0, 9.0, 9.0]),
+    ]);
+    let mut stops: Vec<Stop> = path.joints().map(|(_, f, _)| Stop::At(f)).collect();
+    stops.extend([
+        Stop::At(1.0),
+        Stop::Corner(1),
+        Stop::Corner(0),
+        Stop::At(0.5),
+        Stop::At(0.5),
+        Stop::Corner(2),
+        Stop::At(0.9),
+        Stop::At(0.0),
+    ]);
+    let together = frames(&path, &stops).unwrap();
+    for (stop, got) in stops.iter().zip(&together) {
+        assert_eq!(frames(&path, &[*stop]).unwrap(), vec![*got], "{stop}");
+    }
+}

@@ -2649,6 +2649,36 @@ fn settled_to(
             }
         }
     }
+    // A loop about a common normal of the surfaces crosses no side, and no middle's solve need land
+    // on it: where another curve is found it was left out with nothing said (row PF9780). Its
+    // starts are taken here, before the march, as a pair with a plan has them. One on a curve
+    // found before the search is that curve's.
+    if search && rule.samples() {
+        for pair in &aside {
+            budget.charge(1)?;
+            stop.check()?;
+            if interior::passed_rims(pair, rims, tol, budget, stop)? {
+                continue;
+            }
+            for s in survey.loop_starts(pair, budget, stop)? {
+                let on_known = match known.as_deref_mut() {
+                    Some(known) => known(s.point, s.uv, budget, stop),
+                    None => Ok(false),
+                };
+                match on_known {
+                    Ok(false) => starts.push(s),
+                    Ok(true) => {}
+                    Err(rims::Cut::Undecided) => {
+                        return Err(SsiError::Unresolved {
+                            at: s.point,
+                            size: Length::from_mm(tol),
+                        });
+                    }
+                    Err(rims::Cut::End(e)) => return Err(e),
+                }
+            }
+        }
+    }
     let touch = ends.as_slice();
     let mut add = |s: &Seed| {
         if !(seeds.iter()).any(|o| o.is_one_with(s, [a, b], touch, tol)) {

@@ -2784,12 +2784,12 @@ pub(crate) fn run_on(
                 // run toward an edge that turns back short of the rail: row NG4's crest,
                 // #23675), falling all the way over the run (its middle between its ends), is
                 // traced on twice the secant's step, to the reach; `crossing` proves the end.
-                // Not past an edge that continues the run's within the pin's tangency where
-                // the round run on past the vertex stays in the part: that is the smooth
-                // vertex's End (the pin's cap of a missed rail is not taken there). Where it
-                // runs out of the part ([`crate::plan::run_on_leaves`], the pin's
+                // Not past an edge that continues the run's within the pin's tangency: that is
+                // the smooth vertex's End, square to the edge (Brett D166; the pin's cap of a missed
+                // rail is not taken there). By the rule before D166 not where the round run on past
+                // the vertex runs out of the part ([`crate::plan::run_on_leaves`], the pin's
                 // `run_on_leaves_the_part`: a rim a hair off tangent, its bend no deeper than
-                // the tolerance), the End is the run-out's, and the rail is traced on to its
+                // the tolerance): there the End is the run-out's, and the rail is traced on to its
                 // crossing as the pin's run-out rail is (row PF1661). Not where a second asked
                 // edge makes the vertex a corner of two rounds and the edge crossed is not
                 // asked: the pin asks its test only at a lone end (`FilletCorner`'s one blended
@@ -2801,16 +2801,17 @@ pub(crate) fn run_on(
                     || (!meets(v)
                         && (asked(next) || !corner_at(own, v))
                         && crate::plan::continues_at(body, own, next, v)
-                        && !crate::plan::run_on_leaves(
-                            body,
-                            v,
-                            own,
-                            next,
-                            crate::plan::Reach::of_run(run),
-                            budget,
-                            stop,
-                        )
-                        .map_err(missed_of)?)
+                        && (run.stops()
+                            || !crate::plan::run_on_leaves(
+                                body,
+                                v,
+                                own,
+                                next,
+                                crate::plan::Reach::of_run(run),
+                                budget,
+                                stop,
+                            )
+                            .map_err(missed_of)?))
                 {
                     continue;
                 }

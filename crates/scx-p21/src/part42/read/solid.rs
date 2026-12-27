@@ -1,19 +1,20 @@
 // Written for solidcorex. Apache-2.0.
 //! The solids a file gives by their construction alone, not by their faces: the primitives of
 //! ISO 10303-42 (`block`, `right_circular_cylinder`, ...), the areas and faces swept along a
-//! line or round an axis (`extruded_area_solid`, ...), and the solids of trees (`csg_solid`), read
-//! into [`Solid`].
+//! line or round an axis (`extruded_area_solid`, ...), discs swept along a curve
+//! (`swept_disk_solid`), copies (`solid_replica`), and the solids of trees (`csg_solid`) with the
+//! half spaces that stand in them, read into [`Solid`].
 //!
 //! What the data alone refuses is refused here: a size that is not above zero, sizes that
-//! contradict one another. A size too small for a body, directions that make no frame, and how a
-//! swept area lies to its axis are the kernel's to refuse.
+//! contradict one another. A size too small for a body, directions that make no frame, how a
+//! swept area lies to its axis, and a curve that no disc is swept along are the kernel's to refuse.
 
 use std::f64::consts::TAU;
 
-use super::super::geom::{Axis1, Placement, Solid, Swept};
+use super::super::geom::{Axis1, BoxDomain, Placement, Solid, SolidOperator, Swept};
 use super::{Fields, MAX_SEMI_ANGLE, Reader, Result, entity, invalid, positive, unsupported};
-use crate::P21Error;
 use crate::error::{EntityCause, InvalidValue};
+use crate::{P21Error, Param};
 
 /// How far, in radians, an angle may be from a whole turn and be one: 360 degrees times a degree
 /// written to six figures is less from it than this.
@@ -38,13 +39,18 @@ const ROOTS: [&str; 14] = [
     "TETRAHEDRON",
 ];
 
+/// What stands in a tree and is no solid by the schema.
+const OPERANDS_ONLY: [&str; 3] = ["BOOLEAN_RESULT", "BOXED_HALF_SPACE", "HALF_SPACE_SOLID"];
+
 impl Reader<'_> {
     /// The solid `#id`, one given by its construction.
     ///
     /// # Errors
     ///
     /// The solid's fault, or that of what it is placed by; [`Unsupported`] for an entity of
-    /// another kind. The root of a tree is not read, only told to be one.
+    /// another kind. The root of a tree and the parent of a copy are not read, only told to be one;
+    /// of the operands of an operation, the surface of a half space and the curve a disc is swept
+    /// along only the ids are.
     ///
     /// [`Unsupported`]: crate::P21Error::Unsupported
     pub fn solid(&self, id: u64) -> Result<Solid> {
@@ -137,6 +143,27 @@ impl Reader<'_> {
                     swept: swept(name, f.reference(1)?),
                 })
             }
+            // (name, directrix, radius, inner_radius, start_param, end_param)
+            "SWEPT_DISK_SOLID" => {
+                let radius = size(2)?;
+                let inner_radius = match f.get(3) {
+                    Some(Param::Unset) => None,
+                    _ => Some(size(3)?),
+                };
+                if inner_radius.is_some_and(|inner| inner >= radius) {
+                    return invalid(id, InvalidValue::SolidRing);
+                }
+                let span = [f.num(4)?, f.num(5)?];
+                if span[0] >= span[1] {
+                    return invalid(id, InvalidValue::SolidSpan);
+                }
+                Ok(Solid::SweptDisk {
+                    directrix: f.reference(1)?,
+                    radius,
+                    inner_radius,
+                    span,
+                })
+            }
             // (name, tree_root_expression)
             "CSG_SOLID" => {
                 let root = f.reference(1)?;
@@ -150,8 +177,73 @@ impl Reader<'_> {
                 }
                 Ok(Solid::Csg { root })
             }
+            // (name, parent_solid, transformation)
+            "SOLID_REPLICA" => {
+                let parent = f.reference(1)?;
+                let of = entity(self.ex, parent).map_err(|e| e.within(id))?;
+                if OPERANDS_ONLY.contains(&of.name()) {
+                    let why = EntityCause::WrongType {
+                        expected: "a solid",
+                        found: of.name().to_owned(),
+                    };
+                    return Err(P21Error::entity(parent, why).within(id));
+                }
+                let by = crate::product::operator(self.ex, f.reference(2)?, self.units);
+                Ok(Solid::Replica {
+                    parent,
+                    transformation: by.map_err(|e| e.within(id))?,
+                })
+            }
+            // (name, base_surface, agreement_flag)
+            "HALF_SPACE_SOLID" => Ok(Solid::HalfSpace {
+                base: f.reference(1)?,
+                agreement: f.boolean(2)?,
+                enclosure: None,
+            }),
+            // (name, base_surface, agreement_flag, enclosure)
+            "BOXED_HALF_SPACE" => {
+                let enclosure = f.reference(3)?;
+                let enclosure = self.box_domain(enclosure).map_err(|e| e.within(id))?;
+                Ok(Solid::HalfSpace {
+                    base: f.reference(1)?,
+                    agreement: f.boolean(2)?,
+                    enclosure: Some(enclosure),
+                })
+            }
+            // (name, operator, first_operand, second_operand)
+            "BOOLEAN_RESULT" => {
+                let operator = match f.enumeration(1) {
+                    Some("UNION") => SolidOperator::Union,
+                    Some("INTERSECTION") => SolidOperator::Intersection,
+                    Some("DIFFERENCE") => SolidOperator::Difference,
+                    _ => return Err(f.bad(1, "UNION, INTERSECTION or DIFFERENCE")),
+                };
+                Ok(Solid::Boolean {
+                    operator,
+                    first: f.reference(2)?,
+                    second: f.reference(3)?,
+                })
+            }
             name => Err(unsupported(id, name)),
         }
+    }
+
+    /// The `BOX_DOMAIN` `#id`: (corner, xlength, ylength, zlength).
+    fn box_domain(&self, id: u64) -> Result<BoxDomain> {
+        let e = entity(self.ex, id)?;
+        if e.name() != "BOX_DOMAIN" {
+            let why = EntityCause::WrongType {
+                expected: "BOX_DOMAIN",
+                found: e.name().to_owned(),
+            };
+            return Err(P21Error::entity(id, why));
+        }
+        let f = Fields::of(id, e);
+        let size = |i: usize| positive(id, self.length(f, i)?, InvalidValue::SolidSize);
+        Ok(BoxDomain {
+            size: [size(1)?, size(2)?, size(3)?],
+            corner: self.point(f.reference(0)?).map_err(|e| e.within(id))?,
+        })
     }
 
     /// The `AXIS2_PLACEMENT_3D` that a solid's second attribute is.

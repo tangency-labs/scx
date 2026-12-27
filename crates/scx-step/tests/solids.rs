@@ -12,14 +12,24 @@
     clippy::indexing_slicing
 )]
 
+#[path = "solids/copies.rs"]
+mod copies;
+#[path = "solids/discs.rs"]
+mod discs;
 #[path = "solids/faults.rs"]
 mod faults;
 #[path = "solids/files.rs"]
 mod files;
+#[path = "solids/half_spaces.rs"]
+mod half_spaces;
 #[path = "solids/numbers.rs"]
 mod numbers;
+#[path = "solids/operations.rs"]
+mod operations;
 #[path = "solids/primitives.rs"]
 mod primitives;
+#[path = "solids/source.rs"]
+mod source;
 #[path = "solids/swept.rs"]
 mod swept;
 #[path = "solids/trees.rs"]
@@ -32,7 +42,8 @@ use scx_brep::{Brep, Document};
 use scx_check::{Scope, check};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_p21::part42::geom::Solid;
 use scx_p21::{Exchange, parse};
 use scx_step::write::{Body, Colour, FaceName, WriteOptions, write_bodies};
 use scx_step::{
@@ -331,7 +342,8 @@ fn near(got: f64, want: f64, size: f64, what: &str) {
 }
 
 /// Writes `body`, one that was read and has `faces` faces, as an exact body, red and with a face
-/// named, and reads it again: the same solid in the same place, as sound as the first.
+/// named, and reads it again: the same solid in the same place, as sound as the first. A
+/// `MANIFOLD_SOLID_BREP` has one outer shell, so one of several lumps comes back as a body for each.
 fn comes_back(body: &Brep, faces: usize, what: &str) {
     let red = Colour::opaque([1.0, 0.0, 0.0]).unwrap();
     let opts = WriteOptions::default().naming_faces(body.faces().take(1).map(|f| FaceName {
@@ -349,34 +361,36 @@ fn comes_back(body: &Brep, faces: usize, what: &str) {
     let (ex, got) = (exchange(&text), read(&text));
     assert!(got.read.skipped.is_empty(), "{what}: {:?}", got.read);
     assert!(got.unbuilt.is_empty(), "{what}: {:?}", got.unbuilt);
-    let [b] = &got.built[..] else {
-        panic!("{what}: {} bodies", got.built.len());
-    };
-    assert_eq!(&b.name[..], NAME, "{what}");
+    assert_eq!(got.built.len(), body.lumps().count(), "{what}");
     let looks = scx_step::presentation::presentation(&ex);
-    assert_eq!(looks.styles[&b.entity].colour, [1.0, 0.0, 0.0], "{what}");
+    let (mut volume, mut area, mut moment, mut count) = (0.0, 0.0, Vec3::ZERO, 0);
+    for b in &got.built {
+        assert_eq!(&b.name[..], NAME, "{what}");
+        assert_eq!(looks.styles[&b.entity].colour, [1.0, 0.0, 0.0], "{what}");
+        assert_eq!(b.body.lumps().count(), 1, "{what}");
+        assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings);
+        let full = run(|cx| check(&b.body, cx, Scope::Full)).unwrap();
+        assert!(full.list.is_empty(), "{what}: {full:?}");
+        assert!(full.undecided.is_empty(), "{what}: {full:?}");
+        let is = measure(&b.body);
+        count += b.body.faces().count();
+        volume += is.volume;
+        area += is.area;
+        moment += (is.centroid().unwrap() - Point3::ORIGIN) * is.volume;
+    }
     let records = ex.in_id_order();
     let named = records.iter().filter(|(_, e)| {
         e.record("ADVANCED_FACE")
             .is_some_and(|p| p[0].as_str() == Some("a face"))
     });
     assert_eq!(named.count(), 1, "{what}");
-    assert_eq!(b.body.faces().count(), faces, "{what}");
-    let full = run(|cx| check(&b.body, cx, Scope::Full)).unwrap();
-    assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings);
-    assert!(full.list.is_empty(), "{what}: {full:?}");
-    assert!(full.undecided.is_empty(), "{what}: {full:?}");
-    let (was, is) = (measure(body), measure(&b.body));
+    assert_eq!(count, faces, "{what}");
+    let was = measure(body);
+    near(volume, was.volume, was.volume, &format!("{what}: volume"));
+    near(area, was.area, was.area, &format!("{what}: area"));
+    let centre = was.centroid().unwrap() - Point3::ORIGIN;
     near(
-        is.volume,
-        was.volume,
-        was.volume,
-        &format!("{what}: volume"),
-    );
-    near(is.area, was.area, was.area, &format!("{what}: area"));
-    let (was, is) = (was.centroid().unwrap(), is.centroid().unwrap());
-    near(
-        (is - was).length(),
+        (moment / volume - centre).length(),
         0.0,
         100.0,
         &format!("{what}: centroid"),
@@ -415,6 +429,16 @@ fn holds_in(kind: &str, row: &Row) {
                     panic!("{what}: {} bodies", got.built.len());
                 };
                 assert_eq!((b.entity, &b.name[..]), (40, NAME), "{what}");
+                // What it was made from is what the file has, with the swept area or face and the
+                // axis as written, also where the build needed another frame.
+                let units = got.read.bodies[0].context.units;
+                let reader = scx_p21::part42::read::Reader::new(&ex, units);
+                let (entity, solid) = match reader.solid(40).unwrap() {
+                    Solid::Csg { root } => (root, reader.solid(root).unwrap()),
+                    solid => (40, solid),
+                };
+                let source = b.source_solid.as_deref().unwrap();
+                assert_eq!((source.entity, source.solid), (entity, solid), "{what}");
                 assert_eq!(b.kind, SolidOrSheet::Solid, "{what}");
                 assert_eq!((&b.notes[..], &b.raised[..]), (&[][..], &[][..]), "{what}");
                 let looks = scx_step::presentation::presentation(&ex);
@@ -428,6 +452,7 @@ fn holds_in(kind: &str, row: &Row) {
                 assert_eq!(b.body.faces().count(), row.faces, "{what}");
                 let (m, mm) = (measure(&b.body), unit.mm());
                 let (volume, area) = (row.volume * mm * mm * mm, row.area * mm * mm);
+                source::fits(&source.solid, &m, &what);
                 near(m.volume, volume, volume, &format!("{what}: volume"));
                 near(m.area, area, area, &format!("{what}: area"));
                 let centre = place.point(row.centroid).map(|c| c * mm);
@@ -446,8 +471,7 @@ fn holds_in(kind: &str, row: &Row) {
                     .map(|p| &tree.parts[tree.instances[p.instance].part].name[..])
                     .collect();
                 let at: Vec<Point3> = tree
-                    .placed
-                    .iter()
+                    .placements_of(b.entity)
                     .map(|p| p.world.placed().unwrap().apply(c))
                     .collect();
                 let [x, y, z] = centre;

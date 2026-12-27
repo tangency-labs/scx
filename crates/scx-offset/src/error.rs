@@ -505,6 +505,10 @@ pub enum BlendWhy {
     /// The blend meets another blend (a chain or a corner), and they are not a chain of rounds
     /// that all follow the asked faces.
     Chain,
+    /// Three rounds or more meet in one point with no other face there, so that one blend of them all may
+    /// give another corner ([`BlendWhy::Chain`]), and which of them each new edge belongs to is not told:
+    /// alike rounds between the same two faces, whose pieces of the edge can't be matched (row `PF9234`).
+    WhichEdge,
     /// The blend's supports are not one face on each side.
     Supports,
     /// The blend's size is a law, offsets or setbacks: reblending those is not built.
@@ -545,6 +549,9 @@ pub enum BlendWhy {
         /// several do and which is in the way is not told.
         by: Option<FaceId>,
     },
+    /// The round or chamfer round a boss's foot would be left hanging over the edge of the moved
+    /// face or of a round that follows it (the pin's `hanging_feet`, row `PF10364`).
+    Hanging,
     /// A NURBS round's section across its rails is not read: the middle of a rail does not
     /// invert onto it to give its normal there (the pin's `BlendSectionNotFound`).
     NoSection,
@@ -553,6 +560,13 @@ pub enum BlendWhy {
     /// ordinary face it would be cut where the moved face now passes, and touch it no more
     /// (row `PF8350`).
     Unread,
+    /// The round stops square at the round `at` of another radius, both tangent to one face there,
+    /// and both grow with the body. Grown, they meet along a curve that starts in the point where
+    /// they touch the face and each other, and that curve is not built (row `PF9234`).
+    StopsAt {
+        /// The round it stops at.
+        at: FaceId,
+    },
 }
 
 /// How two loops of a face of the offset meet without crossing ([`OffsetError::WallsTouch`]).
@@ -601,9 +615,11 @@ pub enum ShellWhy {
     /// rounds meet, asked open with them dropped), so the cavity would be sealed there. The
     /// pin's defect "sharpening the shell cavity removed a selected opening"
     /// (`offset_faces::sharpen_inside_rounds`, #33441), here a refusal. Also any shell whose
-    /// result still holds an open face as it was, whatever made it (row `PF7356`).
+    /// result still holds an open face as it was, whatever made it (row `PF7356`). Also a side a
+    /// pocket cuts in pieces, some open, where a closed piece is not flat or not square to a face
+    /// it meets at a concave edge, so that its own wall is not read (row `PF10232`).
     OpeningLost {
-        /// The open face lost.
+        /// The open face lost, or the closed piece.
         face: FaceId,
     },
     /// An inward shell with a slot or notch whose floor, moved in, lands on the wall behind it
@@ -754,6 +770,18 @@ impl fmt::Display for OffsetUnsupported {
             } => {
                 "a relief or slot cuts the round beside the moved face, and the round could not be made again there"
             }
+            Self::Blend {
+                why: BlendWhy::Hanging,
+                ..
+            } => {
+                "the round or chamfer round a boss's foot would be left hanging over the edge of the moved face or of a round that follows it"
+            }
+            Self::Blend {
+                why: BlendWhy::StopsAt { .. },
+                ..
+            } => {
+                "a round stops square at a round of another radius, and the wall that grows from both is not built"
+            }
             Self::Blend { .. } => "a blend cannot be carried through the offset",
             Self::Hole { why, .. } => match why {
                 HoleWhy::Fill => {
@@ -843,8 +871,9 @@ pub enum OffsetError {
     Exhausted,
     /// The offset's result could not be shown free of two faces passing through each other:
     /// the crossing search left the pair `a`, `b` (faces of the result, lower id first)
-    /// undecided, for `why` (a spent share of the budget, a contact it cannot enclose, a
-    /// tangent meeting). Not a change of topology and not a spent budget as such (PF2490).
+    /// undecided, for `why` (a spent share of the budget, a contact it cannot enclose, or the
+    /// check could not separate the faces at their shared corner). Not a change of topology and
+    /// not a spent budget as such (PF2490).
     FacesUndecided {
         /// The lower face of the result.
         a: FaceId,
@@ -1288,7 +1317,9 @@ impl fmt::Display for OffsetError {
                     Why::Enclosure => "a boundary could not be enclosed",
                     Why::Tangent => "they leave an edge in one direction",
                     Why::Contact => "they lie along each other",
-                    Why::TangentCorner { .. } => "they are tangent at a corner they share",
+                    Why::TangentCorner { .. } => {
+                        "the check could not separate the faces at their shared corner"
+                    }
                     _ => "the search could not settle it",
                 }
             ),
@@ -1415,10 +1446,13 @@ impl scx_brep::Located for BlendWhy {
         match self {
             Self::RunsOn { edge } | Self::NotTangent { edge } => edge.loci(),
             Self::Cut { by } => by.map_or_else(Vec::new, |f| f.loci()),
+            Self::StopsAt { at } => at.loci(),
             Self::Distance
+            | Self::Hanging
             | Self::NotExact
             | Self::OtherPatch
             | Self::Chain
+            | Self::WhichEdge
             | Self::Supports
             | Self::Size
             | Self::NoEdge

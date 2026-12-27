@@ -328,7 +328,8 @@ impl<'a> Targets<'a> {
 impl Aspects {
     fn new(ex: &Exchange) -> Self {
         let mut out = Self::default();
-        for (_, e) in ex.in_id_order().iter() {
+        let (mut related, mut directions) = (Vec::new(), BTreeSet::new());
+        for (id, e) in ex.in_id_order().iter() {
             // What a drawing or a requirement links to an aspect is none of its geometry. The
             // complex instance has the record of a usage all the same.
             let links = |r: &Record| r.name.contains("_ITEM_ASSOCIATION");
@@ -386,6 +387,13 @@ impl Aspects {
                     .get(part)
                     .is_some_and(|e| e.has("DATUM") || e.has("COMMON_DATUM"))
             {
+                related.push((id, whole, part));
+            } else if let Some(relationship) = crate::pmi::direction_relationship(e) {
+                directions.insert(relationship);
+            }
+        }
+        for (id, whole, part) in related {
+            if !directions.contains(&id) {
                 out.related.entry(whole).or_default().push(part);
             }
         }

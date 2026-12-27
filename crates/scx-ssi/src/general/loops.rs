@@ -255,7 +255,7 @@
 //! to the bound. Wider, the refusal stands. No allowance is added: the reach is the edge's
 //! own.
 //!
-//! The same reach holds for the boxes together (row PF9485). Where the line runs beside the
+//! The boxes together are held to a reach too, a longer one (row PF9485). Where the line runs beside the
 //! bound's own line (the border two swept walls share, each held on its net: the line weaves
 //! across the wall by the fit's error, at a slope of 1e-6), every floor box along it crosses
 //! the surface by that test and is within the reach alone, so each was one root: 150,000 to the
@@ -266,6 +266,14 @@
 //! not be one unbroken line of roots. The first box of a run asks up front whether the line is
 //! proved beside the bound's line, both within the pieces, for longer than the reach
 //! ([`Iso::beside_bound`]): within half the resolution, where no floor box tells them apart.
+//!
+//! The reach of a run is `sqrt(tol size)` with `size` the length of the longer of the two whole
+//! surfaces, not of the pieces (row PF10408). A line that touches the bound's line leaves it by its bend, `s^2 / 2 r` after `s`,
+//! and the bend stays when the piece is halved: two rounds of radius 0.5 that part from one
+//! wall edge stay within half the resolution of each other for 1.7e-3, and the reach of a piece
+//! 0.04 long is 6.6e-4. It says only when to stop: a shared border shorter than it is taken as
+//! one run, and a run within it is not proved to hold one root. Each box is still read by itself
+//! against the pieces' own reach, and each root kept is its own box.
 
 use core::convert::Infallible;
 
@@ -300,6 +308,12 @@ pub struct Survey<'s> {
     /// The most work units its pairs may take together ([`SURVEY_WORK`]).
     work: u64,
 }
+
+// A survey is shared across threads.
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<Survey<'static>>();
+};
 
 /// A judge of a pair the critical solve cannot resolve, given the part of it refused, the
 /// refusal's point and size, charging the budget it is given: what stands there
@@ -725,10 +739,11 @@ pub(super) enum Seeding {
     /// ([`interior::start`]) instead, after the march of the proved seeds and unless a curve
     /// found so far runs through the pair (`settled`, the pin's order, row PF4331). A curve
     /// that crosses a rim keeps its proved seed, and a loop around a critical point its
-    /// ray's, or where the ray meets nothing in the pair, those of its pair's inner edges, which
-    /// a loop leaving the pair crosses (row PF9670); any other loop that crosses inner edges only
-    /// is found where some pair's local solve lands on it, which is not proved, so an answer
-    /// seeded so owes `Owed::InteriorStart`.
+    /// ray's. Where that ray meets nothing in the pair (row PF9670), or a point solve finds a
+    /// common normal of the two surfaces in it (row PF9787), a loop there leaves the pair and has
+    /// the seeds of the pair's inner edges, which are solved too. Any other loop that crosses
+    /// inner edges only is found where some pair's local solve lands on it. Neither that solve nor
+    /// the common normal's is a proof, so an answer seeded so owes `Owed::InteriorStart`.
     Sampled,
 }
 
@@ -1339,7 +1354,7 @@ impl<'s> Survey<'s> {
             }
             for c in points.iter_mut() {
                 if c.may_surround() {
-                    c.ray = self.ray(p, &pa, &pb, c, budget, stop)?;
+                    c.ray = self.ray(p, &pa, &pb, c.uv[0], budget, stop)?;
                 }
             }
         }
@@ -1358,15 +1373,29 @@ impl<'s> Survey<'s> {
         // one at a time after the march of these seeds, passing over those a curve found runs
         // through, as the pin's `find_interior_curves_from_node_pairs` does (row PF4331).
         //
-        // A loop around a critical point that the point's ray does not meet leaves the pair, so
-        // it crosses an edge of one of its pieces: there the inner edges are solved too, as under
-        // [`Seeding::Proved`]. No local solve from the pieces' middles need land on such a loop: a
-        // lens two rods share across a knot line, a millimetre wide in pieces of twenty, was
-        // answered as no intersection (row PF9670).
-        // perf: eight edge solves for such a pair, those the Prove arm makes for every pair.
-        let leaves = matches!(&loops, Loops::Critical { points, .. }
-            if points.iter().any(|c| c.may_surround() && c.ray.is_empty()));
-        let seeding = if leaves { Seeding::Proved } else { seeding };
+        // A loop no pair holds whole crosses their edges alone, and no local solve from the pieces'
+        // middles need land on it. The pair's inner edges are solved too, as under
+        // [`Seeding::Proved`], for either of two reasons, as each misses loops the other finds:
+        // - A critical point a loop may surround has a ray that meets nothing in the pair, so a
+        //   loop about it leaves the pair: a lens two rods share across a knot line, a millimetre
+        //   wide in pieces of twenty (row PF9670).
+        // - A point solve finds a common normal of the surfaces in the pair. The critical points
+        //   are of the height along each pair's own direction, and where the common normal is on
+        //   a corner of the pieces each pair's lies just outside it, in the next, whose own lies
+        //   outside that: a lens of a ball and a cylinder at a corner of the ball's pieces (row
+        //   PF9787). The solve may miss a place the critical points show.
+        // perf: a few point solves for each pair whose normals may be parallel and whose rays do
+        // not tell already, and eight edge solves for one with either reason, those the Prove arm
+        // makes for every pair.
+        let leaves = || {
+            matches!(&loops, Loops::Critical { points, .. }
+                if points.iter().any(|c| c.may_surround() && c.ray.is_empty()))
+        };
+        let holds = || !matches!(loops, Loops::Monotone { .. }) && self.common_normal(p).is_some();
+        let seeding = match seeding {
+            Seeding::Sampled if leaves() || holds() => Seeding::Proved,
+            s => s,
+        };
         let seeds = self.edges(p, &pa, &pb, &nodes, seeding, budget, stop)?;
         Ok(Ok(Some(Plan {
             pair: *p,
@@ -1374,6 +1403,78 @@ impl<'s> Survey<'s> {
             seeds,
             about: false,
         })))
+    }
+
+    /// The place in the pair where one line is normal to both surfaces, on its edges included
+    /// and those within the tolerance of them ([`interior::common_normal`], a point solve: `None`
+    /// is no proof that there is none). Not sought where the normals are proved nowhere parallel.
+    fn common_normal(&self, p: &PiecePair) -> Option<[Point2; 2]> {
+        if self.cones(p).is_some_and(|(.., apart)| apart) {
+            return None;
+        }
+        let e = [self.found.extent(0)?, self.found.extent(1)?];
+        interior::common_normal(self.surfaces, e, p, self.found.tolerance())
+    }
+
+    /// The starts of a loop about the common normal of the two surfaces in a pair set aside with
+    /// no plan ([`Survey::common_normal`]; none where it holds none): on the ray from it, which a
+    /// loop inside the pair crosses, and on the edges of both pieces, which one leaving it
+    /// crosses. A place just past an edge of the first piece has no ray: the ray is of the piece's
+    /// own formula, which past a knot is not the surface. No solve from the pieces' middles need
+    /// land on either, and where the pair's search finds another curve nothing tells that a loop
+    /// beside it was lost (row PF9780).
+    /// Neither the place nor what a solve leaves undecided is a proof: the answer owes
+    /// `Owed::InteriorStart`.
+    // perf: a few point solves for each pair whose normals may be parallel, and a ray's and the
+    // edges' solves, at most [`TRIAL`] boxes each, for one that holds such a place; only in the
+    // search of pairs set aside.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Budget`] and [`SsiError::Stopped`].
+    pub(super) fn loop_starts(
+        &self,
+        p: &PiecePair,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Seed>, SsiError> {
+        let [sa, sb] = self.surfaces;
+        let (Some([from, _]), Some(pa), Some(pb)) = (
+            self.common_normal(p),
+            Patch::new(sa, &p.a.uv),
+            Patch::new(sb, &p.b.uv),
+        ) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for on_ray in [true, false] {
+            let on_piece = (p.a.uv.x_min()..=p.a.uv.x_max()).contains(&from.x)
+                && (p.a.uv.y_min()..=p.a.uv.y_max()).contains(&from.y);
+            if on_ray && !on_piece {
+                continue;
+            }
+            // A caller's budget below the trial's is the trial's limit, so running out there is
+            // the caller's.
+            let mut own = Budget::new(TRIAL.min(budget.remaining()));
+            let capped = own.limit() == TRIAL;
+            let got = if on_ray {
+                self.ray(p, &pa, &pb, from, &mut own, stop)
+            } else {
+                self.edges(p, &pa, &pb, &[], Seeding::Proved, &mut own, stop)
+            };
+            if capped && matches!(got, Err(SsiError::Budget(_))) {
+                budget.charge(TRIAL)?;
+                continue;
+            }
+            // The caller's budget names its own limit where it ran out.
+            budget.charge(own.used())?;
+            match got {
+                Ok(seeds) => out.extend(seeds),
+                Err(SsiError::Unresolved { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out)
     }
 
     /// `Ok` when every part of `pair` is proved apart by halving it (the larger piece first)
@@ -2324,7 +2425,7 @@ impl<'s> Survey<'s> {
                     .collect();
                 let mut at_node: Vec<[Ivl; 3]> = Vec::new();
                 let mut parted: Vec<([Ivl; 3], Vec<[Ivl; 3]>)> = Vec::new();
-                let mut runs = Runs::default();
+                let mut runs = Runs::new((tol * size.max(self.found.length())).sqrt());
                 let touch = |x: &[Ivl; 3], budget: &mut Budget| {
                     // A box at the resolution whose line lies within `NEAR` coincidences of a
                     // node the critical solve proved on the edge (row PF3656: a saddle's node
@@ -2389,17 +2490,17 @@ impl<'s> Survey<'s> {
         Ok(out)
     }
 
-    /// The seeds on the ray from `c` along the first surface's `u` to its piece's edge.
+    /// The seeds on the ray from `from` along the first surface's `u` to its piece's edge.
     fn ray(
         &self,
         p: &PiecePair,
         pa: &Patch<'_>,
         pb: &Patch<'_>,
-        c: &Critical,
+        from: Point2,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Seed>, SsiError> {
-        let [u, v] = [c.uv[0].x, c.uv[0].y];
+        let [u, v] = [from.x, from.y];
         let end = p.a.uv.max().x;
         if u.partial_cmp(&end) != Some(core::cmp::Ordering::Less) {
             return Ok(Vec::new());
@@ -3184,8 +3285,11 @@ enum Beside {
 /// The floor boxes of one edge's solve decided at a bound ([`Iso::at_bound`]), those that touch
 /// taken together: each run's hull and the hull of its boxes' images (module docs, "Floor boxes
 /// at a bound").
-#[derive(Default)]
-struct Runs(Vec<([Ivl; 3], Vec3<Ivl>)>);
+struct Runs {
+    /// How wide a run may be and still be one root: the edge's reach over the whole surfaces.
+    reach: f64,
+    list: Vec<([Ivl; 3], Vec3<Ivl>)>,
+}
 
 /// What a floor box at a bound is to the runs before it ([`Runs::take`]).
 #[derive(Debug, PartialEq, Eq)]
@@ -3199,11 +3303,16 @@ enum Run {
 }
 
 impl Runs {
+    const fn new(reach: f64) -> Self {
+        let list = Vec::new();
+        Self { reach, list }
+    }
+
     /// Adds the box `x`, decided by `image`. The runs it touches are one from here on.
-    fn take(&mut self, x: &[Ivl; 3], image: Vec3<Ivl>, reach: f64) -> Run {
+    fn take(&mut self, x: &[Ivl; 3], image: Vec3<Ivl>) -> Run {
         let (mut hull, mut all) = (*x, image);
-        let before = self.0.len();
-        self.0.retain(|(run, images)| {
+        let before = self.list.len();
+        self.list.retain(|(run, images)| {
             let touches = meets(run, x);
             if touches {
                 for (h, r) in hull.iter_mut().zip(run) {
@@ -3213,9 +3322,9 @@ impl Runs {
             }
             !touches
         });
-        let opened = self.0.len() == before;
-        self.0.push((hull, all));
-        if !narrow(&all, reach) {
+        let opened = self.list.len() == before;
+        self.list.push((hull, all));
+        if !narrow(&all, self.reach) {
             Run::Long
         } else if opened {
             Run::Opened
@@ -3314,8 +3423,8 @@ impl Iso<'_> {
         {
             // Where the run is too wide to isolate a root `x` stays undecided, and the edge's solve refuses it: a
             // transversal box holds no touch to ask for.
-            let one = match runs.take(x, image, reach) {
-                Run::Opened => !self.beside_bound(&r.root, start, floor, reach, stop)?,
+            let one = match runs.take(x, image) {
+                Run::Opened => !self.beside_bound(&r.root, start, floor, runs.reach, stop)?,
                 Run::Joined => true,
                 Run::Long => false,
             };
@@ -4307,7 +4416,7 @@ mod tests {
                 &start,
                 1e-5,
                 [1e-5, 2.0],
-                &mut Runs::default(),
+                &mut Runs::new((1e-5_f64 * 2.0).sqrt()),
                 &mut budget,
                 &Stop::new(),
             )
@@ -4353,7 +4462,7 @@ mod tests {
                 &start,
                 1e-5,
                 [1e-5, 2.0],
-                &mut Runs::default(),
+                &mut Runs::new((1e-5_f64 * 2.0).sqrt()),
                 &mut budget,
                 &Stop::new(),
             )
@@ -4447,6 +4556,48 @@ mod tests {
         let kv = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         let net = Net::new(2, 2, corners.to_vec()).unwrap();
         Surface::Nurbs(Arc::new(NurbsSurface::new(kv(), kv(), net, None).unwrap()))
+    }
+
+    /// Two walls 100 long share a border, one weaving 1e-6 across the other's side, each cut into
+    /// `count` pieces: their length is that of the walls, and the search along the border ends, undecided.
+    #[test]
+    fn a_long_shared_border_in_short_pieces_ends() {
+        for count in [1_u32, 64] {
+            let wall = |level: bool| {
+                let n = f64::from(count);
+                let mut knots = vec![0.0];
+                knots.extend((0..=count).map(|i| f64::from(i) / n));
+                knots.push(1.0);
+                let points = (0..=count)
+                    .flat_map(|i| {
+                        let x = 100.0 * f64::from(i) / n;
+                        let z = if i % 2 == 0 { -1e-6 } else { 1e-6 };
+                        if level {
+                            [[x, 0.0, z], [x, 1.0, z]]
+                        } else {
+                            [[x, 0.0, 0.0], [x, 0.0, 1.0]]
+                        }
+                    })
+                    .collect();
+                let along = KnotVector::new(1, knots).unwrap();
+                let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let net = Net::new(count as usize + 1, 2, points).unwrap();
+                Surface::Nurbs(Arc::new(NurbsSurface::new(along, up, net, None).unwrap()))
+            };
+            let (a, b) = (wall(true), wall(false));
+            let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+            let acc = Accuracy::new(Length::from_mm(1e-9)).unwrap();
+            let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+            let (mut budget, stop) = (Budget::new(100_000), Stop::new());
+            let survey = Survey::new(&a, &whole, &b, &whole, [acc, acc], res, &mut budget, &stop);
+            let survey = survey.unwrap();
+            assert!((survey.found.length() - 100.0).abs() < 1e-3, "{count}");
+            let found = survey.plans(&mut budget, &stop).map(|p| p.len());
+            assert!(
+                matches!(found, Err(SsiError::Unresolved { .. })),
+                "{count}: {found:?}"
+            );
+        }
     }
 
     /// Whether the line from `(0, 0, z0)` to `(1, 0, z1)` is proved to run beside the low side
@@ -4559,11 +4710,11 @@ mod tests {
 
     #[test]
     fn floor_boxes_at_a_bound_that_touch_are_one_run() {
-        let mut runs = Runs::default();
+        let mut runs = Runs::new(7.0);
         let mut take = |i: u32| {
             let at = Ivl::new(f64::from(i), f64::from(i) + 1.0);
             let zero = Ivl::from(0.0);
-            runs.take(&[at, at, zero], Vec3::new(at, zero, zero), 7.0)
+            runs.take(&[at, at, zero], Vec3::new(at, zero, zero))
         };
         assert_eq!(take(0), Run::Opened);
         assert_eq!(take(1), Run::Joined);

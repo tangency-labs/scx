@@ -95,6 +95,43 @@ pub fn tr_concat() -> PinDefect<(M, M), scx_num::math::Affine> {
     }
 }
 
+/// `Affine::axis_lengths` where a finite axis image's sum of squares overflows, or is below
+/// the normal range, where a square that underflowed counts: the pin's root is infinite, 0 or
+/// short of digits. The truth is `hypot` twice, each within an ulp. An image not finite has a
+/// length not finite on both sides. `bug:axis-lengths-leave-the-range`.
+pub fn tr_row_lengths() -> PinDefect<(M,), [f64; 3]> {
+    PinDefect {
+        reason: "the pin's squares leave the range",
+        applies: Applies::Inputs(|(t,)| {
+            t.iter().take(3).any(|r| {
+                let [x, y, z, _] = *r;
+                let squares = x * x + y * y + z * z;
+                let finite = [x, y, z].iter().all(|x| x.is_finite());
+                finite
+                    && [x, y, z] != [0.0; 3]
+                    && (squares.is_infinite() || squares < f64::MIN_POSITIVE)
+            })
+        }),
+        check: |(t,), lengths| {
+            for (r, &got) in t.iter().zip(lengths) {
+                let [x, y, z, _] = *r;
+                let want = scx_num::fmath::hypot(scx_num::fmath::hypot(x, y), z);
+                let good = if [x, y, z].iter().all(|x| x.is_finite()) {
+                    got == want
+                        || (want.is_finite()
+                            && (got - want).abs() <= 4.0 * f64::EPSILON * want + 5e-324)
+                } else {
+                    !got.is_finite()
+                };
+                if !good {
+                    return Err(format!("the length of {r:?} is {want:e}, not {got:e}"));
+                }
+            }
+            Ok(())
+        },
+    }
+}
+
 /// The linear part's nine entries.
 fn linear(t: &M) -> impl Iterator<Item = f64> + '_ {
     t.iter().take(3).flat_map(|r| r.iter().take(3).copied())
@@ -728,10 +765,11 @@ fn frame_is(a: V, b: Option<V>, x: V, y: V) -> Result<(), String> {
 /// `bug:unit-of-extreme-vector`.
 pub fn tr_orthonormal_frame() -> PinDefect<(V, V), scx_num::Result<[scx_num::vector3d::Vec3; 2]>> {
     PinDefect {
-        reason: "the pin's unit of an overflowing vector is zero, so it finds no perpendicular",
+        reason: "the pin's unit of an overflowing vector is zero, so it finds no perpendicular, \
+                 and it takes any perpendicular for a second vector that is not finite",
         applies: Applies::Disagreeing,
         check: |(a, b), r| {
-            if dir3(*a).is_none() {
+            if dir3(*a).is_none() || !finite(b) {
                 return refused(r, "a vector with no direction");
             }
             let [x, y] = answer(r)?.map(|v| v.to_array());
@@ -1125,6 +1163,47 @@ pub fn e3_intersect_line()
         check: |_, r| refused_line(r),
     }
 }
+type Span = (V, bool, f64, f64, bool);
+type SpanAdded = (
+    scx_num::Result<()>,
+    scx_num::periodic_extent1d::PeriodicExtent1d,
+);
+
+/// `PeriodicExtent1d::add_interval` of a span to an extent, both across the seam, whose other ends
+/// meet to the period's scaled zero: together they cover the whole circle. The pin takes the full
+/// period only past that zero, and gives the point where they meet.
+/// `bug:spans-that-meet-past-the-seam-become-a-point`.
+pub fn pe_add_interval() -> PinDefect<Span, SpanAdded> {
+    PinDefect {
+        reason: "the pin gives a point for two spans across the seam that meet at their other ends",
+        applies: Applies::Inputs(|&([min, max, period], full, x, y, forward)| {
+            let (from, to) = if forward { (x, y) } else { (y, x) };
+            let extent = crate::facade::x::pe([min, max, period], full);
+            let zero = scx_num::tol::scaled_zero([period]);
+            // on the period, which a negative one runs down
+            let inside = |v: f64| period.min(0.0) - zero <= v && v <= period.max(0.0) + zero;
+            // what neither covers, between the end of the later and the start of the earlier
+            let gap = min.min(from) - max.max(to);
+            !extent.is_full_period()
+                && !extent.is_empty()
+                && inside(x)
+                && inside(y)
+                && min > max
+                && from > to
+                && -zero <= gap
+                && min.min(from) < max.max(to) + zero
+        }),
+        check: |([.., period], ..), (result, extent)| {
+            let full = scx_num::periodic_extent1d::PeriodicExtent1d::full(*period);
+            if result.is_ok() && *extent == full {
+                Ok(())
+            } else {
+                Err(format!("{result:?} and {extent:?} are not the full period"))
+            }
+        },
+    }
+}
+
 /// `bug:non-finite-input-answered`.
 pub fn e3_line_hit_count() -> PinDefect<([f64; 6], V, V), Option<scx_num::Result<u32>>> {
     PinDefect {

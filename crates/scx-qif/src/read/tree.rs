@@ -62,7 +62,7 @@ impl Work {
 
 struct Node<'a> {
     name: &'a str,
-    /// Its attributes. Their values, as its own text, are kept without white space round them, so
+    /// Its attributes. Their values are kept without white space round them, so
     /// that no look at them has to pass over it again.
     given: Vec<(String, String)>,
     text: Cow<'a, str>,
@@ -150,8 +150,9 @@ impl<'a> Tree<'a> {
                 Event::End => None,
             };
             let run = std::mem::take(&mut run);
-            if !run.trim().is_empty()
+            if !run.is_empty()
                 && let Some(n) = open.last().and_then(|o| nodes.get_mut(o.0))
+                && (keep_spaces(n.name) || !run.trim().is_empty())
             {
                 if n.text.is_empty() {
                     n.text = run;
@@ -165,7 +166,9 @@ impl<'a> Tree<'a> {
                 };
                 let mut weight = 0;
                 if let Some(n) = nodes.get_mut(done) {
-                    n.text = trimmed(std::mem::take(&mut n.text));
+                    if n.holds || !keep_spaces(n.name) {
+                        n.text = trimmed(std::mem::take(&mut n.text));
+                    }
                     if n.holds && !n.text.is_empty() {
                         return Err(ReadError::Malformed {
                             at: Position::of(reader.text(), n.at),
@@ -274,6 +277,12 @@ impl<'a> Tree<'a> {
     }
 }
 
+/// A report number is an xs:string. The fixed plan token applies to an empty element,
+/// whereas a run of spaces alone is no token.
+fn keep_spaces(name: &str) -> bool {
+    matches!(name, "ReportNumber" | "ReferencedQIFPlan")
+}
+
 /// `versionQIF`: any 3 is read by the schemas of 3.0, whose elements later ones keep.
 fn version(v: Option<&str>) -> Result<(), ReadError> {
     match v.map(str::trim) {
@@ -291,9 +300,14 @@ impl<'t, 'a> At<'t, 'a> {
         self.node().map_or("", |n| n.name)
     }
 
-    /// Its own text without white space round it.
+    /// Its own text, trimmed except where white space matters (see `keep_spaces`).
     pub fn text(self) -> &'t str {
         self.node().map_or("", |n| &n.text)
+    }
+
+    /// Whether it holds an element, even one the reader passed over.
+    pub fn has_children(self) -> bool {
+        self.node().is_some_and(|n| n.holds)
     }
 
     pub fn given(self, name: &str) -> Option<&'t str> {

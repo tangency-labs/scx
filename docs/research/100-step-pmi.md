@@ -1032,7 +1032,7 @@ editions of AP242"):
 - Ten zone names are in edition 1's `tolerance_zone_form_name_constraint`, nine more from edition 2
   on. A name of no table is in no edition's; the practice allows it (§6.9.2), so it is written and
   asks for none. `symmetrical_to` is no such name: edition 4 has it as a kind of
-  `directed_tolerance_zone`, which is only named as a loss.
+  `directed_tolerance_zone`, with its own datum system.
 - Edition 4 has ten more modifiers (`continuous_features`, `offset_zone`, ...), each with a type of
   its own, which asks for edition 4. In a file of a lower edition by its name the tolerance is left
   out and listed (`PmiCause::Edition`), never written without the word. RP 4.1 does not have the ten,
@@ -1098,8 +1098,33 @@ whole list that cannot be kept has empty datum letters in the loss or omission r
 one element, which the schema does not allow, still reads as its one datum; with modifiers of the
 list's own beside it, or with no element at all, the tolerance is skipped as `DatumReference`.
 
-The offset of a `PROJECTED_ZONE_DEFINITION_WITH_OFFSET`, runout, directed and oriented zones,
-and cylindrical and spherical unit areas (edition 2) are still named as losses. A tolerance's
+**Zone definitions and directions** (scx issue 423). ISO 10303-442 imports the geometric
+tolerance MIM (ISO 10303-1051, WG12 N11243). The attribute order and types follow the
+shape tolerance schema (ISO 10303-47, WG12 N10087 and N11259).
+
+- Each projection keeps its own optional offset in mm. The offset can be zero or negative.
+  Its unit need not be the projected length's. A bad offset is listed beside the projection.
+- A directed or oriented zone (edition 2 onward) names a datum system independently of the
+  tolerance's. The datum ids of the zone follow the frame's in `FrameIds::datums`. The directions
+  `ANGULAR` and `SYMMETRICAL_TO` need edition 4. An angular *orientation* takes an angle in
+  radians, and no other orientation takes one (WR1).
+- A runout definition has an angle in radians and may name a relationship between two features.
+  The two ends keep their roles through item mapping. An unreadable reference costs the whole
+  definition and is listed. So does one whose relationship is of one more kind. The second end is
+  no component of the first, though `composite_shape_aspect` takes every feature it relates to for
+  one: the reader keeps the relationships that orientations name apart. Both ends are aspects of the
+  tolerance's part, whichever part the zone says it is of; for another tolerance on the zone the
+  definition is a loss. For the items they lead to, through a group, a centre or a
+  representation, the reader rejects explicit conflicts under the dimension reader's ownership
+  rule: a member or a usage of another part. A representation with no owner recorded, or one
+  shared with this part, is accepted; that every face is this part's alone is not checked.
+- The reader takes 64 definitions of a zone, all kinds together, and 64 planes it lies by. A
+  tolerance with more is not written (`PmiCause::TooManyZoneDefinitions`). Boundaries still give `Loss::ZoneBoundaries`. Reading each end
+  and copying its items for each frame count against the same budget as projections.
+- Edition 1 has runout definitions and projected offsets. The existing edition check omits
+  a frame needing a later edition with its whole tolerance, or refuses the write in strict mode.
+
+Cylindrical and spherical unit areas (edition 2) are still named as losses. A tolerance's
 description text is neither held nor named.
 
 ## Slice 20: what a dimension says beside its value (12-24, scx issue 424)

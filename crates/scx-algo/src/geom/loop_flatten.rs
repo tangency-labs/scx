@@ -35,7 +35,8 @@ pub struct Flattened {
     /// How many were put onto their planes.
     pub flattened: usize,
     /// How many were left as measured: farther than the tolerance from their plane, without
-    /// area, or not settling onto a plane together with the loops they share corners with.
+    /// area, too large for the arithmetic of their plane, or not settling onto a plane together
+    /// with the loops they share corners with.
     pub left: usize,
 }
 
@@ -48,7 +49,8 @@ struct LoopPlane {
 
 impl LoopPlane {
     /// The plane of `ring` (no repeated closing point): its centroid and the unit normal of
-    /// Newell's method, taken about the centroid. `None` for fewer than three points or no area.
+    /// Newell's method, taken about the centroid. `None` for fewer than three points, no area, or
+    /// a normal whose length is not finite (a loop larger than about 1e77).
     fn of(ring: &[Point3]) -> Option<Self> {
         if ring.len() < 3 {
             return None;
@@ -70,7 +72,7 @@ impl LoopPlane {
                     )
                 });
         let len = normal.dot(normal).sqrt();
-        if len.is_nan() || len <= LEAST_NORMAL {
+        if !len.is_finite() || len <= LEAST_NORMAL {
             return None;
         }
         Some(Self {
@@ -91,13 +93,13 @@ struct Flat {
 }
 
 impl Flat {
-    /// The farthest a corner lies from the plane.
+    /// The farthest a corner lies from the plane, a NaN where one of the distances is a NaN.
     fn residual(&self, places: &[Point3]) -> f64 {
         self.ring
             .iter()
             .filter_map(|&i| places.get(i))
             .map(|&p| self.plane.height(p).abs())
-            .fold(0.0, f64::max)
+            .fold(0.0, |most, h| if h.is_nan() || h > most { h } else { most })
     }
 }
 
@@ -167,6 +169,9 @@ fn settle(loops: &[Flat], start: &[Point3]) -> Vec<Point3> {
 /// from its plane is left as measured and the rest are solved again, until every loop kept lies
 /// on its plane to 1e-6 mm. A settled corner is written to every polyline that has it, flattened
 /// or not, so shared corners stay joined.
+///
+/// A loop is left as measured, whatever `tol` is, when its size (about 1e77 mm and more) makes
+/// the arithmetic of its plane overflow.
 pub fn flatten_closed_loops(polylines: &mut [&mut [Point3]], tol: f64) -> Flattened {
     let mut done = Flattened::default();
     if tol.is_nan() || tol <= 0.0 {
@@ -182,7 +187,7 @@ pub fn flatten_closed_loops(polylines: &mut [&mut [Point3]], tol: f64) -> Flatte
             continue;
         }
         let flat =
-            LoopPlane::of(ring).filter(|plane| !ring.iter().any(|&p| plane.height(p).abs() > tol));
+            LoopPlane::of(ring).filter(|plane| ring.iter().all(|&p| plane.height(p).abs() <= tol));
         match flat {
             Some(plane) => loops.push(Flat {
                 ring: ring.iter().map(|&p| corners.add(p)).collect(),

@@ -80,6 +80,9 @@
 //!   A perspective projection of a box not strictly on one side of the plane through the
 //!   eye parallel to the view plane fails too: its image is unbounded (the corners behind
 //!   the eye fold through infinity), where upstream answered a bounded box of the corners.
+//! - [`PseudoBox::are_disjoint`] answers `true` only for a gap larger than the rounding.
+//!   Upstream's limit is `SM_EFF_ZERO` at each distance from the origin, thus it called flat
+//!   boxes that cross far from the origin disjoint.
 //! - `IsAxisAligned`/`AreAligned` return a map of [`SignedAxis`] in place of `±1, ±2, ±3`.
 
 use scx_num::error::{Invalid, NumError, Result};
@@ -719,25 +722,69 @@ impl PseudoBox {
         })
     }
 
-    /// Whether some plane of `planes` has every corner of `corners` at least `SM_EFF_ZERO`
-    /// outside it.
-    fn some_plane_separates(planes: &[Plane; 6], corners: &[Point3; 8]) -> bool {
-        planes.iter().any(|pl| {
-            let d = pl.point.to_vec().dot(*pl.normal);
-            corners
-                .iter()
-                .all(|c| pl.normal.dot(c.to_vec()) - d >= EFF_ZERO)
+    /// The least and the largest `n · x` over the points `x` of the box.
+    fn span_along(&self, n: Vec3) -> (f64, f64) {
+        let [b0, b1, b2] = self.basis.vectors;
+        let [i0, i1, i2] = &self.intervals;
+        let ends = |b: Vec3, i: &Extent1d| {
+            let h = n.dot(b);
+            let (p, q) = (i.min() * h, i.max() * h);
+            if p < q { (p, q) } else { (q, p) }
+        };
+        let (l0, h0) = ends(b0, i0);
+        let (l1, h1) = ends(b1, i1);
+        let (l2, h2) = ends(b2, i2);
+        (l0 + l1 + l2, h0 + h1 + h2)
+    }
+
+    /// The sum of the largest `|end|` of the three intervals. No point of the box is farther
+    /// from the origin.
+    fn reach(&self) -> f64 {
+        let [i0, i1, i2] = &self.intervals;
+        i0.max_dimension() + i1.max_dimension() + i2.max_dimension()
+    }
+
+    /// Whether the spans of the two boxes along a face normal of this box have a gap of
+    /// `limit` or more.
+    fn face_normal_separates(&self, other: &Self, limit: f64) -> bool {
+        let [b0, b1, b2] = self.basis.vectors;
+        [(b1, b2), (b2, b0), (b0, b1)].into_iter().any(|(u, v)| {
+            let n = u.cross(v);
+            let (lo, hi) = self.span_along(n);
+            let (other_lo, other_hi) = other.span_along(n);
+            let gap = (other_lo - hi).max(lo - other_hi);
+            // `n` is not a unit vector, thus the limit has its length. An infinite gap is an
+            // overflow and proves nothing. A NaN fails the two comparisons.
+            gap < f64::INFINITY && gap >= limit * scx_num::vector3d::sqrt(n.length_squared())
         })
     }
 
     /// Whether a face plane of one box has the other box wholly outside it (`AreDisjoint`
-    /// without a projection). `false` says only that no face plane separates them.
+    /// without a projection). `true` is a proven gap. `false` says only that no face plane
+    /// separates them by more than the rounding, or by `SM_EFF_ZERO`.
+    ///
+    /// # The limit
+    ///
+    /// If the spans `n · x` of the two boxes are apart, the boxes are apart. This is true for
+    /// each vector `n`, thus the rounding of the normal does not matter. Let `u = 2^-53`, and
+    /// let `m` be the sum of the largest `|end|` of the six intervals. All errors here are
+    /// distances, that is, they are divided by `|n|`:
+    /// - The arithmetic has an error of `7 u m` or less: 3 for the dot product of `n` and a
+    ///   unit basis vector, 1 for the product with an end, 2 for the sum of three terms and 1
+    ///   for the difference of two spans.
+    /// - The boxes are themselves rounded. An error of `8 u` in the length of each basis vector
+    ///   moves a point by `8 u m` or less.
+    /// - An error of `16 u m` in each interval end moves a point by `48 u m` or less, because
+    ///   the three `|n · b| / |n|` have a sum of 3 or less.
+    ///
+    /// The sum is `63 u m`. The limit is `64 u m`, and the last unit holds the terms in `u²`.
+    /// A box from points on a basis that is almost dependent can have larger errors in its
+    /// ends. The caller must grow such a box.
     #[must_use]
     pub fn are_disjoint(&self, other: &Self) -> bool {
-        // all of other's corners outside one of this box's planes
-        Self::some_plane_separates(&self.planes(), &other.corners())
-            // and the other way round
-            || Self::some_plane_separates(&other.planes(), &self.corners())
+        // 64 u = 32 EPSILON; upstream's limit applies where it is larger
+        let limit = EFF_ZERO.max(32.0 * f64::EPSILON * (self.reach() + other.reach()));
+        self.face_normal_separates(other, limit) || other.face_normal_separates(self, limit)
     }
 
     /// [`PseudoBox::are_disjoint`] for both boxes projected by `proj`

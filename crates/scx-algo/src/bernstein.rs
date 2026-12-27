@@ -599,6 +599,10 @@ impl Bernstein2 {
         if du == self.du && dv == self.dv {
             return Ok(self.clone());
         }
+        // Before the ones are counted: their number can be too large for a `usize`.
+        if du > bound || dv > bound {
+            return Err(invalid(Invalid::Unrepresentable));
+        }
         let ones = Self::new_within(
             du - self.du,
             dv - self.dv,

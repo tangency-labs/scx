@@ -147,6 +147,25 @@ fn the_wall_alone_takes_a_leaning_flat_s_chord_or_gives_it_back() {
     });
 }
 
+/// `PF10475`. Beside a much deeper flat the shallow one still loses its chord to a smaller wall:
+/// the two are apart, but not along the sum of their normals.
+#[test]
+fn a_chord_goes_beside_a_much_deeper_flat() {
+    both_modes(|cx| {
+        let flats = [(90., [9.6, 9.9]), (0., [3., 3.])];
+        let (b, ids) = stock(0., &flats, cx);
+        for r in [9.8, 9.7] {
+            let out = resized(&b, ids[0], r, None, cx);
+            let v = valid(&out.body, cx);
+            assert!((v - volume(r, &flats)).abs() < 1e-6, "{r}: {v}");
+            no_tool(&out.changes);
+            for &id in &ids {
+                assert_eq!(out.changes.faces.kept(id).len(), 1, "{r}");
+            }
+        }
+    });
+}
+
 /// A flat that leans before the edit loses either chord, wherever the wall's chart starts: on the
 /// flat's side, beside its edge or away from it. Healing leaves a vertex on a rim there that must
 /// not decide the edit.

@@ -10,17 +10,22 @@
 //! At walls where the pad's side, moved out with the slot's material, passes the axis of a round
 //! end, the shell was refused (row `PF9004`); that side stays now. So does the top beside a sharp
 //! corner of a pocket, whose mitre took part of a boss's column above it (row `PF10155`).
-#![allow(clippy::unwrap_used, clippy::panic)]
+//!
+//! The slot leaves the pad's side in two pieces. With both open, the shell was refused at walls
+//! where the slot's material is split off (row `PF10193`); with the left one open, the right one
+//! lost its wall without a word (row `PF10232`).
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::f64::consts::PI;
 
+use scx_bodyq::{PointClass, classify_point};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document};
-use scx_num::budget::Stop;
+use scx_brep::{Brep, Document, RegionId};
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, offset_faces, shell};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, ShellWhy, offset_faces, shell};
 
 use crate::sc_b12::{
     block, circle, common, cut, cylinder, extrude_in, extrude_xy, face_at, frame, mm, polygon,
@@ -346,16 +351,148 @@ fn opened(d: f64, t: f64, add: Add<'_>) {
         closed - off * DEEP + above * (HIGH + t),
         1e-6,
     );
-    if t < 0.7 {
-        let front = column(g, 2.5 - t, d, d + 4.0 - t, true);
-        add(
-            "the pad's cut side open",
-            slot(),
-            (&[[22.7, 22.0, 21.5], [27.3, 22.0, 21.5]], 1),
-            closed - off * DEEP + front * HIGH,
-            1e-6,
-        );
+}
+
+/// A pad 3 high on the block, `side` its span in x and `front` its cut side's y, 4 deep, cut by
+/// blind slots whose near ends' axes lie at `ends`.
+struct Sliced {
+    side: [f64; 2],
+    front: f64,
+    ends: Vec<[f64; 2]>,
+    deep: f64,
+}
+
+impl Sliced {
+    fn body(&self) -> Brep {
+        let [a, b] = self.side;
+        let pad = block([a, self.front, TOP], [b - a, 4.0, HIGH]);
+        let whole = union(&block([0.0; 3], [50.0, 40.0, TOP]), &pad);
+        self.ends.iter().fold(whole, |b, &[x, y]| {
+            let floor = TOP - self.deep;
+            let ends = union(
+                &extrude_xy(circle([x, y], R), floor, 42.0),
+                &extrude_xy(circle([x, y - 5.0], R), floor, 42.0),
+            );
+            let straight = block([x - R, y - 5.0, floor], [2.0 * R, 5.0, 42.0 - floor]);
+            cut(&b, &union(&ends, &straight))
+        })
     }
+
+    /// How far to either side of its middle slot `i` cuts the pad's side.
+    fn half_gap(&self, i: usize) -> f64 {
+        let ahead = (self.front - self.ends[i][1]).max(0.0);
+        (R * R - ahead * ahead).sqrt()
+    }
+
+    /// A point on piece `k` of the side.
+    fn on(&self, k: usize) -> [f64; 3] {
+        let from = match k.checked_sub(1) {
+            Some(i) => self.ends[i][0] + self.half_gap(i),
+            None => self.side[0],
+        };
+        [from + 0.1, self.front, TOP + 1.5]
+    }
+
+    /// Whether the slots' and the pad's moved walls close every open piece at the side's plane.
+    fn sealed(&self, open: &[usize], t: f64) -> bool {
+        let r = R + t;
+        open.iter().all(|&k| {
+            let past = |i: usize| {
+                let ahead = (self.front - self.ends[i][1]).max(0.0);
+                (r * r - ahead * ahead).sqrt()
+            };
+            let from = (k.checked_sub(1)).map_or(self.side[0] + t, |i| self.ends[i][0] + past(i));
+            let to = (self.ends.get(k)).map_or(self.side[1] - t, |e| e[0] - past(k));
+            to <= from
+        })
+    }
+
+    /// The cavity by hand, the pieces of the side numbered along x: the pad's column is integrated
+    /// over x, each strip from the side (moved in where its piece is closed) or the last grown slot
+    /// over it to the back. Pieces part at the slots' middles, which the grown slots cover.
+    fn cavity(&self, open: &[usize], t: f64) -> f64 {
+        let [a, b] = [self.side[0] + t, self.side[1] - t];
+        let back = self.front + 4.0 - t;
+        let r = R + t;
+        let from = |x: f64| {
+            let piece = self.ends.iter().filter(|e| e[0] < x).count();
+            let side = self.front + if open.contains(&piece) { 0.0 } else { t };
+            (self.ends.iter())
+                .filter(|e| (x - e[0]).abs() < r)
+                .map(|e| e[1] + ((r - x + e[0]) * (r + x - e[0])).sqrt())
+                .fold(side, f64::max)
+        };
+        // Cut where the section jumps: at each grown slot's walls and middle.
+        let mut cuts = vec![a, b.max(a)];
+        for e in &self.ends {
+            cuts.extend([e[0] - r, e[0], e[0] + r].map(|x| x.clamp(a, b.max(a))));
+        }
+        cuts.sort_by(f64::total_cmp);
+        let n = 100_000;
+        let above: f64 = (cuts.windows(2))
+            .map(|w| {
+                let h = (w[1] - w[0]) / f64::from(n);
+                (0..n)
+                    .map(|i| h * (back - from(w[0] + h * (f64::from(i) + 0.5))).max(0.0))
+                    .sum::<f64>()
+            })
+            .sum();
+        let slots = (0..self.ends.len()).map(|_| section(Hole::Slot, t));
+        inner(t, TOP - 2.0 * t) - slots.sum::<f64>() * self.deep + above * HIGH
+    }
+}
+
+/// Some pieces of a cut side open and the others closed: one slot, its floor above and below the
+/// wall and its end from deep in the pad to just across the side, and two slots that leave three
+/// pieces. A piece is 1 to 2 wide beside one slot, 1.5 and 3 beside two; walls go to 2.4.
+fn pieces() -> Vec<Case> {
+    let mut all = Vec::new();
+    let mut add = |s: &Sliced, opens: &[&[usize]], t: f64| {
+        let body = s.body();
+        for &open in opens {
+            all.push(Case {
+                name: format!(
+                    "ends {:?}, {} deep, open {open:?}, wall {t}",
+                    s.ends, s.deep
+                ),
+                body: body.clone(),
+                open: open.iter().map(|&k| s.on(k)).collect(),
+                wall: t,
+                skins: if s.sealed(open, t) { 2 } else { 1 },
+                want: s.cavity(open, t),
+                near: 1e-6,
+            });
+        }
+    };
+    for (d, deep) in [
+        (-2.0, DEEP),
+        (0.0, DEEP),
+        (0.7, DEEP),
+        (0.7, 0.5),
+        (1.4, DEEP),
+    ] {
+        let s = Sliced {
+            side: [22.5, 27.5],
+            front: 22.0,
+            ends: vec![[25.0, 22.0 - d]],
+            deep,
+        };
+        for t in [0.3, 0.6, 1.0, 1.5, 2.4] {
+            add(&s, &[&[0], &[1], &[1, 0]], t);
+        }
+    }
+    for d in [-1.0, 0.7] {
+        let s = Sliced {
+            side: [19.0, 31.0],
+            front: 22.0,
+            ends: vec![[22.0, 22.0 - d], [28.0, 22.0 - d]],
+            deep: DEEP,
+        };
+        for t in [0.3, 0.6, 1.2] {
+            add(&s, &[&[0], &[1], &[0, 2], &[2, 1], &[0, 1, 2]], t);
+        }
+    }
+    all
 }
 
 /// The pad's cut side at 60 degrees from the block's top, over the slot (-1) or away from it.
@@ -476,6 +613,263 @@ fn a_pad_a_hole_cuts_is_shelled_as_by_hand_sampled() {
 fn a_pad_a_slot_cuts_is_shelled_wherever_it_lies() {
     shells(&others(), Proofs::Prove);
     shells(&others(), Proofs::Sample);
+}
+
+/// Rows `PF10193` and `PF10232`.
+#[test]
+fn each_piece_of_a_cut_side_is_open_or_closed_as_picked() {
+    shells(&pieces(), Proofs::Prove);
+}
+
+#[test]
+fn each_piece_of_a_cut_side_is_open_or_closed_as_picked_sampled() {
+    shells(&pieces(), Proofs::Sample);
+}
+
+/// A second pad across a gap from the pad a slot cuts, its side to that pad open, and the left
+/// piece of the cut side: the closed right piece's wall is no wall of the other pad's. In front of
+/// the piece, and beside it. The other column is 3 high and moves in on three sides.
+#[test]
+fn a_closed_pieces_wall_stays_out_of_an_opening_across_a_gap() {
+    let t = 0.3;
+    let one = Sliced {
+        side: [22.5, 27.5],
+        front: 22.0,
+        ends: vec![[25.0, 24.0]],
+        deep: DEEP,
+    };
+    let want = one.cavity(&[0], t) + (3.0 - 2.0 * t) * (4.0 - t) * HIGH;
+    for gap in [0.4, 0.25, 0.1] {
+        let front = block([27.4, 18.0 - gap, TOP], [3.0, 4.0, HIGH]);
+        let beside = block([27.5 + gap, 21.9, TOP], [4.0, 3.0, HIGH]);
+        for (at, other, pick, air) in [
+            (
+                "in front",
+                front,
+                [28.0, 22.0 - gap, 21.5],
+                [27.75, 21.975 - gap, 21.5],
+            ),
+            (
+                "beside",
+                beside,
+                [27.5 + gap, 23.0, 21.5],
+                [27.525 + gap, 22.25, 21.5],
+            ),
+        ] {
+            let mut case = Case {
+                name: format!("{at}, gap {gap}"),
+                body: union(&one.body(), &other),
+                open: vec![one.on(0), pick],
+                wall: t,
+                skins: 1,
+                want,
+                near: 1e-6,
+            };
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                shells(std::slice::from_ref(&case), proofs);
+                let b = made(&case, proofs).unwrap();
+                let budget = &mut Budget::unlimited();
+                let class = classify_point(&b, air.into(), budget, &Stop::new()).unwrap();
+                assert!(
+                    matches!(class, PointClass::In(RegionId::OUTSIDE)),
+                    "{}: {class:?}",
+                    case.name
+                );
+            }
+            case.open.reverse();
+            shells(&[case], Proofs::Sample);
+        }
+    }
+}
+
+/// A pad whose back runs down to its cut side's right end, y = 22 + (38.5 - x) / 2, so that it is
+/// thin there, and behind the thin end a second pad with its side to the first open. The closed
+/// right piece's wall, 1 thick, would reach into the second pad where that begins nearer than the
+/// wall behind the piece: refused by the piece's name. Farther off both are built, by hand.
+#[test]
+fn a_closed_piece_with_an_opening_behind_it_is_refused_by_name() {
+    let t: f64 = 1.0;
+    let f = frame([0.0, 0.0, TOP], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let wedge = polygon(&[[21.0, 22.0], [38.5, 22.0], [21.0, 30.75]]);
+    let pad = extrude_in(&f, wedge, Vec::new(), 0.0, HIGH);
+    let whole = union(&block([0.0; 3], [50.0, 40.0, TOP]), &pad);
+    let cut_pad = cut(&whole, &slot_tool(-0.7, TOP - DEEP));
+    // The pad's back moved in, over the moved side (y 23) and from the moved left side (x 22).
+    let back = |x: f64| 22.0 + 0.5 * (38.5 - x) - t * 1.25f64.sqrt();
+    let high = back(22.0) - 23.0;
+    let g = R + t;
+    // The grown slot over y 23, its round end about y 22.7, and left of it the open piece's strip.
+    let slot = 2.0 * (half(g, g) - half(g, 0.3));
+    let strip = (3.0 - g) * 0.7 + 3.0 * 0.3 - half(g, 0.3);
+    let first = high * high - slot + strip;
+    for front in [22.85, 23.2] {
+        let second = block([37.0, front, TOP], [5.0, 27.0 - front, HIGH]);
+        let body = union(&cut_pad, &second);
+        let closed = face_at(&body, [30.0, 22.0, 21.5]);
+        let above = first + (5.0 - 2.0 * t) * (27.0 - front - t);
+        let case = Case {
+            name: format!("the second pad from {front}"),
+            open: vec![[22.0, 22.0, 21.5], [40.0, front, 21.5]],
+            body,
+            wall: t,
+            skins: 1,
+            want: inner(t, TOP - 2.0 * t) - section(Hole::Slot, t) * DEEP + above * HIGH,
+            near: 1e-6,
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            if front > 23.0 {
+                shells(std::slice::from_ref(&case), proofs);
+                continue;
+            }
+            let made = made(&case, proofs);
+            let named = matches!(
+                made,
+                Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                    ShellWhy::OpeningLost { face }
+                ))) if face == closed
+            );
+            let got = made.map(|b| vol(&case.body) - vol(&b));
+            assert!(named, "{got:?}, by hand {}", case.want);
+        }
+    }
+}
+
+/// The pad's column over the block's inset, a square millimetre a millimetre of height: its side
+/// at y 22 open left of the slot at x 25 (its axis at y 22.7) and closed right of it, its back at
+/// y 28, `left` its moved left side and `right` where its cavity ends, wall 1.
+fn cut_column(left: f64, right: f64) -> f64 {
+    let g = R + 1.0;
+    let past = (g * g - 0.09).sqrt();
+    let edge = 0.3 * (g - past) - (half(g, g) - half(g, past));
+    let middle = 2.0 * g * (27.0 - 22.7) - 2.0 * half(g, g) - edge;
+    (25.0 - g - left) * 5.0 + middle + (right - 25.0 - g) * 4.0
+}
+
+/// The closed piece's end leans back by four in one, so its wall under the block's top runs on 4
+/// past the piece's foot. A post in a hole of the block there, open on top: where its cavity comes
+/// into that corner the shell is refused by name, for 0.405 of the post would be lost, and where it
+/// only stands beside the corner it is as by hand, as it is with no post.
+#[test]
+fn a_closed_piece_with_a_skew_end_keeps_out_of_an_opening_past_its_foot() {
+    let f = frame([0.0, 28.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let side = [
+        [15.0, TOP],
+        [41.0, TOP],
+        [29.0, TOP + HIGH],
+        [15.0, TOP + HIGH],
+    ];
+    let pad = extrude_in(&f, polygon(&side), Vec::new(), 0.0, 6.0);
+    let whole = union(&block([0.0; 3], [70.0, 40.0, TOP]), &pad);
+    let plain = cut(&whole, &slot_tool(-0.7, TOP - DEEP));
+    let closed_at = [32.0, 22.0, 21.0];
+    // The leaning end moves in by `sqrt(17)` along x; the mean over the column is at z 20.5.
+    let column = cut_column(16.0, 39.0 - 17f64.sqrt()) * HIGH;
+    let want = 68.0 * 38.0 * 18.0 - section(Hole::Slot, 1.0) * DEEP + column;
+    let mut cases = vec![(false, plain.clone(), vec![[20.0, 22.0, 21.0]], want)];
+    for (from, lost) in [(42.2, true), (44.1, false)] {
+        let hole = cut(&plain, &block([42.0, 15.0, 10.0], [12.0, 18.0, 30.0]));
+        let body = union(&hole, &block([from, 18.0, 10.0], [5.0, 12.0, 9.6]));
+        let want = want - 14.0 * 20.0 * 10.0 + 3.0 * 10.0 * 10.6;
+        let open = vec![[20.0, 22.0, 21.0], [from + 2.0, 24.0, 19.6]];
+        cases.push((lost, body, open, want));
+    }
+    for (lost, body, open, want) in cases {
+        let closed = face_at(&body, closed_at);
+        let case = Case {
+            name: format!("skew end, open at {open:?}"),
+            body,
+            open,
+            wall: 1.0,
+            skins: 1,
+            want,
+            near: 1e-6,
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            if !lost {
+                shells(std::slice::from_ref(&case), proofs);
+                continue;
+            }
+            let made = made(&case, proofs);
+            let named = matches!(
+                made,
+                Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                    ShellWhy::OpeningLost { face }
+                ))) if face == closed
+            );
+            let got = made.map(|b| vol(&case.body) - vol(&b));
+            assert!(named, "{got:?}, by hand {}", case.want);
+        }
+    }
+}
+
+/// The closed piece stands on the block and against a boss: its wall runs on past both and into the
+/// corner between them, with the boss closed and with its top open.
+#[test]
+fn a_closed_piece_between_two_feet_keeps_its_wall_round_the_corner() {
+    let pad = block([20.0, 22.0, TOP], [9.0, 6.0, HIGH]);
+    let boss = block([29.0, 17.0, TOP], [7.0, 13.0, 6.0]);
+    let whole = union(&union(&block([0.0; 3], [50.0, 40.0, TOP]), &pad), &boss);
+    let body = cut(&whole, &slot_tool(-0.7, TOP - DEEP));
+    let below = inner(1.0, TOP - 2.0) - section(Hole::Slot, 1.0) * DEEP;
+    let column = cut_column(21.0, 30.0) * HIGH;
+    for (top, high) in [(false, 6.0), (true, 7.0)] {
+        let mut open = vec![[21.0, 22.0, 21.0]];
+        if top {
+            open.push([32.0, 23.0, TOP + 6.0]);
+        }
+        let case = Case {
+            name: format!("two feet, the boss's top open: {top}"),
+            body: body.clone(),
+            open,
+            wall: 1.0,
+            skins: 1,
+            want: below + column + 5.0 * 11.0 * high,
+            near: 1e-6,
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            shells(std::slice::from_ref(&case), proofs);
+        }
+    }
+}
+
+/// A closed piece not square to the block's top: its wall there is not read, and the shell is
+/// refused by name.
+#[test]
+fn a_closed_piece_that_leans_is_refused_by_name() {
+    let (d, run) = (-1.0, 1.0 / 3f64.sqrt());
+    let side = [
+        [22.0, TOP],
+        [27.0, TOP],
+        [27.0, TOP + HIGH],
+        [22.0 + run * HIGH, TOP + HIGH],
+    ];
+    let f = frame([22.5, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let pad = extrude_in(&f, polygon(&side), Vec::new(), 0.0, 5.0);
+    let whole = union(&block([0.0; 3], [50.0, 40.0, TOP]), &pad);
+    let body = cut(&whole, &slot_tool(d, TOP - DEEP));
+    let y = 22.0 + run * 1.5;
+    let closed = face_at(&body, [27.3, y, TOP + 1.5]);
+    let case = Case {
+        name: String::new(),
+        body,
+        open: vec![[22.7, y, TOP + 1.5]],
+        wall: 0.6,
+        skins: 1,
+        want: 0.0,
+        near: 0.0,
+    };
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let made = made(&case, proofs);
+        assert!(
+            matches!(
+                made,
+                Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                    ShellWhy::OpeningLost { face }
+                ))) if face == closed
+            ),
+            "{made:?}"
+        );
+    }
 }
 
 #[test]

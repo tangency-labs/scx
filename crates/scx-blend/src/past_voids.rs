@@ -37,7 +37,9 @@ use scx_brep::{
     Brep, Changes, Draft, EdgeId, EntityChanges, FaceId, FaceSide, Origin, Region, RegionId,
     ShellId, Tracked, VertexId,
 };
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
+use scx_num::vector3d::Vec3;
 
 use crate::keep_features::{KeepError, carry_made, operand_origins};
 use crate::pole_fault::unfinished;
@@ -80,6 +82,22 @@ pub(crate) fn ahead(
     asks: &[BlendAsk],
     cx: &Cx<'_>,
 ) -> Result<Option<Reached>, InsertError> {
+    ahead_along(body, asks, &[], &mut cx.budget(), cx.stop)
+}
+
+/// [`ahead`] of a blend that also goes straight on past the ends of its edges, the unit way of each of
+/// `runs`, to the end of the part ([`crate::straight_on`]).
+///
+/// # Errors
+///
+/// As [`ahead`].
+pub(crate) fn ahead_along(
+    body: &Brep,
+    asks: &[BlendAsk],
+    runs: &[(EdgeId, Vec3)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Reached>, InsertError> {
     let hollows: Vec<(RegionId, Extent3d)> = body
         .regions()
         .filter_map(|r| Some((r.id(), hollow(r)?)))
@@ -88,19 +106,22 @@ pub(crate) fn ahead(
         return Ok(None);
     }
     let mut near = vec![false; hollows.len()];
-    let mut budget = cx.budget();
     for ask in asks {
         for &edge in &ask.edges {
             let Some(whole) = body.edge(edge).and_then(scx_brep::Edge::bounding_box) else {
                 continue;
             };
-            let reach = match crate::query::outward(body, edge, &mut budget, cx.stop) {
+            let reach = match crate::query::outward(body, edge, budget, stop) {
                 Ok([(_, a), (_, b)]) => reach(ask, a.dot(b)),
                 Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
                 Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
                 // an edge with no such reading is the blend's to refuse
                 Err(_) => f64::INFINITY,
             };
+            let whole = runs
+                .iter()
+                .filter(|(e, _)| *e == edge)
+                .fold(whole, |w, &(_, way)| carried_on(body, w, way));
             for ((_, bx), near) in hollows.iter().zip(&mut near) {
                 *near |= !whole.are_disjoint(bx, reach);
             }
@@ -119,6 +140,15 @@ pub(crate) fn ahead(
         })
         .collect();
     Ok((!reached.is_empty()).then_some(Reached(reached)))
+}
+
+/// The box `of` with all that lies along `way` from it within `body`'s own box across.
+fn carried_on(body: &Brep, of: Extent3d, way: Vec3) -> Extent3d {
+    let across = body
+        .bounding_box()
+        .map_or(0.0, |b| (b.max() - b.min()).length());
+    let by = way * across;
+    Extent3d::hull([of.min(), of.max(), of.min() + by, of.max() + by]).unwrap_or(of)
 }
 
 /// How far from the edge a blend of `ask` reaches between flat faces whose outward normals make
@@ -276,6 +306,7 @@ pub(crate) fn blend_past(
         done,
         mut made,
         mut corners,
+        ends: _,
     } = blend(&on, cx)?;
     let (mut at, mut changes, mut report) = (done.body, done.changes, done.report);
     // perf: PF7217: one Boolean per cavity in reach, whether the band meets it or not; the

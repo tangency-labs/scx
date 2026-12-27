@@ -83,6 +83,41 @@ fn what_cannot_be_flattened_is_left_as_it_is() {
     assert_eq!(flatten_closed_loops(&mut [&mut nan], 0.5), done(0, 1));
 }
 
+/// A square so large that the arithmetic of its plane overflows is left as measured, flat or not,
+/// also with a tolerance as large as the square.
+#[test]
+fn a_loop_too_large_to_measure_is_left_as_it_is() {
+    for side in [1e78, 1e100, 1e155, 1e300] {
+        for lift in [0.0, 0.5 * side] {
+            for tol in [1.0, side, f64::INFINITY] {
+                let square = closed([
+                    [0.0, 0.0, 0.0],
+                    [side, 0.0, 0.0],
+                    [side, side, lift],
+                    [0.0, side, 0.0],
+                ]);
+                let mut now = square.clone();
+                let out = flatten_closed_loops(&mut [&mut now], tol);
+                assert_eq!(out, done(0, 1), "{side} {lift} {tol}");
+                assert_eq!(now, square, "{side} {lift} {tol}");
+            }
+        }
+    }
+}
+
+/// Two thin loops share a corner whose coordinate, taken twice, is past the largest double: they
+/// cannot settle together, so one is left, and no corner becomes infinite.
+#[test]
+fn a_shared_corner_that_overflows_leaves_a_loop() {
+    let thin = |y: f64, z: f64| {
+        let [o, far] = [Point3::ORIGIN, Point3::new(1e308, 0.0, 0.0)];
+        [o, far, Point3::new(0.0, y, z), o]
+    };
+    let (mut a, mut b) = (thin(1e-200, 0.0), thin(0.0, 1e-200));
+    assert_eq!(flatten_closed_loops(&mut [&mut a, &mut b], 1.0), done(1, 1));
+    assert!(a.iter().chain(&b).all(|p| p.is_finite()), "{a:?} {b:?}");
+}
+
 /// Two loops that share an edge and each bend the same way cannot both be met: whatever is
 /// counted as flattened lies on its plane, and the rest is left.
 #[test]

@@ -463,3 +463,122 @@ fn a_ball_with_a_chamfered_mouth_moves_whichever_way_its_seams_lie() {
         }
     });
 }
+
+/// The box over the groove reaches the removed round. The groove itself
+/// stays behind the plane through the rails, including when tilted.
+#[test]
+fn heal_a_straight_round_beside_a_ring_groove() {
+    let d = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&d);
+    let block = scx_make::block(&frame(-10., -11., -10.25), [mm(20.), mm(22.), mm(20.5)], cx)
+        .unwrap()
+        .body;
+    for angle in [0.0_f64, 0.02] {
+        let (s, c) = scx_num::fmath::sin_cos(angle);
+        let at = Frame::new(
+            Point3::new(0.7, 0., 9.),
+            Vec3::new(-s, 0., c),
+            Vec3::new(c, 0., s),
+        )
+        .unwrap();
+        let ring = scx_make::torus(&at, mm(7.), mm(2.), cx).unwrap().body;
+        let stock = scx_boolean::boolean(&block, &ring, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let on = |p: Point3| (p.x - 10.).abs() < 1e-7 && (p.z - 10.25).abs() < 1e-7;
+        let edges = stock
+            .edges()
+            .filter(|e| on(e.start().point()) && on(e.end().point()))
+            .map(scx_brep::Edge::id)
+            .collect::<Vec<_>>();
+        assert_eq!(edges.len(), 1);
+        let ask = BlendAsk {
+            edges,
+            size: Size::Radius(mm(0.5)),
+            section: Section::Circle,
+        };
+        let rounded = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+        let groove = rounded
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Torus(_)))
+            .unwrap()
+            .id();
+        let pick = wall(&rounded);
+        let healed = direct::delete_faces(&rounded, &[pick], cx).unwrap();
+        assert_eq!(healed.changes.faces.kept(groove), vec![groove]);
+        assert!(healed.changes.faces.kept(pick).is_empty());
+        assert_eq!(healed.body.faces().len(), stock.faces().len());
+        assert!((valid(&healed.body, cx) - valid(&stock, cx)).abs() < 1e-6);
+    }
+}
+
+/// A ring groove, and a ball pocket whose nearest point is 1e-3 short of the plane through the
+/// rails, or a closed ring-shaped void: the round beside them comes off, and the wall it stands on
+/// moves with it. At home, and turned a kilometre off. The volumes are closed forms.
+#[test]
+fn a_round_comes_off_beside_a_ring_and_a_ball_almost_at_its_rails() {
+    let root = core::f64::consts::SQRT_2;
+    // What a ring of 7 and 2 and a ball of 2 take below a plane 1.25 over their centres.
+    let h = 1.25_f64;
+    let half = h * (4. - h * h).sqrt() + 4. * scx_num::fmath::asin(h / 2.);
+    let open = 14. * PI * (2. * PI + half) + PI * (16. / 3. + 4. * h - h * h * h / 3.);
+    let void = 56. * PI * PI;
+    // (ring x, ring z, ball x, radius of the round, what is taken away)
+    let cases = [
+        (0.7, 9., Some(10.75 - 2. * root - 1e-3 * root), 0.5, open),
+        (0.95, 8.2, None, 0.9, void),
+    ];
+    let away = Frame::new(
+        Point3::new(1e6, -4e5, 2e5),
+        Vec3::new(1., 2., 3.),
+        Vec3::new(1., 0.2, 0.1),
+    )
+    .unwrap();
+    in_both(|cx| {
+        for (x, z, ball, r, gone) in cases {
+            let size = [mm(20.), mm(22.), mm(20.5)];
+            let mut stock = scx_make::block(&frame(-10., -11., -10.25), size, cx)
+                .unwrap()
+                .body;
+            let ring = scx_make::torus(&frame(x, 0., z), mm(7.), mm(2.), cx);
+            let ball = ball.map(|x| scx_make::sphere(&frame(x, 8.9, 9.), mm(2.), cx));
+            let tools = [Some(ring.unwrap().body), ball.map(|b| b.unwrap().body)];
+            for tool in tools.into_iter().flatten() {
+                stock = scx_boolean::boolean(&stock, &tool, scx_boolean::BooleanOp::Subtract, cx)
+                    .unwrap()
+                    .body;
+            }
+            let on = |p: Point3| (p.x - 10.).abs() < 1e-7 && (p.z - 10.25).abs() < 1e-7;
+            let edges = stock.edges();
+            let ask = BlendAsk {
+                edges: edges
+                    .filter(|e| on(e.start().point()) && on(e.end().point()))
+                    .map(scx_brep::Edge::id)
+                    .collect(),
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            assert_eq!(ask.edges.len(), 1);
+            let home = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+            let side = facing(&home, Vec3::X);
+            for far in [false, true] {
+                let mut draft = home.edit();
+                if far {
+                    draft.transform(&away.to_affine(), cx.doc).unwrap();
+                }
+                let b = draft.finish(cx.doc).unwrap().0;
+                let room = if far { 1e-4 } else { 1e-6 };
+                let healed = direct::delete_faces(&b, &[wall(&b)], cx).unwrap().body;
+                assert_eq!(healed.faces().len(), stock.faces().len());
+                let off = valid(&healed, cx) - (9020. - gone);
+                assert!(off.abs() < room, "{x} {far}: {off}");
+                let moved = direct::move_faces(&b, &[side], Motion::Offset(mm(0.2)), cx).unwrap();
+                assert_eq!(moved.body.faces().len(), b.faces().len());
+                let want = 9020. + 0.2 * 22. * 20.5 - 22. * r * r * (1. - PI / 4.) - gone;
+                let off = valid(&moved.body, cx) - want;
+                assert!(off.abs() < room, "{x} {far}: {off}");
+            }
+        }
+    });
+}

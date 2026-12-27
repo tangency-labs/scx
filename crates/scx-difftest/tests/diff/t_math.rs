@@ -160,6 +160,7 @@ diff!(
 diff!(
     tr_row_lengths,
     recorded,
+    pin_defect = crate::pin_defects::tr_row_lengths,
     |t: M| m::mt(t).axis_lengths(),
     m::mt(t).row_lengths()
 );

@@ -10,7 +10,7 @@ use scx_p21::product::{self, ItemKind};
 use scx_p21::units::{MissingUnits, UnitKind, Units};
 use scx_p21::{Exchange, Instance, P21Error, Param, protocol};
 
-use crate::complete::{is_new, turn};
+use crate::complete::{WITH_DISC, WITH_OPERATION, is_new, turn};
 use crate::composite;
 use crate::construction::ConstructionKind;
 use crate::curves::{self, CurveSetKind, ImportedCurves};
@@ -463,6 +463,7 @@ pub(crate) fn read_with(
     }
     let mut seen = BTreeSet::new();
     let mut turns = BTreeMap::new();
+    let mut met = solids::Met::default();
     for (r, rep) in whole.representations.iter().enumerate() {
         lists_any |= rep.items.iter().any(|i| match &i.kind {
             ItemKind::Body(k) => !is_new(*k),
@@ -481,7 +482,9 @@ pub(crate) fn read_with(
             })
             .collect();
         for (item, kind) in listed {
-            if is_new(kind) {
+            if solids::has_operation(ex, item.entity) {
+                turns.insert(item.entity, WITH_OPERATION);
+            } else if is_new(kind) {
                 turns.insert(item.entity, turn(kind));
             }
             let (own, layer) = (own.get(&item.entity), layered.get(&item.entity));
@@ -502,7 +505,15 @@ pub(crate) fn read_with(
             let units = |fault| P21Error::entity(by.entity, EntityCause::Units(fault));
             let context = context.map_err(units);
             let planned = match &context {
-                Ok(c) if kind.is_constructed() => solids::plan(ex, item.entity, c),
+                Ok(c) if kind.is_constructed() => {
+                    let read = solids::plan(ex, item.entity, c, &mut met);
+                    read.map(|(planned, has_disc)| {
+                        if has_disc {
+                            turns.insert(item.entity, WITH_DISC);
+                        }
+                        planned
+                    })
+                }
                 _ => skeleton::body(ex, item.entity, kind, opts.closed_models),
             };
             plan(

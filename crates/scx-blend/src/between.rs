@@ -112,6 +112,7 @@ mod wall;
 pub use error::BetweenError;
 use lid::{Ground, Lid, Work};
 use section::{Ball, Pair, Shape, waist};
+pub(crate) use wall::material;
 use wall::{End, Level, Reach, Seat, Strip, Wall};
 
 /// The least size built, in zones, of a radius, of the material between two rounds and of
@@ -1439,7 +1440,7 @@ fn definition(
     let support = |(face, foot): (FaceId, Point2)| {
         let surface = body.face(face)?.surface();
         // the ball is out of the material, beside a boss wall as beside a flat one
-        let side = match wall::material(body, face)? {
+        let side = match material(body, face)? {
             (true, _) => Side::Back,
             (false, _) => Side::Front,
         };

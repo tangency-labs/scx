@@ -204,6 +204,12 @@
 //! - the tangent read's bins take their neighbours within `asin(gap / (seam - off - gap))`
 //!   about `A'` ([`straddle`]).
 //!
+//! The first of these is asked before the chart route reads anything past a run: an inner disc
+//! is no wider than the allowance less the edge-end gap, so where the runs alone put the seam
+//! that far out ([`seam_fills`], row `PF10522`) and do not separate the faces' slopes, the
+//! corner is left [`Local::Tangent`] there and then, where the whole reading might have left it
+//! [`Local::Open`]. Neither proves anything of the pair.
+//!
 //! **The apart cone over a pole face** (row `PF2704`, from the PF2643 review). The height of
 //! a pole face is read only over the region of its own box about `A'`, which the along lines
 //! at either end of the box bound; these are curves, not rays, and where one bends away from
@@ -489,7 +495,7 @@
 //! **Verdict.** Where the cone shares no bin with both sectors, no point of both faces lies
 //! in the ball past the inner disc: every true crossing point of a piece within the ball
 //! scores at most the inner bound. Where it does and the normals are not proved apart, the
-//! faces are tangent at `V` and are not separated there: the pair is undecided naming `V`
+//! check could not separate the faces at `V`: the pair is undecided naming `V`
 //! ([`Why::TangentCorner`](crate::Why::TangentCorner)). Otherwise nothing is proved and the
 //! search goes on as without the ball.
 
@@ -536,8 +542,8 @@ pub(super) enum Local {
     /// The faces meet only within the inner disc inside the ball: a true crossing point
     /// within `r` of `at` scores at most `inner`.
     Ball { at: Point3, r: f64, inner: f64 },
-    /// The faces are tangent at `vertex` and the geometry there does not separate them
-    /// within `r` of `at`.
+    /// The faces' slopes were not proved apart at `vertex` and the geometry there does not
+    /// separate them within `r` of `at`: no proof that they are tangent.
     Tangent {
         vertex: VertexId,
         at: Point3,
@@ -3879,10 +3885,13 @@ pub(super) fn local(
     // `V'` holding the seam, inside which its graph is not claimed (module doc, "A pole face
     // past its band"); zero without one.
     let mut seam = 0.0_f64;
-    for (k, ((s, o), foot)) in [((sa, own[0]), feet[0]), ((sb, own[1]), feet[1])]
-        .into_iter()
-        .enumerate()
-    {
+    // A regular face is read before a pole face, whose reading may end early by its gradient
+    // ([`seam_fills`]).
+    let mut order = [(0, sa, own[0], feet[0]), (1, sb, own[1], feet[1])];
+    if matches!(poles, [Some(_), None]) {
+        order.reverse();
+    }
+    for (k, s, o, foot) in order {
         let reach_k = r + (s.point(foot) - v).length();
         if let Some(p) = poles.get(k).and_then(Option::as_ref) {
             // Reader A (module doc, "A face collapsed to the vertex"): orientation and gradient
@@ -3897,7 +3906,30 @@ pub(super) fn local(
             // best of 3 in two runs) and 0.3% to loft_tip's test (12.81G -> 12.85G); no pin
             // counterpart (row `PF2998`).
             let past = (reach_k + 2.0 * allowed) * (1.0 + 16.0 * f64::EPSILON);
-            let Some(read) = pole_read(s, p, o, past, budget, stop) else {
+            let by =
+                |chart: bool, budget: &mut Budget| pole_read_by(s, p, o, past, chart, budget, stop);
+            let read = match by(false, budget) {
+                Some(read) => Some(read),
+                // The chart route leaves a seam disc, and with no inner disc wider than it
+                // nothing below gives a ball: the corner is left tangent where this early
+                // reading does not separate the two faces' slopes (two poles' are not asked).
+                None if seam_fills(
+                    p,
+                    o,
+                    room,
+                    match poles {
+                        [Some(_), Some(_)] => None,
+                        _ => grads.get(1 - k).copied(),
+                    },
+                    budget,
+                    stop,
+                ) =>
+                {
+                    return Local::Tangent { vertex, at: v, r };
+                }
+                None => by(true, budget),
+            };
+            let Some(read) = read else {
                 return Local::Open;
             };
             if read.dirs.0.iter().all(|&x| x) {
@@ -5446,6 +5478,118 @@ fn pole_read(
         .or_else(|| pole_read_by(s, p, own, reach, true, budget, stop))
 }
 
+/// The part of a pole's side the face's own uv box `own` holds, `(low, high)` along it.
+fn pole_along(p: &PoleFactor, own: Option<Extent2d>) -> Option<(f64, f64)> {
+    let dom = p.factor().domain();
+    let (lo, hi) = match (p.across(), own) {
+        (ParamAxis::U, Some(o)) => (dom.y_min().max(o.y_min()), dom.y_max().min(o.y_max())),
+        (ParamAxis::V, Some(o)) => (dom.x_min().max(o.x_min()), dom.x_max().min(o.x_max())),
+        (ParamAxis::U, None) => (dom.y_min(), dom.y_max()),
+        (ParamAxis::V, None) => (dom.x_min(), dom.x_max()),
+    };
+    (lo <= hi).then_some((lo, hi))
+}
+
+/// The [`POLE_CELLS`] cells a pole's side is first cut into, over its part `(lo, hi)`.
+fn pole_cells((lo, hi): (f64, f64)) -> impl DoubleEndedIterator<Item = Ivl> {
+    let step = (hi - lo) / f64::from(POLE_CELLS);
+    (0..POLE_CELLS).map(move |i| {
+        let end = if i + 1 == POLE_CELLS {
+            hi
+        } else {
+            lo + step * f64::from(i + 1)
+        };
+        Ivl::new(lo + step * f64::from(i), end)
+    })
+}
+
+/// The run `[0, lam]` of `λ` from a pole's side, in the parameter across.
+fn pole_run(p: &PoleFactor, lam: f64) -> Ivl {
+    let (b0, b1) = p.band();
+    let h = b1 - b0;
+    let run = (lam * h).min(h);
+    if p.end() == b1 {
+        Ivl::new(b1 - run, b1)
+    } else {
+        Ivl::new(b0, b0 + run)
+    }
+}
+
+/// Whether the seam disc of every reading the chart route can give of this pole face
+/// ([`pole_read_by`], [`PoleRead::delta`]) is at least `room` wide, told from the runs alone,
+/// before any rest is read (row `PF10522`). [`local`]'s inner disc is at most `room` wide and
+/// must be wider than the seam, so no ball can come of such a reading.
+///
+/// Why no reading is missed: a reading covers the whole side, and over any piece of a cell,
+/// however halved, its run is at least the shortest of [`POLE_RUNS`]. So its `delta` is at
+/// least that run's `λ` times an upper bound of `|P|` over the piece, which is no less than
+/// the least `|P|` over the cell's shortest run. One cell where that product reaches `room`
+/// settles it. A cell not read says nothing, and only a face off its factor's surface
+/// ([`PoleFactor::face_gap`]) has a seam.
+///
+/// `other` is the gradient of the face beside it over the plane, `None` where that is a pole
+/// face too. The answer is yes only once the difference of the two gradients holds zero, this
+/// face's joined over the shortest runs read so far: this early reading did not separate the two
+/// slopes. That chooses only the reason an undecided pair is given, and it can differ from a
+/// whole reading's, which may cut its cells finer and separate them, or fail further out and
+/// leave the corner open. The seam argument above does not depend on it. Where the runs do
+/// separate the slopes the rest is read, and tells.
+fn seam_fills(
+    p: &PoleFactor,
+    own: Option<Extent2d>,
+    room: f64,
+    other: Option<(Ivl, Ivl)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
+    if !p.face_gap().is_some_and(|g| g > 0.0) {
+        return false;
+    }
+    let Some(side) = pole_along(p, own) else {
+        return false;
+    };
+    let run = pole_run(p, POLE_RUNS[0]);
+    let into = if p.end() == p.band().1 {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    let lam = p.lambda(run).mag();
+    let mut fills = false;
+    let mut slope: Option<(Ivl, Ivl)> = None;
+    for along in pole_cells(side) {
+        if stop.is_set() || budget.charge(1).is_err() {
+            return false;
+        }
+        let (uv, from) = match p.across() {
+            ParamAxis::U => ([run, along], [into, Approach::Above]),
+            ParamAxis::V => ([along, run], [Approach::Above, into]),
+        };
+        let Some(read) = p.plane_reading_over(uv, from) else {
+            continue;
+        };
+        let [px, py] = read.along;
+        let least = (px.mig() * px.mig() + py.mig() * py.mig()).sqrt();
+        fills |= lam * least * (1.0 - 8.0 * f64::EPSILON) >= room;
+        let Some((ox, oy)) = other else {
+            if fills {
+                return true;
+            }
+            continue;
+        };
+        if let Some((_, gx, gy)) = p.reduced_over(uv, from).and_then(slope_of) {
+            let lean = Ivl::new(-read.lean, read.lean);
+            let (gx, gy) = (gx + lean, gy + lean);
+            let (x, y) = slope.map_or((gx, gy), |(x, y)| (x.join(gx), y.join(gy)));
+            if fills && cone(x - ox, y - oy).is_none() {
+                return true;
+            }
+            slope = Some((x, y));
+        }
+    }
+    false
+}
+
 /// [`pole_read`] by one route for every cell: the band reading (`chart` false: the face past
 /// each run proved past `reach + gap` of `A` in space) or the chart route (`chart` true: the
 /// face past each run read on its own chart, [`rest_read`], with the run's plane reach in
@@ -5488,35 +5632,17 @@ fn pole_read_by(
     } else {
         Approach::Above
     };
-    let dom = p.factor().domain();
-    let (along_lo, along_hi) = match (p.across(), own) {
-        (ParamAxis::U, Some(o)) => (dom.y_min().max(o.y_min()), dom.y_max().min(o.y_max())),
-        (ParamAxis::V, Some(o)) => (dom.x_min().max(o.x_min()), dom.x_max().min(o.x_max())),
-        (ParamAxis::U, None) => (dom.y_min(), dom.y_max()),
-        (ParamAxis::V, None) => (dom.x_min(), dom.x_max()),
-    };
-    if along_hi.is_nan() || along_hi < along_lo {
-        return None;
-    }
+    let (along_lo, along_hi) = pole_along(p, own)?;
     let box_of = |along: Ivl, across: Ivl| match p.across() {
         ParamAxis::U => ([across, along], [into, Approach::Above]),
         ParamAxis::V => ([along, across], [Approach::Above, into]),
     };
     let h = b1 - b0;
     let mut out: Option<PoleRead> = None;
-    let step = (along_hi - along_lo) / f64::from(POLE_CELLS);
     // the cells, last first (popped in order), each with its halvings
-    let mut cells: Vec<(Ivl, u32)> = (0..POLE_CELLS)
+    let mut cells: Vec<(Ivl, u32)> = pole_cells((along_lo, along_hi))
         .rev()
-        .map(|i| {
-            let lo = along_lo + step * f64::from(i);
-            let hi = if i + 1 == POLE_CELLS {
-                along_hi
-            } else {
-                along_lo + step * f64::from(i + 1)
-            };
-            (Ivl::new(lo, hi), 0)
-        })
+        .map(|along| (along, 0))
         .collect();
     while let Some((along, depth)) = cells.pop() {
         // One unit and a poll of `stop` per cell read, as every piece the check bounds
@@ -5525,14 +5651,7 @@ fn pole_read_by(
             return None;
         }
         // the run of `λ` from the side, in the across parameter
-        let run_of = |lam: f64| {
-            let run = (lam * h).min(h);
-            if high {
-                Ivl::new(b1 - run, b1)
-            } else {
-                Ivl::new(b0, b0 + run)
-            }
-        };
+        let run_of = |lam: f64| pole_run(p, lam);
         // The least run `[0, λ1]` (of `POLE_RUNS`) read whole whose rest of the cell (`λ` past
         // `λ1`, to the face's far end) is proved past `reach` of `A` by its image
         // ([`past_reach`]): every point of the cell within `reach` is then read. A run past
@@ -10299,6 +10418,72 @@ mod tests {
         }
         // both axes and both ends
         assert_eq!(seen.len(), 4, "{seen:?}");
+    }
+
+    /// Row `PF10522`: the seam disc a chart read leaves is told from the runs alone. Over the
+    /// octant with its pole on either side across either parameter, its factor moved 1e-13 so
+    /// that the face has a gap: no `room` wider than the read's `delta` is filled, half of
+    /// `delta` is unless the face beside it is kept apart, and it costs one unit a cell at
+    /// most. A face on its factor's surface has no seam, so nothing is filled.
+    #[test]
+    fn a_chart_read_s_seam_is_told_from_its_runs() {
+        let c = core::f64::consts::FRAC_1_SQRT_2;
+        let rows = [
+            [
+                ([0.0, 0.0, 1.0], 1.0),
+                ([1.0, 0.0, 1.0], c),
+                ([1.0, 0.0, 0.0], 1.0),
+            ],
+            [
+                ([0.0, 0.0, 1.0], c),
+                ([1.0, 1.0, 1.0], c * c),
+                ([1.0, 1.0, 0.0], c),
+            ],
+            [
+                ([0.0, 0.0, 1.0], 1.0),
+                ([0.0, 1.0, 1.0], c),
+                ([0.0, 1.0, 0.0], 1.0),
+            ],
+        ];
+        let transpose = |r: &[[([f64; 3], f64); 3]; 3]| {
+            core::array::from_fn::<_, 3, _>(|i| core::array::from_fn::<_, 3, _>(|j| r[j][i]))
+        };
+        let flip = |r: &[[([f64; 3], f64); 3]; 3]| {
+            core::array::from_fn::<_, 3, _>(|i| core::array::from_fn::<_, 3, _>(|j| r[i][2 - j]))
+        };
+        for net in &[rows, flip(&rows), transpose(&rows), transpose(&flip(&rows))] {
+            let (surf, p) = bezier(net);
+            let [x, y, z] = p.apex();
+            let Some(moved) = p.moved_to([x, y, z + 1e-13]) else {
+                panic!("the factor is moved")
+            };
+            assert!(moved.face_gap().is_some_and(|g| g > 0.0));
+            let (mut all, stop) = (Budget::unlimited(), Stop::new());
+            let Some(read) = pole_read_by(&surf, &moved, None, 0.3, true, &mut all, &stop) else {
+                panic!("the octant is read on its chart")
+            };
+            let fills = |p: &PoleFactor, room: f64, other: Option<(Ivl, Ivl)>| {
+                let mut b = Budget::unlimited();
+                let fills = seam_fills(p, None, room, other, &mut b, &stop);
+                assert!(b.used() <= u64::from(POLE_CELLS), "{}", b.used());
+                fills
+            };
+            assert!(read.delta > 0.0);
+            assert!(fills(&moved, 0.5 * read.delta, None), "{}", read.delta);
+            assert!(
+                !fills(&moved, read.delta * (1.0 + 1e-9), None),
+                "{}",
+                read.delta
+            );
+            // beside a level face the two are tangent; beside one at 45 degrees to the plane
+            // they are apart, and the rest must be read
+            let level = |x: f64| Some((Ivl::from(x), Ivl::from(0.0)));
+            assert!(fills(&moved, 0.5 * read.delta, level(0.0)));
+            assert!(!fills(&moved, 0.5 * read.delta, level(1.0)));
+            if p.face_gap() == Some(0.0) {
+                assert!(!fills(&p, 0.5 * read.delta, None));
+            }
+        }
     }
 
     /// Row `PF2704`: a pole face one of whose bounding along lines bends away from it. The

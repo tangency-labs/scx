@@ -218,8 +218,8 @@
 //! it, from their tangent plane, their curvatures over the ball and their edges' directions,
 //! and a piece whose true points lie in the ball scores at most the disc's bound, so a
 //! piece reaching into the ball is cut on past the certificate's width.
-//! Outside the ball the certificates apply as before. Faces tangent at the vertex that the geometry
-//! there does not separate leave the pair undecided naming it ([`Why::TangentCorner`]).
+//! Outside the ball the certificates apply as before. Faces the check could not separate at the
+//! vertex leave the pair undecided naming it ([`Why::TangentCorner`]).
 //!
 //! **Node runs** (row PF2491). Beside a crossing node, where the faces are tangent, a traced
 //! crossing's spans touching the node are bounded only by their reach from it, while the rest
@@ -326,6 +326,15 @@
 //! of a piece of the net are read only once for this pair. Beside a cone a net is tried
 //! against the planes through its axis at the ask's ends ([`apart_across_meridian`]), and at
 //! its middle where it runs more than half a turn round.
+//!
+//! **Either side of a plane** (issue 753). Two curved analytic faces that end on one plane and
+//! lie on either side of it, as the walls of a sweep's two runs do at a mitre, meet nowhere but
+//! beside a rim ([`scx_bodyq::meet_at_rims_on_a_plane`]): a common point is within the allowance of
+//! one face's boundary, so its depth, the lesser of the two, is no crossing. Their surfaces run on
+//! past the plane and cross beside it, at a small corner in places too near each other to be told
+//! apart, and the search spent minutes on them. Decided from the two faces before the strips, the
+//! bands and the asks. Faces of shells apart are asked as before, since they may touch along such
+//! a rim.
 //!
 //! **Outside the face** (row `PF2378`). A face's uv box is the hull of its pcurves'
 //! enclosures, which may reach past its region: dprism's torus, whose box runs to the quarter
@@ -3273,6 +3282,17 @@ fn pair<'n, 'b: 'n>(
     let (traced, runs, trims): (Vec<Traced>, Vec<f64>, band::Trims) = if closed.is_some() {
         (Vec::new(), Vec::new(), band::Trims::of(body, &shared))
     } else {
+        // Two walls either side of a plane that the rims of both lie on (module doc, "Either side of
+        // a plane"): every common point is within the allowance of one of the rims, so no crossing.
+        // Whether shells apart touch there is left to the search.
+        // perf: the cells of two faces for a pair of analytic walls about to be traced.
+        if !check_contact {
+            match scx_bodyq::meet_at_rims_on_a_plane(a, b, allowed, budget, stop) {
+                Ok(Some(near)) if near <= allowed => return Ok(()),
+                Ok(_) => {}
+                Err(e) => return halt(e.into(), open, out),
+            }
+        }
         let within = Length::from_mm(allowed * WITHIN);
         // The rim strips (module doc): two units, one a face.
         if budget.charge(2).is_err() {

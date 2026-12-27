@@ -2,8 +2,9 @@
 // Ported from solidcore `solidcore/crates/solidcore-kernel/src/geom/ordered_solve.rs` (pin
 // 08ddd4cd09, #8877), which has no upstream.
 // Changes: refusals are [`SolveError`] (the pin's `LinearSolveFailure`, its kinds unchanged;
-// an allocation that fails is `Exhausted`). The arithmetic, and the order of every sum, are
-// the pin's.
+// an allocation that fails is `Exhausted`). A value added outside the band or the matrix, and
+// an infinite pivot of a band, are errors (the pin loses the value, and gives 0 for the pivot).
+// The arithmetic, and the order of every sum, are the pin's.
 //! The normal equations of the Forms fill and their solve, in a fixed order: a symmetric
 //! band by Cholesky ([`Band`]), a dense matrix by Cholesky, or the patches of a fill about a
 //! centre by blocks ([`Normal::blocks`]): each patch's interior eliminated onto the shared
@@ -55,6 +56,8 @@ pub struct Band {
     n: usize,
     bw: usize,
     a: Vec<f64>,
+    /// Whether [`Band::add`] got a value it has no place for.
+    outside: bool,
 }
 
 impl Band {
@@ -75,6 +78,7 @@ impl Band {
             n,
             bw,
             a: filled(count, 0.0)?,
+            outside: false,
         })
     }
 
@@ -94,13 +98,17 @@ impl Band {
     }
 
     /// Adds `v` at `(r, s)` for `r <= s`; the lower half is the same by symmetry, so callers
-    /// adding a whole outer product reach each stored entry once through `r <= s`. An entry
-    /// outside the band is dropped.
+    /// adding a whole outer product reach each stored entry once through `r <= s`. The band
+    /// cannot hold a `v` other than 0 outside the band or the matrix: the factorisation then
+    /// refuses the matrix.
     pub fn add(&mut self, r: usize, s: usize, v: f64) {
-        if r <= s
-            && let Some(x) = self.index(r, s).and_then(|i| self.a.get_mut(i))
-        {
+        // perf: the test for a value outside costs some 8 instructions an entry
+        if r > s {
+            self.outside |= (r >= self.n || r - s > self.bw) && v != 0.0;
+        } else if let Some(x) = self.index(r, s).and_then(|i| self.a.get_mut(i)) {
             *x += v;
+        } else {
+            self.outside |= v != 0.0;
         }
     }
 
@@ -118,8 +126,12 @@ impl Band {
     ///
     /// # Errors
     ///
-    /// [`SolveError::FitSingular`] for a pivot not positive.
+    /// [`SolveError::InvalidShape`] where [`Band::add`] got a value outside the band,
+    /// [`SolveError::FitSingular`] for a pivot not positive and finite.
     pub fn factor_rows(mut self) -> Result<Band> {
+        if self.outside {
+            return Err(SolveError::InvalidShape);
+        }
         let (n, bw) = (self.n, self.bw);
         let w = bw + 1;
         let mut row = filled(w, 0.0)?;
@@ -128,7 +140,7 @@ impl Band {
                 return Err(SolveError::InvalidShape);
             };
             let d = here.first().copied().unwrap_or(0.0);
-            if d.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+            if d.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) || !d.is_finite() {
                 return Err(SolveError::FitSingular);
             }
             let d = d.sqrt();
@@ -202,8 +214,19 @@ pub struct Normal(Storage);
 #[derive(Debug)]
 enum Storage {
     Band(Band),
-    Dense(Vec<f64>, usize),
+    Dense(Dense),
     Blocks(BlockNormal),
+}
+
+/// The matrix of a band too wide for [`Band`], every entry stored. It takes the entries that
+/// [`Band`] takes, so the storage does not change which matrices have a solution.
+#[derive(Debug)]
+struct Dense {
+    n: usize,
+    bw: usize,
+    a: Vec<f64>,
+    /// Whether [`Normal::add`] got a value outside the band.
+    outside: bool,
 }
 
 impl Normal {
@@ -221,7 +244,12 @@ impl Normal {
         Ok(Normal(if 4 * bw < n {
             Storage::Band(Band::new(n, bw)?)
         } else {
-            Storage::Dense(filled(n * n, 0.0)?, n)
+            Storage::Dense(Dense {
+                n,
+                bw,
+                a: filled(n * n, 0.0)?,
+                outside: false,
+            })
         }))
     }
 
@@ -236,15 +264,15 @@ impl Normal {
         BlockNormal::new(owner).map(|m| Normal(Storage::Blocks(m)))
     }
 
-    /// Adds `v` at `(r, s)`; callers add both halves of the symmetric matrix.
+    /// Adds `v` at `(r, s)`; callers add both halves of the symmetric matrix. After a `v`
+    /// other than 0 outside the matrix or the band of [`Normal::new`], the solve is refused.
     pub fn add(&mut self, r: usize, s: usize, v: f64) {
         match &mut self.0 {
             Storage::Band(b) => b.add(r, s, v),
-            Storage::Dense(a, n) => {
-                if let Some(x) = (r < *n && s < *n)
-                    .then(|| r * *n + s)
-                    .and_then(|i| a.get_mut(i))
-                {
+            Storage::Dense(m) => {
+                if r >= m.n || s >= m.n || r.abs_diff(s) > m.bw {
+                    m.outside |= v != 0.0;
+                } else if let Some(x) = m.a.get_mut(r * m.n + s) {
                     *x += v;
                 }
             }
@@ -256,12 +284,13 @@ impl Normal {
     ///
     /// # Errors
     ///
-    /// [`SolveError`]: a shape that does not agree, a matrix not positive definite, a
-    /// solution not finite, or too many shared unknowns.
+    /// [`SolveError`]: a shape that does not agree, a value added outside the band, a matrix
+    /// not positive definite, a pivot or a solution not finite, or too many shared unknowns.
     pub fn solve(self, b: Vec<f64>) -> Result<Vec<f64>> {
         match self.0 {
             Storage::Band(m) => m.factor_rows()?.substitute(b),
-            Storage::Dense(a, n) => cholesky(a, b, n),
+            Storage::Dense(m) if m.outside => Err(SolveError::InvalidShape),
+            Storage::Dense(m) => cholesky(m.a, b, m.n),
             Storage::Blocks(m) => m.solve(&b),
         }
     }
@@ -558,9 +587,9 @@ pub enum SolveError {
     BlocksNonFinite,
     /// The banded solve is not finite.
     FitNonFinite,
-    /// The banded matrix has a pivot that is not positive.
+    /// The banded matrix has a pivot that is not positive and finite.
     FitSingular,
-    /// The sizes or owners given do not agree.
+    /// The sizes or owners given do not agree, or an entry lies outside the matrix or its band.
     InvalidShape,
     /// The dense solve is not finite.
     PatchNonFinite,
@@ -752,7 +781,51 @@ mod tests {
         );
         let mut band = Band::new(1, 0).expect("a band");
         band.add(0, 0, 4.);
+        assert_eq!(band.clone().solve(vec![4.]), Ok(vec![1.]));
+        // Not the pin's: it lost an entry outside the matrix and gave 1.
         band.add(usize::MAX, usize::MAX, 1.);
-        assert_eq!(band.solve(vec![4.]), Ok(vec![1.]));
+        assert_eq!(band.solve(vec![4.]), Err(F::InvalidShape));
+    }
+
+    /// An entry outside the band is an error in the band form (`n = 5`) and in the dense form
+    /// (`n = 4`), on either side of the diagonal. A zero there changes nothing.
+    #[test]
+    fn an_entry_outside_the_band_is_an_error_in_the_two_forms() {
+        for n in [4usize, 5] {
+            let solve = |entries: &[(usize, usize, f64)]| {
+                let mut normal = Normal::new(n, 1).expect("a matrix");
+                for i in 0..n {
+                    normal.add(i, i, 4.);
+                }
+                for &(r, s, v) in entries {
+                    normal.add(r, s, v);
+                }
+                normal.solve(vec![1.; n])
+            };
+            assert_eq!(solve(&[]), Ok(vec![0.25; n]));
+            assert_eq!(solve(&[(0, 2, 0.), (2, 0, 0.)]), Ok(vec![0.25; n]));
+            for lost in [(0, 2, 1.), (2, 0, 1.), (0, n, 1.), (n, n, 1.)] {
+                assert_eq!(
+                    solve(&[lost]),
+                    Err(SolveError::InvalidShape),
+                    "{n} {lost:?}"
+                );
+            }
+        }
+    }
+
+    /// A pivot that is not finite is an error in each form.
+    #[test]
+    fn an_infinite_pivot_is_an_error_in_each_form() {
+        use SolveError as F;
+        let solve = |normal: Result<Normal>| {
+            let mut normal = normal.expect("a matrix");
+            normal.add(0, 0, f64::INFINITY);
+            normal.solve(vec![1.])
+        };
+        assert_eq!(solve(Normal::new(1, 0)), Err(F::FitSingular));
+        assert_eq!(solve(Normal::new(1, 1)), Err(F::PatchSingular));
+        assert_eq!(solve(Normal::blocks(vec![Some(0)])), Err(F::FitSingular));
+        assert_eq!(solve(Normal::blocks(vec![None])), Err(F::PatchSingular));
     }
 }

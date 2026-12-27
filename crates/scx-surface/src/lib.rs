@@ -255,7 +255,7 @@ pub use normal_angle::{ANGLE_SPLITS, FINE_ANGLE};
 pub use normal_past::{NormalPast, Trim};
 pub use nurbs_hits::{end_reach, net_normal};
 pub use offset::{Collapse, OffsetError};
-pub use on_plane::net_on_plane;
+pub use on_plane::{net_on_plane, net_on_plane_by};
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{
     Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, circle_row_gap,

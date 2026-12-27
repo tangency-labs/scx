@@ -177,7 +177,7 @@ pub(super) fn restarted(
 impl Restart {
     /// The given index of the restated path's piece `q`: the joined piece is the given
     /// path's last (its first is the other half).
-    fn piece(&self, q: usize) -> usize {
+    pub(super) fn piece(&self, q: usize) -> usize {
         let tail = self.given - 1 - self.first;
         match q.cmp(&tail) {
             Ordering::Less => self.first + q,
@@ -265,6 +265,12 @@ impl Restart {
                     piece: self.piece(piece),
                     angle,
                 },
+                Refusal::PiecesMeet { first, second, at } => {
+                    super::walls::crossing::meet((self.piece(first), self.piece(second)), at)
+                }
+                Refusal::PiecesUndecided { first, second } => {
+                    super::walls::crossing::undecided((self.piece(first), self.piece(second)))
+                }
                 Refusal::MeetsItself { first, second } => {
                     let (a, b) = (self.fraction(first), self.fraction(second));
                     Refusal::MeetsItself {

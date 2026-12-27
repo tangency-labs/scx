@@ -7,7 +7,8 @@
 //! the new one's, each over its own part of the interval, with the same pcurve (a pcurve runs
 //! over the edge's own interval, so a piece of it is the pcurve over the piece). The new
 //! edge's fins are the old one's, in their radial order, and it keeps the old edge's
-//! recorded accuracy. The point set of the body is the same; only the edge's run is cut.
+//! recorded accuracy. A wire edge (no fins) is in its shell's list, and the new edge follows it
+//! there. The point set of the body is the same; only the edge's run is cut.
 //!
 //! The new vertex and edge are recorded as pieces of the old edge ([`Origin::Edge`]).
 //!
@@ -135,6 +136,7 @@ impl Draft {
         if !(t > interval.min() && t < interval.max()) {
             return Err(SplitError::NotInside { edge, t });
         }
+        self.room_for_cuts(1)?;
         let curve = curve.clone();
         let point = curve.point(t);
         let [start, end] = g.ends;
@@ -200,14 +202,35 @@ impl Draft {
             }
             f.cells = kept;
         }
-        // the new edge's fins in the old one's radial order
-        if let Some(adj) = self.adjacency_mut(new) {
+        // the new edge's fins in the old one's radial order; an edge with none may be a shell's
+        // wire (`finish` allows no wire with fins), and its new piece comes after it there
+        // perf: every shell's wires are read once a cut, as a loop's uses are above.
+        if fins.is_empty() {
+            let shells: Vec<_> = self
+                .t
+                .shells
+                .iter()
+                .filter_map(|(id, s)| s.wires.iter().position(|&e| e == edge).map(|pos| (id, pos)))
+                .collect();
+            for (shell, pos) in shells {
+                if let Some(rec) = self.shell_mut(shell) {
+                    rec.wires.insert(pos + 1, new);
+                }
+            }
+        } else if let Some(adj) = self.adjacency_mut(new) {
             adj.fins = fins;
         }
         // both pieces of `edge`; the draft holds them, so neither refuses
         self.derive(v, Origin::Edge(edge)).ok();
         self.derive(new, Origin::Edge(edge)).ok();
         Ok((v, new))
+    }
+
+    /// Whether the tables hold `cuts` more vertices and edges: asked before the first write, so
+    /// a full table leaves the draft as it was.
+    fn room_for_cuts(&self, cuts: usize) -> Result<(), SplitError> {
+        self.t.vertices.room(cuts).map_err(SplitError::Full)?;
+        self.t.edges.room(cuts).map_err(SplitError::Full)
     }
 
     /// Cuts `edge` into `pieces` (module docs): each a part of the edge's interval, in order,
@@ -221,8 +244,11 @@ impl Draft {
     ///
     /// # Errors
     ///
-    /// [`SplitError`], leaving the draft unchanged: [`SplitError::NotInside`] where the pieces
-    /// do not cover the interval end to end, [`SplitError::Piece`] where a curve or pcurve
+    /// [`SplitError`], leaving the draft unchanged: [`SplitError::NotInside`] where a piece is
+    /// empty (at its parameter) or the pieces do not cover the interval end to end (at its
+    /// start), [`SplitError::NoCurve`] for an edge whose curve is still to come, one piece or
+    /// more, [`SplitError::Full`] where the pieces need more ids than are left,
+    /// [`SplitError::Piece`] where a curve or pcurve
     /// is not cut or moved.
     pub fn split_edge_into(
         &mut self,
@@ -237,18 +263,23 @@ impl Draft {
         let EdgeShape::Curve { curve, interval } = &g.shape else {
             return Err(SplitError::NoCurve { edge });
         };
+        if self.pending.contains(&edge) {
+            return Err(SplitError::NoCurve { edge });
+        }
         let (curve, interval) = (curve.clone(), *interval);
+        let non_empty = pieces.iter().all(|(over, _)| over.min() < over.max());
         let ends_meet = pieces.windows(2).all(|w| match w {
             [a, b] => a.0.max() == b.0.min(),
             _ => true,
         });
         let covers = pieces.first().is_some_and(|p| p.0.min() == interval.min())
             && pieces.last().is_some_and(|p| p.0.max() == interval.max());
-        if !(ends_meet && covers) {
-            return Err(SplitError::NotInside {
-                edge,
-                t: interval.min(),
-            });
+        if !(non_empty && ends_meet && covers) {
+            let t = pieces
+                .iter()
+                .find(|(over, _)| over.min() >= over.max())
+                .map_or_else(|| interval.min(), |(over, _)| over.min());
+            return Err(SplitError::NotInside { edge, t });
         }
         let piece_err = SplitError::Piece { edge };
         // every piece's curve and every use's pcurve, before the draft is touched
@@ -286,6 +317,8 @@ impl Draft {
             }
             made.push((cut, on, pcurves));
         }
+        // every cut is strictly inside and has its ids, so none of them refuses
+        self.room_for_cuts(pieces.len().saturating_sub(1))?;
         // cut from the last piece down, so the edge keeps the first and each cut is inside
         let mut ids = vec![edge];
         for &(over, _) in pieces.iter().skip(1).rev() {

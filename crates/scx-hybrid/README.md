@@ -113,8 +113,25 @@ between the poles. Where a trim continues past a pole, a separate check
 encloses the reflected strip at every longitude. Only when the strip fits
 the original surface box and lies strictly farther than the witness and
 its margins can the exterior projection rule apply. The check uses the
-cached strip after the charged rim search. Horn tori and projections in
-the coincidence band do not qualify.
+cached strip after the charged rim search.
+
+For ring and horn tori, the exterior projection shortcut requires the
+stored axes to be a signed permutation of the coordinate axes, or their
+roundings to move the answer by at most 1/1024 of the resolution zone. The
+bound is `2 s (R + r + |p - o|)`, with every stretch of the axes within `s`
+of 1. This limit covers the exchange of the frame alone. It does not
+certify the rounding of dot products, the inversion or the trim
+classification. On a horn the query point must also have nonzero axial height
+relative to the pole. The great-circle check and a tie with the whole
+sphere admit the roundings in a sphere's own axes at the same limit.
+For other torus frames a competing face can still be excluded by the
+whole-torus distance bound. If that fails for a ring torus with an
+exterior projection, the query can also rule out closer interior minima
+using interval derivatives of the stored surface over the actual trim
+cover. This interior check also applies when the rim of the ring itself
+supplies the nearest witness. It requires the entire cover in `[-2, 3]` on
+each axis and stops at 24 levels or 2,048 cells. Projections in the
+coincidence band do not qualify for the exterior projection argument.
 
 This relies on `scx-bodyq` comparing vertices and searching the trimmed
 edges, including secondary minima on conic arcs. `scx-brep` rejects a
@@ -197,6 +214,43 @@ to reproduce the [drilled plate check](src/native/tests/cells.rs). It
 checks 27 locations per cube against the dimensions of a plate with
 64 through bores and counts widths no greater than the cube diagonal.
 
+## Comparing a distance with a radius
+
+`BrepSolid::distance_threshold_at(p, radius, budget, stop)` asks whether the
+signed distance to the registered solid is greater than a nonnegative
+radius in local millimetres. `Threshold::Farther` means strict separation.
+`Within` includes a centre in material and equality. `Undecided` means the
+comparison was inconclusive. Numerical nearest points never set a bound.
+
+The initial unit includes a check against the outer box. A general
+body compares its face boxes to r in one walk. Skip a subtree as soon
+as its gap exceeds r. A box wholly within the ball proves `Within` and
+ends the walk. Otherwise, if the centre is inside the outer box, ask
+the classifier once. A centre in material gives `Within`. An outside
+centre and a strict gap to every face box give `Farther`. A missing
+proof leaves `Undecided`. A primitive uses its own point bounds.
+
+Charge one unit per visited box or node, one to request classification
+when needed, and the classifier's own work. A missing box or an
+unverified sphere trim leaves the comparison undecided. The caller
+accounts for import and placement error separately.
+
+Run `cargo test --locked -p scx-hybrid --lib threshold -- --nocapture`
+to check a primitive, corner ties, early termination and drilled plates.
+On the 64 mm plate the query settled 368 of 512 comparisons against
+the known geometry. In a separate series at four radii the tree agreed
+with direct bounds on all 2,048 points.
+
+| Plate side (mm) | Point bounds work | Comparison work |
+| ---: | ---: | ---: |
+| 32 | 12,006 | 2,802 |
+| 64 | 30,640 | 5,257 |
+| 128 | 50,373 | 7,896 |
+| 256 | 82,307 | 10,648 |
+
+The result can cost more than a direct bounds comparison, especially
+where the bounds use a short linear scan. Work counts are not timings.
+
 ## Undecided distances
 
 The snapshot checks all spherical trims once for point queries.
@@ -239,6 +293,10 @@ The range starts with the point enclosure used by `distance_range_with`.
 For general solids each stored face box contains some boundary point.
 Its farthest radius bounds the magnitude above. On an unresolved face,
 each accuracy-expanded rim vertex box supplies another upper bound.
+For a coincident face, a second inversion suggests a parameter. If the
+trim test proves it lies inside, the surface box at that one parameter
+also bounds the magnitude above. Add the face's own accuracy and the
+body's resolution to its radius. This does not settle the sign.
 Every boundary point belongs to some face box. Once the sign is known,
 the smallest box gap bounds the magnitude from below. At each face box
 take the Euclidean length of the three nonnegative axis gaps, rounding
@@ -257,7 +315,9 @@ the snapshot and are independent of STEP entity numbers.
 
 A decided report costs the same as the point query. An undecided one adds
 one enclosure. On general bodies with face boxes, each visited box (including
-tree nodes) costs one more unit, as does each rim use of a face named by `Nearest`. When the nearest
+tree nodes) costs one more unit, as does each rim use of a face named by
+`Nearest`. A face named by `Sign` adds the cost of one face inversion and
+one unit for the surface enclosure when the parameter is inside. When the nearest
 point is unresolved and both signs remain possible, the report spends
 one more unit plus a kernel region classification. A definite region
 cuts the range at zero. A coincidence, unsupported classification or
@@ -426,6 +486,51 @@ least equal to the requested gap. The demo checks that this implication
 survives reopening. See [the proof assumptions](../scx-field-eval/proofs/README.md).
 An empty part can also satisfy it. Establish material, frame, correct
 registration, import accuracy and geometric tolerances separately.
+
+### A bracket after a cylinder edit
+
+Run `cargo run --locked -p scx-hybrid --example bracket_rebind` on the CPU.
+This [#172 fixture](https://github.com/tangency-labs/scx/issues/172#issuecomment-8115978547)
+reopens the graph and binds a fresh B-rep cylinder spanning z = −20 to
+20 mm. The 32 × 28 × 10 mm stock is centred on the cylinder, so the wall
+of its through hole is 15 mm or more from either end plane.
+
+| State | Cylinder radius (mm) | Opening radius (mm) | Ideal radial gap (mm) |
+| --- | ---: | ---: | ---: |
+| Reopened | 10.00 | 10.25 | 0.25 |
+| Fixed opening after edit | 10.10 | 10.25 | 0.15 |
+| Saved offset rebound to the new revision | 10.10 | 10.35 | 0.25 |
+
+The symbolic bound holds throughout the ideal cut. Along positive X at
+z = 0, field intervals prove that material remains 0.0005 mm beyond the
+opening and is absent the same distance inside it. This brackets the
+clearance to within 0.001 mm for this fixture. Changing the revision
+invalidates binding, clearance and preview generation for the saved graph. A translated cut
+also loses the original frame's symbolic proof.
+
+The example measures the nearest point on the triangle section at z = 0
+at two mesh resolutions. It checks those gaps within 0.01 mm. This checks
+one slice only. A closed preview can still hide crossings or intersect
+itself. As a separate control, an inscribed regular polygon of radius
+10.25 mm misses that allowance with 71 sides and meets it with 72.
+
+For an optional GPU check, use a new graph path and the Python environment
+in [scx-field-gpu](../scx-field-gpu/README.md). On Windows add `.exe`
+to the preview executable.
+
+```sh
+cargo run --locked -p scx-hybrid --example bracket_rebind -- target/bracket.scfg
+cargo build --locked -p scx-field-gpu --example preview
+python3 -B crates/scx-hybrid/examples/verify_bracket.py target/debug/examples/preview target/bracket.scfg
+```
+
+The GPU cannot bind an external body. The exported display graph uses an
+analytic radial cut for the original opening. On the CPU, 256 × 256
+section samples at 0.15 mm spacing must agree with the B-rep graph in
+sign and within 10⁻¹⁰ mm in value. The GPU script checks signs against
+the formula and times sampling with transfer and readback. Subtract the
+2²³ mm origin before packing local coordinates. Rounding the two world
+coordinates first loses the distinction between the bore and the wall.
 
 ### Kernel query types
 
@@ -691,6 +796,30 @@ A shared grid does not show that the graphs stay apart.
 For a tapered layer between xy and xy/2 run
 `cargo run -p scx-hybrid --example quilt_solid -- taper.step z --taper`
 and `python crates/scx-hybrid/examples/verify_solid.py taper.step --taper --gmsh`.
+
+To take the fitted caps back into a self-contained scalar graph, run
+`cargo run -p scx-hybrid --example quilt_solid -- --scfg layer.scfg layer.step z --layer`.
+Both paths must be new. The example reopens the STEP solid before
+building the graph. Use `Graph::from_bytes` and `Evaluator::new(&graph, None)`
+to evaluate it independently. Negative means inside. For distances
+use the native body. `quilt::graph_between_caps` requires full, strictly
+ordered, uniformly knotted biquadratic supports on a common rectangle.
+It accepts roundoff from halving the grid and returns the maximum height
+error beside the graph. Keep `CapField::height_error` separately from the
+SCFG bytes. For a sign on the original supports, the graph's interval
+must lie above that error or below its negative. Unequally spaced grids
+remain unsupported.
+It assumes the four side walls and cannot recover trims or holes.
+See [note 114](../../docs/research/114-graph-quilt.md) for the construction
+and the four-file-pair check with Open CASCADE.
+
+The converter groups identical pairs of control heights when that
+reduces graph size. Symmetry leaves only 170 or 171 distinct pairs in
+the four Z examples. On their 18 × 18 grid, grouping fits the 2,048-node
+GPU preview limit with at most 192 pairs. With 193 to 266 it still saves
+nodes but exceeds the limit. With more pairs the converter keeps the
+2,420-node row graph and the preview refuses it.
+To compare preview samples with the binary64 reader, see note 114.
 
 ## Probe and edit a STEP solid
 

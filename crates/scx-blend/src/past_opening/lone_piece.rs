@@ -19,6 +19,10 @@
 //! of the blend that miss the wall are those beyond one of the two planes along the edge that
 //! touch it, so the section passes beside the opening exactly where a corner of a polygon about
 //! the section does. Where every line meets the wall the ordinary blend ends on it, as before.
+//! It does so too where each line that misses the wall leaves the part through a face that carries
+//! the wall on (row `PF10564`, [`Beyond`]): smoothly, as a slot's flat side and its round end, or past
+//! a fold where the ordinary blend is known to end on both flats. Past any other fold of a flat
+//! wall the blend is refused ([`BesideWhy::Folds`]).
 //!
 //! **How it is built** ([`beside_openings`]): the opening is filled, a notch is cut whose near
 //! side is the plane, the pick (which now ends on that side) is blended, the notch's material is
@@ -28,11 +32,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{OpeningWall, PastEnd};
-use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, Changes, EdgeId, Face, FaceId, Origin, Origins, VertexId};
+use scx_brep::op::{Cx, Done, Warning, WarningKind};
+use scx_brep::{Brep, Changes, EdgeId, Entity, Face, FaceId, Origin, Origins, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
@@ -47,7 +52,7 @@ use super::{
     columns, constant, end_onward, faces_at, faces_of, free_ends, opened_at, plan_over_at,
     slot::Slot, support,
 };
-use crate::carry_on::{stopped, stops};
+use crate::carry_on::{failed, stopped, stops};
 use crate::insert::{Blended, InsertError};
 use crate::plan::{Character, character};
 use crate::{Bend, BlendAsk, BlendOptions, Size};
@@ -80,6 +85,9 @@ pub enum BesideWhy {
     /// the plane, cylinder, cone or line it could be
     /// ([`scx_brep::op::Settings::disable_geometry_promotion`]).
     FreeForm,
+    /// The opening's side goes on in other faces within the blend, past a fold or over more than one
+    /// smooth joint, and the ordinary blend is not known to end on all of them.
+    Folds,
     /// A step gave nothing: a fill, the blend that ends in the flat face, or the cut.
     NotBuilt,
 }
@@ -98,6 +106,7 @@ impl std::fmt::Display for BesideWhy {
                 );
             }
             Self::NotClear => "something stands in the opening",
+            Self::Folds => "the opening's side folds or turns too often within the blend",
             Self::Crowded => "something else of the part lies where the flat end would",
             Self::MixedBends => "the picked edges the opening parts do not bend one way",
             Self::FreeForm => {
@@ -490,8 +499,17 @@ pub(crate) fn lone_ends(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<LoneEnd>, InsertError> {
     let mut budget = cx.budget();
-    let found = read_ends(body, asks, forms, &mut budget, cx);
+    let mut unread = Vec::new();
+    let found = read_ends(body, asks, forms, &mut unread, &mut budget, cx);
     cx.scratch.note_charged(budget.used());
+    if found.is_ok() {
+        for (edge, wall) in unread {
+            cx.scratch.note_warning(Warning {
+                entity: Entity::Edge(edge),
+                kind: WarningKind::BlendEndUnread { wall },
+            });
+        }
+    }
     found
 }
 
@@ -500,6 +518,7 @@ fn read_ends(
     body: &Brep,
     asks: &[BlendAsk],
     forms: &mut Forms,
+    unsure: &mut Vec<(EdgeId, FaceId)>,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<LoneEnd>, InsertError> {
@@ -653,13 +672,47 @@ fn read_ends(
         let Some(about) = about(&sides, onward, (size, reach), bend) else {
             continue;
         };
+        let far = body.vertex(leaves).map(|v| (v.point() - at).dot(onward));
+        let back = edge.ends().map(|v| body.vertex(v)).into_iter().flatten();
+        let back = back.map(|v| (v.point() - at).dot(onward));
+        let opening = Beyond {
+            edge: e,
+            wall,
+            sides: faces,
+            section: sides,
+            round: matches!(size, Size::Radius(_)),
+            at,
+            onward,
+            run: [back.fold(0.0, f64::min), far.unwrap_or(gap) - near],
+            near,
+            fine,
+        };
         if unread {
-            if !bulged
-                && !square_flat(body, wall, (at, onward), (near, outward))
-                && !seen_flat(body, (faces, wall), (at, outward), fine)
-                && beside_unread(body, wall, (at, onward), (&about, fine), budget, cx)?
-            {
-                return Err(refuse(BesideWhy::FreeForm));
+            if !bulged && !square_flat(body, wall, (at, onward), (near, outward)) {
+                // one reading of the lines decides, each on the faces as they are stored: which leave
+                // the part through the wall, and which of the others through a face that carries it on
+                let off = opening.off_the_wall(body, &about, &about, budget, cx)?;
+                // the edge's own line ends on the wall whatever is read there
+                let missed = off.iter().any(|l| !l.unread && l.corner.length() > 0.0);
+                let carry = if off.is_empty() {
+                    Carry::Faces
+                } else {
+                    opening.carry(body, &about, off, true, budget, cx)?
+                };
+                if carry != Carry::Faces {
+                    // the ordinary blend ends on the wall itself, and carried on along itself
+                    let flat = seen_flat(body, (faces, wall), (at, outward), fine, budget, cx)?;
+                    if missed && !flat {
+                        return Err(refuse(BesideWhy::FreeForm));
+                    }
+                    if carry == Carry::Folds {
+                        return Err(refuse(BesideWhy::Folds));
+                    }
+                    if carry == Carry::Unread || !flat {
+                        // not each line shown to leave the part, nor to pass beside the opening
+                        unsure.push((e, wall));
+                    }
+                }
             }
             continue;
         }
@@ -674,17 +727,31 @@ fn read_ends(
         if let Quadric::Plane { origin, normal } = q {
             // the plane of a flat wall itself: lines pass beside it under a slot's floor
             let across = normal.dot(onward);
-            let mut passes = false;
+            let mut off = Vec::new();
             for c in &about {
                 let on = at + *c + onward * ((origin - at - *c).dot(normal) / across);
                 match scx_bodyq::face_contains(body, wall, on, budget, cx.stop) {
-                    Ok(on) => passes |= !on,
-                    Err(x) if stops(x.kind()) => return Err(stopped(x.kind(), cx)),
-                    // a point beside the face with no foot on it
-                    Err(_) => passes = true,
+                    Ok(true) => {}
+                    Ok(false) => off.push(*c),
+                    // beside the face, with no foot on it
+                    Err(x) => {
+                        failed(x, e, cx)?;
+                        off.push(*c);
+                    }
                 }
             }
-            if passes {
+            let carry = if off.is_empty() {
+                Carry::Faces
+            } else {
+                let off = opening.off_the_wall(body, &about, &off, budget, cx)?;
+                opening.carry(body, &about, off, true, budget, cx)?
+            };
+            match carry {
+                Carry::Faces | Carry::Passes => {}
+                Carry::Folds => return Err(refuse(BesideWhy::Folds)),
+                Carry::Unread => unsure.push((e, wall)),
+            }
+            if carry != Carry::Faces {
                 out.push(LoneEnd {
                     edge: e,
                     next,
@@ -715,11 +782,21 @@ fn read_ends(
             return Err(refuse(BesideWhy::AlongTheEdge));
         };
         // a line that only touches the wall ends on it, and leaves no flat
-        let beside = about
+        let off: Vec<Vec3> = about
             .iter()
-            .any(|c| touching.iter().any(|(p, n)| (at + *c - *p).dot(*n) > near));
-        if !beside {
+            .filter(|c| touching.iter().any(|(p, n)| (at + **c - *p).dot(*n) > near))
+            .copied()
+            .collect();
+        if off.is_empty() {
             continue;
+        }
+        // past a fold, as a countersink's barrel, the flat end stands with the walls farther in
+        let off = opening.off_the_wall(body, &about, &off, budget, cx)?;
+        match opening.carry(body, &about, off, false, budget, cx)? {
+            Carry::Faces => continue,
+            Carry::Folds => return Err(refuse(BesideWhy::Folds)),
+            Carry::Unread => unsure.push((e, wall)),
+            Carry::Passes => {}
         }
         // something stands in the opening: the ordinary blend stops by it or runs up to the wall
         let past = [at, at + onward * gap];
@@ -775,6 +852,505 @@ fn read_ends(
     Ok(out)
 }
 
+/// The opening at the end `at` of a picked edge, as the blend's lines meet it past the edge's own
+/// `wall` (row `PF10564`). A slot's wall may end where its round end or another flat takes over: a
+/// line that leaves the part there ends there, as one on the wall does.
+///
+/// **Its faces** are reached from the wall over shared edges, the edge's own two left out. One that
+/// runs the whole length of the edge, as the part's back, is not walked past, nor is a level floor:
+/// what a line under it comes to behind it is another end than the wall's.
+///
+/// **A line leaves the part** through a face where it crosses it outward, between the pick's own
+/// start and the far end of the edge's next piece. Touching a face, running along it or a face with
+/// no box to read tells nothing.
+///
+/// **The ordinary blend ends on both faces** where they meet at the pin's fillet tangency (10
+/// degrees) or less, but for a chamfer that comes to a third face so: it can end short there. At a
+/// sharper fold of two flats ([`Self::ends_on_both`]):
+/// - ahead of the pick's end, where the blend's cap past a narrow end face lies on the face beyond
+///   ([`crate::narrow_end`], rule 1), or past a fold that turns away from it no cap is set, or one
+///   that lies past every line's end;
+/// - behind it, where the fold turns away from the blend and the wall's plane carried on, where the
+///   blend's solid ends, still lies in the opening, not in the material past it.
+struct Beyond {
+    edge: EdgeId,
+    wall: FaceId,
+    /// The edge's two faces: no wall of the opening.
+    sides: [FaceId; 2],
+    /// Those faces' cuts square to the edge.
+    section: [Side; 2],
+    round: bool,
+    at: Point3,
+    onward: Vec3,
+    /// Where along `onward` from `at` a line may leave the part through the opening.
+    run: [f64; 2],
+    near: f64,
+    fine: f64,
+}
+
+/// What carries the lines of a blend that miss an opening's wall ([`Beyond::carry`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Carry {
+    /// Faces the ordinary blend ends on.
+    Faces,
+    /// Faces of the opening, one of them past a fold or a second joint it is not known to follow.
+    Folds,
+    /// Nothing: a line passes beside the opening, or under it.
+    Passes,
+    /// Not told.
+    Unread,
+}
+
+/// A line of the blend not shown to leave the part so far.
+#[derive(Debug, Clone, Copy)]
+struct Pending {
+    /// Its corner of the section, from the edge.
+    corner: Vec3,
+    /// A point on it.
+    on: Point3,
+    /// Whether a face, the wall or one that carries it on, did not tell: it may leave there.
+    unread: bool,
+}
+
+/// How a line along the edge meets one face.
+enum Meets {
+    /// It leaves the part there.
+    Leaves(Point3),
+    /// It does not.
+    Not,
+    /// It touches the face, or may run along it.
+    Unread,
+}
+
+/// A face of the opening come to over the edge `over` from the face `from`, `folds` sharp edges from
+/// the wall.
+#[derive(Clone, Copy)]
+struct Reached {
+    face: FaceId,
+    from: FaceId,
+    over: EdgeId,
+    folds: u8,
+}
+
+impl Beyond {
+    /// What carries the `lines` that are not shown to leave the part through the wall
+    /// ([`Self::off_the_wall`]), of the section `about`; past a sharp edge only where `folds` are asked.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget, a stop and a defect of a query.
+    // perf: only where a line misses the wall: a unit an edge of each face walked, a box and two
+    // normals a face beside one, a line search a corner and a face near the blend's lines, and with
+    // promotion off at a fold, the control points of four nets
+    fn carry(
+        &self,
+        body: &Brep,
+        about: &[Vec3],
+        mut lines: Vec<Pending>,
+        folds: bool,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Carry, InsertError> {
+        // each is on the wall's own border, and ends on the wall as soon as it is read inside
+        if lines.is_empty() {
+            return Ok(Carry::Passes);
+        }
+        let stretch = about
+            .iter()
+            .flat_map(|c| self.run.map(|t| self.at + *c + self.onward * t));
+        let Some(stretch) = Extent3d::hull(stretch).and_then(|b| b.expanded(self.near)) else {
+            return Ok(Carry::Unread);
+        };
+        let mut unread = false;
+        let mut seen: BTreeSet<FaceId> = self.sides.into_iter().chain([self.wall]).collect();
+        // the faces carried on smoothly are walked first: a face come to both ways is one of them
+        let mut next = vec![(self.wall, 0, 0_u32)];
+        let mut third = false;
+        let mut sharp: std::collections::VecDeque<Reached> = std::collections::VecDeque::new();
+        let mut past: Vec<(Reached, Point3, Point3)> = Vec::new();
+        while !lines.is_empty() {
+            let (f, folded, joints) = if let Some(at) = next.pop() {
+                at
+            } else if let Some(r) = sharp.pop_front() {
+                if !seen.insert(r.face) {
+                    continue;
+                }
+                let mut left = Vec::with_capacity(lines.len());
+                for mut l in lines {
+                    match self.meets(body, r.face, l.on, budget, cx)? {
+                        Meets::Leaves(p) => {
+                            past.push((r, l.on, p));
+                            continue;
+                        }
+                        Meets::Not => {}
+                        Meets::Unread => l.unread = true,
+                    }
+                    left.push(l);
+                }
+                lines = left;
+                if !self.local(body, r.face) {
+                    continue;
+                }
+                (r.face, r.folds, 0)
+            } else {
+                break;
+            };
+            let Some(face) = body.face(f) else { continue };
+            for u in face.uses() {
+                Self::charge(budget, cx)?;
+                let over = u.edge();
+                for fin in over.fins() {
+                    Self::charge(budget, cx)?;
+                    let g = fin.face;
+                    if seen.contains(&g) {
+                        continue;
+                    }
+                    let Some(b) = body.face(g).and_then(Face::bounding_box) else {
+                        unread = true;
+                        seen.insert(g);
+                        continue;
+                    };
+                    if b.are_disjoint(&stretch, 0.0) {
+                        seen.insert(g);
+                        continue;
+                    }
+                    // a face carries on the one before it where that one still faces along the edge,
+                    // not past a level floor the lines pass under
+                    let Some((p, n)) = self.over(body, over, f, budget, cx)? else {
+                        unread = true;
+                        continue;
+                    };
+                    if n.dot(self.onward) <= FIND {
+                        continue;
+                    }
+                    if !self.smooth(body, (p, n), g, budget, cx)? {
+                        if folds {
+                            sharp.push_back(Reached {
+                                face: g,
+                                from: f,
+                                over: over.id(),
+                                folds: folded + 1,
+                            });
+                        }
+                        continue;
+                    }
+                    seen.insert(g);
+                    let mut left = Vec::with_capacity(lines.len());
+                    for mut l in lines {
+                        match self.meets(body, g, l.on, budget, cx)? {
+                            Meets::Leaves(p) => {
+                                if folded > 0 {
+                                    let r = Reached {
+                                        face: g,
+                                        from: f,
+                                        over: over.id(),
+                                        folds: folded + 1,
+                                    };
+                                    past.push((r, l.on, p));
+                                }
+                                third |= joints > 0;
+                                continue;
+                            }
+                            Meets::Not => {}
+                            Meets::Unread => l.unread = true,
+                        }
+                        left.push(l);
+                    }
+                    lines = left;
+                    next.push((g, folded, joints + 1));
+                }
+            }
+        }
+        if !lines.is_empty() {
+            unread |= lines.iter().any(|l| l.unread);
+            return Ok(if unread { Carry::Unread } else { Carry::Passes });
+        }
+        for (r, on, p) in past {
+            if !(r.folds == 1
+                && r.from == self.wall
+                && self.ends_on_both(body, r, (on, p), about, budget, cx)?)
+            {
+                return Ok(Carry::Folds);
+            }
+        }
+        if third && !self.round {
+            return Ok(Carry::Folds);
+        }
+        Ok(Carry::Faces)
+    }
+
+    /// A unit of work, and the caller's stop.
+    fn charge(budget: &mut Budget, cx: &Cx<'_>) -> Result<(), InsertError> {
+        budget.charge(1).map_err(InsertError::Exhausted)?;
+        cx.stop
+            .check()
+            .map_err(|_| stopped(ErrorKind::Cancelled, cx))
+    }
+
+    /// Whether `face` ends short of both ends of the edge's line: one of the opening's own, not the
+    /// part's back.
+    fn local(&self, body: &Brep, face: FaceId) -> bool {
+        let Some(b) = body.face(face).and_then(Face::bounding_box) else {
+            return false;
+        };
+        let along = |p: Point3| (p - self.at).dot(self.onward);
+        let ts = b.corners().map(along);
+        let lo = ts.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = ts.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        self.run[0] + self.near < lo && hi < self.run[1]
+    }
+
+    /// The outward normal of `face` at its point nearest `p`; `None` where it is not told.
+    fn outward(
+        &self,
+        body: &Brep,
+        face: FaceId,
+        p: Point3,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<Vec3>, InsertError> {
+        match scx_bodyq::outward_normal_near(body, face, p, budget, cx.stop) {
+            Ok(n) => Ok(n),
+            Err(x) => failed(x, self.edge, cx).map(|()| None),
+        }
+    }
+
+    /// The middle of the edge `over`, and the outward normal of its face `f` there.
+    fn over(
+        &self,
+        body: &Brep,
+        over: scx_brep::Edge<'_>,
+        f: FaceId,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<(Point3, Vec3)>, InsertError> {
+        let scx_brep::EdgeShape::Curve { curve, interval } = over.shape() else {
+            return Ok(None);
+        };
+        let p = curve.point(interval.evaluate(0.5));
+        Ok(self.outward(body, f, p, budget, cx)?.map(|n| (p, n)))
+    }
+
+    /// Whether the face `g` carries on the face beside it whose outward normal at `p`, on their edge,
+    /// is `n`, to the pin's fillet tangency.
+    fn smooth(
+        &self,
+        body: &Brep,
+        (p, n): (Point3, Vec3),
+        g: FaceId,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        Ok(self.outward(body, g, p, budget, cx)?.is_some_and(|m| {
+            n.dot(m) > 0.0 && n.cross(m).length() <= crate::corner::PIN_TANGENCY_SIN
+        }))
+    }
+
+    /// Whether the ordinary blend ends on the wall and on the flat `r` past its fold, where the line
+    /// through `on` leaves the part at `p`.
+    fn ends_on_both(
+        &self,
+        body: &Brep,
+        r: Reached,
+        (on, p): (Point3, Point3),
+        about: &[Vec3],
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let Some(v) = self.end(body) else {
+            return Ok(false);
+        };
+        let ends = body.edge(r.over).map(|x| x.ends().map(|w| body.vertex(w)));
+        // the fold's end nearer the edge
+        let Some(q) = ends
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(scx_brep::Vertex::point)
+            .min_by(|a, b| a.distance(self.at).total_cmp(&b.distance(self.at)))
+        else {
+            return Ok(false);
+        };
+        // with promotion off a net stands for its plane only in this question, where it lies on it to
+        // the resolution all over; no plane of it is handed on
+        let mut nets = Vec::new();
+        if !cx.promotes() {
+            let [f, g] = self.sides;
+            for (x, q) in [
+                (self.wall, self.at),
+                (r.face, p),
+                (f, self.at),
+                (g, self.at),
+            ] {
+                if Forms::is_net(body, x)
+                    && let Some(n) = self.outward(body, x, q, budget, cx)?
+                    && on_tangent_plane(body, x, (q, n), self.fine, budget, cx)?
+                {
+                    nets.push((x, q, n));
+                }
+            }
+        }
+        let mut flats = crate::flat::Flats::seen(&nets);
+        let (Some(wall), Some(_)) = (
+            flats.outward(body, self.wall, budget, cx)?,
+            flats.outward(body, r.face, budget, cx)?,
+        ) else {
+            return Ok(false);
+        };
+        let turns_away = (p - q).dot(wall) < 0.0;
+        if (q - self.at).dot(self.onward) > self.near {
+            let Some([a, b]) = self.feet(about) else {
+                return Ok(false);
+            };
+            let [f, g] = self.sides;
+            let sec = crate::narrow_end::EndSection {
+                vertex: (v, self.at),
+                out: self.onward,
+                feet: [(a, f), (b, g)],
+                edge: self.edge,
+                round: self.round,
+            };
+            let mut read = 0;
+            let cap = loop {
+                match crate::narrow_end::run_out(
+                    body,
+                    &sec,
+                    self.wall,
+                    (&flats, cx.promotes()),
+                    self.near,
+                ) {
+                    Ok(cap) => break cap,
+                    Err(f) => {
+                        flats.plane(body, f, 0, budget, cx)?;
+                        read += 1;
+                        if read > 4 || !flats.tried(f) {
+                            return Ok(false);
+                        }
+                    }
+                }
+            };
+            return Ok(match cap {
+                Some(cap) if cap.on == Some(r.face) => true,
+                // the cap square to the edge at the fold cuts nothing off where the side leans back
+                // from it, and is the blend's only past a wall it reads as a flat
+                Some(_) => {
+                    turns_away
+                        && ((p - q).dot(self.onward) <= self.near
+                            || !cx.promotes() && Forms::is_net(body, self.wall))
+                }
+                None => turns_away,
+            });
+        }
+        if !turns_away {
+            return Ok(false);
+        }
+        // the blend's solid ends on the wall's plane carried on: there the line is in the opening, or
+        // in the material beyond it, which the solid would take
+        let to = wall.dot(self.onward);
+        if to <= FIND {
+            return Ok(false);
+        }
+        let under = on + self.onward * ((self.at - on).dot(wall) / to);
+        let proofs = cx.settings.proofs;
+        match scx_bodyq::classify_point_under(body, under, proofs, budget, cx.stop) {
+            Ok(scx_bodyq::PointClass::In(x)) => Ok(body.region(x).is_some_and(|x| !x.is_solid())),
+            Ok(_) => Ok(false),
+            Err(x) => failed(x, self.edge, cx).map(|()| false),
+        }
+    }
+
+    /// The pick's end at `at`.
+    fn end(&self, body: &Brep) -> Option<VertexId> {
+        let ends = body.edge(self.edge)?.ends();
+        let from = |v: &VertexId| {
+            body.vertex(*v)
+                .map_or(f64::INFINITY, |v| v.point().distance(self.at))
+        };
+        ends.into_iter().min_by(|a, b| from(a).total_cmp(&from(b)))
+    }
+
+    /// The rails among the corners `about` gave, in the order of the edge's faces.
+    fn feet(&self, corners: &[Vec3]) -> Option<[Vec3; 2]> {
+        let step = |s: &Side| if matches!(s, Side::Arc(..)) { 2 } else { 1 };
+        let first = step(&self.section[0]);
+        let second = first + step(&self.section[1]);
+        Some([*corners.get(first)?, *corners.get(second)?])
+    }
+
+    /// The line through the corner `c` of `about`. A rail lies on one of the edge's faces, whose
+    /// border an opening's face ends at: read just inside, by the resolution there (a share of a
+    /// wide opening is more than a small blend).
+    fn inside(&self, about: &[Vec3], c: Vec3) -> Point3 {
+        let n = f64::from(u32::try_from(about.len().max(1)).unwrap_or(u32::MAX));
+        let middle = about.iter().fold(Vec3::ZERO, |s, c| s + *c) * (1.0 / n);
+        let inward = (middle - c).normalized().map_or(Vec3::ZERO, Vec3::from);
+        self.at + c + inward * (2.0 * self.fine)
+    }
+
+    /// The lines through `corners` of the section `about` that are not shown to leave the part through
+    /// the wall, each with whether the wall did not tell.
+    fn off_the_wall(
+        &self,
+        body: &Brep,
+        about: &[Vec3],
+        corners: &[Vec3],
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Vec<Pending>, InsertError> {
+        let mut off = Vec::new();
+        for &corner in corners {
+            let on = self.inside(about, corner);
+            let unread = match self.meets(body, self.wall, on, budget, cx)? {
+                Meets::Leaves(_) => continue,
+                Meets::Not => false,
+                Meets::Unread => true,
+            };
+            off.push(Pending { corner, on, unread });
+        }
+        Ok(off)
+    }
+
+    /// How the line along the edge through `on` meets `face` within the run.
+    fn meets(
+        &self,
+        body: &Brep,
+        face: FaceId,
+        on: Point3,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Meets, InsertError> {
+        let found = match scx_bodyq::face_line_meets(body, face, on, self.onward, budget, cx.stop) {
+            Ok(found) => found,
+            Err(x) => return failed(x, self.edge, cx).map(|()| Meets::Unread),
+        };
+        let from = (self.at - on).dot(self.onward);
+        let [lo, hi] = self.run.map(|t| t + from);
+        let mut met = Meets::Not;
+        // a place the face's trim does not tell of may lie in a hole of it: no exit is shown there, nor
+        // that there is none
+        let told = found.hits.iter().map(|h| (h, true));
+        let all = told.chain(found.undecided.iter().map(|h| (h, false)));
+        for (h, told) in all.filter(|(h, _)| lo <= h.t && h.t <= hi) {
+            let out = self.outward(body, face, h.point, budget, cx)?;
+            let across = out.map(|n| n.dot(self.onward));
+            match across {
+                Some(c) if h.contact == scx_surface::Contact::Crossing && c > FIND && told => {
+                    return Ok(Meets::Leaves(h.point));
+                }
+                Some(c) if h.contact == scx_surface::Contact::Crossing && c < -FIND => {}
+                _ => met = Meets::Unread,
+            }
+        }
+        // on the face's surface over a stretch of the box of its (u, v): whether on the face there is not
+        // asked, and no sample could rule it out
+        let along = |t: &scx_num::extent1d::Extent1d| t.min().max(lo) < t.max().min(hi);
+        if found.along.iter().any(along) {
+            met = Meets::Unread;
+        }
+        Ok(met)
+    }
+}
+
 /// Whether the free-form `wall` is seen flat and square to the edge that ends at `at` along
 /// `onward`: its outward normal `outward` there is the edge's direction, and the ends and middles
 /// of its edges lie on the plane. The ordinary blend's own flat end is right at such a wall.
@@ -809,47 +1385,42 @@ fn seen_flat(
     (faces, wall): ([FaceId; 2], FaceId),
     (at, outward): (Point3, Vec3),
     fine: f64,
-) -> bool {
-    faces.iter().any(|f| Forms::is_net(body, *f))
-        && body.face(wall).is_some_and(|f| {
-            f.net_reach().is_some_and(|over| {
-                let over =
-                    [over.x_interval(), over.y_interval()].map(|i| Ivl::new(i.min(), i.max()));
-                scx_surface::net_on_plane(f.surface(), over, (at, outward), fine)
-            })
-        })
-}
-
-/// Whether a line of the blend, along `onward` through a corner `about` its section, is not seen
-/// to meet the free-form `wall`. Met on the wall as it is stored, no form read for it.
-///
-/// # Errors
-///
-/// A spent budget or a stop.
-fn beside_unread(
-    body: &Brep,
-    wall: FaceId,
-    (at, onward): (Point3, Vec3),
-    (about, fine): (&[Vec3], f64),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
-    // a rail lies on one of the edge's faces, whose border the wall ends at: read just inside, by the
-    // resolution there (a share of a wide opening is more than a small blend)
-    let n = f64::from(u32::try_from(about.len().max(1)).unwrap_or(u32::MAX));
-    let middle = about.iter().fold(Vec3::ZERO, |s, c| s + *c) * (1.0 / n);
-    for c in about.iter().filter(|c| c.length() > 0.0) {
-        let Some(inward) = (middle - *c).normalized() else {
-            return Ok(true);
-        };
-        let on = at + *c + Vec3::from(inward) * (2.0 * fine);
-        match scx_bodyq::face_line_hits(body, wall, on, onward, budget, cx.stop) {
-            Ok(hits) if !hits.is_empty() => {}
-            Err(x) if stops(x.kind()) => return Err(stopped(x.kind(), cx)),
-            Ok(_) | Err(_) => return Ok(true),
-        }
+    if !faces.iter().any(|f| Forms::is_net(body, *f)) {
+        return Ok(false);
     }
-    Ok(false)
+    on_tangent_plane(body, wall, (at, outward), fine, budget, cx)
+}
+
+/// Whether the free-form `face` lies within `fine` of its tangent plane `at` over its whole net.
+///
+/// # Errors
+///
+/// A spent budget and a stop, asked before each block of the net is read.
+fn on_tangent_plane(
+    body: &Brep,
+    face: FaceId,
+    (at, outward): (Point3, Vec3),
+    fine: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(f) = body.face(face).filter(|_| Forms::is_net(body, face)) else {
+        return Ok(false);
+    };
+    let mut charge = |n: u64| {
+        budget.charge(n).map_err(InsertError::Exhausted)?;
+        cx.stop
+            .check()
+            .map_err(|_| stopped(ErrorKind::Cancelled, cx))
+    };
+    let Some(over) = f.uv_reach_by(&mut charge)? else {
+        return Ok(false);
+    };
+    let over = [over.x_interval(), over.y_interval()].map(|i| Ivl::new(i.min(), i.max()));
+    scx_surface::net_on_plane_by(f.surface(), over, (at, outward), fine, charge)
 }
 
 /// Whether a blend of the picked edge `e` could pass beside its end face `wall` and end wrong: any
@@ -1006,7 +1577,12 @@ impl LoneEnd {
         let across = m.dot(e);
         // how far along the edge from its end the plane lies, `c` from the edge
         let to = |c: Vec3| -(self.at + c - on).dot(m) / across;
-        let reach = self.about.iter().map(|c| c.length()).fold(0.0, f64::max);
+        let reach = self
+            .about
+            .iter()
+            .copied()
+            .map(Vec3::length)
+            .fold(0.0, f64::max);
         let half = 2.0 * reach;
         // thin, so that it stays short of whatever the gap's other side holds
         let thick = 0.25 * self.gap;
@@ -1342,7 +1918,28 @@ fn rim_height(
 /// # Errors
 ///
 /// [`InsertError::BesideOpening`] where it is not built, a spent budget, a stop, a step's defect.
+///
+/// A flat end is made by a blend of the part with a notch cut, which reads its own ends. One that is
+/// to end flat again, as where the opening's side folds back behind the notch, is refused
+/// ([`BesideWhy::Folds`], row `PF10564`), on whatever plane: every notch could lead to another.
 pub(crate) fn beside_openings(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    at: (Vec<LoneEnd>, Vec<Slot>, Forms),
+    spent: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let Some((edge, wall)) = at.0.first().map(|l| (l.edge, l.wall)) else {
+        return made_beside(body, asks, opts, at, spent, cx);
+    };
+    let why = BesideWhy::Folds;
+    cx.once(|cx| made_beside(body, asks, opts, at, spent, cx))
+        .unwrap_or(Err(InsertError::BesideOpening { edge, wall, why }))
+}
+
+/// [`beside_openings`], not inside another flat end.
+fn made_beside(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -1412,6 +2009,7 @@ pub(crate) fn beside_openings(
         done,
         made,
         corners,
+        ends: _,
     } = made;
     let corners = crate::made_corner::traced(corners, &first);
     let changes = first.then(done.changes, &done.body, |o| o);
@@ -1642,10 +2240,16 @@ fn on_quadrics(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+
+    use super::super::edge_middle;
     use super::*;
-    use crate::past_opening::tests::bitten_disc;
+    use crate::past_opening::tests::{bitten_disc, in_cx};
 
     /// No body is known whose one opening parts edges of both bends; the reading refuses one all
     /// the same, whichever comes first.
@@ -1659,5 +2263,438 @@ mod tests {
             assert!(!bends_one_way(&mut bends, wall, b));
             assert!(bends_one_way(&mut bends, other, b));
         }
+    }
+
+    /// A groove of radius 2 along y in a block's top, its axis in that plane: of the lines along x one
+    /// through the groove leaves the part there, one under it does not, one that touches its bottom
+    /// and one along the top face tell nothing; the same for the faces as nets, which are not read as
+    /// planes or cylinders here.
+    #[test]
+    fn a_line_that_touches_a_face_or_runs_along_it_tells_nothing() {
+        let mm = Length::from_mm;
+        let (x, y, z) = (
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        );
+        let drawn = in_cx(|cx| {
+            let at = Frame::new(Point3::new(0.0, 0.0, 0.0), z, x).unwrap();
+            let block = scx_make::block(&at, [60.0, 30.0, 10.0].map(mm), cx).unwrap();
+            let at = Frame::new(Point3::new(30.0, -5.0, 10.0), y, x).unwrap();
+            let bore = scx_make::cylinder(&at, mm(2.0), mm(40.0), cx).unwrap();
+            boolean(&block.body, &bore.body, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        });
+        let all: Vec<FaceId> = drawn.faces().map(Face::id).collect();
+        let nets = scx_bodyq::nurbs_twin_of(&drawn, &all).unwrap().body;
+        for body in [&drawn, &nets] {
+            let holds = |p: Point3| {
+                body.faces()
+                    .map(Face::id)
+                    .find(|f| {
+                        scx_bodyq::face_contains(
+                            body,
+                            *f,
+                            p,
+                            &mut Budget::unlimited(),
+                            &Stop::new(),
+                        )
+                        .is_ok_and(|on| on)
+                    })
+                    .unwrap()
+            };
+            let (groove, top) = (
+                holds(Point3::new(30.0, 15.0, 8.0)),
+                holds(Point3::new(10.0, 15.0, 10.0)),
+            );
+            let edge = body
+                .edges()
+                .map(scx_brep::Edge::id)
+                .find(|e| {
+                    edge_middle(body, *e)
+                        .is_some_and(|m| m.distance(Point3::new(14.0, 0.0, 10.0)) < 1e-6)
+                })
+                .unwrap();
+            let opening = Beyond {
+                edge,
+                wall: groove,
+                sides: [top; 2],
+                section: [Side::Flat(z), Side::Flat(-y)],
+                round: false,
+                at: Point3::new(28.0, 0.0, 10.0),
+                onward: x,
+                run: [-28.0, 32.0],
+                near: 1e-5,
+                fine: 1e-9,
+            };
+            let meets = |face: FaceId, high: f64| {
+                in_cx(|cx| {
+                    let on = Point3::new(28.0, 15.0, high);
+                    opening.meets(body, face, on, &mut Budget::unlimited(), cx)
+                })
+                .unwrap()
+            };
+            let Meets::Leaves(p) = meets(groove, 9.0) else {
+                panic!("a line through the groove")
+            };
+            assert!((p.x - (30.0 - 3.0_f64.sqrt())).abs() < 1e-9, "{p:?}");
+            assert!(matches!(meets(groove, 7.0), Meets::Not));
+            assert!(matches!(meets(groove, 8.0), Meets::Unread));
+            assert!(matches!(meets(top, 10.0), Meets::Unread));
+            // what the wall did not tell stays not told where no neighbour settles it; a line seen to
+            // pass under it passes, and beside the other one does not hide it
+            let carried = |lows: &[f64]| {
+                let corner = |z: &f64| Vec3::new(0.0, 15.0, *z);
+                let about: Vec<Vec3> = lows.iter().chain(&[-1.0]).map(corner).collect();
+                in_cx(|cx| {
+                    let budget = &mut Budget::unlimited();
+                    let off = opening.off_the_wall(body, &about, &about, budget, cx)?;
+                    let unread: Vec<bool> = off.iter().map(|l| l.unread).collect();
+                    let carry = opening.carry(body, &about, off, true, budget, cx)?;
+                    Ok::<_, InsertError>((unread, carry))
+                })
+                .unwrap()
+            };
+            assert_eq!(carried(&[-2.0]), (vec![true], Carry::Unread));
+            assert_eq!(carried(&[-3.0]), (vec![false], Carry::Passes));
+            assert_eq!(carried(&[-3.0, -2.0]), (vec![false, true], Carry::Unread));
+        }
+    }
+
+    /// A line in the plane of a prism's three-cornered top that is on it over the last tenth of its box
+    /// alone: it may run along the face, and is no line that misses it. One past the box misses it.
+    #[test]
+    fn a_line_on_the_last_tenth_of_a_face_does_not_miss_it() {
+        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let drawn = in_cx(|cx| {
+            let up = Frame::new(Point3::new(0.0, 0.0, 0.0), z, x).unwrap();
+            prism(&[[0.0, 0.0], [60.0, 0.0], [60.0, 30.0]], up, 10.0, cx)
+        });
+        let all: Vec<FaceId> = drawn.faces().map(Face::id).collect();
+        let nets = scx_bodyq::nurbs_twin_of(&drawn, &all).unwrap().body;
+        for body in [&drawn, &nets] {
+            let face = body.faces().map(Face::id).find(|f| {
+                let p = Point3::new(59.0, 27.0, 10.0);
+                let on =
+                    scx_bodyq::face_contains(body, *f, p, &mut Budget::unlimited(), &Stop::new());
+                on.is_ok_and(|on| on)
+            });
+            let opening = Beyond {
+                edge: body.edges().map(scx_brep::Edge::id).next().unwrap(),
+                wall: face.unwrap(),
+                sides: [face.unwrap(); 2],
+                section: [Side::Flat(z), Side::Flat(z)],
+                round: false,
+                at: Point3::new(0.0, 0.0, 10.0),
+                onward: x,
+                run: [0.0, 60.0],
+                near: 1e-5,
+                fine: 1e-5,
+            };
+            let meets = |y: f64| {
+                in_cx(|cx| {
+                    let on = Point3::new(0.0, y, 10.0);
+                    opening.meets(body, opening.wall, on, &mut Budget::unlimited(), cx)
+                })
+                .unwrap()
+            };
+            assert!(matches!(meets(27.0), Meets::Unread));
+            assert!(matches!(meets(31.0), Meets::Not));
+        }
+    }
+
+    /// A square plate with a hole of 16 sides, its corners level with one another in pairs, so that the
+    /// trim of the top does not place the hole's middle where the loop starts at some corners: a line
+    /// up through the hole is not told there, and is no exit. Where it is placed, the line misses the
+    /// face; one through the material leaves there, wherever the loop starts.
+    #[test]
+    fn a_line_through_a_hole_the_trim_does_not_place_is_no_exit() {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let lines = |points: &[[f64; 2]]| -> Vec<Segment> {
+            let next = points.iter().cycle().skip(1);
+            let ends = points.iter().zip(next);
+            ends.map(|(a, b)| Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1])))
+                .collect()
+        };
+        let k = 0.618_033_988_749_894_9;
+        let mut inner = Vec::new();
+        for turns in 0..4 {
+            for [mut x, mut y] in [[1.0, 0.0], [0.9, 0.2], [1.0, k], [0.5, 0.8]] {
+                for _ in 0..turns {
+                    (x, y) = (-y, x);
+                }
+                inner.push([x, y]);
+            }
+        }
+        inner.reverse();
+        for (first, told) in [(0, true), (3, false), (7, false), (11, false), (15, false)] {
+            let mut hole = inner.clone();
+            hole.rotate_left(first);
+            let body = in_cx(|cx| {
+                let outer = lines(&[[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]]);
+                let region = Region::new(outer, vec![lines(&hole)], cx.doc.resolution()).unwrap();
+                let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+                scx_make::extrude(&region, &Frame::WORLD, span, cx)
+                    .unwrap()
+                    .body
+            });
+            let top = Point3::new(3.0, 0.0, 10.0);
+            let top = body.faces().map(Face::id).find(|f| {
+                scx_bodyq::face_contains(&body, *f, top, &mut Budget::unlimited(), &Stop::new())
+                    .is_ok_and(|on| on)
+            });
+            let top = top.unwrap();
+            let opening = Beyond {
+                edge: body.edges().map(scx_brep::Edge::id).next().unwrap(),
+                wall: top,
+                sides: [top; 2],
+                section: [Side::Flat(up), Side::Flat(up)],
+                round: false,
+                at: Point3::new(0.0, 0.0, 5.0),
+                onward: up,
+                run: [-10.0, 10.0],
+                near: 1e-5,
+                fine: 1e-5,
+            };
+            let meets = |x: f64| {
+                let on = Point3::new(x, 0.0, 5.0);
+                in_cx(|cx| opening.meets(&body, top, on, &mut Budget::unlimited(), cx)).unwrap()
+            };
+            // the case is what it says: a proved region, a place it does not tell of
+            let face = body.face(top).unwrap();
+            assert!(face.is_region_proved());
+            assert_eq!(
+                face.contains_uv(Point2::new(0.0, 0.0)).is_some(),
+                told,
+                "{first}"
+            );
+            let middle = meets(0.0);
+            let right = if told {
+                matches!(middle, Meets::Not)
+            } else {
+                matches!(middle, Meets::Unread)
+            };
+            assert!(right, "{first}");
+            let Meets::Leaves(p) = meets(3.0) else {
+                panic!("{first}: a line through the material")
+            };
+            assert!(p.distance(Point3::new(3.0, 0.0, 10.0)) < 1e-9);
+            // the plain question keeps such a place
+            let hits = scx_bodyq::face_line_hits(
+                &body,
+                top,
+                opening.at,
+                up,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            assert_eq!(hits.unwrap().len(), usize::from(!told));
+        }
+    }
+
+    /// A flat net pays for the read that shows it flat: a unit short, or stopped, it is no answer.
+    #[test]
+    fn a_net_is_paid_for_before_it_is_called_flat() {
+        let mm = Length::from_mm;
+        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let drawn = in_cx(|cx| {
+            let at = Frame::new(Point3::new(0.0, 0.0, 0.0), z, x).unwrap();
+            scx_make::block(&at, [60.0, 30.0, 10.0].map(mm), cx)
+                .unwrap()
+                .body
+        });
+        let all: Vec<FaceId> = drawn.faces().map(Face::id).collect();
+        let nets = scx_bodyq::nurbs_twin_of(&drawn, &all).unwrap().body;
+        let p = Point3::new(9.0, 9.0, 10.0);
+        let top = nets.faces().map(Face::id).find(|f| {
+            scx_bodyq::face_contains(&nets, *f, p, &mut Budget::unlimited(), &Stop::new())
+                .is_ok_and(|on| on)
+        });
+        let read = |limit: u64, stop: &Stop| {
+            let (doc, settings) = (Document::default(), Settings::new());
+            let mut scratch = Scratch::new();
+            let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            let mut budget = Budget::new(limit);
+            let flat = on_tangent_plane(&nets, top.unwrap(), (p, z), 1e-6, &mut budget, &cx);
+            (flat, budget.used())
+        };
+        let (flat, work) = read(u64::MAX / 2, &Stop::new());
+        assert!(flat.unwrap() && work >= 4);
+        assert!(read(work, &Stop::new()).0.unwrap());
+        let short = read(work - 1, &Stop::new()).0;
+        assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+        let stop = Stop::new();
+        stop.set();
+        let stopped = read(u64::MAX / 2, &stop).0.unwrap_err();
+        assert_eq!(stopped.kind(), ErrorKind::Cancelled);
+    }
+
+    /// The prism of `outline` on `frame`, `long` up.
+    fn prism(outline: &[[f64; 2]], frame: Frame, long: f64, cx: &mut Cx<'_>) -> Brep {
+        let mm = Length::from_mm;
+        let segments = (0..outline.len()).map(|i| {
+            let [a, b] = [i, (i + 1) % outline.len()].map(|i| outline[i]);
+            let [start, end] = [a, b].map(|[x, y]| Point2::new(x, y));
+            Segment::line(start, end)
+        });
+        let region = Region::new(segments.collect(), Vec::new(), cx.doc.resolution());
+        let span = scx_make::Span::new(mm(0.0), mm(long));
+        scx_make::extrude(&region.unwrap(), &frame, span, cx)
+            .unwrap()
+            .body
+    }
+
+    /// The two pieces beside a slot 0.4 deep, its sides leaning in, each chamfered 1: either ends flat,
+    /// on its own side's plane. While one flat end is being made neither is, whatever its plane: that
+    /// is refused, and could never go on without end. After it, and after one that failed, both are.
+    #[test]
+    fn a_flat_end_is_not_made_inside_another_on_any_plane() {
+        let mm = Length::from_mm;
+        let (x, y, z) = (
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        );
+        let body = in_cx(|cx| {
+            let at = Frame::new(Point3::new(0.0, 0.0, 0.0), z, x).unwrap();
+            let block = scx_make::block(&at, [60.0, 30.0, 10.0].map(mm), cx)
+                .unwrap()
+                .body;
+            let back = Frame::new(Point3::new(0.0, 40.0, 0.0), -y, x).unwrap();
+            let side = [[27.2, 9.6], [32.8, 9.6], [34.0, 12.0], [26.0, 12.0]];
+            let slot = prism(&side, back, 50.0, cx);
+            boolean(&block, &slot, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        });
+        let ask = |x: f64| {
+            let near = |e: &EdgeId| {
+                let m = edge_middle(&body, *e).unwrap();
+                m.y.abs() < 1e-9 && (m.z - 10.0).abs() < 1e-9 && (m.x - x).abs() < 10.0
+            };
+            let edges: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).filter(near).collect();
+            assert_eq!(edges.len(), 1);
+            [BlendAsk {
+                edges,
+                size: Size::Chamfer(crate::Chamfer::Equal(mm(1.0))),
+                section: scx_surface::blend::Section::Chord,
+            }]
+        };
+        let blend = |x: f64, cx: &mut Cx<'_>| {
+            crate::blend_with(&body, &ask(x), &BlendOptions::default(), cx)
+        };
+        let folds = |made: Result<Blended, InsertError>| {
+            matches!(
+                made,
+                Err(InsertError::BesideOpening {
+                    why: BesideWhy::Folds,
+                    ..
+                })
+            )
+        };
+        in_cx(|cx| {
+            for x in [13.0, 47.0] {
+                blend(x, cx).unwrap();
+                assert!(
+                    cx.once(|cx| folds(blend(13.0, cx)) && folds(blend(47.0, cx)))
+                        .unwrap()
+                );
+                blend(x, cx).unwrap();
+            }
+            let short = cx.metered(&mut Budget::new(50), |cx| blend(13.0, cx));
+            assert!(matches!(short, Err(InsertError::Exhausted(_))));
+            blend(47.0, cx).unwrap();
+        });
+    }
+
+    /// A slot 9 deep whose side leans at 45 degrees, in a block 10 high; the side's far border runs
+    /// in `teeth` steps, a face each way, none near the picked edge. A chamfer of 9.5 passes under the
+    /// slot. Every neighbour is paid for and the stop is asked at each, one left out as far off too.
+    #[test]
+    fn the_walk_about_an_opening_pays_for_the_faces_it_leaves_out() {
+        let read = |teeth: u32| {
+            let mut plan = vec![[0.0, 0.0], [60.0, 0.0], [60.0, 30.0], [36.0, 30.0]];
+            let wide = 9.0 / f64::from(teeth);
+            for i in 0..teeth {
+                let x = 36.0 - wide * f64::from(i);
+                plan.extend([[x, 25.0], [x - 0.5 * wide, 25.0], [x - 0.5 * wide, 30.0]]);
+                plan.extend((i + 1 < teeth).then_some([x - wide, 30.0]));
+            }
+            plan.push([0.0, 30.0]);
+            let (x, y, z) = (
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            );
+            let body = in_cx(|cx| {
+                let up = Frame::new(Point3::new(0.0, 0.0, 0.0), z, x).unwrap();
+                let whole = prism(&plan, up, 10.0, cx);
+                let back = Frame::new(Point3::new(0.0, 40.0, 0.0), -y, x).unwrap();
+                let side = [[25.0, 12.0], [36.0, 1.0], [45.0, 1.0], [45.0, 12.0]];
+                let slot = prism(&side, back, 50.0, cx);
+                boolean(&whole, &slot, BooleanOp::Subtract, cx)
+                    .unwrap()
+                    .body
+            });
+            let edge = body
+                .edges()
+                .map(scx_brep::Edge::id)
+                .find(|e| {
+                    edge_middle(&body, *e)
+                        .is_some_and(|m| m.distance(Point3::new(13.5, 0.0, 10.0)) < 1e-6)
+                })
+                .unwrap();
+            let (v, at) = body
+                .edge(edge)
+                .unwrap()
+                .ends()
+                .map(|v| (v, body.vertex(v).unwrap().point()))
+                .into_iter()
+                .find(|(_, p)| p.x > 1.0)
+                .unwrap();
+            let sides: Vec<FaceId> = body.edge(edge).unwrap().fins().map(|f| f.face).collect();
+            let sides = <[FaceId; 2]>::try_from(sides).unwrap();
+            let wall = faces_at(&body, v)
+                .into_iter()
+                .find(|f| !sides.contains(f))
+                .unwrap();
+            let opening = Beyond {
+                edge,
+                wall,
+                sides,
+                section: [Side::Flat(z), Side::Flat(-y)],
+                round: false,
+                at,
+                onward: x,
+                run: [-27.0, 33.0],
+                near: 1e-5,
+                fine: 1e-5,
+            };
+            let about = [Vec3::ZERO, z * -9.5, y * 9.5];
+            let walk = |limit: u64, stop: &Stop| {
+                let (doc, settings) = (Document::default(), Settings::new());
+                let mut scratch = Scratch::new();
+                let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+                let mut budget = Budget::new(limit);
+                let found = opening
+                    .off_the_wall(&body, &about, &about[1..2], &mut budget, &cx)
+                    .and_then(|off| opening.carry(&body, &about, off, true, &mut budget, &cx));
+                (found, budget.used())
+            };
+            let (found, work) = walk(u64::MAX / 2, &Stop::new());
+            assert_eq!(found.unwrap(), Carry::Passes);
+            assert_eq!(walk(work, &Stop::new()).0.unwrap(), Carry::Passes);
+            let short = walk(work - 1, &Stop::new()).0;
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+            let stop = Stop::new();
+            stop.set();
+            let stopped = walk(u64::MAX / 2, &stop).0.unwrap_err();
+            assert_eq!(stopped.kind(), ErrorKind::Cancelled);
+            work
+        };
+        // two faces a tooth, each beside the wall over an edge with two sides
+        let (few, many) = (read(4), read(36));
+        assert!(many >= few + 2 * 32 * 3, "{few} {many}");
     }
 }

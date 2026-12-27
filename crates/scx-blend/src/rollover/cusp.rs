@@ -309,7 +309,16 @@ pub(crate) fn roll(
         edge_extensions: opts.extensions_on(body, at, now),
         ..opts.clone()
     };
-    let second = match crate::insert::blend_as(at, core::slice::from_ref(&ask), &then, cx) {
+    // the lead's rounds and these are one blend's (row `PF9234`)
+    let before: Vec<FaceId> = first
+        .made
+        .iter()
+        .map(|m| m.face)
+        .chain(made_corner::fill_faces(&first.corners))
+        .collect();
+    let earlier = crate::plan::Earlier::of(opts, &before, &[]);
+    let second = match crate::insert::blend_as(at, core::slice::from_ref(&ask), &then, earlier, cx)
+    {
         Ok(second) => second,
         Err(e) if passes_on(&e) => return Err(e),
         // its one ask is every concave round's, of one size: the ask named is the first that
@@ -325,6 +334,7 @@ pub(crate) fn roll(
         },
         made: second_made,
         corners: second_corners,
+        ends: _,
     } = second;
     let work = first.done.report.work + report.work;
     let mut shaped = made_corner::joined(

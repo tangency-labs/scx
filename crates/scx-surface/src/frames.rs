@@ -763,10 +763,18 @@ pub struct Station {
 /// [`FrameError::Fraction`] for a fraction outside `[0, 1]` or not a number;
 /// [`FrameError::NoCorner`] for a corner the path does not have.
 pub fn frames(path: &Path, stops: &[Stop]) -> Result<Vec<Station>, FrameError> {
-    stops.iter().map(|&s| locate(path, s)).collect()
+    // perf: stops that ascend are read in one walk along the path, not one each from its start
+    let mut walked = (0, Rotation::IDENTITY);
+    stops
+        .iter()
+        .map(|&s| locate(path, s, &mut walked))
+        .collect()
 }
 
-fn locate(path: &Path, stop: Stop) -> Result<Station, FrameError> {
+/// The station of `path` at `stop`. `walked` is a piece the walk along the path has come to and
+/// the transport there: a stop on it or past it is walked to from there, any other from the
+/// path's start, and either way by the same rotations in the same order.
+fn locate(path: &Path, stop: Stop, walked: &mut (usize, Rotation)) -> Result<Station, FrameError> {
     let (u, corner) = match stop {
         Stop::At(u) if (0.0..=1.0).contains(&u) => (u, None),
         Stop::At(u) => return Err(FrameError::Fraction(u)),
@@ -783,9 +791,18 @@ fn locate(path: &Path, stop: Stop) -> Result<Station, FrameError> {
             (path.fraction_of_start(i).unwrap_or(0.0), Some(i))
         }
     };
-    let mut transport = Rotation::IDENTITY;
+    let ahead = match corner {
+        Some(i) => walked.0 <= i,
+        None => path.fraction_of_start(walked.0).is_some_and(|at| at <= u),
+    };
+    let (first, mut transport) = if ahead {
+        *walked
+    } else {
+        (0, Rotation::IDENTITY)
+    };
     let count = path.pieces.len();
-    for (i, m) in path.pieces.iter().enumerate() {
+    for (i, m) in path.pieces.iter().enumerate().skip(first) {
+        *walked = (i, transport);
         let before = m.turn.after(&transport);
         if corner == Some(i) {
             let (p, t1, _) = m.piece.at(0.0).ok_or(FrameError::NoCorner(i))?;

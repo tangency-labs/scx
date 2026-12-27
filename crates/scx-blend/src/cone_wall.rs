@@ -191,6 +191,56 @@ fn apart(a: &Tool, b: &Tool, zone: f64) -> bool {
         .is_some_and(|(a, b)| scx_num::certified::above((b - a).lo, zone))
 }
 
+/// The face of `run` whose surface run on holds a foot although the face goes on over a smooth edge
+/// onto another surface before it, with that edge, `None` for one not told; `None` where neither
+/// foot has gone so. Read at the edge's middle alone, and past a first smooth edge within sixteen
+/// zones of the picked one not at all: a partial safeguard, no proof that the blend is the one asked.
+///
+/// Both supports are continued past their faces from the start, so the region of such a blend is not
+/// the one asked (row `PF9530`): a chamfer's distance is along the faces (ruling D59), and a ball there touches
+/// the surface where the body no longer has it. 2.303835 on past two arcs of r 2 written as nets, which
+/// end at 2.094395 on a flat, and 0.941490 on the other wall took 13.905108 for 13.810112, and a round of 3 past
+/// arcs of 4 14.905457 for 11.710994. [`crate::crease`] refuses both between analytic faces.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+// perf: for a blend on a wall no closed form takes only: a foot read on each face at the edge's middle, and
+// the face's edges met with four bounds
+fn foot_past_smooth(
+    body: &Brep,
+    run: &crate::trace::Run,
+    size: &crate::Size,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(FaceId, Option<EdgeId>)>, InsertError> {
+    use crate::angle_feet::Passed;
+    let e = run.lead();
+    let Some(EdgeShape::Curve { interval, .. }) = body.edge(e).map(scx_brep::Edge::shape) else {
+        return Ok(None);
+    };
+    let sides = run.blend().supports().iter().zip(run.faces());
+    for ((support, face), [lo, hi]) in sides.zip(run.rails()) {
+        let Some(rail) = Extent1d::new(lo, hi) else {
+            return Ok(Some((face, None)));
+        };
+        let uv = support
+            .rail()
+            .point(interval.mid().clamp(rail.min(), rail.max()));
+        let s = support.surface();
+        let Some(n) = s.normal(uv, [Approach::Above; 2]) else {
+            return Ok(Some((face, None)));
+        };
+        let foot = (s.point(uv), n.as_vec());
+        match crate::angle_feet::passed(body, e, face, foot, size.scale().mm(), budget, stop)? {
+            Passed::Nothing => {}
+            Passed::Smooth(over) => return Ok(Some((face, Some(over)))),
+            Passed::Untold => return Ok(Some((face, None))),
+        }
+    }
+    Ok(None)
+}
+
 /// The body less every one of `tools`, one Boolean each in plan order, their changes composed
 /// into one edit of `body` (tool `i`'s region is its operand `i + 1`).
 ///
@@ -399,6 +449,17 @@ fn tool(
     let Some(spine) = run.blend().spine().single().cloned() else {
         return Ok(None);
     };
+    if let Some((face, over)) = foot_past_smooth(body, run, &ask.size, budget, cx.stop)? {
+        let chain = plan.chains().iter().position(|c| core::ptr::eq(c, planned));
+        let (Some(over), Some(chain)) = (over, chain) else {
+            return Ok(None);
+        };
+        // the crease's own refusal of this blend between analytic faces
+        return Err(InsertError::Unrolled {
+            overflow: Box::new(crate::Overflow::Off { chain, edge, face }),
+            why: crate::RollWhy::Rollover { edge: over },
+        });
+    }
     // the band must run past both ends of the edge: where the ball's centres fold back short
     // of an end the trace ends there, and the round is not built
     let rails = run.rails();

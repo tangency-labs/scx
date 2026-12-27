@@ -2185,6 +2185,175 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
     })
 }
 
+/// A cylinder section returning along its neighbour at a tangency.
+/// The two heights are graphs over the same angle. Away from the joint
+/// find a slope m between their slope enclosures, so v - m * angle
+/// increases along one arm and decreases along the other. If already
+/// ordered at the two cuts, the arms can only meet inside the joint.
+/// Unlike a test of the height difference at equal angles this gives
+/// one advancing coordinate along the two arms. Only these prefixes
+/// are covered. The rest, including later returns, still meet the boxes.
+fn parting(
+    a: &scx_curve::AngleWave2,
+    [x, end]: [f64; 2],
+    b: &scx_curve::AngleWave2,
+    [y, far]: [f64; 2],
+    scale: f64,
+    zone: f64,
+) -> bool {
+    // Use one physical angle for both cuts. Enclose its inverse
+    // on each arm so there is no gap between the two proofs.
+    let away = (end - x).signum() * a.sense().sign();
+    let mut span = (end - x).abs().min((far - y).abs());
+    for _ in 0..f64::MANTISSA_DIGITS {
+        span *= 0.5;
+        let cut = Ivl::from(a.angle(x) + span * away);
+        let at =
+            |c: &scx_curve::AngleWave2| (cut - Ivl::from(c.start())) * Ivl::from(c.sense().sign());
+        let (t, u) = (at(a), at(b));
+        let inside =
+            |i: Ivl, start: f64, stop: f64| i.lo > start.min(stop) && i.hi < start.max(stop);
+        if !inside(t, x, end) || !inside(u, y, far) {
+            return false;
+        }
+        let p = a.point_over(Ivl::from(x).hull(t));
+        let q = b.point_over(Ivl::from(y).hull(u));
+        let w = p.x.hull(q.x);
+        let h = p.y.hull(q.y);
+        if !w.is_finite()
+            || !h.is_finite()
+            || ((w - Ivl::from(w.lo)) * Ivl::from(scale)).hi > zone
+            || (h - Ivl::from(h.lo)).hi > zone
+        {
+            continue;
+        }
+        let slope = |c: &scx_curve::AngleWave2, v: Ivl, z: f64| {
+            let [d] = c.jet_over::<Ivl, 1>(v.hull(z.into()), Approach::Above).d;
+            d.y * Ivl::from(c.sense().sign() * away)
+        };
+        let gap = a.point_over(t).y - b.point_over(u).y;
+        let sa = slope(a, t, end);
+        let sb = slope(b, u, far);
+        return gap.is_finite()
+            && sa.is_finite()
+            && sb.is_finite()
+            && ((gap.lo > 0. && sa.lo > sb.hi) || (gap.hi < 0. && sa.hi < sb.lo));
+    }
+    false
+}
+
+#[derive(Clone, Copy)]
+struct Arm<'a> {
+    curve: &'a Curve2,
+    joint: f64,
+    end: f64,
+}
+
+impl Arm<'_> {
+    fn holds(&self, piece: &Piece<'_>) -> bool {
+        core::ptr::eq(self.curve, piece.curve)
+            && piece.a >= self.joint.min(self.end)
+            && piece.b <= self.joint.max(self.end)
+    }
+}
+
+/// The proven arms of each two neighbouring uses, by their edges in the loop's order.
+type Partings<'a> = BTreeMap<(EdgeId, EdgeId), [Arm<'a>; 2]>;
+
+/// Computed at most once per face. Never join across a chart shift
+/// or apply a proof to a different use of the same edge.
+///
+/// # Errors
+///
+/// [`Stopped`] once `stop` is set, polled before each prefix is tried.
+fn partings<'a>(
+    face: Face<'a>,
+    scale: f64,
+    zone: f64,
+    stop: &Stop,
+) -> Result<Partings<'a>, Stopped> {
+    let mut out = BTreeMap::new();
+    if !matches!(face.surface(), Surface::Cylinder(_)) {
+        return Ok(out);
+    }
+    for lp in face.loops() {
+        for (u, v) in lp.uses().zip(lp.uses().cycle().skip(1)) {
+            let from = u.edge().id();
+            let to = v.edge().id();
+            if from == to {
+                continue;
+            }
+            let [
+                UseGeom::Pcurve {
+                    curve: p,
+                    interval: i,
+                },
+                UseGeom::Pcurve {
+                    curve: q,
+                    interval: j,
+                },
+            ] = [u.geom(), v.geom()]
+            else {
+                continue;
+            };
+            let (Curve2::AngleWave(a), Curve2::AngleWave(b)) = (p, q) else {
+                continue;
+            };
+            let ends = |i: &Extent1d, rev: bool| {
+                if rev {
+                    [i.max(), i.min()]
+                } else {
+                    [i.min(), i.max()]
+                }
+            };
+            let mut first = ends(i, u.sense() == Sense::Forward);
+            let mut second = ends(j, v.sense() == Sense::Reversed);
+            if a.arcs() != b.arcs()
+                || (first[1] - first[0])
+                    * a.sense().sign()
+                    * (second[1] - second[0])
+                    * b.sense().sign()
+                    <= 0.
+            {
+                continue;
+            }
+            let mut span = (first[1] - first[0])
+                .abs()
+                .min((second[1] - second[0]).abs());
+            for _ in 0..f64::MANTISSA_DIGITS {
+                stop.check()?;
+                span *= 0.5;
+                first[1] = first[0] + span.copysign(first[1] - first[0]);
+                second[1] = second[0] + span.copysign(second[1] - second[0]);
+                if (a.point(first[1]).x - a.point(first[0]).x).abs() * scale <= zone
+                    || (b.point(second[1]).x - b.point(second[0]).x).abs() * scale <= zone
+                {
+                    break;
+                }
+                if parting(a, first, b, second, scale, zone) {
+                    out.insert(
+                        (from, to),
+                        [
+                            Arm {
+                                curve: p,
+                                joint: first[0],
+                                end: first[1],
+                            },
+                            Arm {
+                                curve: q,
+                                joint: second[0],
+                                end: second[1],
+                            },
+                        ],
+                    );
+                    break;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Whether face `face`'s loops stand apart in its uv, and each clear of itself, read
 /// through enclosures of their own pcurves rather than segments ([`Curve2::enclose_over`]),
 /// for a face [`uv_loops`] does not read (tasks `CO29d`, `CO29e`): a pcurve read exactly
@@ -2257,6 +2426,11 @@ pub(crate) fn uv_boxes_apart(
             m[0] as f64 * periods[0].unwrap_or(0.0),
             m[1] as f64 * periods[1].unwrap_or(0.0),
         )
+    };
+    let cusps: OnceCell<Partings<'_>> = OnceCell::new();
+    let parted = || match cusps.get() {
+        Some(map) => Ok(map),
+        None => partings(face, sc[0], zone, stop).map(|map| cusps.get_or_init(|| map)),
     };
     let mut rings: Vec<Ring<'_>> = Vec::new();
     // A periodic direction the face's seam edge cuts: an edge it uses twice, a period apart.
@@ -2446,8 +2620,28 @@ pub(crate) fn uv_boxes_apart(
                         if li == lj {
                             match along(ring, rs, tree, [i, j], shift) {
                                 Along::OneRun => return Ok(()),
-                                Along::Joint => stuck |= both_small,
-                                Along::Far => near_self |= both_small,
+                                other => {
+                                    if still
+                                        && p.off == q.off
+                                        && p.edge != q.edge
+                                        && matches!(p.curve, Curve2::AngleWave(_))
+                                        && matches!(q.curve, Curve2::AngleWave(_))
+                                    {
+                                        let map = parted()?;
+                                        let holds = |x: &Piece<'_>, y: &Piece<'_>| {
+                                            map.get(&(x.edge, y.edge))
+                                                .is_some_and(|[a, b]| a.holds(x) && b.holds(y))
+                                        };
+                                        if holds(p, q) || holds(q, p) {
+                                            return Ok(());
+                                        }
+                                    }
+                                    if matches!(other, Along::Joint) {
+                                        stuck |= both_small;
+                                    } else {
+                                        near_self |= both_small;
+                                    }
+                                }
                             }
                         } else {
                             near |= both_small;
@@ -2648,6 +2842,22 @@ mod tests {
             (Some(back), [far, joint]),
         ];
         round_loop(r, &sides).is_some_and(|b| round_verdict(&b) == BoxVerdict::Apart)
+    }
+
+    #[test]
+    fn tangent_sections_can_part_but_must_not_cross_again() {
+        for sign in [-1., 1.] {
+            assert!(returns(1., [[0., 1., 0.], [2., -1., 0.]], 0., sign));
+            for e in [0.1, 0.001, 0.0001] {
+                // Reflected across the height cos(e), they cross at -e and +e.
+                assert!(!returns(
+                    1.,
+                    [[0., 1., 0.], [2. * fmath::cos(e), -1., 0.]],
+                    sign * e,
+                    -sign
+                ));
+            }
+        }
     }
 
     /// From PR #584, which asked it of a shortcut for such cuts, gone since (row PF9519).

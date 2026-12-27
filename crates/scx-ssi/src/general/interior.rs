@@ -19,6 +19,7 @@ use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_SQ;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -29,6 +30,7 @@ use super::Branch;
 use super::march::solve4;
 use super::pieces::PiecePair;
 use super::rim_curves::runs_through;
+use super::touch_end::height_hessian_over;
 use crate::error::SsiError;
 
 /// The pin's most Newton steps (`set_maximum_iterations(20)`, `surface/surface/p11.rs`).
@@ -49,6 +51,14 @@ const FAR_STEP: f64 = 1e-3;
 
 /// The pin's node tolerance as a part of the coincidence (`distance_tolerance / 100.0`).
 const NODE_TOL: f64 = 0.01;
+
+/// The part of its largest terms, squared, by which a form's determinant is below zero where the form
+/// is taken for a saddle's: beside zero the surfaces are as good as tangent along a line.
+const SADDLE: f64 = 1e-6;
+
+/// The most parts of a net [`saddle`] encloses for one surface: a box about a corner of its spans
+/// has four, one about two knots set close each way nine.
+const SADDLE_PARTS: usize = 16;
 
 /// The point both surfaces reach from the middles of `pair`'s pieces, with its parameters,
 /// within [`NODE_TOL`] of `tol`; `None` where the normals there are parallel, a step leaves
@@ -104,6 +114,139 @@ pub(super) fn start(
     let (pa, _, _) = frame(sa, uv[0])?;
     let gap = pa - sb.point(uv[1]);
     (gap.length() <= near).then(|| (pa + gap * -0.5, uv))
+}
+
+/// Whether the height between two surfaces along their common normal has a clear saddle at `uv`, a
+/// place where they have one, `au` and `av` being the first's tangents there.
+///
+/// Each surface's second derivatives are taken as a height over one plane square to the normal and
+/// are enclosed, the change from its own parameters to the plane's included
+/// ([`height_hessian_over`]), over the box of `wide` to either side of `uv`, cut to the extents. It
+/// is a clear saddle where the determinant of their difference is below zero by more than
+/// [`SADDLE`] of the largest terms it is taken from, all rounded outward. Anything else is not
+/// told: tangents so nearly parallel that the change of parameters is not proved, a box over a knot
+/// the curvature jumps at, one over more than [`SADDLE_PARTS`] parts of a net, surfaces nearly
+/// tangent along a line.
+///
+/// The sign is sure for the box and no further. The box bounds neither how far the solve is from
+/// the place nor a ball in space, and a saddle rules out no other loop, not even one around it.
+/// So it only keeps a sampled answer, which owes `Owed::InteriorStart` either way, from one reason
+/// to look for more.
+// perf: an enclosed jet of each surface over at most `SADDLE_PARTS` parts, counted first, for a
+// pair whose solve found a place in it.
+fn saddle(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    uv: [Point2; 2],
+    [au, av]: [Vec3; 2],
+    wide: [[f64; 2]; 2],
+) -> bool {
+    let (Some(n), Some(e1)) = (au.cross(av).normalized(), au.normalized()) else {
+        return false;
+    };
+    let (n, e1) = (n.as_vec(), e1.as_vec());
+    let frame = [e1, n.cross(e1), n];
+    let form = |k: usize| {
+        let (s, e, q, [du, dv]) = (s.get(k)?, e.get(k)?, uv.get(k)?, wide.get(k)?);
+        let about = Extent2d::from_bounds(
+            (q.x - du).max(e.x_min()),
+            (q.y - dv).max(e.y_min()),
+            (q.x + du).min(e.x_max()),
+            (q.y + dv).min(e.y_max()),
+        )?;
+        if !s.jet_parts_within(about, SADDLE_PARTS) {
+            return None;
+        }
+        height_hessian_over(s, about, frame)
+    };
+    let (Some([a11, a12, a22]), Some([b11, b12, b22])) = (form(0), form(1)) else {
+        return false;
+    };
+    let (h11, h12, h22) = (a11 - b11, a12 - b12, a22 - b22);
+    let det = h11 * h22 - h12 * h12;
+    let size = |a: Ivl, b: Ivl| (Ivl::from(a.mag()) + Ivl::from(b.mag())).hi;
+    let most = Ivl::from(size(a11, b11).max(size(a12, b12)).max(size(a22, b22)));
+    det.hi < -(Ivl::from(SADDLE) * most * most).hi
+}
+
+/// The place near `pair` where one line is normal to both surfaces, by Newton's method from its
+/// pieces' middles: its parameters where they lie in both pieces, a place within `tol` of a
+/// piece's edge counted in it. `None` where the solve leaves them or does not converge,
+/// and at a clear [`saddle`] of the height between the surfaces: a loop surrounds an extreme, and
+/// where the surfaces touch at a saddle two curves cross, which the edges beside it would start
+/// anew.
+///
+/// Unlike the survey's critical points, which are those of the height along the pair's own
+/// direction, the place does not depend on the pair: where it lies on an edge or a corner of
+/// pieces, it is a place of each. Each solve starts from its own pair's middles, so one may miss
+/// it or settle on another. A place counted in from just past an edge is not on the piece: past
+/// a knot the piece's own formula is another surface's.
+pub(super) fn common_normal(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    pair: &PiecePair,
+    tol: f64,
+) -> Option<[Point2; 2]> {
+    let [sa, sb] = s;
+    let mut uv = [pair.a.uv.mid(), pair.b.uv.mid()];
+    let frame = |s: &Surface, q: Point2| {
+        let j = s.jet::<2>(q, [Approach::Above; 2]);
+        let first = [j.get(1, 0)?, j.get(0, 1)?];
+        Some((
+            s.point(q),
+            first,
+            [j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?],
+        ))
+    };
+    // How far the last step moved either point, in space.
+    let mut moved = f64::INFINITY;
+    for _ in 0..STEPS {
+        let (pa, [au, av], [auu, auv, avv]) = frame(sa, uv[0])?;
+        let (pb, [bu, bv], [buu, buv, bvv]) = frame(sb, uv[1])?;
+        if moved <= NODE_TOL * tol {
+            let held = |uv: &Extent2d, q: Point2, du: Vec3, dv: Vec3| {
+                let past = |x: f64, lo: f64, hi: f64| (lo - x).max(x - hi).max(0.0);
+                past(q.x, uv.x_min(), uv.x_max()) * du.length() <= tol
+                    && past(q.y, uv.y_min(), uv.y_max()) * dv.length() <= tol
+            };
+            let inside = held(&pair.a.uv, uv[0], au, av) && held(&pair.b.uv, uv[1], bu, bv);
+            // The scale of the last step, over each tangent's length by itself.
+            let near = |du: Vec3, dv: Vec3| [du, dv].map(|d| NODE_TOL * tol / d.length());
+            let wide = [near(au, av), near(bu, bv)];
+            let saddle = || saddle([sa, sb], e, uv, [au, av], wide);
+            return (inside && !saddle()).then_some(uv);
+        }
+        let d = pa - pb;
+        let n = au.cross(av);
+        let (nu, nv) = (auu.cross(av) + au.cross(auv), auv.cross(av) + au.cross(avv));
+        let m = [
+            [
+                au.dot(au) + d.dot(auu),
+                av.dot(au) + d.dot(auv),
+                -bu.dot(au),
+                -bv.dot(au),
+                -d.dot(au),
+            ],
+            [
+                au.dot(av) + d.dot(auv),
+                av.dot(av) + d.dot(avv),
+                -bu.dot(av),
+                -bv.dot(av),
+                -d.dot(av),
+            ],
+            [nu.dot(bu), nv.dot(bu), n.dot(buu), n.dot(buv), -n.dot(bu)],
+            [nu.dot(bv), nv.dot(bv), n.dot(buv), n.dot(bvv), -n.dot(bv)],
+        ];
+        let [du, dv, ds, dt] = solve4(m)?;
+        uv = [
+            inside(e[0], Point2::new(uv[0].x + du, uv[0].y + dv)).0,
+            inside(e[1], Point2::new(uv[1].x + ds, uv[1].y + dt)).0,
+        ];
+        moved = (au * du + av * dv)
+            .length()
+            .max((bu * ds + bv * dt).length());
+    }
+    None
 }
 
 /// The pin's boundary start point on a rim of a pair (`find_boundary_start_points_under`: the

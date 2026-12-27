@@ -12,6 +12,7 @@ use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -180,5 +181,70 @@ fn an_inversion_along_a_run_is_the_searched_one_beside_a_narrow_fold() {
         let at = tip.invert_along(p, last, budget, &stop).unwrap();
         assert!((tip.point(at) - p).length() < 1e-9, "{i}: {at:?}");
         last = Some(at);
+    }
+}
+
+/// The hairpin of [`hairpin`] turned about `z` from a radius of 5: two sheets under `w` apart.
+fn hairpin_ring(w: f64) -> Surface {
+    let arc = NurbsCurve::new(
+        quadratic(),
+        vec![
+            [5.0, 0.0, 10.0],
+            [5.0 + 0.5 * w, 0.0, -10.0],
+            [5.0 + w, 0.0, 10.0],
+        ],
+        None,
+    )
+    .unwrap();
+    let turned = Revolution::new(
+        &Curve::Nurbs(Arc::new(arc)),
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Point3::ORIGIN,
+        Vec3::Z,
+    )
+    .unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(turned).unwrap()))
+}
+
+/// PF7284: the foot near the last one on a turned wall is the whole surface's nearest, from a
+/// start on another sheet of it, across its seam and round its cusp as from one beside it.
+#[test]
+fn a_foot_near_the_last_on_a_turned_wall_is_never_another_sheets() {
+    let stop = Stop::new();
+    let (ring, spindle) = (hairpin_ring(0.1), sharp_spindle());
+    // on the spindle at `t` = 0.95 and 0.5, turned `a` degrees from its seam
+    let on = |r: f64, z: f64, a: f64| {
+        let (s, c) = (fmath::sin(a.to_radians()), fmath::cos(a.to_radians()));
+        Point3::new(r * c, r * s, z)
+    };
+    let tip = |a: f64| on(12.0 * 0.95 * 0.05, 9.0, a);
+    let waist = |a: f64| on(3.5, 0.0, a);
+    for (name, wall, from, p) in [
+        (
+            "the ring's other sheet",
+            &ring,
+            on(5.01, 6.4, 40.0),
+            on(5.09, 6.4, 40.0),
+        ),
+        ("past the cusp", &spindle, tip(37.0), tip(217.0)),
+        (
+            "over the cusp's end",
+            &spindle,
+            tip(37.0),
+            Point3::new(0.0, 0.0, 10.5),
+        ),
+        ("over the seam", &spindle, waist(-1.0), waist(1.0)),
+        ("beside the last", &spindle, waist(40.0), waist(41.0)),
+    ] {
+        let start = wall
+            .invert(from, None, None, &mut Budget::unlimited(), &stop)
+            .unwrap()
+            .foot()
+            .at;
+        let mut free = Budget::unlimited();
+        let whole = wall.invert(p, None, None, &mut free, &stop).unwrap();
+        let at = wall.foot_near(p, start, &mut free, &stop).unwrap();
+        let off = (wall.point(at) - wall.point(whole.foot().at)).length();
+        assert!(off <= 1e-6, "{name}: {off}");
     }
 }

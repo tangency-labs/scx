@@ -465,7 +465,7 @@ fn an_undecided_window_is_recorded_owing_the_scx_retry() {
             &Stop::new(),
         )
         .unwrap();
-        m.record_sampled();
+        m.record_sampled(&BTreeSet::new());
         m.draft
             .edges()
             .filter(|e| e.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::ScxRetry))
@@ -473,6 +473,72 @@ fn an_undecided_window_is_recorded_owing_the_scx_retry() {
     };
     assert_eq!(owing(false), 0);
     assert_eq!(owing(true), 1);
+}
+
+/// Debts named on a solid that takes no part (row `PF9998`): each kind is still said of the result,
+/// though two of them meet on one edge, which keeps the first, and though no edge may take any.
+#[test]
+fn debts_moved_off_a_solid_are_all_said() {
+    use scx_brep::EdgeId;
+    use scx_brep::op::{WarningKind, marked};
+    use scx_num::cert::{Basis, Owed};
+    let doc = Document::default();
+    let (a, b) = (unit(doc), cuboid([5.0; 3], [6.0; 3], doc));
+    let ops = Operands { a: &a, b: &b };
+    let mut budget = Budget::unlimited();
+    let mut i = run(&a, &b).unwrap();
+    let f = face_face(ops, &mut i, &mut budget, &Stop::new()).unwrap();
+    let made = imprint(
+        ops,
+        &i,
+        &f,
+        doc,
+        Proofs::Prove,
+        Dangling::Dropped,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    let all: BTreeSet<EdgeId> = made.draft.edges().map(scx_brep::Edge::id).collect();
+    let far: BTreeSet<EdgeId> = a.edges().map(scx_brep::Edge::id).collect();
+    let near: Vec<EdgeId> = all.difference(&far).copied().collect();
+    let (first, last) = (*far.first().unwrap(), near[0]);
+    assert_eq!((all.len(), near.len()), (24, 12));
+    let decided = Basis::Decided {
+        owed: Owed::MarchCert,
+    };
+    for apart in [&far, &all] {
+        for retried in [first, last] {
+            let mut m = made.clone();
+            m.pairs = vec![(Owed::ScxRetry, vec![first])];
+            m.decided = vec![(decided, vec![first])];
+            m.runs = vec![first];
+            m.retried = vec![retried];
+            m.record_sampled(apart);
+            let marked_off = (m.draft.edges())
+                .filter(|e| apart.contains(&e.id()) && e.accuracy().is_some())
+                .count();
+            assert_eq!(marked_off, 0);
+            let body = m.draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let said = marked(Vec::new(), &body);
+            for kind in [
+                WarningKind::Sampled {
+                    owed: Owed::ScxRetry,
+                },
+                WarningKind::Sampled {
+                    owed: Owed::PinRetry,
+                },
+                WarningKind::Sampled {
+                    owed: Owed::RunAlongSampled,
+                },
+                WarningKind::Decided {
+                    owed: Owed::MarchCert,
+                },
+            ] {
+                assert!(said.iter().any(|w| w.kind == kind), "{kind:?}: {said:?}");
+            }
+        }
+    }
 }
 
 /// The face of the block `[lo, hi]` square to x (`axis` 0) or z (2) at `at`, alone.

@@ -12,9 +12,12 @@ use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cone, Cylinder, Plane};
 
+mod bore;
+
 struct Plan {
+    mouth: Option<(bore::Mouth, bore::Ring)>,
     lid: FaceId,
-    end: Surface,
+    changes: Vec<(FaceId, Surface)>,
     bevel: FaceId,
     cut: Surface,
     behind: bool,
@@ -221,15 +224,17 @@ fn plan(
     // times, leaving two separate pieces of the same bevel.
     let mut bands = Vec::new();
     let mut lid = None;
+    let mut wall = None;
     for &id in ids {
         tick()?;
         match b.face(id)?.surface() {
             Surface::Plane(_) if lid.replace(id).is_none() => {}
+            Surface::Cylinder(_) if wall.replace(id).is_none() => {}
             Surface::Cone(_) => bands.push(id),
             _ => return None,
         }
     }
-    if bands.len() + 3 != b.faces().len() {
+    if bands.len() != 1 && (bands.len() != 2 || b.faces().len() != 5) {
         return None;
     }
     bands.sort_unstable();
@@ -273,6 +278,38 @@ fn plan(
         cap.surface().clone()
     };
     let cut = target(bevel)?;
+    let mut changes = Vec::new();
+    if ids.contains(&lid) {
+        changes.push((lid, end.clone()));
+    }
+    let cylinder = if let Some(id) = wall {
+        let Surface::Cylinder(w) = target(id)? else {
+            return None;
+        };
+        changes.push((id, Surface::Cylinder(w)));
+        Some((id, w))
+    } else {
+        None
+    };
+    if second.is_none()
+        && let Some((mouth, next)) = bore::event(b, bevel, lid, &cut, &end, cylinder, tick)
+    {
+        let Surface::Cone(c) = &cut else { return None };
+        let behind = c.sense().sign() < 0.;
+        return Some(Ok(Plan {
+            lid,
+            changes,
+            bevel,
+            cut,
+            behind,
+            second,
+            rims: vec![mouth.rim],
+            mouth: Some((mouth, next)),
+        }));
+    }
+    if wall.is_some() || bands.len() + 3 != b.faces().len() {
+        return None;
+    }
     if let Some(other) = second {
         let face = b.face(other)?;
         if face.surface() != band.surface()
@@ -387,11 +424,12 @@ fn plan(
     let behind = c.sense().sign() > 0.;
     Some(Ok(Plan {
         lid,
-        end,
+        changes,
         bevel,
         cut,
         behind,
         second,
+        mouth: None,
         rims: rims.into_iter().map(|x| x.1).collect(),
     }))
 }
@@ -434,32 +472,72 @@ pub(in crate::direct) fn trim(
     } else {
         healed
     };
-    let [face] = healed.changes.faces.kept(p.lid)[..] else {
+    if healed.changes.faces.kept(p.lid).len() != 1 {
         return Err(invalid());
-    };
-    let stock = if ids.contains(&p.lid) {
+    }
+    // Remap the selected stock supports across healing. The cone
+    // will be applied to this jointly edited stock, so the sharp
+    // ends of the old partial bevel need no individual continuation.
+    let mut changes = p.changes;
+    let stock = if changes.is_empty() {
+        healed.kind::<Moved>()
+    } else {
+        for (face, _) in &mut changes {
+            let [kept] = healed.changes.faces.kept(*face)[..] else {
+                return Err(invalid());
+            };
+            *face = kept;
+        }
         let moved = stage(
             cx,
             &mut budget,
-            |cx| {
-                scx_local::replace_faces(&healed.body, &[(face, p.end)], cx)
-                    .map_err(OffsetError::Local)
-            },
+            |cx| scx_local::replace_faces(&healed.body, &changes, cx).map_err(OffsetError::Local),
             |d| Some(&d.report),
         )?;
         healed.kind::<Moved>().then(moved.kind())
-    } else {
-        healed.kind::<Moved>()
     };
-    let Some(mut made) = super::section(stock, p.bevel, &p.cut, p.behind, None, cx, budget)? else {
-        return Err(invalid());
-    };
+    let mut made = stage(
+        cx,
+        &mut budget,
+        |cx| super::section(stock, p.bevel, &p.cut, p.behind, None, cx, cx.budget()),
+        |v| v.as_ref().map(|r| &r.report),
+    )?
+    .ok_or_else(invalid)?;
     let [cap] = made.changes.faces.kept(p.lid)[..] else {
         return Err(invalid());
     };
     let cones = made.changes.faces.kept(p.bevel);
     if cones.is_empty() {
         return Err(invalid());
+    }
+    if let Some((mouth, next)) = p.mouth {
+        let [new] = cones[..] else {
+            return Err(invalid());
+        };
+        let [wall] = made.changes.faces.kept(mouth.wall)[..] else {
+            return Err(invalid());
+        };
+        let after = super::scan(cx, &mut budget, |tick| {
+            if made.body.faces().len() != b.faces().len() {
+                return None;
+            }
+            for face in b.faces() {
+                tick()?;
+                if made.changes.faces.kept(face.id()).len() != 1 {
+                    return None;
+                }
+            }
+            bore::read(&made.body, new, cap, tick)
+        })?
+        .ok_or_else(invalid)?;
+        if after.wall != wall || after.state != next {
+            return Err(invalid());
+        }
+        for (id, origins) in &mut made.changes.edges.created {
+            if after.lips.contains(id) {
+                *origins = Origins::new(mouth.lips.iter().copied().map(Origin::Edge).collect());
+            }
+        }
     }
     if let Some(other) = p.second {
         for (id, origins) in &mut made.changes.faces.created {
@@ -476,6 +554,10 @@ pub(in crate::direct) fn trim(
             *origins = Origins::new(p.rims.iter().copied().map(Origin::Edge).collect());
         }
     }
+    made.report = scx_brep::op::Report {
+        work: budget.used(),
+        ..made.report
+    };
     Ok(Some(made))
 }
 

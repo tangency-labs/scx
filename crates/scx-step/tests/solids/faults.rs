@@ -450,6 +450,73 @@ fn an_area_of_very_many_loops() {
     assert_eq!(unbuilt(&text), "too_many_items");
 }
 
+/// So is one of a single polyline that comes back to its first point more often: 2,001 triangles of
+/// one corner, each a loop of three of its lines.
+#[test]
+fn a_polyline_of_very_many_loops() {
+    let count = 2_001;
+    let (mut ids, mut more) = (String::from("#56"), String::new());
+    for k in 0..count {
+        let at = 1_000 + 2 * k;
+        ids += &format!(",#{at},#{},#56", at + 1);
+        for (id, off) in [(at, 0.0), (at + 1, 2e-3)] {
+            let to = list([25.0, 4e-3 * f64::from(k) + off, 0.0]);
+            more += &format!("#{id}=CARTESIAN_POINT('',{to});\n");
+        }
+    }
+    let text = swept(EXTRUDED, ("(#56,#57,#58,#59,#56)", &format!("({ids})")));
+    let text = text.replace("#40=", &format!("{more}#40="));
+    assert_eq!(unbuilt(&text), "too_many_items");
+}
+
+/// An area whose boundary is `segments` times a polyline of 1,000 lines, there and back between two
+/// points.
+fn many_times(segments: usize) -> String {
+    let points = vec!["#56,#57"; 500].join(",") + ",#56";
+    let all = vec!["#53"; segments].join(",");
+    let text = swept(EXTRUDED, ("(#53)", &format!("({all})")));
+    text.replace("(#56,#57,#58,#59,#56)", &format!("({points})"))
+}
+
+/// A curve that lists one long polyline many times is refused before all of its lines are listed: here
+/// 1,001 times 1,000 of them.
+#[test]
+fn an_area_of_very_many_lines() {
+    let why = operations::unbuilt(&many_times(1_001));
+    let BuildError::Malformed(why) = why else {
+        panic!("{why:?}");
+    };
+    let (id, what, limit) = (50, Counted::Curves, 1_000_000);
+    let count = limit + 1;
+    let many = Limit::TooManyItems {
+        id,
+        what,
+        count,
+        limit,
+    };
+    assert_eq!(*why, P21Error::Exhausted(many));
+}
+
+/// The lines round an area are counted on the budget of the build: 4,000 of them, more than there may
+/// be loops, on 3,000.
+#[test]
+fn lines_on_the_budget() {
+    let ex = exchange(&many_times(4));
+    let read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
+    let body = read.bodies.iter().find(|b| b.entity == 40).unwrap();
+    let build = |budget: u64| {
+        let (doc, stop) = (Document::default(), Stop::new());
+        let settings = Settings::new().with_budget(budget);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_step::build(&ex, body, &mut cx).unwrap_err()
+    };
+    let why = build(3_000);
+    assert!(matches!(why, BuildError::Exhausted(_)), "{why:?}");
+    // Of which all but the first close a loop.
+    assert_eq!(build(100_000).name(), "too_many_items");
+}
+
 /// A face whose bounds share one long loop would be read with many more edges than the file has:
 /// it is refused before they are listed.
 #[test]

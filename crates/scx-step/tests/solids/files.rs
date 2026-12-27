@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use scx_step::pmi::{self, Item, on_bodies};
 use scx_step::validation::{Found, Measured, Outcome, PartBodies, PartItem, compare};
 use scx_step::write::{Body, WriteOptions, write_bodies};
 
@@ -20,12 +21,10 @@ fn trees_and_other_sweeps_are_still_reported() {
         "{}#40={BLOCK};
 #41=PLANE('',#30);
 #42=HALF_SPACE_SOLID('',#41,.T.);
-#43=BLOCK('',#30,5.,5.,5.);
+#43=ELLIPSOID('',#30,5.,5.,5.);
 #44=BOOLEAN_RESULT('',.DIFFERENCE.,#43,#42);
 #45=CSG_SOLID('',#44);
-#46=SWEPT_DISK_SOLID('',#47,1.,$,0.,1.);
-#47=POLYLINE('',(#32,#48));
-#48=CARTESIAN_POINT('',(0.,0.,9.));",
+#46=ELLIPSOID('',#30,1.,2.,3.);",
         PLAIN.records()
     );
     let got = read(&part(Unit::Mm, "#40,#45,#46", &records));
@@ -79,6 +78,81 @@ fn what_a_skipped_tree_is_done_on() {
     }
 }
 
+/// The two instance maps move the same source, whose own axes and origin
+/// stay in the part. Neither its geometry nor its source is duplicated.
+#[test]
+fn the_turned_block_keeps_its_three_lengths_and_both_places() {
+    let records = format!(
+        "{}#40=BLOCK('block',#30,10.,20.,30.);\n{TWICE}",
+        TURNED.records()
+    );
+    let got = read(&part(Unit::Mm, "#40", &records));
+    let [block] = &got.built[..] else {
+        panic!("expected one block")
+    };
+    let Some(Solid::Block { position, size }) = block.source_solid.as_deref().map(|s| s.solid)
+    else {
+        panic!("missing block source");
+    };
+    assert_eq!(size, [10., 20., 30.]);
+    assert_eq!(position.origin, TURNED.at);
+    assert_eq!(position.axis, Some(TURNED.z));
+    assert_eq!(position.ref_direction, Some(TURNED.x));
+    let m = measure(&block.body);
+    near(m.volume, 6000., 6000., "volume");
+    near(m.area, 2200., 2200., "area");
+    let origin = Point3::new(7., -3., 11.);
+    let places: Vec<_> = got
+        .read
+        .products
+        .placements_of(block.entity)
+        .map(|p| p.world.placed().unwrap().apply(origin))
+        .collect();
+    assert_eq!(
+        places,
+        [Point3::new(107., -3., 11.), Point3::new(3., 7., 61.)]
+    );
+}
+
+/// So is one that is written as a complex instance, whose first record is of no body, and what that
+/// is made of.
+#[test]
+fn a_skipped_tree_is_done_on_a_complex_instance() {
+    let records = "#41=CSG_SOLID('',#42);
+#42=BOOLEAN_RESULT('',.DIFFERENCE.,#44,#51);
+#44=(GEOMETRIC_REPRESENTATION_ITEM()MANIFOLD_SOLID_BREP(#201)REPRESENTATION_ITEM('')SOLID_MODEL());
+#51=ELLIPSOID('',#30,5.,5.,5.);\n";
+    let by_faces = faceted("MANIFOLD_SOLID_BREP", 200, PLAIN, [0.0; 3], [1.0, 2.0, 3.0]);
+    let by_faces = by_faces.replace("#200=MANIFOLD_SOLID_BREP('',#201);", "");
+    let good = format!("#40={BLOCK};\n");
+    let records = format!("{}{records}{by_faces}{good}", PLAIN.records());
+    let got = read(&part(Unit::Mm, "#40,#41", &records));
+    let built: Vec<_> = got.built.iter().map(|b| b.entity).collect();
+    assert_eq!(built, [40]);
+    let skipped: Vec<_> = got.read.skipped.iter().map(|s| s.entity).collect();
+    assert_eq!(skipped, [41]);
+    assert_eq!(unused(&got.read.report), []);
+}
+
+/// A half space is no body, and neither is what an operation gives: one that a file lists by itself
+/// is in the report, for all that it is made of.
+#[test]
+fn what_is_only_part_of_a_tree() {
+    for record in [
+        "HALF_SPACE_SOLID('',#42,.T.);\n#42=PLANE('',#30)",
+        "BOXED_HALF_SPACE('',#42,.T.,#43);\n#42=PLANE('',#30);\n#43=BOX_DOMAIN(#32,1.,1.,1.)",
+        "BOOLEAN_RESULT('',.UNION.,#42,#42);\n#42=BLOCK('',#30,1.,2.,3.)",
+    ] {
+        let records = format!("{}#40={BLOCK};\n#41={record};", PLAIN.records());
+        let got = read(&part(Unit::Mm, "#40,#41", &records));
+        let built: Vec<_> = got.built.iter().map(|b| b.entity).collect();
+        assert_eq!(built, [40], "{record}");
+        assert!(got.read.skipped.is_empty(), "{record}");
+        let left = unused(&got.read.report);
+        assert_eq!(left, [("constructed solids", 1, 41)], "{record}");
+    }
+}
+
 /// A solid by construction is numbered after the bodies that were read before it could be: what
 /// was kept of a file then still names the same bodies.
 #[test]
@@ -95,6 +169,18 @@ fn the_others_keep_their_numbers() {
         )
     });
     let text = block.unwrap().into_parts().0.text;
+    // Attach a datum to the original boundary before adding the primitive.
+    let ex = exchange(&text);
+    let id = |kind: &str| ex.instances().find(|(_, e)| e.name() == kind).unwrap().0;
+    let shape = id("PRODUCT_DEFINITION_SHAPE");
+    let rep = id("ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let face = id("ADVANCED_FACE");
+    let datum = format!(
+        "#9042=DATUM_FEATURE('',$,#{shape},.T.);
+#9043=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#9042,#{rep},#{face});
+#9044=DATUM('',$,#{shape},.F.,'A');
+#9045=SHAPE_ASPECT_RELATIONSHIP('',$,#9042,#9044);"
+    );
     let (before, after) = text
         .split_once("=ADVANCED_BREP_SHAPE_REPRESENTATION(")
         .unwrap();
@@ -102,13 +188,27 @@ fn the_others_keep_their_numbers() {
     let (data, end) = items.rsplit_once("ENDSEC;").unwrap();
     let text = format!(
         "{before}=ADVANCED_BREP_SHAPE_REPRESENTATION({name},(#9040,{data}\
-         #9040=SPHERE('ball',1.,#9041);\n#9041=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;{end}"
+         #9040=SPHERE('ball',1.,#9041);\n#9041=CARTESIAN_POINT('',(0.,0.,0.));\n{datum}\nENDSEC;{end}"
     );
     let got = read(&text);
     let names: Vec<_> = got.built.iter().map(|b| (&b.name[..], b.number)).collect();
     assert_eq!(names, [("part", 0), ("ball", 1)]);
     let placed: Vec<_> = got.read.products.placed.iter().map(|p| p.number).collect();
     assert_eq!(placed, [0, 1]);
+    let part = &got.built[0];
+    assert!(part.source_solid.is_none());
+    assert_eq!(got.built[1].entity, 9040);
+    assert!(matches!(
+        got.built[1].source_solid.as_deref().map(|s| s.solid),
+        Some(Solid::Sphere { .. })
+    ));
+    let linked = on_bodies(&pmi::read(&exchange(&text)), &got.built);
+    let [target] = &linked.parts[0].pmi.datums[0].items[..] else {
+        panic!("expected one datum target");
+    };
+    let (_, original) = part.faces.iter().find(|(id, _)| *id == face).unwrap();
+    assert_eq!(target.body, 0);
+    assert_eq!(target.item, Item::Face(*original));
 }
 
 /// A mapped item copies such a solid as it does any body, and it is read once.
@@ -229,4 +329,5 @@ fn a_solid_of_construction_geometry() {
     assert!(got.built.is_empty());
     assert_eq!(got.construction.len(), 1);
     assert_eq!(got.construction[0].body.faces().count(), 6);
+    assert!(got.read.products.placements_of(40).next().is_none());
 }

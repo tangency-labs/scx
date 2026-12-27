@@ -971,3 +971,62 @@ fn a_hemisphere_s_rim_chamfered_to_its_centre_is_a_cone_to_its_apex() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A rod of radius 1 half sunk in the side of a drum of radius 100, the edge between them
+/// chamfered 4 back along the rod: that is more than half way round the rod, so it is the rod the
+/// chamfer does not fit on, and the refusal names it, not the drum.
+#[test]
+fn a_distance_past_half_the_rod_is_refused_as_the_rod_s() {
+    let doc = Document::default();
+    let round = |x, r| {
+        cylinder(
+            &at(x, 0.0, 0.0),
+            mm(r),
+            mm(10.0),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
+    };
+    let b = op(&round(0.0, 100.0), &round(100.0, 1.0), BooleanOp::Union);
+    let of = |r: f64| {
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius() == mm(r)))
+            .unwrap()
+            .id()
+    };
+    let (rod, drum) = (of(1.0), of(100.0));
+    let edge = b
+        .edges()
+        .find(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            let [p, q] = [interval.min(), interval.max()].map(|t| curve.point(t));
+            let far = |x: f64| fmath::hypot(p.x - x, p.y);
+            (p.z - q.z).abs() > 5.0
+                && p.y > 0.0
+                && (far(0.0) - 100.0).abs() < 1e-6
+                && (far(100.0) - 1.0).abs() < 1e-6
+        })
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Chamfer(Chamfer::DistanceAngle {
+            distance: mm(4.0),
+            angle: PI / 4.0,
+            along: rod,
+        }),
+        section: Section::Chord,
+    };
+    let options = BlendOptions::default();
+    let refused = blend_with(&b, &[ask], &options, &mut PlainCx::new().cx(&doc)).unwrap_err();
+    let said = format!("{refused:?}");
+    assert!(
+        said.contains(&format!(
+            "ChamferThroughFace {{ edge: {edge:?}, face: {rod:?}"
+        )),
+        "{said} (the drum is {drum:?})"
+    );
+}

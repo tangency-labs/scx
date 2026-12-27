@@ -151,11 +151,20 @@ pub(super) fn include(
     Ok(())
 }
 
-pub(super) fn restore<K>(b: &Brep, c: &Carried, out: &mut Done<K>) -> Result<(), OffsetError> {
+/// Names the triangle a named chamfer stops in for the one it was. A square end has its name from
+/// [`super::flat_end::name_square`].
+pub(super) fn restore<K>(
+    b: &Brep,
+    c: &Carried,
+    out: &mut Done<K>,
+    cx: &super::Cx<'_>,
+) -> Result<(), OffsetError> {
     if !matches!(c.size, AskSize::Chamfer(_)) {
         return Ok(());
     }
-    let old = ends(b, c.face, c.supports);
+    let square = super::flat_end::square(b, c, cx)?;
+    let mut old = ends(b, c.face, c.supports);
+    old.retain(|e| !square.iter().any(|s| s.face == e.face));
     if old.is_empty() {
         return Ok(());
     }
@@ -171,6 +180,12 @@ pub(super) fn restore<K>(b: &Brep, c: &Carried, out: &mut Done<K>) -> Result<(),
         .into_iter()
         .flat_map(|id| ends(&out.body, id, [*a, *z]))
         .collect::<Vec<_>>();
+    if !square.is_empty() {
+        let made = out.changes.faces.kept(c.face);
+        let ends = scx_blend::square_ends_of(&out.body, &made, &mut cx.budget(), cx.stop)
+            .map_err(super::flat_end::spent)?;
+        now.retain(|e| !ends.iter().any(|s| s.face == e.face));
+    }
     for from in old {
         let walls = out.changes.faces.kept(from.wall);
         let mut matched = now
@@ -244,9 +259,29 @@ fn unread_second(body: &Brep, round: FaceId, carried: &[Carried]) -> Option<Face
     })
 }
 
-/// The cylindrical rounds of `carried` that the named chamfer `c` ends on, at a triangular stop
-/// or at an arc.
-fn end_rounds<'a>(body: &Brep, c: &Carried, carried: &'a [Carried]) -> Vec<&'a Carried> {
+/// The rounds of `carried` that `c` ends on: any round at the tip of a square end, where the edge goes
+/// on along the round, and for a named chamfer a cylinder at a triangular stop or at an arc. That edge
+/// is there only with the round, so a blend put back before it would run past (row PF9234).
+fn end_rounds<'a>(
+    body: &Brep,
+    c: &Carried,
+    carried: &'a [Carried],
+    cx: &super::Cx<'_>,
+) -> Result<Vec<&'a Carried>, OffsetError> {
+    let mut tips: BTreeSet<FaceId> = BTreeSet::new();
+    for end in super::flat_end::square(body, c, cx)? {
+        let at = body.vertex(end.tip);
+        let edges = at.into_iter().flat_map(scx_brep::Vertex::edges);
+        tips.extend(edges.flat_map(|e| e.fins().map(|n| n.face).collect::<Vec<_>>()));
+    }
+    if !matches!(c.size, AskSize::Chamfer(_)) {
+        let round = |r: &&Carried| matches!(r.size, AskSize::Radius(_)) && tips.contains(&r.face);
+        return Ok(carried
+            .iter()
+            .filter(|r| r.face != c.face)
+            .filter(round)
+            .collect());
+    }
     let mut walls: Vec<_> = ends(body, c.face, c.supports)
         .iter()
         .map(|end| end.wall)
@@ -261,16 +296,18 @@ fn end_rounds<'a>(body: &Brep, c: &Carried, carried: &'a [Carried]) -> Vec<&'a C
             walls.extend(edge.fins().map(|n| n.face));
         }
     }
-    carried
+    let cylinder = |f: FaceId| {
+        let on = body.face(f).map(scx_brep::Face::surface);
+        matches!(on, Some(Surface::Cylinder(_)))
+    };
+    Ok(carried
         .iter()
-        .filter(|r| r.face != c.face && walls.contains(&r.face))
+        .filter(|r| r.face != c.face)
         .filter(|r| {
-            matches!(
-                body.face(r.face).map(scx_brep::Face::surface),
-                Some(Surface::Cylinder(_))
-            )
+            let round = matches!(r.size, AskSize::Radius(_));
+            (round && tips.contains(&r.face)) || (walls.contains(&r.face) && cylinder(r.face))
         })
-        .collect()
+        .collect())
 }
 
 /// The corners of `face` where two edges run off it, neither along it. Where a named chamfer's
@@ -324,10 +361,14 @@ impl Beside<'_> {
     }
 }
 
-/// Whether one of the cylindrical `rounds` stops at another ([`stops`]), so that they come off a
-/// layer at a time. Each is read between the two flats its sides run along; one that has other
-/// sides is passed over.
-pub(crate) fn a_round_stops(body: &Brep, rounds: &BTreeSet<FaceId>) -> bool {
+/// Whether one of the cylindrical `rounds` stops at another, square in a flat of its own or against
+/// it ([`stops`]), so that they come off a layer at a time. Each is read between the two flats its
+/// sides run along; one that has other sides is passed over.
+pub(crate) fn a_round_stops(
+    body: &Brep,
+    rounds: &BTreeSet<FaceId>,
+    cx: &super::Cx<'_>,
+) -> Result<bool, OffsetError> {
     let mut beside = Beside {
         body,
         read: BTreeMap::new(),
@@ -336,8 +377,19 @@ pub(crate) fn a_round_stops(body: &Brep, rounds: &BTreeSet<FaceId>) -> bool {
         let sides: Vec<_> = beside.of(id, true).iter().copied().collect();
         Some((id, <[FaceId; 2]>::try_from(sides).ok()?))
     };
-    let rounds: Vec<_> = rounds.iter().filter_map(supports).collect();
-    !stops(body, &rounds).is_empty()
+    let read: Vec<_> = rounds.iter().filter_map(supports).collect();
+    if !stops(body, &read).is_empty() {
+        return Ok(true);
+    }
+    for (id, on) in read {
+        let ends = scx_blend::square_ends(body, id, on, &mut cx.budget(), cx.stop)
+            .map_err(super::flat_end::spent)?;
+        let at = |e| !super::flat_end::rounds_at(body, e).is_disjoint(rounds);
+        if ends.iter().any(at) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The pairs `(c, r)` of `rounds`, each given with its supports, where the round `c` was cut off by the wider round `r` at a
@@ -399,7 +451,11 @@ pub(super) struct Layers<'a> {
 
 // When the adjacent round must follow too, its rail defines the
 // stopping vertex. Restore that round before laying out the bevel.
-pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'a>, OffsetError> {
+pub(super) fn layers<'a>(
+    body: &Brep,
+    carried: &'a [Carried],
+    cx: &super::Cx<'_>,
+) -> Result<Layers<'a>, OffsetError> {
     // A second round that is not carried here was not read as one, since a
     // third blend took its place on a wall. Its round can't come off alone.
     for round in carried {
@@ -413,12 +469,23 @@ pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'
     // A named chamfer can also stop on the round. Its other two
     // supports are planar, but it needs the end of the cylinder
     // before its trim or its triangular termination can be rebuilt.
-    // A rim round stands on the wider upright round it stops at ([`stops`]).
+    // A rim round stands on the upright round it stops at, against it ([`stops`]) or square.
     let rounds: Vec<_> = carried.iter().map(|c| (c.face, c.supports)).collect();
     let stops = stops(body, &rounds);
+    // The rounds each blend ends on.
+    let mut ending: BTreeMap<FaceId, Vec<&Carried>> = BTreeMap::new();
+    if carried.len() > 1 {
+        for c in carried {
+            let on = end_rounds(body, c, carried, cx)?;
+            if !on.is_empty() {
+                ending.insert(c.face, on);
+            }
+        }
+    }
     if carried.len() > 1
         && carried.iter().any(|c| {
             stops.iter().any(|&(rim, _)| rim == c.face)
+                || ending.contains_key(&c.face)
                 || matches!(c.size, AskSize::Chamfer(_))
                 || matches!(
                     body.face(c.face).map(scx_brep::Face::surface),
@@ -430,8 +497,7 @@ pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'
         let supported = |c: &Carried, on: &BTreeSet<FaceId>| {
             c.supports.iter().any(|&f| f != c.face && on.contains(&f))
         };
-        // Whether `c` stands on a face of `on`: on a support, or, as a named chamfer, on a
-        // carried round it ends on. A chamfer planned to come off with its rounds
+        // Whether `c` stands on a face of `on`: on a support, or on a carried round it ends on. A chamfer planned to come off with its rounds
         // ([`kept_corners`]) is of their layer: it stands on what they stand on.
         let depends = |c: &Carried, on: &BTreeSet<FaceId>| {
             if supported(c, on)
@@ -441,11 +507,10 @@ pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'
             {
                 return true;
             }
-            if !matches!(c.size, AskSize::Chamfer(_)) {
+            let Some(rounds) = ending.get(&c.face) else {
                 return false;
-            }
-            let rounds = end_rounds(body, c, carried);
-            if kept_corners(body, c.face) > 1 {
+            };
+            if matches!(c.size, AskSize::Chamfer(_)) && kept_corners(body, c.face) > 1 {
                 rounds.iter().any(|r| supported(r, on))
             } else {
                 rounds.iter().any(|r| on.contains(&r.face))
@@ -490,6 +555,86 @@ pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'
     })
 }
 
+/// The rounds under the blends of `carried` that stop square at one, read on the body without those
+/// blends and what stands on them. The flat of such an end parts the round's rail (row `PF9234`), so on
+/// the body itself the round is not read, nor two that meet there. The blends and what stands on them
+/// keep what was read of them.
+///
+/// perf: up to two removals, made again when the layers come off.
+pub(super) fn under_square_ends(
+    body: &Brep,
+    picks: &[FaceId],
+    carried: &mut Vec<Carried>,
+    asks: &[(FaceId, super::Length)],
+    cx: &mut super::Cx<'_>,
+) -> Result<(), OffsetError> {
+    let on = |c: &Carried, f: FaceId| c.supports.contains(&f) && c.supports[0] != c.supports[1];
+    // Two that part one round come off together: the flat of either hides it.
+    let mut stopped: Vec<Carried> = Vec::new();
+    for c in carried.iter() {
+        let round = match c.size {
+            AskSize::Chamfer(_) => false,
+            AskSize::Radius(_) => c.section == super::Section::Circle,
+            _ => continue,
+        };
+        if c.linked && !round {
+            continue;
+        }
+        let ends = super::flat_end::square(body, c, cx)?;
+        let at_round = |end| !super::flat_end::rounds_at(body, end).is_empty();
+        // a chamfer that comes off with its rounds has none to be read without it
+        if ends.iter().any(at_round) && (round || kept_corners(body, c.face) <= 1) {
+            stopped.push(c.clone());
+        }
+    }
+    if stopped.is_empty() {
+        return Ok(());
+    }
+    // the rounds of a chain come off whole
+    if stopped.iter().any(|c| c.linked) {
+        let rest = carried.iter().filter(|c| c.linked);
+        let rest = rest.filter(|c| !stopped.iter().any(|s| s.face == c.face));
+        let rest: Vec<_> = rest.cloned().collect();
+        stopped.extend(rest);
+    }
+    let is_stopped = |f: FaceId| stopped.iter().any(|s| s.face == f);
+    let over: Vec<Carried> = (carried.iter())
+        .filter(|c| !is_stopped(c.face) && stopped.iter().any(|s| on(c, s.face)))
+        .cloned()
+        .collect();
+    // a blend on one of those is a layer too many, which [`layers`] names
+    if (carried.iter()).any(|c| over.iter().any(|o| on(c, o.face))) {
+        return Ok(());
+    }
+    let mut without = |b: &Brep, layer: &[Carried]| {
+        let gone = super::with_ends(body, layer, picks, cx)?;
+        scx_local::delete_faces(b, &gone, cx)
+            .map(|done| done.body)
+            .map_err(OffsetError::Local)
+    };
+    let bare = if over.is_empty() {
+        without(body, &stopped)?
+    } else {
+        let first = without(body, &over)?;
+        without(&first, &stopped)?
+    };
+    let below = super::found(
+        &bare,
+        &crate::read_nets::OwnSurfaces::new(),
+        asks,
+        super::Moves::Turned,
+        (super::Picks::Not, &BTreeSet::new()),
+        cx,
+    )?;
+    for round in below {
+        match carried.iter_mut().find(|c| c.face == round.face) {
+            Some(c) => *c = round,
+            None => carried.push(round),
+        }
+    }
+    Ok(())
+}
+
 // The square stop can split the tangent rail between the support
 // and the end triangle. Read that round on the reunited rail.
 pub(super) fn uncover(
@@ -531,7 +676,12 @@ pub(super) fn uncover(
 
 /// A second blend at a normal end has no stored definition: a bevel is a
 /// cone there, a round a torus. Only consider the circular ends of the cylindrical rounds already being carried.
-pub(super) fn collect_ends(b: &Brep, picks: &[FaceId], carried: &mut Vec<Carried>) {
+pub(super) fn collect_ends(
+    b: &Brep,
+    picks: &[FaceId],
+    carried: &mut Vec<Carried>,
+    cx: &super::Cx<'_>,
+) -> Result<(), OffsetError> {
     let mut ends = Vec::new();
     for round in carried.iter() {
         let Some(wall) = b.face(round.face) else {
@@ -554,7 +704,7 @@ pub(super) fn collect_ends(b: &Brep, picks: &[FaceId], carried: &mut Vec<Carried
                 continue;
             }
             if let Some(other) = edge.fins().find(|f| f.face != round.face)
-                && let Some(end) = end_blend(b, round, other.face)
+                && let Some(end) = end_blend(b, round, other.face, cx)?
                 && !picks.contains(&end.face)
                 && !carried.iter().any(|c| c.face == end.face)
             {
@@ -563,13 +713,32 @@ pub(super) fn collect_ends(b: &Brep, picks: &[FaceId], carried: &mut Vec<Carried
         }
     }
     carried.extend(ends);
+    Ok(())
 }
 
 /// At a normal cut across a round, an equal setback bevel reduces
 /// to a cone. Its arcs are on the round and the end plane. Its two
 /// hyperbolas must run on the same two walls as the round. A second
-/// round reduces to a torus between the same two arcs.
-fn end_blend(b: &Brep, round: &Carried, id: FaceId) -> Option<Carried> {
+/// round reduces to a torus between the same two arcs. Where the end plane goes on past a wall, as in a
+/// notch, the blend stops square there and has its own flat in place of that wall (row `PF9234`).
+fn end_blend(
+    b: &Brep,
+    round: &Carried,
+    id: FaceId,
+    cx: &super::Cx<'_>,
+) -> Result<Option<Carried>, OffsetError> {
+    let ends = scx_blend::square_ends_of(b, &[id], &mut cx.budget(), cx.stop)
+        .map_err(super::flat_end::spent)?;
+    let square: Vec<FaceId> = ends
+        .iter()
+        .filter(|e| e.supports.contains(&round.face))
+        .map(|e| e.face)
+        .collect();
+    Ok(second_blend(b, round, id, &square))
+}
+
+/// [`end_blend`], `square` the flats the blend stops in.
+fn second_blend(b: &Brep, round: &Carried, id: FaceId, square: &[FaceId]) -> Option<Carried> {
     let patch = b.face(id)?;
     let Surface::Cylinder(cyl) = b.face(round.face)?.surface() else {
         return None;
@@ -595,6 +764,7 @@ fn end_blend(b: &Brep, round: &Carried, id: FaceId) -> Option<Carried> {
     let mut near = None;
     let mut far = None;
     let mut sides = [false; 2];
+    let mut stopped = 0;
     for u in patch.uses() {
         let edge = u.edge();
         if edge.fins().len() != 2 {
@@ -611,6 +781,10 @@ fn end_blend(b: &Brep, round: &Carried, id: FaceId) -> Option<Carried> {
                 return None;
             }
             *sides.get_mut(i)? = true;
+            continue;
+        }
+        if square.contains(&other) {
+            stopped += 1;
             continue;
         }
         let Curve::Circle(c) = curve else {
@@ -638,7 +812,8 @@ fn end_blend(b: &Brep, round: &Carried, id: FaceId) -> Option<Carried> {
     }
     let (cap, at, radius) = far?;
     let d = (at - near?).dot(axis).abs();
-    if sides != [true, true] || d <= zone || (radius - cyl.radius().mm() - d).abs() > zone {
+    let walls = sides.iter().filter(|&&s| s).count();
+    if walls + stopped != 2 || d <= zone || (radius - cyl.radius().mm() - d).abs() > zone {
         return None;
     }
     // The ball between the arcs touches the round at one and the end plane

@@ -16,7 +16,7 @@ use core::f64::consts::PI;
 use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, SizeError, TraceError, blend};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, EdgeId, EdgeShape};
+use scx_brep::{Brep, EdgeId, EdgeShape, FinishCause, GeometryCause, UseGeom};
 use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -439,6 +439,173 @@ fn a_tilted_ball_pocket_s_chamfer_runs_past_the_side_across_its_seam() {
                 .count();
             assert_eq!(made, usize::from(form == "NURBS"), "{case}");
         }
+    }
+}
+
+/// Row `PF10223`: a ball's pocket in the middle of a turned block, its rim chamfered on the NURBS twin.
+/// The ball's seam is cut back at the rail and read again on the net, as its other end, at the pole, may
+/// lie a rounding past the net's domain; at these turns both its uses were read at one side of the
+/// net's cut, and the face's loop stood open by the whole turn (refused `AtSeam`).
+#[test]
+fn a_turned_ball_pocket_s_rim_is_chamfered_across_its_seam_on_a_net() {
+    let r = 3.0;
+    for (size, [x, y], z_axis, x_axis, d) in [
+        (
+            [
+                12.978_696_901_708_563,
+                14.039_829_257_502_69,
+                12.541_120_728_294_76,
+            ],
+            [6.429_444_939_548_702, 5.699_051_427_216_465],
+            [
+                0.789_580_394_510_213_3,
+                -0.973_777_684_893_741_2,
+                0.767_928_684_471_202_3,
+            ],
+            [
+                -0.649_588_017_330_768_2,
+                -0.482_131_283_078_154_1,
+                0.643_013_655_931_696_3,
+            ],
+            0.840_341_379_948_051_8,
+        ),
+        (
+            [
+                33.345_966_044_471_2,
+                22.662_049_244_783_375,
+                6.163_609_609_048_37,
+            ],
+            [14.133_138_471_095_105, 10.146_081_015_796_119],
+            [
+                -0.290_637_284_984_507_36,
+                -0.394_198_169_534_512_03,
+                0.653_212_266_119_037_4,
+            ],
+            [
+                -0.754_827_878_680_825_6,
+                -0.890_487_563_424_502,
+                -0.401_651_490_349_930_2,
+            ],
+            0.434_425_469_598_404_33,
+        ),
+    ] {
+        let case = format!("chamfer {d}");
+        let up = frame([0.0; 3], z_axis, x_axis);
+        let [ax, ay, az] = [up.x(), up.y(), up.z()].map(Vec3::from);
+        let middle = up.origin() + ax * x + ay * y + az * size[2];
+        let (plate, ball) = with_cx(|cx| {
+            let plate = scx_make::block(&up, size.map(mm), cx).unwrap();
+            let f = Frame::new(middle, az, ax).unwrap();
+            (plate.body, scx_make::sphere(&f, mm(r), cx).unwrap().body)
+        });
+        let b = scx_bodyq::nurbs_twin(&cut(&plate, &ball), &[])
+            .unwrap()
+            .body;
+        let edges: Vec<EdgeId> = (b.edges())
+            .filter(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => [0.0, 0.37, 1.0].iter().all(|k| {
+                    let q = curve.point(interval.min() + k * interval.length()) - middle;
+                    q.dot(az).abs() < 1e-7 && (q.length() - r).abs() < 1e-7
+                }),
+                EdgeShape::Collapsed => false,
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert!(!edges.is_empty(), "{case}: no rim");
+        let ask = BlendAsk {
+            edges,
+            size: Size::Chamfer(Chamfer::Equal(mm(d))),
+            section: Section::Chord,
+        };
+        let done = with_cx(|cx| blend(&b, &[ask], cx).map(|b| b.done.body));
+        let done = done.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        sound(&case, &done);
+        // the chamfer is traced on the nets, some 6e-7 mm off its cone over tens of mm2
+        let off = vol(&b) - vol(&done) - sphere_on_plane_chamfer(r, d);
+        assert!(off.abs() < 5e-5, "{case}: {off:e}");
+    }
+}
+
+/// Row `PF10223`: a ball bored along its axis, on nets: each rim of the bore runs once round a pole of the
+/// ball, one with the net's turn and one against it, and the ball's seam closes the turn between them.
+/// Both rims chamfered take off what they do on the plain ball. A loop open by the turn stays refused:
+/// the seam's use on either side of the net's cut, put on the other's side, ends no body.
+#[test]
+fn a_loop_open_by_a_turn_round_a_ball_s_pole_stays_refused() {
+    let plain = cut(
+        &ball([0.0; 3], 3.0),
+        &cylinder([0.0, 0.0, -5.0], [0.0, 0.0, 1.0], 1.0, 10.0),
+    );
+    let twin = scx_bodyq::nurbs_twin(&plain, &[]).unwrap().body;
+    let rims = |b: &Brep| -> Vec<EdgeId> {
+        (b.edges())
+            .filter(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => [0.0, 0.37, 0.8].iter().all(|k| {
+                    let q = curve.point(interval.min() + k * interval.length());
+                    (fmath::hypot(q.x, q.y) - 1.0).abs() < 1e-7
+                        && (q.z.abs() - 8.0_f64.sqrt()).abs() < 1e-7
+                }),
+                EdgeShape::Collapsed => false,
+            })
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    let takes = |case: &str, b: &Brep| {
+        let after = chamfer(b, &rims(b), 0.3).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        sound(case, &after);
+        vol(b) - vol(&after)
+    };
+    let (want, taken) = (takes("plain", &plain), takes("nets", &twin));
+    assert!(
+        want > 0.1 && (taken - want).abs() < 5e-5,
+        "{taken} vs {want}"
+    );
+
+    let u = |g: &UseGeom| match g {
+        UseGeom::Pcurve { curve, interval } => curve.point(interval.mid()).x,
+        UseGeom::Point(at) => at.x,
+    };
+    let (ball, seam) = (twin.faces())
+        .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .find_map(|f| {
+            let uses: Vec<_> = f.record().loops.iter().flat_map(|l| &l.uses).collect();
+            let twice = |e: EdgeId| uses.iter().filter(|x| x.edge == e).count() == 2;
+            let seam = uses.iter().map(|x| x.edge).find(|&e| twice(e))?;
+            // the bore's own seam is a line
+            let EdgeShape::Curve { curve, interval } = twin.edge(seam)?.shape() else {
+                return None;
+            };
+            let q = curve.point(interval.mid());
+            (fmath::hypot(q.x, q.y) > 2.0).then(|| (f.id(), seam))
+        })
+        .expect("the ball's seam");
+    for (from, by) in [(0.0, 1.0), (1.0, -1.0)] {
+        let mut draft = twin.edit();
+        let moved = draft.edit_face(ball, |rec| {
+            let mut n = 0;
+            for x in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                if x.edge == seam
+                    && (u(&x.geom) - from).abs() < 1e-9
+                    && let UseGeom::Pcurve { curve, .. } = &mut x.geom
+                {
+                    *curve =
+                        scx_brep::pcurve::shifted(curve, [by, 0.0], [Some(1.0), None]).unwrap();
+                    n += 1;
+                }
+            }
+            n
+        });
+        assert_eq!(moved, Some(1), "the seam's use at {from}");
+        let open = draft.finish(&scx_brep::Document::default());
+        let cause = open.map(|_| ()).unwrap_err().cause;
+        assert!(
+            matches!(
+                cause,
+                FinishCause::Geometry(GeometryCause::LoopOpenInUv { face, gap, .. })
+                    if face == ball && (gap - 1.0).abs() < 1e-9
+            ),
+            "from {from}: {cause:?}"
+        );
     }
 }
 

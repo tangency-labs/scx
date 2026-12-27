@@ -5,7 +5,7 @@
 use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 use scx_num::fmath;
-use scx_num::vector2d::{Point2, UnitVec2};
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_planar::Seg2;
 use scx_planar::loop_corner::{
     ArcOf, CornerEnd, MovedCornerError, MovedSide, Opening, arc_between, circles_cross,
@@ -261,4 +261,313 @@ fn an_arc_cut_between_two_points_keeps_its_turn() {
     let back = arc_between(arc(PI, -PI), b, a).expect("an arc");
     assert!((back.sweep + (PI - 2.0 * half)).abs() < 1e-12);
     assert_eq!(arc_between(arc(0.0, PI), a, a), None);
+}
+
+/// An arc past half a turn cut to a short piece of it is that piece, wherever on the arc it lies
+/// and whichever way the arc turns.
+#[test]
+fn a_long_arc_cut_to_a_short_piece_is_that_piece() {
+    let at = |t: f64| p(10.0 * fmath::cos(t), 10.0 * fmath::sin(t));
+    let degrees = |d: f64| d * PI / 180.0;
+    for from in [0.0, 100.0, 300.0] {
+        for (a, b) in [(0.0, 40.0), (100.0, 140.0), (200.0, 240.0), (0.0, 240.0)] {
+            for way in [1.0, -1.0] {
+                let turned = |t: f64| degrees(from + way * t);
+                let arc = ArcOf {
+                    circle: circle(O, 10.0),
+                    start: turned(0.0),
+                    sweep: way * degrees(240.0),
+                };
+                let cut = arc_between(arc, at(turned(a)), at(turned(b)))
+                    .unwrap_or_else(|| panic!("{a} to {b} from {from}, way {way}"));
+                assert!((cut.sweep - way * degrees(b - a)).abs() < 1e-12, "{cut:?}");
+            }
+        }
+    }
+}
+
+/// A cut whose ends passed each other keeps no arc, however little they did: not the rest of the
+/// circle.
+#[test]
+fn an_arc_whose_cuts_passed_each_other_is_none() {
+    let at = |d: f64| {
+        p(
+            10.0 * fmath::cos(d * PI / 180.0),
+            10.0 * fmath::sin(d * PI / 180.0),
+        )
+    };
+    let arc = ArcOf {
+        circle: circle(O, 10.0),
+        start: 0.0,
+        sweep: 240.0 * PI / 180.0,
+    };
+    for (a, b) in [(121.0, 120.0), (20.0, 10.0), (230.0, 220.0), (200.0, 190.0)] {
+        assert_eq!(arc_between(arc, at(a), at(b)), None, "{a} to {b}");
+    }
+}
+
+/// An arc whose ends moved outward runs on to them.
+#[test]
+fn an_arc_runs_on_to_ends_past_its_own() {
+    let at = |d: f64| {
+        p(
+            10.0 * fmath::cos(d * PI / 180.0),
+            10.0 * fmath::sin(d * PI / 180.0),
+        )
+    };
+    for whole in [90.0, 240.0] {
+        let arc = ArcOf {
+            circle: circle(O, 10.0),
+            start: 0.0,
+            sweep: whole * PI / 180.0,
+        };
+        let cut = arc_between(arc, at(-10.0), at(whole + 20.0)).expect("the longer arc");
+        assert!(
+            (cut.sweep - (whole + 30.0) * PI / 180.0).abs() < 1e-12,
+            "{cut:?}"
+        );
+    }
+}
+
+/// The turns in an arc's start don't change its cut, however many they are.
+#[test]
+fn an_arc_starting_many_turns_on_is_cut_the_same() {
+    let at = |t: f64| p(fmath::cos(t), fmath::sin(t));
+    for start in [1e8, -1e8, 1000.0 * TAU, 33_554_432.0] {
+        for sweep in [2.0, -2.0] {
+            let arc = ArcOf {
+                circle: circle(O, 1.0),
+                start,
+                sweep,
+            };
+            let (a, b) = (at(start + 0.25 * sweep), at(start + 0.75 * sweep));
+            let cut = arc_between(arc, a, b).unwrap_or_else(|| panic!("{start} {sweep}"));
+            assert!((cut.sweep - 0.5 * sweep).abs() < 1e-7, "{cut:?}");
+        }
+    }
+}
+
+/// A whole circle cut from its own start, or up to its own end, is that piece, though the end's
+/// angle rounds to the other side of the start.
+#[test]
+fn a_whole_circle_cut_at_its_own_start_is_that_piece() {
+    for k in 0..360_u32 {
+        let start = f64::from(k) * PI / 180.0;
+        let at = |t: f64| p(10.0 * fmath::cos(t), 10.0 * fmath::sin(t));
+        for way in [1.0, -1.0] {
+            let arc = ArcOf {
+                circle: circle(O, 10.0),
+                start,
+                sweep: way * TAU,
+            };
+            for (from, to) in [(0.0, 1.0), (1.0, TAU), (0.0, 5.0), (5.0, TAU)] {
+                let cut = arc_between(arc, at(start + way * from), at(start + way * to))
+                    .unwrap_or_else(|| panic!("{k} degrees, way {way}, {from} to {to}"));
+                assert!((cut.sweep - way * (to - from)).abs() < 1e-12, "{cut:?}");
+            }
+        }
+    }
+}
+
+/// A whole circle that starts many turns on is cut at its own start and end too.
+#[test]
+fn a_whole_circle_starting_many_turns_on_is_cut_at_its_start() {
+    let at = |t: f64| p(fmath::cos(t), fmath::sin(t));
+    for start in [33_554_432.0, -33_554_432.0, 1e8] {
+        for way in [1.0, -1.0] {
+            let arc = ArcOf {
+                circle: circle(O, 1.0),
+                start,
+                sweep: way * TAU,
+            };
+            let mid = at(start + way);
+            let first = arc_between(arc, at(start), mid).expect("the piece from the start");
+            assert!((first.sweep - way).abs() < 1e-7, "{first:?}");
+            let last = arc_between(arc, mid, at(start)).expect("the piece up to the end");
+            assert!((last.sweep - way * (TAU - 1.0)).abs() < 1e-7, "{last:?}");
+        }
+    }
+}
+
+/// A cut from the arc's own end back to a point on it is reversed, though the end's angle rounds
+/// past the arc's; a cut up to that end is kept.
+#[test]
+fn a_cut_from_the_arcs_own_end_is_reversed() {
+    let arc = ArcOf {
+        circle: circle(O, 1.0),
+        start: PI / 6.0,
+        sweep: 4.0 * PI / 3.0,
+    };
+    let (end, on) = (p(0.0, -1.0), p(-1.0, 0.0));
+    assert_eq!(arc_between(arc, end, on), None);
+    let cut = arc_between(arc, on, end).expect("the piece up to the end");
+    assert!((cut.sweep - PI / 2.0).abs() < 1e-12, "{cut:?}");
+}
+
+/// An arc just short of a whole circle keeps its start and its end apart.
+#[test]
+fn an_arc_just_short_of_a_circle_is_not_a_circle() {
+    let arc = |short: f64| ArcOf {
+        circle: circle(O, 1.0),
+        start: 0.0,
+        sweep: TAU - short,
+    };
+    let top = p(0.0, 1.0);
+    assert_eq!(arc_between(arc(2e-10), p(1.0, -8e-10), top), None);
+    assert_eq!(arc_between(arc(8e-10), top, p(1.0, 8e-10)), None);
+}
+
+/// A start moved out past the arc's own start runs on to it, though a large start angle rounds by
+/// more than the arc lacks of a whole circle.
+#[test]
+fn an_arc_all_but_closed_runs_on_past_its_start() {
+    let cut = |start: f64, short: f64| {
+        let arc = ArcOf {
+            circle: circle(O, 1.0),
+            start,
+            sweep: TAU - short,
+        };
+        arc_between(arc, p(1.0, 0.0), p(0.0, -1.0))
+    };
+    for short in [1e-8, 5e-8] {
+        let cut = cut(10_000_000.0 * TAU, short).unwrap_or_else(|| panic!("short {short}"));
+        assert!((cut.sweep - 1.5 * PI).abs() < 1e-12, "{cut:?}");
+    }
+}
+
+/// A piece shorter than a large start angle's rounding, at a whole circle's start, is that piece.
+#[test]
+fn a_short_piece_at_a_whole_circles_start_is_that_piece() {
+    let start = 33_554_432.0;
+    // the start's own angle, its turns taken off exactly
+    let from = fmath::atan2(fmath::sin(start), fmath::cos(start));
+    let at = |t: f64| p(fmath::cos(from + t), fmath::sin(from + t));
+    for way in [1.0, -1.0] {
+        let arc = ArcOf {
+            circle: circle(O, 1.0),
+            start,
+            sweep: way * TAU,
+        };
+        for (a, b) in [(1e-9, 5e-9), (0.0, 4e-9), (3e-9, 9e-9)] {
+            let cut = arc_between(arc, at(way * a), at(way * b))
+                .unwrap_or_else(|| panic!("way {way}, {a} to {b}"));
+            assert!((cut.sweep - way * (b - a)).abs() < 1e-14, "{cut:?}");
+        }
+    }
+}
+
+/// What moves past the arc's other end keeps none of it, and points that passed each other keep
+/// nothing however little they did; an end moved out may pass the middle of the gap, up to a whole
+/// turn (the pin's `arc_between_keeps_asymmetric_sub_arcs_and_rejects_reversed_near_zero_cuts`).
+#[test]
+fn an_arc_keeps_nothing_of_a_cut_past_its_own_ends() {
+    let at = |r: f64, d: f64| {
+        p(
+            r * fmath::cos(d * PI / 180.0),
+            r * fmath::sin(d * PI / 180.0),
+        )
+    };
+    let arc = |radius, degrees: f64| ArcOf {
+        circle: circle(O, radius),
+        start: 0.0,
+        sweep: degrees * PI / 180.0,
+    };
+    let cut = |arc: ArcOf, a: f64, b: f64| {
+        let r = arc.circle.radius;
+        arc_between(arc, at(r, a), at(r, b)).map(|cut| cut.sweep * 180.0 / PI)
+    };
+    let quarter = arc(1.0, 90.0);
+    assert!((cut(quarter, -15.0, 105.0).unwrap() - 120.0).abs() < 1e-10);
+    for (a, b) in [(105.0, -15.0), (100.0, 130.0), (-60.0, -30.0), (30.0, 0.0)] {
+        assert_eq!(cut(quarter, a, b), None, "{a} to {b}");
+    }
+    assert_eq!(cut(arc(1.0, 4.0 * 180.0 / PI), 6.0, 6.0 - 1e-10), None);
+    // 350 degrees moved out by 0.1 beside lines to (0.4, 0): both ends end past the gap's middle
+    let (before, after) = (arc(1.0, 350.0), arc(1.1, 350.0));
+    let apex = p(0.4, 0.0);
+    let (into, out) = (line(apex, at(1.0, 0.0)), line(at(1.0, 350.0), apex));
+    let a = moved_corner(into, MovedSide::Arc(after.circle), at(1.0, 0.0), 0.1).unwrap();
+    let b = moved_corner(MovedSide::Arc(after.circle), out, at(1.0, 350.0), 0.1).unwrap();
+    let moved = arc_between(after, a, b).unwrap().sweep;
+    assert!(
+        (moved - 359.888_772_62 * PI / 180.0).abs() < 1e-6,
+        "{moved}"
+    );
+    assert_eq!(arc_between(after, b, a), None);
+    // more than a whole turn, and exactly one
+    assert_eq!(cut(after, -6.0, -5.0), None);
+    assert_eq!(cut(after, -5.0, -5.0), None);
+    assert!(cut(before, 0.0, 355.0).is_some());
+}
+
+/// A point at the arc's own start or end counts as on it, on whichever side its angle rounds.
+#[test]
+fn an_arc_cut_at_its_own_ends_is_told_whatever_their_rounding() {
+    for k in 0..360_u32 {
+        let start = f64::from(k) * PI / 180.0;
+        for way in [1.0, -1.0] {
+            for whole in [1.0, 2.5, 4.0, 6.0] {
+                let at = |t: f64| p(fmath::cos(start + way * t), fmath::sin(start + way * t));
+                let arc = ArcOf {
+                    circle: circle(O, 1.0),
+                    start,
+                    sweep: way * whole,
+                };
+                let sweep = |a: f64, b: f64| arc_between(arc, at(a), at(b)).map(|c| c.sweep * way);
+                let near = |got: Option<f64>, want: f64| {
+                    assert!(
+                        (got.unwrap() - want).abs() < 1e-12,
+                        "{k} {way} {whole}: {got:?}"
+                    );
+                };
+                near(sweep(0.0, whole), whole);
+                near(sweep(whole, whole + 0.1), 0.1);
+                near(sweep(-0.1, 0.0), 0.1);
+                assert_eq!(sweep(0.5, 0.0), None, "{k} {way} {whole}");
+                assert_eq!(sweep(whole, 0.5), None, "{k} {way} {whole}");
+            }
+        }
+    }
+}
+
+/// The arc's own ends are told as well on a circle far from the origin, of a small or a large
+/// radius, and from a start many turns on.
+#[test]
+fn an_arc_far_from_the_origin_is_cut_at_its_own_ends() {
+    for (centre, radius) in [
+        (p(3e6, -7e6), 0.5),
+        (p(-1e5, 2e4), 1e-2),
+        (p(1e3, 1e3), 1e7),
+        (p(0.0, 0.0), 1e9),
+    ] {
+        for k in 0..360_u32 {
+            for turns in [0.0, 1e4, -1e7] {
+                let start = f64::from(k) * PI / 180.0 + turns * TAU;
+                let at = |t: f64| {
+                    centre + Vec2::new(fmath::cos(start + t), fmath::sin(start + t)) * radius
+                };
+                let arc = |sweep| ArcOf {
+                    circle: circle(centre, radius),
+                    start,
+                    sweep,
+                };
+                let near = |got: Option<ArcOf>, want: f64| {
+                    let got = got.unwrap_or_else(|| panic!("{k} {turns} {radius}: none"));
+                    assert!(
+                        (got.sweep - want).abs() < 1e-7,
+                        "{k} {turns} {radius}: {got:?}"
+                    );
+                };
+                near(arc_between(arc(4.0), at(0.0), at(4.0)), 4.0);
+                near(arc_between(arc(4.0), at(-0.1), at(0.0)), 0.1);
+                assert_eq!(arc_between(arc(4.0), at(4.0), at(0.5)), None, "{k}");
+                assert_eq!(arc_between(arc(4.0), at(0.5), at(0.0)), None, "{k}");
+                near(arc_between(arc(TAU), at(0.0), at(1.0)), 1.0);
+                near(arc_between(arc(TAU), at(1.0), at(0.0)), TAU - 1.0);
+                let short = TAU - 1e-5;
+                assert_eq!(arc_between(arc(short), at(short), at(1.0)), None, "{k}");
+                assert_eq!(arc_between(arc(short), at(1.0), at(0.0)), None, "{k}");
+            }
+        }
+    }
 }

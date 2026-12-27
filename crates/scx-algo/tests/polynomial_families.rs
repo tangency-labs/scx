@@ -415,6 +415,147 @@ fn separated_roots_are_correctly_rounded() {
     }
 }
 
+/// Quartics with two simple roots, `2e-4` to `4e-3` of their size apart, whose derivative
+/// has one real root and almost a triple one: the discriminant of its derivative is below
+/// zero, by less than the rounding of `3 c3` changes it.
+const NEAR_TRIPLE_CRITICAL: [[f64; 5]; 8] = [
+    [
+        0.16214216829747113,
+        -0.8270528764449998,
+        1.5819831161557314,
+        -1.344893497316112,
+        0.4287510642461345,
+    ],
+    [
+        0.1621421682974711,
+        -0.8270528764449997,
+        1.5819831161557314,
+        -1.344893497316112,
+        0.4287510642461345,
+    ],
+    [
+        0.9437251743633952,
+        4.84778976409972,
+        9.33841741032935,
+        7.9950331523904925,
+        2.5668383744466032,
+    ],
+    [
+        2.5435946981053638e-5,
+        0.0010329230849830157,
+        0.01572965958794335,
+        0.10646041289130928,
+        0.27020179893964447,
+    ],
+    [
+        329.5423886616111,
+        408.58880454644265,
+        189.97344910473436,
+        39.25697529661992,
+        3.0420897960386757,
+    ],
+    [
+        7.442932413391367,
+        11.516612221802125,
+        6.682464805239052,
+        1.7233206746423602,
+        0.1666582373161986,
+    ],
+    [
+        0.19544916383949218,
+        1.150328224967615,
+        2.538873150860934,
+        2.4904493387215614,
+        0.9161059169058099,
+    ],
+    [
+        13.580913103840114,
+        27.014709367304242,
+        20.151292017882433,
+        6.680715465354625,
+        0.8305663308602312,
+    ],
+];
+
+// The derivative's own critical points are looked for only where they are. When their
+// discriminant dropped the low part of `3 c3`, these quartics got two inflection points
+// that do not exist, and the search for them stopped anywhere: the critical points
+// descended or were false, and one root came back twice, or none. Also for `p(-x)`, and
+// with the two lowest coefficients up to two units in the last place away.
+#[test]
+fn near_triple_critical_points_meet_the_contract() {
+    let mut failed = Vec::new();
+    for (k, base) in NEAR_TRIPLE_CRITICAL.iter().enumerate() {
+        assert_eq!(truth(&exact(base)).len(), 2, "quartic {k}: true roots");
+        assert_eq!(solve(base).len(), 2, "quartic {k}: returned roots");
+        for i in 0..25_u64 {
+            let mut c = *base;
+            c[0] = f64::from_bits(c[0].to_bits() - 2 + i % 5);
+            c[1] = f64::from_bits(c[1].to_bits() - 2 + i / 5);
+            failed.extend(breaches(&format!("quartic {k}, {i}"), &c).0);
+            (c[1], c[3]) = (-c[1], -c[3]);
+            failed.extend(breaches(&format!("quartic {k}, {i}, p(-x)"), &c).0);
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Quartics near `(x - z)^4`, where the refinement of a critical point must not leave it: the
+/// first two have an inflection pair a few units in the last place apart, far from their one
+/// critical point, and the last two a pair of critical points as near. The search took steps
+/// made of rounding there, or ended on a short step outwards: a root was made up or lost, or
+/// the roots came out of order.
+#[test]
+fn near_quadruple_roots_keep_their_critical_points() {
+    let cases: [([f64; 5], usize); 4] = [
+        (
+            [
+                15.999999999817257,
+                31.999999999908646,
+                24.00000000000001,
+                8.000000000000002,
+                1.0,
+            ],
+            2,
+        ),
+        (
+            [
+                73896.01145383112,
+                36948.00572745425,
+                6927.751073931347,
+                577.3125894942788,
+                18.041018421696208,
+            ],
+            0,
+        ),
+        (
+            [
+                -36.56064434693658,
+                -73.12128869387317,
+                -54.840966520404876,
+                -18.28032217346829,
+                -2.285040271683535,
+            ],
+            3,
+        ),
+        (
+            [
+                15.999999898360812,
+                31.999999847541226,
+                23.999999923770616,
+                7.999999987295103,
+                1.0,
+            ],
+            3,
+        ),
+    ];
+    for (k, (c, roots)) in cases.iter().enumerate() {
+        assert_eq!(truth(&exact(c)).len(), *roots, "quartic {k}: true roots");
+        let failed = breaches(&format!("quartic {k}"), c).0;
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+}
+
 /// `2^k`, for `k` in the normal range.
 fn pow2(k: i32) -> f64 {
     f64::from_bits(((1023 + k) as u64) << 52)

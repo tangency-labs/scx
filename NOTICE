@@ -28,7 +28,7 @@ and changed as each file's header records. Every file derived from solidcore
 names the solidcore file it derives from, and keeps that file's own record of
 the upstream file it derives from.
 
-ln_table.rs and fast_ln in log.rs, both in crates/scx-num/src/fmath/, are derived
+exact_root.rs, ln_table.rs and fast_ln in log.rs, all in crates/scx-num/src/fmath/, are derived
 from Rattle (https://github.com/anthropics/rattle, commit
 3237c1496bb7566637d2bacf51c67d8c984d4e56), licensed under the Apache License,
 Version 2.0. Its NOTICE reads:
@@ -67,6 +67,10 @@ Apache License, Version 2.0, with LLVM Exceptions. The notices of the first two:
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
 
+The steps of atanh in crates/scx-num/src/fmath/hyper_inverse.rs follow
+ln_of_quotient in the same log.rt of Rattle, at the same commit. The notices of
+Rattle, of Arm's optimized routines and of CORE-MATH above also hold for them.
+
 The last step of diagonal and the rounding test of hypot in
 crates/scx-num/src/fmath/root.rs are derived from Rattle
 (https://github.com/anthropics/rattle, commit
@@ -86,6 +90,32 @@ License, Version 2.0, with LLVM Exceptions. The other two have this license:
 
   Copyright (c) 2018, Arm Limited.
   Copyright (c) 2022-2026 Alexei Sibidanov.
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+Parts of cube_start and cube_root in crates/scx-num/src/fmath/root.rs, the fast
+path of cbrt, come through Fushimi (https://github.com/mattiasgronlund/fushimi,
+commit 2a14f1be, src/dyadic/root.rs) from src/binary64/cbrt/cbrt.c of CORE-MATH
+(https://core-math.gitlabpages.inria.fr/). The rounding test of cbrt is the one
+of hypot, from Rattle (see above). That CORE-MATH file has this license:
+
+  Copyright (c) 2021-2022 Alexei Sibidanov.
 
   Permission is hereby granted, free of charge, to any person obtaining a copy
   of this software and associated documentation files (the "Software"), to deal

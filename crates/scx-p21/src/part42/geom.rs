@@ -552,12 +552,74 @@ pub enum Solid {
         /// the whole turn is read, else the same.
         written: f64,
     },
+    /// `SWEPT_DISK_SOLID`: a disc, or a ring, moved along a curve that its centre is on and that it
+    /// is square to.
+    SweptDisk {
+        /// `directrix`, the curve (entity id).
+        directrix: u64,
+        /// `radius`.
+        radius: f64,
+        /// `inner_radius`, below the other, of a ring.
+        inner_radius: Option<f64>,
+        /// `start_param` and `end_param`, the one below the other: the parameters of the directrix
+        /// that the centre is moved between, as the file writes them. On a conic they are angles in
+        /// the unit of the file.
+        span: [f64; 2],
+    },
     /// `CSG_SOLID`: what the root of a tree is.
     Csg {
         /// `tree_root_expression` (entity id): a primitive, one of the above or one that is not
         /// read, or a `BOOLEAN_RESULT`.
         root: u64,
     },
+    /// `SOLID_REPLICA`: a copy of a solid, moved, turned, mirrored or scaled. It may be of another
+    /// copy.
+    Replica {
+        /// `parent_solid` (entity id).
+        parent: u64,
+        /// `transformation`.
+        transformation: Operator,
+    },
+    /// `HALF_SPACE_SOLID`: all that is on one side of a surface. No body by itself, only an operand;
+    /// but in a box, a `BOXED_HALF_SPACE`, it ends.
+    HalfSpace {
+        /// `base_surface` (entity id).
+        base: u64,
+        /// `agreement_flag`: whether the surface's normal points away from the half space.
+        agreement: bool,
+        /// `enclosure`, of a `BOXED_HALF_SPACE`.
+        enclosure: Option<BoxDomain>,
+    },
+    /// `BOOLEAN_RESULT`: what two operands (entity ids) give, each a solid of any kind, another
+    /// `BOOLEAN_RESULT` or a half space.
+    Boolean {
+        /// `operator`.
+        operator: SolidOperator,
+        /// `first_operand`.
+        first: u64,
+        /// `second_operand`.
+        second: u64,
+    },
+}
+
+/// `BOX_DOMAIN`: a box along the axes of the representation it stands in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxDomain {
+    /// `corner`: its least x, y and z.
+    pub corner: P3,
+    /// `xlength`, `ylength` and `zlength`.
+    pub size: P3,
+}
+
+/// The `boolean_operator` of a `BOOLEAN_RESULT`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SolidOperator {
+    /// `.UNION.`: what is in either operand.
+    Union,
+    /// `.INTERSECTION.`: what is in both.
+    Intersection,
+    /// `.DIFFERENCE.`: what is in the first and not in the second.
+    Difference,
 }
 
 /// What a solid is swept from (entity ids).

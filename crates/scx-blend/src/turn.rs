@@ -347,7 +347,7 @@ fn one_surface(body: &Brep, a: [FaceId; 2], b: [FaceId; 2]) -> Option<[usize; 2]
 
 /// Whether faces `f` and `g` are proved to lie on one surface: one record, or two cylinders
 /// no further apart over both faces than the approximation tolerance.
-fn on_one(body: &Brep, f: FaceId, g: FaceId) -> bool {
+pub(crate) fn on_one(body: &Brep, f: FaceId, g: FaceId) -> bool {
     let (Some(f), Some(g)) = (body.face(f), body.face(g)) else {
         return false;
     };

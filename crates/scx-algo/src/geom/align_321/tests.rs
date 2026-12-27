@@ -143,6 +143,36 @@ fn every_reversal_is_a_right_handed_frame_and_a_rigid_motion() {
     }
 }
 
+/// Points as far apart as the squares of doubles allow have the plane of the same points made
+/// smaller. Farther apart, the fit is refused: it gave an `Ok` with a wrong plane.
+#[test]
+fn a_plane_fit_is_right_or_refused_at_any_size() {
+    let shape = [
+        [0.9, -0.3, 0.2],
+        [-0.8, 0.7, -0.4],
+        [0.1, 0.9, 0.8],
+        [-0.6, -0.9, 0.5],
+        [0.4, 0.2, -0.9],
+    ];
+    let at = |size: f64| shape.map(|[x, y, z]| pt(x * size, y * size, z * size));
+    let want = fit_primary(&at(1.0), 1e-6).unwrap();
+    let (mut refused, mut size) = (0, 1e152);
+    for _ in 0..400 {
+        size *= 1.02;
+        match fit_primary(&at(size), 1e-6) {
+            Ok(fit) => {
+                assert!((fit.rms / size - want.rms).abs() < 1e-9, "{size}: {fit:?}");
+                assert!((fit.max / size - want.max).abs() < 1e-9, "{size}: {fit:?}");
+            }
+            Err(e) => {
+                assert_eq!(e, Align321Error::NotFinite, "{size}");
+                refused += 1;
+            }
+        }
+    }
+    assert!((1..400).contains(&refused), "{refused}");
+}
+
 /// `degenerate_and_hostile_inputs_are_rejected` and
 /// `solve_alignment_rejects_degenerate_inputs_with_refused_reason`.
 #[test]

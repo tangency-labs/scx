@@ -2658,7 +2658,7 @@ impl Work<'_, '_> {
 
     /// How edge `x` leaves its end `v`: its first and second derivatives there as a curve
     /// run out of `v`; `None` for a closed edge, one not at `v` or with no curve.
-    fn leaving(&self, x: EdgeId, v: VertexId) -> Option<[Vec3; 2]> {
+    pub(super) fn leaving(&self, x: EdgeId, v: VertexId) -> Option<[Vec3; 2]> {
         let edge = self.body.edge(x)?;
         let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
             return None;

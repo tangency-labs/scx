@@ -1,5 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! `sind`, `cosd` and `sincosd`: sine and cosine of an angle in degrees.
+//! `sind`, `cosd` and `sincosd`: sine and cosine of an angle in degrees. Their fast paths are in
+//! `wave`. `sind_rare`, `cosd_rare` and `sincosd_rare` here take the arguments that the fast paths
+//! leave. They are the whole functions from before the fast paths, and give the same results for
+//! every argument.
 //!
 //! The value is `sin(pi x / 180)` for the exact double `x`, correctly rounded (round to
 //! nearest, ties to even), so a DXF `ARC 0..90` ends exactly on its neighbour:
@@ -158,8 +161,11 @@ fn tiny_sin(quarters: u32, n: u32, r: f64, flip: bool) -> f64 {
     })
 }
 
-/// `sin(x pi/180)`.
-pub(super) fn sind(x: f64) -> f64 {
+/// `sin(x pi/180)`, where the rounding test of `wave::sind` fails, and for the arguments that it
+/// does not take.
+#[cold]
+#[inline(never)]
+pub(super) fn sind_rare(x: f64) -> f64 {
     if !x.is_finite() {
         return f64::NAN;
     }
@@ -171,8 +177,10 @@ pub(super) fn sind(x: f64) -> f64 {
     if x < 0.0 { -v } else { v }
 }
 
-/// `cos(x pi/180)`.
-pub(super) fn cosd(x: f64) -> f64 {
+/// `cos(x pi/180)`, like [`sind_rare`].
+#[cold]
+#[inline(never)]
+pub(super) fn cosd_rare(x: f64) -> f64 {
     if !x.is_finite() {
         return f64::NAN;
     }
@@ -180,8 +188,10 @@ pub(super) fn cosd(x: f64) -> f64 {
     quadrant(1, n, r)
 }
 
-/// `(sind(x), cosd(x))` over one reduction.
-pub(super) fn sincosd(x: f64) -> (f64, f64) {
+/// `(sin(x pi/180), cos(x pi/180))` over one reduction, like [`sind_rare`].
+#[cold]
+#[inline(never)]
+pub(super) fn sincosd_rare(x: f64) -> (f64, f64) {
     if !x.is_finite() {
         return (f64::NAN, f64::NAN);
     }
@@ -196,6 +206,7 @@ pub(super) fn sincosd(x: f64) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::super::fast_check::{count, log_uniform, uniform};
+    use super::super::wave::{cosd, sincosd, sind};
     use super::*;
     use crate::hash::Rng;
 
@@ -219,8 +230,11 @@ mod tests {
             );
             assert_eq!(sind(x).to_bits(), s, "sind({x:e})");
             assert_eq!(cosd(x).to_bits(), c, "cosd({x:e})");
-            let (a, b) = sincosd(x);
-            assert_eq!((a.to_bits(), b.to_bits()), (s, c), "sincosd({x:e})");
+            assert_eq!(sind_rare(x).to_bits(), s, "sind_rare({x:e})");
+            assert_eq!(cosd_rare(x).to_bits(), c, "cosd_rare({x:e})");
+            for (a, b) in [sincosd(x), sincosd_rare(x)] {
+                assert_eq!((a.to_bits(), b.to_bits()), (s, c), "sincosd({x:e})");
+            }
             n += 1;
         }
         assert!(n > 2000, "{n}");
@@ -334,7 +348,8 @@ mod tests {
     }
 
     /// The fast kernel, the double-double kernel and the multi-precision phase give the same
-    /// bits, on every kind of argument; the accurate phase alone against the dispatcher.
+    /// bits, on every kind of argument; the accurate phase alone against the dispatcher, and
+    /// against the functions with their fast paths.
     #[test]
     fn the_three_phases_agree() {
         let mut rng = Rng::new(0xDE63_EE50);
@@ -369,6 +384,16 @@ mod tests {
                     got.to_bits(),
                     want.to_bits(),
                     "x = {x:e}, quarters {quarters}"
+                );
+                let whole = if quarters == 0 {
+                    sind(x.abs())
+                } else {
+                    cosd(x)
+                };
+                assert_eq!(
+                    whole.to_bits(),
+                    want.to_bits(),
+                    "whole, x = {x:e}, quarters {quarters}"
                 );
                 let y = radians(r);
                 let cos_like = q & 1 == 1;

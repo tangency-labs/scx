@@ -161,9 +161,13 @@ fn request(body: &Brep, c: &Case) -> Vec<(FaceId, Surface)> {
 fn builds(body: &Brep, plain: &Brep, case: &Case, cx: &mut Cx<'_>) {
     let mut with = request(plain, case);
     assert_eq!(with.len(), 1 + case.depth.iter().flatten().count());
+    check(body, case, &mut with, cx);
+}
+
+fn check(body: &Brep, case: &Case, with: &mut [(FaceId, Surface)], cx: &mut Cx<'_>) {
     for _ in 0..2 {
         with.reverse();
-        let done = replace_faces(body, &with, cx).unwrap_or_else(|e| panic!("{case:?}: {e:?}"));
+        let done = replace_faces(body, with, cx).unwrap_or_else(|e| panic!("{case:?}: {e:?}"));
         let check = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
         assert!(
             check.is_clean() && check.class == scx_check::Class::Solid,
@@ -222,6 +226,141 @@ fn a_wall_may_touch_the_moved_round_at_one_end() {
                 builds(&plain, &plain, &Case { shape, by, depth }, cx);
             }
         }
+    }
+}
+
+/// The planes of `with` and the ends of `plain`, sheared by x += y * k + z * l.
+fn shear(with: &mut Vec<(FaceId, Surface)>, plain: &Brep, [y, z]: [f64; 2]) {
+    for f in plain.faces() {
+        if let Surface::Plane(p) = f.surface()
+            && p.frame().z().as_vec().x.abs() > 0.99
+        {
+            with.push((f.id(), f.surface().clone()));
+        }
+    }
+    // Plane points follow the shear, normals its inverse transpose.
+    for (_, surface) in with {
+        if let Surface::Plane(p) = surface {
+            let o = p.frame().origin();
+            let n = p.frame().z().as_vec();
+            let normal = n - (V::Y * y + V::Z * z) * n.x;
+            let origin = o + V::X * (o.y * y + o.z * z);
+            let axis = if normal.x.abs() > 0.9 { V::Y } else { V::X };
+            *surface = Surface::Plane(Plane::new(Frame::new(origin, normal, axis).unwrap()));
+        }
+    }
+}
+
+/// Shear the *result* along the axis by x += y * k + z * l. This
+/// leaves the cylinder and all standing side planes alone and preserves
+/// volume, so the same integral holds with both ends oblique.
+#[test]
+fn the_ends_may_lean_where_the_wall_touches_the_round() {
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    for shape in SHAPES {
+        let plain = body(shape, cx);
+        for [y, z] in [[0., -0.008], [0.02, -0.01], [0.01, 0.02]] {
+            for touch in [[0., 0.1], [0.5, 0.]] {
+                for other in [touch, [0.1, 0.1]] {
+                    let case = Case {
+                        shape,
+                        by: [0.1, 0.1],
+                        depth: [Some(touch), Some(other)],
+                    };
+                    let mut with = request(&plain, &case);
+                    shear(&mut with, &plain, [y, z]);
+                    check(&plain, &case, &mut with, cx);
+                }
+            }
+        }
+    }
+}
+
+/// A shaft with a flat, its ends leaned, and its wall then turned by a hair. The flat cuts the
+/// turned wall in two sections that rise by millions of millimetres a radian, so at the ends of
+/// the shaft their heights differ by a rounding far past what a height can be told to. That is
+/// no crossing: the body is the shaft's section times the ends' distance along the new axis.
+#[test]
+fn a_wall_nearly_along_its_axis_keeps_leaned_ends() {
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let (r, h, long) = (5., 3., 20.);
+    let half = 4.;
+    let flat = [Point2::new(-half, h), Point2::new(half, h)];
+    let outline = vec![
+        Segment::arc(Point2::new(0., 0.), flat[0], flat[1], Sense::Forward),
+        Segment::line(flat[1], flat[0]),
+    ];
+    let region = Region::new(outline, vec![], cx.doc.resolution()).unwrap();
+    let frame = Frame::new(P::new(-long / 2., 0., 0.), V::X, V::Y).unwrap();
+    let span = scx_make::Span::new(Length::from_mm(0.), Length::from_mm(long));
+    let plain = scx_make::extrude(&region, &frame, span, cx).unwrap().body;
+    let section = PI * r * r - (r * r * acos(h / r) - h * half);
+    for lean in [[0.02, 0.07], [-0.05, 0.01]] {
+        let normal = V::X - V::Y * lean[0] - V::Z * lean[1];
+        let ends: Vec<_> = (plain.faces())
+            .filter_map(|f| match f.surface() {
+                Surface::Plane(p) if p.frame().z().as_vec().x.abs() > 0.99 => {
+                    let (x, way) = (p.frame().origin().x, p.frame().z().as_vec().x.signum());
+                    let frame = Frame::new(P::new(x, 0., 0.), normal * way, V::Y).unwrap();
+                    Some((f.id(), Surface::Plane(Plane::new(frame))))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends.len(), 2);
+        let body = replace_faces(&plain, &ends, cx).unwrap().body;
+        let wall = (body.faces())
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        for by in [3e-8, 1e-7, 2e-7, 3e-7, 1e-6, 3e-6] {
+            for way in [V::Y, V::Y * -1., V::Y + V::Z * 0.3] {
+                let turn = Affine::rotation(P::ORIGIN, way, by).unwrap();
+                let axis = turn.apply_vec(V::X);
+                let with = [(wall.id(), wall.surface().transformed(&turn).unwrap().0)];
+                let done = replace_faces(&body, &with, cx)
+                    .unwrap_or_else(|e| panic!("{lean:?} {by} {way:?}: {e:?}"));
+                let check = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
+                assert!(check.is_clean(), "{lean:?} {by} {way:?}: {check:?}");
+                let (mut s, mut n) = (Scratch::new(), Budget::unlimited());
+                let acc = RelAccuracy::new(1e-11).unwrap();
+                let v = volume(&done.body, acc, &mut s, &mut n, &Stop::new())
+                    .unwrap()
+                    .value;
+                let want = section * long / normal.dot(axis);
+                // The flat stands off the leaned axis by its lean times the ends' own lean.
+                let near = 1e-6 + 2. * half * long * by * 0.5;
+                assert!(
+                    (v - want).abs() < near,
+                    "{lean:?} {by} {way:?}: {v} for {want}"
+                );
+            }
+        }
+    }
+}
+
+/// The wall cuts the round by a hair at the end where it nearly touches: the two cuts that meet
+/// there step past one another by less than the zone, and cross again further on. The loop is
+/// still held, as nowhere between do they lie further apart than that step.
+#[test]
+fn the_wall_may_cut_the_round_by_a_hair_at_a_leaned_end() {
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let plain = body(Shape::Block, cx);
+    let d = 0.1;
+    for hair in [1e-10, 1e-9, 1e-8, 3e-8, 1e-7] {
+        let case = Case {
+            shape: Shape::Block,
+            by: [d, d],
+            depth: [Some([d, d]), Some([hair, d])],
+        };
+        let mut with = request(&plain, &case);
+        shear(&mut with, &plain, [0.03, 0.]);
+        check(&plain, &case, &mut with, cx);
     }
 }
 

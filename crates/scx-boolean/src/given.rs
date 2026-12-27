@@ -64,7 +64,7 @@
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, MergeFaces};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Operand, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::Proofs;
@@ -77,7 +77,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, ParamAxis};
 use scx_surface::{OnSurface, SurfaceError, curve_on_surface, read_as, read_stated};
 
-use crate::boolean::{BooleanOp, Interference, NoItems, run};
+use crate::boolean::{BooleanOp, Interference, NoItems, marked_given, run};
 use crate::cells::Rule;
 use crate::contact::{Contact, On};
 use crate::error::{BooleanError, BooleanRefusal, BooleanUnsupported};
@@ -152,11 +152,25 @@ pub enum Fact {
         /// Operand 1's edge.
         b: EdgeId,
     },
+    /// The plane face `a` of operand 0 and the plane face `b` of operand 1 were left by one plane's cut,
+    /// the material on either side of it: how the caller made them, not where they are found to lie (row
+    /// PF10253: two runs of a sweep cut at one mitre). Two walls whose rims at that plane are edges of the
+    /// two faces meet only where the rims do, so stage 4 does not trace them, where it proves that they
+    /// climb from the plane and that the rims lie on it as far as the coordinates tell. The result owes
+    /// the rest ([`Owed::SharedCut`](scx_num::cert::Owed::SharedCut)). Of two faces that do not lie so,
+    /// nothing is read.
+    OneCut {
+        /// Operand 0's face.
+        a: FaceId,
+        /// Operand 1's face.
+        b: FaceId,
+    },
 }
 
 impl fmt::Display for Fact {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
+            Self::OneCut { a, b } => write!(f, "operand 0's {a} and operand 1's {b} by one cut"),
             Self::FaceOnFace { a, b } => {
                 write!(f, "operand 0's {a} on operand 1's {b}")
             }
@@ -240,9 +254,10 @@ impl Fact {
             Self::CrossesAlong { own: o, face, .. } => {
                 (o, face, crate::tangent_along::Contact::Crossing)
             }
-            Self::FaceOnFace { .. } | Self::EdgeOnFace { .. } | Self::SameEdge { .. } => {
-                return None;
-            }
+            Self::FaceOnFace { .. }
+            | Self::EdgeOnFace { .. }
+            | Self::SameEdge { .. }
+            | Self::OneCut { .. } => return None,
         };
         let (net, plane) = (own.face(own_face)?, other.face(face)?);
         let res = own.resolution();
@@ -318,6 +333,26 @@ impl FromIterator<Fact> for Incidences {
     }
 }
 
+/// [`boolean_with`](crate::boolean_with) with `facts` stated: [`boolean_given`] that merges the result's
+/// faces as `across` asks.
+///
+/// A union asked a part at a time, where an operand touches itself along a line, reads no fact: its steps'
+/// operands are not the caller's.
+///
+/// # Errors
+///
+/// As [`boolean_given`].
+pub fn boolean_given_with(
+    a: &Brep,
+    b: &Brep,
+    op: BooleanOp,
+    across: MergeFaces,
+    facts: &Incidences,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, BooleanError> {
+    marked_given(a, b, op, across, facts, cx).map_err(|f| f.error)
+}
+
 /// The Boolean `op` of `a` and `b` as [`boolean`](crate::boolean), with `facts` stated.
 ///
 /// True facts about faces ([`Fact::FaceOnFace`], [`Fact::EdgeOnFace`], [`Fact::TangentAlong`],
@@ -370,6 +405,8 @@ pub(crate) struct Given {
     tangent: Vec<TangentPair>,
     /// The edges stated one, `a`'s then `b`'s, each pair found so.
     same: Vec<[EdgeId; 2]>,
+    /// The plane faces stated left by one cut, `a`'s then `b`'s.
+    cuts: Vec<[FaceId; 2]>,
 }
 
 /// A face pair a stated [`Fact::TangentAlong`] covers: `a`'s face, `b`'s face, the side whose
@@ -383,6 +420,7 @@ impl Given {
         faces: Vec::new(),
         tangent: Vec::new(),
         same: Vec::new(),
+        cuts: Vec::new(),
     };
 
     /// `facts` read against `ops`.
@@ -415,6 +453,15 @@ impl Given {
                     return Err(false_fact(fact));
                 }
                 given.same.push([a, b]);
+            }
+            if let Fact::OneCut { a, b } = fact {
+                let flat = |f: Option<scx_brep::Face<'_>>| {
+                    f.is_some_and(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))
+                };
+                if !(flat(ops.a.face(a)) && flat(ops.b.face(b))) {
+                    return Err(false_fact(fact));
+                }
+                given.cuts.push([a, b]);
             }
             if let Fact::EdgeOnFace {
                 operand,
@@ -519,6 +566,11 @@ impl Given {
     }
 
     /// The face pairs the stated tangent contacts cover, for stage 4.
+    pub(crate) fn cuts(&self) -> Vec<[FaceId; 2]> {
+        self.cuts.clone()
+    }
+
+    /// The stated tangent contacts, for stage 4.
     pub(crate) fn tangent_pairs(&self) -> Vec<TangentPair> {
         self.tangent.clone()
     }
@@ -1041,7 +1093,7 @@ fn lies_on(
 impl scx_brep::Located for Fact {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::FaceOnFace { a, b } => [a.loci(), b.loci()].concat(),
+            Self::FaceOnFace { a, b } | Self::OneCut { a, b } => [a.loci(), b.loci()].concat(),
             Self::EdgeOnFace { edge, face, .. } => [edge.loci(), face.loci()].concat(),
             Self::TangentAlong {
                 edge, own, face, ..

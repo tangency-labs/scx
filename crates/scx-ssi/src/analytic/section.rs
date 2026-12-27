@@ -10,8 +10,10 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::collections::VecDeque;
 
 use scx_curve::Curve2;
+use scx_num::expansion::Expansion as Exact;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -20,7 +22,7 @@ use scx_surface::{Closed, Cone, Cylinder, Definition, Plane, Sphere, Surface, To
 use super::Contact::{Tangent, Transversal};
 use super::clip::{Axes, Clip, Part, Raw, Shape, Side, Tip, step_bounds};
 use super::extruded::parallel::beside;
-use super::{Intersection, extruded, nodal, swept};
+use super::{BallAtPlane, Intersection, extruded, nodal, swept};
 use crate::general::Branch;
 
 pub(super) mod hyperboloid;
@@ -265,7 +267,7 @@ pub(super) fn section(
                 }
             }),
         Surface::Sphere(k) => {
-            sphere(k, plane, p0, tol, &mut found);
+            sphere(k, plane, [tol, res.zone().mm()], &mut found);
             Some(())
         }
         Surface::Torus(k) => torus(k, &clip, n, p0, [tol, res.zone().mm()], &mut found),
@@ -1605,27 +1607,96 @@ fn holds_angle([lo, hi]: [f64; 2], at: f64) -> bool {
     at + ((lo - at) / TAU).ceil() * TAU <= hi
 }
 
-/// A sphere: a circle, a touch point or nothing.
-fn sphere(k: &Sphere, plane: &Plane, p0: Point3, tol: f64, found: &mut Found) {
+/// How the whole ball `k` stands to the whole plane: the one decision of the pair, which
+/// [`sphere`] draws and [`super::ball_at_plane`] gives to the callers. The plane's distance is an
+/// exact sum of products of the stored numbers, so neither moving both nor taking the plane's origin
+/// elsewhere in it changes the answer.
+///
+/// PF7694: a cap is one touch only where its depth, with its rounding, is proved under the
+/// `zone`, as a lens between two balls is ([`super::coaxial`]'s depth rule); at the zone, or
+/// where the enclosure straddles it, the two cross in their circle. Whether there is a cap at all,
+/// and whether a gap is over the tolerance, is told exactly.
+// perf: a few exact sums of some twenty products per ball and plane.
+pub(super) fn ball_at_plane(k: &Sphere, plane: &Plane, limits: [f64; 2]) -> BallAtPlane {
+    Stand::of(k, plane).told(limits)
+}
+
+/// A ball beside a plane, exactly: the plane's distance from the ball's centre along its normal is
+/// `far / sqrt(square)`, and `cap` is `(r^2 - distance^2) square`.
+struct Stand {
+    big: f64,
+    far: Exact,
+    square: Exact,
+    cap: Exact,
+}
+
+impl Stand {
+    fn of(k: &Sphere, plane: &Plane) -> Self {
+        let n = Exact::vector(plane.frame().z().as_vec());
+        let from = Exact::between(k.frame().origin(), plane.frame().origin());
+        let mut stand = Self {
+            big: k.radius().mm(),
+            far: Exact::dot(&from, &n),
+            square: Exact::dot(&n, &n),
+            cap: Exact::default(),
+        };
+        stand.cap = stand.within(&Exact::of(stand.big));
+        stand
+    }
+
+    /// `(r^2 - distance^2) square`: above 0 where the plane is nearer than `r`.
+    fn within(&self, r: &Exact) -> Exact {
+        r.mul(r).mul(&self.square).sub(&self.far.mul(&self.far))
+    }
+
+    /// The decision ([`ball_at_plane`]).
+    fn told(&self, [tol, zone]: [f64; 2]) -> BallAtPlane {
+        let along = self.far.enclosure() / self.square.enclosure().sqrt();
+        let depth = Ivl::from(self.big) - Ivl::new(along.mig(), along.mag());
+        if self.cap.sign() <= 0 {
+            let out = Exact::of(self.big).add(&Exact::of(tol));
+            return if self.within(&out).sign() < 0 {
+                BallAtPlane::Apart
+            } else {
+                BallAtPlane::Touch { depth }
+            };
+        }
+        if depth.hi < zone && depth.lo <= tol {
+            BallAtPlane::Touch { depth }
+        } else {
+            BallAtPlane::Crosses {
+                along,
+                radius: (self.cap.enclosure() / self.square.enclosure()).sqrt(),
+            }
+        }
+    }
+
+    /// The circle to draw: how far its middle stands from the ball's centre along the normal, and its
+    /// radius, each the exact number rounded, not the middle of its enclosure. A plane through the
+    /// centre gets the ball's own radius.
+    fn drawn(&self) -> [f64; 2] {
+        let one = Exact::of(1.0);
+        [
+            self.far.quotient(&one) / self.square.quotient(&one).sqrt(),
+            self.cap.quotient(&self.square).sqrt(),
+        ]
+    }
+}
+
+/// A sphere: a circle, a touch point or nothing ([`ball_at_plane`]).
+fn sphere(k: &Sphere, plane: &Plane, limits: [f64; 2], found: &mut Found) {
     let o = k.frame().origin();
-    let big = k.radius().mm();
     let fp = plane.frame();
     let n = *fp.z();
-    let d = n.dot(p0 - o);
-    let touch = o + n * (d.signum() * big);
-    if d.abs() > big {
-        if d.abs() - big <= tol {
-            found.touches.push(touch);
+    let stand = Stand::of(k, plane);
+    let [d, rho] = stand.drawn();
+    match stand.told(limits) {
+        BallAtPlane::Apart => {}
+        BallAtPlane::Touch { .. } => found.touches.push(o + n * (d.signum() * stand.big)),
+        BallAtPlane::Crosses { .. } => {
+            found.conic(o + n * d, *fp.x() * rho, *fp.y() * rho, true, Transversal);
         }
-        return;
     }
-    if big - d.abs() <= tol {
-        // A cap no deeper than the tolerance: one touch at its centre.
-        found.touches.push(touch);
-        return;
-    }
-    let rho = ((big - d.abs()) * (big + d.abs())).sqrt();
-    found.conic(o + n * d, *fp.x() * rho, *fp.y() * rho, true, Transversal);
 }
 
 /// A torus: circles across the axis, a touch on the tube's outside, meridians along it,

@@ -87,6 +87,7 @@ impl Run {
     pub(crate) fn other_way(&self) -> Option<Self> {
         let Self {
             pieces,
+            stops,
             faces,
             blend,
             spans,
@@ -151,6 +152,7 @@ impl Run {
         };
         Some(Self {
             pieces: pieces.clone(),
+            stops: *stops,
             joined: *joined,
             faces: swap(*faces),
             blend: blend.other_way(),

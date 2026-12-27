@@ -40,8 +40,9 @@ use scx_num::error::ErrorKind;
 use scx_p21::error::Counted;
 use scx_p21::error::{EntityCause, InvalidValue, Limit, Unsupported};
 use scx_p21::part42::geom::{
-    Associated, Axis1, Curve, CurveForm, KnotSpec, Logical, Placement, PreferredRep, Solid,
-    Surface, SurfaceCurveKind, SurfaceForm, Swept, Trim, TrimPreference, Vector,
+    Associated, Axis1, BoxDomain, Curve, CurveForm, KnotSpec, Logical, Placement, PreferredRep,
+    Solid, SolidOperator, Surface, SurfaceCurveKind, SurfaceForm, Swept, Trim, TrimPreference,
+    Vector,
 };
 use scx_p21::part42::read::{MAX_CTRL, MAX_DEGREE, MAX_GEOM_DEPTH, Reader};
 use scx_p21::units::Units;
@@ -2088,6 +2089,42 @@ fn solid_sweeps() {
 
 /// A solid no size makes is refused at itself, and one whose placement has a fault through it.
 #[test]
+fn solid_discs() {
+    let disc = |sizes: &str, units| solid(&format!("SWEPT_DISK_SOLID('',#7,{sizes})"), units);
+    for (sizes, inner_radius, span) in [
+        ("2.,1.,0.,50.", Some(25.4), [0.0, 50.0]),
+        ("2.,$,-90.,270.", None, [-90.0, 270.0]),
+    ] {
+        // What a parameter counts is of its curve: it stays as it is written.
+        let want = Solid::SweptDisk {
+            directrix: 7,
+            radius: 2.0 * 25.4,
+            inner_radius,
+            span,
+        };
+        assert_eq!(disc(sizes, INCH_DEG), Ok(want), "{sizes}");
+    }
+    for (sizes, why) in [
+        ("0.,$,0.,1.", InvalidValue::SolidSize),
+        ("-2.,$,0.,1.", InvalidValue::SolidSize),
+        ("2.,0.,0.,1.", InvalidValue::SolidSize),
+        ("2.,-1.,0.,1.", InvalidValue::SolidSize),
+        ("2.,2.,0.,1.", InvalidValue::SolidRing),
+        ("2.,3.,0.,1.", InvalidValue::SolidRing),
+        ("2.,1.,1.,1.", InvalidValue::SolidSpan),
+        ("2.,1.,1.,0.", InvalidValue::SolidSpan),
+    ] {
+        let want = P21Error::entity(9, EntityCause::Invalid(why));
+        assert_eq!(disc(sizes, MM), Err(want), "{sizes}");
+    }
+    for sizes in ["$,1.,0.,1.", "2.,1.,$,1.", "2.,1.,0.,$", "2.,1.,0."] {
+        assert_eq!(disc(sizes, MM).unwrap_err().name(), "bad_param", "{sizes}");
+    }
+}
+
+/// A size that is none and an entity that is no solid are refused by name, at the solid; a wrong
+/// placement at itself.
+#[test]
 fn solid_refusals_say_why() {
     let invalid = |why| P21Error::entity(9, EntityCause::Invalid(why));
     for (record, why) in [
@@ -2119,8 +2156,8 @@ fn solid_refusals_say_why() {
         assert_eq!(solid(record, MM).unwrap_err(), invalid(why), "{record}");
     }
     assert_eq!(
-        solid("SOLID_REPLICA('',#9,#4)", MM).unwrap_err(),
-        unsupported(9, "SOLID_REPLICA")
+        solid("ELLIPSOID('',#4,1.,2.,3.)", MM).unwrap_err(),
+        unsupported(9, "ELLIPSOID")
     );
     let wrong = |id, found: &str| {
         let why = EntityCause::WrongType {
@@ -2159,4 +2196,96 @@ fn solid_trees() {
     let none = solid("CSG_SOLID('',#10)", MM).unwrap_err();
     let missing = P21Error::entity(10, EntityCause::Missing);
     assert_eq!(none, within(&[9], missing));
+}
+
+/// A copy has the operator in millimetres, and is of any solid, read or not, but of no operand that
+/// is none.
+#[test]
+fn solid_copies() {
+    let of = |parent: &str| {
+        let operator = "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#1,2.,$)";
+        format!("SOLID_REPLICA('',#10,#11);\n#10={parent};\n#11={operator}")
+    };
+    for parent in ["BLOCK()", "ELLIPSOID()", "SOLID_REPLICA('',#10,#10)"] {
+        let Ok(Solid::Replica {
+            parent: 10,
+            transformation: by,
+        }) = solid(&of(parent), INCH_DEG)
+        else {
+            panic!("{parent}");
+        };
+        assert_eq!(by.origin, [25.4, 2.0 * 25.4, 3.0 * 25.4]);
+        assert_eq!((by.scale, by.axis1, by.axis3), (Some(2.0), None, None));
+    }
+    for parent in ["HALF_SPACE_SOLID", "BOXED_HALF_SPACE", "BOOLEAN_RESULT"] {
+        let why = EntityCause::WrongType {
+            expected: "a solid",
+            found: parent.into(),
+        };
+        let got = solid(&of(&format!("{parent}()")), MM).unwrap_err();
+        assert_eq!(got, within(&[9], P21Error::entity(10, why)));
+    }
+}
+
+/// A half space has its surface by its id, the flag, and the box of one that has an end, in
+/// millimetres.
+#[test]
+fn solid_half_spaces() {
+    for (flag, agreement) in [("T", true), ("F", false)] {
+        let mut want = Solid::HalfSpace {
+            base: 10,
+            agreement,
+            enclosure: None,
+        };
+        let got = solid(&format!("HALF_SPACE_SOLID('',#10,.{flag}.)"), INCH_DEG);
+        assert_eq!(got, Ok(want));
+        if let Solid::HalfSpace { enclosure, .. } = &mut want {
+            *enclosure = Some(BoxDomain {
+                corner: [25.4, 2.0 * 25.4, 3.0 * 25.4],
+                size: [25.4, 4.0 * 25.4, 5.0 * 25.4],
+            });
+        }
+        let boxed = format!("BOXED_HALF_SPACE('',#10,.{flag}.,#11);\n#11=BOX_DOMAIN(#1,1.,4.,5.)");
+        assert_eq!(solid(&boxed, INCH_DEG), Ok(want));
+    }
+    let boxed = |of: &str| {
+        let text = format!("BOXED_HALF_SPACE('',#10,.T.,#11);\n#11={of}");
+        solid(&text, MM).unwrap_err()
+    };
+    let size = P21Error::entity(11, EntityCause::Invalid(InvalidValue::SolidSize));
+    assert_eq!(boxed("BOX_DOMAIN(#1,1.,0.,5.)"), within(&[9], size));
+    let why = EntityCause::WrongType {
+        expected: "BOX_DOMAIN",
+        found: "BLOCK".into(),
+    };
+    assert_eq!(boxed("BLOCK()"), within(&[9], P21Error::entity(11, why)));
+}
+
+/// An operation is read alone: what it is done on may not even be in the file.
+#[test]
+fn solid_operations() {
+    for (written, operator) in [
+        ("UNION", SolidOperator::Union),
+        ("INTERSECTION", SolidOperator::Intersection),
+        ("DIFFERENCE", SolidOperator::Difference),
+    ] {
+        let got = solid(&format!("BOOLEAN_RESULT('',.{written}.,#10,#9)"), MM);
+        let (first, second) = (10, 9);
+        let want = Solid::Boolean {
+            operator,
+            first,
+            second,
+        };
+        assert_eq!(got, Ok(want));
+    }
+    for (attributes, index, expected) in [
+        ("'',.XOR.,#1,#2", 1, "UNION, INTERSECTION or DIFFERENCE"),
+        ("'',$,#1,#2", 1, "UNION, INTERSECTION or DIFFERENCE"),
+        ("'',.UNION.,$,#2", 2, "an entity reference"),
+        ("'',.UNION.,#1", 3, "an entity reference"),
+    ] {
+        let got = solid(&format!("BOOLEAN_RESULT({attributes})"), MM);
+        let why = EntityCause::BadParam { index, expected };
+        assert_eq!(got.unwrap_err(), P21Error::entity(9, why), "{attributes}");
+    }
 }

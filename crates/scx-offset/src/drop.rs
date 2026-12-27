@@ -52,7 +52,7 @@ use scx_bodyq::{BodyqError, ConvexAlong, Tangency, convex_along, tangent_all_alo
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, RegionId, UseGeom};
 use scx_local::TANGENT_ANGLE;
-use scx_local::blend::{Recognised, identify, stored_supports};
+use scx_local::blend::{Recognised, stored_supports};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
@@ -477,7 +477,8 @@ pub(crate) fn dropped(
 ///
 /// # Errors
 ///
-/// [`OffsetError::Local`] from the fillet reading.
+/// [`OffsetError::Local`] from the fillet reading; [`OffsetError::Exhausted`] where that ran out of
+/// work.
 fn riding(
     body: &Brep,
     dropped: &BTreeSet<FaceId>,
@@ -499,7 +500,7 @@ fn riding(
         if read.contains(&f) {
             continue;
         }
-        let Recognised::Found(chain) = identify(body, f, cx).map_err(OffsetError::Local)? else {
+        let Recognised::Found(chain) = crate::blends::identified(body, f, cx)? else {
             continue;
         };
         let faces: BTreeSet<FaceId> = chain.faces().iter().copied().collect();
@@ -973,6 +974,60 @@ mod tests {
 
     fn faces_of(b: &Brep, e: EdgeId) -> BTreeSet<FaceId> {
         b.edge(e).unwrap().fins().map(|n| n.face).collect()
+    }
+
+    /// Row `PF10409`: a block's uprights rounded 4 and then its top rim 2, both thinner than a wall
+    /// of 6 (the pin's #35793): the rim rides on the uprights and comes off first. On eight units of
+    /// work it is not read, which is `Exhausted` and never "no order".
+    #[test]
+    fn an_order_not_read_on_a_short_budget_is_not_none() {
+        let mm = Length::from_mm;
+        let round = |b: &Brep, r: f64, keep: &dyn Fn(Point3) -> bool| {
+            let edges = b
+                .edges()
+                .filter(|e| e.middle().is_some_and(keep))
+                .map(scx_brep::Edge::id)
+                .collect();
+            let ask = BlendAsk {
+                edges,
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            with_cx(|cx| blend(b, &[ask], cx)).unwrap().done.body
+        };
+        let size = [mm(60.0), mm(40.0), mm(25.0)];
+        let block = with_cx(|cx| scx_make::block(&at([0.0; 3]), size, cx)).unwrap();
+        let b = round(&block.body, 4.0, &|m| (m.z - 12.5).abs() < 1e-9);
+        let b = round(&b, 2.0, &|m| (m.z - 25.0).abs() < 1e-9);
+        // all but the bottom, which is open
+        let asks: Vec<(FaceId, Length)> = b
+            .faces()
+            .filter(|f| f.bounding_box().is_some_and(|x| x.max().z > 1.0))
+            .map(|f| (f.id(), mm(-6.0)))
+            .collect();
+        let dropped = with_cx(|cx| super::collapsing(&b, &asks, cx)).unwrap();
+        let rim: BTreeSet<FaceId> = dropped
+            .iter()
+            .copied()
+            .filter(|&f| {
+                let over = b.face(f).unwrap().bounding_box().unwrap();
+                over.min().z > 22.0
+            })
+            .collect();
+        assert_eq!((dropped.len(), rim.len()), (12, 8));
+        let read = |limit: u64| {
+            let doc = Document::default();
+            let settings = Settings::new().with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            super::riding(&b, &dropped, cx)
+        };
+        for short in [1, 8] {
+            assert_eq!(read(short), Err(OffsetError::Exhausted), "{short}");
+        }
+        for enough in [16, 1_000_000] {
+            assert_eq!(read(enough), Ok(rim.clone()), "{enough}");
+        }
     }
 
     /// A chamfer's foot on its support is a crease, not a tangent edge, so the drop does not

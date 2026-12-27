@@ -1311,7 +1311,7 @@ fn lists_that_many_records_share_are_not_gone_through_for_each() {
 }
 
 /// Many tolerances on one zone and one datum system, as a drawing has them, each have their
-/// entries: here a projection from a feature the file does not have, which no record holds.
+/// entries: here an offset that is no length. Its projection is still held.
 #[test]
 fn many_records_on_what_a_drawing_shares_have_each_loss() {
     let ids: Vec<u64> = (1000..3000).collect();
@@ -1323,7 +1323,7 @@ fn many_records_on_what_a_drawing_shares_have_each_loss() {
     let got = changed(
         "(#43),#44",
         &format!("(#43,{}),#44", refs.join(",")),
-        &format!("{more}#60=PROJECTED_ZONE_DEFINITION_WITH_OFFSET(#45,(),#22,#6,#7);"),
+        &format!("{more}#60=PROJECTED_ZONE_DEFINITION_WITH_OFFSET(#45,(),#22,#6,$);"),
     );
     let offset = || Loss::Entity("PROJECTED_ZONE_DEFINITION_WITH_OFFSET".into());
     let entities = std::iter::once(43).chain(ids);
@@ -1331,15 +1331,10 @@ fn many_records_on_what_a_drawing_shares_have_each_loss() {
     assert_eq!(got.partial, want);
 }
 
-/// A projected zone with an offset is one projected zone of the record, with its length, and one
-/// entry for the offset, whether the definition is a complex instance (each record with its own
-/// attributes) or a simple one.
+/// A projected zone with an offset is one projection with two independent lengths, whether
+/// its definition is a complex instance or a simple one.
 #[test]
 fn a_projected_zone_with_an_offset_is_one_projected_zone() {
-    let want = [lost(
-        43,
-        Loss::Entity("PROJECTED_ZONE_DEFINITION_WITH_OFFSET".into()),
-    )];
     for more in [
         "#60=(PROJECTED_ZONE_DEFINITION(#22,#6)PROJECTED_ZONE_DEFINITION_WITH_OFFSET(#7)\
 TOLERANCE_ZONE_DEFINITION(#45,()));",
@@ -1347,11 +1342,12 @@ TOLERANCE_ZONE_DEFINITION(#45,()));",
     ] {
         let got = changed("", "", more);
         assert_eq!(got.skipped, vec![], "{more}");
-        assert_eq!(got.partial, want, "{more}");
+        assert_eq!(got.partial, vec![], "{more}");
         let [projected] = &got.parts[0].pmi.tolerances[0].projected[..] else {
             panic!("{more}")
         };
         assert_eq!(projected.length_mm, 25.0);
+        assert_eq!(projected.offset_mm, Some(12.0));
         assert_eq!(projected.from, [FileItem::Face(12)]);
     }
 }

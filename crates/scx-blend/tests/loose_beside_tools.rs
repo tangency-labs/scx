@@ -8,6 +8,9 @@
 //! One body to a route: the crease trim past a cylinder wall's far edge, a round into a wall, a round
 //! run over a bore, and the fill of an apex under an earlier round. The crease trim beside a bevel is
 //! in `narrow_end_round.rs`.
+//!
+//! Row `PF9998`: one that stands nowhere near and is on nets stays on them. The routes' Booleans wrote
+//! it as the cylinder it is, and the blend was refused for it.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -116,8 +119,16 @@ fn blended(
     (ask, size): (Ask, f64),
     proofs: Proofs,
 ) -> Result<Done<NoItems>, InsertError> {
+    blended_under(b, picks, (ask, size), Settings::new().with_proofs(proofs))
+}
+
+fn blended_under(
+    b: &Brep,
+    picks: &[[f64; 3]],
+    (ask, size): (Ask, f64),
+    settings: Settings,
+) -> Result<Done<NoItems>, InsertError> {
     let doc = Document::default();
-    let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let edges = picks.iter().map(|p| edge_at(b, *p)).collect();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -198,5 +209,61 @@ fn a_cube_where_a_blend_cuts_is_kept_and_one_where_it_fills_is_refused() {
             }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_rod_far_from_a_blend_keeps_its_nets_and_its_history() {
+    let mut wrong = Vec::new();
+    let mut built = 0;
+    for route in [hollow_side(), plate_and_wall(), bored_foot(), apex()] {
+        let rod = cylinder([200.0, 0.0, 0.0], [0.0, 0.0, 1.0], 3.0, 9.0);
+        let net = |b: &Brep| nurbs_twin(b, &[]).unwrap().body;
+        let (part, body) = (net(&route.part), net(&union(&route.part, &rod)));
+        let far: Vec<Face<'_>> = (body.faces())
+            .filter(|f| f.bounding_box().unwrap().min().x > 150.0)
+            .collect();
+        assert_eq!(far.len(), 3, "{}", route.name);
+        for &ask in &route.asks {
+            for (proofs, off) in [
+                (Proofs::Sample, false),
+                (Proofs::Sample, true),
+                (Proofs::Prove, false),
+                (Proofs::Prove, true),
+            ] {
+                let what = format!("{}, {}, {proofs:?}, promotion off {off}", route.name, ask.1);
+                let under = || {
+                    Settings::new()
+                        .with_proofs(proofs)
+                        .with_geometry_promotion_disabled(off)
+                };
+                let alone = blended_under(&part, &route.picks, ask, under());
+                let made = blended_under(&body, &route.picks, ask, under());
+                let (alone, made) = match (alone, made) {
+                    (Ok(alone), Ok(made)) => (alone, made),
+                    (Err(a), Err(b)) if a.to_string() == b.to_string() => continue,
+                    (a, b) => {
+                        let said = [a, b].map(|m| m.err().map(|e| e.to_string()));
+                        wrong.push(format!("{what}: alone and with the rod {said:?}"));
+                        continue;
+                    }
+                };
+                built += 1;
+                sound(&what, &made.body);
+                let took = [vol(&part) - vol(&alone.body), vol(&body) - vol(&made.body)];
+                if (took[0] - took[1]).abs() > 1e-6 {
+                    wrong.push(format!("{what}: took {} for {}", took[1], took[0]));
+                }
+                for f in &far {
+                    let same = (made.body.face(f.id())).is_some_and(|g| f.same_content(g));
+                    let told = &made.changes.faces;
+                    if !same || told.kept(f.id()) != [f.id()] || told.touch(f.id()).is_some() {
+                        wrong.push(format!("{what}: {:?} of the rod is changed", f.id()));
+                    }
+                }
+            }
+        }
+    }
+    assert!(built > 0);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

@@ -98,8 +98,10 @@ fn cusps_healed(mut b: Built, cx: &mut Cx<'_>) -> Built {
     b
 }
 
-/// Commit the same lineage to the repair report and the file-to-body maps.
+/// Commit the same lineage to the repair report and the file-to-body maps. The healed body is no
+/// longer known to be of the sizes the file gave it by.
 fn remap(b: &mut Built, after: &Brep, changes: &Changes, stage: RepairStage) {
+    b.source_solid = None;
     b.faces = follow(&changes.faces, &b.faces, |_, _, _| {});
     b.edges = follow(
         &changes.edges,
@@ -302,6 +304,18 @@ mod tests {
         read.built.into_iter().next().unwrap()
     }
 
+    /// `b` as if its file gave it by a ball: no solid by construction is known to need a heal.
+    fn with_source(mut b: Built) -> Built {
+        b.source_solid = Some(Box::new(crate::SourceSolid {
+            entity: b.entity,
+            solid: scx_p21::part42::geom::Solid::Sphere {
+                radius: 1.0,
+                centre: [0.0; 3],
+            },
+        }));
+        b
+    }
+
     /// PF2127: the compressed sheet written and read back imports clean, and its shape tests
     /// pass too, as in the pin (`heal_curve_cusps_keeps_smooth_compressed_domain_curve_and_trim`:
     /// 0 failures): its edge passes test 14 (row PF4510) and its trim the sharp test (row
@@ -321,7 +335,9 @@ mod tests {
         let shapes = scx_check::shapes(&b.body, &[], &mut cx).unwrap();
         assert!(shapes.is_clean(), "{shapes:?}");
         let edges = b.edges.len();
+        let b = with_source(b);
         let h = cusps_healed(b, &mut cx);
+        assert!(h.source_solid.is_some());
         assert!(
             h.notes
                 .iter()
@@ -355,7 +371,8 @@ mod tests {
                 EdgeShape::Collapsed => None,
             })
             .collect();
-        let h = cusps_healed(b, &mut cx);
+        let h = cusps_healed(with_source(b), &mut cx);
+        assert!(h.source_solid.is_none());
         let note = h
             .notes
             .iter()

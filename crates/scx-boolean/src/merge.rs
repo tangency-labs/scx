@@ -169,11 +169,11 @@ fn number(i: usize) -> Operand {
 ///   while operand `k` is merged names operand `k` for its entities, and operand 0 for
 ///   the merge of the operands before it (operand 0 itself when `k` is 1).
 pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, BooleanError> {
-    merge_for(operands, None, cx)
+    merge_for(operands, None, &Incidences::NONE, cx)
 }
 
 /// [`merge`], its last stages asked with the solid cells of the one selection to follow
-/// (`pinch`), where the merge is of two operands: stage 4 then opens a wall that selection
+/// (`pinch`) and with `facts` stated, where the merge is of two operands: stage 4 then opens a wall that selection
 /// pinches at a tangent contact ([`crate::mouth`], PF2786) without the stages run twice.
 ///
 /// # Errors
@@ -182,14 +182,16 @@ pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, B
 pub(crate) fn merge_for<'a>(
     operands: &[&'a Brep],
     pinch: Option<crate::mouth::Pinch>,
+    facts: &Incidences,
     cx: &mut Cx<'_>,
 ) -> Result<Merged<'a>, BooleanError> {
-    cx.own_budget(|budget, cx| merge_on(operands, pinch, budget, cx))
+    cx.own_budget(|budget, cx| merge_on(operands, pinch, facts, budget, cx))
 }
 
 fn merge_on<'a>(
     operands: &[&'a Brep],
     pinch: Option<crate::mouth::Pinch>,
+    facts: &Incidences,
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Merged<'a>, BooleanError> {
@@ -310,11 +312,14 @@ fn merge_on<'a>(
         a: left.get(),
         b: tool.get(),
     };
+    // stated of two operands as they are, and of no fold's
+    let none = Incidences::NONE;
+    let facts = if count == 2 { facts } else { &none };
     let asked = pinch.filter(|_| cells.is_none());
     let mut sampling = Sampling::new(cx.settings.proofs).promoting(cx.promotes());
     let (met, _) = meet_sampling(
         ops,
-        &Incidences::NONE,
+        facts,
         asked,
         doc,
         cx.settings.proofs,
@@ -606,7 +611,13 @@ impl Fold<'_> {
         let taken: Vec<_> = (self.sampled.iter().map(|t| (t, false)))
             .chain(meet.sampled.iter().map(|t| (t, true)))
             .collect();
-        crate::boolean::record_sampled(&mut body, &mut warnings, &taken, &built.origins, cx);
+        crate::boolean::record_sampled(
+            &mut body,
+            &mut warnings,
+            &taken,
+            (&built.origins, &built.bystanders),
+            cx,
+        );
         Ok((
             Done::new(
                 body,

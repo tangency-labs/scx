@@ -2026,7 +2026,9 @@ fn a_continued_net_keeps_what_its_uses_reach_on_every_side() {
     };
     let kept = |a: [f64; 2], b: [f64; 2]| {
         let uses = [along(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))];
-        let kept = super::continued_to_uses(&uses, &own).unwrap();
+        let kept = super::continued_to_uses(&uses, &own, &mut Budget::unlimited())
+            .unwrap()
+            .unwrap();
         let Surface::Nurbs(n) = &kept else { panic!() };
         // the same points where the net already was
         for uv in [[0.0, 0.0], [1.3, 0.4], [3.0, 1.0]] {
@@ -2050,6 +2052,80 @@ fn a_continued_net_keeps_what_its_uses_reach_on_every_side() {
         kept([-1e-10, 0.0], [3.0 + 1e-10, 1.0]),
         [0.0, 0.0, 3.0, 1.0]
     );
+}
+
+/// A strip of a net's continuation the check would take for a pole goes on until it takes it for none, and no
+/// further: measured on the strip itself, not by the net's length over its range. In a net of 1 mm over the
+/// first millionth of its range and 1 mm over the rest, a use 1e-7 past the first end asks for 0.1 mm and
+/// gets that; past the last one the same asks for 1e-7 mm, and gets some millionths of a millimetre. So too
+/// with a weight of 4 at one end, and on either axis.
+#[test]
+fn a_sliver_of_a_continued_net_grows_by_its_own_width() {
+    for swapped in [false, true] {
+        for weights in [None, Some([1.0, 1.0, 4.0]), Some([4.0, 1.0, 1.0])] {
+            let along = KnotVector::new(1, vec![0.0, 0.0, 1e-6, 1.0, 1.0]).unwrap();
+            let across = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+            let at = |i: usize, j: usize| [[0.0, 1.0, 2.0][i], [0.0, 2.5, 5.0][j], 0.0];
+            let mut points = Vec::new();
+            let mut of = Vec::new();
+            let w = weights.unwrap_or([1.0; 3]);
+            let (rows, cols) = (3, 3);
+            for a in 0..rows {
+                for b in 0..cols {
+                    let (i, j) = if swapped { (b, a) } else { (a, b) };
+                    points.push(at(i, j));
+                    of.push(w[i]);
+                }
+            }
+            let (u, v) = if swapped {
+                (across, along)
+            } else {
+                (along, across)
+            };
+            let net = Net::new(rows, cols, points).unwrap();
+            let of = weights.map(|_| Net::new(rows, cols, of).unwrap());
+            let n = NurbsSurface::new(u, v, net, of).unwrap();
+            let own = Surface::Nurbs(Arc::new(n));
+            let uv = |t: f64, s: f64| {
+                if swapped {
+                    Point2::new(s, t)
+                } else {
+                    Point2::new(t, s)
+                }
+            };
+            for (from, to, end, least, most) in [
+                (-1e-7, 1.0, 0.0, 0.02, 0.5),
+                (0.0, 1.0 + 1e-7, 1.0, 1e-6, 2e-5),
+            ] {
+                let line = scx_curve::Line2::through(uv(from, 0.5), uv(to, 0.5)).unwrap();
+                let geom = UseGeom::Pcurve {
+                    curve: Curve2::Line(line),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                };
+                let used = EdgeUse::new(EdgeId::from_raw(0), Sense::Forward, geom);
+                let uses = [LoopRecord::new(vec![used])];
+                let kept = super::continued_to_uses(&uses, &own, &mut Budget::unlimited());
+                let Some(Surface::Nurbs(k)) = kept.unwrap() else {
+                    panic!()
+                };
+                assert!(scx_surface::internal_pole_of(&k).is_none());
+                let d = k.domain();
+                let far = match (swapped, end > 0.5) {
+                    (false, false) => d.min().x,
+                    (false, true) => d.max().x,
+                    (true, false) => d.min().y,
+                    (true, true) => d.max().y,
+                };
+                let grew = Surface::Nurbs(k)
+                    .point(uv(far, 0.5))
+                    .distance(own.point(uv(end, 0.5)));
+                assert!(
+                    grew >= least && grew <= most,
+                    "{swapped} {weights:?} at {end}: {grew}"
+                );
+            }
+        }
+    }
 }
 
 /// A wall up `z` from 0 to 10 over the circle of radius 2 about `(5, 0)`, a net that repeats

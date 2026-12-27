@@ -561,11 +561,20 @@ fn put_back(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let PutBack { on, cuts, may_go } = back;
-    let blended = cx.metered(budget, |cx| blend_placed(&on.body, &on.asks, opts, cx))?;
+    let blended = cx.metered(budget, |cx| {
+        blend_placed(
+            &on.body,
+            &on.asks,
+            opts,
+            crate::plan::Earlier::default(),
+            cx,
+        )
+    })?;
     let Blended {
         done,
         made,
         corners,
+        ends: _,
     } = drawn_back(blended, on.face, (&cuts, may_go), budget, cx)?;
     let corners = crate::made_corner::traced(corners, &on.changes);
     let changes = on.changes.then(done.changes, &done.body, |o| o);
@@ -593,6 +602,7 @@ fn drawn_back(
         done,
         made,
         corners,
+        ends: _,
     } = blended;
     let became: Vec<FaceId> = match done.changes.faces.split_of(face) {
         Some(s) => s.pieces.clone(),
@@ -642,7 +652,7 @@ fn drawn_back(
 }
 
 /// Whether `body` no longer has the face, edge or vertex `entity`.
-fn gone(body: &Brep, entity: Entity) -> bool {
+pub(crate) fn gone(body: &Brep, entity: Entity) -> bool {
     match entity {
         Entity::Face(f) => body.face(f).is_none(),
         Entity::Edge(e) => body.edge(e).is_none(),

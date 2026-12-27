@@ -21,6 +21,7 @@ use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
+use scx_surface::{Plane, Surface};
 
 use crate::sc::b5::{chamfer_ask, round_ask};
 use crate::sc::{
@@ -374,11 +375,16 @@ fn turned(x: f64, y: f64, profile: &[[f64; 2]]) -> Brep {
     )
 }
 
-/// The piece between two bites whose radius falls by `tan q` a millimetre down from 10 at the top.
-fn tapered(of: &Brep, q: f64) -> Brep {
+/// Two bites whose radius falls by `tan q` a millimetre down from 10 at the top.
+fn tapers(q: f64) -> [Brep; 2] {
     let r = |z: f64| 10.0 - fmath::tan(q.to_radians()) * (20.0 - z);
     let profile = [[0.0, -1.0], [r(-1.0), -1.0], [r(21.0), 21.0], [0.0, 21.0]];
-    between(of, &[9.5, -9.5].map(|y| turned(45.0, y, &profile)))
+    [9.5, -9.5].map(|y| turned(45.0, y, &profile))
+}
+
+/// The piece between the two [`tapers`].
+fn tapered(of: &Brep, q: f64) -> Brep {
+    between(of, &tapers(q))
 }
 
 /// The piece between two bites of radius 10 whose axes, `(45, +-9.5)` at the top, lean `q` apart
@@ -497,6 +503,150 @@ fn a_neck_behind_the_blend_leaves_the_top_to_it() {
     );
 }
 
+/// The neck opens within the blend, which runs on over it and out at the part's far end, `x = 44`: the two
+/// bites part 1.37 (tapers) and 3.14 (slanted bores) below the top, and the chamfer of 10 is over
+/// that end down to a depth of 4 (row PF9130). The round of 10 passes over the necks, 0.03 above the
+/// tapers'. The volumes are integrals over `x` and `y` of the depth the blend takes of each
+/// upright line, to 1e-9.
+#[test]
+fn a_blend_over_a_neck_runs_out_at_the_far_end() {
+    let (round, chamfer) = (round_ask as Ask, chamfer_ask as Ask);
+    takes_the_top(
+        "tapers 20 out, over the end",
+        &tapered(&disc(), 20.0),
+        &[
+            (chamfer, 10.0, 119.130_976_460),
+            (round, 10.0, 44.006_765_442),
+        ],
+    );
+    takes_the_top(
+        "slanted bores 20 out, over the end",
+        &drilled(&disc(), 20.0),
+        &[
+            (chamfer, 10.0, 69.921_559_656),
+            (round, 10.0, 24.010_542_702),
+        ],
+    );
+}
+
+/// The far end written as two faces of its plane, parted at `z = 17` within the blend, is the end still.
+#[test]
+fn a_far_end_in_two_faces_of_one_plane_is_run_over() {
+    let whole = tapered(&disc(), 20.0);
+    let at_the_end =
+        |f: &scx_brep::Face<'_>| f.uses().all(|u| (u.start().point().x - 44.0).abs() < 1e-6);
+    let end = whole.faces().find(at_the_end).unwrap().id();
+    let level = Surface::Plane(Plane::new(frame(
+        [0.0, 0.0, 17.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+    )));
+    let split = with_proofs(Proofs::Prove, |cx| {
+        scx_boolean::split_faces(&whole, &[end], &[scx_boolean::Tool::Surface(&level)], cx)
+    })
+    .unwrap()
+    .body;
+    assert_eq!(split.faces().len(), whole.faces().len() + 1);
+    // the top and the end's upper face go, and the blend comes
+    let faces = [whole.faces().len(), 1];
+    let ask = (chamfer_ask as Ask, 10.0);
+    takes("split end", &split, &RIM, ask, 119.130_976_460, faces);
+}
+
+/// A tab on the far end `x = 44` that narrows to its tip at `x = 42`, about the height `z`: between the
+/// upright planes over `plan` (y at the tip and at 44.5, on each side) and two that lean.
+fn tab(plan: [[f64; 2]; 2], z: f64) -> Brep {
+    let [[a, b], [c, d]] = plan;
+    let upright = extrude_in(
+        &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        polygon(&[[42.0, a], [44.5, b], [44.5, d], [42.0, c]]),
+        vec![],
+        15.0,
+        21.0,
+    );
+    let across = extrude_in(
+        &frame([0.0, 0.0, z], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+        polygon(&[[41.0, -0.02], [45.0, -0.34], [45.0, 0.34], [41.0, 0.02]]),
+        vec![],
+        -4.0,
+        4.0,
+    );
+    common(&upright, &across)
+}
+
+/// What stands on the far end within the blend's reach is no part of the column: with a tab there the
+/// chamfer is not taken this way, and no tab is cut off. The chamfer is over `z = 60 - x`, so it takes a
+/// tab's whole foot at `x = 44` and leaves its tip at `x = 42`. The four sides of a tab that narrows face
+/// away from the picked edge as the far end does. One stands in the middle of the end, and one at its
+/// outline, flush with a bite's wall.
+#[test]
+fn a_tab_on_the_far_end_is_never_cut_off() {
+    let end = tapered(&disc(), 20.0);
+    let middle = |z: f64| tab([[-0.1, -0.3], [0.1, 0.3]], z);
+    let longer = common(
+        &tapers(20.0).iter().fold(disc(), |b, t| cut(&b, t)),
+        &block([41.0, -9.0, -1.0], [40.0, 18.0, 22.0]),
+    );
+    let beside = common(&longer, &tab([[0.3, 0.1], [3.0, 3.0]], 17.0));
+    for (name, tab) in [
+        ("straight", block([42.0, -0.3, 16.5], [2.5, 0.6, 1.0])),
+        ("narrowing at 17", middle(17.0)),
+        ("narrowing at 17.4", middle(17.4)),
+        ("flush with a wall", beside),
+    ] {
+        let body = union(&end, &tab);
+        assert_eq!(body.lumps().count(), 1, "{name}");
+        if name == "narrowing at 17" {
+            let v = vol(&body);
+            assert!((v - 889.224_151_300).abs() < 1e-6, "{v}");
+        }
+        for of in [&body, &nets(&body)] {
+            let pick = edge_at(of, RIM[0]);
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let got = with_proofs(proofs, |cx| {
+                    let asks = [chamfer_ask(vec![pick], 10.0)];
+                    scx_blend::blend_with(of, &asks, &BlendOptions::default(), cx)
+                });
+                let e = got
+                    .err()
+                    .unwrap_or_else(|| panic!("{name} {proofs:?}: built"));
+                assert_eq!(e.name(), "blend_unrolled", "{name} {proofs:?}: {e:?}");
+                assert!(
+                    e.input_entities().contains(&scx_brep::Entity::Edge(pick)),
+                    "{name} {proofs:?}: {e:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A tab right across the far end of the neck, parted from it by the bites 5 degrees in below: another
+/// solid, clear of the blend. As nets it stays on them, and the chamfer of 12 takes what it takes of
+/// the end alone (row `PF9998`). Volume: the gap between the bites over the chamfer's section, to the end.
+#[test]
+fn a_net_tab_apart_from_the_far_end_is_as_it_was() {
+    let all = tapers(5.0).iter().fold(slab(), |b, t| cut(&b, t));
+    let across = tab([[-9.0, -9.0], [9.0, 9.0]], 17.0);
+    let own = common(&all, &block([41.0, -9.0, -1.0], [40.0, 18.0, 22.0]));
+    let body = nets(&union(&tapered(&slab(), 5.0), &common(&across, &own)));
+    assert_eq!(body.lumps().count(), 2);
+    let tab = |f: &scx_brep::Face<'_>| f.surface_box().unwrap().max().x < 43.9;
+    assert_eq!(body.faces().filter(tab).count(), 5);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let made = with_proofs(proofs, |cx| {
+            let asks = [chamfer_ask(vec![edge_at(&body, RIM[0])], 12.0)];
+            scx_blend::blend_with(&body, &asks, &BlendOptions::default(), cx)
+        })
+        .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+        let out = &made.done.body;
+        sound("a tab apart from the end", out);
+        assert_eq!(out.lumps().count(), 2);
+        let gone = vol(&body) - vol(out);
+        assert!((gone - 47.078_733_420).abs() < 1e-6, "{proofs:?}: {gone}");
+        assert_eq!(changed(&body, &made, tab), [], "{proofs:?}");
+    }
+}
+
 /// The picked edge's own wall leaning, alone and with the walls beside it.
 #[test]
 fn a_top_under_a_leaning_picked_wall_goes_whole() {
@@ -521,6 +671,66 @@ fn a_top_under_a_leaning_picked_wall_goes_whole() {
         &drilled(&leaning_slab(10.0), 5.0),
         &[(round, 3.0, 1.589_097_969), (chamfer, 3.0, 4.594_175_318)],
     );
+}
+
+/// The faces of `body` that are not in `out` to the bit under their own ids, or are told of as
+/// changed, of those `on` picks.
+fn changed(
+    body: &Brep,
+    made: &scx_blend::Blended,
+    on: impl Fn(&scx_brep::Face<'_>) -> bool,
+) -> Vec<scx_brep::FaceId> {
+    let faces = &made.done.changes.faces;
+    (body.faces().filter(on))
+        .filter(|f| {
+            let now = made.done.body.face(f.id());
+            !now.is_some_and(|g| f.same_content(g))
+                || faces.kept(f.id()) != [f.id()]
+                || faces.touch(f.id()).is_some()
+        })
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// The sliver and the slab it was parted from, both on nets, the bites 5 degrees wider below: the
+/// slab is another solid, in the plane of the sliver's top and touching nothing the blend cuts (row
+/// `PF9998`; its nets were written as planes and cones, and the blend refused as in its way).
+/// Volumes: the gap between the bites, `19 - 2 sqrt(r^2 - w^2)`, over the blend's section.
+#[test]
+fn the_slab_beside_a_net_sliver_keeps_its_nets() {
+    let r = |z: f64| 10.0 + fmath::tan(5.0_f64.to_radians()) * (20.0 - z);
+    let profile = [[0.0, -1.0], [r(-1.0), -1.0], [r(21.0), 21.0], [0.0, 21.0]];
+    let whole = [9.5, -9.5].iter().fold(slab(), |b, &y| {
+        let about = frame([45.0, y, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        cut(&b, &revolve_in(&about, polygon(&profile)))
+    });
+    let body = nets(&whole);
+    let sides = (body.lumps().count(), body.faces().len());
+    assert_eq!(sides, (2, 13));
+    // the sliver lies past x = 48 and within a millimetre of y = 0
+    let slab = |f: &scx_brep::Face<'_>| {
+        let b = f.surface_box().unwrap();
+        b.min().x < 46.0 || b.min().y < -3.0 || b.max().y > 3.0
+    };
+    assert_eq!(body.faces().filter(|f| !slab(f)).count(), 4);
+    for (ask, r, lost) in [
+        (chamfer_ask as Ask, 5.0, 3.597_354_756),
+        (round_ask, 5.0, 2.981_501_888),
+    ] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let made = with_proofs(proofs, |cx| {
+                let asks = [ask(vec![edge_at(&body, RIM[0])], r)];
+                scx_blend::blend_with(&body, &asks, &BlendOptions::default(), cx)
+            })
+            .unwrap_or_else(|e| panic!("{r} {proofs:?}: {e:?}"));
+            let out = &made.done.body;
+            sound("a sliver beside its slab", out);
+            assert_eq!(out.lumps().count(), 2);
+            let gone = vol(&body) - vol(out);
+            assert!((gone - lost).abs() < 1e-6, "{r} {proofs:?}: {gone}");
+            assert_eq!(changed(&body, &made, slab), [], "{r} {proofs:?}");
+        }
+    }
 }
 
 /// Upright walls written as exact nets give the closed forms' blend.

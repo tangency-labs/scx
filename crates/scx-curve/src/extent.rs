@@ -34,7 +34,9 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use crate::curve::{Curve, Curve2};
 use crate::error::CurveError;
+use crate::hull::point_from;
 use crate::property::enclosure_units;
+use scx_nurbs::Approach;
 
 /// The most halvings of one cell before its enclosure is taken as it is.
 const MAX_DEPTH: u32 = 60;
@@ -294,8 +296,10 @@ impl Curve {
     /// NURBS) is searched as [`Curve2::extent_over`] searches one coordinate: branch and
     /// bound on [`Curve::enclose_jet_over`], a cell dropped when its derivative along `d`
     /// excludes 0 (its ends are taken) or when its range along `d` reaches no further than
-    /// the best point so far, past rounding; a cell too small to halve gives its ends and
-    /// middle. The pin isolates the roots of the same derivative on Bernstein pieces; both
+    /// the best point so far, past rounding. A cell that is not halved further (no `f64`
+    /// between its ends, or 60 halvings deep) is settled by its ends and middle only where
+    /// the curve moves along `d` inside it by no more than the rounding of its own extent
+    /// along `d`, wherever it is. The pin isolates the roots of the same derivative on Bernstein pieces; both
     /// end at a point within rounding of the stationary point.
     ///
     /// The projection is taken relative to the curve's point at `lo`, as the pin recentres
@@ -303,8 +307,12 @@ impl Curve {
     /// (its coordinates near 2^53 vary by less than their own ulp otherwise).
     ///
     /// `None` when `lo > hi`, a bound or `d` is not finite, `d` is zero, or a search needs
-    /// more than its cell cap or meets an enclosure that is not finite at its smallest cell:
-    /// never a point that is not proved extreme to rounding.
+    /// more than its cell cap or is left with a smallest cell that may reach past the best
+    /// point: never a point that is not proved extreme to rounding. The points are the curve's as
+    /// [`Curve::point`] evaluates them: far from the origin they carry the rounding of their
+    /// coordinates, a few ulps. A curve whose extreme
+    /// lies between two neighbouring `f64` parameters, which a knot span of a few ulps can
+    /// have far from both, has no answer.
     #[must_use]
     pub fn ends_along(&self, lo: f64, hi: f64, d: Vec3) -> Option<[Point3; 2]> {
         self.ends_along_within(lo, hi, d, &mut Budget::unlimited(), &Stop::new())
@@ -376,8 +384,8 @@ impl Curve {
     }
 
     /// The search of [`Curve::ends_along`] for the side `sign` (`-1` least, `1` farthest),
-    /// each point it evaluates taken into `ends`. `false` past the cell cap or where an
-    /// enclosure stays infinite at a cell too small to halve.
+    /// each point it evaluates taken into `ends`. `false` past the cell cap or where a cell
+    /// that is not halved further may hold a point past the best one.
     fn search_along(
         &self,
         lo: f64,
@@ -391,6 +399,9 @@ impl Curve {
         let (r, d) = (ends.from, ends.d);
         let di = Vec3::new(Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z));
         let mut cells = 0u32;
+        // the farthest the curve reaches from `r` along `d`: what is rounding of a projection.
+        // Never the size of the coordinates, which a curve far from the origin has in plenty
+        let mut size = 0.0_f64;
         let mut stack = vec![(lo, hi, 0u32)];
         while let Some((a, b, depth)) = stack.pop() {
             cells += 1;
@@ -418,6 +429,7 @@ impl Curve {
                 stack.push((a, m, depth + 1));
                 continue;
             }
+            size = size.max(e.mag());
             let best = sign * ends.value(sign);
             if e.hi <= best + ALONG_ROUNDING * e.lo.abs().max(e.hi.abs()) {
                 continue;
@@ -432,12 +444,190 @@ impl Curve {
             if !can_split {
                 ends.include(self.point(a));
                 ends.include(self.point(b));
-                continue;
+                // no point of the cell is farther from one of these than this
+                let moves = (slope * Ivl::from(b - a)).mag();
+                let rounding = ALONG_ROUNDING * size;
+                let past = e.hi - sign * ends.value(sign);
+                if moves <= rounding || past <= rounding {
+                    continue;
+                }
+                return Ok(false);
             }
             stack.push((m, b, depth + 1));
             stack.push((a, m, depth + 1));
         }
         Ok(true)
+    }
+}
+
+impl Curve {
+    /// How far the curve over `[lo, hi]` reaches along `d` from `about`, least and farthest,
+    /// each enclosed: `d . (C(t) - about)` with nothing rounded in the coordinates of the
+    /// curve's place. [`Curve::ends_along`] gives two points instead, and a point far from the
+    /// origin is rounded to the grid there, which hides a dip smaller than its steps.
+    ///
+    /// The curve is read from its poles, or from the centre of a circle or an ellipse, less
+    /// `about` ([`Curve::point_about`]); a parabola's or a
+    /// hyperbola's coordinates are summed first, and their rounding widens the enclosure. The
+    /// search is [`Curve::ends_along`]'s, but a cell the curve moves in by no more than
+    /// rounding is closed at any size, and that movement is in the answer. A circle's and an
+    /// ellipse's stationary angles count as exact, as in [`Curve::enclose_tight_over`].
+    ///
+    /// `None` as [`Curve::ends_along`].
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] or [`CurveError::Stopped`] inside the search.
+    pub fn reach_along_within(
+        &self,
+        (lo, hi): (f64, f64),
+        d: Vec3,
+        about: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<[Ivl; 2]>, CurveError> {
+        if !(lo.is_finite() && hi.is_finite() && lo <= hi && d.is_finite()) || d == Vec3::ZERO {
+            return Ok(None);
+        }
+        let mut out = [Ivl::whole(); 2];
+        for (sign, out) in [-1.0, 1.0].into_iter().zip(&mut out) {
+            let from = Reach {
+                about,
+                d: Vec3::new(Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z)),
+                sign,
+                attained: f64::NEG_INFINITY,
+                bound: f64::NEG_INFINITY,
+            };
+            let Some(v) = self.search_reach((lo, hi), d, from, budget, stop)? else {
+                return Ok(None);
+            };
+            *out = signed(v, sign);
+        }
+        Ok(Some(out))
+    }
+
+    /// One side of [`Curve::reach_along_within`], `reach` empty at the start: `sign` times the
+    /// projection's value farthest on that side.
+    fn search_reach(
+        &self,
+        (lo, hi): (f64, f64),
+        d: Vec3,
+        mut reach: Reach,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Ivl>, CurveError> {
+        reach.take(self, lo, 0.0);
+        reach.take(self, hi, 0.0);
+        let turns = match self {
+            Self::Line(_) => Some(Vec::new()),
+            Self::Circle(c) => {
+                let (f, r) = (c.frame(), c.radius().mm());
+                let (x, y) = (d.dot(f.x().as_vec()), d.dot(f.y().as_vec()));
+                Some(angles(r * x, r * c.sense().sign() * y, lo, hi))
+            }
+            Self::Ellipse(e) => {
+                let f = e.frame();
+                let (x, y) = (d.dot(f.x().as_vec()), d.dot(f.y().as_vec()));
+                let (a, b) = (e.semi_x().mm(), e.semi_y().mm() * e.sense().sign());
+                Some(angles(a * x, b * y, lo, hi))
+            }
+            _ => None,
+        };
+        let searched = turns.is_none() && lo < hi;
+        for t in turns.into_iter().flatten() {
+            reach.take(self, t, 0.0);
+        }
+        let units = enclosure_units(self);
+        let mut cells = 0u32;
+        // the farthest the curve is from `about` along `d`, as in `search_along`
+        let mut size = 0.0_f64;
+        let mut stack = Vec::new();
+        if searched {
+            stack.push((lo, hi, 0u32));
+        }
+        while let Some((a, b, depth)) = stack.pop() {
+            cells += 1;
+            if cells > MAX_ALONG_CELLS {
+                return Ok(None);
+            }
+            budget.charge(units)?;
+            stop.check()?;
+            let j = self.enclose_jet_over(a, b);
+            let p = j.point;
+            let e = reach.along(Vec3::new(
+                p.x - Ivl::from(reach.about.x),
+                p.y - Ivl::from(reach.about.y),
+                p.z - Ivl::from(reach.about.z),
+            ));
+            let m = 0.5 * (a + b);
+            if e.is_finite() {
+                size = size.max(e.mag());
+                let rounding = ALONG_ROUNDING * size;
+                if e.hi <= reach.bound.max(reach.attained + rounding) {
+                    reach.bound = reach.bound.max(e.hi);
+                    continue;
+                }
+                let slope = reach.d.dot(j.d[0]);
+                if slope.is_finite() && (slope.lo > 0.0 || slope.hi < 0.0) {
+                    reach.take(self, a, 0.0);
+                    reach.take(self, b, 0.0);
+                    continue;
+                }
+                // no point of the cell is farther from its middle than this
+                let moves = (slope * (Ivl::from(b) - Ivl::from(a))).mag();
+                if moves <= rounding {
+                    reach.take(self, m, moves);
+                    continue;
+                }
+            }
+            if !(depth < MAX_DEPTH && a < m && m < b) {
+                return Ok(None);
+            }
+            stack.push((m, b, depth + 1));
+            stack.push((a, m, depth + 1));
+        }
+        let v = Ivl::new(reach.attained, reach.bound);
+        Ok(v.is_finite().then_some(v))
+    }
+}
+
+/// How far a curve is known to reach along `sign d` from `about`.
+struct Reach {
+    about: Point3,
+    d: Vec3<Ivl>,
+    sign: f64,
+    /// A point of it is at least this far.
+    attained: f64,
+    /// None of its points looked at is farther.
+    bound: f64,
+}
+
+impl Reach {
+    /// The projection of a displacement from `about`.
+    fn along(&self, v: Vec3<Ivl>) -> Ivl {
+        signed(self.d.dot(v), self.sign)
+    }
+
+    /// Takes the point of `curve` at `t`, and all that are within `moves` of it along `d`.
+    fn take(&mut self, curve: &Curve, t: f64, moves: f64) {
+        let o = self.about;
+        let v = self.along(match curve {
+            Curve::Nurbs(n) => {
+                let o = [o.x, o.y, o.z];
+                let [x, y, z] = point_from(n, t, o)
+                    .unwrap_or_else(|| n.point_less(Ivl::from(t), Approach::Above, o));
+                Vec3::new(x, y, z)
+            }
+            _ => curve.point_about(Ivl::from(t), o),
+        });
+        let far = (v + Ivl::from(moves)).hi;
+        self.attained = self.attained.max(v.lo);
+        // an undefined point bounds nothing
+        self.bound = if far.is_nan() {
+            f64::INFINITY
+        } else {
+            self.bound.max(far)
+        };
     }
 }
 
@@ -656,6 +846,202 @@ mod tests {
             let [low, high] = c.ends_along(0.0, 1.0, way).unwrap();
             assert!(
                 low.y.abs() < 1e-12 && (high.y - 0.5).abs() < 1e-12,
+                "{low:?} .. {high:?}"
+            );
+        }
+    }
+
+    /// `y = 19.9 + 10 (u - 1/6)^2` over `x = 10 u`, `u` running from 0 to 1 over the knots.
+    fn dip([a, b]: [f64; 2]) -> Curve {
+        let y = |over: f64| 19.9 + over / 36.0;
+        let n = NurbsCurve::<3>::new(
+            KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap(),
+            vec![
+                [0.0, y(10.0), 0.0],
+                [5.0, y(-50.0), 0.0],
+                [10.0, y(250.0), 0.0],
+            ],
+            None,
+        )
+        .unwrap();
+        Curve::from(n)
+    }
+
+    /// The least point lies between two neighbouring `f64` parameters, 0.28 below either: no
+    /// answer, where the ends of the cell between them were given. The farthest is an end, but
+    /// the answer is both or none. Along `x`, where the curve only rises, its ends are proved.
+    #[test]
+    fn an_extreme_between_two_parameters_is_not_answered() {
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let far = 34_359_738_368.0; // 2^35
+        for [a, b] in [
+            [1.0, 1.0 + 3.0 * f64::EPSILON],
+            [far, far + 3.0 / 131_072.0],
+        ] {
+            let c = dip([a, b]);
+            assert_eq!(c.ends_along(a, b, y), None, "[{a}, {b}]");
+            let [low, high] = c.ends_along(a, b, x).unwrap();
+            assert!(
+                close(low.x, 0.0) && close(high.x, 10.0),
+                "{low:?} .. {high:?}"
+            );
+        }
+    }
+
+    /// A dip of `2^-15` below every parameter of a span of three ulps, near the origin and
+    /// `2^35` from it, where it is four steps of the coordinates and `16` roundings of them
+    /// would hide it: `1 + 72 (u - 1/6)^2 - 2` units of `2^-16` along `d`, or as much with
+    /// weights. Along y and along (0, 1, 1); no answer over the three ulps, and over [0, 1]
+    /// the least value the same curve has at the origin.
+    #[test]
+    fn a_small_dip_is_not_lost_far_from_the_origin() {
+        let h = 1.0 / 65_536.0;
+        let slanted = Vec3::new(0.0, 1.0, 1.0);
+        for (d, weights) in [
+            (Vec3::new(0.0, 1.0, 0.0), None),
+            (Vec3::new(0.0, 1.0, 0.0), Some(vec![1.0, 2.0, 1.0])),
+            (slanted, None),
+            (slanted, Some(vec![1.0, 2.0, 1.0])),
+        ] {
+            let part = if d == slanted { 0.5 } else { 1.0 };
+            let least = |far: f64, [a, b]: [f64; 2]| {
+                let points = [(0.0, 1.0), (5.0, -11.0), (10.0, 49.0)].map(|(x, over)| {
+                    let y = over * h * part;
+                    [x, far + y, d.z * (far + y)]
+                });
+                let knots = KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap();
+                let n = NurbsCurve::<3>::new(knots, points.to_vec(), weights.clone()).unwrap();
+                let at = Point3::new(0.0, far, d.z * far);
+                let ends = Curve::from(n).ends_along(a, b, d);
+                ends.map(|[low, _]| (low - at).dot(d) / h)
+            };
+            let far = 34_359_738_368.0; // 2^35
+            let tight = [1.0, 1.0 + 3.0 * f64::EPSILON];
+            let near = least(0.0, [0.0, 1.0]).unwrap();
+            if weights.is_none() {
+                assert!((near + 1.0).abs() < 1e-9, "{near}");
+            } else {
+                assert!(near < -3.0, "{near}");
+            }
+            assert_eq!(least(0.0, tight), None, "{d:?} {weights:?}");
+            assert_eq!(least(far, tight), None, "{d:?} {weights:?}");
+            // a point there is evaluated to a few steps of its coordinates, half a unit each
+            let there = least(far, [0.0, 1.0]).unwrap();
+            assert!((there - near).abs() <= 2.0, "{there} for {near}");
+        }
+    }
+
+    /// The enclosed reach about a point near the curve does not depend on where both are: a
+    /// quadratic whose least value is `20 - 2h/7`, `h = 2^-17` a step of the coordinates at
+    /// `2^35`, along y and slanted, with weights, turned about, on a curve level along `d`, and
+    /// with the extreme at parameter 0. The points of [`Curve::ends_along`] cannot say it there.
+    #[test]
+    fn a_reach_is_enclosed_wherever_the_curve_is() {
+        let h = 1.0 / 131_072.0;
+        let read = |far: f64, over: [f64; 3], weights: Option<Vec<f64>>, slant: f64| {
+            let points = [(0.0, over[0]), (5.0, over[1]), (10.0, over[2])]
+                .map(|(x, y)| [x, far + 20.0 + y * h, slant * (far + 20.0 + y * h)]);
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let c = Curve::from(NurbsCurve::<3>::new(knots, points.to_vec(), weights).unwrap());
+            let (d, about) = (
+                Vec3::new(0.0, 1.0, slant),
+                Point3::new(0.0, far, slant * far),
+            );
+            let (mut budget, stop) = (Budget::new(100_000), Stop::new());
+            c.reach_along_within((0.0, 1.0), d, about, &mut budget, &stop)
+                .unwrap()
+                .unwrap()
+        };
+        let weighted = Some(vec![1.0, 2.0, 1.0]);
+        for far in [0.0, 1e6, 34_359_738_368.0] {
+            for slant in [0.0, 1.0] {
+                let scale = 1.0 + slant;
+                for (over, least, most) in [
+                    ([2.0, -2.0, 1.0], -2.0 / 7.0, 2.0),
+                    ([-2.0, 2.0, -1.0], -2.0, 2.0 / 7.0),
+                    ([3.0, 3.0, 3.0], 3.0, 3.0),
+                ] {
+                    let got = read(far, over, None, slant);
+                    for (got, want) in got.into_iter().zip([least, most]) {
+                        let want = scale * (20.0 + want * h);
+                        assert!(got.lo <= want && want <= got.hi, "{far} {got:?} {want}");
+                        assert!(got.hi - got.lo < 1e-12, "{far} {got:?}");
+                    }
+                }
+                let here = read(0.0, [2.0, -2.0, 1.0], weighted.clone(), slant);
+                let there = read(far, [2.0, -2.0, 1.0], weighted.clone(), slant);
+                assert!(here[0].hi < scale * 20.0, "{here:?}");
+                for (a, b) in here.into_iter().zip(there) {
+                    assert!(a.lo <= b.hi && b.lo <= a.hi, "{far} {a:?} {b:?}");
+                    assert!(b.hi - b.lo < 1e-12, "{far} {b:?}");
+                }
+            }
+        }
+        // y = t^2 over [-1, 1], from its least point at parameter 0
+        let knots = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[-1.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 1.0, 0.0]];
+        let c = Curve::from(NurbsCurve::<3>::new(knots, points, None).unwrap());
+        let y = Vec3::new(0.0, 1.0, 0.0);
+        let (mut budget, stop) = (Budget::new(100_000), Stop::new());
+        let got = c.reach_along_within((-1.0, 0.7), y, Point3::ORIGIN, &mut budget, &stop);
+        let [least, _] = got.unwrap().unwrap();
+        assert!(least.lo <= 0.0 && 0.0 <= least.hi && least.hi - least.lo < 1e-12);
+    }
+
+    /// The same for a circle whose points lie between the steps of its far coordinates, and no
+    /// answer where the extreme is between two parameters.
+    #[test]
+    fn a_reach_of_a_circle_and_of_a_few_ulps() {
+        let far = 34_359_738_368.0; // 2^35
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let frame =
+            scx_num::frame::Frame::new(Point3::new(far, far, 0.0), Vec3::new(0.0, 0.0, 1.0), x);
+        let c = crate::conic::Circle::new(frame.unwrap(), Length::from_mm(0.1), Sense::Forward);
+        let c = Curve::Circle(c.unwrap());
+        let about = Point3::new(far - 1.0, far + 2.0, 0.0);
+        let (mut budget, stop) = (Budget::new(100_000), Stop::new());
+        let got = c.reach_along_within((0.0, 3.0), y, about, &mut budget, &stop);
+        let [least, most] = got.unwrap().unwrap();
+        assert!(least.lo <= -2.0 && -2.0 <= least.hi && least.hi - least.lo < 1e-12);
+        assert!(most.lo <= -1.9 && -1.9 <= most.hi && most.hi - most.lo < 1e-12);
+        let (a, b) = (1.0, 1.0 + 3.0 * f64::EPSILON);
+        let got = dip([a, b]).reach_along_within((a, b), y, Point3::ORIGIN, &mut budget, &stop);
+        assert_eq!(got.unwrap(), None);
+    }
+
+    /// The same curve over knots with room between them, near 0 and far from it.
+    #[test]
+    fn an_extreme_with_parameters_beside_it_is_answered() {
+        let y = Vec3::new(0.0, 1.0, 0.0);
+        for [a, b] in [[0.0, 1.0], [-1.0, 5.0], [1e3, 1e3 + 1.0], [1e6, 1e6 + 1.0]] {
+            let [low, high] = dip([a, b]).ends_along(a, b, y).unwrap();
+            assert!(
+                close(low.y, 19.9) && (low.x - 5.0 / 3.0).abs() < 1e-6,
+                "{low:?}"
+            );
+            assert!(close(high.y, 19.9 + 250.0 / 36.0), "{high:?}");
+        }
+    }
+
+    /// A corner at a knot is the end of the cells on both sides of it, so it is answered
+    /// however few parameters lie beside it.
+    #[test]
+    fn a_corner_at_a_knot_is_answered() {
+        for [a, k, b] in [
+            [0.0, 0.3, 1.0],
+            [1.0, 1.0 + f64::EPSILON, 1.0 + 3.0 * f64::EPSILON],
+        ] {
+            let n = NurbsCurve::<3>::new(
+                KnotVector::new(1, vec![a, a, k, b, b]).unwrap(),
+                vec![[0.0, 5.0, 0.0], [1.0, 2.0, 0.0], [2.0, 7.0, 0.0]],
+                None,
+            )
+            .unwrap();
+            let [low, high] = Curve::from(n)
+                .ends_along(a, b, Vec3::new(0.0, 1.0, 0.0))
+                .unwrap();
+            assert!(
+                close(low.y, 2.0) && close(high.y, 7.0),
                 "{low:?} .. {high:?}"
             );
         }

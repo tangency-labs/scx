@@ -87,6 +87,22 @@ pub(crate) struct Point {
     pub(crate) crossed: f64,
 }
 
+impl Point {
+    /// The operands' faces, edges and corners it was found on.
+    pub(crate) fn entities(&self) -> impl Iterator<Item = (Side, Entity)> + '_ {
+        (Side::BOTH.into_iter().zip(&self.on)).flat_map(|(side, on)| {
+            on.iter().map(move |on| {
+                let what = match *on {
+                    On::Vertex(v) => Entity::Vertex(v),
+                    On::Edge { edge, .. } => Entity::Edge(edge),
+                    On::Face { face, .. } => Entity::Face(face),
+                };
+                (side, what)
+            })
+        })
+    }
+}
+
 /// A union-find over contact indices; the root of a set is its lowest index.
 struct Sets(Vec<usize>);
 

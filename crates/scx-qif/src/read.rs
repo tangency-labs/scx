@@ -29,8 +29,8 @@ pub use document::{NotRead, Unread};
 pub use error::{Malformed, Position, ReadError, XmlFault, XmlLimit};
 pub use model::{Model, ModelBody, model};
 pub use results::{
-    Characteristic, Component, Measurement, Quantity, Reference, Requirement, ResultSet, Results,
-    Skipped, Status, Unreadable, results,
+    Characteristic, Component, Measurement, PlanReference, Quantity, Reference, Requirement,
+    ResultSet, Results, Skipped, Status, Unreadable, results,
 };
 pub use tree::{MAX_ELEMENTS, MAX_WORK};
 pub use xml::{MAX_ATTRIBUTES, MAX_BYTES, MAX_DEPTH, MAX_NAME, MAX_NODES};

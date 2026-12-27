@@ -264,14 +264,36 @@ impl Fill {
         })
     }
 
-    /// Whether a face on `surface`, held by the box with `corners`, is clear of the heal.
-    fn clears(&self, surface: &Surface, corners: &[Vec3<Ivl>], tol: f64) -> bool {
+    /// Whether a face on `surface`, held by the box with `corners`, is clear of the heal. Its rim
+    /// stands at most `off` from the surface, which the box is grown by already.
+    fn clears(&self, surface: &Surface, corners: &[Vec3<Ivl>], off: f64, tol: f64) -> bool {
         let near = self.short_of(self.rails, tol);
-        self.inside(surface, corners, tol) == Some(true)
+        self.inside(surface, corners, off, tol) == Some(true)
             || corners
                 .iter()
                 .all(|p| (*p - self.from).dot(self.out).hi < near)
             || self.under(corners).is_some_and(|x| x < near)
+            || self.stops_short(surface, off, near)
+    }
+
+    /// The whole ball or torus can stop short of the rails even where
+    /// its held box reaches past them. In the surface frame a point is
+    /// the centre, a major circle in xy (zero for a ball), and a vector
+    /// of length r. Bound the two projections separately. Using the three
+    /// axes as stored also encloses any departure from a square frame.
+    /// The face's rim can stand `off` the surface, so that is added.
+    fn stops_short(&self, surface: &Surface, off: f64, near: f64) -> bool {
+        let (f, major, r) = match surface {
+            Surface::Torus(t) => (t.frame(), t.major().mm(), t.minor().mm()),
+            Surface::Sphere(s) => (s.frame(), 0., s.radius().mm()),
+            _ => return false,
+        };
+        let [x, y, z] = [f.x(), f.y(), f.z()].map(|v| v.as_vec().map(Ivl::from).dot(self.out));
+        let reach = (over(f.origin()) - self.from).dot(self.out)
+            + Ivl::from(major) * Vec3::new(x, y, Ivl::from(0.)).norm()
+            + Ivl::from(r) * Vec3::new(x, y, z).norm()
+            + Ivl::from(off);
+        reach.is_finite() && reach.hi < near
     }
 
     /// The farthest along `out` that the part of the box with `corners` under both planes reaches.
@@ -290,7 +312,7 @@ impl Fill {
     /// Whether it lies nearer the round's axis than anything the heal adds beside it. At the
     /// heights of the corners the heal is outside the cylinder and on the far side of what the two
     /// planes, leaning, take off it.
-    fn inside(&self, surface: &Surface, corners: &[Vec3<Ivl>], tol: f64) -> Option<bool> {
+    fn inside(&self, surface: &Surface, corners: &[Vec3<Ivl>], off: f64, tol: f64) -> Option<bool> {
         let run = hull(corners.iter().map(|p| self.axis.foot(*p)))?;
         // a plane's height over the axis is linear: least at an end
         let heights = self
@@ -301,12 +323,14 @@ impl Fill {
         let boxed = self.axis.farthest(corners)?;
         let reach = match surface {
             // The distance from a line is convex: on the stretch of the other axis beside the
-            // box it is greatest at an end, and the surface is its radius from there.
+            // box it is greatest at an end, and the surface is its radius from there, the face's
+            // rim `off` more.
             Surface::Cylinder(c) => {
                 let other = Axis::of(c);
                 let beside = hull(corners.iter().map(|p| other.foot(*p)))?;
                 let ends = [beside.lo, beside.hi].map(|t| other.at(Ivl::from(t)));
                 let round = Ivl::from(self.axis.farthest(&ends)?) + Ivl::from(c.radius().mm());
+                let round = round + Ivl::from(off);
                 boxed.min(round.hi)
             }
             _ => boxed,
@@ -364,10 +388,11 @@ pub(super) fn clear_of_rounds(
     let clear = |f: FaceId| {
         let face = body.face(f)?;
         let corners = held.corners_over(&held.face(face, zone)?);
+        let off = face.rim_accuracy().map_or(0.0, |a| a.length().mm());
         Some(
             fills
                 .iter()
-                .all(|x| x.clears(face.surface(), &corners, tol)),
+                .all(|x| x.clears(face.surface(), &corners, off, tol)),
         )
     };
     near.iter()
@@ -425,6 +450,113 @@ mod tests {
         Plane::new(frame([10.0, 0.0, 0.0], [1.0, 0.0, 0.0], Vec3::Y))
     }
 
+    #[test]
+    fn only_a_strict_gap_past_tolerance_clears_the_rails() {
+        use scx_surface::{Sphere, Torus};
+
+        let fill = quarter(&upright()).unwrap();
+        let near = fill.short_of(fill.rails, TOL);
+        // The chord x + y = 10 is sqrt(50) from the origin. Both
+        // equators reach that far at contact.
+        let at = frame([0.; 3], [0., 0., 1.], Vec3::X);
+        let mm = Length::from_mm;
+        for (gap, clear) in [
+            (3. * TOL, true),
+            (0.5 * TOL, false),
+            (0., false),
+            (-TOL, false),
+        ] {
+            let r = 50.0_f64.sqrt() - gap;
+            let ball = Sphere::new(at, mm(r), Sense::Forward).unwrap();
+            let ring = Torus::new(at, mm(r - 1.), mm(1.), Sense::Reversed).unwrap();
+            assert_eq!(fill.stops_short(&Surface::Sphere(ball), 0., near), clear);
+            assert_eq!(fill.stops_short(&Surface::Torus(ring), 0., near), clear);
+        }
+    }
+
+    /// A face's rim may be recorded as standing off its surface. The box is grown by that, and so
+    /// are the ball's, the ring's and the cylinder's own bounds.
+    #[test]
+    fn a_rim_off_its_surface_takes_that_off_the_gap() {
+        use scx_surface::{Sphere, Torus};
+
+        let fill = quarter(&upright()).unwrap();
+        let mm = Length::from_mm;
+        let at = frame([0.; 3], [0., 0., 1.], Vec3::X);
+        // 0.01 short of the rails' plane
+        let r = 50.0_f64.sqrt() - 0.01;
+        let ball = Surface::Sphere(Sphere::new(at, mm(r), Sense::Forward).unwrap());
+        let ring = Surface::Torus(Torus::new(at, mm(r - 1.), mm(1.), Sense::Forward).unwrap());
+        // 0.01 inside the round, in a box that reaches out of it
+        let bar = Surface::Cylinder(cylinder([0.0; 3], [0.0, 0.0, 1.0], 9.99));
+        let round = corners([-9.99, -9.99, -1.], [9.99, 9.99, 1.]);
+        for s in [ball, ring, bar] {
+            assert!(fill.clears(&s, &round, 0.009, TOL), "{s:?}");
+            assert!(!fill.clears(&s, &round, 0.011, TOL), "{s:?}");
+        }
+    }
+
+    /// No point of the surface lies past the bound, and the bound is the farthest one's, whatever
+    /// the frame: tilted, turned, mirrored, axes a few roundings from square, origin far off.
+    #[test]
+    fn the_bound_is_the_farthest_point_of_a_ball_or_a_ring() {
+        use scx_num::vector2d::Point2;
+        use scx_surface::{Sphere, Torus};
+
+        let fill = quarter(&upright()).unwrap();
+        let mm = Length::from_mm;
+        let way = fill.out.map(Ivl::mid);
+        let from = fill.from.map(Ivl::mid);
+        let skewed = Frame::from_axes(
+            Point3::new(1., 2., 3.),
+            Vec3::new(1., 0., 8. * f64::EPSILON),
+            Vec3::Z,
+        )
+        .unwrap();
+        let mut frames = vec![skewed, frame([FAR, 0., 0.], [0.3, -0.2, 0.9], Vec3::Y)];
+        for z in [
+            [0., 0., 1.],
+            [1., 1., 0.],
+            [-1., 1., 0.],
+            [0.3, -0.2, 0.9],
+            [-0.7, 0.1, -0.4],
+        ] {
+            for x in [Vec3::new(0.1, 0.9, 0.5), Vec3::new(-0.8, 0.3, 0.2)] {
+                frames.push(frame([3., -40., 8.], z, x));
+            }
+        }
+        for at in frames {
+            let far = at.origin().to_vec().length();
+            let room = 1e-9 + 8. * f64::EPSILON * far;
+            for (major, minor) in [(7., 2.), (3., 2.999), (100., 0.01), (0., 5.)] {
+                for sense in [Sense::Forward, Sense::Reversed] {
+                    let (surface, point): (Surface, Box<dyn Fn(Point2) -> Point3>) = if major > 0. {
+                        let t = Torus::new(at, mm(major), mm(minor), sense).unwrap();
+                        (Surface::Torus(t), Box::new(move |uv| t.point(uv)))
+                    } else {
+                        let s = Sphere::new(at, mm(minor), sense).unwrap();
+                        (Surface::Sphere(s), Box::new(move |uv| s.point(uv)))
+                    };
+                    let n = 256;
+                    let mut top = f64::NEG_INFINITY;
+                    for i in 0..n {
+                        for j in 0..=n {
+                            let of = |k: i32| f64::from(k) / f64::from(n);
+                            let p = point(Point2::new(of(i), of(j))).to_vec();
+                            top = top.max((p - from).dot(way));
+                        }
+                    }
+                    assert!(!fill.stops_short(&surface, 0., top - room), "{surface:?}");
+                    // the grid misses the farthest point by at most half a step each way
+                    let step = core::f64::consts::PI / f64::from(n);
+                    let missed = (major + 2. * minor) * step * step + room;
+                    assert!(fill.stops_short(&surface, 0., top + missed), "{surface:?}");
+                    assert!(!fill.stops_short(&surface, 0., f64::NAN));
+                }
+            }
+        }
+    }
+
     /// The corners of the box from `lo` to `hi`.
     fn corners(lo: [f64; 3], hi: [f64; 3]) -> Vec<Vec3<Ivl>> {
         (0..8)
@@ -454,7 +586,7 @@ mod tests {
             for origin in [[0.0, 0.0, FAR], [6e-4, 0.0, 0.0]] {
                 let other = Surface::Cylinder(cylinder(origin, lean, r));
                 assert_eq!(
-                    fill.clears(&other, &patch, TOL),
+                    fill.clears(&other, &patch, 0., TOL),
                     clear,
                     "{r} from {origin:?}"
                 );
@@ -477,11 +609,11 @@ mod tests {
         assert!(
             quarter(&plane(10.0, 0.0))
                 .unwrap()
-                .clears(&inner, &patch, TOL)
+                .clears(&inner, &patch, 0., TOL)
         );
         // from afar the rounding of its origin may leave the round to the other checks
         if let Some(fill) = quarter(&plane(10.0 + 6e-4, FAR)) {
-            assert!(fill.clears(&inner, &patch, TOL));
+            assert!(fill.clears(&inner, &patch, 0., TOL));
         }
     }
 
@@ -508,7 +640,7 @@ mod tests {
                 let way = Vec3::from(end.map(|x| sense * x));
                 let fill = quarter(&upright()).unwrap().resting_on(way);
                 assert_eq!(
-                    fill.is_some_and(|f| f.clears(&inner, &patch, TOL)),
+                    fill.is_some_and(|f| f.clears(&inner, &patch, 0., TOL)),
                     clear,
                     "{way:?}"
                 );
@@ -525,7 +657,7 @@ mod tests {
         for (lean, clear) in [(0.0, true), (1e-6, true), (-1e-6, false)] {
             let fill = quarter(&upright()).unwrap();
             let fill = fill.resting_on(Vec3::new(1.0, lean, 0.0)).unwrap();
-            assert_eq!(fill.clears(&inner, &face, TOL), clear, "{lean}");
+            assert_eq!(fill.clears(&inner, &face, 0., TOL), clear, "{lean}");
         }
     }
 
@@ -539,7 +671,7 @@ mod tests {
         let inner = Surface::Cylinder(cylinder([0.0; 3], [0.0, 0.0, 1.0], 10.0 - 5e-7));
         for (up, clear) in [(1.0, true), (1e6, false)] {
             let face = corners([9.0, 0.0, 0.0], [10.0, 4.0, up]);
-            assert_eq!(fill.clears(&inner, &face, TOL), clear, "{up} up");
+            assert_eq!(fill.clears(&inner, &face, 0., TOL), clear, "{up} up");
         }
     }
 }

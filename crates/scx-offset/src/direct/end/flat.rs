@@ -117,7 +117,7 @@ fn outer_flat(
         if axis.cross(end.1).length() > EPS {
             continue;
         }
-        let disk = Wall::taper(c.frame(), [c.radius().mm(), c.slope()], end);
+        let disk = Wall::taper(c.frame(), [c.radius().mm(), c.slope_along_z()], end);
         let slot = caps.get_mut(usize::from(axis.dot(end.1) > 0.))?;
         if disk.radius().lo <= zone || slot.replace((f.id(), end, disk)).is_some() {
             return None;
@@ -164,12 +164,8 @@ fn outer_flat(
             continue;
         }
         let other = outward_plane(f)?;
-        // The two weights, as for a bar.
-        let across = [other.1, from.1].map(|w| axis.cross(w).length());
-        if ![[1., 1.], across].into_iter().any(|by| {
-            ends.iter()
-                .all(|(_, end, disk)| disk.apart(*end, from, other, by, zone))
-        }) {
+        let disks = ends.iter().map(|(_, end, disk)| (disk, *end));
+        if !support::separated(disks, axis, from, other, zone) {
             return None;
         }
     }
@@ -490,8 +486,8 @@ fn bulges(
     Some(flat)
 }
 
-/// Read a single trimmed outer cylinder. Healing on an outward
-/// stroke also needs two square ends.
+/// Read a single trimmed outer cylinder. A through flat can also leave
+/// between oblique ends when the entire wall comes back.
 /// At a cap centre x the last point in direction n is at signed height
 /// (x-p).n + r |axis x n|. Between the caps this bound is affine.
 /// The flat moves by d from the plane `from` to the plane `to`, and what
@@ -621,6 +617,25 @@ pub(super) fn event(
     if d < 0. && inward(b, id, p, n, d, round(&[p]), tick).is_some() {
         return Some(Event::Inward);
     }
+    // A flat between two oblique end cuts can also leave the wall.
+    // Read the caps from its chords only for a complete removal.
+    // They must face opposite ways and miss each other on the bar,
+    // so the two end disks still bound every ruling.
+    let oblique = caps.iter().any(Option::is_none);
+    if oblique && moving.is_none() && d > 0. && ends.len() == 2 && along(n, axis) {
+        for &id in &ends {
+            let cap = outward_plane(b.face(id)?)?;
+            let dot = cap.1.dot(axis);
+            if dot.abs() <= EPS {
+                return None;
+            }
+            let slot = caps.get_mut(usize::from(dot > 0.))?;
+            if slot.is_some_and(|(other, _)| other != id) {
+                return None;
+            }
+            *slot = Some((id, cap));
+        }
+    }
     let [Some(a), Some(z)] = caps else {
         return None;
     };
@@ -688,6 +703,12 @@ pub(super) fn event(
     // chord that goes last still stands. All of the enclosure is within
     // it: where the rounding reaches past, the flat stays.
     let gone = d >= 0. && left.hi <= zone;
+    if oblique {
+        let reach = wall.height(a.1, z.1)[0];
+        if !gone || !reach.is_finite() || reach.hi >= -zone {
+            return None;
+        }
+    }
     if !change && !gone && moving.is_some() {
         return None;
     }
@@ -703,17 +724,11 @@ pub(super) fn event(
             continue;
         }
         if let Some(other) = outward_plane(g) {
-            // A near-axial flat has a shorter projection into the
-            // section. Also test the direction bisecting the projected
-            // normals. Cross multiply to avoid dividing by a small sine.
-            let separate = |u: f64, v: f64| {
-                [a.1, z.1]
-                    .into_iter()
-                    .chain(original)
-                    .all(|end| wall.apart(end, deep, other, [u, v], zone))
-            };
-            let m = other.1;
-            if !separate(1., 1.) && !separate(axis.cross(m).length(), axis.cross(n).length()) {
+            let disks = [a.1, z.1]
+                .into_iter()
+                .chain(original)
+                .map(|end| (&wall, end));
+            if !support::separated(disks, axis, deep, other, zone) {
                 return None;
             }
         }

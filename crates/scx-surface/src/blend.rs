@@ -57,7 +57,7 @@ use crate::{Definition, SpindleView, StandIn, Surface};
 
 pub use arc_length::{ArcLengthMap, LAW_RUN_ON, Unmapped};
 pub use close::TangentClose;
-pub use exact::{ExactRound, SpindleRound, Still, linear, sections_exact};
+pub use exact::{ExactRound, SectionMotion, SpindleRound, Still, linear, sections_exact};
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use lead::{EndTurn, Lead};
 pub(crate) use net::Ser;

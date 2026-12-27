@@ -735,6 +735,7 @@ pub(crate) fn imprinted(
         .0;
     let ops = Operands { a: body, b: &empty };
     let found = Interference {
+        cuts: Vec::new(),
         pairs: Vec::new(),
         points,
         spans: Vec::new(),

@@ -1,8 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! The solids of trees (`CSG_SOLID`) that are one primitive, beside what [`primitives`] checks of
 //! each: placed by mapped items, and what they are refused for, at the node that has the fault.
+//! [`operations`] has the trees with more nodes.
 //!
 //! [`primitives`]: super::primitives
+//! [`operations`]: super::operations
 
 use scx_p21::P21Error;
 use scx_step::BuildError;
@@ -90,15 +92,9 @@ fn a_tree_that_is_none() {
             41,
             "wrong_type",
         ),
-        // A primitive and an operation that are not read.
+        // A primitive that is not read.
         (
             "CSG_SOLID('',#41);\n#41=ELLIPSOID('',#30,1.,2.,3.)",
-            41,
-            "unsupported_entity",
-        ),
-        (
-            "CSG_SOLID('',#41);\n#41=BOOLEAN_RESULT('',.UNION.,#42,#43);
-#42=BLOCK('',#30,5.,5.,5.);\n#43=SPHERE('',2.,#32)",
             41,
             "unsupported_entity",
         ),

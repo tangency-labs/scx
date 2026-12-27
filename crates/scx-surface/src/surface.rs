@@ -1092,8 +1092,11 @@ impl Surface {
     /// A foot of `p` on the surface near `start`, the foot of a nearby point: on a NURBS
     /// surface found by Newton from `start` alone, the global search ([`Self::invert`]) run
     /// only where that finds none, as [`Self::distances_along`] does; on any other kind the
-    /// nearest point, as [`Self::invert`].
-    /// Newton can settle on a farther foot than the nearest, the one that continues `start`'s:
+    /// nearest point, as [`Self::invert`]. On a procedural surface whose foot is its net's the
+    /// global search is left out where the foot Newton comes to is proved the whole surface's only
+    /// nearest one ([`Self::invert_along`], row PF7284: a round's ball marched along a spindle
+    /// searched all of it at every step, two thirds of the build).
+    /// On a NURBS surface Newton can settle on a farther foot than the nearest, the one that continues `start`'s:
     /// for a caller following a point along the surface (a march), not for one that needs the
     /// nearest.
     ///
@@ -1110,6 +1113,14 @@ impl Surface {
     ) -> Result<Point2, SurfaceError> {
         if let Self::Nurbs(n) = self
             && let Some((uv, _)) = nurbs_invert::local_foot(n, p, start, budget, stop)?
+        {
+            return Ok(uv);
+        }
+        if let Self::Procedural(q) = self
+            // One question, the nearest point, and one answer to it: a foot proved to be it needs no
+            // search, and nothing is told of the search's answer from one that is not.
+            && q.foot_is_nets()
+            && let Some(uv) = nurbs_invert::proved_foot(q.net(), p, start, budget, stop)?
         {
             return Ok(uv);
         }

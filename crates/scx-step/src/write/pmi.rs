@@ -250,6 +250,10 @@ pub(crate) fn named(records: &Records<'_>, body: usize) -> Named {
     while let Some(t) = frames.pop() {
         toleranced.extend(&t.items);
         toleranced.extend(t.projected.iter().flat_map(|p| &p.from));
+        for d in t.runout.iter().filter_map(|r| r.reference.as_ref()) {
+            toleranced.extend(&d.relating);
+            toleranced.extend(&d.related);
+        }
         frames.extend(&t.lower);
     }
     let datums = records.datums.iter().flat_map(|d| &d.1.items);

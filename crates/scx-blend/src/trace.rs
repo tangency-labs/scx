@@ -253,6 +253,7 @@ pub enum TraceEnd {
 /// One edge's traced round: the blend with its traced rails, the certified spans, and each
 /// rail's run and ends.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // independent readings of one edge
 pub struct Run {
     pieces: EdgePieces,
     faces: [FaceId; 2],
@@ -296,6 +297,8 @@ pub struct Run {
     unrolled: [Option<(ParamAxis, f64)>; 2],
     /// The proofs it was traced under ([`Run::proofs`]).
     proofs: Proofs,
+    /// [`Run::stops`].
+    stops: bool,
     /// How far the march may run past each end: the WR-609 reach, an arc's closing
     /// extension or a law's held span ([`past_end`]).
     lims: [f64; 2],
@@ -718,6 +721,13 @@ impl Run {
     #[must_use]
     pub const fn proofs(&self) -> Proofs {
         self.proofs
+    }
+
+    /// Whether its blend stops at the end of the edge picked ([`crate::EndStyle::Square`]), or ends by
+    /// the rule before it.
+    #[must_use]
+    pub const fn stops(&self) -> bool {
+        self.stops
     }
 
     /// Where its march read the rails' exits from their faces by samples: the decision site
@@ -5234,6 +5244,8 @@ struct Tracer<'a> {
     /// The proofs the plan traces under ([`closed::Rims::proofs`]), carried to the run
     /// ([`Run::proofs`]).
     proofs: Proofs,
+    /// [`closed::Rims::stops`], carried to the run ([`Run::stops`]).
+    stops: bool,
     /// Where its ball folds over itself inside its round ([`Run::creased`]).
     creased: Option<Creased>,
     /// The march's questions of where a rail's foot or cell lies against its face
@@ -7417,7 +7429,7 @@ fn run<R: Reach>(
         Size::Chamfer(_) => {
             let [r0, r1] = at.offsets;
             let measured = asked
-                .held(e.named(), reading.faces, theta, section)
+                .held(e.named(), own_faces, theta, section)
                 .map_err(size_err)?
                 .is_some_and(|held| {
                     let [d0, d1] = held.setbacks.map(Length::mm);
@@ -7497,6 +7509,7 @@ fn run<R: Reach>(
         rim: measured,
         on_meeting,
         proofs: rims.proofs(),
+        stops: rims.stops(),
         grown: None,
         stretch: Stretch::Edge,
         flat_past: [[None; 2]; 2],
@@ -7981,6 +7994,7 @@ fn run<R: Reach>(
                 on_meeting: tracer.on_meeting,
                 unrolled: tracer.unrolled,
                 proofs: tracer.proofs,
+                stops: tracer.stops,
                 lims: m.lims,
                 room: None,
                 held_at: None,
@@ -11294,6 +11308,7 @@ fn march_run<R: Reach>(
         on_meeting: tracer.on_meeting,
         unrolled: tracer.unrolled,
         proofs: tracer.proofs,
+        stops: tracer.stops,
         lims,
         room: Some(room::Room {
             caps,
@@ -19379,6 +19394,7 @@ mod tests {
                 rim: None,
                 on_meeting: false,
                 proofs: Proofs::Sample,
+                stops: false,
                 grown: None,
                 stretch: Stretch::Edge,
                 flat_past: [[None; 2]; 2],
@@ -20826,6 +20842,7 @@ mod tests {
             rim: None,
             on_meeting: false,
             proofs: Proofs::Prove,
+            stops: false,
             grown: None,
             stretch: Stretch::Edge,
             flat_past: [[None; 2]; 2],
@@ -22771,6 +22788,7 @@ mod tests {
             rim: None,
             on_meeting: false,
             proofs: Proofs::Prove,
+            stops: false,
             grown: None,
             stretch: Stretch::Edge,
             flat_past: [[None; 2]; 2],

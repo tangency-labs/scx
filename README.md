@@ -302,6 +302,7 @@ The [xtask README](xtask/README.md) lists the other checks.
 
 | Document | What it holds |
 |---|---|
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How to report a problem, ask a question or send a change |
 | [AGENTS.md](AGENTS.md) | How to send a pull request for review |
 | [docs/README.md](docs/README.md) | The index of the documents, and where to start |
 | [docs/01-architecture.md](docs/01-architecture.md) | The design: principles, crates, the body model, tolerances, errors, determinism |

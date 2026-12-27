@@ -188,6 +188,19 @@ pub(crate) fn clear(body: &Brep, pick: EdgeId, v: VertexId) -> bool {
         .is_some_and(|e| e.fins().all(|f| clear_on(body, (f.face, pick, v))))
 }
 
+/// Whether `pick` runs on smoothly at its end `v` into edges proved convex there, and into no other: the part
+/// falls away past `v` too, and no wall stands on the pick's faces there whose foot could cover a station of
+/// it, however that side curves (row `PF9234`: an arc that starts along the edge).
+pub(crate) fn falls_away(body: &Brep, pick: EdgeId, v: VertexId) -> bool {
+    let next: Vec<EdgeId> = body.vertex(v).map_or_else(Vec::new, |x| {
+        x.edges()
+            .map(scx_brep::Edge::id)
+            .filter(|&o| o != pick && crate::plan::continues_at(body, pick, o, v))
+            .collect()
+    });
+    !next.is_empty() && next.iter().all(|&o| convex(body, o, v))
+}
+
 /// [`clear`] of the walls on the pick's face `side` alone.
 pub(crate) fn clear_on(body: &Brep, (side, pick, v): (FaceId, EdgeId, VertexId)) -> bool {
     let (tol, zone) = (

@@ -94,6 +94,54 @@ fn box_closes_with_sparse_octree() -> Result<(), MeshError> {
 }
 
 #[test]
+fn a_leaf_with_two_shell_crossings_on_one_edge_stays_unresolved() -> Result<(), MeshError> {
+    use scx_num::interval::Ivl;
+    const BALL: Sphere = Sphere {
+        center: [0.; 3],
+        radius: 10.,
+    };
+    struct Shell(f64);
+    impl Field for Shell {
+        fn sample(&self, p: Vec3) -> Result<f64, Error> {
+            Ok(self.0 * (BALL.sample(p)?.abs() - 0.05))
+        }
+        fn bounds(&self, b: Aabb) -> Result<Interval, Error> {
+            let r = BALL.bounds(b)?;
+            let v = Ivl::new(r.lo, r.hi);
+            let range = Ivl::new(v.mig(), v.mag())
+                .sub_ulp(Ivl::from(0.05))
+                .mul_ulp(Ivl::from(self.0));
+            Ok(Interval {
+                lo: range.lo,
+                hi: range.hi,
+            })
+        }
+    }
+    let cell = Aabb {
+        min: [9.9, 0., 0.],
+        max: [10.1, 0.2, 0.2],
+    };
+    let one_leaf = Settings {
+        tolerance: 0.4,
+        max_cells: 1,
+    };
+    for field in [Shell(1.), Shell(2.)] {
+        // All eight corners are outside, but the positive X edge crosses
+        // both sheets. Refining bounds alone cannot clear this leaf.
+        for i in 0..8 {
+            assert!(field.sample(corner(i, cell)).map_err(MeshError::Field)? > 0.);
+        }
+        assert!(field.sample([10., 0., 0.]).map_err(MeshError::Field)? < 0.);
+        for extra in [0, 256] {
+            let m = mesh_refined(&field, cell, one_leaf, extra)?;
+            assert_eq!(m.unresolved, [cell]);
+            assert!(!m.is_closed_preview());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn thin_shell_and_budget() -> Result<(), MeshError> {
     struct Shell;
     impl Field for Shell {

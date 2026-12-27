@@ -2106,3 +2106,219 @@ fn resize_across_one_chord_and_back() {
         }
     }
 }
+
+/// Two side cuts, y = 9.8 and x = 2.1, miss each other on a bar
+/// of radius 10 even though their bisector cuts deeply into it.
+#[test]
+fn unequal_flats_leave_one_at_a_time() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let post = scx_make::cylinder(&frame(0., 0., -8.), mm(10.), mm(16.), cx)
+        .unwrap()
+        .body;
+    let slab = scx_make::block(&frame(-12., -12., -10.), [mm(14.1), mm(21.8), mm(20.)], cx)
+        .unwrap()
+        .body;
+    let stock = scx_boolean::boolean(&post, &slab, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let plane = |b: &Brep, n: Vec3| {
+        b.faces().find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n) > 0.99999)).unwrap().id()
+    };
+    for tilt in [0., 0.015, -0.015] {
+        let b = if tilt == 0. {
+            stock.clone()
+        } else {
+            let cap = plane(&stock, Vec3::Z);
+            let turn = Affine::rotation(Point3::new(0., 0., 8.), Vec3::Y, tilt).unwrap();
+            let to = stock
+                .face(cap)
+                .unwrap()
+                .surface()
+                .transformed(&turn)
+                .unwrap()
+                .0;
+            direct::replace_faces(&stock, &[(cap, to)], cx)
+                .unwrap()
+                .body
+        };
+        // At every x the height is 16 - x tan(tilt). The second
+        // term integrates to zero on the symmetric Y segment.
+        let original = valid(&b, cx);
+        let segment = |y: f64| {
+            let h = ((10. - y) * (10. + y)).sqrt();
+            16. * (100. * scx_num::fmath::atan2(h, y) - y * h)
+        };
+        let id = plane(&b, Vec3::Y);
+        let fixed = plane(&b, Vec3::X);
+        let drag = direct::prepare(&b, &[id], cx).unwrap();
+        for d in [0.19, 0.2, 0.25, 0.1] {
+            let made = drag.apply(Motion::Offset(mm(d)), cx).unwrap();
+            no_tool(&made.changes);
+            assert_eq!(made.changes.faces.kept(id).is_empty(), d >= 0.2);
+            assert_eq!(made.changes.faces.kept(fixed).len(), 1);
+            let want = original + segment(9.8) - segment((9.8 + d).min(10.));
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6);
+        }
+    }
+}
+
+/// `PF10475`. The flats of [`unequal_flats_leave_one_at_a_time`] between two ends that both lean,
+/// alike or against each other. Either flat leaves, and the other stays.
+#[test]
+fn unequal_flats_leave_between_two_leaning_ends() {
+    let segment = |x: f64| {
+        let h = ((10. - x) * (10. + x)).sqrt();
+        (
+            100. * scx_num::fmath::atan2(h, x) - x * h,
+            2. / 3. * h * h * h,
+        )
+    };
+    let disk = 100. * std::f64::consts::PI;
+    in_both(|cx| {
+        for (low, crossed) in [(-0.2_f64, false), (0.2, false), (0.75, true)] {
+            let lean = low.abs();
+            let long = scx_make::cylinder(&frame(0., 0., -30.), mm(10.), mm(60.), cx)
+                .unwrap()
+                .body;
+            let mut b = flat(&flat(&long, 90., Vec3::Y, 9.8, cx), 0., Vec3::Y, 2.1, cx);
+            // The ends pass through (0, 0, 8) and (0, 0, -8) and lean along Y.
+            for (t, up) in [(lean, 1.), (low, -1.)] {
+                let (sin, cos) = scx_num::fmath::sin_cos(t);
+                b = flat(&b, 90., Vec3::new(0., sin, up * cos), 8. * cos, cx);
+            }
+            // The height over (x, y): 16 less this times y.
+            let fall = [lean, low]
+                .map(|t| {
+                    let (sin, cos) = scx_num::fmath::sin_cos(t);
+                    sin / cos
+                })
+                .iter()
+                .sum::<f64>();
+            for (n, other) in [(Vec3::Y, 2.1), (Vec3::X, 9.8)] {
+                // The ridge of two ends that meet runs inside the Y flat.
+                if crossed && n == Vec3::Y {
+                    continue;
+                }
+                let id = facing(&b, n);
+                let from = if n == Vec3::Y { 9.8 } else { 2.1 };
+                for to in [10., 10.25] {
+                    let made = direct::move_faces(&b, &[id], Motion::Offset(mm(to - from)), cx);
+                    if crossed {
+                        // The ends meet in a ridge on the bar: no two disks bound the wall.
+                        // Short of tangency and at it the local edit answers, not this one.
+                        assert!(to <= 10. || made.is_err());
+                        continue;
+                    }
+                    let made = made.unwrap();
+                    no_tool(&made.changes);
+                    assert!(made.changes.faces.kept(id).is_empty());
+                    assert_eq!(made.body.faces().count(), 4);
+                    let (area, first) = segment(other);
+                    let first = if n == Vec3::Y { 0. } else { first };
+                    let want = 16. * (disk - area) + fall * first;
+                    assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{low} {to}");
+                }
+            }
+        }
+    });
+}
+
+/// `PF10475`. The same two cuts, 9.8 and 4 from the axis, on a cone's wall: either flat leaves
+/// past the wider end, and the other stays.
+#[test]
+fn unequal_flats_leave_a_frustum() {
+    in_both(|cx| {
+        for turned in [false, true] {
+            // Radius 9.6 to 10.4 over a height of 16, the wider end up or down.
+            let radii = if turned { [10.4, 9.6] } else { [9.6, 10.4] };
+            let post = scx_make::cone(&frame(0., 0., -8.), radii.map(mm), mm(16.), cx)
+                .unwrap()
+                .body;
+            let b = flat(&flat(&post, 90., Vec3::Y, 9.8, cx), 0., Vec3::Y, 4., cx);
+            for (n, from, other) in [(Vec3::Y, 9.8, 4.), (Vec3::X, 4., 9.8)] {
+                // Simpson over the radius, from where the plane that stays meets the wall.
+                let segment = |r: f64| {
+                    let h = (r - other).max(0.) * (r + other);
+                    let h = h.sqrt();
+                    r * r * scx_num::fmath::atan2(h, other) - other * h
+                };
+                let low = 9.6_f64.max(other);
+                let n_steps = 4000;
+                let step = (10.4 - low) / f64::from(n_steps);
+                let cut = (0..=n_steps)
+                    .map(|i| {
+                        let weight = match i {
+                            0 => 1.,
+                            i if i == n_steps => 1.,
+                            i if i % 2 == 1 => 4.,
+                            _ => 2.,
+                        };
+                        weight * segment(low + step * f64::from(i))
+                    })
+                    .sum::<f64>()
+                    * step
+                    / 3.
+                    * 20.;
+                let whole =
+                    std::f64::consts::PI * 16. / 3. * (9.6 * 9.6 + 9.6 * 10.4 + 10.4 * 10.4);
+                let id = facing(&b, n);
+                for to in [10.4, 10.6] {
+                    let made =
+                        direct::move_faces(&b, &[id], Motion::Offset(mm(to - from)), cx).unwrap();
+                    no_tool(&made.changes);
+                    assert!(made.changes.faces.kept(id).is_empty());
+                    assert_eq!(made.body.faces().count(), 4);
+                    assert!((valid(&made.body, cx) - (whole - cut)).abs() < 1e-5, "{to}");
+                }
+            }
+        }
+    });
+}
+
+/// `PF10475`. A frustum in a mirror: its cone keeps the slope along its own axis, which now runs
+/// against the frame's z. The flat at 3.6 goes out part of the way and then altogether, and the
+/// body is the plain one's image.
+#[test]
+fn a_mirrored_frustum_s_flat_goes_as_the_plain_one_s() {
+    // The section integrals of two disjoint segments, by the midpoints of 100,000 slices.
+    let wants = [
+        (9.7, 4_996.255_915, 5),
+        (10., 5_010.985_578, 5),
+        (10.4, 5_015.860_763, 4),
+    ];
+    in_both(|cx| {
+        let doc = *cx.doc;
+        let post = scx_make::cone(&frame(0., 0., -8.), [mm(9.6), mm(10.4)], mm(16.), cx)
+            .unwrap()
+            .body;
+        let b = flat(&flat(&post, 90., Vec3::Y, 9.8, cx), 0., Vec3::Y, 3.6, cx);
+        let id = facing(&b, Vec3::X);
+        let mirror = Affine::reflection(Point3::ORIGIN, Vec3::Z).unwrap();
+        // One flat alone, still on the wide end: it went whole.
+        let mut draft = flat(&post, 0., Vec3::Y, 9.8, cx).edit();
+        draft.transform(&mirror, &doc).unwrap();
+        let one = draft.finish(&doc).unwrap().0;
+        let side = facing(&one, Vec3::X);
+        let made = direct::move_faces(&one, &[side], Motion::Offset(mm(0.2)), cx).unwrap();
+        assert!((valid(&made.body, cx) - 5_024.353_886).abs() < 2e-6);
+        assert_eq!(made.changes.faces.kept(side).len(), 1);
+        let turn = Affine::rotation(Point3::new(1., 2., 3.), Vec3::X, 1.1).unwrap();
+        for maps in [vec![], vec![mirror], vec![mirror, turn], vec![turn, mirror]] {
+            let mut draft = b.edit();
+            for map in &maps {
+                draft.transform(map, &doc).unwrap();
+            }
+            let b = draft.finish(&doc).unwrap().0;
+            for (to, want, faces) in wants {
+                let made = direct::move_faces(&b, &[id], Motion::Offset(mm(to - 3.6)), cx).unwrap();
+                no_tool(&made.changes);
+                let v = valid(&made.body, cx);
+                assert!((v - want).abs() < 2e-6, "{} {to}: {v}", maps.len());
+                assert_eq!(made.body.faces().count(), faces);
+                assert_eq!(made.changes.faces.kept(id).len(), faces - 4);
+            }
+        }
+    });
+}

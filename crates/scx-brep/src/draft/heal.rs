@@ -1549,12 +1549,14 @@ impl Draft {
     ) -> Result<Healed, Absent> {
         self.live_protected(protected)?;
         let mut stars = Stars::of(&self.t);
-        Ok(self.join_edges_with(protected, &mut stars, *doc))
+        Ok(self.join_edges_with(protected, &BTreeSet::new(), &mut stars, *doc))
     }
 
+    /// [`Self::join_edges`] at every vertex but those `kept`.
     fn join_edges_with(
         &mut self,
         protected: &BTreeSet<EdgeId>,
+        kept: &BTreeSet<VertexId>,
         stars: &mut Stars,
         doc: Document,
     ) -> Healed {
@@ -1562,7 +1564,12 @@ impl Draft {
         let ids: Vec<VertexId> = self.t.vertices.iter().map(|(id, _)| id).collect();
         let mut done: BTreeSet<VertexId> = BTreeSet::new();
         for v in ids {
-            if self.t.vertices.get(v).is_none() || done.contains(&v) {
+            if self.t.vertices.get(v).is_none() || done.contains(&v) || kept.contains(&v) {
+                continue;
+            }
+            // a chain could run through a vertex kept: pair by pair beside one
+            if !kept.is_empty() {
+                self.join_one(v, protected, stars, &mut out, doc);
                 continue;
             }
             // A chain is joined at once; one that is left for a reason, or a ring, goes pair
@@ -1614,13 +1621,28 @@ impl Draft {
     ///
     /// [`Absent`] for a protected id that is not a live edge; nothing is written.
     pub fn heal(&mut self, protected: &BTreeSet<EdgeId>, doc: &Document) -> Result<Healed, Absent> {
+        self.heal_but_at(protected, &BTreeSet::new(), doc)
+    }
+
+    /// [`Self::heal`], with no two edges joined at a vertex of `kept`: one the caller's body has
+    /// between two pieces of one curve.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::heal`].
+    pub fn heal_but_at(
+        &mut self,
+        protected: &BTreeSet<EdgeId>,
+        kept: &BTreeSet<VertexId>,
+        doc: &Document,
+    ) -> Result<Healed, Absent> {
         self.live_protected(protected)?;
         let mut protected = protected.clone();
         let mut stars = Stars::of(&self.t);
         let mut all = Healed::default();
         loop {
             let faces = self.merge_faces_with(&protected, *doc, &mut stars);
-            let edges = self.join_edges_with(&protected, &mut stars, *doc);
+            let edges = self.join_edges_with(&protected, kept, &mut stars, *doc);
             for j in &edges.edges {
                 protected.remove(&j.absorbed);
             }

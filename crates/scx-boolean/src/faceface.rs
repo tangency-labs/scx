@@ -83,7 +83,7 @@ use scx_surface::{
     curve_surface_end_gaps, curve_surface_gap, one_period, read_as,
 };
 
-use crate::ball_ring::{SeamAtPlane, passes_by, seam_at_plane, seam_dip, seam_surface};
+use crate::ball_ring::{Ring, SeamAtPlane, passes_by, seam_at_plane, seam_dip, seam_surface};
 use crate::boolean::Interference;
 use crate::build::line_gap;
 use crate::contact::{ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face};
@@ -352,6 +352,8 @@ pub(crate) struct Touch {
 pub(crate) struct FaceFace {
     /// The kept curve pieces.
     pub(crate) sections: Vec<Section>,
+    /// The pairs left untraced as one cut made the rims of both ([`crate::Fact::OneCut`]).
+    pub(crate) by_cut: Vec<[FaceId; 2]>,
     /// The operand edges lying on faces of the other, by side, edge, face, start.
     pub(crate) lying: Vec<Lying>,
     /// The coincident pairs.
@@ -3109,6 +3111,27 @@ fn turns_under(
         let most = Extent1d::new(lo, hi).and_then(|over| tightest(over, lo + (hi - lo) * 0.5));
         lo < hi && most.is_some_and(|m| m.1 * tol > 1.0 && own(m) != Some(true))
     }))
+}
+
+/// [`turns_under`] of the curve of the section `s` over all its pieces among `sections` at once: a seam
+/// cuts it in stage 4, and the edge may run on through the seam in the result.
+///
+/// # Errors
+///
+/// As [`turns_under`].
+pub(crate) fn whole_turns_under(
+    ops: Operands<'_>,
+    sections: &[Section],
+    s: &Section,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let over = (sections.iter())
+        .filter(|o| o.faces == s.faces && o.curve == s.curve)
+        .fold([s.t.min(), s.t.max()], |[lo, hi], o| {
+            [lo.min(o.t.min()), hi.max(o.t.max())]
+        });
+    turns_under(ops, s, over, budget, stop)
 }
 
 /// Whether the merge holds `q` on `side`'s edge `e`: inside it, or at a vertex it ends at.
@@ -8672,6 +8695,99 @@ fn reached(
     }
 }
 
+/// The stretches of each edge that stage 2 proved to lie on a face of the other side, by side, edge and
+/// face. Read once for all pairs: a pair then visits its own.
+pub(crate) struct LyingRuns(BTreeMap<(Side, EdgeId, FaceId), Vec<[f64; 2]>>);
+
+impl LyingRuns {
+    /// One unit a span. A span the pin's drop read ([`Span::ranged`]) is sampled, and proves nothing.
+    pub(crate) fn of<'s>(
+        spans: impl IntoIterator<Item = &'s Span>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, BooleanError> {
+        let mut runs: BTreeMap<_, Vec<[f64; 2]>> = BTreeMap::new();
+        for s in spans {
+            stop.check()?;
+            budget.charge(1)?;
+            if !s.ranged {
+                let own = runs.entry((s.side, s.edge, s.face)).or_default();
+                own.push([s.t.min(), s.t.max()]);
+            }
+        }
+        Ok(Self(runs))
+    }
+
+    /// Where `side`'s `edge` lies on `face` at both ends: a bound on how far a place of it can be from a
+    /// place that a stretch holds. That is nought where the stretches cover it, and else the size of the
+    /// largest gap between two of them, as where the face's own seam parts them. A closed edge has its
+    /// ends in one gap. `None` where no stretch reaches an end, however short the edge.
+    ///
+    /// perf: a few units a stretch of this edge on this face, and one a point of the curve's net for each
+    /// gap.
+    pub(crate) fn gap(
+        &self,
+        (side, edge, face): (Side, Edge<'_>, FaceId),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, BodyqError> {
+        let mut spend = |units: u64| {
+            stop.check().map_err(|_| BodyqError::Cancelled)?;
+            budget
+                .charge(units)
+                .map_err(|e| BodyqError::Exhausted { limit: e.limit })
+        };
+        let (EdgeShape::Curve { curve, interval }, Some(held)) =
+            (edge.shape(), self.0.get(&(side, edge.id(), face)))
+        else {
+            return Ok(None);
+        };
+        let closed = edge.start().id() == edge.end().id();
+        // a stretch across a closed edge's vertex stands a period past its interval
+        let turns: &[f64] = if closed { &[-1.0, 0.0, 1.0] } else { &[0.0] };
+        let (first, last) = (interval.min(), interval.max());
+        let mut runs = Vec::new();
+        for [lo, hi] in held {
+            for turn in turns {
+                spend(1)?;
+                let by = turn * interval.length();
+                if hi + by >= first && lo + by <= last {
+                    runs.push([lo + by, hi + by]);
+                }
+            }
+        }
+        runs.sort_by(|x, y| x[0].total_cmp(&y[0]));
+        let net = match curve {
+            Curve::Nurbs(n) => n.points().len() as u64,
+            _ => 1,
+        };
+        // the size of the piece between two places, both of which it holds
+        let mut size = |from: f64, to: f64| {
+            if to <= from {
+                return Ok::<f64, BodyqError>(0.0);
+            }
+            spend(net)?;
+            let ball = curve.piece_ball(from, to);
+            Ok(ball.map_or(f64::INFINITY, |(_, r)| 2.0 * r))
+        };
+        let Some(&[start, mut to]) = runs.first() else {
+            return Ok(None);
+        };
+        let mut gap = 0.0_f64;
+        for &[lo, hi] in &runs {
+            gap = gap.max(size(to, lo)?);
+            to = to.max(hi);
+        }
+        if closed {
+            let over = Ivl::from(size(first, start)?) + Ivl::from(size(to, last)?);
+            gap = gap.max(over.hi);
+        } else if start > first || to < last {
+            return Ok(None);
+        }
+        Ok(gap.is_finite().then_some(gap))
+    }
+}
+
 /// [`stage`], the branch points made merged points into `added` (numbered after
 /// `found`'s).
 #[expect(clippy::too_many_lines, reason = "one pass over the pairs")]
@@ -8722,6 +8838,8 @@ fn pairs<'o>(
         beside.extend(seed.spans.iter().copied());
     }
     let mut readings = found.readings.clone();
+    // made for the first pair that asks
+    let mut lying_runs: Option<LyingRuns> = None;
     let twins = crate::twin_faces::TwinFaces::of(ops, &found.pairs);
     // A rim past half the coincidence off the other wall stands for their section only in a
     // selection that keeps no part of one operand cut off by the other (row PF7452: a cone
@@ -9129,6 +9247,45 @@ fn pairs<'o>(
             };
             if clear((sa, &ua), &ta, (sb, ub)) || clear((sb, &ub), &tb, (sa, ua)) {
                 continue;
+            }
+            // Two walls either side of a plane that the rims of both lie on, as two runs of a sweep
+            // cut at a mitre are (issue 753), whose rims show every common point: stage 2 has them.
+            // Their surfaces cross past the plane, where neither face is. Two walls that lap over each
+            // other within the reach may cross from the one's rim to the other's: traced, unless their
+            // rims lie on the other wall all the way, or the caller made both by one cut
+            // ([`Fact::OneCut`](crate::Fact::OneCut)), which the result then owes.
+            // perf: the cells of two faces for a pair of analytic walls about to be traced; a disc
+            // swept over two arcs at a corner of 0.1 rad 6.8 s -> 0.14 s, at 0.001 rad refused after
+            // 92 s -> built in 0.35 s.
+            let shown = if scx_bodyq::reads_rims_on(sa) && scx_bodyq::reads_rims_on(sb) {
+                let runs = match &mut lying_runs {
+                    Some(runs) => &*runs,
+                    none => none.insert(LyingRuns::of(&found.spans, budget, stop)?),
+                };
+                let known = scx_bodyq::RimsKnown {
+                    cuts: &found.cuts,
+                    lies: &|k, edge, budget, stop| {
+                        let (side, face) = if k == 0 { (Side::A, fb) } else { (Side::B, fa) };
+                        runs.gap((side, edge, face), budget, stop)
+                    },
+                };
+                scx_bodyq::rims_show(face_a, face_b, reach, known, budget, stop)
+            } else {
+                Ok(None)
+            };
+            match shown {
+                Ok(Some(why)) => {
+                    if why == scx_bodyq::RimsShow::ByCut {
+                        out.by_cut.push([fa, fb]);
+                    }
+                    continue;
+                }
+                Err(BodyqError::Exhausted { limit }) => {
+                    return Err(BooleanError::Exhausted { limit });
+                }
+                Err(BodyqError::Cancelled) => return Err(BooleanError::Cancelled),
+                // what it cannot read is not proved
+                Ok(None) | Err(_) => {}
             }
             let answer = if spindles.is_some() {
                 None
@@ -9719,15 +9876,7 @@ fn pairs<'o>(
         if out.sections.iter().take(n).any(|o| same(&o)) {
             continue;
         }
-        let over = out
-            .sections
-            .iter()
-            .skip(n)
-            .filter(same)
-            .fold([s.t.min(), s.t.max()], |[lo, hi], o| {
-                [lo.min(o.t.min()), hi.max(o.t.max())]
-            });
-        if turns_under(ops, s, over, budget, stop)? {
+        if whole_turns_under(ops, &out.sections, s, budget, stop)? {
             return Err(BooleanError::Refused(
                 BooleanRefusal::ThinnerThanResolution { faces: s.faces },
             ));
@@ -13526,6 +13675,11 @@ fn inside_and_closed(
 /// Whether each face of `side`'s straight edge `ed`, which dips into `ball` between two crossings,
 /// makes a curve with it that closes the dip ([`inside_and_closed`]): `false` where one of them, a
 /// plane, is read as touching the ball or missing it, and the edge itself bounds the ball there.
+///
+/// PF7694: so it does where the plane's circle with the ball runs past the edge into that face by no
+/// more than the reach ([`Ring::ends_at`]): the arc there and the edge are one place, and the edge
+/// stands for both. A ball the zone deep in a block's top, over its rim, dips that little into the side.
+/// Not where the circle runs that little past the edge out of the face (PF2234).
 pub(crate) fn dip_closed(
     ops: Operands<'_>,
     (side, ed): (Side, Edge<'_>),
@@ -13553,6 +13707,14 @@ pub(crate) fn dip_closed(
             Side::B => [(ball, &theirs), (wall, &mine)],
         };
         let [p, q] = crate::contact::pair_accuracy(ops, pair, budget, stop)?;
+        if let (Surface::Sphere(k), Surface::Plane(plane), EdgeShape::Curve { curve, .. }) =
+            (ball.surface(), wall.surface(), ed.shape())
+            && let reach = ops.coincidence(p, q)
+            && Ring::on_plane(k, plane, reach, ops.a.resolution().zone().mm())
+                .is_some_and(|ring| ring.ends_at(plane, (curve, fin.sense), reach))
+        {
+            return Ok(false);
+        }
         let extents = match side {
             Side::A => [&we, &be],
             Side::B => [&be, &we],
@@ -13626,12 +13788,14 @@ fn passes_seam(
     let [p, q] = ends;
     let t1 = other.unwrap_or_else(|| about(if on_seam(p).is_some() { q } else { p }));
     let reach = ops.coincidence(recorded(ed.accuracy()), None);
+    let zone = ops.a.resolution().zone().mm();
     let slack = reach / c.radius().mm();
     faces.iter().filter(|o| o.side != side).any(|o| {
         let Surface::Plane(p) = o.face.surface() else {
             return false;
         };
-        let Some(SeamAtPlane::Crosses([lo, hi])) = seam_at_plane((k, 0.0), c, (p, 0.0), t0, reach)
+        let Some(SeamAtPlane::Crosses([lo, hi])) =
+            seam_at_plane((k, 0.0), c, (p, 0.0), t0, (reach, zone))
         else {
             return false;
         };
@@ -13653,6 +13817,7 @@ fn passes_seam(
 // form for a seam the touch is on.
 fn off_the_seam(faces: [Face<'_>; 2], ops: Operands<'_>, p: Point3, reach: f64) -> bool {
     let [a, b] = faces;
+    let zone = ops.a.resolution().zone().mm();
     [(Side::A, a, b), (Side::B, b, a)]
         .into_iter()
         .any(|(side, own, other)| {
@@ -13688,7 +13853,7 @@ fn off_the_seam(faces: [Face<'_>; 2], ops: Operands<'_>, p: Point3, reach: f64) 
                 let t = min + (t - min).rem_euclid(TAU);
                 let slack = reach / r;
                 (t <= max + slack || t >= min + TAU - slack)
-                    && seam_at_plane((k, 0.0), c, (plane, 0.0), t, reach).is_some()
+                    && seam_at_plane((k, 0.0), c, (plane, 0.0), t, (reach, zone)).is_some()
                     && passes_by((k, 0.0), o + flat * (r / out), plane, reach)
             })
         })
@@ -13712,13 +13877,11 @@ fn seam_inside(
     let Curve::Circle(c) = e else {
         return false;
     };
+    let read = (reach, ops.a.resolution().zone().mm());
     let dip = match s {
-        Surface::Sphere(k) => {
-            let read = (reach, ops.a.resolution().zone().mm());
-            seam_dip(ops.of(side), ed, c, k, t.mid(), read)
-        }
+        Surface::Sphere(k) => seam_dip(ops.of(side), ed, c, k, t.mid(), read),
         Surface::Plane(p) => seam_surface(ops.of(side), ed)
-            .and_then(|k| seam_at_plane((k, 0.0), c, (p, 0.0), t.mid(), reach))
+            .and_then(|k| seam_at_plane((k, 0.0), c, (p, 0.0), t.mid(), read))
             .and_then(|met| match met {
                 SeamAtPlane::Crosses(dip) => Some(dip),
                 SeamAtPlane::Apart => None,

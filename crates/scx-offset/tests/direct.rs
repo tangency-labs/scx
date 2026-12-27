@@ -6,7 +6,7 @@ use scx_brep::{
     Brep, Changes, Document, EdgeId, Entity, FaceId, Origin,
     op::{Cx, Done, Ended, Mm, PlainCx, Scratch, Warning, WarningKind},
 };
-use scx_local::{Motion, Moved};
+use scx_local::{Deleted, Motion, Moved};
 use scx_num::{
     budget::{Budget, Stop},
     frame::Frame,
@@ -31,7 +31,6 @@ mod nested;
 mod net_ball;
 mod net_end;
 mod notch;
-mod notch_end;
 mod parted;
 mod parting;
 mod post;

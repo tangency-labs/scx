@@ -361,6 +361,24 @@ impl Passes {
         }
     }
 
+    /// Follows the faces made so far through a step, `during`, that cut the body and made `out`: one
+    /// parted is its pieces, one gone is none.
+    pub(crate) fn cut(&mut self, during: &Changes, out: &Brep) {
+        let mut now = Vec::with_capacity(self.made.len());
+        for m in self.made.drain(..) {
+            let pieces = during
+                .faces
+                .split_of(m.face)
+                .map_or_else(|| vec![m.face], |s| s.pieces.clone());
+            for face in pieces {
+                if out.face(face).is_some() {
+                    now.push(MadeFace { face, ..m.clone() });
+                }
+            }
+        }
+        self.made = now;
+    }
+
     /// The changes of all the passes, their faces and the corners by the first body's vertices.
     pub(crate) fn into_parts(self) -> (Option<Changes>, Vec<MadeFace>, Vec<MadeCorner>) {
         (self.changes, self.made, self.corners)

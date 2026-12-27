@@ -66,8 +66,10 @@ use scx_surface::blend::Section;
 use scx_surface::{Surface, SurfaceError};
 
 use crate::{
-    BlendAsk, BlendOptions, EdgeExtension, InsertError, Size, SurfaceExtension, TurnChoice,
-    blend_step, ends_by_choice, ends_shown, ends_that_follow, flat_ends, with_flat_ends,
+    BlendAsk, BlendEnd, BlendOptions, EdgeExtension, EdgeOverflow, EndAt, EndStyle, EndsNow,
+    InsertError, Size, SurfaceExtension, TurnChoice, blend_ends, blend_step, ends_by_choice,
+    ends_shown, ends_that_follow, flat_ends, name_ends_left, say_ends_gone, square_ends,
+    with_flat_ends_covered,
 };
 
 /// `body` less `faces`, the gap closed ([`scx_local::delete_faces`]), and where that is refused
@@ -90,9 +92,10 @@ pub fn delete_faces_past_later_round(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
     // a round's flat end goes with it (row PF9454)
-    let faces = &with_flat_ends(body, faces, cx)?;
+    let picked = faces;
+    let faces = &with_flat_ends_covered(body, faces, cx)?;
     let refused = match delete_faces(body, faces, cx) {
-        Ok(done) => return Ok(done),
+        Ok(done) => return Ok(say_ends_gone(done, body, picked, faces)),
         // a stop or a spent budget has refused nothing that a later round could stand behind
         Err(e) if e.spent() => return Err(e),
         Err(e) => e,
@@ -100,7 +103,7 @@ pub fn delete_faces_past_later_round(
     let del: BTreeSet<FaceId> = faces.iter().copied().collect();
     let tol = cx.doc.resolution().zone().mm();
     let Some((patch, by)) = corner_patch(body, &del, tol) else {
-        return Err(refused);
+        return Err(name_ends_left(body, picked, faces, refused, cx));
     };
     let mark = cx.scratch.owed_mark();
     match through_later_round(body, &del, patch, tol, cx)? {
@@ -108,7 +111,7 @@ pub fn delete_faces_past_later_round(
             // retry: the pin's fallback after its round removal refused (RD98)
             cx.scratch.owe(Owed::PinRetry, None);
             done.settle(cx.scratch, mark);
-            Ok(done)
+            Ok(say_ends_gone(done, body, picked, faces))
         }
         None => Err(DeleteRefusal::LaterRoundCorner { face: patch, by }.into()),
     }
@@ -322,6 +325,61 @@ fn passed_up<T>(e: &InsertError, cx: &Cx<'_>) -> Result<Option<T>, LocalError> {
     Err(why.into())
 }
 
+/// The rule the round `ask` goes back on `sharp` by, and the ends of it run on, as it ended on `before`,
+/// the body without it, with square ends at `caps`: the rule before D166 where that gives every end
+/// ([`crate::BlendEnd::as_before`]), else each end by the style it shows.
+///
+/// # Errors
+///
+/// As [`crate::blend_ends`]; not a spent budget where the round had no square end, which goes back as it
+/// always did.
+fn ends_kept(
+    (before, sharp): (&Brep, &Brep),
+    ask: &BlendAsk,
+    caps: &[Point3],
+    cx: &mut Cx<'_>,
+) -> Result<(EndStyle, Vec<EndAt>), InsertError> {
+    let as_before = (EndStyle::AsBefore, Vec::new());
+    let opts = BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
+    let was = BlendAsk {
+        edges: (ask.edges.iter().copied())
+            .filter(|&e| before.edge(e).is_some())
+            .collect(),
+        ..ask.clone()
+    };
+    if was.edges.is_empty() {
+        return Ok(as_before);
+    }
+    let ends = match blend_ends(before, &[was], &opts, cx) {
+        Ok(ends) => ends,
+        Err(e) if caps.is_empty() && e.kind() == ErrorKind::Exhausted => return Ok(as_before),
+        Err(e) => return Err(e),
+    };
+    let near = before.resolution().zone().mm();
+    let capped = |end: &BlendEnd| caps.iter().any(|&at| (at - end.point).length() <= near);
+    if ends.iter().all(|end| end.as_before(capped(end))) {
+        return Ok(as_before);
+    }
+    let still = blend_ends(sharp, core::slice::from_ref(ask), &opts, cx)?;
+    let ran = |x: &&BlendEnd| {
+        x.default == EndsNow::Square
+            && ends.iter().any(|end| {
+                (end.edge, end.vertex) == (x.edge, x.vertex)
+                    && end.default == EndsNow::Square
+                    && !capped(end)
+            })
+    };
+    let run_on = still.iter().filter(ran).map(|x| EndAt {
+        edge: x.edge,
+        vertex: x.vertex,
+        style: EndStyle::RunOn,
+    });
+    Ok((EndStyle::Square, run_on.collect()))
+}
+
 /// The later round off, the faces `del` off, the later round back on (module docs; the pin's
 /// `heal_through_later_round` without its timeline undo). `None` where a step does not go or
 /// the round put back is not the later round.
@@ -363,6 +421,8 @@ fn through_later_round(
     let mut whole: Vec<FaceId> = later.iter().copied().collect();
     // its flat ends with it, and it goes back with the choice they show (row PF9454)
     let mut flats: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+    // where it stopped square
+    let mut caps: Vec<Point3> = Vec::new();
     for (&f, on) in &rails {
         let mut each = on.iter().copied();
         let (Some(a), Some(b), None) = (each.next(), each.next(), each.next()) else {
@@ -374,6 +434,20 @@ fn through_later_round(
                     flats.entry(f).or_default().push(end.face);
                     if !whole.contains(&end.face) {
                         whole.push(end.face);
+                    }
+                }
+            }
+            Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+            Err(e @ BodyqError::Exhausted { .. }) => return Err(LocalDefect::Query(e).into()),
+            Err(_) => return Ok(None),
+        }
+        // and the flat it stopped square in (row PF9234)
+        match square_ends(body, f, [a, b], &mut cx.budget(), cx.stop) {
+            Ok(ends) => {
+                caps.extend(ends.iter().map(|end| end.at));
+                for face in ends.iter().flat_map(crate::SquareEnd::faces) {
+                    if !whole.contains(&face) {
+                        whole.push(face);
                     }
                 }
             }
@@ -514,7 +588,13 @@ fn through_later_round(
             parted.extend(kept.untold.into_iter().map(|(e, v)| (e, why(v))));
         }
     }
+    let kept = match ends_kept((&before, sb), &ask, &caps, cx) {
+        Ok(kept) => kept,
+        Err(e) => return passed_up(&e, cx),
+    };
     let opts = BlendOptions {
+        ends: kept.0,
+        end_at: kept.1,
         turn: TurnChoice::Mitre,
         voids: crate::Voids::Keep,
         surface_extension: SurfaceExtension::Follow,

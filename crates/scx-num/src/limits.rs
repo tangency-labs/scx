@@ -37,7 +37,7 @@
 pub const MAX_ALLOC_BYTES: usize = 1 << 30;
 
 /// Largest coordinate magnitude (`1e150`) the face queries that classify points on a
-/// face accept (`crate::query::face::p3::check_face_coordinates`). Upstream's tight face
+/// face accept (solidcore's `query::face::p3::check_face_coordinates`). Upstream's tight face
 /// box does not return from a control point of `1e155` and its point and edge-curve
 /// classifications from `1e153` (HANG-29, measured on v1.0.1 for the nightly fuzz
 /// `query.face_p1` case `fuzz00201`), so the bound leaves a margin below both.

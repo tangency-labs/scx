@@ -38,6 +38,7 @@ use std::f64::consts::{PI, TAU};
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
+use scx_num::line::triangle_point_distance_2d;
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::{Curve2, Segment, SegmentKind, Sense};
@@ -329,23 +330,6 @@ pub fn meet_curves_at_shared_ends(pieces: Vec<Curve2>, gap: f64) -> Vec<Curve2> 
         .collect()
 }
 
-/// How far `p` is from the triangle `t` (0 inside it).
-fn to_triangle(p: Point2, [a, b, c]: [Point2; 3]) -> f64 {
-    let side = |u: Point2, v: Point2| {
-        let (e, w) = (v - u, p - u);
-        e.x * w.y - e.y * w.x
-    };
-    let (s1, s2, s3) = (side(a, b), side(b, c), side(c, a));
-    let inside = (s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0) || (s1 <= 0.0 && s2 <= 0.0 && s3 <= 0.0);
-    if inside {
-        return 0.0;
-    }
-    [(a, b), (b, c), (c, a)]
-        .into_iter()
-        .map(|(u, v)| Segment::line(u, v).distance_to(p).unwrap_or(f64::INFINITY))
-        .fold(f64::INFINITY, f64::min)
-}
-
 /// [`near`] for the rational quadratic of controls `q` and middle weight `w` (end weights 1):
 /// halved at its middle (the halves' middle weight `sqrt((1 + w) / 2)`) until decided.
 fn near_conic(
@@ -361,7 +345,7 @@ fn near_conic(
         if a.distance(p) <= tol || b.distance(p) <= tol {
             return Ok(true);
         }
-        if to_triangle(p, [a, m, b]) > tol {
+        if triangle_point_distance_2d(p, [a, m, b]) > tol {
             continue;
         }
         let k = 1.0 + w;

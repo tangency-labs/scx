@@ -14,6 +14,7 @@
 use crate::eft;
 use crate::fmath::dd;
 use crate::interval::Ivl;
+use crate::vector3d::{Point3, Vec3};
 
 /// `m * 2^e`, with `1 <= |m| < 2`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -183,6 +184,43 @@ impl Expansion {
                 acc.add(&part)
             }
         })
+    }
+
+    /// `p · q`, exactly.
+    #[must_use]
+    pub fn dot([px, py, pz]: &[Self; 3], [qx, qy, qz]: &[Self; 3]) -> Self {
+        px.mul(qx).add(&py.mul(qy)).add(&pz.mul(qz))
+    }
+
+    /// `p × q`, exactly.
+    #[must_use]
+    pub fn cross([px, py, pz]: &[Self; 3], [qx, qy, qz]: &[Self; 3]) -> [Self; 3] {
+        [
+            py.mul(qz).sub(&pz.mul(qy)),
+            pz.mul(qx).sub(&px.mul(qz)),
+            px.mul(qy).sub(&py.mul(qx)),
+        ]
+    }
+
+    /// From the point `p` to the point `q`, exactly.
+    #[must_use]
+    pub fn between(p: Point3, q: Point3) -> [Self; 3] {
+        [(q.x, p.x), (q.y, p.y), (q.z, p.z)].map(|(q, p)| Self::difference(q, p))
+    }
+
+    /// The vector `v`, exactly.
+    #[must_use]
+    pub fn vector(v: Vec3) -> [Self; 3] {
+        [v.x, v.y, v.z].map(Self::of)
+    }
+
+    /// How far the point `q` stands from the plane through `o` square to `n`, on the side `n` points
+    /// to: the sum is exact and rounded once, so an origin far off along the plane adds nothing to
+    /// the bounds. The whole line for a zero `n`.
+    #[must_use]
+    pub fn height(o: Point3, n: Vec3, q: Point3) -> Ivl {
+        let n = Self::vector(n);
+        Self::dot(&Self::between(o, q), &n).enclosure() / Self::dot(&n, &n).enclosure().sqrt()
     }
 
     /// The sign: `-1`, `0` or `1` (the largest term's, the others being smaller than its

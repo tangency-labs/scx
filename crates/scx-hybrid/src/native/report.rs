@@ -159,7 +159,8 @@ impl BrepSolid {
     /// Uses the same work as the scalar query on success. Uncertainty adds
     /// one enclosure and, for general solids with face boxes, one unit per
     /// visited tree node or face box and one per vertex use on an
-    /// unresolved competing face.
+    /// unresolved competing face. A coincident face adds a face inversion
+    /// and one unit to enclose the surface at a proved interior parameter.
     /// When a nearest competitor still leaves both signs possible, add
     /// one unit and the classification work described in [`Self::distance_bounds_at`].
     /// Cancellation and exhaustion discard the report. An unproved
@@ -210,6 +211,34 @@ impl BrepSolid {
         super::point(p.to_array())?;
         self.require_report_domains(p, budget, stop)?;
         self.point_range(p, None, budget, stop)
+    }
+
+    // Inversion only suggests a parameter. Prove membership against
+    // the trims and enclose the surface there, independently of the
+    // numerical foot's position, distance and optimality.
+    fn coincident_radius(
+        &self,
+        id: FaceId,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, Error> {
+        let face = self.body.face(id).ok_or(Error::Defect)?;
+        let foot =
+            scx_bodyq::face_uv(&self.body, id, p, budget, stop).map_err(super::query_error)?;
+        if foot.side != Some(scx_brep::UvSide::Inside) {
+            return Ok(None);
+        }
+        scx_field::charge(budget, stop, 1)?;
+        let Some(b) = Extent2d::from_point(foot.uv).and_then(|uv| face.surface().box_over(uv))
+        else {
+            return Ok(None);
+        };
+        // Retain the record of this face and the body's resolution,
+        // even though the parameter is strictly inside the face.
+        let acc = face.accuracy().map_or(0., |a| a.length().mm());
+        let margin = (acc + self.body.resolution().zone().mm()).next_up();
+        Ok(Some((b.radius_upper(p) + margin).next_up()))
     }
 
     fn point_range(
@@ -273,6 +302,13 @@ impl BrepSolid {
                         upper = upper.min(b.radius_upper(p));
                     }
                 }
+            }
+            if let Some(DistanceLimit::Sign {
+                member: Some(Entity::Face(id)),
+            }) = limit
+                && let Some(radius) = self.coincident_radius(id, p, budget, stop)?
+            {
+                upper = upper.min(radius);
             }
             range.lo = range.lo.max(-upper);
             range.hi = range.hi.min(upper);

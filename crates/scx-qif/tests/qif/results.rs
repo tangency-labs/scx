@@ -7,8 +7,8 @@ use std::f64::consts::PI;
 use scx_num::error::ErrorKind;
 use scx_p21::units::Units;
 use scx_qif::read::{
-    Characteristic, Malformed, Measurement, Quantity, ReadError, ReadOptions, Reference, Results,
-    Skipped, Status, Unreadable,
+    Characteristic, Malformed, Measurement, PlanReference, Quantity, ReadError, ReadOptions,
+    Reference, Results, Skipped, Status, Unreadable,
 };
 
 use crate::model::{kept, uuid};
@@ -850,6 +850,302 @@ fn many_measurements_without_a_number_are_named() {
     assert!(r.skipped.iter().all(|s| *s == none));
 }
 
+/// The same bore on the same part, at the same time and with the same value. Only the
+/// inspection's own identifiers can tell the runs apart.
+#[test]
+fn each_inspection_keeps_its_plan_instance_and_report_in_either_order() {
+    let start = "2026-12-25T08:00:00Z";
+    let run = |id: usize, trace: &str| {
+        let diameter = measured(
+            "Diameter",
+            200 + id as u32,
+            "PASS",
+            &item(101),
+            "<ActualComponentId>951</ActualComponentId><Value>8.012</Value>",
+        );
+        format!(
+            "<MeasurementResults id=\"{id}\">{trace}\
+             <ThisResultsInstanceQPId>{}</ThisResultsInstanceQPId>{}\
+             <InspectionStatus><InspectionStatusEnum>PASS</InspectionStatusEnum></InspectionStatus>\
+             <ActualComponentIds n=\"1\"><Id>951</Id></ActualComponentIds></MeasurementResults>",
+            uuid(id),
+            all(&[diameter])
+        )
+    };
+    let trace = |n: usize| {
+        format!(
+            "<InspectionTraceability><ReportNumber>R-{n:02}</ReportNumber>\
+             <InspectionStart>{start}</InspectionStart><ReferencedQIFPlanInstance>\
+             <ItemQPId>{}</ItemQPId><DocumentQPId>{PLAN}</DocumentQPId>\
+             </ReferencedQIFPlanInstance></InspectionTraceability>",
+            uuid(10 + n)
+        )
+    };
+    let first = run(701, &trace(1));
+    let second = run(702, &trace(2));
+    let third = run(703, "");
+    for (name, sets) in [
+        ("runs", format!("{first}{second}{third}")),
+        ("reversed_runs", format!("{third}{second}{first}")),
+    ] {
+        let document = format!(
+            "<QIFDocument xmlns=\"http://qifstandards.org/xsd/qif3\" versionQIF=\"3.0.0\" idMax=\"999\">\
+             <QPId>{OWN}</QPId>{STANDARD}<FileUnits>{MM}</FileUnits>{}\
+             <Results><MeasurementResultsSet n=\"3\">{sets}</MeasurementResultsSet>\
+             <ActualComponentSets n=\"1\"><ActualComponentSet n=\"1\"><ActualComponent id=\"951\">\
+             <SerialNumber>S17</SerialNumber><Status><InspectionStatusEnum>PASS</InspectionStatusEnum>\
+             </Status></ActualComponent></ActualComponentSet></ActualComponentSets></Results></QIFDocument>",
+            characteristics()
+        );
+        let r = read(name, document);
+        assert_eq!(r.skipped, []);
+        assert_eq!(r.document.as_str(), OWN);
+        assert_eq!(r.components[0].serial.as_deref(), Some("S17"));
+        assert_eq!(r.sets.len(), 3);
+        for (id, report, instance) in [(701, "R-01", 11), (702, "R-02", 12)] {
+            let set = r.sets.iter().find(|s| s.id == id).unwrap();
+            assert_eq!(set.uuid, Some(uuid(id as usize)));
+            assert_eq!(set.started.as_deref(), Some(start));
+            assert_eq!(set.report_number.as_deref(), Some(report));
+            assert_eq!(
+                set.plan,
+                Some(PlanReference::Instance {
+                    item: uuid(instance),
+                    documents: vec![scx_qif::Uuid::new(PLAN).unwrap()],
+                })
+            );
+            assert_eq!(set.components, [951]);
+            let m = &set.measurements[0];
+            assert_eq!(m.component, Some(951));
+            assert_eq!(m.value, Some(8.012));
+            assert_eq!(m.requirement.item, here(101));
+        }
+        let absent = r.sets.iter().find(|s| s.id == 703).unwrap();
+        assert_eq!(absent.plan, None);
+        assert_eq!(absent.report_number, None);
+        assert_eq!(absent.started, None);
+    }
+}
+
+/// A set's traceability is independent of the file's plan and any traceability on Results.
+fn with_trace(trace: &str) -> String {
+    text(MM, STANDARD, &characteristics(), "")
+        .replace(
+            "<Results>",
+            "<Plan><UnorderedPlanRoot><Steps n=\"1\"><MeasureEvaluateAll/>\
+            </Steps></UnorderedPlanRoot></Plan><Results>",
+        )
+        .replace(
+            "<ThisResultsInstanceQPId>",
+            &format!(
+                "<InspectionTraceability>{trace}</InspectionTraceability><ThisResultsInstanceQPId>"
+            ),
+        )
+}
+
+#[test]
+fn a_local_plan_and_an_instance_without_document_ids_are_distinct() {
+    for (name, local) in [
+        (
+            "local_plan",
+            "<ReferencedQIFPlan>ThisFile</ReferencedQIFPlan>",
+        ),
+        ("fixed_plan", "<ReferencedQIFPlan/>"),
+    ] {
+        let r = read(
+            name,
+            with_trace(&format!(
+                "<ReportNumber> 007 &amp; B </ReportNumber>{local}"
+            )),
+        );
+        assert_eq!(r.skipped, []);
+        assert_eq!(r.sets[0].report_number.as_deref(), Some(" 007 & B "));
+        assert_eq!(r.sets[0].plan, Some(PlanReference::ThisFile));
+    }
+    for (name, ids) in [
+        ("unscoped", vec![]),
+        ("two_documents", vec![uuid(42), uuid(41)]),
+    ] {
+        let docs: String = ids
+            .iter()
+            .map(|d| format!("<DocumentQPId>{d}</DocumentQPId>"))
+            .collect();
+        let r = read(
+            name,
+            with_trace(&format!(
+                "<ReferencedQIFPlanInstance><ItemQPId>{}</ItemQPId>{docs}</ReferencedQIFPlanInstance>",
+                uuid(11)
+            )),
+        );
+        assert_eq!(r.skipped, []);
+        assert_eq!(r.sets[0].report_number, None);
+        assert_eq!(
+            r.sets[0].plan,
+            Some(PlanReference::Instance {
+                item: uuid(11),
+                documents: ids
+            })
+        );
+    }
+}
+
+#[test]
+fn an_unreadable_plan_never_becomes_a_different_reference() {
+    let local = "<ReferencedQIFPlan>ThisFile</ReferencedQIFPlan>";
+    let item = format!("<ItemQPId>{PLAN}</ItemQPId>");
+    let instance = |s: &str| format!("<ReferencedQIFPlanInstance>{s}</ReferencedQIFPlanInstance>");
+    let skipped = |name: &str| Skipped::Part {
+        set: Some(900),
+        name: format!("InspectionTraceability/{name}"),
+        of: vec![],
+    };
+    let check = |trace: &str, names: &[&str]| {
+        let t = with_trace(&format!("<ReportNumber>R-01</ReportNumber>{trace}"));
+        let r = results(t.as_bytes()).unwrap();
+        assert_eq!(r.sets[0].plan, None, "{trace}");
+        assert_eq!(r.sets[0].report_number.as_deref(), Some("R-01"));
+        let expected: Vec<_> = names.iter().map(|name| skipped(name)).collect();
+        assert_eq!(r.skipped, expected, "{trace}");
+    };
+    for bad in ["101", "<Id>101</Id>", " ", "&#160;ThisFile"] {
+        check(
+            &format!("<ReferencedQIFPlan>{bad}</ReferencedQIFPlan>"),
+            &["ReferencedQIFPlan"],
+        );
+    }
+    check("<ReferencedQIFPlan xId=\"7\"/>", &["ReferencedQIFPlan"]);
+    for bad in [
+        String::new(),
+        "<ItemQPId>101</ItemQPId>".into(),
+        item.repeat(2),
+        format!("{item}<DocumentQPId>{OWN}</DocumentQPId><DocumentQPId>bad</DocumentQPId>"),
+    ] {
+        check(&instance(&bad), &["ReferencedQIFPlanInstance"]);
+    }
+    let both = ["ReferencedQIFPlan", "ReferencedQIFPlanInstance"];
+    check(&format!("{local}{}", instance(&item)), &both);
+    check(&format!("{}{local}", instance(&item)), &both);
+
+    // Two alike are two references as well: which one is meant, the document does not say.
+    check(&local.repeat(2), &["ReferencedQIFPlan"]);
+    check(&instance(&item).repeat(2), &["ReferencedQIFPlanInstance"]);
+    check(&format!("{}{}", local.repeat(2), instance(&item)), &both);
+}
+
+/// Two report numbers are none, and cost the document nothing else: the plan, the start and the
+/// measurements are read.
+#[test]
+fn two_report_numbers_are_named_and_the_rest_is_read() {
+    let start = "2026-12-25T08:00:00Z";
+    let t = with_trace(&format!(
+        "<ReportNumber>R-01</ReportNumber><ReportNumber>R-02</ReportNumber>\
+         <InspectionStart>{start}</InspectionStart><ReferencedQIFPlan/>"
+    ));
+    let r = results(t.as_bytes()).unwrap();
+    let plain = results(with_trace("").as_bytes()).unwrap();
+    assert_eq!(r.sets[0].report_number, None);
+    assert_eq!(r.sets[0].plan, Some(PlanReference::ThisFile));
+    assert_eq!(r.sets[0].started.as_deref(), Some(start));
+    assert_eq!(r.sets[0].measurements, plain.sets[0].measurements);
+    assert_eq!(
+        r.skipped,
+        [Skipped::Part {
+            set: Some(900),
+            name: "InspectionTraceability/ReportNumber".into(),
+            of: vec![],
+        }]
+    );
+}
+
+/// The list of a reference's documents is as long as the file has it, in its order, one written
+/// twice twice; the caller's limit on elements holds for it too.
+#[test]
+fn a_long_list_of_documents_is_read_within_the_limits() {
+    let ids: Vec<_> = (0..20_000).map(|i| uuid(1 + i % 15_000)).collect();
+    let docs: String = ids
+        .iter()
+        .map(|d| format!("<DocumentQPId>{d}</DocumentQPId>"))
+        .collect();
+    let t = with_trace(&format!(
+        "<ReferencedQIFPlanInstance><ItemQPId>{PLAN}</ItemQPId>{docs}</ReferencedQIFPlanInstance>"
+    ));
+    let r = results(t.as_bytes()).unwrap();
+    assert_eq!(r.skipped, []);
+    let Some(PlanReference::Instance { documents, .. }) = &r.sets[0].plan else {
+        panic!("{:?}", r.sets[0].plan);
+    };
+    assert_eq!(*documents, ids);
+    let mut few = ReadOptions::default();
+    few.limits.elements = 20_000;
+    assert_eq!(
+        scx_qif::read::results(t.as_bytes(), &few),
+        Err(ReadError::TooManyElements)
+    );
+}
+
+/// `ThisFile` is what the set says, also in a file that has no plan. The reader does not look.
+#[test]
+fn a_plan_that_the_file_does_not_have_is_still_the_one_named() {
+    let t = with_trace("<ReferencedQIFPlan>ThisFile</ReferencedQIFPlan>");
+    let (head, rest) = t.split_once("<Plan>").unwrap();
+    let without = format!("{head}{}", rest.split_once("</Plan>").unwrap().1);
+    let r = results(without.as_bytes()).unwrap();
+    assert_eq!(r.skipped, []);
+    assert_eq!(r.sets[0].plan, Some(PlanReference::ThisFile));
+}
+
+#[test]
+fn nested_children_are_named_without_taking_their_ids_or_text() {
+    let t = with_trace(&format!(
+        "<ReportNumber><Other>7</Other></ReportNumber>\
+         <ReferencedQIFPlanInstance><ItemQPId>{}</ItemQPId>\
+         <Extra><DocumentQPId>{PLAN}</DocumentQPId></Extra></ReferencedQIFPlanInstance>",
+        uuid(11)
+    ));
+    let r = results(t.as_bytes()).unwrap();
+    assert_eq!(r.sets[0].report_number, None);
+    assert_eq!(
+        r.sets[0].plan,
+        Some(PlanReference::Instance {
+            item: uuid(11),
+            documents: vec![],
+        })
+    );
+    let part = |name| Skipped::Part {
+        set: Some(900),
+        name: format!("InspectionTraceability/{name}"),
+        of: vec![],
+    };
+    assert_eq!(
+        r.skipped,
+        [
+            part("ReferencedQIFPlanInstance/Extra"),
+            part("ReportNumber")
+        ]
+    );
+}
+
+#[test]
+fn results_traceability_is_not_assigned_to_a_set() {
+    let t = with_trace("").replace(
+        "</Results>",
+        "<InspectionTraceability>\
+        <ReportNumber>shared</ReportNumber><ReferencedQIFPlan>ThisFile</ReferencedQIFPlan>\
+        </InspectionTraceability></Results>",
+    );
+    let r = results(t.as_bytes()).unwrap();
+    assert_eq!(r.sets[0].plan, None);
+    assert_eq!(r.sets[0].report_number, None);
+    assert_eq!(
+        r.skipped,
+        [Skipped::Part {
+            set: None,
+            name: "InspectionTraceability".into(),
+            of: vec![],
+        }]
+    );
+}
+
 /// The document of two parts: `list` measured in one set that names `of_set`, and the
 /// components 951 and 952 with the serial numbers 001 and 002.
 fn two_parts(started: &str, list: &[String], of_set: &str) -> String {
@@ -1339,7 +1635,8 @@ fn what_is_said_beside_a_value_is_named() {
         .replacen(
             "<ThisResultsInstanceQPId>",
             "<Attributes n=\"1\"><AttributeStr name=\"a\" value=\"b\"/></Attributes>\
-             <InspectionTraceability><ReportNumber>7</ReportNumber></InspectionTraceability>\
+             <InspectionTraceability><ReportNumber>7</ReportNumber>\
+             <InspectionEnd>2026-12-25T09:00:00Z</InspectionEnd></InspectionTraceability>\
              <ThisResultsInstanceQPId>",
             1,
         )
@@ -1355,11 +1652,12 @@ fn what_is_said_beside_a_value_is_named() {
         of: of.to_vec(),
     };
     let set = Some(900);
+    assert_eq!(r.sets[0].report_number.as_deref(), Some("7"));
     assert_eq!(
         r.skipped,
         [
             part(set, "Attributes", &[]),
-            part(set, "InspectionTraceability/ReportNumber", &[]),
+            part(set, "InspectionTraceability/InspectionEnd", &[]),
             part(
                 set,
                 "MeasuredCharacteristics/CharacteristicGroupStatuses",

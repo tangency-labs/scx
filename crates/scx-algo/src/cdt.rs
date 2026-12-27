@@ -88,6 +88,9 @@ pub enum CdtError {
         /// The point's index.
         point: u32,
     },
+    /// Points so near the largest `f64`, or so far apart, that the enclosing triangle the
+    /// triangulation starts from has a corner past it. Another triangle may still enclose them.
+    TooFar,
     /// The structure lost a triangle it should hold: a bug.
     Lost,
     /// A triangle is on both sides of the constraints: a bug, or segments that bound no
@@ -107,7 +110,8 @@ impl CdtError {
             | Self::NoSuchPoint { .. }
             | Self::Duplicate { .. }
             | Self::Crossing
-            | Self::Outside { .. } => ErrorKind::Refused,
+            | Self::Outside { .. }
+            | Self::TooFar => ErrorKind::Refused,
             Self::Lost | Self::Parity => ErrorKind::Defect,
             Self::Exhausted(e) => e.kind(),
         }
@@ -134,6 +138,10 @@ impl fmt::Display for CdtError {
                     "point {point}: outside the triangulation's enclosing triangle"
                 )
             }
+            Self::TooFar => write!(
+                f,
+                "the points reach too far for the triangulation's enclosing triangle"
+            ),
             Self::Lost => write!(f, "the triangulation lost a triangle"),
             Self::Parity => write!(f, "a triangle lies on both sides of the segments"),
             Self::Exhausted(e) => e.fmt(f),
@@ -209,7 +217,9 @@ impl Tri {
 ///
 /// - [`CdtError::NotFinite`], [`CdtError::TooLarge`] and [`CdtError::NoSuchPoint`] for
 ///   input that is not points and segments between them; [`CdtError::Duplicate`] for two
-///   points at one place; [`CdtError::Crossing`] for two segments that cross.
+///   points at one place; [`CdtError::Crossing`] for two segments that cross;
+///   [`CdtError::TooFar`] when the enclosing triangle it starts from overflows (never below
+///   `1e306`).
 /// - [`CdtError::Exhausted`] when the budget runs out.
 /// - [`CdtError::Parity`] for segments that do not bound a region (a triangle on both
 ///   sides), and [`CdtError::Lost`] for a bug.
@@ -735,12 +745,24 @@ impl Cdt {
         let (cx, cy) = (0.5 * lo.x + 0.5 * hi.x, 0.5 * lo.y + 0.5 * hi.y);
         let span = (hi.x - lo.x).max(hi.y - lo.y);
         // Every point lies within `span` of the centre on each axis, so inside the triangle
-        // `x, y >= -m`, `x + y <= 2m` about it with room to spare.
-        let m = if span > 0.0 { 4.0 * span } else { 1.0 };
+        // `x, y >= -m`, `x + y <= 2m` about it with room to spare. The rounding of the centre
+        // and of the corners must not take that room: at most `m / 4` at a corner, for `m` at
+        // least four units in the last place of the centre. Only points on a line, or within
+        // such a unit of each other, are given more than their span asks.
+        let c = cx.abs().max(cy.abs());
+        let room = if span > 0.0 { 4.0 * span } else { 1.0 };
+        let m = room.max(4.0 * (c.next_up() - c));
+        let outer = [
+            Point2::new(cx - m, cy - m),
+            Point2::new(cx + 3.0 * m, cy - m),
+            Point2::new(cx - m, cy + 3.0 * m),
+        ];
+        // With finite corners every point is strictly inside, and the walks and flips end.
+        if !outer.iter().all(|s| s.x.is_finite() && s.y.is_finite()) {
+            return Err(CdtError::TooFar);
+        }
         let mut p = Vec::with_capacity(points.len() + 3);
-        p.push(Point2::new(cx - m, cy - m));
-        p.push(Point2::new(cx + 3.0 * m, cy - m));
-        p.push(Point2::new(cx - m, cy + 3.0 * m));
+        p.extend(outer);
         // `-0.0` as `0.0`, so equal points sort together.
         p.extend(points.iter().map(|q| Point2::new(q.x + 0.0, q.y + 0.0)));
         let mut at = Vec::with_capacity(p.len());
@@ -1920,6 +1942,79 @@ mod tests {
         let tris = run(&pts, &segs).unwrap();
         check(&pts, &segs, &tris, 2);
         assert!((area(&pts, &tris) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn points_the_enclosing_triangle_cannot_hold_are_refused() {
+        let run = |pts: &[Point2], segs: &[[u32; 2]]| {
+            triangulate_as(pts, segs, Lenient::Yes, &mut Budget::new(20_000))
+        };
+        // The corners are past every number: the segments' walk did not end.
+        let far = [
+            p(1e308, 0.07),
+            p(0.2, 0.14),
+            p(0.1, 0.14),
+            p(0.0, 0.0),
+            p(0.1, 0.07),
+            p(0.2, 0.0),
+            p(0.0, 0.14),
+        ];
+        let segs = [[0, 2], [2, 6], [6, 0], [0, 2], [0, 2]];
+        assert_eq!(run(&far, &segs), Err(CdtError::TooFar));
+        assert_eq!(CdtError::TooFar.kind(), ErrorKind::Refused);
+        // The span itself is past every number.
+        let apart = [p(-1.5e308, 0.0), p(1.5e308, 0.0), p(0.0, 1.0)];
+        assert_eq!(run(&apart, &[]), Err(CdtError::TooFar));
+        // Where a margin of the points' own span rounds away.
+        assert_eq!(run(&[p(1e16, 0.0)], &[]), Ok(Vec::new()));
+        let flat = [p(0.0, 1e16), p(1e-3, 1e16), p(3e-3, 1e16)];
+        assert_eq!(run(&flat, &[[0, 1], [1, 2], [2, 0]]), Ok(Vec::new()));
+        let twice = [p(1e17, 0.0); 2];
+        let equal = CdtError::Duplicate {
+            first: 0,
+            second: 1,
+        };
+        assert_eq!(run(&twice, &[]), Err(equal));
+        assert_eq!(run(&[p(1e15, 0.0)], &[]), Ok(Vec::new()));
+        assert_eq!(run(&[], &[]), Ok(Vec::new()));
+        // Large, with room for the corners.
+        let large = [p(0.0, 0.0), p(1e307, 0.0), p(0.0, 1e307)];
+        assert_eq!(run(&large, &[[0, 1], [1, 2], [2, 0]]).unwrap().len(), 1);
+    }
+
+    /// Points a few units in the last place apart, far from the origin on either axis or both:
+    /// the enclosing triangle holds them strictly, though its corners round.
+    #[test]
+    fn the_enclosing_triangle_holds_points_far_from_the_origin() {
+        for (cx, cy) in [
+            (1e16, 0.0),
+            (0.0, -1e16),
+            (1e16, 1e16),
+            (-3e300, 7e299),
+            (0.1, 3e9),
+        ] {
+            let unit = |c: f64| c.abs().next_up() - c.abs();
+            let (ux, uy) = (unit(cx), unit(cy));
+            for k in 0..256_u32 {
+                let at = |i: u32| {
+                    let (a, b) = ((k >> (2 * i)) & 3, ((k * 7 + i) >> i) & 3);
+                    p(cx + f64::from(a) * ux, cy + f64::from(b) * uy)
+                };
+                let pts = [at(0), at(1), at(2), at(3)];
+                for n in 1..=4 {
+                    let pts = pts.get(..n).unwrap();
+                    let t = Cdt::new(pts).unwrap();
+                    let [a, b, c, inner @ ..] = t.p.as_slice() else {
+                        panic!("three corners");
+                    };
+                    for q in inner {
+                        for (u, v) in [(a, b), (b, c), (c, a)] {
+                            assert_eq!(orient2d(*u, *v, *q), Ordering::Greater, "{pts:?}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

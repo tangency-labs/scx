@@ -677,7 +677,8 @@ fn a_shared_list_of_no_items_is_walked_within_the_files_limit() {
 
 /// What an attribute can be on: a part, an occurrence (itself or by its shape), one further down
 /// an assembly, faces, edges, vertices and bodies by either way an aspect names them, and a
-/// dimension, a tolerance and a datum feature.
+/// dimension, a tolerance and a datum feature. The direction a runout is measured from adds
+/// nothing to the group it starts from.
 #[test]
 fn an_attribute_is_on_what_its_property_is_of() {
     let entities = "#40=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#12,#12,'R1');\n\
@@ -701,7 +702,9 @@ fn an_attribute_is_on_what_its_property_is_of() {
          #71=FLATNESS_TOLERANCE('','',#72,#70);\n\
          #73=DATUM_FEATURE('','',#13,.T.);\n\
          #74=( GEOMETRIC_TOLERANCE('','',#72,#50) POSITION_TOLERANCE() );\n\
-         #75=( ANGULAR_LOCATION(.SMALL.) DIMENSIONAL_LOCATION() SHAPE_ASPECT_RELATIONSHIP('','',#50,#59) );\n"
+         #75=( ANGULAR_LOCATION(.SMALL.) DIMENSIONAL_LOCATION() SHAPE_ASPECT_RELATIONSHIP('','',#50,#59) );\n\
+         #76=SHAPE_ASPECT_RELATIONSHIP('','',#62,#67);\n\
+         #77=RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION(#78,#76);\n"
         .to_owned();
     let shape = |aspect, items: &[Item]| On::Shape {
         definition: Some(PART),

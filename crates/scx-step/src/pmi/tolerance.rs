@@ -6,7 +6,7 @@
 use super::datum::{Compartment, Material};
 use super::modifier::ToleranceModifier;
 use super::per_unit::PerUnit;
-use super::zone::{AffectedPlane, Projection, Zone};
+use super::zone::{AffectedPlane, Projection, Runout, RunoutReference, Zone, ZoneWithDatum};
 
 /// The kind of a geometric tolerance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,12 +101,16 @@ pub struct Tolerance<I> {
     pub value_mm: f64,
     /// The zone's shape.
     pub zone: Zone,
+    /// The direction or orientation of the zone and the datum system it is relative to.
+    pub zone_with_datum: Option<ZoneWithDatum>,
     /// Its zone's shape does not stay the same along the feature (RP 4.1 §6.9.2.3): said beside
     /// the form [`Zone::NonUniform`], and with no other.
     pub non_uniform: bool,
     /// Its projected zones (Ⓟ, RP 4.1 §6.9.2.2): one, or one for each hole of a pattern that
     /// projects from a feature of its own.
     pub projected: Vec<Projection<I>>,
+    /// The runout definitions of this zone, in file order.
+    pub runout: Vec<Runout<I>>,
     /// The intersection and orientation planes the zone lies by (RP 4.1 §6.9.2.1).
     pub affected_planes: Vec<AffectedPlane>,
     /// Its modifiers, each once: Ⓜ or Ⓛ, free state, tangent plane and the rest of RP 4.1
@@ -147,8 +151,10 @@ impl<I> Tolerance<I> {
             name: String::new(),
             value_mm,
             zone: Zone::Width,
+            zone_with_datum: None,
             non_uniform: false,
             projected: Vec::new(),
+            runout: Vec::new(),
             affected_planes: Vec::new(),
             modifiers: Vec::new(),
             per_unit: None,
@@ -208,6 +214,12 @@ impl<I> Tolerance<I> {
         sum == Some(self.items.len()) && self.modifiers.iter().any(ToleranceModifier::one_by_one)
     }
 
+    /// All datum dependencies, with the zone's after the frame's.
+    pub(crate) fn compartments(&self) -> impl Iterator<Item = &Compartment> {
+        let zone = self.zone_with_datum.iter().flat_map(|z| &z.datums);
+        self.datums.iter().chain(zone)
+    }
+
     /// Its material modifier, the first if it has both.
     #[must_use]
     pub fn material(&self) -> Option<Material> {
@@ -256,6 +268,7 @@ impl<I> Tolerance<I> {
             name: self.name.clone(),
             value_mm: self.value_mm,
             zone: self.zone.clone(),
+            zone_with_datum: self.zone_with_datum.clone(),
             non_uniform: self.non_uniform,
             projected: self
                 .projected
@@ -263,10 +276,30 @@ impl<I> Tolerance<I> {
                 .map(|p| {
                     Ok(Projection {
                         length_mm: p.length_mm,
+                        offset_mm: p.offset_mm,
                         from: all(&p.from)?,
                     })
                 })
                 .collect::<Result<_, _>>()?,
+            runout: self
+                .runout
+                .iter()
+                .map(|r| {
+                    let reference = match &r.reference {
+                        Some(d) => Some(RunoutReference {
+                            name: d.name.clone(),
+                            description: d.description.clone(),
+                            relating: all(&d.relating)?,
+                            related: all(&d.related)?,
+                        }),
+                        None => None,
+                    };
+                    Ok(Runout {
+                        angle_rad: r.angle_rad,
+                        reference,
+                    })
+                })
+                .collect::<Result<_, X>>()?,
             affected_planes: self.affected_planes.clone(),
             modifiers: self.modifiers.clone(),
             per_unit: self.per_unit,

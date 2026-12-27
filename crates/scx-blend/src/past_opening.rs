@@ -3295,7 +3295,13 @@ fn built(
             if parted {
                 crate::insert::step_within(&filled, &asked, &whole, cx)
             } else {
-                crate::insert::blend_seams_narrowing(&filled, &asked, &opts, cx)
+                crate::insert::blend_seams_narrowing(
+                    &filled,
+                    &asked,
+                    &opts,
+                    crate::plan::Earlier::default(),
+                    cx,
+                )
             }
         },
         |r| r.as_ref().map_or(0, |b| b.done.report.work),
@@ -3304,6 +3310,14 @@ fn built(
         Ok(done) => done,
         // a stop or the budget's end however wrapped, and on PF6211 a defect, is the answer
         Err(e) if m.hard_error(&e) => return Err(e),
+        // the notched part's side folds, or its blend was to end flat once more: named on the part's own
+        Err(InsertError::BesideOpening {
+            why: why @ lone_piece::BesideWhy::Folds,
+            ..
+        }) if let Some(n) = notches.first() => {
+            let (edge, wall) = (n.edge, n.wall);
+            return Err(InsertError::BesideOpening { edge, wall, why });
+        }
         Err(InsertError::TooLarge { edge, fits, .. }) if parted => {
             // named on the part asked: the filled part's own edges and faces are not the caller's
             let pick = found_by.iter().find(|(e, _)| *e == edge).map(|x| x.1);

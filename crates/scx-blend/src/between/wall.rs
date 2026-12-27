@@ -233,7 +233,7 @@ pub(super) fn turned_out(cylinder: &Cylinder) -> bool {
 
 /// Whether `face`'s material is on its surface's front, and the solid it is, or `None` where
 /// it bounds no solid or has solids on both sides.
-pub(super) fn material(body: &Brep, face: FaceId) -> Option<(bool, RegionId)> {
+pub(crate) fn material(body: &Brep, face: FaceId) -> Option<(bool, RegionId)> {
     let f = body.face(face)?;
     let [front, back] = [FaceSide::Front, FaceSide::Back].map(|side| f.shell(side).region());
     match (front.is_solid(), back.is_solid()) {

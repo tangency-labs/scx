@@ -126,6 +126,12 @@ pub enum PmiCause {
         /// The modifier's word.
         word: String,
     },
+    /// More definitions of a tolerance's zone (projections, runouts and that it is not uniform,
+    /// together), or more planes it lies by, than the reader takes of one zone: 64 of each.
+    TooManyZoneDefinitions {
+        /// How many the tolerance has.
+        count: usize,
+    },
     /// More than three datum references.
     TooManyDatums,
     /// A kind with datum references given none.
@@ -294,6 +300,7 @@ impl PmiCause {
             Self::Contradiction(c) => c.name(),
             Self::ModifierRule { .. } => "step_pmi_modifier_rule",
             Self::UnknownModifier { .. } => "step_pmi_unknown_modifier",
+            Self::TooManyZoneDefinitions { .. } => "step_pmi_too_many_zone_definitions",
             Self::TooManyDatums => "step_pmi_too_many_datums",
             Self::NeedsDatum => "step_pmi_needs_datum",
             Self::TakesNoDatum => "step_pmi_takes_no_datum",
@@ -383,6 +390,10 @@ impl fmt::Display for PmiCause {
             Self::UnknownModifier { word } => {
                 write!(f, "no edition of AP242 has the modifier {word}")
             }
+            Self::TooManyZoneDefinitions { count } => write!(
+                f,
+                "{count} projections and runouts of one zone, or planes it lies by, are more than 64"
+            ),
             Self::TooManyDatums => f.write_str("more than three datums"),
             Self::NeedsDatum => f.write_str("its kind needs a datum"),
             Self::TakesNoDatum => f.write_str("its kind takes no datum"),
@@ -1432,6 +1443,7 @@ impl scx_brep::Located for PmiCause {
             | Self::NoItems
             | Self::Letters { .. }
             | Self::UnknownDatum { .. }
+            | Self::TooManyZoneDefinitions { .. }
             | Self::TooManyDatums
             | Self::NeedsDatum
             | Self::TakesNoDatum

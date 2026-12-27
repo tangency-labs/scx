@@ -189,6 +189,7 @@ pub(crate) struct Pole {
 
 /// Each face's boundary edges for the chains of one body ([`leave::candidates_of`]),
 /// listed on first read (module docs, "A face's edges, listed once").
+#[allow(clippy::struct_excessive_bools)] // independent readings of one body
 pub(crate) struct Rims<'a> {
     body: &'a Brep,
     faces: BTreeMap<FaceId, OnceLock<Rim<'a>>>,
@@ -217,6 +218,8 @@ pub(crate) struct Rims<'a> {
     /// The caller's proofs, for the plan's traces (row PF3742, the decision site
     /// `SampledTrace`'s fork in `trace::run`); [`Proofs::Prove`] for rims made outside a plan.
     proofs: Proofs,
+    /// [`Rims::stops`].
+    stops: bool,
     /// Whether a trace past its faces takes the `SampledTrace` fork too ([`Rims::whole_round`]).
     whole_round: bool,
     /// Whether the plan's operation promotes geometry ([`Rims::promoting`]).
@@ -288,6 +291,7 @@ impl<'a> Rims<'a> {
             analytic: BTreeMap::new(),
             still: body.edges().map(|e| (e.id(), OnceLock::new())).collect(),
             proofs: Proofs::Prove,
+            stops: false,
             whole_round: false,
             promotes: false,
             chains: BTreeMap::new(),
@@ -351,6 +355,18 @@ impl<'a> Rims<'a> {
     /// The proofs the plan's traces run under ([`Rims::under`]).
     pub(crate) const fn proofs(&self) -> Proofs {
         self.proofs
+    }
+
+    /// These rims for a blend that stops at the ends of the edges picked, or not
+    /// ([`crate::EndStyle`]).
+    pub(crate) const fn stopping(mut self, stops: bool) -> Self {
+        self.stops = stops;
+        self
+    }
+
+    /// Whether the plan's blend stops at the ends of the edges picked ([`Rims::stopping`]).
+    pub(crate) const fn stops(&self) -> bool {
+        self.stops
     }
 
     /// Edge `e`'s still ball read by a face's curvature, where one was kept

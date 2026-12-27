@@ -545,7 +545,16 @@ fn an_axis_across_the_plane() {
 }
 
 /// The one body of `records` in a file whose angles are degrees of `degree` radians.
-fn in_degrees(records: &str, degree: &str) -> Brep {
+pub(super) fn in_degrees(records: &str, degree: &str) -> Brep {
+    let text = part(Unit::Mm, "#40", &(PLAIN.records() + records));
+    let mut got = read(&degrees(&text, degree));
+    assert!(got.unbuilt.is_empty(), "{:?}", got.unbuilt);
+    assert!(got.read.skipped.is_empty(), "{:?}", got.read.skipped);
+    got.built.remove(0).body
+}
+
+/// The file `text` with its angles in degrees, one of which is written as `degree`.
+pub(super) fn degrees(text: &str, degree: &str) -> String {
     let units = format!(
         "#11=(CONVERSION_BASED_UNIT('DEGREE',#93)NAMED_UNIT(#94)PLANE_ANGLE_UNIT());
 #93=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE({degree}),#95);
@@ -553,11 +562,7 @@ fn in_degrees(records: &str, degree: &str) -> Brep {
 #95=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));"
     );
     let radians = "#11=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));";
-    let text = part(Unit::Mm, "#40", &(PLAIN.records() + records)).replace(radians, &units);
-    let mut got = read(&text);
-    assert!(got.unbuilt.is_empty(), "{:?}", got.unbuilt);
-    assert!(got.read.skipped.is_empty(), "{:?}", got.read.skipped);
-    got.built.remove(0).body
+    text.replace(radians, &units)
 }
 
 /// The angle is in the file's unit, and 360 of its degrees are a whole turn however the degree is
@@ -618,6 +623,12 @@ fn what_is_corrected_is_said() {
         (5e-4, 5e-7, Some(1e-3 + 2.0 * 5e-7 * reach)),
     ] {
         let b = beside_the_axis(off, lean, FRAC_PI_2);
+        // The axis kept is the file's, not the one in the plane.
+        let Some(Solid::Revolved { axis, .. }) = b.source_solid.as_deref().map(|s| s.solid) else {
+            panic!("{:?}", b.source_solid);
+        };
+        assert_eq!(axis.origin, [0.0, 0.0, off]);
+        assert_eq!(axis.direction, Some([0.0, 1.0, lean]));
         near(measure(&b.body).volume, 375.0 * PI, 375.0 * PI, "a quarter");
         match (by, &b.notes[..]) {
             (None, []) => {}
@@ -631,6 +642,13 @@ fn what_is_corrected_is_said() {
         let b = beside_the_axis(0.0, 0.0, TAU - short);
         near(measure(&b.body).volume, 1500.0 * PI, 1500.0 * PI, "whole");
         assert_eq!(b.body.faces().count(), 4);
+        // The turn kept is the one built, beside the file's.
+        let Some(Solid::Revolved { angle, written, .. }) =
+            b.source_solid.as_deref().map(|s| s.solid)
+        else {
+            panic!("{:?}", b.source_solid);
+        };
+        assert_eq!((angle, written), (TAU, TAU - short));
         match &b.notes[..] {
             [] => assert!(!said, "{short}"),
             [

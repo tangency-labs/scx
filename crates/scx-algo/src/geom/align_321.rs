@@ -110,7 +110,8 @@ pub struct Aligned {
 pub enum Align321Error {
     /// The tolerance is not finite and positive.
     Tolerance,
-    /// A coordinate is not finite.
+    /// A coordinate is not finite, or the points of a fit are so far apart (about 1e153 mm) that
+    /// the sum of the squares of their distances is not finite.
     NotFinite,
     /// Fewer than three points for the plane fit.
     TooFewPoints,
@@ -170,6 +171,12 @@ pub fn fit_primary(points: &[Point3], tol: f64) -> Result<PrimaryFit, Align321Er
         return Err(Align321Error::NotFinite);
     }
     let fit = best_fit_plane(points, tol).map_err(|_| Align321Error::NotFinite)?;
+    // This sum is the trace of the fit's matrix, so no eigenvalue of the matrix and no sum of
+    // squares below is larger. Where it overflows, the fit can give a wrong normal.
+    let spread: f64 = points.iter().map(|p| p.distance_squared(fit.point)).sum();
+    if !spread.is_finite() {
+        return Err(Align321Error::NotFinite);
+    }
     let (PointSetType::Planar | PointSetType::Scattered, Some(normal)) =
         (fit.set_type, fit.direction)
     else {

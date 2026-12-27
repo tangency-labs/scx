@@ -198,7 +198,15 @@ impl Endless {
             }
             for ((p, hp), (q, hq)) in [(a, b), (b, c), (c, a)] {
                 if crossing.is_none() && ((hp < 0.0 && hq > 0.0) || (hp > 0.0 && hq < 0.0)) {
-                    crossing = Some(p + (q - p) * (hp / (hp - hq)));
+                    // two finite heights on opposite sides can be more than the largest double
+                    // apart, and half of each is not
+                    let across = hp - hq;
+                    let t = if across.is_finite() {
+                        hp / across
+                    } else {
+                        0.5 * hp / (0.5 * hp - 0.5 * hq)
+                    };
+                    crossing = Some(p + (q - p) * t);
                 }
             }
         }
@@ -397,6 +405,22 @@ mod tests {
             assert_eq!(across.height(p).to_bits(), x.to_bits());
             assert_eq!(across.wide_height(p).map(f64::to_bits), Ok(wide.to_bits()));
         }
+    }
+
+    /// Two heights that are doubles but whose difference is not: the edge still crosses the plane
+    /// at its middle, not at its first corner.
+    #[test]
+    fn an_edge_crosses_the_plane_where_the_heights_differ_by_more_than_a_double() {
+        let normal = Vec3::new(1.0, 1.0, 1.0).normalized().expect("a direction");
+        let plane = Endless {
+            point: Point3::ORIGIN,
+            normal,
+        };
+        let c = 7.5e307;
+        let (p, q) = (Point3::new(c, c, c), Point3::new(-c, -c, -c));
+        assert_eq!(plane.height(p) - plane.height(q), f64::INFINITY);
+        let stand = plane.nearest_of([[p, q, q]]).expect("they cross");
+        assert_eq!((stand.distance, stand.on_shape), (0.0, Point3::ORIGIN));
     }
 
     /// The pin's `the_nearest_point_of_a_ball_is_found_from_any_point_of_it`: one search from

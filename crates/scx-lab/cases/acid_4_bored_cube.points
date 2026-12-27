@@ -2,17 +2,15 @@ points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point final
-  note The full acid test, all 6 stages, both bodies. Derived volume 48737.527: the cube 38789.150, the pair 9948.377. Fails at stage 5: scx leaves the ball, set 1e-5 into the cylinder's end, a solid of its own, so there are three for the test's two; solidcore joins none of the pair's three. Open question whether 1e-5 of depth is an overlap.
-  row PF7694
+  note The full acid test, all 6 stages, both bodies: two solids. Derived volume 48737.527: the cube 38789.150, the pair 9948.377 (two cylinders less their common lens, and a ball less a cap of 1.6e-9). The volume does not tell the solids apart; the case asks for the pair as one. solidcore joins none of the pair's three. scx left the ball a solid of its own until PF7694.
   mode sample
   param body both
   param lift 1e-5
   param nurbs off
   param rounds yes
   pin {"area":16198.512971766422,"edges":189,"faces":76,"outcome":"valid","rank":4,"vertices":116,"volume":48737.526592146874}
-  expect known
-  scx {"area":16196.81655559975,"edges":148,"faces":57,"outcome":"differs","rank":2,"vertices":90,"volume":48737.52658649118}
-  undecided pin
+  expect truth 48737.527 tol 0.05 bug bodies-the-resolution-deep-in-each-other-left-apart
+  wrong pin
 
 point bored_1e_5
   note The acid test's stage 3: the last two bores 1e-5 above the others. scx refused it on 12-23 (PF7691) and builds it since. Derived volume 39190.472.
@@ -35,14 +33,12 @@ point rounds
   expect match
 
 point pair
-  note Open question: the test asks for one solid; the ball, set 1e-5 into the cylinder's end, stays a solid of its own on scx, and solidcore joins none of the three. Derived volume 9948.377.
-  row PF7694
+  note The test's second body alone: one solid. Derived volume 9948.377: two cylinders less their common lens, and a ball less a cap of 1.6e-9. solidcore joins none of the three. scx left the ball a solid of its own until PF7694.
   mode sample
   param body pair
   param lift 0.0
   param nurbs off
   param rounds no
   pin {"area":4398.2290867074935,"edges":12,"faces":8,"outcome":"valid","rank":4,"vertices":9,"volume":9948.37673636611}
-  expect known
-  scx {"area":4396.5326584206105,"edges":10,"faces":5,"outcome":"differs","rank":2,"vertices":6,"volume":9948.376730710826}
-  undecided pin
+  expect truth 9948.377 tol 0.01 bug bodies-the-resolution-deep-in-each-other-left-apart
+  wrong pin

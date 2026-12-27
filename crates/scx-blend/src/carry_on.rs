@@ -341,7 +341,11 @@ pub(crate) fn wedge_read(
 
 /// `e` where it is a straight line within `tol` between two vertices, its direction and its two
 /// faces.
-fn straight(body: &Brep, e: EdgeId, tol: f64) -> Option<(scx_brep::Edge<'_>, Vec3, [FaceId; 2])> {
+pub(crate) fn straight(
+    body: &Brep,
+    e: EdgeId,
+    tol: f64,
+) -> Option<(scx_brep::Edge<'_>, Vec3, [FaceId; 2])> {
     let edge = body.edge(e)?;
     if edge.start().id() == edge.end().id() {
         return None;
@@ -367,6 +371,63 @@ pub(crate) fn wedge_between(
     tol: f64,
 ) -> Option<Wedge> {
     let (edge, along, faces) = straight(body, e, tol)?;
+    let ends = [edge.start().point(), edge.end().point()];
+    wedge_along(&edge, (ends, along), faces, concave, outward)
+}
+
+/// [`wedge`] along the line the edge's curve lies on: its ends are that line's points beside the
+/// edge's vertices, which a tolerant vertex leaves up to its tolerance off the line.
+pub(crate) fn wedge_on_line(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Wedge>, InsertError> {
+    wedge_on_planes(body, e, size, &[], budget, cx)
+}
+
+/// [`wedge_on_line`], each face of `with` read as the plane it is proved to be
+/// ([`crate::flat::run_on_flats`]).
+pub(crate) fn wedge_on_planes(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    with: &[(FaceId, Surface)],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Wedge>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let Some((edge, chord, faces)) = straight(body, e, tol) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(None);
+    };
+    let Some((at, dir)) = crate::flat::line_of(curve, *interval, tol) else {
+        return Ok(None);
+    };
+    let Some(concave) = concave_edge(body, e, size, budget, cx)? else {
+        return Ok(None);
+    };
+    let along = if dir.dot(chord) < 0.0 { -dir } else { dir };
+    let ends = [edge.start(), edge.end()].map(|v| at + along * (v.point() - at).dot(along));
+    let outward = |f| match with.iter().find(|(g, _)| *g == f) {
+        Some((_, Surface::Plane(p))) => crate::runout::outward_of(body, f, p),
+        _ => crate::runout::outward(body, f),
+    };
+    Ok(wedge_along(&edge, (ends, along), faces, concave, outward))
+}
+
+/// The wedge of `edge`, which runs between `ends` along `along`, its faces' outward normals read
+/// by `outward`.
+fn wedge_along(
+    edge: &scx_brep::Edge<'_>,
+    ([start, end], along): ([Point3; 2], Vec3),
+    faces: [FaceId; 2],
+    concave: bool,
+    outward: impl Fn(FaceId) -> Option<Vec3>,
+) -> Option<Wedge> {
     let (n0, n1) = (outward(faces[0])?, outward(faces[1])?);
     if n0.dot(along).abs() > SQUARE || n1.dot(along).abs() > SQUARE {
         return None;
@@ -391,9 +452,9 @@ pub(crate) fn wedge_between(
         })
     };
     Some(Wedge {
-        edge: e,
-        start: edge.start().point(),
-        end: edge.end().point(),
+        edge: edge.id(),
+        start,
+        end,
         along,
         into: [into_of(n0, n1)?, into_of(n1, n0)?],
         normals: [n0, n1],
@@ -827,7 +888,7 @@ impl RunOut {
     /// The definition of the blend on its own two faces' planes, along the line where they meet,
     /// over the picks: across a strip, the faces past it, where the trace of either pick would
     /// roll on the strip.
-    fn blend(&self, body: &Brep, cx: &Cx<'_>) -> Option<Blend> {
+    pub(crate) fn blend(&self, body: &Brep, cx: &Cx<'_>) -> Option<Blend> {
         let along = self.x.cross(self.y);
         let line = |p: Point3| {
             Line::through(p + along * self.picks[0], p + along * self.picks[1])
@@ -1500,7 +1561,12 @@ impl RunOut {
 /// # Errors
 ///
 /// [`InsertError`] only where the budget runs out, the call is stopped or a read is a defect.
-fn slab_is_prism(b: &Brep, s: &Slab, edge: EdgeId, cx: &mut Cx<'_>) -> Result<bool, InsertError> {
+pub(crate) fn slab_is_prism(
+    b: &Brep,
+    s: &Slab,
+    edge: EdgeId,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
     let normal = s.x.cross(s.y);
     let caps = s.levels.map(|level| s.origin + normal * level);
     let res = cx.doc.resolution();
@@ -1649,7 +1715,7 @@ impl RunOut {
     }
 
     /// The section's loop (the pin's `Prism::of`).
-    fn outline(&self) -> Vec<Segment> {
+    pub(crate) fn outline(&self) -> Vec<Segment> {
         let p = |c: [f64; 2]| Point2::new(c[0], c[1]);
         match self.section {
             Cut::Triangle(corners) => polygon(&corners),
@@ -1701,7 +1767,7 @@ impl RunOut {
 /// The piece of `within` that holds `p`, as a body of its own (the pin's `blend_pieces`):
 /// `None` where `p` is in no solid region of it or a piece is not parted from the others. The
 /// draft less the other pieces is this step's own: not finished, a defect.
-fn piece_holding(within: &Brep, p: Point3, edge: EdgeId, cx: &mut Cx<'_>) -> Step {
+pub(crate) fn piece_holding(within: &Brep, p: Point3, edge: EdgeId, cx: &mut Cx<'_>) -> Step {
     let mut budget = cx.budget();
     cx.rest_on_nets(within);
     let held = match classify_point_under(within, p, cx.settings.proofs, &mut budget, cx.stop) {
@@ -2201,6 +2267,7 @@ pub(crate) fn carry_on(
         done,
         made,
         corners,
+        ends: _,
     } = made;
     let corners = crate::made_corner::traced(corners, &first);
     let changes = first.then(done.changes, &done.body, |o| o);

@@ -23,20 +23,24 @@ mod tests;
 // A stalled proof is inconclusive. Keep it bounded even with unlimited work.
 const MAX_CELLS: usize = 8192;
 const MAX_DEPTH: usize = 16;
+const TORUS_CELLS: usize = 2048;
+const TORUS_DEPTH: usize = 24;
 
 /// Whether every local distance minimum in the interior of `face` is
 /// strictly farther than `through` from `p`. A true answer leaves the trim
 /// edges to be checked separately. A false answer is inconclusive.
 ///
-/// This checks spheres and clamped continuous splines through degree
-/// seven. A periodic trim may reach into either adjacent copy of a
-/// domain [0, period]. No descent across a periodic seam is assumed.
-/// Apart from the axial sphere shortcut, each closed cell
-/// must lie outside the trim, be too far away or have a strict descent
-/// direction for squared distance. At a crease the one-sided slopes
-/// must allow descent even on the crease itself.
-/// Subdivision stops after 16 levels or 8192 cells. Unsupported surfaces,
-/// discontinuous knots, missing bounds and unresolved cells return false.
+/// This checks spheres, ring tori and clamped continuous splines
+/// through degree seven. A periodic spline trim may reach into either
+/// adjacent copy of a domain [0, period]. No descent across a periodic
+/// spline seam is assumed. Apart from the axial sphere shortcut, each
+/// closed cell must lie outside the trim, be too far away or have a
+/// strict descent direction for squared distance. At a crease the
+/// one-sided slopes must allow descent even on the crease itself.
+/// Spheres and splines stop after 16 levels or 8192 cells. Ring tori
+/// require the whole trim cover in `[-2, 3]` on both axes and stop after
+/// 24 levels or 2048 cells. Unsupported surfaces, discontinuous knots,
+/// missing bounds and unresolved cells return false.
 ///
 /// # Errors
 ///
@@ -253,18 +257,34 @@ impl<'a> Search<'a> {
     }
 
     fn excludes(&mut self, p: Point3, cover: Extent2d) -> Result<bool, BodyqError> {
+        if let Surface::Torus(t) = self.surface {
+            // A ring has no collapsed parallel. The interval jet encloses
+            // both one-sided partials at every arc break, so a strict
+            // slope gives descent there as well. Bound the cost of arc
+            // splitting to two extra turns either side. Never clip a trim.
+            if t.major().mm() <= t.minor().mm()
+                || cover.x_min() < -2.
+                || cover.x_max() > 3.
+                || cover.y_min() < -2.
+                || cover.y_max() > 3.
+            {
+                return Ok(false);
+            }
+            self.left = TORUS_CELLS;
+            return self.check(cover, TORUS_DEPTH);
+        }
         if let Surface::Sphere(s) = self.surface {
             if cover.min().y < 0. || cover.max().y > 1. || cover.min().x < -1. || cover.max().x > 2.
             {
                 return Ok(false);
             }
-            return Ok(missing_pole(s, p, cover) || self.check(cover, 0)?);
+            return Ok(missing_pole(s, p, cover) || self.check(cover, MAX_DEPTH)?);
         }
         for cell in self.grid(cover, Purpose::Exclusion)?.cells() {
             let Some(cell) = cell else {
                 return Ok(false);
             };
-            if !self.check(cell, 0)? {
+            if !self.check(cell, MAX_DEPTH)? {
                 return Ok(false);
             }
         }
@@ -442,7 +462,7 @@ impl Search<'_> {
         Ok(true)
     }
 
-    fn check(&mut self, cell: Extent2d, depth: usize) -> Result<bool, BodyqError> {
+    fn check(&mut self, cell: Extent2d, levels_left: usize) -> Result<bool, BodyqError> {
         self.stop.check()?;
         if self.left == 0 {
             return Ok(false);
@@ -463,14 +483,14 @@ impl Search<'_> {
         if self.outside(cell)? {
             return Ok(true);
         }
-        if depth == MAX_DEPTH {
+        if levels_left == 0 {
             return Ok(false);
         }
         let Some(children) = quarters(cell) else {
             return Ok(false);
         };
         for child in children {
-            if !self.check(child, depth + 1)? {
+            if !self.check(child, levels_left - 1)? {
                 return Ok(false);
             }
         }

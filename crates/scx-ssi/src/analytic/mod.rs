@@ -105,7 +105,8 @@
 //! One rule decides tangency, here and in the coaxial sections: two crossings whose surfaces
 //! part by no more than the tolerance between them (a cap, a lens or a strip no deeper than
 //! it) are one tangent piece at the deepest point; a miss within the tolerance is the same
-//! touch. A sphere's cap, a cylinder's strip between two lines, a torus's tube top, a
+//! touch. A sphere's cap is one only where it is proved thinner than the document's zone, as two
+//! spheres' lens is ([`ball_at_plane`]). A sphere's cap, a cylinder's strip between two lines, a torus's tube top, a
 //! cone's thin sector between two generators and two meridians' lens are each measured by
 //! that depth, not by the width between the crossings.
 //!
@@ -180,6 +181,7 @@ mod mirrored;
 mod nodal;
 mod oblique;
 mod overlap;
+mod paired;
 mod polygon;
 mod quadric;
 mod sampled;
@@ -208,6 +210,7 @@ use scx_curve::Curve;
 use scx_num::cert::{Decision, DecisionSite, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -740,6 +743,35 @@ pub fn spheres_cross(a: &Sphere, b: &Sphere, tol: f64, zone: f64) -> bool {
     coaxial::balls_cross([a.radius().mm(), b.radius().mm()], d, tol, zone)
 }
 
+/// How a whole ball and a whole plane stand to one another ([`ball_at_plane`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BallAtPlane {
+    /// They meet nowhere, by more than the tolerance.
+    Apart,
+    /// One touch: within the tolerance of each other, or the cap between them proved thinner than
+    /// the document's zone.
+    Touch {
+        /// How deep the ball stands past the plane, enclosed; below 0 across a gap.
+        depth: Ivl,
+    },
+    /// They cross in a circle.
+    Crosses {
+        /// How far the circle's middle, and the plane, stand from the ball's centre along the
+        /// plane's normal, enclosed.
+        along: Ivl,
+        /// The circle's radius, enclosed.
+        radius: Ivl,
+    },
+}
+
+/// How [`intersect`] reads the whole ball `k` and the whole plane `p` at the tolerance `tol` and
+/// the document's `zone`, both in mm: the one decision of what is a touch and what a crossing. A
+/// cap exactly the zone deep crosses, and one whose enclosed depth straddles the zone.
+#[must_use]
+pub fn ball_at_plane(k: &Sphere, p: &Plane, tol: f64, zone: f64) -> BallAtPlane {
+    section::ball_at_plane(k, p, [tol, zone])
+}
+
 /// The centroid of a polygon's vertices.
 #[must_use]
 pub fn centroid(poly: &[Point2]) -> Option<Point2> {
@@ -1117,8 +1149,18 @@ fn lens_by(
     // Two NURBS patches of one plane, one a rectangle net, as the plane and the other (row
     // PF2277). perf: a degree check per NURBS pair; a plane test of the other net's points where
     // one is such a net.
-    if let Some(x) = flat::coplanar(a, ae, b, be, tol, res) {
-        return Closed::Solved(x);
+    match flat::coplanar(a, ae, b, be, tol, res) {
+        Some(Closed::Solved(x)) => return Closed::Solved(x),
+        // Left undecided there: only an exact certificate may still tell them one surface (row PF9811).
+        Some(_) => {
+            if let (Surface::Nurbs(x), Surface::Nurbs(y)) = (a, b)
+                && let Some(o) = certify(x, ae, y, be)
+            {
+                return Closed::Solved(Intersection::Coincident(o));
+            }
+            return Closed::General;
+        }
+        None => {}
     }
     match (a, b) {
         // One net (the pin's `base_coincidence_check`, whose first test is one surface): the

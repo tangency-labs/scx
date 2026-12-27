@@ -21,7 +21,9 @@
 //! under `F` is then the column on `F`, and what of it the blend takes is joined to nothing beside
 //! it: each wall is bounded there by `F`'s edges and those drops alone ([`Column::stands_alone`]), so
 //! no tab, hole or notch opens it. A plate the column stands on lies deeper, and a neck that opens
-//! between two tapering bites lies behind the blend. `F` is used up where each of its edges lies nearer the picked one than the blend's
+//! between two tapering bites lies behind the blend, or ends within it: the blend then runs on over the
+//! neck and out at the part's far end, one plane with nothing on it in the blend's reach (row `PF9130`,
+//! [`Column::faces_back`]). `F` is used up where each of its edges lies nearer the picked one than the blend's
 //! foot does, by more than the tolerance, and none behind it ([`Column::within`]): the greatest
 //! distance over a line or a circle is at an end or where it turns ([`Lone::nearest_axis`],
 //! [`Lone::turning`]); an ellipse is halved until each piece is shown on its side.
@@ -47,13 +49,15 @@
 //! corner and it is their edges that are rounded.
 
 use std::collections::BTreeSet;
+use std::convert::Infallible;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, carried, marked};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, RegionId, VertexId};
 use scx_curve::Curve;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::interval::{Ivl, norm3_upper, round_down, round_up};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -184,21 +188,44 @@ impl Over<'_> {
     }
 
     /// Whether all of the edge `e` is clear of the blend's solid.
-    fn edge_clear(&self, e: &scx_brep::Edge<'_>) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop: each piece read is charged and polled.
+    fn edge_clear(
+        &self,
+        e: &scx_brep::Edge<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
+        let mut tick = || -> Result<(), InsertError> {
+            stop.check()?;
+            Ok(budget.charge(1)?)
+        };
         match e.shape() {
-            EdgeShape::Collapsed => self.clear(e.start().point()).is_some_and(|d| d > 0.0),
-            EdgeShape::Curve { curve, interval } => all_along(curve, *interval, |p, reach| {
-                self.clear(p)
-                    .is_some_and(|d| under(moved(&self.section, reach), d))
-            }),
+            EdgeShape::Collapsed => {
+                tick()?;
+                Ok(self.clear(e.start().point()).is_some_and(|d| d > 0.0))
+            }
+            EdgeShape::Curve { curve, interval } => {
+                all_along_ticked(curve, *interval, tick, |p, reach| {
+                    self.clear(p)
+                        .is_some_and(|d| under(moved(&self.section, reach), d))
+                })
+            }
         }
     }
 
     /// Points of the edge `e` from its end `v` on the top down to where it is clear of the
-    /// blend's solid, the last of them there; `None` where it does not start down from the top
-    /// or is never seen clear. The points only place the ends of the blend's solid: [`build`]
+    /// blend's solid, the last of them there, or down to its end where that is on one of `backs`; `None`
+    /// where it does not start down from the top or is never seen clear. The points only place the ends of the blend's solid: [`build`]
     /// shows from the piece itself that it lies between them.
-    fn down_to(&self, body: &Brep, (e, v): (EdgeId, VertexId)) -> Option<Vec<Point3>> {
+    fn down_to(
+        &self,
+        body: &Brep,
+        (e, v): (EdgeId, VertexId),
+        backs: &BTreeSet<FaceId>,
+    ) -> Option<Vec<Point3>> {
         let edge = body.edge(e)?;
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             return None;
@@ -234,7 +261,45 @@ impl Over<'_> {
             points.push(at(s));
             last = s;
         }
-        None
+        let end = edge.ends().into_iter().find(|x| *x != v)?;
+        (faces_at(body, end).iter().any(|f| backs.contains(f))).then_some(points)
+    }
+
+    /// Where the edges of `backs` stand along the picked one, read at places of each: like the drops they
+    /// only place the ends of the blend's solid.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop: each edge is polled, and each place read on it charged.
+    fn along_ends(
+        &self,
+        body: &Brep,
+        backs: &BTreeSet<FaceId>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<f64>, InsertError> {
+        let mut along = Vec::new();
+        let edges = backs
+            .iter()
+            .filter_map(|f| body.face(*f))
+            .flat_map(|f| f.uses().map(scx_brep::Use::edge));
+        for e in edges {
+            let EdgeShape::Curve { curve, interval: t } = e.shape() else {
+                continue;
+            };
+            stop.check()?;
+            budget.charge(u64::from(DROP_STEPS) + 1)?;
+            for k in 0..=DROP_STEPS {
+                let s = f64::from(k) / f64::from(DROP_STEPS);
+                let p = curve.point(t.min() + (t.max() - t.min()) * s);
+                if !self.clear(p).is_some_and(|d| d > 0.0)
+                    && let Some(at) = self.blend.place(self.top, p)
+                {
+                    along.push(at.along);
+                }
+            }
+        }
+        Ok(along)
     }
 }
 
@@ -258,10 +323,22 @@ const PIECES: usize = 1024;
 /// Whether `holds` of all of `curve` over `over`: of each piece, halved until it is, given a point
 /// and how far from that point the piece reaches at most ([`ball`]). `false` where [`PIECES`] do not
 /// settle it, or a piece halves no further.
-fn all_along(curve: &Curve, over: Extent1d, mut holds: impl FnMut(Point3, f64) -> bool) -> bool {
+fn all_along(curve: &Curve, over: Extent1d, holds: impl FnMut(Point3, f64) -> bool) -> bool {
+    let Ok(all) = all_along_ticked::<Infallible>(curve, over, || Ok(()), holds);
+    all
+}
+
+/// [`all_along`] with `tick` called for each piece read, whose error ends the reading.
+fn all_along_ticked<E>(
+    curve: &Curve,
+    over: Extent1d,
+    mut tick: impl FnMut() -> Result<(), E>,
+    mut holds: impl FnMut(Point3, f64) -> bool,
+) -> Result<bool, E> {
     let mut left = vec![[over.min(), over.max()]];
     let mut tried = 0;
     while let Some([from, to]) = left.pop() {
+        tick()?;
         let (mid, reach) = ball(curve.enclose_over(from, to));
         if holds(mid, reach) {
             continue;
@@ -269,11 +346,11 @@ fn all_along(curve: &Curve, over: Extent1d, mut holds: impl FnMut(Point3, f64) -
         tried += 1;
         let m = 0.5 * (from + to);
         if tried > PIECES || !(from < m && m < to) {
-            return false;
+            return Ok(false);
         }
         left.extend([[from, m], [m, to]]);
     }
-    true
+    Ok(true)
 }
 
 /// A ball that holds the box `b`: a point near its middle, and an upper bound on how far the box
@@ -443,16 +520,17 @@ impl Column {
             section,
             tol,
         };
-        if !self.stands_alone(body, &over) {
+        let Some(backs) = self.stands_alone(body, &over, &mut nets, budget, cx)? else {
             return Ok(None);
-        }
+        };
         for &drop in &self.drops {
-            let Some(points) = over.down_to(body, drop) else {
+            let Some(points) = over.down_to(body, drop, &backs) else {
                 return Ok(None);
             };
             let places = points.into_iter().filter_map(|p| blend.place(self.top, p));
             lower.extend(places.map(|at| at.along));
         }
+        lower.extend(over.along_ends(body, &backs, budget, cx.stop)?);
         let Some(span) = span(body, &blend, &along, &lower) else {
             return Ok(None);
         };
@@ -543,18 +621,107 @@ impl Column {
         })
     }
 
-    /// Whether every wall is whole within the blend's solid: every edge of it but the frame's is
-    /// clear of that. What the blend takes under the top is then joined to nothing beside it.
-    fn stands_alone(&self, body: &Brep, over: &Over<'_>) -> bool {
-        self.walls.iter().all(|&w| {
-            body.face(w).is_some_and(|f| {
-                f.loops()
-                    .flat_map(scx_brep::Loop::uses)
-                    .map(scx_brep::Use::edge)
-                    .filter(|e| !self.frame.contains(&e.id()))
-                    .all(|e| over.edge_clear(&e))
-            })
-        })
+    /// The faces the part ends at within the blend's solid, behind the top, where what the blend takes
+    /// under the top is joined to nothing beside it: every edge of a wall but the frame's is clear of the
+    /// blend's solid, or is where the wall ends at such a face, and so of those faces in turn. All of them
+    /// lie in one plane, split or whole. `None` where some edge is neither: a tab or a hole, on a wall, inside
+    /// the far end or at its outline, or a part that goes on. A tab whose own faces turn away from the picked
+    /// edge as well is no end of the part: the blend can leave its tip standing alone.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop: each edge, corner and piece read is charged and polled.
+    // perf: PF9130: one recognition of each net face behind the top the blend reaches, and one reading of
+    // each edge of the faces there
+    fn stands_alone(
+        &self,
+        body: &Brep,
+        over: &Over<'_>,
+        nets: &mut Nets,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<BTreeSet<FaceId>>, InsertError> {
+        let mut backs = BTreeSet::new();
+        // the far end's first face, and the part's box its plane is compared over
+        let mut end: Option<(FaceId, Extent3d)> = None;
+        let mut look: Vec<FaceId> = self.walls.iter().copied().collect();
+        while let Some(f) = look.pop() {
+            let edges = (body.face(f).into_iter()).flat_map(|f| f.uses().map(scx_brep::Use::edge));
+            for e in edges.filter(|e| !self.frame.contains(&e.id())) {
+                if over.edge_clear(&e, budget, cx.stop)? {
+                    continue;
+                }
+                let beside: BTreeSet<FaceId> = e.fins().map(|x| x.face).collect();
+                for &g in &beside {
+                    if self.walls.contains(&g) || backs.contains(&g) {
+                        continue;
+                    }
+                    if !read(body, [g], nets, budget, cx)?
+                        || !self.faces_back(body, over, nets, g, budget, cx.stop)?
+                    {
+                        return Ok(None);
+                    }
+                    match &end {
+                        None => {
+                            let Some(whole) = body.bounding_box() else {
+                                return Ok(None);
+                            };
+                            end = Some((g, whole));
+                        }
+                        Some((first, whole)) => {
+                            let one = nets
+                                .surface(body, *first)
+                                .zip(nets.surface(body, g))
+                                .is_some_and(|(a, b)| {
+                                    scx_surface::same_surface(a, b, whole, body.resolution())
+                                });
+                            if !one {
+                                return Ok(None);
+                            }
+                        }
+                    }
+                    backs.insert(g);
+                    look.push(g);
+                }
+                if beside.is_disjoint(&backs) {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(backs))
+    }
+
+    /// Whether the part may end at `f`: a plane that faces away from the picked edge at each of its corners.
+    /// That nothing stands on it is [`Self::stands_alone`]'s to tell.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop: each corner is charged and polled.
+    fn faces_back(
+        &self,
+        body: &Brep,
+        over: &Over<'_>,
+        nets: &Nets,
+        f: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
+        let (Some(face), Some(s @ Surface::Plane(_))) = (body.face(f), nets.surface(body, f))
+        else {
+            return Ok(false);
+        };
+        for u in face.uses() {
+            stop.check()?;
+            budget.charge(1)?;
+            let p = u.start().point();
+            let back = crate::cliff::outward_on(body, f, s, p)
+                .zip(over.blend.inward(self.top, p))
+                .is_some_and(|(n, into)| under(crate::crease::SMOOTH, n.dot(into)));
+            if !back {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Where the top's corners and turning points stand along the edge, where every edge of the

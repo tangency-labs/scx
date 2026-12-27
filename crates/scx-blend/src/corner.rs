@@ -704,6 +704,14 @@ pub struct BlendOptions {
     /// built ([`crate::InsertError::EndPick`]): an edge listed twice (but once for each of its two
     /// ends), one not in the body, and one no ask blends.
     pub edge_extensions: Vec<EdgeExtension>,
+    /// How the blend ends where a picked edge stops and the part goes on past it (row `PF7967`,
+    /// Brett D166): by the rule before it (the default, [`crate::EndStyle::AsBefore`]), square at the
+    /// edge's end, or run on straight along the edge's line. For every end [`BlendOptions::end_at`] does not list; an end with no choice
+    /// ([`crate::EndChoice::None`]) is left alone.
+    pub ends: crate::EndStyle,
+    /// The style at single ends, over [`BlendOptions::ends`]. Each is a pick: one that can't be
+    /// taken is refused before anything is built ([`crate::InsertError::EndStyle`]).
+    pub end_at: Vec<crate::EndAt>,
 }
 
 /// What a chamfer held from its edge does at a small turn of that edge ([`BlendOptions`], row
@@ -1096,6 +1104,7 @@ impl BlendOptions {
             proofs,
             extension: self.surface_extension,
             listed: self.edge_extensions.as_slice(),
+            ends: self.ends,
         }
     }
 
@@ -2136,7 +2145,9 @@ fn auto_route(
                 // beside a foot not read stay with their other paths
                 // (`crate::rollover::concave`, the refusal)
                 [e] if (ball_round(plan, asks, *e)
-                    || (chamfered(plan, asks, *e) && crate::side_trim::clear(body, *e, v)))
+                    || (chamfered(plan, asks, *e)
+                        && (crate::side_trim::clear(body, *e, v)
+                            || (plan.stops() && crate::side_trim::falls_away(body, *e, v)))))
                     && bend_of(plan, *e) == Some(Bend::Convex)
                     && crease_takes(body, plan, *e, budget, stop).map_err(halted)? =>
                 {

@@ -89,3 +89,16 @@ point slot_shell
   param wall 1.2
   pin {"area":null,"kind":"pin","name":"OffsetRefused","node":19,"outcome":"OffsetRefused","rank":0,"volume":null}
   expect ahead
+
+point threaded_thin_wall
+  note The acid test's thread at a closed shell of 0.1, thinner than the 0.2157 at which its grown turns meet; no notch, no rounds. The thread starts on the bore's seam, and the wall moves the start past it. Checked in Sample alone: under Prove the thread's blunt start is refused (PF10145). Derived volume 1922.0971.
+  row PF9743
+  mode sample
+  param drilled yes
+  param notch 0.0
+  param nurbs off
+  param rounds no
+  param threaded yes
+  param wall 0.1
+  pin {"area":38441.98658503857,"edges":789,"faces":322,"outcome":"valid","rank":4,"vertices":497,"volume":1922.09710289944}
+  expect match

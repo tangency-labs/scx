@@ -80,8 +80,13 @@ pub fn two_prod(a: f64, b: f64) -> (f64, f64) {
 /// The product and the difference are each held in two numbers, so nothing is lost where they
 /// cancel: `h` is a double of its own, not the product `c * w`, and far from the origin the
 /// rounding between them is past any tolerance. Forming `(P - c) w` from the control point
-/// instead drops it. `err` is 0 where `x` is exact, and else at most about an ulp of `x`; it is infinite
-/// where the product or the difference overflows.
+/// instead drops it.
+///
+/// Where `|c w|` is at least `2^-968`, or `c` or `w` is 0, `err` is 0 where `x` is exact, and
+/// else at most about an ulp of `x`. Below `2^-968` the lower part of the product can be lost,
+/// and `err` is larger by [`f64::MIN_POSITIVE`] (`2^-1022`): it is then not 0 where `x` is
+/// exact, and it can be more than an ulp of `x`, or more than `x`. `err` is infinite where the
+/// product or the difference overflows.
 #[inline]
 #[must_use]
 pub fn less_product(h: f64, c: f64, w: f64) -> (f64, f64) {
@@ -211,11 +216,12 @@ pub(crate) fn two_prod_err(a: f64, b: f64, p: f64) -> f64 {
 }
 
 /// Whether `q` is `w p` exactly. The residual of a product is itself exact only clear of
-/// underflow, so a smaller product that is not zero by a zero factor is not shown to be.
+/// underflow, so a smaller product that is not zero by a zero factor is not shown to be. For a
+/// `w` not finite it is `false`.
 #[must_use]
 pub fn exact_product(w: f64, p: f64, q: f64) -> bool {
     if p == 0.0 || w == 1.0 {
-        return q == p;
+        return q == p && w.is_finite();
     }
     let (product, rest) = two_prod(w, p);
     product == q && rest == 0.0 && product.abs() > 1e-250 && product.is_finite()
@@ -258,6 +264,30 @@ mod tests {
         assert!(!err.is_finite());
         let (x, err) = less_product(0.0, 1e-200, 1e-200);
         assert!(x == 0.0 && err >= 1e-308);
+    }
+
+    /// Near the bottom of the range the bound is at least `2^-1022`, though `x` is exact and
+    /// smaller than that bound.
+    #[test]
+    fn a_stored_numerator_near_the_bottom_of_the_range_has_a_bound_that_is_not_zero() {
+        // `0 - 2^-1030`, exactly
+        let (x, err) = less_product(0.0, p2(-515), p2(-515));
+        assert_eq!(x, -p2(-515) * p2(-515));
+        assert_eq!(err, f64::MIN_POSITIVE);
+        assert!(err > x.abs());
+    }
+
+    /// A weight that is not finite has no exact product with zero.
+    #[test]
+    fn a_product_by_a_weight_not_finite_is_not_exact() {
+        for w in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            for p in [0.0, -0.0, 1.0] {
+                assert!(!exact_product(w, p, 0.0), "{w} {p}");
+                assert!(!exact_product(w, p, w * p), "{w} {p}");
+            }
+        }
+        assert!(exact_product(3.0, 0.0, 0.0) && exact_product(1.0, 0.1, 0.1));
+        assert!(exact_product(3.0, 0.5, 1.5) && !exact_product(3.0, 0.1, 3.0 * 0.1));
     }
 
     /// Exact rational check through integers: every value here is a small dyadic.

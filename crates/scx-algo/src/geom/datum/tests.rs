@@ -3,8 +3,12 @@
 //! form is a plane, line or point worked out by hand, and each refusal is its typed
 //! [`DatumError`].
 
+mod nearest;
+
 use super::*;
 use scx_num::fmath;
+use scx_num::hash::Rng;
+use scx_num::rational::Rational;
 use scx_num::tol::MODEL_SIZE_ESTIMATE;
 
 fn v(x: f64, y: f64, z: f64) -> Vec3 {
@@ -396,6 +400,360 @@ fn constructors_make_unit_frames() {
     assert_close(*from_axes.y(), -Z, 1e-15);
 }
 
+// ---- parallel directions, whose cross product is only rounding ----------------------------
+
+/// A random vector with coordinates in -1..1.
+fn random(rng: &mut Rng) -> Vec3 {
+    Vec3::from_array([0; 3].map(|_| rng.next_signed_unit()))
+}
+
+/// A random vector and its multiple by 0.5 to 3 or -0.5 to -3, each coordinate rounded.
+fn parallel_pair(rng: &mut Rng) -> (Vec3, Vec3) {
+    let a = random(rng);
+    let s = 0.5 + 2.5 * rng.next_f64();
+    let s = if rng.next_signed_unit() < 0.0 { -s } else { s };
+    (a, a * s)
+}
+
+/// Tolerances so fine that only the rounding can make two directions parallel.
+fn finest() -> Tolerances {
+    Tolerances {
+        linear: Length::from_mm(1e-30),
+        reach: Length::from_mm(1.0),
+    }
+}
+
+#[test]
+fn parallel_axes_give_no_plane_at_any_length() {
+    let x = v(-0.9999999909667587, 0.6255813452226344, 0.7823057971862561);
+    let y = v(-1.9519687249295676, 1.2211152318045777, 1.527036463232754);
+    assert_refuses(plane_from_axes(ORIGIN, x, y), DatumError::NoDirection);
+    assert_refuses(plane_new(ORIGIN, x, y), DatumError::NoDirection);
+
+    let mut rng = Rng::new(0xda70);
+    for _ in 0..20_000 {
+        let (a, b) = parallel_pair(&mut rng);
+        for (s, t) in [(1.0, 1.0), (1e-300, 1e300), (5e307, 1e-290)] {
+            // each scale rounds the coordinates again, so the multiple is made last
+            let (long, short) = (a * s, a * t);
+            for (a, b) in [(a, b), (long, long * 0.7), (short, short * 0.7)] {
+                assert_refuses(plane_from_axes(ORIGIN, a, b), DatumError::NoDirection);
+                assert_refuses(plane_new(ORIGIN, a, b), DatumError::NoDirection);
+            }
+        }
+    }
+}
+
+#[test]
+fn axes_of_any_length_and_a_small_angle_give_their_plane() {
+    for (x, y) in [
+        (v(1e-300, 0.0, 0.0), v(0.0, 1e-300, 0.0)),
+        (v(5e-324, 0.0, 0.0), v(0.0, 5e-324, 0.0)),
+        (v(1e308, 0.0, 0.0), v(0.0, 1e308, 0.0)),
+        (v(1e308, 0.0, 0.0), v(0.0, 1e-300, 0.0)),
+        // a product of these coordinates has no rounding, however small the angle is
+        (X, v(1.0, 1e-300, 0.0)),
+        (X, v(1e10, 1e-10, 0.0)),
+        (X, v(1.0, 5e-324, 0.0)),
+        (X, v(1e308, 1e-20, 0.0)),
+        (v(1e308, 0.0, 0.0), v(1e308, 1e-160, 0.0)),
+        (v(5e-324, 0.0, 0.0), v(1e308, 5e-324, 0.0)),
+    ] {
+        for y in [y, v(-y.x, y.y, 0.0)] {
+            let f = plane_from_axes(ORIGIN, x, y).expect("two axes");
+            assert_eq!((*f.x(), *f.z()), (X, Z), "{x:?} {y:?}");
+            let f = plane_new(ORIGIN, x, y).expect("a normal and an axis");
+            assert_eq!((*f.x(), *f.z()), (Y, X), "{x:?} {y:?}");
+            // the other way round, where the tilt is in the vector that is made unit
+            let along = *unit_or_no_direction(y).expect("an axis");
+            let f = plane_from_axes(ORIGIN, y, x).expect("two axes");
+            assert_eq!((*f.x(), *f.z()), (along, -Z), "{x:?} {y:?}");
+            let f = plane_new(ORIGIN, y, x).expect("a normal and an axis");
+            assert_eq!((*f.y(), *f.z()), (-Z, along), "{x:?} {y:?}");
+        }
+    }
+    // the products of these coordinates are past the range of `f64`
+    let (x, y) = (v(1e308, 1e308, 0.0), v(-1.7e308, 1.7e308, 1.7e308));
+    let f = plane_from_axes(ORIGIN, x, y).expect("two long axes");
+    assert_close(*f.z(), v(1.0, -1.0, 2.0) / 6f64.sqrt(), 1e-15);
+    let f = plane_new(ORIGIN, x, y).expect("a long normal and a long axis");
+    assert_close(*f.x(), v(-1.0, 1.0, 1.0) / 3f64.sqrt(), 1e-15);
+}
+
+/// Two axes with a small coordinate each, below every `f64` once the axis is made unit: the
+/// numbers as given say which leans further, along any two axes and with either sign.
+#[test]
+fn axes_whose_tilt_a_unit_vector_loses_give_their_plane() {
+    // `k` of the tilt along `i` and `j`, and a third coordinate as long as the first or none
+    let axis = |i: usize, j: usize, long: [f64; 2], k: f64| {
+        Vec3::from_array([0, 1, 2].map(|at| {
+            if at == i {
+                long[0] * 1e308
+            } else if at == j {
+                k * 1e-20
+            } else {
+                long[1] * 1e308
+            }
+        }))
+    };
+    for (i, j) in [(0, 1), (1, 0), (1, 2), (2, 1), (2, 0), (0, 2)] {
+        for long in [[1.0, 0.0], [-1.0, 0.0], [1.0, 1.0], [1.0, -0.5]] {
+            for (k, l) in [(2.0, 1.0), (-2.0, -1.0), (1.0, -1.0)] {
+                let (a, b) = (axis(i, j, long, k), axis(i, j, long, l));
+                assert_refuses(plane_from_axes(ORIGIN, a, a), DatumError::NoDirection);
+                assert_refuses(plane_new(ORIGIN, a, a), DatumError::NoDirection);
+                let (want, _) = exact_cross(a, b).expect("two axes");
+                for (a, b, want) in [(a, b, want), (b, a, -want), (a, -b, -want)] {
+                    let f = plane_from_axes(ORIGIN, a, b).expect("two axes");
+                    assert_close(*f.z(), want, 1e-15);
+                    let f = plane_new(ORIGIN, a, b).expect("a normal and an axis");
+                    assert_close(*f.y(), want, 1e-15);
+                }
+            }
+        }
+    }
+    let (a, b) = (v(1e308, 2e-20, 0.0), v(1e308, 1e-20, 0.0));
+    for (a, b, up) in [(a, b, -Z), (b, a, Z)] {
+        assert_eq!(*plane_from_axes(ORIGIN, a, b).expect("two axes").z(), up);
+        assert_eq!(*plane_new(ORIGIN, a, b).expect("two axes").y(), up);
+        // three points hold them, and a line only the unit vector, which lost the tilt
+        let (p, q) = (a.to_point(), b.to_point());
+        let f = plane_through_points(ORIGIN, p, q, &finest());
+        assert_eq!(f.map(|f| *f.z()), Ok(up));
+        let l = Line::new(ORIGIN, a).expect("a line");
+        assert_refuses(
+            plane_through_line_and_point(&l, q, &finest()),
+            DatumError::PointOnAxis,
+        );
+    }
+}
+
+/// Two directions a few units in the last place apart, neither a rounded multiple of the other:
+/// the numbers as given say on which side the second lies, also where the unit vectors do not.
+#[test]
+fn axes_that_are_no_rounded_multiple_give_their_plane() {
+    for k in 1..=8 {
+        let y = v(1.0, 1.0 + f64::from(k) * f64::EPSILON, 0.0);
+        for (s, t) in [(1.0, 1.0), (-1.0, 1.0), (1e300, 1e-300), (1.0, -3.0)] {
+            let (a, b) = (v(1.0, 1.0, 0.0) * s, y * t);
+            let up = if s * t < 0.0 { -Z } else { Z };
+            // times 1e300, 1e-300 or 3 each of the two rounds again, and not to a multiple
+            // from 4 units on
+            if k < 4 && t.abs() != 1.0 {
+                continue;
+            }
+            for (a, b, up) in [(a, b, up), (b, a, -up)] {
+                let f = plane_from_axes(ORIGIN, a, b).expect("two axes");
+                assert_eq!(*f.z(), up, "{a:?} {b:?}");
+                let f = plane_new(ORIGIN, a, b).expect("a normal and an axis");
+                assert_close(*f.y(), up, 1e-15);
+                let points = [ORIGIN, (a * 1e9).to_point(), (b * 1e9).to_point()];
+                if s.abs() == 1.0 && k >= 4 {
+                    let [o, a, b] = points;
+                    let f = plane_through_points(o, a, b, &finest()).expect("three points");
+                    assert_eq!(*f.z(), up, "{a:?} {b:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Two skew lines a unit apart whose tilt `f64` cannot tell, over a reach where it carries one
+/// 44 tolerances off a plane through the other: not parallel, and no plane holds both.
+#[test]
+fn a_tilt_that_rounding_hides_makes_no_lines_parallel() {
+    let tol = Tolerances {
+        linear: Length::from_mm(1e-5),
+        reach: Length::from_mm(1e12),
+    };
+    let tilted = v(1.0, 1.0 + 4.0 * f64::EPSILON, 0.0);
+    for s in [1.0, -1.0] {
+        let l = Line::new(ORIGIN, v(1.0, 1.0, 0.0)).expect("a line");
+        let m = Line::new(p(0.0, 0.0, 1.0), tilted * s).expect("a line");
+        let a = plane_from_normal(l.origin, *l.direction).expect("a plane");
+        let b = plane_from_normal(m.origin, *m.direction).expect("a plane");
+        for (l, m, a, b) in [(&l, &m, &a, &b), (&m, &l, &b, &a)] {
+            assert_refuses(plane_through_lines(l, m, &tol), DatumError::ParallelLines);
+            assert_refuses(lines_closest(l, m, &tol), DatumError::ParallelLines);
+            assert_refuses(planes_meet(a, b, &tol), DatumError::ParallelPlanes);
+            // the bisector needs no line: as far from both planes, on the right side of each
+            let half = midplane(a, b, &tol).expect("a bisector");
+            let [from_a, from_b] = [a, b].map(|q| (half.origin() - q.origin()).dot(*q.z()));
+            assert!((from_a + s * from_b).abs() < 1e-15, "{from_a:e} {from_b:e}");
+            let bisector = (*a.z() + *b.z() * s) * 0.5;
+            assert_close(*half.z(), bisector, 2e-16);
+            // over a metre the tilt is far within the tolerance
+            let near = Tolerances {
+                reach: Length::from_mm(1e3),
+                ..tol
+            };
+            plane_through_lines(l, m, &near).expect("parallel lines");
+            midplane(a, b, &near).expect("parallel planes");
+        }
+    }
+}
+
+/// The unit direction of `a × b` and the sine of the angle between them, from the exact product;
+/// `None` when it is zero.
+fn exact_cross(a: Vec3, b: Vec3) -> Option<(Vec3, f64)> {
+    let [a_exact, b_exact] =
+        [a, b].map(|w| w.map(|c| Rational::from_f64(c).expect("a finite number")));
+    let minor = |p: &Rational, q: &Rational, r: &Rational, s: &Rational| {
+        let (pq, rs) = (p.try_mul(q), r.try_mul(s));
+        let minor = pq.expect("a product").try_sub(&rs.expect("a product"));
+        minor.expect("a difference").to_f64_approx()
+    };
+    let (p, q) = (&a_exact, &b_exact);
+    let cross = Vec3::new(
+        minor(&p.y, &q.z, &p.z, &q.y),
+        minor(&p.z, &q.x, &p.x, &q.z),
+        minor(&p.x, &q.y, &p.y, &q.x),
+    );
+    let (length, unit) = cross.length_and_unit()?;
+    Some((*unit, length / (a.length() * b.length())))
+}
+
+/// What [`plane_from_axes`] states: it refuses no sine above that of a rounded multiple, and the
+/// normal (or the x axis of [`plane_new`]) is that of the axes as given, to 1e-6 at any angle.
+#[test]
+fn a_small_angle_gives_the_plane_of_the_axes_as_given() {
+    let mut rng = Rng::new(0xda71);
+    let (mut taken, mut refused) = (0, 0);
+    for i in 0..30_000 {
+        let a = random(&mut rng);
+        let off = random(&mut rng) * fmath::powi(10.0, -(i % 17));
+        let b = a * (0.5 + 2.5 * rng.next_f64()) + off;
+        let Some((want, sine)) = exact_cross(a, b) else {
+            continue;
+        };
+        // the last roundings of the unit axes come on top; at a small sine the product is exact
+        let error = if sine < 1e-12 {
+            0.0
+        } else {
+            (6.5e-16 / sine).min(1e-6)
+        } + 1e-15;
+        match (plane_from_axes(ORIGIN, a, b), plane_new(ORIGIN, a, b)) {
+            (Ok(axes), Ok(normal)) => {
+                taken += 1;
+                let z = *axes.z();
+                assert!(want.cross(z).length() <= error, "{a:?} {b:?}: {sine:e}");
+                // x of `plane_new` is `want × a`, so its y, `a × x`, is `want`
+                let y = *normal.y();
+                assert!(want.cross(y).length() <= error, "{a:?} {b:?}: {sine:e}");
+                assert!(want.dot(z) > 0.0 && want.dot(y) > 0.0, "{a:?} {b:?}");
+            }
+            (axes, normal) => {
+                refused += 1;
+                assert_refuses(axes, DatumError::NoDirection);
+                assert_refuses(normal, DatumError::NoDirection);
+                assert!(sine <= f64::EPSILON / 2.0, "{a:?} {b:?}: {sine:e}");
+            }
+        }
+    }
+    assert!(taken > 25_000 && refused > 100, "{taken} {refused}");
+}
+
+/// Where the tolerance over the extent is finer than the rounding of a direction, directions
+/// that were parallel before it are refused by each construction that takes their cross product.
+#[test]
+fn directions_that_rounding_parts_are_refused_at_the_finest_tolerance() {
+    let tol = finest();
+    let mut rng = Rng::new(0xda72);
+    for _ in 0..5_000 {
+        let (a, b) = parallel_pair(&mut rng);
+        let at = random(&mut rng).to_point();
+        let (l, m) = (
+            Line::new(ORIGIN, a).expect("a line"),
+            Line::new(at, b).expect("a line"),
+        );
+        let (p, q) = (
+            plane_from_normal(ORIGIN, a).expect("a plane"),
+            plane_from_normal(at, b).expect("a plane"),
+        );
+        assert_refuses(planes_meet(&p, &q, &tol), DatumError::ParallelPlanes);
+        assert_refuses(three_planes(&p, &q, &p, &tol), DatumError::ParallelPlanes);
+        assert_refuses(lines_closest(&l, &m, &tol), DatumError::ParallelLines);
+        assert_refuses(
+            plane_perpendicular_through_line(&p, &m, &tol),
+            DatumError::LineSquareToPlane,
+        );
+        // a bisector there is for any two planes
+        let half = midplane(&p, &q, &tol).expect("two planes have a bisector");
+        assert_close(*half.z(), *p.z(), 1e-15);
+        let mid = at.to_vec().dot(*p.z()) * 0.5;
+        assert!((half.origin().to_vec().dot(*p.z()) - mid).abs() < 1e-14);
+        // the tolerance does not call the lines parallel unless they are so to the bit
+        let both = plane_through_lines(&l, &m, &tol);
+        if l.direction.cross(*m.direction) == Vec3::ZERO {
+            let both = both.expect("two parallel lines");
+            assert!(both.z().dot(at.to_vec()).abs() < 1e-14, "{a:?} {at:?}");
+        } else {
+            assert_refuses(both, DatumError::ParallelLines);
+        }
+    }
+}
+
+#[test]
+fn points_on_one_line_are_collinear_at_the_finest_tolerance() {
+    let tol = finest();
+    let mut rng = Rng::new(0xda73);
+    for _ in 0..5_000 {
+        let (a, b) = parallel_pair(&mut rng);
+        let l = Line::new(ORIGIN, a).expect("a line");
+        let on = Line::new(b.to_point(), a).expect("a line");
+        assert_refuses(
+            plane_through_points(ORIGIN, a.to_point(), b.to_point(), &tol),
+            DatumError::CollinearPoints,
+        );
+        assert_refuses(
+            plane_through_line_and_point(&l, b.to_point(), &tol),
+            DatumError::PointOnAxis,
+        );
+        assert_refuses(
+            plane_through_lines(&l, &on, &tol),
+            DatumError::CollinearPoints,
+        );
+    }
+}
+
+#[test]
+fn a_straight_path_turns_in_no_plane_at_the_finest_tolerance() {
+    let tol = finest();
+    let mut rng = Rng::new(0xda74);
+    for _ in 0..2_000 {
+        let a = random(&mut rng);
+        let directions = path_directions(|_| Some(a * (0.5 + rng.next_f64())));
+        assert_refuses(
+            plane_along_path(ORIGIN, X, &[], &directions, &tol),
+            DatumError::NoDirection,
+        );
+        // a path that turns about `a`, where it runs along `a`
+        let u = *a.any_perp();
+        let w = a.cross(u) / a.length();
+        let round = path_directions(|s| Some(u * (1.0 - s) + w * s));
+        let axis = round
+            .iter()
+            .zip(round.iter().skip(1))
+            .fold(Vec3::ZERO, |sum, (p, q)| sum + p.cross(**q));
+        assert_refuses(
+            plane_along_path(ORIGIN, axis * 0.7, &[], &round, &tol),
+            DatumError::LineSquareToPlane,
+        );
+    }
+}
+
+/// A straight part before a small turn, sampled many times, does not hide the turn.
+#[test]
+fn a_long_straight_part_does_not_hide_a_small_turn() {
+    let [a, b] = [1.0, 1.0 + 2e-14].map(|y| v(1.0, y, 0.0).normalized().expect("a direction"));
+    let plane = |straight: usize| {
+        let mut directions = vec![a; straight];
+        directions.push(b);
+        plane_along_path(ORIGIN, *a, &[], &directions, &finest()).expect("a turn")
+    };
+    assert_eq!(plane(32), plane(1));
+}
+
 #[test]
 fn centroid_of_two_points() {
     let c = centroid(&[ORIGIN, p(2.0, 4.0, 6.0)]).expect("two points");
@@ -568,7 +926,7 @@ fn a_plane_through_a_point_keeps_its_base_frame() {
     let base = plane_new(p(1.0, 2.0, 3.0), v(0.0, 0.6, 0.8), v(1.0, 0.0, 0.0)).expect("base");
     let q = plane_through_point(&base, p(4.0, 5.0, 6.0)).expect("through a point");
     // the unitised normal, then the dot, the product and the sum on coordinates up to 6
-    let rounding = scx_num::certified::gamma(12) * 6.0;
+    let rounding = gamma(12) * 6.0;
     assert!(
         (q.origin() - p(1.0, 4.52, 6.36)).length() <= rounding,
         "{:?}",

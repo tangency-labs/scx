@@ -46,6 +46,7 @@ mod nurbs_stretches;
 mod offset;
 mod offset_definition;
 mod offset_nurbs_b3;
+mod over_seam_runs;
 mod past_sector;
 mod path_plane;
 mod pcurve_nurbs_iso;

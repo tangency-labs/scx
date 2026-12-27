@@ -140,7 +140,7 @@ pub(crate) fn finish_target(
     cx: &mut Cx<'_>,
     budget: &Budget,
 ) -> Result<Done<NoItems>, BooleanError> {
-    m.record_sampled();
+    m.record_sampled(&BTreeSet::new());
     // Leave the target's part: the tool's faces go, then what only they held.
     let tool_faces: BTreeSet<_> = m
         .pieces

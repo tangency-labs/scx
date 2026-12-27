@@ -110,6 +110,7 @@ pub fn blend_open(
         done,
         made,
         corners,
+        ends: _,
     } = blend_with(body, asks, opts, cx).map_err(OpenError::Blend)?;
     let fills: Vec<&MadeCorner> = corners.iter().filter(|c| c.is_filled()).collect();
     if fills.is_empty() {

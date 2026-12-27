@@ -1065,11 +1065,11 @@ fn may_contain_two(
         Operation::AtDistance(d) => {
             let at_sq = d * d;
             let max_sq = b0.max_distance_squared(b1);
-            if max_sq < at_sq && sqrt(max_sq) - tol < sqrt(at_sq) {
+            if max_sq < at_sq && sqrt(max_sq) + tol < sqrt(at_sq) {
                 return false;
             }
             let min_sq = b0.min_distance_squared(b1);
-            !(min_sq > at_sq && sqrt(min_sq) + tol > sqrt(at_sq))
+            !(min_sq > at_sq && sqrt(min_sq) - tol > sqrt(at_sq))
         }
         Operation::ProjectedMinimize { normal } | Operation::ProjectedMaximize { normal } => {
             projected_extreme(op.maximizes(), normal, b0, b1, tol, best_sq)
@@ -1460,6 +1460,27 @@ mod tests {
             let s = Solution::point(d, []).with_objects([Some(Piece(i)), Some(Piece(j))]);
             found.add_sorted(&s, SortKey::BySolutionValue, Join::Overlapping);
             Ok(Next::Done)
+        }
+    }
+
+    /// The tolerance widens the distance on both sides: two points 0.9995 or 1.0005 apart are
+    /// within 1e-3 of the distance 1.
+    #[test]
+    fn at_distance_keeps_boxes_within_the_tolerance_of_the_distance() {
+        let point = |x: f64| {
+            let p = Point3::new(x, 0.0, 0.0);
+            Extent3d::spanning(p, p).expect("finite")
+        };
+        for (x, kept) in [
+            (0.9985, false),
+            (0.9995, true),
+            (1.0, true),
+            (1.0005, true),
+            (1.0015, false),
+        ] {
+            let boxes = [point(0.0), point(x)];
+            let may = may_contain(&Operation::AtDistance(1.0), &boxes, 1e-3, f64::INFINITY);
+            assert_eq!(may, kept, "{x}");
         }
     }
 

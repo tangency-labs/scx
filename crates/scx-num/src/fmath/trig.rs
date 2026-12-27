@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! `tan`, and the paths of `sin`, `cos` and `sin_cos` for the arguments that their fast paths
-//! (in `wave`) leave: `sin_rare`, `cos_rare` and `sin_cos_rare`. They are the whole functions
-//! from before the fast paths, and give the same results for every argument.
+//! The paths of `sin`, `cos`, `sin_cos` and `tan` for the arguments that their fast paths
+//! (in `wave`) leave: `sin_rare`, `cos_rare`, `sin_cos_rare` and `tan_rare`. They are the whole
+//! functions from before the fast paths, and give the same results for every argument.
 //!
 //! Reduction to `x = n pi/2 + y` with `|y| <= pi/4` (a hair over is harmless): below
 //! `2^20` by Cody-Waite with `pi/2` in four pieces (152 bits); above, by Payne-Hanek with
@@ -311,8 +311,10 @@ pub(super) fn sin_cos_rare(x: f64) -> (f64, f64) {
 /// `tan(x)`: `sin y / cos y` or `-cos y / sin y` by the fast kernel when its test passes
 /// ([`FAST_TEST`]: the fast pair's `2^-62` and `2^-63`, the division's `2^-104` and the
 /// reduction's `2^-66.4` give `2^-61.2`, a margin of 2.3), else by [`precise`], else the
-/// multi-precision fallback.
-pub(super) fn tan(x: f64) -> f64 {
+/// multi-precision fallback. For the arguments that `wave::tan` leaves, like [`sin_rare`].
+#[cold]
+#[inline(never)]
+pub(super) fn tan_rare(x: f64) -> f64 {
     if !x.is_finite() {
         return f64::NAN;
     }
@@ -332,7 +334,7 @@ pub(super) fn tan(x: f64) -> f64 {
     tan_slow(x, n, y)
 }
 
-/// [`tan`] by [`precise`]: each half within `2^-82.6`, the quotient within `2^-81.6`; the
+/// [`tan_rare`] by [`precise`]: each half within `2^-82.6`, the quotient within `2^-81.6`; the
 /// reduction's error moves `tan` by at most `2.2` times its relative error in `y`, which
 /// `2^-127.3` absolute makes at most `2.2 2^-127.3 (1 + tan^2)` absolute (`|tan y|/|y| <=
 /// 1 + tan^2 y` and `|cot y|/|y| <= 1 + cot^2 y`). Twice each. `|tan x|` lies in
@@ -357,8 +359,8 @@ mod tests {
     use super::*;
     use crate::hash::Rng;
 
-    /// `cos_rare`, `sin_rare`, `sin_cos_rare` and `tan` against their slow paths alone, bit for
-    /// bit.
+    /// `cos_rare`, `sin_rare`, `sin_cos_rare` and `tan_rare` against their slow paths alone, bit
+    /// for bit.
     fn check(x: f64, st: &mut Stats) {
         let (s, c) = sin_cos_rare(x);
         for (quarters, got, paired) in [(1, cos_rare(x), c), (0, sin_rare(x), s)] {
@@ -389,7 +391,7 @@ mod tests {
             let (n, y) = reduce(x);
             tan_slow(x, n, y)
         };
-        assert_eq!(tan(x).to_bits(), want.to_bits(), "tan({x:e})");
+        assert_eq!(tan_rare(x).to_bits(), want.to_bits(), "tan({x:e})");
         if x.is_finite() && x.abs() >= TINY {
             let (n, y) = reduce(x);
             let (ks, kc) = precise(y);

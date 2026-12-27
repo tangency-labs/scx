@@ -56,13 +56,14 @@
 //! most `approx` onto its neighbour's line. Nothing is merged that is not proved.
 
 use std::borrow::Cow;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_bodyq::BodyqError;
 use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeJoin, EdgeShape, Entity, FaceId, FaceMerge,
-    PcurveWriteError, Refusal, VertexId, Why,
+    FaceRecord, PcurveWriteError, Refusal, VertexId, Why,
 };
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -911,9 +912,10 @@ fn one_run(
         prev = t;
         ts.push(t);
     }
-    // The edges as they are, to put back.
-    let mut before = Vec::new();
-    let mut touched: BTreeSet<FaceId> = BTreeSet::new();
+    // The edges and the faces as they are, to put back: whole records, for the exact writer
+    // need not give again what a face came with (a fitted pcurve, a recorded bound).
+    let mut edges_were = Vec::new();
+    let mut faces_were: BTreeMap<FaceId, FaceRecord> = BTreeMap::new();
     for (j, &e) in edges.iter().enumerate() {
         let (Some(&a), Some(&b), Some(&lo), Some(&hi)) =
             (verts.get(j), verts.get(j + 1), ts.get(j), ts.get(j + 1))
@@ -937,57 +939,65 @@ fn one_run(
         if new_shape == old_geom.shape && !flip {
             continue;
         }
-        before.push((e, old_geom.shape, old_geom.ends));
+        // each face once, in the order of the fins (a seam has two on one face)
+        let mut met = BTreeSet::new();
+        let faces: Vec<FaceId> = fins
+            .iter()
+            .map(|f| f.face)
+            .filter(|&f| met.insert(f))
+            .collect();
+        for &face in &faces {
+            if let Entry::Vacant(slot) = faces_were.entry(face) {
+                slot.insert(draft.face(face).ok_or_else(defect)?.record().clone());
+            }
+        }
+        edges_were.push((e, old_geom.shape, old_geom.ends, fins));
         if let Some(g) = draft.edge_mut(e) {
             g.shape = new_shape;
             g.ends = [a, b];
         }
-        for fin in fins {
-            touched.insert(fin.face);
-            if flip {
-                draft.edit_face(fin.face, |rec| {
-                    for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
-                        if u.edge == e {
-                            u.sense = u.sense.reversed();
-                        }
-                    }
-                });
-            }
+        if flip {
+            flip_edge_uses(draft, e, &faces);
         }
     }
     let mut failed = None;
-    for &f in &touched {
+    for &f in faces_were.keys() {
         if let Err(e) = draft.write_pcurves(f, &doc) {
             failed = Some(e);
             break;
         }
     }
     if let Some(e) = failed {
-        for (edge, shape, ends) in before {
-            let flipped = draft.edge(edge).is_some_and(|x| x.geometry().ends != ends);
-            let fins: Vec<_> = draft
-                .edge(edge)
-                .map_or_else(Vec::new, |x| x.fins().collect());
+        for (face, was) in faces_were {
+            draft.edit_face(face, |rec| *rec = was);
+        }
+        for (edge, shape, ends, fins) in edges_were {
             if let Some(g) = draft.edge_mut(edge) {
                 g.shape = shape;
                 g.ends = ends;
             }
-            if flipped {
-                for fin in fins {
-                    draft.edit_face(fin.face, |rec| {
-                        for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
-                            if u.edge == edge {
-                                u.sense = u.sense.reversed();
-                            }
-                        }
-                    });
-                }
+            // the faces' edits above move a turned fin to the end
+            if let Some(adj) = draft.adjacency_mut(edge) {
+                adj.fins = fins;
             }
-        }
-        for &f in &touched {
-            draft.write_pcurves(f, &doc).map_err(|_| defect())?;
         }
         return Ok(Err(NotOneLine::Pcurves(e)));
     }
     Ok(Ok(()))
+}
+
+/// Reverses every loop use of `edge` on `faces`, each of its faces given once.
+///
+/// A seam edge has two fins on one face, in opposite senses: one visit of the face turns both
+/// uses over, a second would turn them back.
+fn flip_edge_uses(draft: &mut Draft, edge: EdgeId, faces: &[FaceId]) {
+    for &face in faces {
+        draft.edit_face(face, |rec| {
+            for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+                if u.edge == edge {
+                    u.sense = u.sense.reversed();
+                }
+            }
+        });
+    }
 }

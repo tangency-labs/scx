@@ -337,7 +337,7 @@ impl<'p> Held<'p> {
         lost.datums.extend(bare);
         let datums = |t: &Tolerance<On>| -> Check {
             let frames = t.frames().into_iter();
-            let mut datums = frames.flat_map(|t| t.datums.iter().flat_map(|c| &c.references));
+            let mut datums = frames.flat_map(|t| t.compartments().flat_map(|c| &c.references));
             datums.try_for_each(|d| lost.whole(&d.letters))
         };
         pass(

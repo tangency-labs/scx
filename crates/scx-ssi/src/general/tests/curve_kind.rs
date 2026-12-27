@@ -24,10 +24,10 @@ use std::sync::Arc;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
@@ -417,17 +417,23 @@ fn rectangle_nets_of_one_turned_plane_share_their_side() {
     let b = net(far, scaled(x, 2.0), scaled(y, 3.0), [5.0, -2.0]);
     let o_ab = coincident(&a, &b);
     assert_eq!(o_ab.len(), 1, "{o_ab:?}");
-    assert_eq!(
-        ends(&o_ab[0].on_a),
-        [Point2::new(0.0, 1.0), Point2::new(1.0, 1.0)]
-    );
-    assert_eq!(
-        ends(&o_ab[0].on_b),
-        [Point2::new(5.0, -2.0), Point2::new(6.0, -2.0)]
-    );
+    // to the last bits of the way from one net's uv to the other's
+    let at = |p: &[Point2], want: [Point2; 2]| {
+        let (mut p, near) = (p.to_vec(), |p: Point2, q: Point2| p.distance(q) < 1e-14);
+        p.sort_by(|p, q| p.x.total_cmp(&q.x));
+        assert!(
+            near(p[0], want[0]) && near(p[p.len() - 1], want[1]),
+            "{p:?}"
+        );
+        assert!(p.iter().all(|&p| want.iter().any(|&q| near(p, q))), "{p:?}");
+    };
+    let on_a = [Point2::new(0.0, 1.0), Point2::new(1.0, 1.0)];
+    let on_b = [Point2::new(5.0, -2.0), Point2::new(6.0, -2.0)];
+    at(&o_ab[0].on_a, on_a);
+    at(&o_ab[0].on_b, on_b);
     let o_ba = coincident(&b, &a);
-    assert_eq!(ends(&o_ba[0].on_a), ends(&o_ab[0].on_b));
-    assert_eq!(ends(&o_ba[0].on_b), ends(&o_ab[0].on_a));
+    at(&o_ba[0].on_a, on_b);
+    at(&o_ba[0].on_b, on_a);
     // The far net's last corner lifted off the plane: a twisted net, read as no plane.
     let (Surface::Nurbs(n), e) = &b else { panic!() };
     let mut pts = n.points().points().to_vec();
@@ -446,6 +452,367 @@ fn rectangle_nets_of_one_turned_plane_share_their_side() {
     if let Ok(Answer::Closed(Intersection::Coincident(o))) = ask(&a, &twisted) {
         panic!("a twisted net read as a plane: {o:?}");
     }
+}
+
+/// Row PF9811: two walls that lie on each other far from the origin, as nets. Each block rounds its own
+/// corners, so the two differ by their last digits, and either crosses the other's plane along no
+/// line that means anything: read as a sweep against that plane, one of them met it past its own rim, and
+/// the two were told apart. They share all of the wall, either way round and whichever side
+/// each net starts from; beside each other they share the side, and a millimetre apart nothing.
+#[test]
+fn rectangle_nets_that_lie_on_each_other_far_out_are_never_apart() {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        f64::from(u32::try_from(state >> 32).unwrap()) / f64::from(u32::MAX)
+    };
+    for case in 0..400 {
+        let mut turned = || Vec3::new(next() - 0.5, next() - 0.5, next() - 0.5);
+        let (z, x, way) = (turned(), turned(), turned());
+        let far = [1e3, 1e4, 1e5, 1e6][case % 4];
+        let origin = Point3::ORIGIN + way * (far / way.length());
+        let f = Frame::new(origin, z, x).unwrap();
+        let (l, h) = (10.0 + 30.0 * next(), 6.0 + 10.0 * next());
+        // a corner of the wall, its place summed in another order by each of the two blocks
+        let one = |s: f64, t: f64| (origin + *f.x() * s + *f.y() * t).to_array();
+        let other = |s: f64, t: f64| (origin + *f.y() * t + *f.x() * s).to_array();
+        // over lengths, as a block's twin has it; `turn` starts it from its other side
+        let wall = |at: &dyn Fn(f64, f64) -> [f64; 3], from: f64, turn: bool| {
+            let level = |l: f64| KnotVector::new(1, vec![0.0, 0.0, l, l]).unwrap();
+            let (s0, s1) = if turn {
+                (from + l, from)
+            } else {
+                (from, from + l)
+            };
+            let points = vec![at(s0, 0.0), at(s0, h), at(s1, 0.0), at(s1, h)];
+            let points = Net::new(2, 2, points).unwrap();
+            let n = NurbsSurface::new(level(l), level(h), points, None).unwrap();
+            (Surface::Nurbs(Arc::new(n)), rect(0.0, 0.0, l, h))
+        };
+        let a = wall(&one, 0.0, false);
+        for turn in [false, true] {
+            let what = format!("case {case} at {far:e}, turned {turn}");
+            let b = wall(&other, 0.0, turn);
+            for (p, q) in [(&a, &b), (&b, &a)] {
+                let o = coincident(p, q);
+                assert_eq!(o.len(), 1, "{what}: {o:?}");
+                assert!(widest_pair(p, q, &o[0]) <= zone().mm(), "{what}: {o:?}");
+                for on in [&o[0].on_a, &o[0].on_b] {
+                    let area = polygon_area(on);
+                    assert!((area - l * h).abs() < 1e-6, "{what}: {area} of {}", l * h);
+                }
+            }
+            // beside it, sharing a side
+            let b = wall(&other, l, turn);
+            for (p, q) in [(&a, &b), (&b, &a)] {
+                let o = coincident(p, q);
+                assert_eq!(o.len(), 1, "{what}: {o:?}");
+                assert!(polygon_area(&o[0].on_a) < 1e-6, "{what}: {o:?}");
+                assert!(widest_pair(p, q, &o[0]) <= zone().mm(), "{what}: {o:?}");
+            }
+            let b = wall(&other, l + 1.0, turn);
+            for (p, q) in [(&a, &b), (&b, &a)] {
+                let apart = matches!(ask(p, q), Ok(Answer::Closed(Intersection::Empty)));
+                assert!(apart, "{what}: a millimetre apart");
+            }
+        }
+    }
+}
+
+/// The farthest apart that the points a piece pairs lie, in space.
+fn widest_pair(a: &Patch, b: &Patch, o: &crate::analytic::Overlap) -> f64 {
+    assert_eq!(o.on_a.len(), o.on_b.len());
+    let gap = |(p, q): (&Point2, &Point2)| a.0.point(*p).distance(b.0.point(*q));
+    o.on_a.iter().zip(&o.on_b).map(gap).fold(0.0, f64::max)
+}
+
+/// A bilinear net over the unit square (its `u` from `from`, over `over`) with its corners as `at` gives
+/// them.
+fn bilinear([from, over]: [f64; 2], at: &dyn Fn(f64, f64) -> [f64; 3]) -> Patch {
+    let level = |lo: f64, hi: f64| KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap();
+    let points = vec![at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)];
+    let points = Net::new(2, 2, points).unwrap();
+    let n = NurbsSurface::new(level(from, from + over), level(0.0, 1.0), points, None).unwrap();
+    let extent = rect(from, 0.0, from + over, 1.0);
+    (Surface::Nurbs(Arc::new(n)), extent)
+}
+
+/// The coincidence of two exact patches at the default resolution.
+fn exact_coincidence() -> Length {
+    scx_num::units::coincident(Resolution::DEFAULT, Accuracy::ZERO, Accuracy::ZERO)
+}
+
+/// [`ask`] of two exact patches at the default resolution.
+fn ask_exact(a: &Patch, b: &Patch) -> Result<Answer, SsiError> {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let (exact, r) = ([Accuracy::ZERO; 2], Resolution::DEFAULT);
+    let near = exact_coincidence();
+    intersect(&a.0, &a.1, &b.0, &b.1, exact, r, near, &mut budget, &stop)
+}
+
+/// Row PF9811: a strip narrower than the coincidence lies on every plane through it, so the plane it
+/// spans says nothing of the wall that holds it. A strip and a wall 100 mm above it share nothing in
+/// either order, square to the wall or leaning on it. The same strip on the wall is on it all along where
+/// it leans, and square to it crosses it along its middle.
+#[test]
+fn a_strip_too_narrow_to_have_a_plane_is_not_on_a_wall_far_above_it() {
+    let near = exact_coincidence().mm();
+    // the wall stands at `x = 0`; the strip's width leans from it by `sin`
+    for (sin, cos) in [(1.0, 0.0), (0.6, 0.8), (0.28, 0.96)] {
+        for w in [1e-6, 1e-7, 1e-9] {
+            let strip = bilinear([0.0, 1.0], &|u, v| {
+                let s = w * (2.0 * u - 1.0);
+                [s * sin, 10.0 * v, s * cos]
+            });
+            let what = format!("width {w:e}, sine {sin}");
+            let far = bilinear([0.0, 1.0], &|u, v| [0.0, 10.0 * v, 100.0 + 10.0 * u]);
+            for (p, q) in [(&strip, &far), (&far, &strip)] {
+                let got = ask_exact(p, q);
+                let apart = matches!(got, Ok(Answer::Closed(Intersection::Empty)));
+                assert!(apart, "{what}: 100 mm apart, {got:?}");
+            }
+            let on = bilinear([0.0, 1.0], &|u, v| [0.0, 10.0 * v, 10.0 * u - 5.0]);
+            for (p, q) in [(&strip, &on), (&on, &strip)] {
+                let got = ask_exact(p, q);
+                let o = match got {
+                    Ok(Answer::Closed(Intersection::Coincident(o))) if cos > 0.0 => o,
+                    Ok(Answer::Closed(Intersection::Pieces { curves, points })) if cos == 0.0 => {
+                        assert!(curves.len() == 1 && points.is_empty(), "{what}: {curves:?}");
+                        let long = curves[0].span.max() - curves[0].span.min();
+                        assert!((long - 10.0).abs() < 1e-9, "{what}: {long} of 10");
+                        continue;
+                    }
+                    other => panic!("{what}: on the wall, {other:?}"),
+                };
+                assert_eq!(o.len(), 1, "{what}: {o:?}");
+                let (o, long) = (&o[0], lengths(p, &o[0]));
+                assert!(widest_pair(p, q, o) <= near, "{what}: {o:?}");
+                assert!((long - 10.0).abs() < 1e-5, "{what}: {long} of 10, {o:?}");
+            }
+        }
+    }
+}
+
+/// The farthest apart that two vertices of a piece lie on its first patch, in space.
+fn lengths(a: &Patch, o: &crate::analytic::Overlap) -> f64 {
+    let at: Vec<Point3> = o.on_a.iter().map(|&p| a.0.point(p)).collect();
+    let from = |&p: &Point3| at.iter().map(move |&q| p.distance(q)).fold(0.0, f64::max);
+    at.iter().map(from).fold(0.0, f64::max)
+}
+
+/// Row PF9811 (t2 1341C): two walls side by side, the second sheared by a fraction of the coincidence, so
+/// that its side leaves the first's part way up. They touch where they are within the coincidence and
+/// no farther, in either order, square to the axes and turned: every point the piece pairs is measured
+/// on the nets. Sheared less, they touch all along.
+#[test]
+fn a_sheared_wall_touches_its_neighbour_only_within_the_coincidence() {
+    let near = exact_coincidence().mm();
+    let turned = Frame::new(
+        Point3::new(30.0, -20.0, 10.0),
+        Vec3::new(0.3, -0.5, 0.8),
+        Vec3::new(0.9, 0.2, 0.1),
+    )
+    .unwrap();
+    for turn in [false, true] {
+        let place = |x: f64, y: f64| {
+            if turn {
+                (turned.origin() + *turned.x() * x + *turned.y() * y).to_array()
+            } else {
+                [x, y, 0.0]
+            }
+        };
+        let a = bilinear([0.0, 1.0], &|u, v| place(u, v));
+        for (shear, long) in [(0.2, 0.25), (0.1, 0.5), (0.04, 1.0)] {
+            let gap = |v: f64| (0.95 + shear * v) * near;
+            let b = bilinear([0.0, 1.0], &|u, v| place(1.0 + gap(v) + u, v));
+            for (p, q) in [(&a, &b), (&b, &a)] {
+                let what = format!("sheared {shear}, turned {turn}");
+                let o = match ask_exact(p, q) {
+                    Ok(Answer::Closed(Intersection::Coincident(o))) => o,
+                    other => panic!("{what}: {other:?}"),
+                };
+                assert_eq!(o.len(), 1, "{what}: {o:?}");
+                assert!(widest_pair(p, q, &o[0]) <= near, "{what}: {o:?}");
+                let got = lengths(p, &o[0]);
+                // cut short by less than the coincidence, never long
+                let cut = got <= long + 1e-9 && got >= long - near;
+                assert!(cut, "{what}: {got} of {long}, {o:?}");
+            }
+        }
+    }
+}
+
+/// Row PF9811 (t2 1341C): no piece pairs points farther apart than the coincidence where the two walls
+/// stand off each other both across and beside, nor where a net's parameters (from 2^40) are too coarse to name
+/// the points they share: such a pair may be left undecided, but is not told to touch there.
+#[test]
+fn no_piece_of_two_flat_nets_pairs_points_past_the_coincidence() {
+    let near = exact_coincidence().mm();
+    let a = bilinear([0.0, 1.0], &|u, v| [u, v, 0.0]);
+    let off = bilinear([0.0, 1.0], &|u, v| [1.0 + 0.99 * near + u, v, 0.23 * near]);
+    let coarse = bilinear([1_099_511_627_776.0, 2.0], &|u, v| [u, v, 0.0]);
+    let beside = bilinear([0.0, 1.0], &|u, v| [0.250_05 + u, v, 0.0]);
+    for (what, p, q) in [
+        ("beside and across", &a, &off),
+        ("coarse", &coarse, &beside),
+    ] {
+        for (p, q) in [(p, q), (q, p)] {
+            let got = ask_exact(p, q);
+            if let Ok(Answer::Closed(Intersection::Coincident(o))) = &got {
+                let wide = o.iter().map(|o| widest_pair(p, q, o)).fold(0.0, f64::max);
+                assert!(wide <= near, "{what}: {wide:e} apart, {o:?}");
+            }
+            let empty = matches!(got, Ok(Answer::Closed(Intersection::Empty)));
+            assert!(!empty || what != "coarse", "{what}: they overlap, {got:?}");
+        }
+    }
+}
+
+/// Row PF9811 (t2 1342X): two trims of one plane that share a side are never told apart, though a place
+/// so far out names it by a rounded number: at `2^40` mm the side fell four coincidences short of
+/// itself, at `2^25` one that stands `0.99999` of the coincidence off was read past it. Both touch all along,
+/// in either order; a trim a hundredth of a millimetre on is apart.
+#[test]
+fn two_trims_far_out_that_share_a_side_touch_along_it() {
+    let near = exact_coincidence().mm();
+    let (far, less) = (1_099_511_627_776.0, 33_554_432.0);
+    let whole = |from: f64| bilinear([0.0, 1.0], &|u, v| [from + u, v, 0.0]).0;
+    let last = 1.0 - 0.6 / 134_217_728.0;
+    for (at, k, gap) in [
+        (0.0, 0.999_96, 0.0),
+        (far, 0.999_96, 0.0),
+        (far, 0.999_95, 0.0),
+        (far, 0.999_9, 0.0),
+        (0.0, last, 0.999_99 * near),
+        (less, last, 0.999_99 * near),
+    ] {
+        let what = format!("at {at:e}, trimmed at {k}, {gap:e} off");
+        let a = (whole(at), rect(0.0, 0.0, k, 1.0));
+        let b = (whole(at + 0.75), rect(k - 0.75 + gap, 0.0, 1.0, 1.0));
+        for (p, q) in [(&a, &b), (&b, &a)] {
+            let o = match ask_exact(p, q) {
+                Ok(Answer::Closed(Intersection::Coincident(o))) => o,
+                other => panic!("{what}: {other:?}"),
+            };
+            assert_eq!(o.len(), 1, "{what}: {o:?}");
+            let got = lengths(p, &o[0]);
+            assert!((got - 1.0).abs() < 1e-9, "{what}: {got} of 1, {o:?}");
+        }
+        let b = (whole(at + 0.75), rect(k - 0.75 + 0.01, 0.0, 1.0, 1.0));
+        for (p, q) in [(&a, &b), (&b, &a)] {
+            let got = ask_exact(p, q);
+            let empty = matches!(got, Ok(Answer::Closed(Intersection::Empty)));
+            assert!(empty, "{what}: a hundredth on, {got:?}");
+        }
+    }
+}
+
+/// Row PF9811 (t2 1342X): a touch that ends part way up is cut there to within the coincidence, or no
+/// closed answer is given: knots from `2^40` name no place nearer than `2.4e-4` mm, and the cut fell
+/// eight coincidences short, from `2^45` five hundred.
+#[test]
+fn a_touch_is_not_cut_short_by_coarse_knots() {
+    let near = exact_coincidence().mm();
+    for from in [0.0, 1_099_511_627_776.0, 35_184_372_088_832.0] {
+        let a = bilinear([from, 1.0], &|s, v| [v, s, 0.0]);
+        let b = bilinear([from, 1.0], &|s, v| {
+            [1.0 + (0.95 + 0.15 * s) * near + v, s, 0.0]
+        });
+        for (p, q) in [(&a, &b), (&b, &a)] {
+            let got = ask_exact(p, q);
+            let what = format!("knots from {from:e}: {got:?}");
+            match got {
+                Ok(Answer::Closed(Intersection::Coincident(o))) => {
+                    assert_eq!(o.len(), 1, "{what}");
+                    assert!(widest_pair(p, q, &o[0]) <= near, "{what}");
+                    let long = lengths(p, &o[0]);
+                    let third = 1.0 / 3.0;
+                    assert!(long <= third + 1e-9 && long >= third - near, "{what}");
+                }
+                Ok(Answer::Closed(_)) => panic!("{what}"),
+                _ => assert!(from > 0.0, "{what}"),
+            }
+        }
+    }
+}
+
+/// Row PF9811 (t2 1344Q): a net of one span on knots that run on past it, `[-1, 0, 1, 2]`, has its
+/// corners at the ends of its domain, not of its knots: read by those it is its own middle third, and a
+/// square that shares its side was told apart. The same as on clamped knots, in either order, with
+/// `u` and `v` changed about, and over a trim that runs on past the domain.
+#[test]
+fn nets_on_unclamped_knots_meet_as_on_clamped_ones() {
+    let near = exact_coincidence().mm();
+    let clamped = [0.0, 0.0, 1.0, 1.0];
+    let open = [-1.0, 0.0, 1.0, 2.0];
+    let square = |x: f64, [ku, kv]: [[f64; 4]; 2], turn: bool, past: f64| {
+        let level = |k: [f64; 4]| KnotVector::new(1, k.to_vec()).unwrap();
+        let at = |i: f64, j: f64| {
+            if turn {
+                [x + j, i, 0.0]
+            } else {
+                [x + i, j, 0.0]
+            }
+        };
+        let points = vec![at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)];
+        let points = Net::new(2, 2, points).unwrap();
+        let (ku, kv, over) = if turn {
+            (kv, ku, rect(0.0, 0.0, 1.0, 1.0 + past))
+        } else {
+            (ku, kv, rect(0.0, 0.0, 1.0 + past, 1.0))
+        };
+        let n = NurbsSurface::new(level(ku), level(kv), points, None).unwrap();
+        (Surface::Nurbs(Arc::new(n)), over)
+    };
+    for (knots, on_b) in [
+        ([clamped, clamped], clamped),
+        ([open, clamped], clamped),
+        ([clamped, open], clamped),
+        ([open, open], open),
+    ] {
+        for (turn_a, turn_b) in [(false, false), (true, true), (true, false), (false, true)] {
+            // B's place, how far A's trim runs on, and the length and the area they share
+            for (x, past, long, area) in [
+                (1.0, 0.0, 1.0, 0.0),
+                (0.75, 0.0, 1.0, 0.25),
+                (1.25, 0.25, 1.0, 0.0),
+                (1.01, 0.0, 0.0, 0.0),
+            ] {
+                let a = square(0.0, knots, turn_a, past);
+                let b = square(x, [on_b, clamped], turn_b, 0.0);
+                for (p, q) in [(&a, &b), (&b, &a)] {
+                    let what = format!("{knots:?}, turned {turn_a} {turn_b}, at {x}");
+                    let got = ask_exact(p, q);
+                    if long == 0.0 {
+                        let empty = matches!(got, Ok(Answer::Closed(Intersection::Empty)));
+                        assert!(empty, "{what}: {got:?}");
+                        continue;
+                    }
+                    let Ok(Answer::Closed(Intersection::Coincident(o))) = got else {
+                        panic!("{what}: {got:?}");
+                    };
+                    assert_eq!(o.len(), 1, "{what}: {o:?}");
+                    assert!(widest_pair(p, q, &o[0]) <= near, "{what}: {o:?}");
+                    assert!(
+                        (polygon_area(&o[0].on_a) - area).abs() < 1e-9,
+                        "{what}: {o:?}"
+                    );
+                    // the longest way over the piece: its side, or the diagonal of the shared strip
+                    let want = fmath::hypot(long, area);
+                    assert!((lengths(p, &o[0]) - want).abs() < 1e-9, "{what}: {o:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The area of a polygon in uv, whichever way round.
+fn polygon_area(p: &[Point2]) -> f64 {
+    let next = p.iter().cycle().skip(1);
+    let twice: f64 = p.iter().zip(next).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
+    0.5 * twice.abs()
 }
 
 /// Row PF9014: a rational net is the quotient of its stored products, not its points. Two unit

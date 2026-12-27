@@ -439,6 +439,44 @@ impl Surface {
         self.over_pieces(uv, false, Patch::jet_tight, |a, b| a.hull(&b))
     }
 
+    /// Whether [`Surface::jet_over`] cuts `uv` into no more than `most` parts at a net's knot lines
+    /// ([`Surface::jet_parts`]).
+    #[must_use]
+    pub fn jet_parts_within(&self, uv: Extent2d, most: usize) -> bool {
+        self.jet_parts(uv, most).is_some()
+    }
+
+    /// How many parts [`Surface::jet_over`] cuts `uv` into at a net's knot lines, each copy of a
+    /// period that `uv` reaches counted: told by a search of the knots, at most `most` steps of it
+    /// each way, before any part is made. One for any other surface, whose arcs are few; `None` for
+    /// more than `most`, and where a net's copies cannot be told, and it has no jet either.
+    #[must_use]
+    pub fn jet_parts(&self, uv: Extent2d, most: usize) -> Option<usize> {
+        let Self::Nurbs(n) = self else {
+            return Some(1);
+        };
+        let count = |axis: ParamAxis, lo: f64, hi: f64| {
+            let knots = n.knot_vector(axis).knots();
+            let mut count = 0_usize;
+            for (lo, hi) in parts_read(n, axis, lo, hi)? {
+                count += 1;
+                let mut next = knots.partition_point(|&x| x <= lo);
+                while let Some(&k) = knots.get(next).filter(|&&k| k < hi) {
+                    count += 1;
+                    if count > most {
+                        return None;
+                    }
+                    next = knots.partition_point(|&x| x <= k);
+                }
+            }
+            Some(count)
+        };
+        let (lo, hi) = (uv.min(), uv.max());
+        let us = count(ParamAxis::U, lo.x, hi.x)?;
+        let vs = count(ParamAxis::V, lo.y, hi.y)?;
+        Some(us.saturating_mul(vs)).filter(|&parts| parts <= most)
+    }
+
     /// [`Surface::jet_over`]'s parts, not hulled: each piece's jet over its own part of the box.
     /// What is the surface's own and not its parameters' (a normal, a curvature) is read from each
     /// and hulled after: an analytic kind's arcs meet with the same normal and curvature but not
@@ -2304,6 +2342,30 @@ mod tests {
         let points = scx_nurbs_surface::Net::new(5, 2, points).unwrap();
         let net = NurbsSurface::new(u, v, points, None).unwrap();
         Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()))
+    }
+
+    /// Row PF9787: the parts are counted over the knots and over each copy the box reaches, a
+    /// repeated knot once.
+    #[test]
+    fn the_parts_of_a_jet_are_counted_before_they_are_made() {
+        let s = ring(0.0);
+        let over = |lo: f64, hi: f64| Extent2d::from_bounds(lo, 0.25, hi, 0.5).unwrap();
+        for (lo, hi, parts) in [
+            (0.25, 0.75, 1),
+            (1.0, 2.0, 1),
+            (0.5, 1.5, 2),
+            (0.0, 4.0, 4),
+            // across the cut, and on another copy
+            (3.5, 4.5, 2),
+            (2.5, 5.5, 4),
+            (8.5, 10.5, 3),
+        ] {
+            assert!(s.jet_parts_within(over(lo, hi), parts), "{lo} {hi}");
+            assert!(!s.jet_parts_within(over(lo, hi), parts - 1), "{lo} {hi}");
+            assert_eq!(s.jet_parts(over(lo, hi), 64), Some(parts), "{lo} {hi}");
+            let made = s.jets_over(over(lo, hi)).unwrap().len();
+            assert_eq!(made, parts, "{lo} {hi}");
+        }
     }
 
     /// Row PF9223, t2 1312E: the displacement counts the step at a closed net's cut, both ways,

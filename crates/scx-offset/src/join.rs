@@ -896,8 +896,8 @@ fn banded(
 }
 
 /// [`extend_resolved`]'s join on `body` as it stands: extended, gated, and resolved by winding
-/// number where refused. The end of a notch goes its own way before that ([`ended`]). `since` is what
-/// the scratch had unreported when the join began: what it grew by is counted here.
+/// number where refused. `since` is what the scratch had unreported when the join began: what it
+/// grew by is counted here.
 fn gated(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -911,9 +911,6 @@ fn gated(
         .charge(cx.scratch.take_unreported(since))
         .map_err(|_| OffsetError::Exhausted)?;
     if matches!(offsetting, Offsetting::Faces) {
-        if let Some(done) = cx.metered(&mut budget, |cx| ended(body, asks, cx))? {
-            return settled(done, &mut budget).map(Gated::passed);
-        }
         let swept = counted(
             &mut budget,
             cx,
@@ -928,7 +925,7 @@ fn gated(
     let done = match extended(body, asks, offsetting, RunOn::Kept, &mut budget, cx) {
         Ok(done) => done,
         Err(refused) => {
-            return wound(body, asks, offsetting, refused, &mut budget, cx).map(Gated::unpassed);
+            return resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed);
         }
     };
     // A separate piece or a hollow that a curved face grows over or into goes with the space it
@@ -983,7 +980,7 @@ fn gated(
             Err(e) => e,
         }
     };
-    wound(body, asks, offsetting, refused, &mut budget, cx).map(Gated::unpassed)
+    resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed)
 }
 
 /// Runs `op` on what `budget` has left, and charges `budget` what it spent, once: what its meter
@@ -1673,7 +1670,7 @@ fn replaced_on_nets(
                     body,
                     &with,
                     (given, records),
-                    (fits, definitions, reaches),
+                    (fits, definitions, reaches, alongs),
                     images,
                     offsetting,
                     cx,
@@ -1742,7 +1739,7 @@ fn replaced_on_nets(
                 body,
                 &with,
                 (given, records),
-                (fits, definitions, reaches),
+                (fits, definitions, reaches, alongs),
                 images,
                 offsetting,
                 cx,
@@ -1841,70 +1838,6 @@ fn gap_room(body: &Brep, gaps: &BTreeMap<EdgeId, f64>) -> BTreeMap<FaceId, SideM
         }
     }
     room
-}
-
-/// The end of a notch or a rib that is used up or stops on its way (`crate::tip`, row `PF9725`),
-/// made from the space it goes through. Moved with other faces, they go first and it alone after
-/// them. Chosen from the input before any other route builds, and then the answer or the refusal is
-/// its own. Left to the routes that are right for them: an end that only leaves a corner of four faces
-/// (the replacement parts it), and a body of planes all of whose faces move (the winding route closes
-/// it in turn, PF8509).
-fn ended(
-    body: &Brep,
-    asks: &[(FaceId, Length)],
-    cx: &mut Cx<'_>,
-) -> Result<Option<Done<Offset>>, OffsetError> {
-    let mut budget = cx.budget();
-    if let Some(mut done) = cx.metered(&mut budget, |cx| {
-        crate::tip::end_ahead(body, asks, false, cx)
-    })? {
-        cx.metered(&mut budget, |cx| gate_moved(&mut done.body, cx))?;
-        return Ok(Some(done));
-    }
-    if crate::planar::grows(body, asks) {
-        return Ok(None);
-    }
-    let among = cx.metered(&mut budget, |cx| crate::tip::end_among(body, asks, cx))?;
-    let Some((end, d)) = among else {
-        return Ok(None);
-    };
-    let rest: Vec<(FaceId, Length)> = asks.iter().copied().filter(|a| a.0 != end).collect();
-    let mut each = |body: &Brep, asks: &[(FaceId, Length)], cx: &mut Cx<'_>| {
-        let own = OwnSurfaces::default();
-        let faces = Offsetting::Faces;
-        crate::direct::stage(
-            cx,
-            &mut budget,
-            |cx| Ok(joined(body, &own, asks, faces, Join::Extend, cx)?.done),
-            |d| Some(&d.report),
-        )
-    };
-    let first = each(body, &rest, cx)?;
-    let [end] = first.changes.faces.kept(end)[..] else {
-        return Err(crate::lens::refused(end));
-    };
-    let made = each(&first.body, &[(end, d)], cx)?;
-    Ok(Some(first.then(made)))
-}
-
-/// [`resolve`], but not for the end of a notch or a rib that is used up or stops on its way and that
-/// no space is made for (`crate::tip::barred`): wound round, it leaves a wedge outside the body. Its
-/// refusal stands, as a stop, a spent budget or a defect does.
-pub(crate) fn wound(
-    body: &Brep,
-    asks: &[(FaceId, Length)],
-    offsetting: Offsetting<'_>,
-    refused: OffsetError,
-    budget: &mut Budget,
-    cx: &mut Cx<'_>,
-) -> Result<Done<Offset>, OffsetError> {
-    if matches!(refused.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
-        && matches!(offsetting, Offsetting::Faces)
-        && cx.metered(budget, |cx| crate::tip::barred(body, asks, cx))?
-    {
-        return Err(refused);
-    }
-    resolve(body, asks, refused, budget, cx)
 }
 
 /// Whether a local operation's error may come of walls moved past each other, which the winding

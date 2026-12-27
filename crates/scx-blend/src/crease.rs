@@ -5960,6 +5960,15 @@ fn end_cut(
     let split = es.len() == 2
         && plan.corner(v).map(crate::Corner::kind)
             == Some(CornerKind::Join(crate::JoinKind::Plain));
+    // the picked edge stored in pieces, the next one not asked: it ends on its section there
+    // (row PF9308, Brett D166)
+    let split = split
+        || plan.stops()
+            && es.len() == 2
+            && matches!(
+                plan.corner(v).map(crate::Corner::kind),
+                Some(CornerKind::End(EndKind::AtSmooth { .. }))
+            );
     // one curved end face's surface holds the other's side edge, which ends short of the rail
     // (row PF6974)
     if let Some(held) = held

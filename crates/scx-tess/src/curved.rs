@@ -3572,7 +3572,7 @@ pub(crate) fn refine(
         }),
         CdtError::Exhausted(e) => e.into(),
         // The mesher's own points and segments are finite and in range: as before the
-        // entry was public, any other cause (`Lost`, `Parity`, `NotFinite`, `TooLarge`,
+        // entry was public, any other cause (`Lost`, `Parity`, `NotFinite`, `TooFar`, `TooLarge`,
         // `NoSuchPoint`) is the triangulation's fault.
         _ => lost(),
     };

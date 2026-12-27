@@ -16,8 +16,9 @@
 
 use scx_algo::pseudo_box::{BoxBasis, Projection, PseudoBox};
 use scx_num::extent1d::Extent1d;
+use scx_num::hash::Rng;
 use scx_num::math::EFF_ZERO;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 /// An orthonormal basis that is on no world axis: the columns of a rotation.
 fn turned() -> BoxBasis {
@@ -141,6 +142,78 @@ fn boxes_of_different_bases_apart_along_a_face_normal_are_disjoint() {
             [p.x + 0.5, p.y + 0.5, p.z + 0.5],
         );
         assert!(!a.are_disjoint(&b) && !b.are_disjoint(&a), "{p:?}");
+    }
+}
+
+fn random_vec(rng: &mut Rng, size: f64) -> Vec3 {
+    Vec3::new(
+        rng.next_signed_unit() * size,
+        rng.next_signed_unit() * size,
+        rng.next_signed_unit() * size,
+    )
+}
+
+fn random_frame(rng: &mut Rng) -> [UnitVec3; 3] {
+    let (x, y) = (random_vec(rng, 1.0), random_vec(rng, 1.0));
+    x.make_unit_ortho_vectors(Some(y)).unwrap()
+}
+
+/// The box of `basis` about `c` with the half sizes `half`.
+fn box_about(basis: BoxBasis, c: Point3, half: [f64; 3]) -> PseudoBox {
+    let at = basis.coordinates(c);
+    box_of(
+        basis,
+        [0, 1, 2].map(|i| at[i] - half[i]),
+        [0, 1, 2].map(|i| at[i] + half[i]),
+    )
+}
+
+/// Two flat boxes in one plane with the same centre cross at each distance from the origin.
+/// The second box is disjoint after a move of 5 in the plane (the half diagonals have a sum
+/// of 4.48) if a face normal shows the gap: a move of 5 along the first box's short side
+/// clears its half size 1 and the other's half diagonal 2.24.
+#[test]
+fn flat_boxes_that_cross_far_from_the_origin_are_not_disjoint() {
+    let mut rng = Rng::new(0xfa2);
+    for size in [1.0, 1e2, 1e4, 1e5, 1e7] {
+        for case in 0..2000 {
+            let c = random_vec(&mut rng, size).to_point();
+            let [e, f, _] = random_frame(&mut rng);
+            let mut flat = || {
+                let (p, q) = (random_vec(&mut rng, 1.0), random_vec(&mut rng, 1.0));
+                let [x, y, z] = (*e * p.x + *f * p.y)
+                    .make_unit_ortho_vectors(Some(*e * q.x + *f * q.y))
+                    .unwrap();
+                BoxBasis::new(*x, *y, *z).unwrap()
+            };
+            let (p, q) = (flat(), flat());
+            let half = [1.0, 2.0, 0.0];
+            let (a, b) = (box_about(p, c, half), box_about(q, c, half));
+            assert!(
+                !a.are_disjoint(&b) && !b.are_disjoint(&a),
+                "size {size}, case {case}: {a:?} {b:?}"
+            );
+            let away = box_about(q, c + p.vectors()[0] * 5.0, half);
+            assert!(
+                a.are_disjoint(&away) && away.are_disjoint(&a),
+                "size {size}, case {case}: {a:?} {away:?}"
+            );
+        }
+    }
+}
+
+/// The limit near the origin is `EFF_ZERO`. Boxes whose ends overflow in the sums are not
+/// known to be disjoint.
+#[test]
+fn a_small_gap_near_the_origin_is_told_and_an_overflow_is_not() {
+    let a = box_of(BoxBasis::AXES, [-1.0; 3], [0.0, 1.0, 1.0]);
+    let at = |gap: f64| box_of(BoxBasis::AXES, [gap, -1.0, -1.0], [1.0; 3]);
+    assert!(a.are_disjoint(&at(1.5 * EFF_ZERO)) && at(1.5 * EFF_ZERO).are_disjoint(&a));
+    assert!(!a.are_disjoint(&at(0.5 * EFF_ZERO)) && !a.are_disjoint(&at(0.0)));
+    for basis in [BoxBasis::AXES, turned()] {
+        let low = box_of(basis, [-1.7e308; 3], [-1.6e308; 3]);
+        let high = box_of(basis, [1.6e308; 3], [1.7e308; 3]);
+        assert!(!low.are_disjoint(&high) && !high.are_disjoint(&low));
     }
 }
 

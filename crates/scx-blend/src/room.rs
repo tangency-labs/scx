@@ -923,6 +923,18 @@ pub(crate) fn breaks(
     Err(refusal(out, (face, by), at, depth, opens))
 }
 
+/// The refusal of the blend of `edge` (ask `ask`) that would take some of a wall of other air, met at `at`,
+/// told before anything is cut ([`crate::straight_on`]): no depth is measured and no size named.
+pub(crate) fn reached(edge: EdgeId, ask: usize, at: Point3) -> InsertError {
+    InsertError::BreaksThrough(Box::new(BreaksThrough {
+        by: Breaker::Round { edge, ask },
+        at,
+        depth: Length::ZERO,
+        opens: None,
+        fit: None,
+    }))
+}
+
 /// The faces a blend made, its rounds' and its fills', each with what it is the face of.
 pub(crate) fn new_faces(made: &[MadeFace], corners: &[MadeCorner]) -> Vec<(FaceId, Breaker)> {
     let rounds = made.iter().map(|m| {

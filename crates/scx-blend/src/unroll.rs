@@ -116,6 +116,25 @@ pub(crate) fn beside(s: &Surface, uv: Point2, line: (usize, f64)) -> Point2 {
     Point2::new(at[0], at[1])
 }
 
+/// The whole lengths that take `uv` to the copy of `s` that `near` is on, each axis `s` closes on
+/// ([`closings`]) by itself; `None` where it is there already.
+pub(crate) fn to_copy_of(s: &Surface, uv: Point2, near: Point2) -> Option<Moves> {
+    let off = [near.x - uv.x, near.y - uv.y];
+    let (mut m, mut lengths) = ([0.0; 2], [None; 2]);
+    for ((closing, off), (m, length)) in closings(s)
+        .into_iter()
+        .zip(off)
+        .zip(m.iter_mut().zip(&mut lengths))
+    {
+        let Some((_, l, _)) = closing else { continue };
+        let k = (off / l).round();
+        if k != 0.0 && k.is_finite() {
+            (*m, *length) = (k, Some(l));
+        }
+    }
+    lengths.iter().any(Option::is_some).then_some((m, lengths))
+}
+
 /// Where pcurve `c`, over `over` and near its parameter `t`, crosses the line `s` is cut open
 /// along (an end of its domain on the axis it closes on, or a whole length from one): `t`
 /// itself where `s` does not close, `None` where it does and `c` does not cross the line

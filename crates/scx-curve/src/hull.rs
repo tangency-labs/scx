@@ -184,6 +184,21 @@ pub(crate) fn controls<const D: usize>(
     blossoms(curve, s, a, b, about, false)
 }
 
+/// The point of `curve` at `t` less `about`, enclosed to the size of that difference and not of
+/// the coordinates ([`less`]): the blossom `f(t, ..., t)` of the homogeneous points less
+/// `w about`, over its weight. [`NurbsCurve::point_less`] takes `w about` in intervals, whose
+/// rounding is of the coordinates' size. `None` as [`controls`], and for a `t` with no span.
+pub(crate) fn point_from<const D: usize>(
+    curve: &NurbsCurve<D>,
+    t: f64,
+    about: [f64; D],
+) -> Option<[Ivl; D]> {
+    let s = curve.knot_vector().span(t, Approach::Above).ok()?;
+    let at = controls(curve, s, t, t, Some(about))?;
+    let h = at.first()?;
+    Some(h.p.map(|x| x / h.w))
+}
+
 /// How far two polynomial curves of one degree are apart at one parameter, at most, over all of
 /// `over`: between two neighbouring knots of either, both are Bezier pieces on one parameter,
 /// and the distance of their points bounds the curves'. The points are enclosed from the poles

@@ -12,6 +12,9 @@ use crate::vector3d::{Point3, Vec3};
 /// order, positive when it runs counter-clockwise. 0 for fewer than three points.
 #[must_use]
 pub fn signed_area<P: Copy + Into<Point2>>(ring: &[P]) -> f64 {
+    if ring.len() < 3 {
+        return 0.0;
+    }
     0.5 * ring
         .iter()
         .zip(ring.iter().cycle().skip(1))
@@ -53,6 +56,15 @@ pub fn vector_area(ring: &[Point3]) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fewer than three points have the area `+0`, however far out they are.
+    #[test]
+    fn fewer_than_three_points_have_no_area() {
+        let far = [[1e200, 1e200], [-1e200, 1e200], [0.0, 0.0]];
+        for n in 0..3 {
+            assert_eq!(signed_area(&far[..n]).to_bits(), 0, "{n}");
+        }
+    }
 
     #[test]
     fn square_area_containment_and_vector_area() {

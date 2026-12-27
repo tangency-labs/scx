@@ -378,7 +378,13 @@ fn taken_off(
         size: Size::Radius(Length::from_mm(round)),
         section: Section::Circle,
     };
-    let rounded = blend_past_touching(whole, &[ask], &BlendOptions::default(), cx)?;
+    let rounded = blend_past_touching(
+        whole,
+        &[ask],
+        &BlendOptions::default(),
+        crate::plan::Earlier::default(),
+        cx,
+    )?;
     let [made] = &rounded.made[..] else {
         return Err(InsertError::Crease {
             chain,

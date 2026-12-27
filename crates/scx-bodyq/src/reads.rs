@@ -1094,11 +1094,25 @@ pub struct LineHit {
     pub contact: Contact,
 }
 
+/// How a line meets a face ([`face_line_meets`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LineMeets {
+    /// The places it meets the face at, each shown in the face's trim or on its border.
+    pub hits: Vec<LineHit>,
+    /// Those where the trim does not tell ([`scx_brep::Face::contains_uv`] is `None`, which a face of a
+    /// proved region can answer too): on the face, or in a hole of it. [`face_line_hits`] has both.
+    pub undecided: Vec<LineHit>,
+    /// The stretches, as distances along the line, over which it lies on the face's surface within the
+    /// box of the face's (u, v): the trim is not read, so part of one may lie beside the face.
+    pub along: Vec<Extent1d>,
+}
+
 /// Every place the whole line through `through` along `direction` (both ways, as far as the
 /// body's box reaches) meets face `face` within its trim, ordered along the line, each place
 /// once (a place on a periodic surface's seam too). A stretch of the line lying on the face is
 /// no single place and is left out. A place within coincidence of the face's boundary
-/// ([`UvSide::Near`]) is kept.
+/// ([`UvSide::Near`]) is kept, and so is one the trim does not place: [`face_line_meets`] tells
+/// that one apart.
 ///
 /// Every surface kind is met: a NURBS face by the certified curve-surface search, a procedural
 /// (blend, sweep) face through its net within the zone, as the ray cast and the pick read it
@@ -1118,11 +1132,57 @@ pub fn face_line_hits(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<LineHit>, BodyqError> {
+    let (hits, _) = line_meets(body, face, through, direction, budget, stop)?;
+    Ok(hits.into_iter().map(|(h, _)| h).collect())
+}
+
+/// [`face_line_hits`], the places the face's trim does not tell of apart, with the stretches the
+/// line may run along the face, which are no places.
+///
+/// # Errors
+///
+/// As [`face_line_hits`].
+pub fn face_line_meets(
+    body: &Brep,
+    face: FaceId,
+    through: Point3,
+    direction: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<LineMeets, BodyqError> {
+    let (found, along) = line_meets(body, face, through, direction, budget, stop)?;
+    let mut out = LineMeets {
+        along,
+        ..LineMeets::default()
+    };
+    for (h, told) in found {
+        if told {
+            out.hits.push(h);
+        } else {
+            out.undecided.push(h);
+        }
+    }
+    Ok(out)
+}
+
+/// The places of [`face_line_hits`], each with whether the trim tells of it, and the stretches of
+/// [`LineMeets::along`].
+type Meetings = (Vec<(LineHit, bool)>, Vec<Extent1d>);
+
+/// [`face_line_hits`] and [`face_line_meets`], read once.
+fn line_meets(
+    body: &Brep,
+    face: FaceId,
+    through: Point3,
+    direction: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Meetings, BodyqError> {
     finite_point(through)?;
     let d = unit3(direction)?;
     let f = face_of(body, face)?;
     let Some(bx) = body.bounding_box() else {
-        return Ok(Vec::new());
+        return Ok(Meetings::default());
     };
     let reach = bx.max_distance_to_point(through) * 1.0625 + 1.0;
     let ray = BodyqError::Defect(BodyqDefect::Ray);
@@ -1139,30 +1199,35 @@ pub fn face_line_hits(
         .map_err(|e| BodyqError::of_surface(e, face))?;
     let found = intersect_curve(&curve, &ce, &target, &se, body.resolution(), budget, stop)
         .map_err(|e| BodyqError::of_surface(e, face))?;
-    let mut out = Vec::new();
+    let (mut hits, mut along) = Meetings::default();
     let found = turns
         .hits(found, body.resolution(), |uv| uv_rank(f, uv))
         .map_err(|e| BodyqError::of_surface(e, face))?;
     for h in found {
-        if let TurnedHit::Point {
-            t,
-            uv,
-            point,
-            contact,
-            ..
-        } = h
-            && f.contains_uv(uv) != Some(UvSide::Outside)
-        {
-            out.push(LineHit {
+        match h {
+            TurnedHit::Point {
                 t,
-                point,
                 uv,
+                point,
                 contact,
-            });
+                ..
+            } => {
+                let side = f.contains_uv(uv);
+                if side != Some(UvSide::Outside) {
+                    let hit = LineHit {
+                        t,
+                        point,
+                        uv,
+                        contact,
+                    };
+                    hits.push((hit, side.is_some()));
+                }
+            }
+            TurnedHit::Overlap { t } => along.push(t),
         }
     }
-    out.sort_by(|a, b| a.t.total_cmp(&b.t));
-    Ok(out)
+    hits.sort_by(|a, b| a.0.t.total_cmp(&b.0.t));
+    Ok((hits, along))
 }
 
 /// Of the places the line meets face `face` ([`face_line_hits`]), the nearest to `through` on

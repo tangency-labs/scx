@@ -121,3 +121,122 @@ fn a_small_circle_away_from_the_seam_is_one_turn_between_the_meridians() {
     assert!(lo > 0.0 && hi < 0.5, "u stays in (0, 1/2): {lo} to {hi}");
     assert!(net.abs() < 1e-9, "net {net}");
 }
+
+/// PF7694: a cap is one touch only where it is proved thinner than the document's zone. At the zone,
+/// and where its enclosed depth straddles it, the plane cuts the ball in a circle; a gap within the
+/// tolerance and a true touch are one point. Moving the pair changes nothing.
+#[test]
+fn a_cap_is_a_touch_only_where_it_is_proved_thinner_than_the_zone() {
+    use scx_num::vector3d::Vec3;
+    use scx_ssi::analytic::{BallAtPlane, ball_at_plane};
+    use scx_surface::{Plane, Sphere};
+    let zone = 1e-5;
+    for far in [0.0_f64, 1e5, -1e7] {
+        // the tolerance a body out there is read at
+        let tol = zone + 1e-15 * (10.0 + far.abs());
+        // the depth as the stored numbers hold it, beside how the pair is read
+        let told = |deep: f64, z: Vec3| {
+            let o = p(far, far, far);
+            let at = p(far, far, far - (R - deep));
+            let ball = Sphere::new(
+                frame(o, v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)),
+                Length::from_mm(R),
+                Sense::Forward,
+            );
+            let plane = Plane::new(frame(at, z, v(1.0, 0.0, 0.0)));
+            (
+                R - (o.z - at.z),
+                ball_at_plane(&ball.unwrap(), &plane, tol, zone),
+            )
+        };
+        for z in [v(0.0, 0.0, 1.0), v(0.0, 0.0, -1.0)] {
+            for deep in [1e-9, 9e-6, zone - 1e-7, zone - 5e-9] {
+                let (stored, told) = told(deep, z);
+                let BallAtPlane::Touch { depth } = told else {
+                    panic!("{far:e} {deep:e}: {told:?}");
+                };
+                assert!(depth.lo <= stored && stored <= depth.hi && depth.hi < zone);
+            }
+            for deep in [zone + 5e-9, 1.1e-5, 1.0, R] {
+                let BallAtPlane::Crosses { along, radius } = told(deep, z).1 else {
+                    panic!("{far:e} {deep:e}");
+                };
+                // the circle is the stored depth's own, not a rounded one's
+                let deep = told(deep, z).0;
+                let half = (deep * (2.0 * R - deep)).sqrt();
+                assert!(
+                    (radius.mid() - half).abs() <= 1e-12 * half,
+                    "{far:e} {deep:e}"
+                );
+                assert!((along.mid().abs() - (R - deep)).abs() <= 1e-14);
+            }
+            for deep in [0.0, -9e-6] {
+                assert!(
+                    matches!(told(deep, z).1, BallAtPlane::Touch { .. }),
+                    "{far:e} {deep:e}"
+                );
+            }
+            assert_eq!(told(-1.1e-5, z).1, BallAtPlane::Apart, "{far:e}");
+        }
+    }
+    // stored 3.8e-16 under the zone: the enclosure straddles it
+    let ball = Sphere::new(
+        frame(p(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)),
+        Length::from_mm(R),
+        Sense::Forward,
+    );
+    let plane = Plane::new(frame(
+        p(0.0, 0.0, R - zone),
+        v(0.0, 0.0, 1.0),
+        v(1.0, 0.0, 0.0),
+    ));
+    assert!(matches!(
+        ball_at_plane(&ball.unwrap(), &plane, zone, zone),
+        BallAtPlane::Crosses { .. }
+    ));
+}
+
+/// PF7694: one plane, `x + y + z = Y`, whose stored origin is moved along it as far as 2^40: the ball's
+/// section is the same circle, gap or cap wherever the origin is.
+#[test]
+fn a_balls_section_does_not_depend_on_where_in_the_plane_its_origin_is() {
+    use scx_curve::Curve;
+    use scx_num::extent2d::Extent2d;
+    use scx_ssi::analytic::section_by_plane;
+    use scx_surface::{Closed, Plane};
+    let mut off = Vec::new();
+    for (h, r, y) in [
+        (1.0, 5.0, 8.660_236_700_015_803),
+        (8_589_934_592.0, 5.0, 8.660_236_700_015_803),
+        (17_179_869_184.0, 5.0, 8.660_236_700_015_803),
+        (1_099_511_627_776.0, 5.0, 8.660_236_700_015_803),
+        (1_099_511_627_776.0, 5.000_03, 8.660_340_640_384_764),
+        (1_099_511_627_776.0, 4.999_97, 8.660_167_435_304_007),
+    ] {
+        let ball = sphere(world(), r, Sense::Forward, TURN, [-PI / 2.0, PI / 2.0]);
+        let (o, z) = (p(h, y, -h), v(1.0, 1.0, 1.0));
+        let plane = Plane::new(frame(o, z, v(1.0, 0.0, -1.0)));
+        let u = -core::f64::consts::SQRT_2 * h;
+        let pe = Extent2d::from_bounds(u - 50.0, -50.0, u + 50.0, 50.0).unwrap();
+        let tol = Resolution::new(Length::from_mm(1e-5)).unwrap();
+        let met = section_by_plane(&ball.surface, &ball.extent, &plane, &pe, tol);
+        let deep = r - y / 3_f64.sqrt();
+        let right = match &met {
+            Closed::Solved(Intersection::Empty) => deep < 0.0,
+            Closed::Solved(Intersection::Pieces { curves, points, .. }) => {
+                let half = (deep * (2.0 * r - deep)).sqrt();
+                points.is_empty()
+                    && !curves.is_empty()
+                    && curves.iter().all(|c| match &c.curve {
+                        Curve::Circle(c) => (c.radius().mm() - half).abs() <= 1e-9,
+                        _ => false,
+                    })
+            }
+            _ => false,
+        };
+        if !right {
+            off.push(format!("{h:e} {r} {y}, {deep:e} deep: {met:?}"));
+        }
+    }
+    assert!(off.is_empty(), "{}", off.join("\n"));
+}

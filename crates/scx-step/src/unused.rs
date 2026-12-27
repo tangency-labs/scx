@@ -162,7 +162,7 @@ const WIREFRAME_2D: &str = "GEOMETRICALLY_BOUNDED_2D_WIREFRAME_REPRESENTATION";
 /// of others too, and the frames of views and symbols: what holds
 /// one holds what stands in it, as with [`CURVES`] and [`SURFACES`]. None leads out of the
 /// geometry. A point and a direction refer to nothing.
-pub(crate) const THROUGH: [&str; 45] = [
+pub(crate) const THROUGH: [&str; 47] = [
     "AXIS1_PLACEMENT",
     "AXIS2_PLACEMENT_2D",
     "AXIS2_PLACEMENT_3D",
@@ -197,8 +197,10 @@ pub(crate) const THROUGH: [&str; 45] = [
     "RIGHT_ANGULAR_WEDGE",
     "RIGHT_CIRCULAR_CONE",
     "RIGHT_CIRCULAR_CYLINDER",
+    "SOLID_REPLICA",
     "SPHERE",
     "SURFACE_PATCH",
+    "SWEPT_DISK_SOLID",
     "SYMBOL_REPRESENTATION_MAP",
     "SYMBOL_TARGET",
     "TORUS",
@@ -634,18 +636,21 @@ impl<'a> Kinds<'a> {
     pub(crate) fn used(&mut self) -> HashSet<u64, FixedState> {
         let among = !self.placed.is_empty();
         let (ex, taken) = (self.ex, self.taken);
-        // A tree is made of solids, which would be said to be unused.
-        let tree = |id: &u64| ex.get(*id).is_some_and(|e| e.has("CSG_SOLID"));
+        // A tree and a copy are made of solids, which would be said to be unused.
+        let of_solids = |e: &Instance| e.has("CSG_SOLID") || e.has("SOLID_REPLICA");
+        let tree = |id: &u64| ex.get(*id).is_some_and(of_solids);
         let bodies = taken.bodies.iter().filter(|id| among || tree(id));
         let mut used = self.made_of(bodies.chain(&taken.listed).copied());
         // A solid by faces is a body wherever it stands ([`Self::held`]), but what a tree is done on
-        // is the tree's, read or skipped, and so is what that is made of.
-        let nodes = used.iter().filter_map(|id| {
+        // or what is copied is the tree's or the copy's, read or skipped, and so is what that is
+        // made of.
+        let nodes = used.iter().chain(&taken.bodies).filter_map(|id| {
             let e = ex.get(*id)?;
             OPERATIONS.into_iter().find_map(|k| e.record(k))
         });
         let by_faces = |id: &u64| {
-            let kind = ex.get(*id).and_then(|e| body_kind(e.name()));
+            let mut names = ex.get(*id).into_iter().flat_map(Instance::records);
+            let kind = names.find_map(|r| body_kind(&r.name));
             kind.is_some_and(|k| !k.is_constructed())
         };
         let operands = nodes.flatten().filter_map(Param::as_ref_id);

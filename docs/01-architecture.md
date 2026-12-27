@@ -180,9 +180,10 @@ These are not core. The feature families among them (07 §10, research 89) depen
   `scx-check`, not on Booleans, so reading STEP pulls in neither `scx-boolean` nor `scx-make`. This is revised
   after review-architecture-v2 (S3), where the earlier `scx-heal` pulled both. Corrected 12-26: it
   has depended on both since it uses `scx-repair` and `scx-mesh`, and it uses `scx-make` and
-  `scx-planar` itself for the solids a file gives by their construction (issue 562). No Boolean is
-  run to read a file, but the constructors link that code: a release program that only imports grew
-  from 51.2 to 66.4 MB with them, 4.2 MB of it `scx-boolean`.
+  `scx-planar` itself for the solids a file gives by their construction (issue 562), and
+  `scx-boolean` for those it gives as a tree of operations (`BOOLEAN_RESULT`). No other body of a
+  file is read by a Boolean. The constructors link that code too: a release program that only
+  imports grew from 51.2 to 66.4 MB with them, 4.2 MB of it `scx-boolean`.
 
 ### 1.3 What maps where: the inventory
 
@@ -304,7 +305,7 @@ A user picks crates, not features. Each row is the closure of its top crates in 
 | mass properties of saved bodies | loading, plus mass |
 | a viewer (load and facet) | loading, plus tess |
 | pick, measure and classification of a body | the body data model, plus planar, ssi and bodyq |
-| a STEP translator (read, sew, check) | the row above, plus mass, check, stitch, p21 and step. No Boolean |
+| a STEP translator (read, sew, check) | the row above, plus mass, check, stitch, p21 and step, and boolean for the solids a file gives as a tree of operations |
 | drawings (hidden lines) | pick and classification, plus hlr. No Boolean |
 | a modeller | the translator, plus record, boolean, hlr, make, and the layer-9 to layer-11 crates it needs |
 | defeaturing imported parts for analysis | the modeller's base up to make, plus local. No blend |

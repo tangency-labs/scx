@@ -1165,6 +1165,7 @@ pub(crate) fn ring(
         done,
         mut made,
         mut corners,
+        ends: _,
     } = ring_alone(&post, asks, found, opts, cx)?;
     let joined = boolean(&done.body, &rest, BooleanOp::Union, cx)
         .map_err(|e| found.refuse(KeepError::Boolean(e)))?;
@@ -1240,6 +1241,7 @@ fn ring_alone(
         done,
         mut made,
         corners,
+        ends: _,
     } = crate::insert::step_within(&whole_body, &[whole], opts, cx)
         .map_err(|e| found.off_planes(e))?;
     work += done.report.work;

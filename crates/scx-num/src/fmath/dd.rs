@@ -26,27 +26,66 @@ pub(super) fn pow2(k: i32) -> f64 {
 /// `x * 2^k` for any `k`, rounding once: exact whenever the result is normal, correctly
 /// rounded when it is subnormal, infinite when it overflows. Zero, infinities and NaN come
 /// back unchanged (no sign is read from a NaN).
+// perf: exact sums (`expansion`) call it tens of millions of times in one sweep, where a call
+// instead of the few operations of `scale_normal` is 1.5% of the whole sweep.
+#[inline]
 pub(crate) fn scale(x: f64, k: i32) -> f64 {
-    if let Some(r) = scale_normal(x, k) {
-        return r;
+    match scale_normal(x, k) {
+        Some(r) => r,
+        None => scale_far(x, k),
     }
-    if x == 0.0 || !x.is_finite() {
-        return x;
+}
+
+/// [`scale`] in full.
+#[cold]
+#[inline(never)]
+fn scale_far(x: f64, k: i32) -> f64 {
+    // y is exact, so only the product rounds.
+    if k < 0 {
+        if let Some(y) = scale_normal(x, k + 1000) {
+            return y * pow2(-1000);
+        }
+    } else if let Some(y) = scale_normal(x, k - 1000) {
+        return y * pow2(1000);
     }
-    // x = m * 2^ex with |m| in [1, 2), exactly.
-    let ex = exponent(x);
+    let a = x.abs();
+    if a < f64::MIN_POSITIVE
+        && k > 54
+        && let Some(y) = scale_normal(x * TWO_54, k - 54)
+    {
+        // x 2^54 is exact for a subnormal x.
+        return y;
+    }
+    if 0.0 < a && a <= f64::MAX {
+        return scale_parts(x, k);
+    }
+    x
+}
+
+/// [`scale`] for a finite nonzero `x`, by its significand and its exponent.
+fn scale_parts(x: f64, k: i32) -> f64 {
+    // x = m * 2^exponent(x) with |m| in [1, 2), exactly.
+    let t = exponent(x).saturating_add(k);
     let m = mantissa(x);
-    let t = ex.saturating_add(k);
     if t > 1023 {
-        f64::INFINITY.copysign(x)
+        // |m| is at least 1, so this overflows.
+        m * pow2(1000) * pow2(1000)
     } else if t >= -1022 {
         m * pow2(t)
     } else if t >= -1080 {
         // m * 2^-1022 is exact; the second product rounds once into the subnormals.
         m * pow2(-1022) * pow2(t + 1022)
     } else {
-        0.0f64.copysign(x)
+        // Zero with the sign of x.
+        m * pow2(-1022) * pow2(-1022)
     }
+}
+
+/// The exponent's field of the bits `b`: 0 for zero and the subnormals, 0x7ff for infinities
+/// and NaN.
+#[inline]
+fn field(b: u64) -> i32 {
+    ((b >> 52) & 0x7ff) as i32
 }
 
 /// `x * 2^k` by moving the exponent field, when `x` and the result are both normal (the
@@ -54,76 +93,83 @@ pub(crate) fn scale(x: f64, k: i32) -> f64 {
 #[inline]
 fn scale_normal(x: f64, k: i32) -> Option<f64> {
     let b = x.to_bits();
-    let field = ((b >> 52) & 0x7ff) as i32;
-    let t = field.wrapping_add(k);
-    if field != 0 && field != 0x7ff && (1..=0x7fe).contains(&t) {
-        Some(f64::from_bits(b.wrapping_add((i64::from(k) as u64) << 52)))
+    let from = field(b);
+    let t = from.wrapping_add(k);
+    if from != 0 && from != 0x7ff && (1..=0x7fe).contains(&t) {
+        let moved = b.wrapping_add(i64::from(k).cast_unsigned() << 52);
+        Some(f64::from_bits(moved))
     } else {
         None
     }
 }
 
 /// The double nearest `(hi + lo) * 2^k` (ties to even), for a normalised pair
-/// (`hi = fl(hi + lo)`) with `hi` finite and nonzero and any `k`: one rounding, also
+/// (`hi = fl(hi + lo)`) with `2^-1000 <= |hi| <= 2^1001` and any `k`: one rounding, also
 /// when the result is subnormal or overflows.
 pub(crate) fn round_scaled(hi: f64, lo: f64, k: i32) -> f64 {
     if let Some(r) = scale_normal(hi, k) {
         return r;
     }
+    let r = scale(hi, k);
     let e = exponent(hi).saturating_add(k);
     if e >= -1022 {
-        // Normal or overflowing: hi already is the rounded sum, and the scaling is exact.
-        return scale(hi, k);
+        // It overflows, and so does hi alone.
+        return r;
     }
-    if e < -1076 {
-        // Below half the least subnormal: rounds to zero.
-        return 0.0f64.copysign(hi);
+    if e < -1075 {
+        // Below half the least subnormal: zero, for hi alone too.
+        return r;
     }
-    // Subnormal. Round hi alone onto the subnormal grid, then correct the one case where
-    // lo decides: hi exactly half-way between two grid points.
-    let r = scale(hi, k);
+    // Subnormal: r is hi alone on the subnormal grid. lo decides only where hi is exactly
+    // half-way between two grid points.
     let d = hi - scale(r, -k);
-    let half = scale(1.0, -1075 - k).copysign(hi);
-    let step = f64::from_bits(1).copysign(hi);
-    if d == half && lo != 0.0 && (lo > 0.0) == (hi > 0.0) {
-        // hi lay half-way and rounded toward zero; lo is beyond the half.
-        r + step
-    } else if d == -half && lo != 0.0 && (lo > 0.0) != (hi > 0.0) {
-        // hi lay half-way and rounded away from zero; lo is short of the half.
-        r - step
+    let half = scale(1.0, -1075 - k);
+    if lo > 0.0 && d == half {
+        // hi rounded down; lo is beyond the half.
+        r + LEAST
+    } else if lo < 0.0 && d == -half {
+        // hi rounded up; lo is short of the half.
+        r - LEAST
     } else {
         r
     }
 }
 
+/// The least subnormal double, `2^-1074`.
+const LEAST: f64 = f64::from_bits(1);
+
 /// `x / 2^exponent(x)`, the significand in `[1, 2)` with the sign of `x`, exactly, for a
-/// finite nonzero `x` (also subnormal). Read from the bits: `2^-exponent(x)` is no normal
-/// double for exponents 1023 and below -1022, so no multiplication by [`pow2`] reaches it.
+/// finite nonzero `x` (also subnormal). It moves the exponent's field: `2^-exponent(x)` is no
+/// normal double for exponents 1023 and below -1022, so no multiplication by [`pow2`] reaches it.
 #[inline]
 pub(crate) fn mantissa(x: f64) -> f64 {
-    const KEEP: u64 = 0x800f_ffff_ffff_ffff; // sign and fraction
-    const ONE: u64 = 0x3ff0_0000_0000_0000;
-    let b = if x.to_bits() & 0x7ff0_0000_0000_0000 == 0 {
-        // Subnormal: x 2^54 is normal and exact, with the same significand.
-        (x * pow2(54)).to_bits()
-    } else {
-        x.to_bits()
-    };
-    f64::from_bits((b & KEEP) | ONE)
+    if let Some(m) = scale_normal(x, -exponent(x)) {
+        return m;
+    }
+    // Subnormal: x 2^54 is normal and exact, with the same significand.
+    let y = x * TWO_54;
+    match scale_normal(y, -exponent(y)) {
+        Some(m) => m,
+        None => y,
+    }
 }
 
 /// The unbiased binary exponent of a finite nonzero double (`floor(log2 |x|)`), also for
 /// subnormals.
 #[inline]
 pub(crate) fn exponent(x: f64) -> i32 {
-    let b = x.to_bits() & 0x7fff_ffff_ffff_ffff;
-    let biased = (b >> 52) as i32;
-    if biased == 0 {
-        // Subnormal: position of the leading bit.
-        -1011 - b.leading_zeros() as i32
-    } else {
-        biased - 1023
+    let biased = field(x.to_bits());
+    if biased != 0 {
+        return biased - 1023;
     }
+    exponent_low(x)
+}
+
+/// [`exponent`] of a subnormal `x`: x 2^54 is normal and exact.
+#[cold]
+#[inline(never)]
+fn exponent_low(x: f64) -> i32 {
+    field((x * TWO_54).to_bits()) - 1077
 }
 
 /// `(a + b)` for two double-doubles, normalised.
@@ -194,35 +240,43 @@ pub(super) fn rounds_to_hi(hi: f64, lo: f64, e: f64) -> bool {
 
 /// The rounded `hi + lo` when every real within `r |hi|` of it rounds the same way, else
 /// `accurate()`. For a normalised pair with a finite nonzero `hi`, a normal result, and
-/// `r` at least twice the pair's proven relative error bound (the margin absorbs the
-/// tests' own roundings below), `r <= 2^-56`.
+/// `r` above the pair's proven relative error bound by the margin below, `r <= 2^-56`.
 ///
 /// First [`rounds_to_hi`] with `e = 1 + 2^54 r`, whose `eps = 2^-54 (1 - (1 + 2^-53)/e)`
-/// is above `r (1 - 2^54 r) - 2^-107`, so above half of `r` and the bound: three
-/// operations. When it fails, [`round_ball`] (whether the ends' bits agree, a little
+/// is above `r (1 - 2^54 r) - 2^-107`. The bound must be below that: half of `r` always is,
+/// and for a smaller `r` nearly all of it. Three operations. When it fails, [`round_ball`] (whether the ends' bits agree, a little
 /// sharper), then the accurate phase.
 #[inline]
 pub(super) fn round_or(hi: f64, lo: f64, r: f64, accurate: impl FnOnce() -> f64) -> f64 {
-    if rounds_to_hi(hi, lo, 1.0 + r * TWO_54) {
-        return hi;
+    match round_if(hi, lo, r) {
+        Some(v) => v,
+        None => accurate(),
     }
-    ball_or(hi, lo, r * hi.abs(), accurate)
 }
 
-/// [`round_ball`], else `accurate()`, for an error stated absolutely (`err` at least twice
-/// the bound).
+/// [`round_or`], with `None` where it needs `accurate()`.
+#[inline]
+pub(super) fn round_if(hi: f64, lo: f64, r: f64) -> Option<f64> {
+    if rounds_to_hi(hi, lo, 1.0 + r * TWO_54) {
+        return Some(hi);
+    }
+    round_ball_far(hi, lo, r * hi.abs())
+}
+
+/// [`round_ball`], after the first test of [`round_if`].
+#[inline] // A call returns the `Option` through memory, which made `cosh` and `sinh` slower on wasm32.
+fn round_ball_far(hi: f64, lo: f64, err: f64) -> Option<f64> {
+    round_ball(hi, lo, err)
+}
+
+/// [`round_ball`], else `accurate()`, for an error stated absolutely (`err` as [`round_ball`]
+/// needs it).
 #[inline]
 pub(super) fn round_ball_or(hi: f64, lo: f64, err: f64, accurate: impl FnOnce() -> f64) -> f64 {
     match round_ball(hi, lo, err) {
         Some(v) => v,
         None => cold(accurate),
     }
-}
-
-#[cold]
-#[inline(never)]
-fn ball_or(hi: f64, lo: f64, err: f64, accurate: impl FnOnce() -> f64) -> f64 {
-    round_ball(hi, lo, err).unwrap_or_else(accurate)
 }
 
 #[cold]
@@ -243,12 +297,22 @@ pub(super) fn round_scaled_or(
     k: i32,
     accurate: impl FnOnce() -> f64,
 ) -> f64 {
+    match round_scaled_if(hi, lo, r, k) {
+        Some(v) => v,
+        None => accurate(),
+    }
+}
+
+/// [`round_scaled_or`], with `None` where it needs `accurate()`.
+#[allow(clippy::inline_always)] // As `round_scaled_or`.
+#[inline(always)]
+pub(super) fn round_scaled_if(hi: f64, lo: f64, r: f64, k: i32) -> Option<f64> {
     if rounds_to_hi(hi, lo, 1.0 + r * TWO_54)
         && let Some(v) = scale_normal(hi, k)
     {
-        return v;
+        return Some(v);
     }
-    round_ball_scaled(hi, lo, r * hi.abs(), k).unwrap_or_else(accurate)
+    round_ball_scaled(hi, lo, r * hi.abs(), k)
 }
 
 const TWO_54: f64 = 18_014_398_509_481_984.0;
@@ -259,33 +323,38 @@ const TWO_54: f64 = 18_014_398_509_481_984.0;
 ///
 /// Rounding is monotone, so it suffices that the two ends round alike. The ends are
 /// computed: `lo -/+ err` is rounded once (by at most `2^-53 (|lo| + err)`, below `2^-104
-/// |hi|`), and each caller's `err` exceeds its proven bound by more than that (each
-/// constant is at least twice its bound), so the computed ends lie outside the exact
+/// |hi|`), and each caller's `err` exceeds its proven bound by more than that (research
+/// note 70, section 4, has the margins), so the computed ends lie outside the exact
 /// ones; `hi + (lo -/+ err)` then rounds them as the reals they are.
 #[inline]
 pub(super) fn round_ball(hi: f64, lo: f64, err: f64) -> Option<f64> {
     let a = hi + (lo - err);
     let b = hi + (lo + err);
-    (a == b).then_some(a)
+    if a == b { Some(a) } else { None }
 }
 
 /// [`round_ball`] for `(hi + lo) 2^k`, also when the result is subnormal or overflows
 /// (`err` for the unscaled pair, any `k`): then each end is rounded by [`round_scaled`],
 /// the one rounding of the scaled real.
-#[cold]
-#[inline(never)]
+#[inline] // As `round_ball_far`.
 pub(super) fn round_ball_scaled(hi: f64, lo: f64, err: f64, k: i32) -> Option<f64> {
-    let (l0, l1) = (lo - err, lo + err);
-    let (a, b) = (hi + l0, hi + l1);
-    if a == b
+    let l0 = lo - err;
+    let l1 = lo + err;
+    let a = hi + l0;
+    if a == hi + l1
         && let Some(r) = scale_normal(a, k)
     {
         return Some(r);
     }
     let (ah, al) = fast_two_sum(hi, l0);
     let (bh, bl) = fast_two_sum(hi, l1);
-    let (ra, rb) = (round_scaled(ah, al, k), round_scaled(bh, bl, k));
-    (ra.to_bits() == rb.to_bits()).then_some(ra)
+    let ra = round_scaled(ah, al, k);
+    let rb = round_scaled(bh, bl, k);
+    if ra.to_bits() == rb.to_bits() {
+        Some(ra)
+    } else {
+        None
+    }
 }
 
 /// A table entry, with a zero fallback that a masked index never reaches (library code

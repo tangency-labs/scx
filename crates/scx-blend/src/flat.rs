@@ -983,6 +983,17 @@ impl Flats {
         }
     }
 
+    /// `nets`, each with a point and the normal of its tangent plane, on which its caller has shown it
+    /// to lie: for a question asked of the faces ([`Self::facing_read`]), promoted or not. No face is
+    /// put on its plane from this value.
+    pub(crate) fn seen(nets: &[(FaceId, Point3, Vec3)]) -> Self {
+        let given = Self::given(nets).given;
+        Self {
+            read: given.into_iter().map(|(f, p)| (f, (0, Some(p)))).collect(),
+            ..Self::default()
+        }
+    }
+
     /// The plane `face`'s surface is, for `chain`: a plane as it is, or a NURBS surface
     /// proved within the approximation tolerance of one, on the net's own side, over the
     /// whole face ([`cover`]: also what runs past the cut of a closed net): the face may be put
@@ -2028,21 +2039,49 @@ pub(crate) fn flatten(
     let with = planes.as_slice();
     let on = on.as_ref().unwrap_or(body);
     let given = kept_lines(on, with, tol, &mut cx.budget(), cx.stop);
-    let mut done = scx_local::replace_faces_given(on, with, given, cx)?;
-    if let Some(first) = first {
-        done.changes = first.then(done.changes, &done.body, |o| o);
-    }
+    let done = scx_local::replace_faces_given(on, with, given, cx)?;
+    let changes = match first {
+        Some(first) => first.then(done.changes, &done.body, |o| o),
+        None => done.changes,
+    };
+    held_still(body, with, done.body, changes, tol)
+}
+
+/// [`flatten`] of faces put on planes alone, their edges kept as `given` ([`kept_lines`]).
+///
+/// # Errors
+///
+/// Those of [`flatten`].
+pub(crate) fn flatten_given(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    given: BTreeMap<EdgeId, Curve>,
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes), LocalError> {
+    let done = scx_local::replace_faces_given(body, with, given, cx)?;
+    held_still(body, with, done.body, done.changes, tol)
+}
+
+/// `at`, `body` with the faces `with` on their planes, where no edge or face moved past `tol`.
+fn held_still(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    at: Brep,
+    changes: Changes,
+    tol: f64,
+) -> Result<(Brep, Changes), LocalError> {
     for (face, _) in with {
-        let moved = crate::crease::moved(body, &done.body, *face, tol);
+        let moved = crate::crease::moved(body, &at, *face, tol);
         let mut edges = body
             .face(*face)
             .into_iter()
             .flat_map(|f| f.uses().map(|u| u.record().edge).collect::<Vec<_>>());
-        if let Some(edge) = edges.find(|e| moved || !edge_stays(body, &done.body, *e, tol)) {
+        if let Some(edge) = edges.find(|e| moved || !edge_stays(body, &at, *e, tol)) {
             return Err(ReplaceUnsupported::EdgeMoves { edge }.into());
         }
     }
-    Ok((done.body, done.changes))
+    Ok((at, changes))
 }
 
 /// `body` with each face of `walls` on the cylinder or sphere [`Flats::wall`] proved it, or the
@@ -2114,11 +2153,12 @@ pub(crate) fn put_on(
         .map_err(|u| LocalDefect::Finish(u.cause).into())
 }
 
-/// The lines and circles of the edges between a face of `with` and a face left on another kind
+/// The lines, circles and ellipses of the edges between a face of `with` and a face left on another kind
 /// than a plane, where the curve is still on the new plane: taken as they are instead of traced
 /// again ([`flatten`], and the crease trim's own replacement). A circle (a post's top rim
 /// beside its wall, row `PF7233`) traced again is not the curve it was, which [`edge_stays`]
-/// refuses; it is kept where all of it is within `tol / 2` of the plane ([`stays_on`]). So is any
+/// refuses; it is kept where all of it is within `tol / 2` of the plane ([`stays_on`]). So is an ellipse
+/// (a round of varying radius ended on a wall, row `PF9730`: traced again it moved 2e-8), and any
 /// other NURBS curve (the foot of a bowed wall, row `PF7037`), by its control points
 /// ([`hull_on`]). A trace of such a line has thousands of control points, and every later step
 /// reads them all. Where the line is the net's own side, the plane is off it by rounding:
@@ -2181,15 +2221,14 @@ pub(crate) fn kept_lines(
             }
             let straight = line_of(curve, *interval, 0.5 * tol);
             let read = match (curve, straight) {
-                (Curve::Circle(_) | Curve::Line(_), _) | (Curve::Nurbs(_), None) => {
-                    Some(curve.clone())
-                }
+                (Curve::Circle(_) | Curve::Ellipse(_) | Curve::Line(_), _)
+                | (Curve::Nurbs(_), None) => Some(curve.clone()),
                 (_, Some((a, dir))) => Line::new(a, dir).ok().map(Curve::Line),
                 _ => None,
             };
             // the old curve's own ends decide: it is within half the tolerance of its line
             let mut stays = |s: &Surface| match (curve, s) {
-                (Curve::Line(_) | Curve::Circle(_), _) => {
+                (Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_), _) => {
                     stays_on(curve, *interval, s, 0.5 * tol, budget, stop)
                 }
                 (Curve::Nurbs(c), Surface::Plane(p)) if straight.is_none() => {
@@ -2297,7 +2336,7 @@ fn stays_on(
 
 /// Whether `a` and `b` are one curve, each piece's end within `tol` of the other's: the curve
 /// between the two ends' parameters is boxed. A replacement inverts a kept curve's ends anew
-/// (row PF7037), so they differ by rounding, and on a circle by whole turns.
+/// (row PF7037), so they differ by rounding, and on a circle or an ellipse by whole turns.
 fn same_piece(a: &EdgeShape, b: &EdgeShape, tol: f64) -> bool {
     let (
         EdgeShape::Curve {
@@ -2313,7 +2352,7 @@ fn same_piece(a: &EdgeShape, b: &EdgeShape, tol: f64) -> bool {
         return false;
     };
     let turns = match c {
-        Curve::Circle(_) => {
+        Curve::Circle(_) | Curve::Ellipse(_) => {
             let turn = core::f64::consts::TAU;
             ((j.min() - i.min()) / turn).round() * turn
         }

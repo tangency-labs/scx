@@ -24,6 +24,7 @@
 //! meeting. A near miss (a ray passing a sphere 5e-6 off) has no meeting on a side and keeps
 //! its touch at its least gap.
 
+use core::f64::consts::TAU;
 use std::sync::Arc;
 
 use scx_curve::Curve;
@@ -33,15 +34,17 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 
+use super::seeded::{Between, Off};
 use super::{Halt, Search, TOUCH_REL};
 use crate::intersect::{Contact, CurveSurfaceHit};
 
 impl Search<'_> {
     /// `hits` with each touch whose run reaches a side line of the extent placed on that side
-    /// (module docs).
+    /// (module docs). `seen`: places the curve was seen off the surface at, in order.
     pub(super) fn touches_to_sides(
         &self,
         hits: Vec<CurveSurfaceHit>,
+        seen: &[Off],
         budget: &mut Budget,
     ) -> Result<Vec<CurveSurfaceHit>, Halt> {
         let mut out = Vec::with_capacity(hits.len());
@@ -70,7 +73,15 @@ impl Search<'_> {
                 // `TOUCH_REL`), a true meeting nearer than the touch; a near miss whose least
                 // gap lies beside the side keeps its touch
                 let scale = 1.0 + point.to_vec().length();
-                if gap > TOUCH_REL * scale || gap > near || !self.one_run(t, uv, t2, uv2, budget)? {
+                if gap > TOUCH_REL * scale || gap > near {
+                    continue;
+                }
+                let run = if t <= t2 {
+                    self.between((t, uv), (t2, uv2), seen, budget)?
+                } else {
+                    self.between((t2, uv2), (t, uv), seen, budget)?
+                };
+                if run != Between::OneRun {
                     continue;
                 }
                 near = gap;
@@ -169,24 +180,56 @@ impl Search<'_> {
         Ok(Some((t, uv, gap)))
     }
 
-    /// Whether the curve's point half way between `t` and `t2` lies within `tol` of the
-    /// surface, its foot found from half way between `uv` and `uv2`.
-    pub(super) fn one_run(
+    /// How the curve's places `a` and `b`, each with its foot, lie, `a` the earlier: apart where
+    /// the curve's point half way is more than `tol` off the surface, its foot found from half way
+    /// between theirs, or its point at a place of `seen` between them is ([`Between::Seen`]). That place's foot was
+    /// found from elsewhere, so it is found from theirs again: only where that comes to the same
+    /// foot is it the part of the surface they are on. On a closed curve `a` may be a turn back.
+    // perf: a foot for each place of `seen` between two that the middle joins, until one is apart.
+    pub(super) fn between(
         &self,
-        t: f64,
-        uv: Point2,
-        t2: f64,
-        uv2: Point2,
+        (t, uv): (f64, Point2),
+        (t2, uv2): (f64, Point2),
+        seen: &[Off],
         budget: &mut Budget,
-    ) -> Result<bool, Halt> {
-        self.tick(budget)?;
-        let tm = 0.5 * (t + t2);
-        let um = [0.5 * (uv.x + uv2.x), 0.5 * (uv.y + uv2.y)];
-        let Some(f) = self.float_foot(tm, um) else {
-            return Ok(false);
+    ) -> Result<Between, Halt> {
+        let foot = |at: f64, part: f64| {
+            let um = [
+                (1.0 - part) * uv.x + part * uv2.x,
+                (1.0 - part) * uv.y + part * uv2.y,
+            ];
+            let f = self.float_foot(at, um)?;
+            let f = Point2::new(f[0], f[1]);
+            let gap = (self.c.point(at) - self.surface_at(f)?).length();
+            Some((f, gap))
         };
-        Ok(self
-            .surface_at(Point2::new(f[0], f[1]))
-            .is_some_and(|q| (self.c.point(tm) - q).length() <= self.tol))
+        self.tick(budget)?;
+        if foot(0.5 * (t + t2), 0.5).is_none_or(|(_, gap)| gap > self.tol) {
+            return Ok(Between::Apart);
+        }
+        let mut run = Between::OneRun;
+        let turns: &[f64] = if self.closed { &[0.0, TAU] } else { &[0.0] };
+        for turn in turns {
+            let from = seen.partition_point(|o| o.t - turn <= t);
+            for o in seen.iter().skip(from).take_while(|o| o.t - turn < t2) {
+                self.tick(budget)?;
+                let part = (o.t - turn - t) / (t2 - t);
+                if foot(o.t, part)
+                    .is_some_and(|(f, gap)| gap > self.tol && self.same_foot(f, o.foot))
+                {
+                    return Ok(Between::Seen);
+                }
+                run = Between::Unsure;
+            }
+        }
+        Ok(run)
+    }
+
+    /// Whether the feet `a` and `b` are taken for one: `b` within `tol` of `a` by the surface's
+    /// tangents at `a`. A local estimate, not a bound on the way between them where it bends.
+    fn same_foot(&self, a: Point2, b: Point2) -> bool {
+        self.local()
+            .surface_jet(a)
+            .is_some_and(|(_, su, sv)| (su * (b.x - a.x) + sv * (b.y - a.y)).length() <= self.tol)
     }
 }

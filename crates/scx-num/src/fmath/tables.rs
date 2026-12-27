@@ -524,10 +524,6 @@ pub(super) const TWO_OVER_PI: [u64; 21] = [
     0x56033046fc7b6bab,
     0xf0cfbc209af4361d,
 ];
-/// `2^(1/3)`, `2^(2/3)` as (high, low).
-pub(super) const CBRT2: (f64, f64) = (f64::from_bits(0x3ff428a2f98d728b), f64::from_bits(0xbc7ddc22548ea41e));
-/// `2^(2/3)` as (high, low).
-pub(super) const CBRT4: (f64, f64) = (f64::from_bits(0x3ff965fea53d6e3d), f64::from_bits(0xbc9f53e999952f09));
 
 // The accurate phase's constants (`big`, `accurate`), by the same methods at 1200 digits,
 // truncated rather than rounded.

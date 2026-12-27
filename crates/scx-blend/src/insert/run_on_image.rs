@@ -30,6 +30,7 @@ use scx_num::cert::Recorded;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Aim, GapError, Short, Surface, curve_surface_gap, pcurve_edge_gap};
 
@@ -165,24 +166,71 @@ fn on_its_chart(
     let domain = surface.domain();
     let periods = [domain.u.period(), domain.v.period()];
     let moved = scx_brep::pcurve::shifted(&fit, turns, periods).ok_or_else(|| refused.clone())?;
+    let gap = moved_gap(surface, &moved, (curve, over), aim, budget, stop)?;
+    let gap = gap.ok_or_else(|| refused.clone())?;
+    let bound = use_bound(Some(gap)).map_err(|_| refused.clone())?;
+    Ok((moved, bound))
+}
+
+/// How far the image `moved` of `curve` over `over` is proved to stand off it at most, all of
+/// `over` read; `None` where it is not proved within `aim`.
+fn moved_gap(
+    surface: &Surface,
+    moved: &Curve2,
+    (curve, over): (&Curve, Extent1d),
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, InsertError> {
     let width = Aim::Width(0.05 * aim);
-    let gap = match pcurve_edge_gap(surface, &moved, curve, &over, width, budget, stop) {
-        Ok(gap) => gap.upper(),
+    match pcurve_edge_gap(surface, moved, curve, &over, width, budget, stop) {
+        Ok(gap) => Ok(Some(gap.upper()).filter(|gap| *gap <= aim)),
         Err(GapError::Undecided {
             why: Short::Exhausted(e),
             ..
-        }) => return Err(InsertError::Exhausted(e)),
+        }) => Err(InsertError::Exhausted(e)),
         Err(GapError::Undecided {
             why: Short::Stopped,
             ..
-        }) => return Err(InsertError::Stopped),
-        Err(_) => return Err(refused.clone()),
-    };
-    if !(gap <= aim) {
-        return Err(refused.clone());
+        }) => Err(InsertError::Stopped),
+        Err(_) => Ok(None),
     }
-    let bound = use_bound(Some(gap)).map_err(|_| refused.clone())?;
-    Ok((moved, bound))
+}
+
+/// `fit`, an image of `curve` over `over` with its bound, on the side of `surface`'s cut that
+/// `known` is on: a parameter and the `uv` the edge is known to have there. A closed net has its
+/// cut twice, at either end of its domain, and a fit begun at a point of the cut may run along the
+/// other end: a seam's two uses then run along one side (row PF10223).
+///
+/// The net's end rows are one, so the cut's copies are one line in space. A little past the cut
+/// they need not be: a net that is only closed is there its end span's polynomial carried on, not
+/// its other end. An image moved by the whole length is therefore another image. It is proved
+/// against the edge all over `over` as it is written, and records that; where it is not proved
+/// within `aim` it is no copy of the fit, and the fit stays where it is, with its own bound.
+// perf: one certified gap search for each image moved; none where the fit is on `known`'s side
+pub(super) fn beside_known(
+    surface: &Surface,
+    (geom, bound): super::Placed,
+    known: (f64, Point2),
+    (curve, over): (&Curve, Extent1d),
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<super::Placed, InsertError> {
+    let (t, at) = known;
+    if let UseGeom::Pcurve { curve: fit, .. } = &geom
+        && let Some((m, lengths)) = crate::unroll::to_copy_of(surface, fit.point(t), at)
+        && let Some(moved) = scx_brep::pcurve::shifted(fit, m, lengths)
+        && let Some(gap) = moved_gap(surface, &moved, (curve, over), aim, budget, stop)?
+        && let Ok(bound) = use_bound(Some(gap))
+    {
+        let geom = UseGeom::Pcurve {
+            curve: moved,
+            interval: over,
+        };
+        return Ok((geom, bound));
+    }
+    Ok((geom, bound))
 }
 
 /// How many whole periods `fit` stands off `image`, which the use had over `had`, along `u` and
@@ -231,9 +279,9 @@ mod tests {
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
-    use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::NurbsSurface;
     use scx_surface::{Cylinder, Plane};
 
     /// The image's sideways bow: `BOW s^2 (1 - s)`, at most 1.49e-6 on the span `0..1`, and
@@ -484,7 +532,7 @@ mod tests {
         let u = KnotVector::new(1, vec![0.0, 0.0, h, 0.5, 0.75, 1.0, 1.0]).unwrap();
         let v = KnotVector::new(1, vec![0.0, 0.0, 2.0, 2.0]).unwrap();
         let points = scx_nurbs_surface::Net::new(5, 2, points).unwrap();
-        let net = scx_nurbs_surface::NurbsSurface::new(u, v, points, None).unwrap();
+        let net = NurbsSurface::new(u, v, points, None).unwrap();
         let net = net.with_periods();
         assert_eq!(net.period(ParamAxis::U), Some(1.0));
         Surface::Nurbs(Arc::new(net))
@@ -570,5 +618,70 @@ mod tests {
         let (image, bound) = got.unwrap();
         assert_eq!(image.point(2.0).x, fit[1]);
         assert!(bound.is_none());
+    }
+
+    /// Row `PF10223` (the reviewer's net): closed, its end rows one to the bit, but no more: past
+    /// `u = 1` it does not go on as from `u = 0`. The line runs from a little past the cut to a
+    /// point `2^-k` inside the net's other end, its image known at the crossing to be at `u = 0`.
+    /// The image fitted runs at `u = 1`; moved a length down it stands off the line by 1.9e-6 for
+    /// `k = 21`, some 6000 times the fit's bound, and by 1.5e-5 for `k = 18`, past the aim.
+    #[test]
+    fn an_image_moved_across_a_cut_records_its_own_distance_or_stays() {
+        let row = [[0.0, 0.0], [1.0, 0.0], [-1.0, 1.0], [0.0, 0.0]];
+        let points = row.iter().flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]]);
+        let points = scx_nurbs_surface::Net::new(4, 2, points.collect()).unwrap();
+        let knots = |k: Vec<f64>| KnotVector::new(1, k).unwrap();
+        let net = NurbsSurface::new(
+            knots(vec![0.0, 0.0, 0.25, 0.75, 1.0, 1.0]),
+            knots(vec![0.0, 0.0, 1.0, 1.0]),
+            points,
+            None,
+        );
+        let net = Surface::Nurbs(Arc::new(net.unwrap()));
+        let (approx, over) = (5e-6, Extent1d::new(0.0, 1.0).unwrap());
+        let h = 1.0 / 8192.0;
+        for (k, least) in [(21, Some(1.90711e-6)), (18, None)] {
+            let u = 1.0 - fmath::powi(0.5, k);
+            let q = net.point(Point2::new(u, 0.0)).to_vec();
+            let from = Point3::ORIGIN - q * h;
+            let to = from + Vec3::Z + q;
+            let line = [from, to].map(|p| [p.x, p.y, p.z]).to_vec();
+            let line = NurbsCurve::new(knots(vec![0.0, 0.0, 1.0, 1.0]), line, None);
+            let line = Curve::Nurbs(Arc::new(line.unwrap()));
+            let known = (h, Point2::new(0.0, h));
+            let fit = super::super::on_net_as(
+                &net,
+                &line,
+                over,
+                scx_surface::PcurveAim::within(approx).from_known(known.0, known.1),
+                Resolution::default(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .unwrap();
+            let (geom, bound) = beside_known(
+                &net,
+                fit.clone(),
+                known,
+                (&line, over),
+                approx,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let seen = apart(&net, &geom, &line);
+            let said = bound.as_deref().map_or(0.0, |r| r.acc.length().mm());
+            if let Some(least) = least {
+                assert_ne!(geom, fit.0, "k {k}: the image is moved");
+                assert!(seen >= 0.9 * least && said >= least, "k {k}: {said} {seen}");
+            } else {
+                assert_eq!((&geom, &bound), (&fit.0, &fit.1), "k {k}: the fit stays");
+            }
+            assert!(
+                seen <= said + 1e-15 && said <= approx,
+                "k {k}: {seen} {said}"
+            );
+        }
     }
 }

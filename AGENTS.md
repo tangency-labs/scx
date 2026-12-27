@@ -4,6 +4,19 @@ Start with the [project notes](docs/README.md). Follow the reading order there
 for decisions, status and research. Use the [architecture](docs/01-architecture.md)
 and [testing guide](docs/02-testing.md) for the crates you change.
 
+## Ask when something is unclear
+
+If you don't know how something should be implemented, or which of two behaviours
+is right, ask before you build it. Ask on the issue or the pull request you are
+working on, or [open an issue](https://github.com/tangency-labs/scx/issues/new)
+if there is none. The maintainers will reply promptly. This goes for agents too:
+ask there rather than guess.
+
+A good question names the shape or the code it is about, the choices you see and
+the one you would take. Carry on with the parts that don't depend on the answer,
+and keep the pull request in draft while a question that could change its design
+is open.
+
 ## Sending a pull request for review
 
 **Ready for review puts a PR in the review and landing queue.** A draft stays

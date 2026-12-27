@@ -103,6 +103,10 @@ pub enum Unsaid {
     DatumModifier,
     /// A zone that is not uniform.
     NonUniformZone,
+    /// A zone with its own direction or orientation.
+    ZoneDirection,
+    /// The orientation of a runout zone.
+    RunoutZone,
     /// A projected zone.
     ProjectedZone,
     /// A plane the zone lies by.
@@ -139,6 +143,8 @@ impl Unsaid {
             Self::ToleranceModifier => "a modifier of the tolerance",
             Self::DatumModifier => "a modifier of a datum reference",
             Self::NonUniformZone => "a zone that is not uniform",
+            Self::ZoneDirection => "a directed or oriented zone",
+            Self::RunoutZone => "a runout zone orientation",
             Self::ProjectedZone => "a projected zone",
             Self::AffectedPlane => "a plane the zone lies by",
             Self::PerUnit => "a tolerance per unit",

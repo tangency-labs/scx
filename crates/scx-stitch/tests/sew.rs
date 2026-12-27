@@ -800,6 +800,248 @@ fn two_stacked_bars_merge_into_one_bar() {
     assert_eq!(c.basis.owed(), Some(scx_num::cert::Owed::SurfaceCover));
 }
 
+/// Two stacked bars whose cylinder axes point along `-z`, so their collinear seam edges run
+/// downward (against lexicographic order). Merging their walls must reverse each seam edge's
+/// uses on the wall face once, not once per fin (which cancelled the flip out).
+#[test]
+fn two_stacked_bars_with_downward_seams_merge_into_one_bar() {
+    let down = |z0: f64, h: f64| {
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, z0),
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        scx_testkit::bodies::made::cylinder(
+            &f,
+            Length::from_mm(2.0),
+            Length::from_mm(h),
+            &Document::default(),
+        )
+        .unwrap()
+        .body
+    };
+    let (a, b) = (down(1.0, 1.0), down(2.5, 1.5));
+    let cap_at = |x: &Brep, z: f64| {
+        x.faces()
+            .position(|f| {
+                matches!(f.surface(), Surface::Plane(_))
+                    && (f.bounding_box().unwrap().mid().z - z).abs() < 1e-9
+            })
+            .unwrap()
+    };
+    let (ia, ib) = (cap_at(&a, 1.0), cap_at(&b, 1.0));
+    let (sa, sb) = (explode(&a, |_| false), explode(&b, |_| false));
+    let sheets: Vec<&Brep> = sa
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != ia)
+        .map(|(_, s)| s)
+        .chain(
+            sb.iter()
+                .enumerate()
+                .filter(|&(i, _)| i != ib)
+                .map(|(_, s)| s),
+        )
+        .collect();
+    let two = run(&sheets).unwrap().done.body;
+    assert_eq!(two.faces().count(), 4);
+    let m = merged(&two, &all_faces(&two));
+    let out = &m.done.body;
+    assert_eq!(counts(out), [2, 3, 3, 2], "{:?}", m.report);
+    let (r, h) = (2.0, 2.5);
+    close(vol(out), PI * r * r * h, "volume");
+    close(
+        surface_area(out),
+        2.0 * PI * r * h + 2.0 * PI * r * r,
+        "area",
+    );
+    assert_contract(out, "merged downward seams");
+}
+
+/// A piece of a stacked bar or cone between the heights `z`, of the radii `r` there, its axis
+/// up, or `down`: its wall's seam then runs down too.
+fn piece(z: [f64; 2], r: [f64; 2], down: bool) -> Brep {
+    let (from, r, up) = if down {
+        (z[1], [r[1], r[0]], -1.0)
+    } else {
+        (z[0], r, 1.0)
+    };
+    let f = Frame::new(
+        Point3::new(0.0, 0.0, from),
+        Vec3::new(0.0, 0.0, up),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let (h, doc) = (Length::from_mm(z[1] - z[0]), Document::default());
+    if r[0] == r[1] {
+        scx_testkit::bodies::made::cylinder(&f, Length::from_mm(r[0]), h, &doc)
+            .unwrap()
+            .body
+    } else {
+        scx_testkit::bodies::made::cone(&f, r.map(Length::from_mm), h, &doc)
+            .unwrap()
+            .body
+    }
+}
+
+/// The pieces between the heights `z`, stitched without the caps between them.
+fn stacked(z: &[f64], pieces: &[Brep]) -> Brep {
+    let between = &z[1..z.len() - 1];
+    let sheets: Vec<Brep> = pieces
+        .iter()
+        .flat_map(|b| {
+            b.faces()
+                .zip(explode(b, |_| false))
+                .filter(|(f, _)| {
+                    let at = f.bounding_box().unwrap().mid().z;
+                    !(matches!(f.surface(), Surface::Plane(_))
+                        && between.iter().any(|c| (c - at).abs() < 1e-9))
+                })
+                .map(|(_, s)| s)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    run(&sheets.iter().collect::<Vec<_>>()).unwrap().done.body
+}
+
+/// Bars and cones of two to four pieces, each piece's seam running up or down, every way
+/// there is: merged, one wall with one seam, volume and area in closed form. So a run of
+/// seams turns over none, some or all of its edges, each once.
+#[test]
+fn a_run_of_seams_joins_whichever_way_each_runs() {
+    let z = [0.0, 1.0, 2.5, 3.25, 5.0];
+    for (r0, slope) in [(2.0, 0.0), (3.0, -0.25), (2.0, 0.5)] {
+        for n in 2..=4 {
+            let r = |z: f64| r0 + slope * z;
+            for down in 0..1_u32 << n {
+                let pieces: Vec<Brep> = (0..n)
+                    .map(|i| {
+                        let z = [z[i], z[i + 1]];
+                        piece(z, z.map(r), down >> i & 1 == 1)
+                    })
+                    .collect();
+                let what = format!("slope {slope}, {n} pieces, down {down:b}");
+                let body = stacked(&z[..=n], &pieces);
+                assert_eq!(counts(&body), [2, n + 2, 2 * n + 1, n + 1], "{what}");
+                let m = merged(&body, &all_faces(&body));
+                let out = &m.done.body;
+                assert_eq!(counts(out), [2, 3, 3, 2], "{what}: {:?}", m.report);
+                let (h, a, b) = (z[n], r(0.0), r(z[n]));
+                close(vol(out), PI * h * (a * a + a * b + b * b) / 3.0, &what);
+                let wall = PI * (a + b) * (h * h + (b - a) * (b - a)).sqrt();
+                close(surface_area(out), wall + PI * (a * a + b * b), &what);
+                assert_contract(out, &what);
+            }
+        }
+    }
+}
+
+/// Every record of the body with its id, and every edge's fins in their order.
+fn records(b: &Brep) -> String {
+    let vertices: Vec<_> = b.vertices().map(|v| (v.id(), v.record())).collect();
+    let edges: Vec<_> = b
+        .edges()
+        .map(|e| (e.id(), e.geometry(), e.fins().collect::<Vec<_>>()))
+        .collect();
+    let faces: Vec<_> = b
+        .faces()
+        .map(|f| {
+            let r = f.record();
+            (f.id(), &r.surface, r.sides, &r.loops)
+        })
+        .collect();
+    format!("{vertices:?} {edges:?} {faces:?}")
+}
+
+/// A bar in `n` wall sectors, the first wall face (`last`: the last one) a NURBS image of its
+/// cylinder, every line edge of that face cut in two at its middle, turned over about the x axis
+/// where `turned`.
+fn cut_net_bar(n: usize, last: bool, turned: bool) -> (Brep, usize) {
+    let b = if n == 1 {
+        bar(0.0, 1.0)
+    } else {
+        solid(Kind::Cylinder, 0, n)
+    };
+    let mut d = b.edit();
+    let mut walls = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)));
+    let wall = if last {
+        walls.next_back()
+    } else {
+        walls.next()
+    }
+    .unwrap();
+    let over = wall.uv_box().unwrap();
+    let mut net = wall.surface().to_nurbs(&over).unwrap();
+    if n == 1 {
+        net = net.with_periods();
+    }
+    d.edit_face(wall.id(), |rec| {
+        rec.surface = Surface::Nurbs(std::sync::Arc::new(net));
+    });
+    let lines: std::collections::BTreeSet<EdgeId> = wall
+        .uses()
+        .map(scx_brep::Use::edge)
+        .filter(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            )
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    for &e in &lines {
+        let EdgeShape::Curve { interval, .. } = &b.edge(e).unwrap().geometry().shape else {
+            panic!("no curve");
+        };
+        d.split_edge(e, interval.mid()).unwrap();
+    }
+    if turned {
+        d.transform(
+            &scx_num::math::Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0), PI).unwrap(),
+            &Document::default(),
+        )
+        .unwrap();
+    }
+    (finish(d), lines.len())
+}
+
+/// A run whose faces' pcurves cannot be written leaves the body as it was, to the bit: every
+/// record, id and order of fins. The wall's circles have no exact pcurve on a NURBS wall
+/// (`NeedsFit`), and the turned bar's lines run down, so their run turns them over first. The
+/// run is a seam (one face twice), or lies between the net and a face written without fault. The
+/// faces are written in the order of their ids: with the net on the last wall the good face is
+/// written before the net's refusal, and is put back.
+#[test]
+fn a_run_that_cannot_be_written_leaves_the_body_as_it_was() {
+    for (n, last, lines) in [(1, false, 1), (3, false, 2), (3, true, 2)] {
+        let (b, cut) = cut_net_bar(n, last, true);
+        assert_eq!(cut, lines);
+        let was = records(&b);
+        let m = with_cx(|cx| scx_stitch::join_lines(&b, cx)).unwrap();
+        let left = &m.report.left;
+        assert_eq!(left.len(), lines, "{n}: {left:?}");
+        assert!(
+            left.iter().all(|l| matches!(
+                l,
+                scx_stitch::MergeLeft::Lines {
+                    why: scx_stitch::NotOneLine::Pcurves(PcurveWriteError::NeedsFit { .. }),
+                    ..
+                }
+            )),
+            "{n}: {left:?}"
+        );
+        assert!(m.report.edges.is_empty(), "{n}");
+        assert_eq!(records(&m.done.body), was, "{n}");
+        assert_contract(&m.done.body, "left as it was");
+    }
+}
+
 /// A bar whose wall is the exact NURBS image of its cylinder over the wall's own box: a
 /// surface whose domain ends where the face does.
 fn nurbs_bar(z0: f64, h: f64) -> Brep {

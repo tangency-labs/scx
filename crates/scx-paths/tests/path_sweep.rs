@@ -4473,3 +4473,38 @@ fn a_twisted_skin_round_a_smooth_closed_path_is_cut_at_its_creases() {
         }
     }
 }
+
+/// Issue 638: a point path that comes back through its first leg, square, is one body, what the two
+/// legs share in it once: `16 / 3` for a round bar and 2 by 2 by 2 for a square one, 2 across.
+/// Lifted 4 over the first leg, the same path is its area times its length. A square tube, 2 across
+/// and its bore 1, is united too: its walls share `8 - 4 + 1`.
+#[test]
+fn a_point_path_that_crosses_itself_is_united() {
+    let square_bar = Region::new(square(1.0), Vec::new(), doc().resolution()).unwrap();
+    let points = |up: f64| PointPath {
+        pieces: vec![PathPiece::Polyline(vec![
+            p3(0.0, 0.0, 0.0),
+            p3(20.0, 0.0, 0.0),
+            p3(20.0, 10.0, up),
+            p3(10.0, 10.0, up),
+            p3(10.0, -10.0, up),
+        ])],
+    };
+    let at = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+    for (name, bar, area, shared) in [
+        ("disc", circle(1.0), PI, 16.0 / 3.0),
+        ("square", square_bar, 4.0, 8.0),
+    ] {
+        for (up, shared) in [(0.0, shared), (4.0, 0.0)] {
+            let (body, ..) = sweep(&bar, &at, &points(up), Shape::PLAIN).unwrap();
+            full(&body, name);
+            let length = 50.0 + fmath::hypot(10.0, up);
+            near(volume(&body), area * length - shared, 1e-9, name);
+        }
+    }
+    let holes = vec![square(0.5)];
+    let tube = Region::new(square(1.0), holes, doc().resolution()).unwrap();
+    let (body, ..) = sweep(&tube, &at, &points(0.0), Shape::PLAIN).unwrap();
+    full(&body, "tube");
+    near(volume(&body), 3.0 * 60.0 - 5.0, 1e-9, "tube");
+}

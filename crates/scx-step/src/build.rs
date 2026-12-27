@@ -112,12 +112,7 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
 /// [`build`] on `work`.
 fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget) -> Result<Built> {
     if solids::is_constructed(ex, body.entity) {
-        let (made, notes) = solids::build(ex, body, cx, work)?;
-        let parts = Assembled {
-            notes,
-            ..Assembled::default()
-        };
-        return finished(body, made, parts, None, cx, work);
+        return constructed(ex, body, built, cx, work);
     }
     uses::bounded(ex, body.entity, faces_of(body))?;
     if let Some(keep) = exterior_facets(ex, body, *cx.doc) {
@@ -149,6 +144,21 @@ fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
         (_, true) if !cx.proves() => made(Proofs::Prove, cx, work).0,
         (first, _) => first,
     }
+}
+
+/// [`build`] of a solid given by its construction on `work`, the solids by faces in its tree each
+/// built by `by_faces`.
+fn constructed(
+    ex: &Exchange,
+    body: &ImportedBody,
+    by_faces: solids::ByFaces,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+) -> Result<Built> {
+    let (made, parts) = solids::build(ex, body, by_faces, cx, work)?;
+    let mut built = finished(body, made, parts, None, cx, work)?;
+    built.source_solid = solids::source(ex, body).map(Box::new);
+    Ok(built)
 }
 
 /// Runs a whole build, every step of it, on one budget of `cx`'s limit (row PF1836): the
@@ -264,39 +274,50 @@ fn without_flat_voids(
 /// As [`build`]; [`BuildError::Stitch`] where the stitch refuses or cannot close a solid. A
 /// build that ends with `cx.stop` set is not closed: its result stands.
 pub fn build_closing_gaps(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
-    on_one_budget(cx, |cx, work| {
-        let first = built(ex, body, cx, work);
-        // A stopped build is not built again (the pin's `read_with`, #25377).
-        if cx.stop.is_set() {
-            return first;
+    on_one_budget(cx, |cx, work| closing(ex, body, cx, work))
+}
+
+/// [`build_closing_gaps`] on `work`: also of each solid by faces in the tree of another.
+fn closing(
+    ex: &Exchange,
+    body: &ImportedBody,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+) -> Result<Built> {
+    if solids::is_constructed(ex, body.entity) {
+        return constructed(ex, body, closing, cx, work);
+    }
+    let first = built(ex, body, cx, work);
+    // A stopped build is not built again (the pin's `read_with`, #25377).
+    if cx.stop.is_set() {
+        return first;
+    }
+    match first {
+        Err(BuildError::Unfinished(_) | BuildError::NotOrientable { .. }) => {
+            close(ex, body, cx, work)
         }
-        match first {
-            Err(BuildError::Unfinished(_) | BuildError::NotOrientable { .. }) => {
-                close(ex, body, cx, work)
-            }
-            Ok(mut b) if body.kind == SolidOrSheet::Sheet && !open_edges(&b.body).is_empty() => {
-                let mark = cx.scratch.owed_mark();
-                match close(ex, body, cx, work) {
-                    // The sheet as the file wrote it stands where its faces, each built alone,
-                    // cannot be sewn (a face smaller than the allowance it is built alone at):
-                    // the pin's `surface_part` reads an open shell's faces as the one sheet the
-                    // file has (`read_solid_as_sheets`) where `stitched_part` fails. That second
-                    // read after a failed sewing is the pin's own retry (PF2316, RD86), noted
-                    // [`Owed::PinRetry`] and recorded on the sheet (the refused sewing's own
-                    // notes are dropped with it); here the sheet was already built first, so
-                    // nothing is built again.
-                    Err(e) if !cx.stop.is_set() && e.kind() != ErrorKind::Cancelled => {
-                        drop(cx.scratch.take_owed(mark));
-                        cx.scratch.owe(Owed::PinRetry, None);
-                        let _warnings = scx_brep::op::settle(&mut b.body, cx.scratch, mark);
-                        Ok(b)
-                    }
-                    closed => closed,
+        Ok(mut b) if body.kind == SolidOrSheet::Sheet && !open_edges(&b.body).is_empty() => {
+            let mark = cx.scratch.owed_mark();
+            match close(ex, body, cx, work) {
+                // The sheet as the file wrote it stands where its faces, each built alone,
+                // cannot be sewn (a face smaller than the allowance it is built alone at):
+                // the pin's `surface_part` reads an open shell's faces as the one sheet the
+                // file has (`read_solid_as_sheets`) where `stitched_part` fails. That second
+                // read after a failed sewing is the pin's own retry (PF2316, RD86), noted
+                // [`Owed::PinRetry`] and recorded on the sheet (the refused sewing's own
+                // notes are dropped with it); here the sheet was already built first, so
+                // nothing is built again.
+                Err(e) if !cx.stop.is_set() && e.kind() != ErrorKind::Cancelled => {
+                    drop(cx.scratch.take_owed(mark));
+                    cx.scratch.owe(Owed::PinRetry, None);
+                    let _warnings = scx_brep::op::settle(&mut b.body, cx.scratch, mark);
+                    Ok(b)
                 }
+                closed => closed,
             }
-            r => r,
         }
-    })
+        r => r,
+    }
 }
 
 /// The body as one sheet per face, sewn at its allowance, on what is left of `work`.
@@ -778,6 +799,7 @@ fn finished(
         name: body.name.clone(),
         kind: built_kind(body.kind, &body_out),
         body: body_out,
+        source_solid: None,
         recognized: parts.recognized,
         raised: parts.raised,
         notes: parts.notes,

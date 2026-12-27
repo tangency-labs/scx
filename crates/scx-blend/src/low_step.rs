@@ -705,6 +705,7 @@ pub(crate) fn build(
         done,
         mut made,
         mut corners,
+        ends: _,
     } = turn(body, &only(&first), &with(rules), cx)?;
     place(&first, &mut made);
     let at = done.body;
@@ -879,7 +880,7 @@ mod tests {
                 let edges: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.clone()).collect();
                 let ends = own.edge_extensions.clone();
                 seen.push((on.clone(), edges, own.edge_turns.clone(), ends));
-                crate::insert::blend_as(on, asks, own, cx)
+                crate::insert::blend_as(on, asks, own, crate::plan::Earlier::default(), cx)
             });
             let what = format!("wall {wall}, end {end:?}");
             let [(_, first, before, _), (on, second, after, ends)] = seen.as_slice() else {

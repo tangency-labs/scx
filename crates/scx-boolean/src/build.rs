@@ -80,6 +80,7 @@ use crate::own_crossing::OwnCrossings;
 use crate::pinch;
 use crate::standing;
 
+mod bystander;
 mod caps;
 mod crumb;
 mod cusp;
@@ -134,6 +135,9 @@ pub(crate) struct Built {
     /// Each face of `body` that is a piece of one operand face alone, with that face: every
     /// kept face but a merge's survivor (research 101).
     pub(crate) origins: BTreeMap<FaceId, (Side, FaceId)>,
+    /// The faces of `body` of the solids that took no part ([`bystander`], row `PF9998`), where
+    /// another did.
+    pub(crate) bystanders: BTreeSet<FaceId>,
 }
 
 /// The kept piece of `side`'s face `of` that loses the tangent contact `e`, if one does:
@@ -2151,16 +2155,22 @@ fn selected(
         .filter(|(_, k)| !near.contains(&(k.side, k.of)))
         .map(|(&f, _)| f)
         .collect();
+    // PF9998: an operand's solid that the Boolean left as it was and did not touch keeps its
+    // records.
+    let bystanders = bystander::faces(ops, &m, (ff, cls), &kept, &absorbed);
     // PF4669: each kept NURBS face that is a plane, cone or sphere is written as it, as the
     // pin's merge copies every face through `CopyAndAddAnalytics` ([`crate::analytics`]).
     // Geometry promotion (PF6194): not where the caller disabled it; each face keeps its net.
     if promotes {
-        crate::analytics::add(&mut m.draft, doc, m.proofs, budget, stop)?;
+        let takes_part = |f| !bystanders.contains(&f);
+        crate::analytics::add(&mut m.draft, doc, m.proofs, takes_part, budget, stop)?;
     }
     // PF801: every stage has decided on the loops as written; the result's uses meeting at
     // a vertex that records an accuracy now end at one uv, as the pin trims each pcurve
     // to the vertex.
-    let faces: Vec<FaceId> = m.draft.faces().map(scx_brep::Face::id).collect();
+    let faces: Vec<FaceId> = (m.draft.faces().map(scx_brep::Face::id))
+        .filter(|f| !bystanders.contains(f))
+        .collect();
     for f in faces {
         m.draft.end_at_one_uv(f, &doc).map_err(|_| defect())?;
     }
@@ -2178,7 +2188,18 @@ fn selected(
     )?;
     m.record_reached(doc, &mut warnings);
     record_mouth_corners(ops, ff, &mut m, doc, budget, stop)?;
-    m.record_sampled();
+    // A debt is kept off a solid that takes no part, for one that does. Where none does, the
+    // result is what an operand was, and it is recorded there as ever.
+    let bystanders = if bystanders.len() == m.draft.faces().len() {
+        BTreeSet::new()
+    } else {
+        bystanders
+    };
+    let apart: BTreeSet<EdgeId> = (bystanders.iter().filter_map(|&f| m.draft.face(f)))
+        .flat_map(|f| f.record().loops.iter().flat_map(|l| &l.uses))
+        .map(|u| u.edge)
+        .collect();
+    m.record_sampled(&apart);
     // PF3270: a lump the build kept as faces of its own, proved thinner than the resolution,
     // is removed whole, named and recorded ([`crate::lump`]); a cellular build keeps its
     // regions.
@@ -2296,6 +2317,7 @@ fn selected(
         warnings,
         raised,
         origins,
+        bystanders,
     })
 }
 

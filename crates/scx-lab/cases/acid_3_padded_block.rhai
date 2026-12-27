@@ -27,6 +27,9 @@
 //   pads + drilled, wall 1.2      22311.894   (the void is the block's, less the bores grown by the
 //                                 wall; two of them take the middle pads' columns whole)
 //   pads + drilled, wall 0.5       9438.413   (there each of the two leaves 2.701 mm2 of its pad's 4)
+//   pads + drilled + thread, wall 0.1   1922.097   (thinner than the 0.2157 at which the grown turns
+//                                 meet: the groove grown by the wall, its blunt start on the bore's
+//                                 seam moved past it, its end cut off at the top)
 //   pads + slot                   143906.436
 //   pads + slot, wall 1.2          21020.034   (the slot grown takes its pad's column whole)
 //
@@ -87,7 +90,7 @@ if notch > 0.0 {
 }
 if wall > 0.0 {
     // with the bores (PF7693, PF8975) and with the slot (PF9004) solidcore refuses here; with the
-    // thread (PF9743) scx does too
+    // thread, from the wall 0.2157 on (PF9743), scx does too
     out = shell(out, [], wall);
     if threaded == "yes" && notch == 0.00001 && wall == 1.2 && rounds == "yes" {
         truth = 0.0;    // held after the rounds
@@ -95,6 +98,9 @@ if wall > 0.0 {
     } else if threaded == "no" && notch == 0.0 && (wall == 1.2 || (wall == 0.5 && drilled == "yes")) {
         truth = if wall == 0.5 { 9438.413 } else if drilled == "yes" { 22311.894 } else if drilled == "slot" { 21020.034 } else { 20738.304 };
         expect(out, #{ check: "clean", solids: 1, volume: [truth, 0.01] });
+    } else if threaded == "yes" && notch == 0.0 && wall == 0.1 {
+        truth = 1922.097;
+        expect(out, #{ check: "clean", solids: 1, volume: [truth, 0.001] });
     } else {
         truth = 0.0;    // not derived
         expect(out, #{ check: "clean", solids: 1 });

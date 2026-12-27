@@ -61,7 +61,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, NurbsSite};
 use crate::faceface::{Coincidence, FaceFace, Lying, Section};
 use crate::film::{NetFilms, NetRead};
 use crate::geom::{Operands, Side, nurbs_at, surface_foot};
-use scx_ssi::analytic::Contact;
+use scx_ssi::analytic::{BallAtPlane, Contact, ball_at_plane};
 
 /// Units in the last place of a foot's coordinates that the offset between two feet may
 /// carry: each foot is a closed form of a few roundings at the coordinates' magnitude, and
@@ -2789,10 +2789,30 @@ fn lost_sliver(
             height: film + rounding,
         });
     }
+    // PF7694: a ball and a plane that touch at one point do so because their cap is proved thinner
+    // than the zone ([`scx_ssi::analytic::ball_at_plane`]): that proof, not the feet's rounding on
+    // top of it, says how deep the cap is.
+    let told = match (asked, face_a.surface(), face_b.surface()) {
+        (Asked::Point, Surface::Sphere(k), Surface::Plane(p))
+        | (Asked::Point, Surface::Plane(p), Surface::Sphere(k))
+            if !pair =>
+        {
+            match ball_at_plane(
+                k,
+                p,
+                ops.coincidence(face_a.accuracy(), face_b.accuracy()),
+                zone,
+            ) {
+                BallAtPlane::Touch { depth } if depth.is_positive() => Some(depth.hi),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
     Ok(match lost_as(s, toward) {
         Some(kind) => Reading::Lost {
             kind,
-            depth: s.abs() + rounding,
+            depth: told.unwrap_or_else(|| s.abs() + rounding),
             // The side of `a`'s surface `b`'s stands on here, where `b` standing on the other
             // side at the same distance loses no solid (one side of a crossing only).
             side: (!lost(-s, toward)).then(|| na * s.signum()),

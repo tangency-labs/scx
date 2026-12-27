@@ -462,8 +462,8 @@ fn cap(r: f64, h: f64) -> f64 {
 /// exact touch are two solids exactly, built as before; so is any selection but a union's.
 /// Two balls sunk exactly the zone into each other are a lens the zone deep, a true crossing
 /// (the 12-12 depth rule, PF6232: a lens is a touch only when proved under the zone): one
-/// solid through their exact crossing circle, the union's volume, no weld. The ball on the
-/// block at the zone stays welded (the plane-sphere depth test is its own row).
+/// solid through their exact crossing circle, the union's volume, no weld. So is the ball on the
+/// block (PF7694, D103); what else is asked of it at the zone is in `ball_at_the_zone.rs`.
 #[test]
 fn a_union_overlapping_under_the_resolution_at_a_point_is_welded_into_one_solid() {
     let doc = doc(1e-5);
@@ -496,8 +496,7 @@ fn a_union_overlapping_under_the_resolution_at_a_point_is_welded_into_one_solid(
                 let at = format!("{what} o {o} order {order}");
                 match run(x, y, BooleanOp::Union, doc) {
                     Ok(u) => {
-                        // Welded under the resolution and at it (PF2958: the pin welds a
-                        // ball sunk exactly the resolution into a block, one solid, valid).
+                        // Welded under the resolution, crossing at it.
                         let n = if o > 0.0 && o <= 1e-5 {
                             Some(1)
                         } else {
@@ -510,7 +509,7 @@ fn a_union_overlapping_under_the_resolution_at_a_point_is_welded_into_one_solid(
                                 solids(&u)
                             ));
                         }
-                        if n == Some(1) && o >= 1e-5 && what == "balls" {
+                        if n == Some(1) && o >= 1e-5 {
                             let (settings, mut scratch, stop) =
                                 (Settings::new(), Scratch::new(), Stop::new());
                             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);

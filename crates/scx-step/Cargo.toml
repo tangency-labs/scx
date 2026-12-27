@@ -16,11 +16,13 @@ publish.workspace = true
 # makes (74 §29). SP2b adds nurbs and nurbs-surface: a file's B-spline surface becomes a
 # `Surface::Nurbs` only through their `KnotVector`, `Net` and `NurbsSurface` (74 §38).
 # scx-bodyq gives the tight box the writer states of a part. scx-make makes the solids a file
-# gives by their construction (`BLOCK`, ..., issue 562), and scx-planar the regions some of them
-# are swept from; the writer's tests make their bodies with both too (SP3, 74 §64; SP5, 74 §67).
+# gives by their construction (`BLOCK`, ..., issue 562), scx-planar the regions some of them are
+# swept from, and scx-boolean does the operations of their trees (`BOOLEAN_RESULT`); the writer's
+# tests make their bodies with the first two too (SP3, 74 §64; SP5, 74 §67).
 [dependencies]
 scx-algo = { path = "../scx-algo" }
 scx-bodyq = { path = "../scx-bodyq" }
+scx-boolean = { path = "../scx-boolean" }
 scx-brep = { path = "../scx-brep" }
 scx-check = { path = "../scx-check" }
 scx-curve = { path = "../scx-curve" }
@@ -41,7 +43,6 @@ scx-surface = { path = "../scx-surface" }
 # hlr, so this is a dev-dependency edge only).
 [dev-dependencies]
 scx-hlr = { path = "../scx-hlr" }
-scx-boolean = { path = "../scx-boolean" }
 # A round written and read back (SolidCraft's #3212 test, PF3018), and rounds on bodies read
 # back (B17, B19).
 scx-blend = { path = "../scx-blend" }

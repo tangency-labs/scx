@@ -175,6 +175,16 @@ use crate::frames::Rotation;
 /// PF2848). A path that runs into itself refuses at [`LEAST`] or here.
 pub const MOST_PAIRS: usize = 1 << 15;
 
+/// How many pairs are tried between two asks of a caller that meters the walk
+/// ([`Stretches::clear_where_it_comes_back_on`]).
+pub const PAIRS_AT_ONCE: usize = 64;
+
+/// What a caller that does not meter it spends.
+#[allow(clippy::unnecessary_wraps)]
+const fn free(_: usize) -> Result<(), core::convert::Infallible> {
+    Ok(())
+}
+
 /// Parts finer than the reach over this are not cut again: a pair of them not proved apart
 /// is refused.
 pub const LEAST: f64 = 1024.0;
@@ -460,7 +470,8 @@ impl Stretches {
     ///
     /// [`Refusal::MeetsItself`] for two parts of the path not proved apart.
     pub fn clear_of_itself(&self, sections: &Sections, zone: f64) -> Result<(), Refusal> {
-        self.guard(sections, zone, None)
+        let Ok(clear) = self.guard(sections, zone, None, &mut free);
+        clear
     }
 
     /// [`Stretches::clear_of_itself`] for a section square to the path (PF4127, the square
@@ -479,19 +490,39 @@ impl Stretches {
         zone: f64,
         offsets: &[Vec3],
     ) -> Result<(), Refusal> {
-        self.guard(sections, zone, Some(offsets))
+        let Ok(clear) = self.guard(sections, zone, Some(offsets), &mut free);
+        clear
+    }
+
+    /// [`Stretches::clear_where_it_comes_back`] on a caller's budget or stop: `spend` is asked before
+    /// the stretches are laid out, with how many there are, and then before every [`PAIRS_AT_ONCE`]
+    /// pairs of parts of the path. Inside it is the verdict.
+    ///
+    /// # Errors
+    ///
+    /// What `spend` gives, which ends the walk: that is no verdict on the path.
+    pub fn clear_where_it_comes_back_on<E>(
+        &self,
+        sections: &Sections,
+        zone: f64,
+        offsets: &[Vec3],
+        spend: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Result<(), Refusal>, E> {
+        spend(self.list.len())?;
+        self.guard(sections, zone, Some(offsets), spend)
     }
 
     /// The guard (module docs); `square` the square plain sweep's reading
     /// ([`Stretches::clear_where_it_comes_back`]).
-    fn guard(
+    fn guard<E>(
         &self,
         sections: &Sections,
         zone: f64,
         square: Option<&[Vec3]>,
-    ) -> Result<(), Refusal> {
+        spend: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Result<(), Refusal>, E> {
         let Some(first) = self.list.first() else {
-            return Ok(());
+            return Ok(Ok(()));
         };
         // perf: the plane test and the bent window's reads cost an exact back-loop's refusal
         // 11.4K instructions over 1.24M (0.9%; PF2825, research 88)
@@ -562,7 +593,7 @@ impl Stretches {
                 (most, a * (1.0 - gamma(4)) - slack * (1.0 + gamma(4)))
             }),
         };
-        guard.settle()
+        guard.settle(spend)
     }
 
     /// The unit normal of the plane the whole path lies in (within rounding), where it does
@@ -1643,11 +1674,17 @@ impl Guard<'_> {
         }
     }
 
-    fn settle(&self) -> Result<(), Refusal> {
+    fn settle<E>(
+        &self,
+        spend: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Result<(), Refusal>, E> {
         let root = Part::Node(0);
         let mut stack: Vec<(Part, Part, bool)> = vec![(root, root, true)];
         let mut tried = 0_usize;
         while let Some((p, q, same)) = stack.pop() {
+            if tried.is_multiple_of(PAIRS_AT_ONCE) {
+                spend(PAIRS_AT_ONCE)?;
+            }
             tried += 1;
             let pr = self.read(&p);
             if same {
@@ -1658,10 +1695,10 @@ impl Guard<'_> {
                     continue;
                 }
                 if tried > MOST_PAIRS || pr.bbox.diameter() <= self.least {
-                    return Err(self.refuse(&pr, &pr));
+                    return Ok(Err(self.refuse(&pr, &pr)));
                 }
                 let Some((a, b)) = self.split(&p) else {
-                    return Err(self.refuse(&pr, &pr));
+                    return Ok(Err(self.refuse(&pr, &pr)));
                 };
                 stack.push((a, b, false));
                 stack.push((b, b, true));
@@ -1693,7 +1730,7 @@ impl Guard<'_> {
             }
             let (dp, dq) = (pr.bbox.diameter(), qr.bbox.diameter());
             if tried > MOST_PAIRS || (dp <= self.least && dq <= self.least) {
-                return Err(self.refuse(&pr, &qr));
+                return Ok(Err(self.refuse(&pr, &qr)));
             }
             // the larger part first
             let (Some((a, b)), larger) = (
@@ -1704,7 +1741,7 @@ impl Guard<'_> {
                 },
                 dp >= dq,
             ) else {
-                return Err(self.refuse(&pr, &qr));
+                return Ok(Err(self.refuse(&pr, &qr)));
             };
             if larger {
                 stack.push((b, q, false));
@@ -1714,6 +1751,6 @@ impl Guard<'_> {
                 stack.push((p, a, false));
             }
         }
-        Ok(())
+        Ok(Ok(()))
     }
 }

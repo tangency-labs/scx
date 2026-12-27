@@ -8,6 +8,7 @@ mod projection;
 mod report;
 pub use projection::{Projection, ProjectionGradient};
 mod support;
+mod threshold;
 use crate::kernel_error;
 use crate::{NativeSolid, finite, point};
 pub use cell::CellReport;
@@ -27,6 +28,7 @@ use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::ParamAxis;
+pub use threshold::Threshold;
 
 /// Boundary witness in the source's local frame. Ties select one member in
 /// kernel order and do not imply a unique closest point or normal.
@@ -44,6 +46,10 @@ pub struct Witness {
     /// its end is not searched, so the distance may be too large by the
     /// travel [`BrepSolid::metered_only`] admits, at most 1/1024 of the
     /// resolution zone.
+    /// The same limit holds for the roundings in a stored sphere's or
+    /// torus's axes where the round shape stands for the stored one. It
+    /// covers that exchange of frames alone, not the rounding of dot
+    /// products, of the inversion or of the trim classification.
     pub exact: bool,
 }
 
@@ -147,11 +153,13 @@ fn query_error(err: BodyqError) -> Error {
 // ray or circle. All local minima form one connected set of global
 // minima, including the circle-centre tie. If any survived in the
 // interior, this set would have crossed the searched boundary.
-fn round_support(surface: &scx_surface::Surface) -> bool {
+fn round_support(surface: &scx_surface::Surface, p: Point3, zone: f64) -> bool {
     use scx_surface::Surface;
     match surface {
         Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Cone(_) => true,
-        Surface::Torus(t) => t.major().mm() > t.minor().mm(),
+        // A stored skew or stretch can move the meridian minimum
+        // across the trim.
+        Surface::Torus(t) => support::torus_rim_only(t, p, zone),
         _ => false,
     }
 }
@@ -222,7 +230,7 @@ impl BrepSolid {
         // every box used for field bounds and candidate exclusion.
         let mut pad = 0.0_f64;
         let mut continued = Vec::new();
-        let limit = body.resolution().zone().mm() / 1024.;
+        let limit = support::admitted(body.resolution().zone().mm());
         for (pos, face) in body.faces().enumerate() {
             let travel = continuation(face).ok_or(Error::Unsupported)?;
             if travel > limit {
@@ -483,17 +491,16 @@ impl BrepSolid {
             let exterior = foot.side == Some(UvSide::Outside) && face.uses().next().is_some();
             if exterior
                 && *self.round_domains.get(pos).ok_or(Error::Defect)?
-                && round_support(face.surface())
+                && round_support(face.surface(), p, zone)
             {
                 continue;
             }
             if let Surface::Sphere(s) = face.surface() {
-                let gap = support::sphere(s, p);
                 // The trim edges have already been searched. If even
                 // the complete sphere has no closer point, no omitted
                 // interior extremum can improve the numerical witness.
-                if (gap.is_finite() && gap.mig() >= hit.distance.mm())
-                    || support::radial_edge(face, s, p, budget, stop)?
+                if support::sphere_beyond(s, p, hit.distance.mm(), zone)
+                    || support::radial_edge(face, s, p, zone, budget, stop)?
                 {
                     continue;
                 }
@@ -554,16 +561,46 @@ impl BrepSolid {
             {
                 continue;
             }
-            // Never use a face's own upper estimate to dismiss that face.
-            if hit.member == Entity::Face(id) {
+            // At a cone tip the longitude is arbitrary. The closed-form
+            // foot can land in the trim band even when the independently
+            // searched rim attained that same numerical minimum. Require
+            // the pole itself in both reads, on the admitted nappe.
+            if hit.member == Entity::Face(id)
+                && foot.side == Some(UvSide::Near)
+                && let Surface::Cone(c) = face.surface()
+                && *self.round_domains.get(pos).ok_or(Error::Defect)?
+                && foot.uv.y == c.pole().v
+                && foot.point == c.pole().point
+                && hit.point == foot.point
+                && hit.distance == foot.gap
+                && hit.distance.mm() > zone
+            {
+                for _ in face.uses() {
+                    scx_field::charge(budget, stop, 1)?;
+                }
+                if face.rim_accuracy().is_none() {
+                    continue;
+                }
+            }
+            // The winning face cannot exclude itself by a support gap.
+            // An exterior ring can still prove its own rim sufficient by
+            // independently excluding closer stationary points inside.
+            let own = hit.member == Entity::Face(id);
+            let ring = exterior
+                && matches!(face.surface(), Surface::Torus(t) if t.major().mm() > t.minor().mm());
+            if own && !ring {
                 return Ok(Some(id));
             }
             let gap = match face.surface() {
                 Surface::Plane(_) => {
                     support::plane(outward_plane(&self.body, id).map_err(query_error)?, p)
                 }
-                Surface::Cylinder(_) => {
-                    support::cylinder(cylinder_face(&self.body, id).map_err(query_error)?, p)
+                Surface::Cylinder(wall) => {
+                    let c = cylinder_face(&self.body, id).map_err(query_error)?;
+                    support::cylinder(c, wall.frame(), p)
+                }
+                Surface::Cone(c) if foot.side == Some(UvSide::Near) => {
+                    support::cone(c, p, budget, stop)?
                 }
                 Surface::Torus(t) if exterior || foot.side == Some(UvSide::Near) => {
                     support::torus(t, p, budget, stop)?
@@ -574,7 +611,21 @@ impl BrepSolid {
                 scx_field::charge(budget, stop, 1)?;
             }
             let rim = face.rim_accuracy();
-            if support::farther(gap, p, hit, zone, rim.map_or(0., |a| a.length().mm())) {
+            if !own && support::farther(gap, p, hit, zone, rim.map_or(0., |a| a.length().mm())) {
+                continue;
+            }
+            if ring
+                && let Some(upper) =
+                    support::upper(p, hit, zone, rim.map_or(0., |a| a.length().mm()))
+                && scx_bodyq::excludes_interior_minimum(
+                    face,
+                    p,
+                    Length::from_mm(upper),
+                    budget,
+                    stop,
+                )
+                .map_err(query_error)?
+            {
                 continue;
             }
             if foot.side == Some(UvSide::Near)

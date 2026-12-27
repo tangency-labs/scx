@@ -301,7 +301,7 @@ pt-2ff3a83ba23f9bbe#0 built - pin=built -
 pt-302f65e06b019e6a#0 built - pin=built -
 pt-305e5827d43a9395#0 built sampled pin=built owed=RailEnd
 pt-30712f1420cfd0f5#0 refused - pin=refused trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
-pt-30766d488d4148e4#0 refused - pin=refused geom_past_side_edge fits 1.4900000
+pt-30766d488d4148e4#0 built sampled pin=refused owed=InteriorStart
 pt-307b0bb0ff1d2656#0 built - pin=built -
 pt-30ba3ad7ff4c98d7#0 built - pin=built -
 pt-30cfa249b56129e0#0 built - pin=built - differs=1e-2
@@ -356,7 +356,7 @@ pt-3a661c823baaffa9#0 built - pin=built -
 pt-3a8ae7b49f94872d#0 built - pin=built -
 pt-3a9dc09824193e15#0 built - pin=built -
 pt-3aa82f31366e7344#0 built - pin=built -
-pt-3af10bc29d5fecdf#0 refused - pin=refused geom_past_side_edge fits 0.9900000
+pt-3af10bc29d5fecdf#0 built sampled pin=refused owed=InteriorStart
 pt-3af27fe0743d44cd#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 1.2 folds over itself along the edge (its touch circles move back), and scx does not build a round past that: a radius below 0.6728437632322312 fits)
 pt-3b00333edd228914#0 built - pin=built -
 pt-3b1aa87652e1a25e#0 built sampled pin=built owed=TraceMargin
@@ -431,7 +431,7 @@ pt-45445d632c949c75#0 built - pin=built -
 pt-454d5501bec4b46c#0 built - pin=built -
 pt-45c97695e8e55788#0 built sampled pin=built owed=EndBallGrown
 pt-45d7ffbb7fe661f8#0 built - pin=built -
-pt-4637a29d1934c95a#0 refused - pin=refused geom_past_side_edge fits 0.9900000
+pt-4637a29d1934c95a#0 built sampled pin=refused owed=InteriorStart
 pt-466b9acff5f7a653#0 built - pin=built -
 pt-469294293878925e#0 built - pin=built -
 pt-46e2fd249566ef94#0 refused - pin=refused blend_too_large
@@ -1060,7 +1060,7 @@ pt-9ef9bb24a6efd491#0 built - pin=refused -
 pt-9f34c9452d25e060#0 built - pin=built -
 pt-9f4e07c9a620eef7#0 built - pin=built -
 pt-9f50dac10e1934ff#0 built - pin=built -
-pt-9f5de007e06e2541#0 refused - pin=refused geom_past_side_edge fits 1.4900000
+pt-9f5de007e06e2541#0 built sampled pin=refused owed=InteriorStart
 pt-9f60eca667dc6717#0 built - pin=built -
 pt-9f8201170a93152f#0 built - pin=built -
 pt-9f87a724eced165e#0 built - pin=built -

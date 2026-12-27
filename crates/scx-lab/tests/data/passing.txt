@@ -1,5 +1,3 @@
-doubt acid_4_bored_cube final
-doubt acid_4_bored_cube pair
 doubt angled_corner_block top_round_with_cut_nurbs
 doubt concave_square_loft design
 doubt concave_square_loft design_nurbs
@@ -53,6 +51,8 @@ scx acid_2_spline_tray round_bosses_draft_vented
 scx acid_3_padded_block drilled_shell
 scx acid_3_padded_block drilled_shell_part
 scx acid_3_padded_block slot_shell
+scx acid_4_bored_cube final
+scx acid_4_bored_cube pair
 scx angled_corner_block cut_chamfer_6_rim_round_1_nurbs
 scx angled_corner_block rim_chamfer_0_25
 scx angled_corner_block rim_chamfer_0_25_nurbs
@@ -652,8 +652,6 @@ scx wedge_dimple_notch curves_chamfer_nurbs
 scx wedge_dimple_notch curves_round_nurbs
 scx wedge_dimple_notch wide_chamfer_1_5
 scx wedge_dimple_notch wide_chamfer_2
-undecided acid_4_bored_cube final
-undecided acid_4_bored_cube pair
 undecided box_sphere_cap ball_14_chamfer_0_1_nurbs
 undecided concave_square_loft rims
 undecided concave_square_loft rims_nurbs

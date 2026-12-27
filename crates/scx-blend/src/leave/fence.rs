@@ -16,6 +16,7 @@
 //! | plane | circle in the plane | the cylinder through the circle, about the plane's normal |
 //! | cylinder | circle about its axis (row PF5769) | the plane square to the axis through it |
 //! | cone | circle about its axis (row PF1290) | the plane square to the axis through it |
+//! | sphere | any circle on it | the circle's own plane |
 //! | torus | circle about its axis | the cylinder through the circle about the axis, or the plane square to the axis through it: whichever the torus's normal there is nearer square to |
 //! | NURBS extrusion | a ruling (line along the sweep, or a straight spline: row PF2410) | the plane through the line holding the support's normal along it ([`ruling_normal`]) |
 //! | plane | spline in the plane | the spline swept along the plane's normal, a NURBS surface ([`swept`], row PF2631) |
@@ -40,7 +41,9 @@
 //! (a round's rim along a plane it is tangent to, #24995's notch through a rounded rim) has the
 //! coaxial cylinder or plane through it for its fence, where the caller reads seams: each
 //! meets the torus in that circle and at most one other about the axis, which step 4 passes
-//! over as off the edge's span. A NURBS support whose net is an extrusion, a lofted wall
+//! over as off the edge's span. A sphere support's circle (a dome's rim on the wall it runs on
+//! into) has its own plane for its fence, which meets the sphere in that circle alone. A NURBS
+//! support whose net is an extrusion, a lofted wall
 //! between two equal sections ([`scx_nurbs_surface::NurbsSurface::extrusion_within`] the
 //! edge's accuracy: a loft's rational
 //! net carries rounding that the exact test refuses) has one normal all along each of its
@@ -72,7 +75,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::NurbsSurface;
 use scx_ssi::general::Implicit;
-use scx_surface::{Cone, Cylinder, Plane, Surface, Torus};
+use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 use super::Candidate;
 use crate::TraceError;
@@ -96,6 +99,9 @@ pub(super) fn fence(
     }
     if let Surface::Torus(t) = support {
         return seams.then(|| parallel_fence(t, c)).flatten();
+    }
+    if let Surface::Sphere(k) = support {
+        return seams.then(|| circle_fence(k, c)).flatten();
     }
     if let Surface::Cone(k) = support {
         return seams.then(|| cone_fence(k, c)).flatten();
@@ -204,6 +210,22 @@ pub(super) fn flat(s: &Surface, tol: f64) -> Option<Implicit> {
     let form = Implicit::planar(s, &net.domain())?;
     let (_, _, within) = form.plane()?;
     (within <= tol).then_some(form)
+}
+
+/// The fence of a sphere support's circle: the circle's plane, which cuts the sphere in it and
+/// nowhere else, at the angle whose sine is the circle's radius over the sphere's. A circle off
+/// the sphere has none.
+fn circle_fence(s: &Sphere, c: &Candidate<'_>) -> Option<Implicit> {
+    let Curve::Circle(k) = c.curve else {
+        return None;
+    };
+    let f = k.frame();
+    let w = f.origin() - s.frame().origin();
+    let h = w.dot(f.z().as_vec());
+    let on = (w - f.z().as_vec() * h).length() <= c.accuracy
+        && (scx_num::fmath::hypot(k.radius().mm(), h) - s.radius().mm()).abs() <= c.accuracy;
+    on.then(|| Implicit::of(&Surface::Plane(Plane::new(*f))))
+        .flatten()
 }
 
 /// The fence of a torus support's circle about the torus's own axis (a parallel): the
@@ -617,5 +639,51 @@ mod tests {
             };
             assert!(cone_fence(&k, &c).is_none(), "{sense:?}");
         }
+    }
+
+    /// A sphere's circle has its own plane, whatever its size and place: a great circle, one in
+    /// between, a small one near a pole. One moved off the sphere by more than the edge's
+    /// accuracy, along its axis, across it or in radius, has none, nor is one given where the
+    /// caller does not read seams.
+    #[test]
+    fn a_circle_on_a_sphere_has_its_own_plane_and_one_off_it_none() {
+        use scx_curve::Circle;
+        use scx_num::units::Length;
+        let (big, tol) = (20.0, 1e-5);
+        let at = Point3::new(3.0, -2.0, 7.0);
+        let ball = Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let ball =
+            Surface::Sphere(Sphere::new(ball, Length::from_mm(big), Sense::Forward).unwrap());
+        // the circles' axis leans to the ball's own
+        let axis = Vec3::new(2.0, -1.0, 2.0) / 3.0;
+        let across = Vec3::new(1.0, 2.0, 0.0) / 5f64.sqrt();
+        // the fence of the circle at height h along the axis, moved by `off` and grown by `more`
+        let of = |h: f64, off: Vec3, more: f64, seams: bool| {
+            let f = Frame::new(at + axis * h + off, axis, across).unwrap();
+            let r = (big * big - h * h).sqrt() + more;
+            let curve = Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap());
+            let c = Candidate {
+                edge: EdgeId::from_raw(0),
+                onto: FaceId::from_raw(1),
+                across: Across::Seam,
+                curve: &curve,
+                interval: [0.0, 1.0],
+                accuracy: tol,
+                ends: [0.0, 1.0].map(|t| (VertexId::from_raw(0), curve.point(t))),
+            };
+            fence(&ball, &c, seams, None)
+        };
+        let none = Vec3::new(0.0, 0.0, 0.0);
+        for h in [0.0, 5.0, -12.0, 19.9, -19.999_999] {
+            let form = of(h, none, 0.0, true).unwrap();
+            let (o, n, _) = form.plane().unwrap();
+            assert!(n.cross(axis).length() < 1e-14, "{h}: {n:?}");
+            assert!(((o - at).dot(axis) - h).abs() < 1e-13, "{h}: {o:?}");
+            assert!(of(h, none, 0.0, false).is_none(), "{h}");
+            assert!(of(h, across * (2.0 * tol), 0.0, true).is_none(), "{h}");
+        }
+        assert!(of(12.0, axis * (2.0 * tol), 0.0, true).is_none());
+        assert!(of(5.0, none, 2.0 * tol, true).is_none());
+        assert!(of(12.0, axis * (0.5 * tol), 0.0, true).is_some());
     }
 }

@@ -466,7 +466,16 @@ pub(crate) fn blend_merged(
         done,
         made,
         corners,
-    } = cx.metered(budget, |cx| blend_placed(&on.body, &on.asks, opts, cx))?;
+        ends: _,
+    } = cx.metered(budget, |cx| {
+        blend_placed(
+            &on.body,
+            &on.asks,
+            opts,
+            crate::plan::Earlier::default(),
+            cx,
+        )
+    })?;
     let report = reported(&done.body, budget.used());
     let corners = crate::made_corner::traced(corners, &on.changes);
     let changes = on.changes.then(done.changes, &done.body, |o| o);

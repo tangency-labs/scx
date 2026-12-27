@@ -646,6 +646,22 @@ pub fn identical<O: SolutionObject>(
 /// [equals](Solution::is_equal) one held, which then keeps the smaller absolute value and
 /// both contacts merged (`SmSolutionArray::AddSortedSolution`). The index it went to, or
 /// `None` for a duplicate.
+///
+/// `new` goes before the first held solution that `key` puts after it. The list is not always
+/// fully in order:
+///
+/// - [`SortKey::BySolutionValue`] and [`SortKey::ByFirstParameter`] compare the numbers as they
+///   are. The other keys take two numbers as equal when they differ by less than about
+///   `(1 + |held|) * 1e-6`, and then compare the next parameter. With three numbers, the first can
+///   equal the second and the second can equal the third, but the first can be less than the
+///   third. Solutions with such near numbers have an order that depends on the order in which
+///   they are added. At the edge of the band itself the keys differ:
+///   [`SortKey::ByFirstTwoParameters`] does not take the two as equal there, the others do.
+/// - A duplicate that replaces a held solution keeps the place of the held one, although its
+///   value can be a little different.
+///
+/// The pin's band is `(1 + held) * 1e-6`, negative for a number below -1, so that equal numbers do
+/// not tie there (docs/12 `solution-order-band-below-minus-one`).
 pub fn add_sorted<O: SolutionObject>(
     solutions: &mut Vec<Solution<O>>,
     new: &Solution<O>,
@@ -672,7 +688,7 @@ pub fn add_sorted<O: SolutionObject>(
                 .zip(&new.start.params)
                 .take(old.variables)
             {
-                let scale = (1.0 + o) * EFF_ZERO_SQRT;
+                let scale = (1.0 + o.abs()) * EFF_ZERO_SQRT;
                 if o > n + scale {
                     return true;
                 } else if o < n - scale {
@@ -686,12 +702,12 @@ pub fn add_sorted<O: SolutionObject>(
             SortKey::ByFirstParameter => old.start.param(0) > new.start.param(0),
             SortKey::ByFirstTwoParameters => {
                 let (o0, n0) = (old.start.param(0), new.start.param(0));
-                let scale = (1.0 + o0) * EFF_ZERO_SQRT;
+                let scale = (1.0 + o0.abs()) * EFF_ZERO_SQRT;
                 o0 > n0 + scale
                     || ((o0 - n0).abs() < scale && old.start.param(1) > new.start.param(1))
             }
             SortKey::ByValueWithParameter => {
-                let scale = (1.0 + old_v) * EFF_ZERO_SQRT;
+                let scale = (1.0 + old_v.abs()) * EFF_ZERO_SQRT;
                 if (old_v - new_v).abs() > scale {
                     by_value(old_v, new_v)
                 } else {
@@ -814,5 +830,48 @@ mod tests {
         );
         let firsts: Vec<f64> = v.iter().map(|s| s.start().param(0)).collect();
         assert_eq!(firsts, [0.1, 0.5, 0.9]);
+    }
+
+    /// What the doc of [`add_sorted`] says about numbers that are nearly equal: the first
+    /// parameters of `a` and `b` tie, and so do those of `b` and `c`, but not those of `a` and
+    /// `c`. The order then depends on which solution comes first.
+    #[test]
+    fn the_order_of_near_ties_depends_on_the_order_added() {
+        let [a, b, c] = [[0.0, 3.0], [0.8e-6, 2.0], [1.6e-6, 1.0]];
+        for key in [SortKey::ByFirstTwoParameters, SortKey::ByAllParameters] {
+            let sorted = |items: [[f64; 2]; 3]| {
+                let mut v: Vec<Solution<Obj>> = Vec::new();
+                for params in items {
+                    add_sorted(&mut v, &Solution::point(0.0, params), key).unwrap();
+                }
+                v.iter()
+                    .map(|s| [s.start().param(0), s.start().param(1)])
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(sorted([a, b, c]), [c, b, a], "{key:?}");
+            assert_eq!(sorted([a, c, b]), [b, a, c], "{key:?}");
+        }
+    }
+
+    /// Equal numbers tie whatever their sign, so the next parameter decides the order, not the
+    /// order added. Below -1 the pin's band is negative: the one added last went first.
+    #[test]
+    fn equal_numbers_below_minus_one_tie() {
+        for at in [-1e3, -2.0, -1.0, -0.5, 0.0, 2.0] {
+            for key in [
+                SortKey::ByFirstTwoParameters,
+                SortKey::ByAllParameters,
+                SortKey::ByValueWithParameter,
+            ] {
+                for added in [[1.0, 2.0, 3.0], [3.0, 2.0, 1.0], [2.0, 3.0, 1.0]] {
+                    let mut v: Vec<Solution<Obj>> = Vec::new();
+                    for next in added {
+                        add_sorted(&mut v, &Solution::point(at, [at, next]), key).unwrap();
+                    }
+                    let got: Vec<f64> = v.iter().map(|s| s.start().param(1)).collect();
+                    assert_eq!(got, [1.0, 2.0, 3.0], "{at} {key:?} {added:?}");
+                }
+            }
+        }
     }
 }

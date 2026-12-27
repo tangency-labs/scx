@@ -208,6 +208,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -2657,6 +2658,94 @@ fn feet_on(fs: &Surface, fe: &Extent2d) -> Option<(Surface, f64)> {
     Some((Surface::Nurbs(Arc::new(part)), off))
 }
 
+/// The extent `fe` of the field side `fs`, no longer than one period along each axis a net closes
+/// on itself: from its low end where it is longer (row PF10451). Every place of the net then has
+/// one parameter in it, so two feet beside each other jump by a period at its two ends alone, where
+/// a run is cut ([`seam_cut`]). Of a longer extent, two copies of one place are both in it, and
+/// which one a foot is given turned over somewhere inside. An extent longer by rounding is a turn.
+fn one_turn(fs: &Surface, fe: &Extent2d) -> Extent2d {
+    let Surface::Nurbs(n) = fs else {
+        return *fe;
+    };
+    let end = |axis, lo: f64, hi: f64| match n.period(axis) {
+        Some(p) if hi - lo > p + gamma(4) * p.max(lo.abs()).max(hi.abs()) => lo + p,
+        _ => hi,
+    };
+    let (u, v) = (
+        end(ParamAxis::U, fe.x_min(), fe.x_max()),
+        end(ParamAxis::V, fe.y_min(), fe.y_max()),
+    );
+    Extent2d::from_bounds(fe.x_min(), fe.y_min(), u, v).unwrap_or(*fe)
+}
+
+/// A foot on a net, on the copy of it an extent lies on ([`on_copy`]).
+struct Copied {
+    /// The parameter as it is stored: the foot's, moved by whole periods and rounded.
+    at: Point2,
+    /// Whether it was moved: then `at` names another point than the foot was measured at.
+    moved: bool,
+    /// Whether it is in the extent.
+    inside: bool,
+}
+
+/// The foot `at` of a point on the net `fs`, on the copy of a closed net that lies in the extent
+/// `fe`, a turn long at most ([`one_turn`]), else the copy nearest it. The search of a net's foot
+/// answers on the net's own copy, the one its knots are written on, and a face may lie on another,
+/// or over the cut between two (row PF10451: a spindle's half over `u` in -1..0 has every foot in
+/// 0..1, so each crossing of it was read as past its side and left out with nothing said). A foot
+/// in the extent and one on a surface that is no closed net stay as they are, bit for bit.
+///
+/// Which side of the extent's ends the moved foot is on is told exactly, before the sum is rounded.
+/// `None` where the stored parameter is on another side of an end than that: there it does not say
+/// whether the foot is in the extent.
+fn on_copy(fs: &Surface, fe: &Extent2d, at: Point2) -> Option<Copied> {
+    let own = |inside| Copied {
+        at,
+        moved: false,
+        inside,
+    };
+    let (true, Surface::Nurbs(n)) = (at.x.is_finite() && at.y.is_finite(), fs) else {
+        return Some(own(fe.contains_point(at, 0.0)));
+    };
+    // The parameter, whether it is moved and whether it is within the ends.
+    let moved = |axis, t: f64, lo: f64, hi: f64| -> Option<(f64, bool, bool)> {
+        let within = |x: f64| lo <= x && x <= hi;
+        let (Some(p), false) = (n.period(axis), within(t)) else {
+            return Some((t, false, within(t)));
+        };
+        // The side of the two ends `t` is on `k` periods over: below, in, above.
+        let side = |k: f64| {
+            let x = Expansion::of(k)
+                .mul(&Expansion::of(p))
+                .add(&Expansion::of(t));
+            let past = |end: f64| x.sub(&Expansion::of(end)).sign();
+            if past(lo) < 0 {
+                -1
+            } else {
+                i32::from(past(hi) > 0)
+            }
+        };
+        let near = ((lerp(lo, hi, 0.5) - t) / p).round();
+        let k = [near, near - 1.0, near + 1.0]
+            .into_iter()
+            .find(|k| side(*k) == 0)
+            .unwrap_or(near);
+        if k == 0.0 {
+            return Some((t, false, false));
+        }
+        let x = t + k * p;
+        let stored = if x < lo { -1 } else { i32::from(x > hi) };
+        (stored == side(k)).then_some((x, true, stored == 0))
+    };
+    let (u, over_u, in_u) = moved(ParamAxis::U, at.x, fe.x_min(), fe.x_max())?;
+    let (v, over_v, in_v) = moved(ParamAxis::V, at.y, fe.y_min(), fe.y_max())?;
+    Some(Copied {
+        at: Point2::new(u, v),
+        moved: over_u || over_v,
+        inside: in_u && in_v,
+    })
+}
+
 /// How near the field side a point is taken as its own foot there ([`Out::foot_beside`]), over the bar.
 const BESIDE: f64 = 1.0 / 64.0;
 
@@ -2704,11 +2793,14 @@ impl Out<'_> {
         let Some(at) = self.fs.point_near(p, from, budget, stop)? else {
             return Ok(None);
         };
+        let Some(Copied { at, inside, .. }) = on_copy(self.fs, self.fe, at) else {
+            return Ok(None);
+        };
+        // Measured at the parameter as it is stored, on whichever copy.
         let near = |q: Point2, d: f64| (self.fs.point(q) - p).length() <= d;
         if !near(at, BESIDE * self.bar) {
             return Ok(None);
         }
-        let inside = self.fe.contains_point(at, 0.0);
         Ok((inside || !near(self.fe.clamp_point(at), self.bar)).then_some((at, inside)))
     }
 
@@ -2776,6 +2868,37 @@ impl Out<'_> {
                 .map_err(refused)?;
             (inv, None)
         };
+        // How far the point is at least from the field side, by the search that found the foot: a
+        // bound of the point's own, whichever copy its foot is named on (row PF10451).
+        let apart = gap.map_or(0.0, |gap| {
+            let off = inv.foot().distance;
+            // The foot and its distance are evaluated, each to the rounding of the size.
+            below(off - up(gap + self.cut + gamma(64) * p.max_dimension()))
+        });
+        // A net's foot comes on the net's own copy, the face may lie on another (row PF10451). A
+        // moved foot is the point at its stored parameter, as far off as that is: far out, the sum's
+        // rounding is a step on the surface.
+        let inv = match inv {
+            Inversion::Outside(f) => {
+                let c = on_copy(self.fs, self.fe, f.at).ok_or_else(|| unresolved_at(p, 0.0))?;
+                let f = if c.moved {
+                    let point = self.fs.point(c.at);
+                    Foot {
+                        at: c.at,
+                        point,
+                        distance: (point - p).length(),
+                    }
+                } else {
+                    f
+                };
+                if c.inside {
+                    Inversion::Inside(f)
+                } else {
+                    Inversion::Outside(f)
+                }
+            }
+            inside @ Inversion::Inside(_) => inside,
+        };
         // A cone's implicit form has the other nappe too. The foot of a point there is the
         // apex, which the cone's extent may end at, so it reads as inside; it is not on the
         // surface (#24728).
@@ -2828,10 +2951,7 @@ impl Out<'_> {
             } else {
                 foot.distance
             },
-            // The foot and its distance are evaluated, each to the rounding of the size.
-            apart: gap.map_or(0.0, |gap| {
-                below(foot.distance - up(gap + self.cut + gamma(64) * p.max_dimension()))
-            }),
+            apart,
         })
     }
 
@@ -3171,7 +3291,13 @@ fn past_end(fs: &Surface, p: Point3, q: Point2, foot: Point3) -> u8 {
     ];
     let mut past = 0;
     for (bit, (on, axis, out)) in sides.into_iter().enumerate() {
-        if !on {
+        // A closed net runs on over its cut.
+        let around = if axis == 0 {
+            ParamAxis::U
+        } else {
+            ParamAxis::V
+        };
+        if !on || n.period(around).is_some() {
             continue;
         }
         // The one-sided partial from inside the domain.
@@ -8206,6 +8332,7 @@ pub(super) fn traced(
     } else {
         (sb, sa, eb, ea)
     };
+    let fe = &one_turn(fs, fe);
     let tol = found.tolerance();
     let bar = bar.min(tol);
     // On a difference form the arcs say which seams, rims and nodes a branch runs between, and

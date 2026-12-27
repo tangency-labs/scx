@@ -279,6 +279,27 @@ fn twin_nearer(a: &Support, b: &Support, fa: f64, ra: f64) -> bool {
     past > -unclear
 }
 
+/// Whether the chamfer of `distance` along the first face, at `angle` to it, is the one pair of
+/// offsets its feet on the faces' curves have: there is one, it belongs to no feet nearer the edge
+/// ([`twin_nearer`]), and the straight section it is read back on holds the angle.
+pub(crate) fn offsets_hold_angle(wedge: f64, kappa: [f64; 2], distance: f64, angle: f64) -> bool {
+    angle + wedge < core::f64::consts::PI
+        && angle_twinned(wedge, kappa, distance, angle) == Some(false)
+}
+
+/// Whether the offsets of that chamfer belong to feet nearer the edge too; `None` where it has none.
+fn angle_twinned(wedge: f64, kappa: [f64; 2], distance: f64, angle: f64) -> Option<bool> {
+    let asked = Asked::DistanceAngle { distance, angle };
+    let Section::Fits {
+        offsets: [ra, _], ..
+    } = offsets(wedge, kappa, asked)
+    else {
+        return None;
+    };
+    let [a, b] = supports(wedge, kappa);
+    Some(twin_nearer(&a, &b, distance, ra))
+}
+
 /// The arc length along `b` where the ray from `from` along the unit `dir` meets it first.
 fn ray_meets(b: &Support, from: Vec2, dir: Vec2) -> Option<f64> {
     let k = b.kappa;
@@ -601,8 +622,11 @@ fn blocked_by(wedge: f64, kappa: [f64; 2], asked: Asked) -> Option<usize> {
             }
         }
         Asked::DistanceAngle { distance, angle } => {
-            let meets = |fa| ray_meets(b, a.point(fa), a.leaving(fa, angle)).is_some();
-            if a.arc_at(distance).is_some_and(meets) {
+            let Some(fa) = a.arc_at(distance) else {
+                // no foot on the first face, so no line that the other one could be in the way of
+                return bends_away(a).then_some(0);
+            };
+            if ray_meets(b, a.point(fa), a.leaving(fa, angle)).is_some() {
                 None
             } else if bends_away(b) {
                 Some(1)
@@ -1263,7 +1287,7 @@ type Bends = ([Vec3; 2], [f64; 2]);
 ///
 /// [`TraceError::NotTwoFaces`] where a face is missing, [`TraceError::NoFoot`] where its
 /// curvature does not read.
-fn bends_at(body: &Brep, e: EdgeId, r: &Reading) -> Result<Option<Bends>, TraceError> {
+pub(crate) fn bends_at(body: &Brep, e: EdgeId, r: &Reading) -> Result<Option<Bends>, TraceError> {
     let [b0, b1] = r.into;
     let towards = [unit(b1 - b0 * b0.dot(b1)), unit(b0 - b1 * b1.dot(b0))];
     let [Some(m0), Some(m1)] = towards else {
@@ -2468,6 +2492,23 @@ mod tests {
             landing(wedge, kappa, Asked::Distances([2.0, 2.0]), [2.0, 2.0]),
             None
         );
+    }
+
+    /// A distance past half the first face's circle has no foot on that face, so no line leaves
+    /// it: the first face is what is in the way where it bends away, and never the other one.
+    #[test]
+    fn a_distance_too_long_for_its_own_face_is_not_the_other_face_s_fault() {
+        let asked = |distance| Asked::DistanceAngle {
+            distance,
+            angle: 0.25 * PI,
+        };
+        for other in [-0.01, 0.0, 0.01] {
+            let blocked = |own, d| blocked_by(0.5 * PI, [own, other], asked(d));
+            assert_eq!(blocked(-1.0, 4.0), Some(0), "{other}");
+            assert_eq!(blocked(1.0, 4.0), None, "{other}");
+        }
+        // with a foot, a line that misses a face bending away is that face's
+        assert_eq!(blocked_by(0.5 * PI, [0.0, -1.0], asked(4.0)), Some(1));
     }
 
     /// Row `PF3040`: SolidCraft's sphere-ended pin (a cylinder of radius 2 meeting a sphere of

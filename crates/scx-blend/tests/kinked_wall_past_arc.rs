@@ -56,7 +56,7 @@ use scx_surface::blend::{Fullness, Section, SmoothOrder};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 /// The arc's radius the pin's answers are for.
-const RC: f64 = 10.0;
+pub(crate) const RC: f64 = 10.0;
 /// The plate's height.
 const TOP: f64 = 2.0;
 
@@ -81,7 +81,7 @@ fn frames() -> [Frame; 2] {
 
 /// The plate in `f`, its arc of radius `rc` about `(20, 10 + rc)` and its wall past `J1`
 /// kinked by `eps`.
-fn plate(f: &Frame, rc: f64, eps: f64) -> Brep {
+pub(crate) fn plate(f: &Frame, rc: f64, eps: f64) -> Brep {
     let doc = Document::default();
     let y1 = 10.0 + 20.0 * fmath::tan(eps);
     let x2 = 20.0 - rc;
@@ -106,7 +106,7 @@ fn plate(f: &Frame, rc: f64, eps: f64) -> Brep {
 }
 
 /// The arc's top edge, the plate in `f` with the arc of radius `rc`.
-fn arc_top(b: &Brep, f: &Frame, rc: f64) -> EdgeId {
+pub(crate) fn arc_top(b: &Brep, f: &Frame, rc: f64) -> EdgeId {
     let h = rc * core::f64::consts::FRAC_1_SQRT_2;
     let at = f.to_world(Point3::new(20.0 - h, 10.0 + rc - h, TOP));
     let gap = |e: &scx_brep::Edge<'_>| {

@@ -141,6 +141,7 @@ pub(crate) fn join(split: &Split, blended: Blended) -> Blended {
         done,
         mut made,
         corners,
+        ends: _,
     } = blended;
     let corners = crate::made_corner::traced(corners, &split.changes);
     let changes = split.changes.clone().then(done.changes, &done.body, |o| o);

@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 
 use scx_step::UseFault;
-use scx_step::validation::{Answer, Kind, On, Outcome, Report, Unchecked, Value, Why};
+use scx_step::validation::{Answer, Kind, On, Outcome, PartItem, Report, Unchecked, Value, Why};
 use scx_step::write::{Body, Child, Part, WriteOptions};
 
 mod validation_files;
@@ -198,6 +198,55 @@ fn a_part_that_lacks_the_solid_of_a_tree_has_its_values_unchecked() {
     assert_eq!(got, [Outcome::Matches]);
     let got = of_part(&lacking(&of("6000."), tree), [Kind::Volume]);
     assert!(matches!(got, [Outcome::Differs { .. }]), "{got:?}");
+}
+
+/// So does one that a mapped item copies into the part, for a caller that lists the copies among the
+/// part's bodies, as [`PartBodies::items`] asks: here a tree with an operation that is skipped for
+/// one operand, and the same with one that is read, a block of 10 less a corner of 5.
+#[test]
+fn a_part_that_lacks_a_mapped_copy_of_a_tree_has_its_values_unchecked() {
+    let of = |operand: &str, stated: &str| {
+        let text = one(false).replacen("VOLUME_MEASURE(6000.", stated, 1);
+        assert!(text.contains(stated));
+        let context = id(&text, "GEOMETRIC_REPRESENTATION_CONTEXT");
+        let tree = format!(
+            "{}#9040=SHAPE_REPRESENTATION('',(#9041),#{context});\n#9041=CSG_SOLID('',#9042);\n\
+             #9042=BOOLEAN_RESULT('',.DIFFERENCE.,#9043,#9044);\n\
+             #9043=BLOCK('',#9010,10.,10.,10.);\n#9044={operand};\n",
+            mapped(9040, 9010)
+        );
+        let mut read = open(&lacking(&text, &tree));
+        let (built, tree) = (&read.import.built, &read.import.read.products);
+        let copies = tree.placed.iter().filter(|p| !p.mapped_by.is_empty());
+        let mut there = 0;
+        for p in copies {
+            let body = built.iter().position(|b| b.entity == p.body);
+            let item = p.body;
+            read.parts[p.instance].items.push(PartItem { item, body });
+            there += 1;
+        }
+        assert_eq!(there, 1);
+        let skipped: Vec<_> = read.import.read.skipped.iter().map(|s| s.entity).collect();
+        let part = On::Part(id(&text, "=PRODUCT_DEFINITION("));
+        (skipped, outcome(&read.compare(), part, Kind::Volume))
+    };
+    let not_there = not(Why::Bodies {
+        why: Unchecked::NotImported,
+        item: 9041,
+    });
+    // The volume of the block that is there, and that of both.
+    let (own, both) = ("VOLUME_MEASURE(6000.", "VOLUME_MEASURE(6875.");
+    for stated in [own, both] {
+        let got = of("ELLIPSOID('',#9010,1.,2.,3.)", stated);
+        assert_eq!(got, (vec![9041], not_there), "{stated}");
+    }
+    let corner = "BLOCK('',#9010,5.,5.,5.)";
+    assert_eq!(of(corner, both), (vec![], Outcome::Matches));
+    let (skipped, got) = of(corner, own);
+    assert!(
+        skipped.is_empty() && matches!(got, Outcome::Differs { .. }),
+        "{got:?}"
+    );
 }
 
 /// An item the file does not have may have been anything. A value that is that of the bodies read

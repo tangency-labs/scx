@@ -3837,6 +3837,7 @@ pub(crate) fn blend_into_walls(
         done,
         made,
         corners,
+        ends: _,
     }) = into_walls(&flat, asks, opts, route, at_end, cx)?
     else {
         return Ok(None);
@@ -4488,7 +4489,13 @@ fn all_into_walls(
     ) else {
         return Ok(None);
     };
-    let blended = crate::insert::blend_seams(&without, &moved, &moved_opts, cx);
+    let blended = crate::insert::blend_seams(
+        &without,
+        &moved,
+        &moved_opts,
+        crate::plan::Earlier::default(),
+        cx,
+    );
     #[cfg(test)]
     let blended = tests::injected(blended, cx.stop);
     let blended = match blended {

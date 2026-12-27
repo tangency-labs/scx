@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Exact support recognition for a limited family of validated closed solids.
 //! No fitting, angular thresholds or inference from tessellation.
+use super::support::gram_bounds;
 use super::{Aabb, Brep, Error, Interval, NativeSolid, Vec3, cylinder_face, outward_plane};
 use crate::Cylinder;
 use scx_field::{BoxField, Field, Sphere};
@@ -62,17 +63,7 @@ impl Skew {
         if axes.iter().all(|&a| axis(a).is_some()) {
             return Some(Self::NONE);
         }
-        let [x, y, z] = axes.map(|a| a.map(Ivl::from));
-        let dot = |[a, b, c]: [Ivl; 3], [u, v, w]: [Ivl; 3]| {
-            a.mul_ulp(u).add_ulp(b.mul_ulp(v)).add_ulp(c.mul_ulp(w))
-        };
-        let disc = |r, s, t| {
-            let reach = Ivl::from(dot(r, s).mag())
-                .add_ulp(Ivl::from(dot(r, t).mag()))
-                .hi;
-            dot(r, r).add_ulp(Ivl::new(-reach, reach))
-        };
-        let g = disc(x, y, z).hull(disc(y, x, z)).hull(disc(z, x, y));
+        let g = gram_bounds(axes.map(|a| a.map(Ivl::from)));
         if !g.is_finite() || !g.is_positive() {
             return None;
         }

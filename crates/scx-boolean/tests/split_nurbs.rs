@@ -573,3 +573,59 @@ fn block_at(corner: [f64; 3], size: [f64; 3]) -> Brep {
         .unwrap()
         .body
 }
+
+/// A net the cut takes whole leaves its debt on what the cut worked on, not on the sheet it never
+/// reached (row `PF9998`): with one tool, and with the net gone at the first of two.
+#[test]
+fn a_net_cut_away_leaves_no_debt_on_a_sheet_beside() {
+    use scx_boolean::{BooleanOp, Faces, Membership, Rule, boolean, merge};
+    use scx_brep::Entity;
+    use scx_num::{Owed, Proofs};
+    let doc = Document::default();
+    let up = |x: f64, y: f64| plane_sheet([x, y, 1.0], [0.0, 0.0, 1.0], 10.0);
+    let (far, net, cut) = (
+        up(-100.0, 0.0),
+        sampled_offset_sheet(false),
+        up(120.0, 50.0),
+    );
+    let part = scx_brep::compound(&[&far, &net, &cut], &doc).unwrap().0;
+    let one = block_at([-5.0; 3], [125.0, 110.0, 10.0]);
+    let first = block_at([-5.0; 3], [110.0, 110.0, 10.0]);
+    let second = block_at([108.0, -5.0, -5.0], [12.0, 110.0, 10.0]);
+    for proofs in [Proofs::Defer, Proofs::Sample] {
+        let whole = under(proofs, |cx| boolean(&part, &one, BooleanOp::Subtract, cx)).unwrap();
+        let steps = under(proofs, |cx| {
+            // the sheets are what stands in no tool, seen from both sides
+            let none =
+                |p: Membership, q: Membership| (p, q) == (Membership::NONE, Membership::NONE);
+            let rule = Rule {
+                solid: &|_| false,
+                faces: Faces::Where(&none),
+            };
+            merge(&[&part, &first, &second], cx)?.select(&rule, cx)
+        })
+        .unwrap();
+        for (how, body) in [("one", &whole.body), ("two", &steps.body)] {
+            assert_eq!(body.faces().len(), 2, "{how} {proofs:?}");
+            let on: Vec<Entity> = (scx_brep::op::deferred(body).into_iter())
+                .filter_map(|(at, o)| (o == Owed::OffsetFit).then_some(at))
+                .collect();
+            assert!(!on.is_empty(), "{how} {proofs:?}");
+            let kept = (body.faces())
+                .find(|f| f.bounding_box().unwrap().max().x < -80.0)
+                .unwrap();
+            let was = far.faces().next().unwrap();
+            assert!(kept.same_content(was), "{how} {proofs:?}");
+            for u in kept.uses() {
+                let e = u.edge();
+                assert!(e.accuracy().is_none(), "{how} {proofs:?}: {:?}", e.id());
+                assert!(!on.contains(&Entity::Edge(e.id())));
+                assert!(
+                    e.ends()
+                        .into_iter()
+                        .all(|v| !on.contains(&Entity::Vertex(v)))
+                );
+            }
+        }
+    }
+}

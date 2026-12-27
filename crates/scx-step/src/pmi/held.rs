@@ -26,7 +26,7 @@ use super::{
 /// The most modifiers, projections and planes one record holds, more than the tables have: a
 /// file's records share datum systems and zones, so without a bound it could ask for the product
 /// of two of its counts.
-const MAX_HELD: usize = 64;
+pub(crate) const MAX_HELD: usize = 64;
 
 /// The word of a modifier a record can hold: one of an enumeration, not past what is kept of a
 /// text.
@@ -206,6 +206,20 @@ impl Reader<'_> {
                 .any(|e| e.has("NON_UNIFORM_ZONE_DEFINITION"))
     }
 
+    /// The offset is a length in its own unit, independent of the positive projected length.
+    pub(super) fn projection_offset(&self, e: &Instance) -> Option<f64> {
+        let own = e.record("PROJECTED_ZONE_DEFINITION_WITH_OFFSET")?;
+        let offset = if e.is_complex() { own } else { own.get(4..)? };
+        let [value] = offset else {
+            return None;
+        };
+        let m = self.find(value.as_ref_id()?)?;
+        if !m.has("LENGTH_MEASURE_WITH_UNIT") || m.has("PLANE_ANGLE_MEASURE_WITH_UNIT") {
+            return None;
+        }
+        self.length(Some(value))
+    }
+
     /// The projections of `zone` a record holds, by their definitions: those with a length and a
     /// feature that is read whole or names nothing at all. At most `left` aspects and items of
     /// their features are looked at.
@@ -219,7 +233,12 @@ impl Reader<'_> {
             let p = projection_params(e)?;
             let length_mm = self.size(p.get(1))?;
             let from = self.items_or_nothing(p.first()?.as_ref_id()?, left).ok()?;
-            Some((d, Projection { length_mm, from }))
+            let projection = Projection {
+                length_mm,
+                offset_mm: self.projection_offset(e),
+                from,
+            };
+            Some((d, projection))
         };
         let definitions = self.zone_definitions(zone).iter();
         definitions

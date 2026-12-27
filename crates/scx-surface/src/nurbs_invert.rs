@@ -320,6 +320,7 @@ fn sampled_nearest(
         enough_sq: 0.0,
         stop,
         seq: 0,
+        held: false,
     };
     let net = seed::Net::new(n);
     if n.patch_tree().nodes().is_empty() {
@@ -367,6 +368,18 @@ pub(crate) fn local_foot(
     foot_within(n, p, start, 0.0, budget, stop)
 }
 
+/// [`local_foot`], but the descent does not go on over the line a net repeats at: the point found
+/// is on `start`'s side of it (row `PF10413`).
+pub(crate) fn foot_on_this_side(
+    n: &NurbsSurface<3>,
+    p: Point3,
+    start: Point2,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Point2, f64)>, SurfaceError> {
+    foot(n, p, start, (0.0, true), budget, stop)
+}
+
 /// [`local_foot`] stopped once the distance or Newton's last step is within `enough`: any point
 /// that near, for a caller to whom the nearest is worth no more.
 pub(crate) fn foot_within(
@@ -374,6 +387,18 @@ pub(crate) fn foot_within(
     p: Point3,
     start: Point2,
     enough: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Point2, f64)>, SurfaceError> {
+    foot(n, p, start, (enough, false), budget, stop)
+}
+
+/// [`foot_within`], or [`foot_on_this_side`] with `held`.
+fn foot(
+    n: &NurbsSurface<3>,
+    p: Point3,
+    start: Point2,
+    (enough, held): (f64, bool),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Point2, f64)>, SurfaceError> {
@@ -392,6 +417,7 @@ pub(crate) fn foot_within(
         enough_sq: 0.0,
         stop,
         seq: 0,
+        held,
     };
     search.newton_within(start, enough, budget)?;
     Ok(search
@@ -732,6 +758,7 @@ pub(crate) fn all_farther_than(
         enough_sq: d_sq,
         stop,
         seq: 0,
+        held: false,
     };
     Index::new(n, tree, p).search(&mut search, 0, budget)?;
     Ok(search.best_sq >= d_sq && search.gap() <= 0.0)
@@ -772,6 +799,7 @@ fn nearest(
         enough_sq: 0.0,
         stop,
         seq: 0,
+        held: false,
     };
     // The first incumbent: the best corner of the first leaf the walk reaches, nearer box
     // first (the least squared distance, the first patch then the first corner among
@@ -1675,6 +1703,9 @@ struct Search<'a> {
     enough_sq: f64,
     stop: &'a Stop,
     seq: u64,
+    /// Whether a descent stays at the net's ends also where the net repeats there
+    /// ([`foot_on_this_side`]).
+    held: bool,
 }
 
 impl Search<'_> {
@@ -1767,7 +1798,8 @@ impl Search<'_> {
         budget: &mut Budget,
     ) -> Result<(), Halt> {
         let mut uv = self.homed(start);
-        let repeats = [ParamAxis::U, ParamAxis::V].map(|a| self.surface.period(a).is_some());
+        let repeats =
+            [ParamAxis::U, ParamAxis::V].map(|a| !self.held && self.surface.period(a).is_some());
         for _ in 0..NEWTON_STEPS {
             self.tick(budget)?;
             let Ok(j) = self.surface.jet::<2>(uv.to_array(), ABOVE) else {

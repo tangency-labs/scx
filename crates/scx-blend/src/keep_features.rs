@@ -5316,6 +5316,7 @@ pub(crate) fn blend_kept(
         done,
         mut made,
         corners: mut shaped,
+        ends: _,
     } = step_within(&deleted.body, asks, opts, cx)?;
     // what that blend says of the picks holds for the whole one (a far edge rolled past, row PF9623)
     let of_pick = |w: &Warning| {

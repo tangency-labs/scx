@@ -10,7 +10,7 @@ use super::losses::MAX_TEXT;
 use super::modifier::{ToleranceModifier, is_word};
 use super::per_unit::PerUnit;
 use super::tolerance::Tolerance;
-use super::zone::{AffectedPlane, Zone};
+use super::zone::{AffectedPlane, Zone, ZoneDirection};
 
 /// Two things that exclude each other, or a value that is none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +36,12 @@ pub enum Contradiction {
     Disposition,
     /// A projected zone whose length is not positive.
     ProjectionLength,
+    /// The offset of a projected zone is not finite.
+    ProjectionOffset,
+    /// A zone angle is not finite.
+    ZoneAngle,
+    /// A direction or orientation without its datum system.
+    ZoneDatum,
     /// A line of an affected plane that is not finite or has no length.
     AffectedLine,
     /// A projected or a non-uniform zone, or one by an affected plane, on a [`Zone::Width`]:
@@ -66,6 +72,9 @@ impl Contradiction {
             Self::PerUnitSize => "pmi_per_unit_size",
             Self::Disposition => "pmi_disposition",
             Self::ProjectionLength => "pmi_projection_length",
+            Self::ProjectionOffset => "pmi_projection_offset",
+            Self::ZoneAngle => "pmi_zone_angle",
+            Self::ZoneDatum => "pmi_zone_datum",
             Self::AffectedLine => "pmi_affected_line",
             Self::ZoneNotNamed => "pmi_zone_not_named",
             Self::NonUniformForm => "pmi_non_uniform_form",
@@ -87,6 +96,9 @@ impl fmt::Display for Contradiction {
             Self::PerUnitSize => "a unit's size is not a positive length",
             Self::Disposition => "the shift of an unequally disposed zone is not finite",
             Self::ProjectionLength => "a projected zone's length is not positive",
+            Self::ProjectionOffset => "a projected zone's offset is not finite",
+            Self::ZoneAngle => "a zone angle is not finite",
+            Self::ZoneDatum => "a directed or oriented zone needs a datum system",
             Self::AffectedLine => "an affected plane's line has no length",
             Self::ZoneNotNamed => "what is said of a zone needs its form",
             Self::NonUniformForm => "a zone that is not uniform has a form of another name",
@@ -167,11 +179,26 @@ impl<I> Tolerance<I> {
                 from.iter().chain(to).all(|v| v.is_finite()) && from != to
             }
         };
-        let of_a_zone =
-            self.non_uniform || !self.projected.is_empty() || !self.affected_planes.is_empty();
+        let with_datum = self.zone_with_datum.as_ref();
+        let bad_angle = with_datum.is_some_and(
+            |z| matches!(z.direction, ZoneDirection::OrientedAngular(v) if !v.is_finite()),
+        );
+        let of_a_zone = self.non_uniform
+            || with_datum.is_some()
+            || !self.projected.is_empty()
+            || !self.runout.is_empty()
+            || !self.affected_planes.is_empty();
         let sizes = self.per_unit.map(PerUnit::sizes);
         let found = [
             (most && least, Contradiction::MaximumAndLeast),
+            (
+                bad_angle || self.runout.iter().any(|r| !r.angle_rad.is_finite()),
+                Contradiction::ZoneAngle,
+            ),
+            (
+                with_datum.is_some_and(|z| z.datums.is_empty()),
+                Contradiction::ZoneDatum,
+            ),
             (!m.iter().all(own), Contradiction::NotAWord),
             (repeats(m), Contradiction::RepeatedModifier),
             (
@@ -196,6 +223,12 @@ impl<I> Tolerance<I> {
                 Contradiction::ProjectionLength,
             ),
             (
+                self.projected
+                    .iter()
+                    .any(|p| p.offset_mm.is_some_and(|v| !v.is_finite())),
+                Contradiction::ProjectionOffset,
+            ),
+            (
                 !self.affected_planes.iter().all(line),
                 Contradiction::AffectedLine,
             ),
@@ -217,7 +250,7 @@ impl<I> Tolerance<I> {
             ),
         ];
         found.iter().find(|f| f.0).map(|f| f.1).or_else(|| {
-            self.datums.iter().find_map(|c| {
+            self.compartments().find_map(|c| {
                 datum_modifiers(&c.modifiers)
                     .or_else(|| c.references.iter().find_map(DatumRef::contradiction))
             })

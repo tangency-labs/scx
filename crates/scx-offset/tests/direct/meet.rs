@@ -759,3 +759,577 @@ fn two_sizes_on_two_pieces_that_are_not_told_apart_are_refused() {
         }
     });
 }
+
+/// Chamfer the end of a round on a slightly skew prism. The chord
+/// leaves two triangular panels. At some inclinations the chord
+/// continues on the adjoining support as a second strip.
+fn bevel_across_round(dx: f64, dy: f64, cx: &mut Cx<'_>) -> (Brep, Brep) {
+    sized_bevel(dx, dy, [0.35, 0.04], None, cx)
+}
+
+/// With `arc`, the long side is an arc of that radius through (-11.5, 0).
+fn sized_bevel(
+    dx: f64,
+    dy: f64,
+    [r, c]: [f64; 2],
+    arc: Option<f64>,
+    cx: &mut Cx<'_>,
+) -> (Brep, Brep) {
+    let left = if arc.is_some() { -21.5 } else { -11.5 };
+    let mut points = Vec::new();
+    for z in [-9., 9.] {
+        for (x, y) in [
+            (left, -12.),
+            (11.5, -12.),
+            (11.5, 12.),
+            (left + dx, 12. + dy),
+        ] {
+            points.push(Point3::new(x, y, z));
+        }
+    }
+    let mut rings = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        rings.push(vec![i, j, j + 4, i + 4]);
+    }
+    let mut b = scx_make::polyhedron(&points, &rings, cx).unwrap().body;
+    if let Some(arc) = arc {
+        let bar = scx_make::cylinder(&frame(arc - 11.5, 0., -20.), mm(arc), mm(40.), cx)
+            .unwrap()
+            .body;
+        b = scx_boolean::boolean(&b, &bar, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+    }
+    let at = |b: &Brep, test: fn(Point3) -> bool| {
+        b.faces()
+            .flat_map(scx_brep::Face::uses)
+            .find(|u| test(u.start().point()) && test(u.end().point()))
+            .unwrap()
+            .edge()
+            .id()
+    };
+    let round = BlendAsk {
+        edges: vec![at(&b, |p| p.z < -8.99 && p.x < -9.)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let round = scx_blend::blend(&b, &[round], cx).unwrap().done.body;
+    let bevel = BlendAsk {
+        edges: vec![at(&round, |p| p.z < -6.9 && p.x < -9. && p.y > 11.)],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(c))),
+        section: Section::Chord,
+    };
+    let h = scx_blend::blend(&round, &[bevel], cx).unwrap().done.body;
+    (round, h)
+}
+
+#[test]
+fn deleting_the_chord_closes_its_end_panels() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for (dx, dy, count) in [(-0.25875, 0.27, 1), (0.25, 0.1, 2)] {
+        let (r, h) = bevel_across_round(dx, dy, cx);
+        let expected = valid(&r, cx);
+        let bytes = scx_record::encode(&h).unwrap();
+        let b = scx_record::decode(&bytes, &doc, scx_record::Limits::default()).unwrap();
+        valid(&b, cx);
+        let mut strips: Vec<_> = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(strips.len(), count);
+        let ends: Vec<_> = b
+            .faces()
+            .filter(|f| f.uses().count() == 3)
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(ends.len(), 2);
+        for _ in 0..2 {
+            let out = direct::delete_faces(&b, &strips, cx).unwrap();
+            no_tool(&out.changes);
+            assert!((valid(&out.body, cx) - expected).abs() < 1e-6);
+            assert_eq!(out.body.faces().count(), r.faces().count());
+            assert_eq!(out.body.edges().count(), r.edges().count());
+            for v in r.vertices() {
+                assert!(
+                    out.body
+                        .vertices()
+                        .any(|p| v.point().distance(p.point()) < 1e-6)
+                );
+            }
+            for id in ends.iter().chain(&strips) {
+                assert!(out.changes.faces.kept(*id).is_empty());
+            }
+            strips.reverse();
+        }
+    }
+}
+
+/// Without a stored spine, healing just the net used to retrace
+/// over 15 mm of an existing ruling of the cylinder.
+#[test]
+fn an_unlabelled_net_cannot_close_back_along_the_rail() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (r, h) = bevel_across_round(-0.25875, 0.27, cx);
+    let mut draft = h.edit();
+    let (id, net) = h
+        .faces()
+        .find_map(|f| {
+            let Surface::Procedural(p) = f.surface() else {
+                return None;
+            };
+            let scx_surface::Definition::Blend(b) = p.definition() else {
+                return None;
+            };
+            Some((f.id(), b.net().clone()))
+        })
+        .unwrap();
+    draft.face_mut(id).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+    let b = draft.finish(&doc).unwrap().0;
+    valid(&b, cx);
+    // Closed without them, the triangles would grow along the whole round: 0.642 mm3 less.
+    let refused = direct::delete_faces(&b, &[id], cx).map(|out| out.changes);
+    assert!(refused.is_err(), "{refused:?}");
+    let all: Vec<_> = b
+        .faces()
+        .filter(|f| f.id() == id || f.uses().count() == 3)
+        .map(scx_brep::Face::id)
+        .collect();
+    let out = direct::delete_faces(&b, &all, cx).unwrap();
+    assert!((valid(&out.body, cx) - valid(&r, cx)).abs() < 1e-6);
+}
+
+/// The chamfer's face and its two end triangles.
+fn strip_and_ends(b: &Brep) -> (FaceId, [FaceId; 2]) {
+    let strip = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Procedural(_)))
+        .unwrap()
+        .id();
+    let mut ends = b
+        .faces()
+        .filter(|f| f.uses().count() == 3)
+        .map(scx_brep::Face::id);
+    let ends = [ends.next().unwrap(), ends.next().unwrap()];
+    (strip, ends)
+}
+
+/// The chamfer that goes on over a second face at its end is one chamfer: picked by its long piece
+/// alone it goes with the last piece and both triangles, each said, and the rounded prism comes back.
+#[test]
+fn a_chord_picked_by_its_long_piece_goes_with_its_last_one() {
+    bar::in_both(|cx| {
+        for (dx, dy) in [(0.25, 0.1), (0.5, -0.4)] {
+            let (r, h) = bevel_across_round(dx, dy, cx);
+            let expected = valid(&r, cx);
+            let strips = h
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Procedural(_)));
+            let long = strips.max_by(|a, b| {
+                let size = |f: &scx_brep::Face<'_>| {
+                    let b = f.bounding_box().unwrap();
+                    (b.max() - b.min()).length()
+                };
+                size(a).total_cmp(&size(b))
+            });
+            let long = long.unwrap().id();
+            let out = direct::delete_faces(&h, &[long], cx).unwrap();
+            assert!((valid(&out.body, cx) - expected).abs() < 1e-6);
+            assert_eq!(out.body.faces().count(), r.faces().count());
+            assert_eq!(out.body.edges().count(), r.edges().count());
+            let said = out.report.warnings.iter().filter(|w| end_said(w));
+            assert_eq!(said.count(), 3);
+        }
+    });
+}
+
+/// Whether `w` says that an end not picked went.
+fn end_said(w: &Warning) -> bool {
+    matches!(
+        w.kind,
+        WarningKind::FaceUsedUp { .. } | WarningKind::EndWentWithBlend { .. }
+    )
+}
+
+/// The triangles that close with the chamfer are said once each, unless they were picked: as the
+/// chamfer's own ends by `direct`, which reads those first, as used up by `scx_local`, where they
+/// closed.
+#[test]
+fn the_end_panels_that_close_with_a_chord_are_said() {
+    bar::in_both(|cx| {
+        let (_, h) = bevel_across_round(-0.25875, 0.27, cx);
+        let (strip, ends) = strip_and_ends(&h);
+        let said = |picks: &[FaceId], cx: &mut Cx<'_>| -> Vec<Warning> {
+            let out = direct::delete_faces(&h, picks, cx).unwrap();
+            for id in ends {
+                assert!(out.changes.faces.kept(id).is_empty());
+            }
+            let gone: Vec<_> = out.report.warnings.into_iter().filter(end_said).collect();
+            let own = WarningKind::EndWentWithBlend { blend: strip };
+            assert!(gone.iter().all(|w| w.kind == own), "{gone:?}");
+            let out = scx_local::delete_faces(&h, picks, cx).unwrap();
+            let used = out.report.warnings.into_iter().filter(end_said);
+            let used: Vec<_> = used.collect();
+            let of = |said: &[Warning]| said.iter().map(|w| w.entity).collect::<Vec<_>>();
+            assert_eq!(of(&gone), of(&used));
+            used
+        };
+        // Each closes where a rail of the round ends on the skew side: one on the wall, 0.35 up,
+        // the other on the bottom, 0.35 in.
+        let (d, l) = (
+            (-0.25875, 24.27),
+            f64::sqrt(0.25875 * 0.25875 + 24.27 * 24.27),
+        );
+        let wall = Point3::new(-11.75875, 12.27, -8.65);
+        let on_side = |x: f64| 12. - 0.27 * (x - 11.5) / 23.25875;
+        for (picks, left) in [
+            (vec![strip], vec![ends[0], ends[1]]),
+            (vec![strip, ends[0]], vec![ends[1]]),
+            (vec![ends[1], strip], vec![ends[0]]),
+            (vec![ends[0], strip], vec![ends[1]]),
+            (vec![strip, ends[1]], vec![ends[0]]),
+        ] {
+            let said = said(&picks, cx);
+            let named: Vec<_> = said.iter().map(|w| w.entity).collect();
+            assert_eq!(
+                named,
+                left.iter().map(|&f| Entity::Face(f)).collect::<Vec<_>>()
+            );
+            for w in &said {
+                let WarningKind::FaceUsedUp {
+                    at,
+                    after: None,
+                    others: 0,
+                    ..
+                } = w.kind
+                else {
+                    panic!("{w:?}")
+                };
+                let [x, y, z] = at.map(Mm::mm);
+                let p = Point3::new(x, y, z);
+                if w.entity == Entity::Face(ends[0]) {
+                    assert!(p.distance(wall) < 1e-9, "{p:?}");
+                } else {
+                    // How far in from the wall, square to it.
+                    let inside = ((x + 11.5) * d.1 - (y + 12.) * d.0) / l;
+                    assert!(
+                        (z + 9.).abs() < 1e-9 && (inside - 0.35).abs() < 1e-9,
+                        "{p:?}"
+                    );
+                    assert!((y - on_side(x)).abs() < 1e-9, "{p:?}");
+                }
+            }
+        }
+        assert!(said(&[strip, ends[0], ends[1]], cx).is_empty());
+    });
+}
+
+/// Where a face the chamfer closes on, or one at the corner a triangle would close in, is picked as well,
+/// no triangle goes unpicked: nothing is said of a corner the body does not have. The round and
+/// the chamfer together are refused, and with both triangles picked too they give the plain block.
+#[test]
+fn an_end_panel_stays_where_a_face_it_closes_on_goes_too() {
+    type Delete = fn(&Brep, &[FaceId], &mut Cx<'_>) -> Result<Done<Deleted>, String>;
+    bar::in_both(|cx| {
+        let (_, h) = bevel_across_round(-0.25875, 0.27, cx);
+        let (strip, ends) = strip_and_ends(&h);
+        let round = h
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+        let round = round.unwrap().id();
+        let used = |w: &&Warning| end_said(w);
+        let both: [Delete; 2] = [
+            |b, f, cx| scx_local::delete_faces(b, f, cx).map_err(|e| format!("{e:?}")),
+            |b, f, cx| direct::delete_faces(b, f, cx).map_err(|e| format!("{e:?}")),
+        ];
+        for delete in both {
+            let alone = delete(&h, &[strip], cx).unwrap();
+            assert_eq!(alone.report.warnings.iter().filter(used).count(), 2);
+            for picks in [[strip, round], [round, strip]] {
+                let e = delete(&h, &picks, cx).unwrap_err();
+                assert!(e.contains("GapDoesNotClose"), "{e}");
+            }
+            let block = [round, ends[1], strip, ends[0]];
+            let block = delete(&h, &block, cx).unwrap();
+            assert_eq!(block.body.faces().len(), 6);
+            assert_eq!(block.report.warnings.iter().filter(used).count(), 0);
+            // Any other face with the chamfer: each corner said is one of the result's.
+            for other in h.faces().map(scx_brep::Face::id) {
+                if other == strip || ends.contains(&other) {
+                    continue;
+                }
+                for picks in [[strip, other], [other, strip]] {
+                    let Ok(out) = delete(&h, &picks, cx) else {
+                        continue;
+                    };
+                    for w in out.report.warnings.iter().filter(used) {
+                        // the chamfer's own end is said with no place
+                        let WarningKind::FaceUsedUp { at, .. } = w.kind else {
+                            continue;
+                        };
+                        let [x, y, z] = at.map(Mm::mm);
+                        let p = Point3::new(x, y, z);
+                        let mut corners = out.body.vertices();
+                        assert!(corners.any(|v| v.point().distance(p) < 1e-5), "{w:?}");
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// A triangle with anything of its own does not close with the chamfer: it is not deleted
+/// unpicked, and the pick is refused. A bore in it, a corner cut off it, the wall's upright
+/// edge at its tip rounded.
+#[test]
+fn an_end_panel_with_more_to_it_is_never_taken_along() {
+    bar::in_both(|cx| {
+        for what in 0..3 {
+            let (_, h) = sized_bevel(-0.25875, 0.27, [2., 0.8], None, cx);
+            let (_, ends) = strip_and_ends(&h);
+            let level = |f: &FaceId| {
+                let z = |v: Point3| (v.z + 7.).abs() < 1e-6;
+                h.face(*f).unwrap().uses().all(|u| z(u.start().point()))
+            };
+            let flat = ends.into_iter().find(level).unwrap();
+            let tips: Vec<_> = h
+                .face(flat)
+                .unwrap()
+                .uses()
+                .map(scx_brep::Use::start)
+                .collect();
+            let sum = tips
+                .iter()
+                .fold(Vec3::ZERO, |s, v| s + (v.point() - Point3::ORIGIN));
+            let mid = Point3::ORIGIN + sum * (1. / 3.);
+            let tip = tips
+                .iter()
+                .map(|v| v.point())
+                .min_by(|p, q| (p.x - p.y).total_cmp(&(q.x - q.y)))
+                .unwrap();
+            let cut = |tool: &Brep, cx: &mut Cx<'_>| {
+                scx_boolean::boolean(&h, tool, scx_boolean::BooleanOp::Subtract, cx)
+                    .unwrap()
+                    .body
+            };
+            let b = match what {
+                0 => {
+                    let at = frame(mid.x, mid.y, mid.z);
+                    let bore = scx_make::cylinder(&at, mm(0.05), mm(1.), cx).unwrap().body;
+                    cut(&bore, cx)
+                }
+                1 => {
+                    let at = frame(tip.x - 0.1, tip.y - 0.1, tip.z);
+                    let corner = scx_make::block(&at, [mm(0.2), mm(0.2), mm(1.)], cx)
+                        .unwrap()
+                        .body;
+                    cut(&corner, cx)
+                }
+                _ => {
+                    let on = |p: Point3| p.z > -7.1 && p.x < -11. && p.y > 11.;
+                    let upright = h.edges().find(|e| {
+                        let (p, q) = (e.start().point(), e.end().point());
+                        on(p) && on(q) && (p.z - q.z).abs() > 10.
+                    });
+                    let ask = BlendAsk {
+                        edges: vec![upright.unwrap().id()],
+                        size: Size::Radius(mm(0.1)),
+                        section: Section::Circle,
+                    };
+                    scx_blend::blend(&h, &[ask], cx).unwrap().done.body
+                }
+            };
+            valid(&b, cx);
+            let (strip, flat) = (
+                b.faces()
+                    .find(|f| matches!(f.surface(), Surface::Procedural(_)))
+                    .unwrap()
+                    .id(),
+                b.face(flat).unwrap(),
+            );
+            assert!(flat.loops().len() > 1 || flat.uses().count() > 3);
+            let out = direct::delete_faces(&b, &[strip], cx).map(|out| out.changes);
+            let named = scx_local::DeleteUnsupported::BevelEndStays {
+                face: flat.id(),
+                by: strip,
+            };
+            let named = scx_offset::OffsetError::Local(named.into());
+            assert_eq!(out.unwrap_err(), named, "{what}");
+        }
+    });
+}
+
+/// Where another part of the pick is what fails, its own cause is kept, though a triangle at the
+/// chamfer's end stays too. Each alone is refused for its own reason.
+#[test]
+fn a_gap_elsewhere_keeps_its_cause_beside_an_end_panel_that_stays() {
+    bar::in_both(|cx| {
+        let (_, h) = sized_bevel(-0.25875, 0.27, [2., 0.8], None, cx);
+        let (strip, ends) = strip_and_ends(&h);
+        let corners = |f: FaceId| h.face(f).unwrap().uses().map(|u| u.start().point());
+        let level = |f: &FaceId| corners(*f).all(|p| (p.z + 7.).abs() < 1e-6);
+        let flat = ends.into_iter().find(level).unwrap();
+        let sum = corners(flat).fold(Vec3::ZERO, |s, p| s + (p - Point3::ORIGIN));
+        let mid = Point3::ORIGIN + sum * (1. / 3.);
+        let at = frame(mid.x, mid.y, mid.z);
+        let bore = scx_make::cylinder(&at, mm(0.05), mm(1.), cx).unwrap().body;
+        let b = scx_boolean::boolean(&h, &bore, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let strip = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Procedural(_)))
+            .map_or(strip, scx_brep::Face::id);
+        // the wall on the far side: its neighbours above and below are parallel
+        let wall = b
+            .faces()
+            .find(|f| f.uses().all(|u| u.start().point().x > 11.4))
+            .unwrap()
+            .id();
+        let refused = |picks: &[FaceId], cx: &mut Cx<'_>| {
+            let out = direct::delete_faces(&b, picks, cx).map(|out| out.changes);
+            out.unwrap_err()
+        };
+        let named = scx_local::DeleteUnsupported::BevelEndStays {
+            face: flat,
+            by: strip,
+        };
+        let named = scx_offset::OffsetError::Local(named.into());
+        assert_eq!(refused(&[strip], cx), named);
+        let own = refused(&[wall], cx);
+        assert_ne!(own, named);
+        assert_eq!(refused(&[strip, wall], cx), own);
+        assert_eq!(refused(&[wall, strip], cx), own);
+    });
+}
+
+/// An edge of a triangle that records an accuracy past the zone may lie that far outside the
+/// faces beside the chamfer: the triangle is not shown to close, and stays.
+#[test]
+fn an_end_panel_with_a_wide_edge_is_never_taken_along() {
+    bar::in_both(|cx| {
+        let (r, h) = bevel_across_round(-0.25875, 0.27, cx);
+        let (strip, ends) = strip_and_ends(&h);
+        for (by, goes) in [(1e-6, true), (1e-4, false)] {
+            for face in ends {
+                for edge in h.face(face).unwrap().uses().map(|u| u.edge().id()) {
+                    let mut draft = h.edit();
+                    draft.edge_mut(edge).unwrap().accuracy =
+                        Some(std::sync::Arc::new(scx_num::cert::Recorded {
+                            acc: scx_num::units::Accuracy::new(mm(by)).unwrap(),
+                            basis: scx_num::cert::Basis::Stated,
+                        }));
+                    let b = draft.finish(cx.doc).unwrap().0;
+                    let out = direct::delete_faces(&b, &[strip], cx);
+                    if goes {
+                        assert!((valid(&out.unwrap().body, cx) - valid(&r, cx)).abs() < 1e-6);
+                    } else {
+                        let named = scx_local::DeleteUnsupported::BevelEndStays { face, by: strip };
+                        let named = scx_offset::OffsetError::Local(named.into());
+                        assert_eq!(out.map(|out| out.changes).unwrap_err(), named);
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// With the round's own face a net too, the edge back along it is a net curve.
+#[test]
+fn a_kept_edge_on_a_net_is_not_retraced() {
+    bar::in_both(|cx| {
+        let (r, h) = bevel_across_round(-0.25875, 0.27, cx);
+        let (strip, ends) = strip_and_ends(&h);
+        let mut draft = h.edit();
+        for f in h.faces() {
+            let net = match f.surface() {
+                Surface::Procedural(p) => match p.definition() {
+                    scx_surface::Definition::Blend(b) => b.net().clone(),
+                    _ => continue,
+                },
+                Surface::Plane(_) => continue,
+                s => s.to_nurbs(&f.uv_box().unwrap()).unwrap(),
+            };
+            draft.face_mut(f.id()).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+        }
+        let b = draft.finish(cx.doc).unwrap().0;
+        valid(&b, cx);
+        let refused = direct::delete_faces(&b, &[strip], cx).map(|out| out.changes);
+        assert!(refused.is_err(), "{refused:?}");
+        let out = direct::delete_faces(&b, &[strip, ends[0], ends[1]], cx).unwrap();
+        assert!((valid(&out.body, cx) - valid(&r, cx)).abs() < 1e-6);
+    });
+}
+
+/// A bevel across the corner of a wall that leans by `k` from the crease it stands on, deleted.
+/// The corner takes an edge from (95, 10, 0) to (100, 10 - 5k, 5k), beside the crease along
+/// y = 10. While the two are one within the resolution the corner slides along the crease instead.
+#[test]
+fn an_edge_that_leaves_the_kept_one_is_not_taken_for_it() {
+    let prism = |ring: &[(f64, f64)], at: fn(f64, f64, f64) -> Point3, ends, cx: &mut Cx<'_>| {
+        let n = ring.len();
+        let side = |w: f64| ring.iter().map(move |&(u, v)| at(u, v, w));
+        let (lo, hi): (f64, f64) = ends;
+        let points: Vec<_> = side(lo).chain(side(hi)).collect();
+        let mut rings: Vec<Vec<usize>> = vec![(0..n).rev().collect(), (n..2 * n).collect()];
+        rings.extend((0..n).map(|i| vec![i, (i + 1) % n, (i + 1) % n + n, i + n]));
+        scx_make::polyhedron(&points, &rings, cx).unwrap().body
+    };
+    bar::in_both(|cx| {
+        for k in [5e-7, 1e-6, 5e-6, 9e-6, 19e-6, 1e-3] {
+            let foot = [(0., -5.), (20., -5.), (20., 0.), (10., 0.), (0., 10.)];
+            let foot = prism(&foot, |u, v, w| Point3::new(w, u, v), (0., 105.), cx);
+            let wall = [
+                (0., 0.),
+                (100., 0.),
+                (100., 5.),
+                (95., 10.),
+                (0., 10. + 95. * k),
+            ];
+            let wall = prism(&wall, Point3::new, (-2., 40.), cx);
+            let b = scx_boolean::boolean(&foot, &wall, scx_boolean::BooleanOp::Union, cx)
+                .unwrap()
+                .body;
+            let bevel = b.faces().find(|f| {
+                let Surface::Plane(p) = f.surface() else {
+                    return false;
+                };
+                let n = p.frame().z().as_vec();
+                (n.x.abs() - 0.5f64.sqrt()).abs() < 1e-9 && (n.y - n.x).abs() < 1e-9
+            });
+            let out = direct::delete_faces(&b, &[bevel.unwrap().id()], cx).unwrap();
+            let want = 50750. + 180000. * k + 125. * k * k / 6.;
+            // slid, the edge lies on the crease, off the wall's plane by less than the tolerance
+            let off = if k < 4e-6 { 1e-8 * want } else { 1e-6 };
+            let v = valid(&out.body, cx);
+            assert!((v - want).abs() < off, "{k}: {v}, not {want}");
+        }
+    });
+}
+
+/// Beside an arc the round is a torus and its end a traced curve. Put back, it can have a sharp
+/// start, so the pick is refused as before; it never comes back as a body with a finding.
+#[test]
+fn a_chord_on_the_end_of_a_round_along_an_arc_is_refused_alone() {
+    bar::in_both(|cx| {
+        let (_, h) = sized_bevel(0.25, 0.1, [0.35, 0.04], Some(40.), cx);
+        let strips: Vec<_> = h
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert!(!strips.is_empty());
+        // Nor does the triangle at the chamfer's straight part go when the other one is picked.
+        let ends = h.faces().filter(|f| f.uses().count() == 3);
+        let one = |f: scx_brep::Face<'_>| [&strips[..], &[f.id()]].concat();
+        for picks in ends.map(one).chain([strips.clone()]) {
+            let out = direct::delete_faces(&h, &picks, cx).map(|out| out.changes);
+            assert!(out.is_err(), "{out:?}");
+        }
+    });
+}

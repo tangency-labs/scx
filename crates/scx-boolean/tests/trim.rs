@@ -700,6 +700,72 @@ fn pieces(target: &Brep, tool: &Brep) -> Vec<(f64, usize)> {
     got
 }
 
+/// A panel 30 by 20 cut on the bias, along `x + y = span`: as the cut passes the corners (0, 20)
+/// and (30, 0) the piece at the origin goes from a triangle over a quadrilateral to a pentagon,
+/// and the other piece back. A trim keeps the same piece as the split. The piece at the origin
+/// has the area `(span^2 - (span - 20)^2 - (span - 30)^2) / 2`, each square only where its root
+/// is above 0; a cut through a corner ends there and leaves no short edge.
+#[test]
+fn a_bias_cut_passes_two_corners_of_a_panel() {
+    let panel = polygons(&[(
+        &[
+            [0.0; 3],
+            [30.0, 0.0, 0.0],
+            [30.0, 20.0, 0.0],
+            [0.0, 20.0, 0.0],
+        ],
+        [0.0, 0.0, 1.0],
+    )]);
+    let sides = |b: &Brep| (b.faces().len(), b.edges().count(), b.vertices().count());
+    for (span, near, far) in [
+        (10.0, 3, 5),
+        (19.999, 3, 5),
+        (20.0, 3, 4),
+        (20.001, 4, 4),
+        (25.0, 4, 4),
+        (29.999, 4, 4),
+        (30.0, 4, 3),
+        (30.001, 5, 3),
+        (40.0, 5, 3),
+    ] {
+        let past = |c: f64| f64::max(span - c, 0.0);
+        let want = (span * span - past(20.0) * past(20.0) - past(30.0) * past(30.0)) / 2.0;
+        let (a, b) = ([-5.0, span + 5.0], [span + 5.0, -5.0]);
+        let knife = polygons(&[(
+            &[
+                [a[0], a[1], -2.0],
+                [b[0], b[1], -2.0],
+                [b[0], b[1], 2.0],
+                [a[0], a[1], 2.0],
+            ],
+            [-(0.5_f64.sqrt()), -(0.5_f64.sqrt()), 0.0],
+        )]);
+        let kept = trimmed(&panel, &knife, &[[1.0, 1.0, 0.0]]).unwrap().body;
+        let cut = split(&panel, &knife).unwrap();
+        assert_eq!(cut.len(), 2, "{span}");
+        let at_origin = |b: &Brep| b.vertices().any(|v| v.point() == pt([0.0; 3]));
+        let mut origins = 0;
+        for piece in cut.iter().map(|d| &d.body).chain([&kept]) {
+            let own = at_origin(piece);
+            origins += usize::from(own);
+            let (n, want) = if own {
+                (near, want)
+            } else {
+                (far, 600.0 - want)
+            };
+            assert_eq!(sides(piece), (1, n, n), "{span}, at the origin: {own}");
+            // a cut line is placed to the resolution, 1e-5 mm, over at most 30
+            assert!(
+                (area(piece) - want).abs() <= 3e-4,
+                "{span}: {}",
+                area(piece)
+            );
+        }
+        // the trim's and one of the split's
+        assert!(at_origin(&kept) && origins == 2, "{span}");
+    }
+}
+
 fn box10() -> Brep {
     let doc = Document::default();
     let size = [10.0, 10.0, 10.0].map(Length::from_mm);

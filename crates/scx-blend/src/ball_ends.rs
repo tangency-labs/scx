@@ -459,6 +459,7 @@ pub(crate) fn blend(
             done,
             made,
             corners,
+            ends: _,
         } = blended;
         let corners = crate::made_corner::traced(corners, &first);
         let changes = first.then(done.changes, &done.body, |o| o);
@@ -482,7 +483,7 @@ pub(crate) fn blend(
     } else {
         // the faces and edges of the longer part are the part's own: its cause is this one's
         let asks = ball_filled::sized(asks, found.radius);
-        crate::insert::blend_asked(&long.body, &asks, opts, cx)?
+        crate::insert::blend_asked(&long.body, &asks, opts, crate::plan::Earlier::default(), cx)?
     };
     let cut = boolean(&wide.body, &rounds.done.body, BooleanOp::Intersect, cx)
         .map_err(|e| failed(edge, e.into(), cx))?;
