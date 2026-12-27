@@ -714,9 +714,9 @@ fn the_nearest_of_all_faces_is_the_nearest_of_each_alone() {
     );
 }
 
-/// A point costs the faces near it, not every face of the body: beside a plate's end, the same
-/// work with 4 holes along the plate as with 32. Each face's box is one unit more, once for all
-/// the points.
+/// A point costs the faces near it and the way down the tree to them, not every face of the
+/// body: beside a plate's end, a plate twice as long costs a few box tests more. Each face's box
+/// is one unit more, once for all the points.
 #[test]
 fn a_points_work_does_not_grow_with_the_faces_far_from_it() {
     let work = |n: u32, points: usize| {
@@ -732,8 +732,12 @@ fn a_points_work_does_not_grow_with_the_faces_far_from_it() {
         budget.used() - faces.len() as u64
     };
     let one = work(4, 1);
-    assert_eq!(work(32, 1), one);
-    assert_eq!(work(32, 3), 3 * one);
+    // 12 units more a doubling as built; measured face by face, 32 times the holes cost 32 times
+    for (n, doublings) in [(32, 3), (128, 5)] {
+        let more = work(n, 1);
+        assert!(more <= one + 16 * doublings, "{n}: {one} {more}");
+    }
+    assert_eq!(work(32, 3), 3 * work(32, 1));
 }
 
 /// The pin's `closest_to_points_stopped_at_a_point_is_the_calls_error` (#32523), in scx's
@@ -1000,7 +1004,8 @@ fn long_conic_edges_at_a_large_placement() {
     }
 }
 
-/// An edge nearer than every face's box leaves the faces unmeasured: the work is the edge's alone.
+/// An edge nearer than every face's box leaves the faces unmeasured: the work is the edge's and
+/// the boxes'.
 #[test]
 fn a_face_farther_than_an_edge_is_not_measured() {
     let body = holed(4);
@@ -1023,10 +1028,11 @@ fn a_face_farther_than_an_edge_is_not_measured() {
         .map(scx_brep::Face::id)
         .collect();
     assert!(!far.is_empty());
-    // One unit for each face's box, and none measured.
+    // One unit for each face's box and each box test of the walk (5 to the nearest box, then 1
+    // that rules out the whole tree), and no face measured.
     let (got, work) = near(&far, &[edge]);
     let (alone, least) = near(&[], &[edge]);
-    assert_eq!((got, work), (alone, least + far.len() as u64));
+    assert_eq!((got, work), (alone, least + far.len() as u64 + 6));
 }
 
 /// A query stopped before it starts is cancelled with nothing charged, for one point and for

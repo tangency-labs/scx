@@ -723,24 +723,43 @@ impl Boxed {
     }
 
     /// The place in `faces` of the face whose box is nearest `p`, by the boxes alone.
-    fn nearest_box(&self, p: Point3) -> Option<usize> {
+    fn nearest_box(
+        &self,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<usize>, BodyqError> {
         let mut best: Option<(f64, usize)> = None;
-        let nearer = |best: &Option<(f64, usize)>, bx: &Extent3d| {
-            best.is_none_or(|(least, _)| box_gap(*bx, p) < least)
-        };
-        match self.tree.visit_pruned(
+        let walked = self.tree.visit_pruned(
             &mut best,
             |l, r| box_gap(*r, p) < box_gap(*l, p),
-            |best, bx| ControlFlow::Continue(nearer(best, bx)),
+            |best, bx| {
+                box_test(budget, stop)?;
+                ControlFlow::Continue(best.is_none_or(|(least, _)| box_gap(*bx, p) < least))
+            },
             |best, i| {
                 if let Some(bx) = self.boxes.get(i) {
                     *best = Some((box_gap(*bx, p), i));
                 }
                 ControlFlow::Continue(())
             },
-        ) {
-            ControlFlow::Continue(()) | ControlFlow::Break(()) => best.map(|(_, i)| i),
+        );
+        match walked {
+            ControlFlow::Continue(()) => Ok(best.map(|(_, i)| i)),
+            ControlFlow::Break(e) => Err(e),
         }
+    }
+}
+
+/// One box of the tree's walk tested: one unit.
+fn box_test(budget: &mut Budget, stop: &Stop) -> ControlFlow<BodyqError> {
+    let done = stop
+        .check()
+        .map_err(BodyqError::from)
+        .and_then(|()| budget.charge(1).map_err(BodyqError::of_budget));
+    match done {
+        Ok(()) => ControlFlow::Continue(()),
+        Err(e) => ControlFlow::Break(e),
     }
 }
 
@@ -800,17 +819,20 @@ fn nearest_of(
     }
     // The face with the nearest box first: it mostly rules out the others. An edge can be nearer
     // than every box: then no face is measured.
-    let first = faces.nearest_box(p);
+    let first = faces.nearest_box(p, budget, stop)?;
     if let Some((&id, &bx)) = first.and_then(|i| faces.faces.get(i).zip(faces.boxes.get(i)))
         && !search.past(bx, p)
     {
         measure_face(body, id, p, &mut search, budget, stop)?;
     }
     let walked = faces.tree.visit_pruned(
-        &mut search,
+        &mut (&mut search, budget),
         |l, r| box_gap(*r, p) < box_gap(*l, p),
-        |search, bx| ControlFlow::Continue(!search.past(*bx, p)),
-        |search, i| match faces.faces.get(i) {
+        |(search, budget), bx| {
+            box_test(budget, stop)?;
+            ControlFlow::Continue(!search.past(*bx, p))
+        },
+        |(search, budget), i| match faces.faces.get(i) {
             Some(&id) if Some(i) != first => {
                 match measure_face(body, id, p, search, budget, stop) {
                     Ok(()) => ControlFlow::Continue(()),
