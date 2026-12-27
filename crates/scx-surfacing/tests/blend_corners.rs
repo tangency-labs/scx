@@ -938,3 +938,76 @@ fn the_pairing_of_corners_stops_and_keeps_to_its_budget() {
         BridgeError::Stopped(Stopped)
     );
 }
+
+/// The flat sheet between the radii `r[0]` and `r[1]` about z, `half` radians to either side of
+/// x, at height `z`.
+fn sector(r: [f64; 2], half: f64, z: f64) -> Brep {
+    let at = |r: f64, a: f64| Point2::new(r * a.cos(), r * a.sin());
+    let o = Point2::new(0.0, 0.0);
+    let line = |start, end| Segment::Line { start, end };
+    let region = Region::new(
+        vec![
+            line(at(r[0], -half), at(r[1], -half)),
+            Segment::arc(o, at(r[1], -half), at(r[1], half), Sense::Forward),
+            line(at(r[1], half), at(r[0], half)),
+            Segment::arc(o, at(r[0], half), at(r[0], -half), Sense::Reversed),
+        ],
+        vec![],
+        doc().resolution(),
+    )
+    .unwrap();
+    let plane = scx_surface::Plane::new(upright(0.0, 0.0, z));
+    with_cx(|cx| scx_make::face(&plane.into(), &scx_make::Bound::Region(region), cx))
+        .unwrap()
+        .body
+}
+
+/// Two flat sheets in one plane, the outer rim of one and the inner rim of the other round the
+/// same centre: the blend is the flat ring between them, also where the rims run more than half
+/// way round and their ends leave the sheets away from the other rim's middle.
+#[test]
+fn a_blend_of_rims_past_half_a_turn_leaves_its_sheets_outward_all_the_way() {
+    for degrees in [60.0_f64, 100.0, 150.0] {
+        let half = degrees.to_radians();
+        let (a, b) = (
+            sector([10.0, 20.0], half, 0.0),
+            sector([40.0, 50.0], half, 0.0),
+        );
+        let ea = [edge(&a, p(20.0, 0.0, 0.0))];
+        let eb = [edge(&b, p(40.0, 0.0, 0.0))];
+        let (sa, sb) = (side(&a, &ea, EndOrder::G1), side(&b, &eb, EndOrder::G1));
+        let out = blend(&sa, &sb, 41).unwrap();
+        for (i, k) in (0..=40).flat_map(|i| (0..=40).map(move |k| (i, k))) {
+            let q = jet(&out.faces[0], f64::from(i) / 40.0, f64::from(k) / 40.0)[0];
+            let r = q.x.hypot(q.y);
+            assert!(
+                (20.0 - zone()..=40.0 + zone()).contains(&r) && q.z.abs() < 1e-9,
+                "{degrees}: {q:?}, {r} from the centre"
+            );
+        }
+    }
+}
+
+/// A whole round rim blended to one beside it and higher up leaves its flat disc outward all
+/// round, also on the side away from the other.
+#[test]
+fn a_blend_of_a_whole_rim_leaves_its_disc_outward_all_round() {
+    let disc = |x: f64, z: f64| {
+        let rim = Segment::circle(Point2::new(0.0, 0.0), 10.0, Sense::Forward);
+        let region = Region::new(vec![rim], vec![], doc().resolution()).unwrap();
+        let plane = scx_surface::Plane::new(upright(x, 0.0, z));
+        with_cx(|cx| scx_make::face(&plane.into(), &scx_make::Bound::Region(region), cx))
+            .unwrap()
+            .body
+    };
+    let (a, b) = (disc(0.0, 0.0), disc(30.0, 10.0));
+    let (ea, eb) = (ring(&a, 0.0), ring(&b, 10.0));
+    let (sa, sb) = (side(&a, &ea, EndOrder::G1), side(&b, &eb, EndOrder::G1));
+    let out = blend(&sa, &sb, 41).unwrap();
+    for f in &out.faces {
+        for i in 0..=80 {
+            let [q, su, ..] = jet(f, 0.0, f64::from(i) / 80.0);
+            assert!(q.x * su.x + q.y * su.y > 0.0, "{q:?} leaves along {su:?}");
+        }
+    }
+}

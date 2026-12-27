@@ -109,6 +109,8 @@ pub struct ChainLine<'b> {
     /// Each run's support face.
     faces: Vec<FaceId>,
     toward: Vec3,
+    /// Whether a blend square to the chain leaves the faces outward ([`Walk::leaves_outward`]).
+    out: bool,
     leave: Leave,
 }
 
@@ -178,6 +180,7 @@ impl<'b> ChainLine<'b> {
                 None => walk.own_support(body, run, toward, min_in_plane),
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let out = walk.leaves_outward(body, &faces, toward)?;
         let mut starts = vec![0.0];
         let mut total = 0.0;
         for r in &walk.runs {
@@ -197,6 +200,7 @@ impl<'b> ChainLine<'b> {
             res,
             faces,
             toward,
+            out,
             leave,
         })
     }
@@ -496,7 +500,7 @@ impl<'b> ChainLine<'b> {
         let normal = on.normal().ok_or(refused(SheetBlendRefusal::NoSupport))?;
         let own = match self.leave {
             Leave::Along => unit(self.toward - normal * self.toward.dot(normal))?,
-            Leave::Across => across(&on, self.toward)?,
+            Leave::Across => across(&on, self.out)?,
         };
         let side = normal.cross(own);
         let ahead = if side.dot(self.tangent(s)?) < 0.0 {

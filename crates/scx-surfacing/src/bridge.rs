@@ -1408,7 +1408,8 @@ fn between_pairs(
 /// A blend between two chains of edges of two bodies (the pin's `blend_between`): each side
 /// leaves the face its chain bounds, repeating that face up to its requested continuity, and
 /// the two sides blend station to station. Each side leaves its face square to the chain, on
-/// the side towards the other chain's middle ([`Leave::Across`]), so the
+/// the side towards the other chain's middle ([`Leave::Across`]: one side for the whole chain,
+/// also where a long rim turns away from that middle), so the
 /// blend carries the face on past its edge and its ends meet faces that run square to the
 /// chains without a corner; a side given an `align` point leaves towards it instead, projected
 /// into the face ([`Leave::Along`]). The support face's tangent plane must hold at

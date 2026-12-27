@@ -224,8 +224,8 @@ pub fn section_frames(
 /// The frames of a section that is the edge chain `chain` of `body`, leaving the support face
 /// square to the chain on the side `toward` points to (the pin's `Leave::Across`): as
 /// [`section_frames`], with the leave direction at each station the face's direction across
-/// the chain (`n x t`, `n` the face's normal and `t` the chain's tangent there) turned to keep
-/// the side of `toward`'s projection into the tangent plane. A blend through these frames
+/// the chain (`n x t`, `n` the face's normal and `t` the chain's tangent there), out of the face
+/// or over it all along the chain: the side `toward` lies on for the chain as a whole. A blend through these frames
 /// carries the face on past its edge and meets faces that run square to the chain without a
 /// corner, wherever the other side stands along the chain.
 ///
@@ -253,7 +253,7 @@ pub fn section_frames_across(
 pub enum Leave {
     /// Along the given direction.
     Along,
-    /// Square to the chain, on the given direction's side.
+    /// Square to the chain, on the side the given direction lies on for the whole chain.
     Across,
 }
 
@@ -286,45 +286,31 @@ fn frames_leaving(
     } else {
         Some(walk.support(body, &walk.faces, &walk.first_middle(), leave, min_in_plane)?)
     };
-    let mut chosen: Vec<Option<FaceId>> = vec![None; walk.runs.len()];
+    let faces = (0..walk.runs.len())
+        .map(|run| common.map_or_else(|| walk.own_support(body, run, leave, min_in_plane), Ok))
+        .collect::<Result<Vec<_>, _>>()?;
+    let out = walk.leaves_outward(body, &faces, leave)?;
     stations
         .iter()
         .map(|s| {
-            let face = if let Some(f) = common {
-                f
-            } else {
-                let slot = chosen.get_mut(s.run).ok_or(SheetBlendError::Defect {
-                    why: "a station's run",
-                })?;
-                if slot.is_none() {
-                    *slot = Some(walk.own_support(body, s.run, leave, min_in_plane)?);
-                }
-                slot.ok_or(SheetBlendError::Defect {
-                    why: "a support face",
-                })?
-            };
+            let face = *faces.get(s.run).ok_or(SheetBlendError::Defect {
+                why: "a station's run",
+            })?;
             let on = walk.on_face(body, face, s)?;
             let w = match how {
                 Leave::Along => leave,
-                Leave::Across => across(&on, leave)?,
+                Leave::Across => across(&on, out)?,
             };
             frame_at(on.surface, on.uv, s.p, w, &on.within)
         })
         .collect()
 }
 
-/// The direction square to the edge at `on` in the face's tangent plane, on the side `toward`
-/// (projected into that plane) points to (the pin's `frames_on` across reading). `toward` normal
-/// to the face, or an edge along the normal, has no such side or direction.
-pub(super) fn across(on: &On<'_>, toward: Vec3) -> Result<Vec3, SheetBlendError> {
-    let none = || refused(SheetBlendRefusal::NoSupport);
-    let n = on.normal().ok_or_else(none)?;
-    let towards = (toward - n * toward.dot(n))
-        .normalized()
-        .map(Vec3::from)
-        .ok_or_else(none)?;
-    let out = on.outward().ok_or_else(none)?;
-    Ok(if out.dot(towards) < 0.0 { -out } else { out })
+/// The direction square to the edge at `on` in the face's tangent plane, out of the face or, not
+/// `out`, over it. An edge along the face's normal has none.
+pub(super) fn across(on: &On<'_>, out: bool) -> Result<Vec3, SheetBlendError> {
+    let w = on.outward().ok_or(refused(SheetBlendRefusal::NoSupport))?;
+    Ok(if out { w } else { -w })
 }
 
 /// The frames of a section that is the edge chain `chain` of `body`, leaving the support face
@@ -453,6 +439,10 @@ impl Within {
         ]
     }
 }
+
+/// The least part of a chain's length, turned towards the other side, that says a blend goes back
+/// over its face: below it the chain faces both ways alike.
+const EVEN: f64 = 1e-3;
 
 /// How near an edge's end a station counts as on it, in lengths of the edge's interval.
 const AT_END: f64 = 1e-9;
@@ -660,6 +650,38 @@ impl Walk {
             });
         }
         Ok(out)
+    }
+
+    /// Whether a blend that leaves the chain square to it goes out of the faces `faces` (one a
+    /// run), and not back over them: the side that `toward` lies on along the chain as a whole.
+    /// One side for all of it: a rim that turns past a quarter from `toward` still leaves its
+    /// face the same way there. Out where neither side is more towards it (a whole ring in a
+    /// plane).
+    pub(super) fn leaves_outward(
+        &self,
+        body: &Brep,
+        faces: &[FaceId],
+        toward: Vec3,
+    ) -> Result<bool, SheetBlendError> {
+        let (mut sum, mut total) = (0.0, 0.0);
+        for (run, (r, &face)) in self.runs.iter().zip(faces).enumerate() {
+            #[allow(clippy::cast_precision_loss)] // a small count
+            let share = r.length() / PIECES as f64;
+            for k in 0..PIECES {
+                let (a, b) = piece_ends(r.interval, r.backwards, k);
+                let t = 0.5 * (a + b);
+                let s = Station {
+                    run,
+                    t,
+                    p: r.curve.point(t),
+                };
+                if let Some(out) = self.on_face(body, face, &s)?.outward() {
+                    sum += share * out.dot(toward);
+                    total += share;
+                }
+            }
+        }
+        Ok(sum >= -EVEN * total)
     }
 
     /// The station `s` on `face`.
