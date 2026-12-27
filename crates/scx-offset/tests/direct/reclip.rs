@@ -133,7 +133,12 @@ fn the_small_parallel_can_lose_and_recover_one_or_both_ends() {
                 scx_record::encode(&moved.body).unwrap()
             );
             let mut short = PlainCx::with_budget(sample.report.work - 1);
-            assert!(prep.apply(motion, &mut short.cx(&doc)).is_err());
+            assert_eq!(
+                prep.apply(motion, &mut short.cx(&doc))
+                    .err()
+                    .map(|e| e.kind()),
+                Some(scx_num::error::ErrorKind::Exhausted)
+            );
             let tips = if id == cap && left == 9. { 2 } else { 1 };
             assert_eq!(moved.body.faces().len(), 8 + tips);
             let picked = moved.changes.faces.kept(id);
