@@ -3925,7 +3925,6 @@ impl Work<'_, '_> {
         // or flipped.
         let mut decided = fixed.clone();
         decided.extend(splits.iter().map(|s| s.v));
-        self.came_back(&vertices)?;
         let found = (&curves, corners.as_ref());
         let reshape = self.reshape(&touched, &changed, &mut vertices, &decided, found)?;
         let gone: BTreeSet<EdgeId> = reshape.gone().collect();

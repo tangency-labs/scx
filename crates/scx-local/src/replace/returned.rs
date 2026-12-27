@@ -52,6 +52,7 @@ impl Work<'_, '_> {
     pub(super) fn came_back(
         &mut self,
         vertices: &BTreeMap<VertexId, Point3>,
+        flips: &[super::flip::Flip],
     ) -> Result<(), LocalError> {
         let body = self.body;
         let Some(bounds) = body.bounding_box() else {
@@ -138,6 +139,24 @@ impl Work<'_, '_> {
                         .at;
                     if b.curve.point(foot).distance(at) <= self.tol && self.ran(&b, foot) {
                         let edge = u.edge().id();
+                        // An arc removed by a confirmed flip stops right at this
+                        // crossing. No edge is kept through the lost interval.
+                        if matches!(
+                            u.edge().shape(),
+                            EdgeShape::Curve {
+                                curve: Curve::Circle(_) | Curve::Ellipse(_),
+                                ..
+                            }
+                        ) && matches!(self.surface_of(side)?, Surface::Cylinder(_))
+                            && flips.iter().any(|flip| {
+                                flip.edge == edge
+                                    && flip.curve.is_none()
+                                    && (flip.p.distance(at) <= self.tol
+                                        || flip.q.distance(at) <= self.tol)
+                            })
+                        {
+                            continue;
+                        }
                         return Err(gap(vec![f, side], GapCause::EdgeVanishes { edge }).into());
                     }
                 }
