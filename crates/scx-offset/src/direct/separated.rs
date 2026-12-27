@@ -115,6 +115,7 @@ pub(super) fn pair(
     }
     let Some(id) = first else { return Ok(None) };
     let other = if id == *a { *b } else { *a };
+    let scan = budget.used();
     let selected = target(id);
     let ask = selected.map_or(request, |at| Request::Supports(std::slice::from_ref(at)));
     let Some(cut) = cx.metered(&mut budget, |cx| {
@@ -136,6 +137,6 @@ pub(super) fn pair(
         .map_or(request, |s| Request::Supports(std::slice::from_ref(s)));
     let rest = cx.metered(&mut budget, |cx| super::bare(&cut.body, &kept, ask, cx))?;
     let mut made = cut.then(rest);
-    made.report.work = budget.used();
+    made.report = made.report.plus_work(scan);
     Ok(Some(made))
 }
