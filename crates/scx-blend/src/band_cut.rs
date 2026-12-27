@@ -38,6 +38,8 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)] // `!(a > b)` is NaN-safe
 
 use scx_bodyq::PointClass;
+use std::collections::{BTreeMap, BTreeSet};
+
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, UvSide, VertexId};
 use scx_curve::{Circle, Curve, Line};
@@ -163,9 +165,16 @@ fn judge(
     // the band only.
     let mut budget = cx.budget();
     let tolerance = cx.doc.resolution().approx();
+    let mut asked: BTreeMap<EdgeId, Vec<usize>> = BTreeMap::new();
+    for (a, ask) in asks.iter().enumerate() {
+        for &e in &ask.edges {
+            asked.entry(e).or_default().push(a);
+        }
+    }
     let mut j = Judge {
         body,
         asks,
+        asked,
         tolerance,
         stop: cx.stop,
         rims: crate::closed::Rims::new(body),
@@ -436,6 +445,8 @@ fn grown(
 struct Judge<'a, 'f, 's> {
     body: &'a Brep,
     asks: &'a [BlendAsk],
+    /// The asks naming each edge, one for each time it is named.
+    asked: BTreeMap<EdgeId, Vec<usize>>,
     tolerance: Length,
     stop: &'a Stop,
     rims: crate::closed::Rims<'a>,
@@ -1162,26 +1173,11 @@ impl Judge<'_, '_, '_> {
         at: VertexId,
         budget: &mut Budget,
     ) -> Result<bool, InsertError> {
-        let asked: Vec<(usize, EdgeId)> = self
-            .asks
-            .iter()
-            .enumerate()
-            .flat_map(|(a, ask)| ask.edges.iter().map(move |&x| (a, x)))
-            .collect();
-        let mut visited = vec![e];
+        let mut visited = BTreeSet::from([e]);
         let (mut edge, mut at) = (e, at);
-        for _ in 0..asked.len() {
-            let mut next = None;
-            for &(a, x) in &asked {
-                if visited.contains(&x) || !self.runs_on(edge, x, at) {
-                    continue;
-                }
-                if next.is_some() {
-                    return Ok(false);
-                }
-                next = Some((a, x));
-            }
-            let Some((a, x)) = next else {
+        // each turn visits an asked edge more
+        loop {
+            let Some((a, x)) = self.goes_on(edge, at, |x| visited.contains(&x), |_| true) else {
                 return Ok(false);
             };
             let Some(sections) = self.sections(a, x, budget)? else {
@@ -1190,7 +1186,7 @@ impl Judge<'_, '_, '_> {
             if sections.keeps_somewhere() {
                 return Ok(true);
             }
-            visited.push(x);
+            visited.insert(x);
             let Some(far) = self.body.edge(x).map(|x| {
                 if x.start().id() == at {
                     x.end().id()
@@ -1202,7 +1198,34 @@ impl Judge<'_, '_, '_> {
             };
             (edge, at) = (x, far);
         }
-        Ok(false)
+    }
+
+    /// The one asked edge going on smoothly at `at` from `edge`, with its ask: of the asks
+    /// `of`, and no edge `had`. `None` where there is none, or more than one (an edge named
+    /// twice is two).
+    fn goes_on(
+        &self,
+        edge: EdgeId,
+        at: VertexId,
+        had: impl Fn(EdgeId) -> bool,
+        of: impl Fn(usize) -> bool,
+    ) -> Option<(usize, EdgeId)> {
+        let mut next = self
+            .body
+            .vertex(at)?
+            .edges()
+            .map(scx_brep::Edge::id)
+            .filter(|&x| self.asked.contains_key(&x) && !had(x) && self.runs_on(edge, x, at))
+            .flat_map(|x| {
+                self.asked
+                    .get(&x)
+                    .into_iter()
+                    .flatten()
+                    .map(move |&a| (a, x))
+            })
+            .filter(|&(a, _)| of(a));
+        let found = next.next()?;
+        next.next().is_none().then_some(found)
     }
 
     /// The tangent chain of ask `a`'s edges that `e` lies on, in order (`e` alone where none
@@ -1210,21 +1233,15 @@ impl Judge<'_, '_, '_> {
     /// takes on every link (#21937). Walked with [`Judge::runs_on`], one edge at each
     /// vertex (none where two do), stopping where it closes.
     fn chain_of(&self, a: usize, e: EdgeId) -> Vec<EdgeId> {
-        let Some(ask) = self.asks.get(a) else {
-            return vec![e];
-        };
         let mut chain = std::collections::VecDeque::from([e]);
+        let mut held = BTreeSet::from([e]);
         for end in [1, 0] {
             let (mut edge, mut at) = (e, end_vertex(self.body, e, end));
             while let Some(v) = at {
-                let mut next = ask
-                    .edges
-                    .iter()
-                    .copied()
-                    .filter(|&x| !chain.contains(&x) && self.runs_on(edge, x, v));
-                let (Some(x), None) = (next.next(), next.next()) else {
+                let Some((_, x)) = self.goes_on(edge, v, |x| held.contains(&x), |b| b == a) else {
                     break;
                 };
+                held.insert(x);
                 if end == 1 {
                     chain.push_back(x);
                 } else {
