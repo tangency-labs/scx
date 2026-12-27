@@ -84,6 +84,7 @@ mod extrusion;
 mod generator;
 mod geom;
 mod offset;
+mod params;
 mod revolution;
 mod sweep;
 mod tag;
@@ -96,6 +97,7 @@ pub use body::{
 };
 pub use error::{ReadCause, ReadError, WriteCause, WriteError};
 pub use geom::Record;
+pub use params::{Canonical, ParamError};
 pub use tag::Tag;
 pub use text::{TextReader, TextWriter};
 pub use wire::{FORMAT_VERSION, HISTORY, Magic, Sink, Source, WrittenBy};

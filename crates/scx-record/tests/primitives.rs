@@ -741,3 +741,87 @@ fn every_truncation_and_byte_change_reads_or_refuses() {
     assert!(bin_ok > 0 && bin_ok < bin_all, "{bin_ok} of {bin_all}");
     assert!(txt_ok > 0 && txt_ok < txt_all, "{txt_ok} of {txt_all}");
 }
+
+#[test]
+fn canonical_params_round_trip_and_refuse_wrong_feature_magic_trailing_and_nan() {
+    use scx_brep::Located;
+    use scx_record::{Canonical, ParamError, Record};
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct Pair {
+        x: f64,
+        n: u32,
+    }
+
+    impl Record for Pair {
+        fn put<S: Sink>(&self, s: &mut S) -> Result<(), scx_record::WriteError> {
+            s.f64(self.x)?;
+            s.u32(self.n);
+            Ok(())
+        }
+
+        fn take<R: Source>(s: &mut R) -> Result<Self, ReadError> {
+            Ok(Self {
+                x: s.f64()?,
+                n: s.u32()?,
+            })
+        }
+    }
+
+    let val = Pair { x: 2.5, n: 7 };
+    let enc = Canonical::encode(MAGIC, Shape::Circle, &val).unwrap();
+    assert_eq!(
+        Canonical::tag::<Shape>(MAGIC, enc.bytes()),
+        Ok(Shape::Circle)
+    );
+    assert_eq!(
+        Canonical::decode_with::<Shape, Pair>(MAGIC, Shape::Circle, enc.bytes()),
+        Ok(val.clone())
+    );
+
+    // Wrong feature tag.
+    let wrong = Canonical::decode_with::<Shape, Pair>(MAGIC, Shape::Line, enc.bytes()).unwrap_err();
+    assert_eq!(
+        wrong,
+        ParamError::Feature {
+            found: Shape::Circle,
+            expected: Shape::Line,
+        }
+    );
+    assert_eq!(wrong.kind(), ErrorKind::Refused);
+    assert_eq!(wrong.name(), "wrong_feature");
+    assert_eq!(wrong.to_string(), "parameters of circle given to line");
+    assert!(wrong.loci().is_empty());
+
+    // Wrong magic.
+    let other_magic = Magic::new(*b"OTHR").unwrap();
+    let bad_magic = Canonical::tag::<Shape>(other_magic, enc.bytes()).unwrap_err();
+    assert!(matches!(
+        bad_magic,
+        ParamError::Read(ReadError {
+            cause: ReadCause::BadMagic,
+            ..
+        })
+    ));
+    assert_eq!(bad_magic.kind(), ErrorKind::Refused);
+
+    // Trailing byte is refused so canonical spelling stays unique.
+    let mut with_tail = enc.bytes().to_vec();
+    with_tail.push(0);
+    let trailing =
+        Canonical::decode_with::<Shape, Pair>(MAGIC, Shape::Circle, &with_tail).unwrap_err();
+    assert!(matches!(
+        trailing,
+        ParamError::Read(ReadError {
+            cause: ReadCause::Trailing,
+            ..
+        })
+    ));
+
+    // Non-finite payload is refused on write.
+    let bad_val = Pair { x: f64::NAN, n: 1 };
+    let write_err = Canonical::encode(MAGIC, Shape::Line, &bad_val).unwrap_err();
+    assert!(matches!(write_err, ParamError::Write(_)));
+    assert_eq!(write_err.kind(), ErrorKind::Refused);
+    assert!(write_err.loci().is_empty());
+}

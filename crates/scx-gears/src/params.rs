@@ -1,10 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! [`Params`] as canonical records (R24), and the gear [`Feature`] tag.
 
-use core::fmt;
-
 use scx_num::error::ErrorKind;
-use scx_record::{Magic, ReadError, Reader, Record, Sink, Source, Tag, WriteError, Writer};
+use scx_record::{Magic, Record, Tag};
 
 use crate::error::Caused;
 
@@ -72,78 +70,23 @@ pub trait Params: Record {
 }
 
 /// Why parameters did not encode or decode.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum ParamError {
-    /// A value cannot be written (a NaN, an infinity, a list over `u32::MAX`).
-    Write(WriteError),
-    /// The bytes are not a canonical record of these parameters.
-    Read(ReadError),
-    /// The record is another feature's.
-    Feature {
-        /// The feature the bytes name.
-        found: Feature,
-        /// The feature asked for.
-        expected: Feature,
-    },
-}
+pub type ParamError = scx_record::ParamError<Feature>;
 
 impl Caused for ParamError {
     fn kind(&self) -> ErrorKind {
-        match self {
-            Self::Write(e) => e.kind(),
-            Self::Read(e) => e.kind(),
-            Self::Feature { .. } => ErrorKind::Refused,
-        }
+        Self::kind(self)
     }
 
     fn name(&self) -> &'static str {
-        match self {
-            Self::Write(e) => e.name(),
-            Self::Read(e) => e.name(),
-            Self::Feature { .. } => "wrong_feature",
-        }
+        Self::name(self)
     }
 }
-
-impl ParamError {
-    /// What the caller can do about it.
-    #[must_use]
-    pub fn kind(&self) -> ErrorKind {
-        Caused::kind(self)
-    }
-
-    /// The cause's stable name.
-    #[must_use]
-    pub fn name(&self) -> &'static str {
-        Caused::name(self)
-    }
-}
-
-impl fmt::Display for ParamError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Write(e) => write!(f, "parameters not written: {e}"),
-            Self::Read(e) => write!(f, "parameters not read: {e}"),
-            Self::Feature { found, expected } => write!(
-                f,
-                "parameters of {} given to {}",
-                found.name(),
-                expected.name()
-            ),
-        }
-    }
-}
-
-impl std::error::Error for ParamError {}
 
 /// A feature's parameters in their one canonical spelling: the [`MAGIC`] header, the
 /// feature's tag, then the record. Equal parameters give equal bytes (so `Canonical` is a
 /// map key); every byte string that decodes encodes back to itself.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Canonical {
-    bytes: Vec<u8>,
-}
+pub struct Canonical(scx_record::Canonical);
 
 impl Canonical {
     /// The canonical record of `params`.
@@ -152,17 +95,13 @@ impl Canonical {
     ///
     /// [`ParamError::Write`] when a value cannot be written.
     pub fn of<P: Params>(params: &P) -> Result<Self, ParamError> {
-        let mut w = Writer::new();
-        w.header(MAGIC);
-        w.tag(P::FEATURE);
-        params.put(&mut w).map_err(ParamError::Write)?;
-        Ok(Self { bytes: w.finish() })
+        scx_record::Canonical::encode(MAGIC, P::FEATURE, params).map(Self)
     }
 
     /// The bytes.
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes
+        self.0.bytes()
     }
 
     /// The feature the record names, if the header and tag are intact.
@@ -171,9 +110,7 @@ impl Canonical {
     ///
     /// [`ParamError::Read`] for a bad header, version or tag.
     pub fn feature(bytes: &[u8]) -> Result<Feature, ParamError> {
-        let mut r = Reader::new(bytes);
-        r.header(MAGIC).map_err(ParamError::Read)?;
-        r.tag::<Feature>().map_err(ParamError::Read)
+        scx_record::Canonical::tag(MAGIC, bytes)
     }
 
     /// The parameters of `bytes`: exactly one record of `P`, no bytes left over.
@@ -183,17 +120,6 @@ impl Canonical {
     /// [`ParamError::Read`] for anything that is not the canonical bytes of a `P`,
     /// [`ParamError::Feature`] for another feature's record.
     pub fn decode<P: Params>(bytes: &[u8]) -> Result<P, ParamError> {
-        let mut r = Reader::new(bytes);
-        r.header(MAGIC).map_err(ParamError::Read)?;
-        let found = r.tag::<Feature>().map_err(ParamError::Read)?;
-        if found != P::FEATURE {
-            return Err(ParamError::Feature {
-                found,
-                expected: P::FEATURE,
-            });
-        }
-        let params = P::take(&mut r).map_err(ParamError::Read)?;
-        r.finish().map_err(ParamError::Read)?;
-        Ok(params)
+        scx_record::Canonical::decode_with(MAGIC, P::FEATURE, bytes)
     }
 }
