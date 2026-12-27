@@ -448,15 +448,16 @@ fn no_offset_reports_more_work_than_its_limit() {
     }
     // The work, and how much more than that the least limit is: the check at the
     // end shares what is left between pairs of faces.
+    // Each move also checks the flat rim: one pick, one cap and four edges.
     let pinned = [
         ("slot past a bore", "offset", 765, 14),
-        ("slot past a bore", "move", 1066, 6),
+        ("slot past a bore", "move", 1072, 6),
         ("pocket past a bore", "offset", 474, 20),
-        ("pocket past a bore", "move", 715, 0),
+        ("pocket past a bore", "move", 721, 0),
         ("slot over a bore", "offset", 580, 0),
-        ("slot over a bore", "move", 681, 0),
+        ("slot over a bore", "move", 687, 0),
         ("slot", "offset", 662, 0),
-        ("slot", "move", 378, 0),
+        ("slot", "move", 384, 0),
     ];
     assert_eq!(costs, pinned);
 }
