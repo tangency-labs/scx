@@ -508,3 +508,32 @@ fn a_hole_rims_span_over_a_round_stops_once_too_wide_to_join() {
     assert!(hi >= std::f64::consts::FRAC_PI_2, "hi {hi}");
     assert!(budget.used() < 1000, "spent {}", budget.used());
 }
+
+/// An ellipse's bound is at least `a / b^2`, its curvature at the ends of its long axis, for the
+/// exact quotient: the rounding of the square below the line takes nothing off it.
+#[test]
+fn an_ellipse_s_bend_is_never_below_its_curvature() {
+    use scx_num::eft::two_prod;
+    for i in 1..120_u32 {
+        for j in i..120 {
+            let (a, b) = (f64::from(j) / 7.0, f64::from(i) / 7.0);
+            let ellipse = scx_curve::Ellipse::new(
+                scx_num::frame::Frame::WORLD,
+                scx_num::units::Length::from_mm(a),
+                scx_num::units::Length::from_mm(b),
+                scx_num::frame::Sense::Forward,
+            )
+            .unwrap();
+            let curve = Curve::Ellipse(ellipse);
+            let bend = edge_bend(&curve, [0.0, 1.0], 0.0, true, Vec3::Y).unwrap();
+            // the bound times b^2 against a, exactly: b^2 = h + l, and the bound times each
+            let (h, l) = two_prod(b, b);
+            let ((p, q), (r, s)) = (two_prod(bend.curvature, h), two_prod(bend.curvature, l));
+            assert!(
+                (p - a) + (q + r + s) >= 0.0,
+                "{a} by {b}: {}",
+                bend.curvature
+            );
+        }
+    }
+}

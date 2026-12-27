@@ -317,7 +317,7 @@ fn spline_curvature(
         most = most.max(up(r.length(), 5) + e);
     }
     let far = if at_start { hi } else { lo };
-    Some((up(most / up(lead * lead, 1), 1), far))
+    Some((up(most / (lead * lead), 4), far))
 }
 
 /// The edge curve's [`EdgeBend`] next to its end at `param` (`at_start`: the interval's low
@@ -348,7 +348,7 @@ fn edge_bend(
             if !above(small, 0.0) {
                 return None;
             }
-            (up(big / up(small * small, 1), 1), other)
+            (up(big / (small * small), 4), other)
         }
         Curve::Nurbs(c) => {
             let (k, end) = spline_curvature(c, param, at_start, tangent)?;
