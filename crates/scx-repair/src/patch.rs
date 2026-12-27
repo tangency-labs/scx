@@ -2671,7 +2671,9 @@ fn raise_to(
     if need <= before.length().mm() {
         return Ok(());
     }
-    let rec = crate::hold::measured(need).ok_or_else(defect)?;
+    let rec = Recorded::measured(Length::from_mm(need))
+        .map(std::sync::Arc::new)
+        .ok_or_else(defect)?;
     raised.push(Raise {
         entity,
         before,

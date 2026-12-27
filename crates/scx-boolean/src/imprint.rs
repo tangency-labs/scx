@@ -619,18 +619,6 @@ pub(crate) fn ball_removed(gap: f64, zone: f64) -> Removed {
     }
 }
 
-/// A `Measured` record of `mm`, or `None` where `mm` is no accuracy (NaN, infinite or
-/// negative). Callers refuse or take another route on `None`; it never stands for an exact
-/// record (PF1570).
-pub(crate) fn measured(mm: f64) -> Option<Arc<Recorded>> {
-    Accuracy::new(Length::from_mm(mm)).map(|acc| {
-        Arc::new(Recorded {
-            acc,
-            basis: Basis::Measured,
-        })
-    })
-}
-
 /// The record of a piece `shape` of an operand edge recorded `had`, from `ends[0]` to
 /// `ends[1]` in `draft`: `had`, raised where an end at a merged point stands off the piece's
 /// curve past the zone (PF3538). An edge cut at a merged point ends at that point's vertex,
@@ -1389,7 +1377,11 @@ impl Build<'_> {
                             let bound = if p.gap.is_nan() { p.gap } else { bound };
                             scx_brep::op::rewrite(
                                 &mut rec.accuracy,
-                                Some(measured(bound).ok_or_else(unbounded)?),
+                                Some(
+                                    Recorded::measured(Length::from_mm(bound))
+                                        .map(Arc::new)
+                                        .ok_or_else(unbounded)?,
+                                ),
                             );
                         }
                     }
@@ -1429,7 +1421,11 @@ impl Build<'_> {
                     let size = p.at.x.abs().max(p.at.y.abs()).max(p.at.z.abs());
                     // A NaN gap is recorded (refused), never left exact (PF1570).
                     if p.gap.is_nan() || p.gap > gamma(64) * size {
-                        rec.accuracy = Some(measured(p.gap).ok_or_else(unbounded)?);
+                        rec.accuracy = Some(
+                            Recorded::measured(Length::from_mm(p.gap))
+                                .map(Arc::new)
+                                .ok_or_else(unbounded)?,
+                        );
                     }
                     self.draft.add_vertex(rec).map_err(draft_defect)?
                 }
@@ -1464,7 +1460,11 @@ impl Build<'_> {
                 if gap.is_nan() || gap > held {
                     scx_brep::op::rewrite(
                         &mut rec.accuracy,
-                        Some(measured(gap).ok_or_else(unbounded)?),
+                        Some(
+                            Recorded::measured(Length::from_mm(gap))
+                                .map(Arc::new)
+                                .ok_or_else(unbounded)?,
+                        ),
                     );
                 }
             }
@@ -2505,8 +2505,8 @@ impl Build<'_> {
                 .as_ref()
                 .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
             // `None` (no accuracy) carries nothing, never an exact bound (PF1570).
-            let r = measured(reach(u.bound.as_deref()) + apart)?;
-            Some(Arc::new(Recorded { basis, ..*r }))
+            let r = Recorded::measured(Length::from_mm(reach(u.bound.as_deref()) + apart))?;
+            Some(Arc::new(Recorded { basis, ..r }))
         };
         Some(Given {
             edge: p.edge,
@@ -2567,13 +2567,13 @@ impl Build<'_> {
             .into_iter()
             .flatten()
             .fold(Basis::Measured, |b, r| b.join(r.basis));
-        let r = measured(reach(u.bound.as_deref()) + apart)?;
+        let r = Recorded::measured(Length::from_mm(reach(u.bound.as_deref()) + apart))?;
         Some(Given {
             edge: p.edge,
             sense,
             pcurve: row.pcurve,
             interval,
-            bound: Some(Arc::new(Recorded { basis, ..*r })),
+            bound: Some(Arc::new(Recorded { basis, ..r })),
         })
     }
 
@@ -2647,13 +2647,13 @@ impl Build<'_> {
         let basis = own
             .as_ref()
             .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
-        let r = measured(reach + row.apart)?;
+        let r = Recorded::measured(Length::from_mm(reach + row.apart))?;
         Some(Given {
             edge: p.edge,
             sense: Sense::Forward,
             pcurve: row.pcurve,
             interval: t,
-            bound: Some(Arc::new(Recorded { basis, ..*r })),
+            bound: Some(Arc::new(Recorded { basis, ..r })),
         })
     }
 
@@ -4704,8 +4704,8 @@ fn record_gap(draft: &mut Draft, edge: EdgeId, mm: f64) -> Result<(), BooleanErr
         .accuracy
         .as_ref()
         .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
-    let r = measured(mm).ok_or_else(unbounded)?;
-    g.accuracy = Some(Arc::new(Recorded { basis, ..*r }));
+    let r = Recorded::measured(Length::from_mm(mm)).ok_or_else(unbounded)?;
+    g.accuracy = Some(Arc::new(Recorded { basis, ..r }));
     Ok(())
 }
 
@@ -6276,10 +6276,10 @@ mod gradients_tests {
 mod unbounded_tests {
     #![allow(clippy::unwrap_used)]
 
-    use scx_num::cert::{Cert, Claim, Method, Reads};
+    use scx_num::cert::{Cert, Claim, Method, Reads, Recorded};
     use scx_num::units::Length;
 
-    use super::{measured, stated_record};
+    use super::stated_record;
     use crate::error::{BooleanError, BooleanUnsupported};
 
     fn cert(mm: f64) -> Cert {
@@ -6300,10 +6300,17 @@ mod unbounded_tests {
                 stated_record(cert(mm)).err(),
                 Some(BooleanError::Unsupported(BooleanUnsupported::Unbounded))
             );
-            assert!(measured(mm).is_none());
+            assert!(Recorded::measured(Length::from_mm(mm)).is_none());
         }
         assert_eq!(stated_record(cert(0.5)).unwrap().acc.length().mm(), 0.5);
-        assert_eq!(measured(0.5).unwrap().acc.length().mm(), 0.5);
+        assert_eq!(
+            Recorded::measured(Length::from_mm(0.5))
+                .unwrap()
+                .acc
+                .length()
+                .mm(),
+            0.5
+        );
     }
 }
 

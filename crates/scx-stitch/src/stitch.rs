@@ -10,7 +10,7 @@ use scx_brep::{
     VertexId,
 };
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Mark, Proofs, Recorded};
+use scx_num::cert::{Mark, Proofs, Recorded};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 
@@ -722,16 +722,6 @@ pub(crate) struct Build<'a> {
 /// What [`Build::accuracy`] gives: the warnings, the raises and the report's entries.
 type Accounts = (Vec<Warning>, Vec<Raise>, Vec<Identified>);
 
-/// A `Measured` record of `mm`.
-pub(crate) fn measured(mm: f64) -> Option<Arc<Recorded>> {
-    Accuracy::new(Length::from_mm(mm)).map(|acc| {
-        Arc::new(Recorded {
-            acc,
-            basis: Basis::Measured,
-        })
-    })
-}
-
 impl<'a> Build<'a> {
     /// The start of a stitch of `sheets`, `first` the first of them: nothing made, no gap and
     /// no seams given.
@@ -996,7 +986,7 @@ impl Build<'_> {
                 .copied();
             let entity = Entity::Vertex(v);
             if need > reach(before.as_ref()) {
-                let after = measured(need);
+                let after = Recorded::measured(Length::from_mm(need)).map(Arc::new);
                 let (Some(a), b) = (after.as_ref().map(|r| r.acc), before.as_ref()) else {
                     return Err(StitchError::Defect(StitchDefect::Draft));
                 };

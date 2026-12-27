@@ -910,11 +910,9 @@ fn ends_moved(
 /// A first record of `gap`. Measured: it is read on the image as built, and what the
 /// entity had no record of before the map is not proved by it.
 fn measured(gap: Length, entity: Entity) -> Result<Arc<Recorded>> {
-    let acc = Accuracy::new(gap).ok_or(TransformError::Overflow { entity })?;
-    Ok(Arc::new(Recorded {
-        acc,
-        basis: Basis::Measured,
-    }))
+    Recorded::measured(gap)
+        .map(Arc::new)
+        .ok_or(TransformError::Overflow { entity })
 }
 
 /// The gap of a use's lift from its edge's curve, from above, searched to a 64th of `zone`;

@@ -1033,12 +1033,7 @@ fn measured(mm: f64, zone: f64) -> Option<Arc<Recorded>> {
     if mm <= zone {
         return None;
     }
-    Accuracy::new(Length::from_mm(mm)).map(|acc| {
-        Arc::new(Recorded {
-            acc,
-            basis: Basis::Measured,
-        })
-    })
+    Recorded::measured(Length::from_mm(mm)).map(Arc::new)
 }
 
 /// A use's gap from its edge, at most `mm` to the plane, recorded inside the resolution too ([`scx_brep::Use::bound`]): the volume is read closed over every gap a use

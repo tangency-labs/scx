@@ -56,7 +56,7 @@ use scx_brep::op::{Cx, Done, Raise, Report, Skipped};
 use scx_brep::{Brep, Draft, EdgeId, EdgeShape, Entity, Fin, UseGeom};
 use scx_check::{Finding, Scope, Undecided};
 use scx_num::budget::Budget;
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::Recorded;
 use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::units::{Accuracy, Length};
 use scx_surface::{Aim, Bracket, GapError, curve_surface_gap, pcurve_edge_gap};
@@ -79,16 +79,6 @@ struct Plan {
 struct Off {
     faces: Vec<scx_brep::FaceId>,
     fins: Vec<Fin>,
-}
-
-/// A `Measured` record of `mm`: an accuracy the body measurably has.
-pub(crate) fn measured(mm: f64) -> Option<Arc<Recorded>> {
-    Accuracy::new(Length::from_mm(mm)).map(|acc| {
-        Arc::new(Recorded {
-            acc,
-            basis: Basis::Measured,
-        })
-    })
 }
 
 /// The items: each edge off a face or with a use off it, found or undecided.
@@ -242,7 +232,7 @@ fn apply(draft: &mut Draft, body: &Brep, e: EdgeId, plan: &Plan) -> Option<Vec<R
     let mut raised = Vec::new();
     if let Some(need) = plan.edge {
         let before = acc(body.edge(e)?.accuracy())?;
-        let rec = measured(need)?;
+        let rec = Recorded::measured(Length::from_mm(need)).map(Arc::new)?;
         raised.push(Raise {
             entity: Entity::Edge(e),
             before,
@@ -261,7 +251,7 @@ fn apply(draft: &mut Draft, body: &Brep, e: EdgeId, plan: &Plan) -> Option<Vec<R
         if need <= before.length().mm() {
             continue;
         }
-        let rec = measured(need)?;
+        let rec = Recorded::measured(Length::from_mm(need)).map(Arc::new)?;
         raised.push(Raise {
             entity: Entity::Face(fin.face),
             before,
