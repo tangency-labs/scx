@@ -111,7 +111,8 @@ fn arriving(a: Point3, t: UnitVec3, b: Point3) -> UnitVec3 {
 /// ([`arc_leaving`], so a line where one is straight) meeting tangent at the joint, their tangent
 /// lengths equal. Directions alike give a line or an S where they lead to `p1` (or across the
 /// chord). `None` where the points coincide, where alike directions lead back from `p1` (no biarc
-/// joins them), or for a point that is not finite.
+/// joins them), where the directions are opposite along the chord itself (one arc would have no
+/// length), or for a point that is not finite.
 #[must_use]
 pub fn biarc(p0: Point3, t0: UnitVec3, p1: Point3, t1: UnitVec3) -> Option<[PathSeg; 2]> {
     let v = p1 - p0;
@@ -139,6 +140,10 @@ pub fn biarc(p0: Point3, t0: UnitVec3, p1: Point3, t1: UnitVec3) -> Option<[Path
         return None;
     }
     let joint = (p0 + t0 * d).midpoint(p1 - t1 * d);
+    let least = 1e-12 * sqrt(vv);
+    if joint.distance(p0) <= least || joint.distance(p1) <= least {
+        return None;
+    }
     // The second arc leaves the joint as the first arrives there.
     Some([
         arc_leaving(p0, t0, joint),
@@ -195,7 +200,14 @@ pub fn fit_arcs(span: &SpaceBezier, tol: f64) -> Option<Vec<PathSeg>> {
         }
         let pieces = leaving(points.iter())
             .zip(leaving(points.iter().rev()))
-            .and_then(|(t0, back)| biarc(p0, t0, p1, -back))
+            .and_then(|(t0, back)| match biarc(p0, t0, p1, -back) {
+                // a stretch that turns back on its own line has no biarc: its chord is tried
+                None if t0.dot(*back) > 0.0 && p0.distance(p1) > POINT => Some([
+                    PathSeg::Line { a: p0, b: p1 },
+                    PathSeg::Line { a: p1, b: p1 },
+                ]),
+                pieces => pieces,
+            })
             .map(|[first, second]| {
                 let joint = second.start();
                 match (chord_if_wide(&first, joint), chord_if_wide(&second, p1)) {

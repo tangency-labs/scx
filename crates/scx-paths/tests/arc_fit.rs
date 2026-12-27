@@ -264,3 +264,21 @@ fn a_cusp_is_followed_and_nothing_is_refused() {
         }
     }
 }
+
+/// Opposite directions along the chord have no biarc: one of its arcs would have no length, and
+/// the other would run against the direction asked. A little off the chord they have one.
+#[test]
+fn opposite_directions_along_the_chord_have_no_biarc() {
+    let x = UnitVec3::X;
+    for end in [p(10.0, 0.0, 0.0), p(1e-3, 0.0, 0.0), p(1e5, 0.0, 0.0)] {
+        assert_eq!(biarc(O, x, end, -x), None, "{end:?}");
+        assert_eq!(biarc(O, -x, end, x), None, "{end:?}");
+    }
+    let end = p(10.0, 1.0, 0.0);
+    let [first, second] = biarc(O, x, end, -x).unwrap();
+    let ((leaves, _), (_, arrives)) = (first.tangents().unwrap(), second.tangents().unwrap());
+    assert!(
+        along(leaves, *x) && along(arrives, *-x),
+        "{first:?} {second:?}"
+    );
+}
