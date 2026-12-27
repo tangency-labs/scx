@@ -168,6 +168,34 @@ pub(super) fn parted(
     Ok(true)
 }
 
+/// Only ends left open by the corner proof count. One joint serves all asks
+/// of the pair, so a short run must not mask a long one at the other end.
+#[derive(Default)]
+pub(super) struct JointEnds<'a> {
+    last: Option<(scx_brep::Edge<'a>, scx_brep::VertexId)>,
+    longest: f64,
+}
+
+impl<'a> JointEnds<'a> {
+    pub(super) fn add(&mut self, edge: scx_brep::Edge<'a>, vertex: scx_brep::VertexId, run: f64) {
+        self.last = Some((edge, vertex));
+        self.longest = self.longest.max(run);
+    }
+
+    pub(super) fn joint(self, faces: [Face<'_>; 2], allowed: f64) -> Option<Joint<'a>> {
+        let (edge, vertex) = self.last?;
+        if !Joint::fits_run(self.longest, allowed)
+            && faces
+                .iter()
+                .any(|f| matches!(f.surface(), Surface::Torus(_)))
+        {
+            return None;
+        }
+        // Keep the same starting point for the projection as before.
+        Joint::new(edge, vertex)
+    }
+}
+
 /// A shared boundary whose band leaves an end run at a collapsed side. A fitted
 /// corner can have no proved tangent plane there. The untrimmed surfaces may
 /// touch beyond the edge even where the faces themselves are disjoint.
@@ -194,11 +222,11 @@ impl<'a> Joint<'a> {
     /// 4,800 units took about 130,000 pairs, while runs over 6,100 exhausted
     /// the cap. This only chooses a method. A long run goes to the ordinary
     /// intersector without taking any box out of its asks.
-    pub(super) fn fits_run(reach: f64, allowed: f64) -> bool {
+    fn fits_run(reach: f64, allowed: f64) -> bool {
         24.0 * reach <= Self::LIMIT as f64 * allowed
     }
 
-    pub(super) fn new(edge: scx_brep::Edge<'a>, vertex: scx_brep::VertexId) -> Option<Self> {
+    fn new(edge: scx_brep::Edge<'a>, vertex: scx_brep::VertexId) -> Option<Self> {
         let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
             return None;
         };
@@ -424,6 +452,35 @@ mod tests {
         for allowed in [1e-8, 1e-5, 1e-2] {
             assert!(Joint::fits_run(5_030.0 * allowed, allowed));
             assert!(!Joint::fits_run(6_100.0 * allowed, allowed));
+        }
+    }
+
+    #[test]
+    fn either_long_end_rules_out_the_joint_only_on_a_torus() {
+        let body = cube(&Affine::IDENTITY);
+        let edge = body.edges().next().unwrap();
+        let flat = edge.uses().next().unwrap().face();
+        let ring = generate(Kind::Torus, 0, 1)
+            .unwrap()
+            .draft
+            .finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0;
+        let torus = ring.faces().next().unwrap();
+        let (short, long) = (100.0 * REACH, 6_100.0 * REACH);
+        let ends = |runs: [f64; 2]| {
+            let mut ends = JointEnds::default();
+            for (vertex, run) in edge.ends().into_iter().zip(runs) {
+                ends.add(edge, vertex, run);
+            }
+            ends
+        };
+        assert!(ends([short, short]).joint([torus, flat], REACH).is_some());
+        for runs in [[short, long], [long, short]] {
+            assert!(ends(runs).joint([torus, flat], REACH).is_none());
+            assert!(ends(runs).joint([flat, torus], REACH).is_none());
+            assert!(ends(runs).joint([flat, flat], REACH).is_some());
         }
     }
 
