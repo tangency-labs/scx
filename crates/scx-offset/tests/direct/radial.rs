@@ -112,7 +112,12 @@ fn turning_the_wall_then_rounding_the_same_arc_agrees() {
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&doc);
     let stock = blank(0.04, cx);
-    for (r, angle) in [(0.4, -0.01), (0.25, 0.0001)] {
+    for (r, angle, both) in [
+        (0.4, -0.01, false),
+        (0.25, 0.0001, false),
+        (0.4, 0.0001, true),
+        (0.5, -0.01, true),
+    ] {
         let b = round(&stock, r, cx);
         let pick = rim(&b);
         let wall = b
@@ -123,15 +128,19 @@ fn turning_the_wall_then_rounding_the_same_arc_agrees() {
             })
             .unwrap()
             .id();
-        let end = b
+        // A wide round also has a flat clipped by the other stop.
+        // At -0.01 the 0.4 round loses it, while the 0.5 round
+        // keeps it and has to restore the near cylinder crossing.
+        let ends = b
             .faces()
-            .find(|f| {
+            .filter(|f| {
                 f.id() != pick
                     && stock.face(f.id()).is_none()
-                    && f.uses().all(|u| u.edge().start().point().y > 10.)
+                    && (both || f.uses().all(|u| u.edge().start().point().y > 10.))
             })
-            .unwrap()
-            .id();
+            .map(|f| (f.id(), true))
+            .collect::<Vec<_>>();
+        assert_eq!(ends.len(), if both { 2 } else { 1 });
         let turn = |b: &Brep, angle: f64, cx: &mut Cx<'_>| {
             direct::move_faces(
                 b,
@@ -154,7 +163,7 @@ fn turning_the_wall_then_rounding_the_same_arc_agrees() {
         let next = moved.changes.faces.kept(pick);
         let healed = direct::delete_faces(&moved.body, &next, cx).unwrap();
         same(&sharp, &healed.body, cx);
-        for (old, flat) in [(pick, false), (end, true)] {
+        for (old, flat) in std::iter::once((pick, false)).chain(ends) {
             let kept = moved.changes.faces.kept(old);
             assert_eq!(kept.len(), 1);
             let f = moved.body.face(*kept.first().unwrap()).unwrap();

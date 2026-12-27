@@ -10236,7 +10236,16 @@ fn kept_corner(
     if matches!(sa, Surface::Nurbs(_)) && work.carries(&spoke.1, &sa, jn, corners)? {
         return Ok(None);
     }
-    let Some(t) = work.hit(&spoke.1, &sa, jn, corners)? else {
+    // Both free junctions collapse to T. A line through a cylinder
+    // can start halfway between its two crossings, so roundoff at
+    // the first junction alone can pick the far end of a spoke.
+    // Break only ties within the working tolerance by the other
+    // junction. The same section and both spoke trims must still fit.
+    let other = body
+        .vertex(nth(runs, (q + 2) % 3)?.junction)
+        .ok_or(LocalDefect::Boundary)?
+        .point();
+    let Some(t) = work.hit_toward(&spoke.1, &sa, jn, Some(other), corners)? else {
         return Ok(None);
     };
     for r in runs {

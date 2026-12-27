@@ -294,8 +294,7 @@ fn end(
         hull.push(apex);
     } else {
         // A stored blend has its own end sections. Require both
-        // feet of the same end, and bound the whole spline by
-        // its positive-weight control hull.
+        // feet of the same end unless the stop cuts a section short.
         let surface = b.face(round)?.surface();
         // A reversed placement can give the section a negative
         // parameter range. Read the placed surface's domain.
@@ -310,15 +309,12 @@ fn end(
         let [lo, hi] = if lo.y < hi.y { [lo, hi] } else { [hi, lo] };
         let l = surface.point(scx_num::vector2d::Point2::new(lo.x, v.min()));
         let h = surface.point(scx_num::vector2d::Point2::new(hi.x, v.max()));
-        if ![(l, h), (h, l)]
+        let full = [(l, h), (h, l)]
             .into_iter()
-            .any(|(x, y)| x.distance(a.point()) <= zone && y.distance(foot.point()) <= zone)
-        {
-            return None;
-        }
+            .any(|(x, y)| x.distance(a.point()) <= zone && y.distance(foot.point()) <= zone);
         let EdgeShape::Curve {
             curve: Curve::Nurbs(k),
-            ..
+            interval: span,
         } = arc.shape()
         else {
             return None;
@@ -326,7 +322,38 @@ fn end(
         if k.weights().is_some_and(|w| w.iter().any(|&v| v <= 0.)) {
             return None;
         }
-        hull.extend(k.points().iter().map(|&[x, y, z]| Point3::new(x, y, z)));
+        let piece;
+        let points = if full {
+            k.points()
+        } else {
+            // At a crest the cap-side foot is still on the rail, but
+            // the stop cuts the section before its wall-side foot.
+            // Only a constant-u section meeting the stop's own cut
+            // can end this way. Bound just that piece by subdivision.
+            if over == wall
+                || !joins_on(a, stop, round)
+                || !matches!(curve, scx_curve::Curve2::Line(_))
+                || lo.x != hi.x
+                || ![(l, lo, hi), (h, hi, lo)]
+                    .into_iter()
+                    .any(|(end, near, far)| {
+                        end.distance(foot.point()) <= zone
+                            && surface.point(near).distance(foot.point()) <= zone
+                            && surface.point(far).distance(a.point()) <= zone
+                    })
+            {
+                return None;
+            }
+            piece = if span.min() == k.domain().min() {
+                k.split(span.max()).ok()?.0
+            } else if span.max() == k.domain().max() {
+                k.split(span.min()).ok()?.1
+            } else {
+                return None;
+            };
+            piece.points()
+        };
+        hull.extend(points.iter().map(|&[x, y, z]| Point3::new(x, y, z)));
     }
     if covers(b, wall, &hull, at) != Some(true) {
         return None;

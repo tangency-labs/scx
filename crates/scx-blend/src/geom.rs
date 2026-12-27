@@ -4147,6 +4147,15 @@ fn ready(
                     if let Some(slot) = crests.get_mut(end) {
                         *slot = Some(k);
                     }
+                    let t = if oblique
+                        && let Some(s) = blend.supports().get(k)
+                        && let Some(Surface::Plane(stop)) =
+                            body.face(f).map(scx_brep::Face::surface)
+                    {
+                        rim_crest(s, stop, t, [inner, *reached], tol)
+                    } else {
+                        t
+                    };
                     Ok(t)
                 }
                 found => found,
@@ -13945,6 +13954,34 @@ fn within<'a>(
         }
     }
     Err(Off::Gap(lower))
+}
+
+/// At a plane-side crest the signed distance to the stop is stationary.
+/// Comparing distances loses the last digits of the parameter near that
+/// extremum. One Newton step on the slope resolves the same crest from
+/// either tracing direction. Keep the traced station unless the correction
+/// stays inside the trace and within tolerance and improves the slope.
+fn rim_crest(s: &Support, stop: &Plane, t: f64, [a, b]: [f64; 2], tol: f64) -> f64 {
+    let Surface::Plane(base) = s.surface() else {
+        return t;
+    };
+    let normal = base.frame().dir_to_local(stop.frame().z().as_vec());
+    let slope = |d: Vec2| normal.x * d.x + normal.y * d.y;
+    let [first, second] = s.rail().jet::<2>(t, Approach::Above).d;
+    let curvature = slope(second);
+    if curvature == 0. {
+        return t;
+    }
+    let next = t - slope(first) / curvature;
+    if next >= a.min(b)
+        && next <= a.max(b)
+        && (s.rail().point(next) - s.rail().point(t)).length() <= tol
+        && slope(s.rail().jet::<1>(next, Approach::Above).d[0]).abs() < slope(first).abs()
+    {
+        next
+    } else {
+        t
+    }
 }
 
 /// A constant ball on an oblique rim still has a planar section at
