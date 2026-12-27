@@ -459,7 +459,7 @@ fn shell(
     w: &mut W,
     b: &Brep,
     faces: &[FaceItem<'_>],
-    paint: &[(FaceId, Colour)],
+    painted: &BTreeMap<FaceId, &Colour>,
 ) -> Result<Vec<String>, BodyCause> {
     // The shell's vertices and edges, in first-use order.
     let mut vidx: BTreeMap<VertexId, usize> = BTreeMap::new();
@@ -554,8 +554,6 @@ fn shell(
         ]);
     }
     let elist = w.add(504, 1, ep);
-    // the first colour named for a face is its own
-    let painted: BTreeMap<FaceId, &Colour> = paint.iter().rev().map(|(f, c)| (*f, c)).collect();
     let mut sp = vec![whole(face_data.len())];
     for ((s, flag, outer_first, loops), &(face, _)) in face_data.into_iter().zip(faces) {
         let sd = surface(w, &s).map_err(|what| BodyCause::Unwritable {
@@ -672,18 +670,21 @@ pub fn write_bodies(
             }));
         }
         let items = layout(b, &mut budget, cx.stop).map_err(fail)?;
+        // the first colour named for a face is its own
+        let painted: BTreeMap<FaceId, &Colour> =
+            eb.faces.iter().rev().map(|(f, c)| (*f, c)).collect();
         for (outer, voids) in items.solids {
-            let params = shell(&mut w, b, &solid_faces(outer), eb.faces).map_err(fail)?;
+            let params = shell(&mut w, b, &solid_faces(outer), &painted).map_err(fail)?;
             let outer = w.add(514, 1, params);
             let mut p = vec![whole(outer), "1".into(), whole(voids.len())];
             for v in voids {
-                let params = shell(&mut w, b, &solid_faces(v), eb.faces).map_err(fail)?;
+                let params = shell(&mut w, b, &solid_faces(v), &painted).map_err(fail)?;
                 p.extend([whole(w.add(514, 1, params)), "1".into()]);
             }
             top_level(&mut w, 186, 0, p, eb.name, eb.colour);
         }
         for sh in items.sheets {
-            let params = shell(&mut w, b, &sheet_faces(sh), eb.faces).map_err(fail)?;
+            let params = shell(&mut w, b, &sheet_faces(sh), &painted).map_err(fail)?;
             top_level(&mut w, 514, 2, params, eb.name, eb.colour);
         }
         for piece in items.pieces {
@@ -692,7 +693,7 @@ pub fn write_bodies(
                 .iter()
                 .map(|&(f, side)| (f, side == FaceSide::Back))
                 .collect();
-            let params = shell(&mut w, b, &faces, eb.faces).map_err(fail)?;
+            let params = shell(&mut w, b, &faces, &painted).map_err(fail)?;
             let form = if piece.closed { 1 } else { 2 };
             top_level(&mut w, 514, form, params, eb.name, eb.colour);
         }
