@@ -145,17 +145,6 @@ struct Crease<'a> {
     nodes: Vec<(f64, Point2)>,
 }
 
-/// The net `s` is exactly, at the same parameters: a NURBS surface's own, or a blend's. A fitted
-/// net, even one with a small gap bound, cannot certify the climb of the surface it
-/// approximates.
-fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
-    match s {
-        Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => p.exact_net(),
-        _ => None,
-    }
-}
-
 /// What the crease proofs keep of a NURBS face for its other pairs in one check.
 #[derive(Debug)]
 pub(in crate::cross) struct Kept<'a> {
@@ -226,7 +215,7 @@ fn plane_and_wall<'a>(
     kept: &mut BTreeMap<FaceId, Kept<'a>>,
 ) -> Option<Sides<'a>> {
     let on_plane = |flat, wall: Face<'a>, n| {
-        net_of(wall.surface()).map(|_| Sides {
+        wall.surface().exact_net().map(|_| Sides {
             flat,
             wall,
             n,
@@ -237,7 +226,7 @@ fn plane_and_wall<'a>(
         (Surface::Plane(p), _) => on_plane(a, b, p.frame().z().as_vec()),
         (_, Surface::Plane(p)) => on_plane(b, a, p.frame().z().as_vec()),
         (sa, sb) => {
-            let (na, nb) = (net_of(sa)?, net_of(sb)?);
+            let (na, nb) = (sa.exact_net()?, sb.exact_net()?);
             let mut on_net = |flat: Face<'a>, net, wall| {
                 let h = (*kept
                     .entry(flat.id())
@@ -276,7 +265,7 @@ pub(in crate::cross) fn flat_beside_curved<'a>(
 ) -> bool {
     let [a, b] = faces;
     let mut flat = |f: Face<'a>| {
-        let net = net_of(f.surface())?;
+        let net = f.surface().exact_net()?;
         let h = (*kept
             .entry(f.id())
             .or_insert_with(|| Kept::new(f.surface()))
@@ -285,7 +274,7 @@ pub(in crate::cross) fn flat_beside_curved<'a>(
         Some(h.range.hi - h.range.lo < allowed)
     };
     // A net with no height reading is not flat.
-    let nets = [a, b].iter().all(|f| net_of(f.surface()).is_some());
+    let nets = [a, b].iter().all(|f| f.surface().exact_net().is_some());
     nets && flat(a).unwrap_or(false) != flat(b).unwrap_or(false)
 }
 
@@ -420,7 +409,7 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
         over = over.union(qb);
     }
     let flat = plane_face.surface();
-    let heights = match (heights, net_of(flat)) {
+    let heights = match (heights, flat.exact_net()) {
         (Some(h), Some(net)) => net_heights(flat, net, h, over),
         _ => flat.along(n, over).map(|x| x.range),
     };

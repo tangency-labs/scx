@@ -1477,14 +1477,7 @@ impl Grow<'_, '_> {
     /// Calls LO1 on the face's surface over the work box: the identity on the kinds built.
     fn lo1(&mut self, face: FaceId) -> Result<(), LocalError> {
         let s = self.work.surface_of(face)?.clone();
-        if !matches!(
-            s,
-            Surface::Plane(_)
-                | Surface::Cylinder(_)
-                | Surface::Cone(_)
-                | Surface::Sphere(_)
-                | Surface::Torus(_)
-        ) {
+        if !s.is_analytic() {
             return Err(ExtendUnsupported::Surface(face).into());
         }
         let over = self.work.extent(&s, &self.corners)?;

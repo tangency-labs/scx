@@ -36,7 +36,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::bezier::{self, Patch};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::{Def, Source, net_of};
+use super::{Def, Source};
 use crate::approximate::{ApproximateError, PieceBound, PieceProof};
 
 /// The least share of a box's width a piece between a break and an end of the box may take
@@ -50,7 +50,7 @@ pub(super) const SLIVER: f64 = 1e-6;
 /// within [`MAX_DEGREE`] (`T` is of degree `10 m + 4` for a base of degree `m`). Any other
 /// offset keeps the interval certificate.
 pub(super) fn applies(def: &Def<'_>, over: Extent2d) -> bool {
-    let Some(net) = net_of(def.base) else {
+    let Some(net) = def.base.exact_net() else {
         return false;
     };
     let m = net.degree(ParamAxis::U).max(net.degree(ParamAxis::V));
@@ -345,7 +345,11 @@ impl PieceBound for Source<'_> {
     type Forms = Forms;
 
     fn forms(&self, fit: &NurbsSurface<3>, uv: Extent2d) -> Result<Forms, ApproximateError> {
-        let net = net_of(self.def.base).ok_or(defect("the error forms read a net's offset"))?;
+        let net = self
+            .def
+            .base
+            .exact_net()
+            .ok_or(defect("the error forms read a net's offset"))?;
         if fit.weights().is_some() {
             return Err(defect("the error forms read a polynomial fit"));
         }

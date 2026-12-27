@@ -88,7 +88,7 @@ use scx_ssi::analytic::Contact;
 use scx_surface::{Aim, GapError, Plane, Short, Surface, curve_surface_gap};
 
 use super::split::{Held, Narrow, Split};
-use super::{NewCurve, Work, absent, is_analytic};
+use super::{NewCurve, Work, absent};
 use crate::error::{LocalDefect, LocalError};
 
 /// The cap of one vertex, planned.
@@ -527,7 +527,7 @@ impl Work<'_, '_> {
         // a net that ends there stays refused (module docs)
         for &e in &edges {
             for f in self.fins(e)? {
-                if !is_analytic(self.surface_of(f)?) {
+                if !self.surface_of(f)?.is_analytic() {
                     return Ok(None);
                 }
             }

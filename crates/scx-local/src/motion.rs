@@ -97,7 +97,7 @@ use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::left_standing::{Goes, say_left_standing};
 use crate::passes::{PassError, Squeezed};
 use crate::read_nets::{Pick, Read};
-use crate::replace::{Carry, GapCause, ReplaceRefusal, absent, is_analytic, replace_carrying};
+use crate::replace::{Carry, GapCause, ReplaceRefusal, absent, replace_carrying};
 use crate::swept::{Apart, Swept};
 
 /// The most the normals of two faces across an edge may differ, radians, for the edge to be
@@ -662,7 +662,7 @@ fn moved_as_given(
             (Some(a), _) => face.surface().transformed(a)?.0,
             (None, Motion::Offset(d)) => {
                 let out = out_side(body, f)?.ok_or(MoveRefusal::NoMaterialSide { face: f })?;
-                if !is_analytic(face.surface()) {
+                if !face.surface().is_analytic() {
                     let aim = cx.doc.resolution().approx().mm();
                     let by = Length::from_mm(out * d.mm());
                     // A procedural revolution (a revolved Bezier, conic or spline profile) is
@@ -1044,9 +1044,9 @@ fn touches_blend(
             torn.extend([(a, ra), (b, rb)].into_iter().filter(|x| x.1).map(|x| x.0));
             continue;
         }
-        let curved = |s: &Surface| is_analytic(s) && !matches!(s, Surface::Plane(_));
+        let curved = |s: &Surface| s.is_analytic() && !matches!(s, Surface::Plane(_));
         let (ca, cb) = (curved(sa.surface()), curved(sb.surface()));
-        if !(ca || cb) || !is_analytic(sa.surface()) || !is_analytic(sb.surface()) {
+        if !(ca || cb) || !sa.surface().is_analytic() || !sb.surface().is_analytic() {
             continue;
         }
         match tangent_all_along(body, e, TANGENT_ANGLE, budget, cx.stop) {

@@ -537,7 +537,7 @@ impl Offset {
             }
         }
         let base = opened(base.clone(), &over);
-        if over == regular || net_of(&base).is_none() {
+        if over == regular || base.exact_net().is_none() {
             return Ok(());
         }
         let poles = poles_of(&base, &over)?;
@@ -593,7 +593,8 @@ impl Offset {
             return Err(ProceduralError::Fit(ApproximateError::Domain));
         }
         let base = opened(base, &over);
-        let net = net_of(&base)
+        let net = base
+            .exact_net()
             .cloned()
             .ok_or(ProceduralError::Fit(ApproximateError::Domain))?;
         let poles = poles_of(&base, &over)?;
@@ -656,7 +657,7 @@ impl Offset {
         // perf: one normal-cone pass over the fit box past the face (PF3139), at most +0.03%
         // on the margin cases measured under Prove (docs/research/88, "PF3139 as built"),
         // under Defer too since PF3365 ("PF3365 as built").
-        if over != regular && net_of(&base).is_some() {
+        if over != regular && base.exact_net().is_some() {
             defined_past(&base, &poles.factors, over, regular, budget, stop)?;
         }
         let def = Def {
@@ -1009,7 +1010,7 @@ impl Offset {
     /// base, and for a box of no width on an inner break of the base, whose far side it would
     /// not hold.
     pub(crate) fn jet_beside(&self, uv: Extent2d) -> Option<crate::patch::Jet> {
-        net_of(&self.base)?;
+        self.base.exact_net()?;
         let (lo, hi) = (uv.min(), uv.max());
         let [fu, fv] = self.flip;
         // Read over the two floats beside `a`: no other break lies between them.
@@ -1706,14 +1707,15 @@ struct Poles {
 /// ([`poles_of`]) and for what an offset would rest on ([`has_estimated_pole`]) alike. `None` for a base
 /// that is no net.
 fn smooth_poles_of(base: &Surface) -> Option<(&NurbsSurface<3>, Vec<SmoothPole>)> {
-    let net = net_of(base)?;
+    let net = base.exact_net()?;
     Some((net, net.smooth_poles()))
 }
 
 /// Whether an offset of `base` over a box that reaches it reads a pole by estimate
 /// ([`SmoothPole::Estimated`]), which only a side marked [`SideOrigin::Older`] has.
 pub(crate) fn has_estimated_pole(base: &Surface) -> bool {
-    net_of(base).is_some_and(|n| n.side_origins().contains(&SideOrigin::Older))
+    base.exact_net()
+        .is_some_and(|n| n.side_origins().contains(&SideOrigin::Older))
         && smooth_poles_of(base)
             .is_some_and(|(_, poles)| poles.iter().any(|p| matches!(p, SmoothPole::Estimated(_))))
 }
@@ -2135,15 +2137,6 @@ fn shape_over(base: &Surface, d: f64, u: Ivl, v: Ivl) -> Shape<D1<Ivl>> {
     shape_of([p(1, 0), p(0, 1), p(2, 0), p(1, 1), p(0, 2)], d)
 }
 
-/// The NURBS net a base's points are exactly: a NURBS base, or a blend's placed net.
-fn net_of(base: &Surface) -> Option<&NurbsSurface<3>> {
-    match base {
-        Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => p.exact_net(),
-        _ => None,
-    }
-}
-
 /// The base's partials to total order `N` over the box `u x v` of the offset's uv (each
 /// flipped direction negated, and its odd partials with it), where the base is a net: the
 /// net's centred Taylor form about the box's middle, cut at its knots
@@ -2159,7 +2152,7 @@ fn net_partials<const N: usize>(
     v: Ivl,
     [fu, fv]: [bool; 2],
 ) -> Option<SurfaceJet<[Ivl; 3], N>> {
-    nurbs_partials(net_of(base)?, u, v, [fu, fv])
+    nurbs_partials(base.exact_net()?, u, v, [fu, fv])
 }
 
 /// [`net_partials`] of a net.
@@ -3255,7 +3248,7 @@ impl SurfaceFn<3> for Source<'_> {
     /// nearly every cell of a fit near its aim took [`crate::approximate::MAX_PIECES`] boxes
     /// (88 "PF655 as built").
     fn partials_over_deep(&self, u: Ivl, v: Ivl) -> Option<SurfaceJet<[Ivl; 3], 4>> {
-        net_of(self.def.base)?;
+        self.def.base.exact_net()?;
         Some(BoxJet::partials(&self.def.jet::<5, 6, 5>(u, v)))
     }
 

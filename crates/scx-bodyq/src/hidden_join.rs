@@ -96,7 +96,7 @@ pub fn hidden_join(
     let (Some(sa), Some(sb)) = (surface(body, a), surface(body, b)) else {
         return exact(false);
     };
-    if analytic(sa) != analytic(sb) {
+    if sa.is_analytic() != sb.is_analytic() {
         return exact(false);
     }
     let mut owed = None;
@@ -124,19 +124,6 @@ fn faces(body: &Brep, edge: EdgeId) -> Option<[FaceId; 2]> {
 
 fn surface(body: &Brep, f: FaceId) -> Option<&Surface> {
     body.face(f).map(scx_brep::Face::surface)
-}
-
-/// One of the analytic kinds (the pin's `one_kind`: plane, cylinder, cone, sphere, torus), not
-/// a NURBS or procedural surface.
-fn analytic(s: &Surface) -> bool {
-    matches!(
-        s,
-        Surface::Plane(_)
-            | Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::Sphere(_)
-            | Surface::Torus(_)
-    )
 }
 
 /// Is `edge` a smooth join on its own (G2 at the stations), the tangency proved first where

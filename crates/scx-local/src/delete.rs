@@ -121,7 +121,7 @@ use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::reach::SupportReach;
 use crate::replace::{
     NewCurve, ReplaceRefusal, ReplaceUnsupported, Sampled, Taken, Work, absent, closure,
-    is_analytic, run_holding, uses_within,
+    run_holding, uses_within,
 };
 use crate::turns::{from_on, holds_step, negligible, past, whole_turn};
 pub(crate) use held::Held;
@@ -2304,7 +2304,7 @@ fn carriers(
     let mut every = true;
     for f in seen {
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-        every &= is_analytic(face.surface());
+        every &= face.surface().is_analytic();
         let kept = face
             .uses()
             .map(scx_brep::Use::start)
@@ -4883,7 +4883,7 @@ fn ring(
         // tangent faces ("Continued neighbours"); a procedural one is refused.
         if matches!(s, Surface::Nurbs(_)) {
             continue_nurbs(work, x.face)?;
-        } else if !is_analytic(s) {
+        } else if !s.is_analytic() {
             return Err(DeleteUnsupported::Surface { face: x.face }.into());
         }
         rails.push(bound_use(body, &x)?);
@@ -5656,7 +5656,7 @@ fn ring_chain(
     let b0 = *nth(&chain.rails[0], 0)?;
     let side = [b0.face, nth(&chain.rails[1], 0)?.face];
     for f in side {
-        if !is_analytic(work.surface_of(f)?) {
+        if !work.surface_of(f)?.is_analytic() {
             return Err(DeleteUnsupported::Surface { face: f }.into());
         }
     }
@@ -6571,7 +6571,7 @@ fn collapse(
         && runs.iter().all(|r| {
             work.body
                 .face(r.face)
-                .is_some_and(|f| is_analytic(f.surface()))
+                .is_some_and(|f| f.surface().is_analytic())
         });
     let end = (k >= 4 && !stack)
         .then(|| planar_end(work.body, faces, &runs, work.tol))
@@ -6636,7 +6636,7 @@ fn collapse_runs(
             .face(r.face)
             .ok_or_else(|| absent(r.face.into()))?
             .surface();
-        if !matches!(s, Surface::Nurbs(_)) && !is_analytic(s) {
+        if !matches!(s, Surface::Nurbs(_)) && !s.is_analytic() {
             return Err(DeleteUnsupported::Surface { face: r.face }.into());
         }
     }
@@ -8060,7 +8060,7 @@ fn band_try(
         let nurbs = matches!(s, Surface::Nurbs(_));
         let round = is_blend(s);
         // A sphere only in an open chain: a closed one may go round its pole or over its seam.
-        if !(nurbs || round || is_analytic(s))
+        if !(nurbs || round || s.is_analytic())
             || matches!(s, Surface::Torus(_))
             || (cap.is_some() && matches!(s, Surface::Sphere(_)))
         {
@@ -11623,7 +11623,7 @@ fn fitted(draft: &Draft, f: FaceId, plan: &Plan) -> bool {
     let Some(face) = draft.face(f) else {
         return false;
     };
-    if plan.wide.contains_key(&f) || !is_analytic(face.surface()) {
+    if plan.wide.contains_key(&f) || !face.surface().is_analytic() {
         return true;
     }
     face.uses().any(|u| {

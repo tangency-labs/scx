@@ -139,16 +139,7 @@ pub(crate) fn carry(
     };
     if asks.len() != body.faces().len()
         || asks.iter().any(|&(_, a)| a != d)
-        || body.faces().any(|f| {
-            !matches!(
-                f.surface(),
-                Surface::Plane(_)
-                    | Surface::Cylinder(_)
-                    | Surface::Cone(_)
-                    | Surface::Sphere(_)
-                    | Surface::Torus(_)
-            )
-        })
+        || body.faces().any(|f| !f.surface().is_analytic())
     {
         return Ok(None);
     }
@@ -308,16 +299,6 @@ pub(crate) fn moved_edges(
 ) -> (BTreeMap<EdgeId, Curve>, BTreeMap<EdgeId, Arc<Recorded>>) {
     let tol = body.resolution().zone().mm();
     let mut records = BTreeMap::new();
-    let analytic = |s: &Surface| {
-        matches!(
-            s,
-            Surface::Plane(_)
-                | Surface::Cylinder(_)
-                | Surface::Cone(_)
-                | Surface::Sphere(_)
-                | Surface::Torus(_)
-        )
-    };
     let mut given = BTreeMap::new();
     // The images taken so far of each closed curve between two faces: the source curve, its
     // faces, and its image (one closed rim cut into several edges, #24625).
@@ -352,7 +333,8 @@ pub(crate) fn moved_edges(
         // the tubes' shared meridian, a section with no transverse branch: carried the same
         // way where the two faces' moves agree (row `PF4570`), decided below from the faces'
         // normals along the edge; any other pair is met.
-        let closed_pair = analytic(sa) && analytic(sb) && !one_surface(body, fa, fb, sa, sb);
+        let closed_pair =
+            sa.is_analytic() && sb.is_analytic() && !one_surface(body, fa, fb, sa, sb);
         let torus = matches!(sa, Surface::Torus(_)) || matches!(sb, Surface::Torus(_));
         if fa == fb || (closed_pair && !torus) {
             continue;
@@ -451,11 +433,11 @@ pub(crate) fn moved_edges(
             // The other face's surface first: it turns most edges down, and a closed form's
             // foot is cheap.
             let a = wa
-                .filter(|_| !analytic(sa))
+                .filter(|_| !sa.is_analytic())
                 .and_then(|w| moved_curve(curve, inner, &w, tol))
                 .filter(|c| on(c, sb, budget) && on(c, sa, budget));
             a.or_else(|| {
-                wb.filter(|_| !analytic(sb))
+                wb.filter(|_| !sb.is_analytic())
                     .and_then(|w| moved_curve(curve, inner, &w, tol))
                     .filter(|c| on(c, sa, budget) && on(c, sb, budget))
             })

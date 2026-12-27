@@ -186,7 +186,7 @@ impl StandIn {
                     return Ok(None);
                 };
                 let found = recognize(s, over, left, budget, stop)?
-                    .filter(|r| r.deviation <= left.length() && is_analytic(&r.surface));
+                    .filter(|r| r.deviation <= left.length() && r.surface.is_analytic());
                 let Some(r) = found else { return Ok(None) };
                 let on = if matches!(r.surface, Surface::Cone(_)) {
                     short
@@ -270,7 +270,7 @@ impl StandIn {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, StandInError> {
-        if !is_analytic(&claimed) {
+        if !claimed.is_analytic() {
             return Err(StandInError::NotAnalytic);
         }
         let accuracy = if allowed.length() < within.length() {
@@ -527,10 +527,6 @@ fn on_turn([lo, hi]: [f64; 2], turns: f64, q: f64) -> [f64; 2] {
 fn at_least([a, b]: [f64; 2], q: f64) -> bool {
     let (d, e) = two_sum(b, -a);
     d > q || (d == q && e >= 0.0)
-}
-
-const fn is_analytic(s: &Surface) -> bool {
-    !matches!(s, Surface::Nurbs(_) | Surface::Procedural(_))
 }
 
 /// Whether the offset `o` keeps its base's uv: not placed by a map, no direction flipped.

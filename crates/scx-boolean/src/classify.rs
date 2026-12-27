@@ -1289,14 +1289,7 @@ pub(crate) fn exact_side(
             crate::error::NurbsSite::SurfaceFoot,
         )
     };
-    let closed = matches!(
-        s,
-        Surface::Plane(_)
-            | Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::Sphere(_)
-            | Surface::Torus(_)
-    );
+    let closed = s.is_analytic();
     // An analytic kind's foot is its closed form, within the rounding of copies the bound
     // already holds (PF3843: a cone's wall just above the resolution at its base, thinning
     // to the apex it shares with the other's, every inside point within the coincidence).

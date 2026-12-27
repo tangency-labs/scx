@@ -362,6 +362,28 @@ impl Surface {
         }
     }
 
+    /// The NURBS surface whose points this surface's are exactly, at the same uv: a NURBS
+    /// surface itself, or a procedural one's exact net
+    /// ([`Procedural::exact_net`](crate::Procedural::exact_net)). `None` for any other,
+    /// one of the analytic kinds or a procedural surface whose net is a fit.
+    #[must_use]
+    pub fn exact_net(&self) -> Option<&NurbsSurface<3>> {
+        match self {
+            Self::Nurbs(n) => Some(n),
+            Self::Procedural(p) => p.exact_net(),
+            _ => None,
+        }
+    }
+
+    /// Whether it is one of the five analytic kinds: a plane, cylinder, cone, sphere or torus.
+    #[must_use]
+    pub const fn is_analytic(&self) -> bool {
+        matches!(
+            self,
+            Self::Plane(_) | Self::Cylinder(_) | Self::Cone(_) | Self::Sphere(_) | Self::Torus(_)
+        )
+    }
+
     /// The closed-form inverse of the kind's uv (63 D13), as a [`Chart`]: `None` for a
     /// NURBS surface, which has none.
     #[must_use]
@@ -1608,6 +1630,15 @@ pub(crate) mod tests {
         assert_eq!(Surface::from(co), Surface::Cone(co));
         assert_eq!(Surface::from(sp), Surface::Sphere(sp));
         assert_eq!(Surface::from(to), Surface::Torus(to));
+        for s in [
+            pl.into(),
+            cy.into(),
+            co.into(),
+            sp.into(),
+            Surface::from(to),
+        ] {
+            assert!(s.is_analytic() && s.exact_net().is_none(), "{s:?}");
+        }
         let Surface::Nurbs(n) = nurbs(&mut Rng::new(34)).remove(0) else {
             unreachable!()
         };
@@ -1618,6 +1649,8 @@ pub(crate) mod tests {
             unreachable!()
         };
         assert!(Arc::ptr_eq(m, &n));
+        assert!(!shared.is_analytic());
+        assert!(std::ptr::eq(shared.exact_net().unwrap(), &raw const *n));
         assert_ne!(Surface::from(cy), Surface::from(sp));
     }
 

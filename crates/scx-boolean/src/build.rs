@@ -3279,15 +3279,6 @@ fn exactly2(p: Point2) -> Point2<Ivl> {
     Point2::new(Ivl::from(p.x), Ivl::from(p.y))
 }
 
-/// The net `s` is, or is exactly ([`scx_surface::Procedural::exact_net`]).
-fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
-    match s {
-        Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => p.exact_net(),
-        _ => None,
-    }
-}
-
 /// How a face is read at a point of its boundary: from its own side.
 struct ReadInside {
     /// The box of the face on its surface.
@@ -3312,7 +3303,7 @@ struct ReadInside {
 /// `None` where the surface has no partials there, or the box of a face on a closed net passes the
 /// net's cut at all: only one side of the cut would be read.
 fn read_inside((s, face): On<'_>, at: Point2, rounding: f64) -> Option<ReadInside> {
-    let Some(net) = net_of(s) else {
+    let Some(net) = s.exact_net() else {
         let Some(own) = face else {
             return Some(ReadInside {
                 whole: None,
@@ -3395,7 +3386,7 @@ impl ReadInside {
 /// [`Surface::grown_over`] would prove it of the whole net, however long. `None` where it has no
 /// such continuation.
 fn run_on_about(s: &Surface, own: Option<Extent2d>, over: Extent2d, room: Vec2) -> Option<Surface> {
-    if let (Some(net), Some(own)) = (net_of(s), own) {
+    if let (Some(net), Some(own)) = (s.exact_net(), own) {
         if over.is_contained_by(&own, 0.0) {
             return Some(s.clone());
         }
@@ -3437,7 +3428,7 @@ fn left_out(
     room: Vec2,
     run_on: (Vec3<Ivl>, Vec3<Ivl>),
 ) -> Option<f64> {
-    let (Some(whole), Some(own), Some(net)) = (read.whole, read.own, net_of(s)) else {
+    let (Some(whole), Some(own), Some(net)) = (read.whole, read.own, s.exact_net()) else {
         return Some(0.0);
     };
     let domain = net.domain();

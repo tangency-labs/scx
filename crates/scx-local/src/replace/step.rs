@@ -2533,7 +2533,7 @@ impl Work<'_, '_> {
             return Ok(None);
         };
         let side = self.surface_of(f)?.clone();
-        if plane(&side).is_some() || !super::is_analytic(&side) {
+        if plane(&side).is_some() || !side.is_analytic() {
             return Ok(None);
         }
         let Some(frame) = Frame::new(o, n, at[1] - at[0]) else {

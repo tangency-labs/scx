@@ -76,18 +76,6 @@ fn partials4(sup: &Support<'_>, u: Ivl, v: Ivl) -> Option<SurfaceJet<[Ivl; 3], 4
     }
 }
 
-/// Whether `surface` is a kind whose surface is smooth across its own breaks.
-fn analytic(surface: &Surface) -> bool {
-    matches!(
-        surface,
-        Surface::Plane(_)
-            | Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::Sphere(_)
-            | Surface::Torus(_)
-    )
-}
-
 /// Whether the box `x` runs across a knot line of a NURBS `surface` inside its domain,
 /// where the surface's polynomial changes. The pin asks of every knot, the domain's ends
 /// too, so a foot at a face's end (a bead along the whole edge) is never enclosed there;
@@ -166,7 +154,7 @@ impl Joint<'_> {
                 return Err(BeadError::Defect(BeadDefect::Net));
             };
             if sup.form.is_none()
-                && !analytic(sup.surface)
+                && !sup.surface.is_analytic()
                 && !matches!(sup.surface, Surface::Nurbs(_))
             {
                 return Ok(None);
@@ -268,7 +256,7 @@ impl Joint<'_> {
         let [m0, m1] = path.mid.map(Ivl::from);
         let [d0, d1] = path.held;
         let x = [m0 + d0 + s0 * dt, m1 + d1 + s1 * dt];
-        if !analytic(sup.surface) && across_knot(sup.surface, x) {
+        if !sup.surface.is_analytic() && across_knot(sup.surface, x) {
             return PieceSeries::AcrossKnot;
         }
         let made = (|| {

@@ -1382,16 +1382,6 @@ enum AtPole {
     None,
 }
 
-/// The net whose points are `surface`'s exactly: a NURBS surface's own, a blend's placed net.
-fn net_of(surface: &Surface) -> Option<&NurbsSurface<3>> {
-    match surface {
-        Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => p.exact_net(),
-        // The analytic kinds (and any later one) have no net of their own here.
-        _ => None,
-    }
-}
-
 /// The surface's limit normal at the pole corner `uv`, along the way a triangle whose corners
 /// off the pole average `off` comes in (the pin's `PoleRule::Limit`), `reach` how near a pole
 /// a side is taken as one (the face's zone).
@@ -1406,7 +1396,7 @@ fn net_of(surface: &Surface) -> Option<&NurbsSurface<3>> {
 /// `s_u × s_v = (v - v0) (s_uv × s_v + ...)`: the limit is `s_uv × s_v` at the foot, the
 /// pole's point at the triangle's `u`, its sign that of the normal at the middle `g`.
 fn pole_normal(surface: &Surface, uv: Point2, off: Point2, g: Point2, reach: f64) -> AtPole {
-    if let Some(net) = net_of(surface) {
+    if let Some(net) = surface.exact_net() {
         return match net_limit(net, uv, off, reach) {
             Ok((normal, foot, order)) => AtPole::Limit {
                 normal,

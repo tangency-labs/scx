@@ -51,7 +51,7 @@ use super::{
     within,
 };
 use crate::error::{LocalDefect, LocalError};
-use crate::replace::{NewCurve, Work, absent, is_analytic};
+use crate::replace::{NewCurve, Work, absent};
 
 /// What a heal about an axis leaves alone: every point nearer the axis than `radius`, and what
 /// is outside the [`Hull`] of all it fills and clears, where that is known. For a rim round the
@@ -670,7 +670,7 @@ fn bitten(
     let two = first.face != last.face;
     let ok = |f: FaceId| {
         work.surface_of(f)
-            .is_ok_and(|s| is_analytic(s) && !matches!(s, Surface::Sphere(_) | Surface::Torus(_)))
+            .is_ok_and(|s| s.is_analytic() && !matches!(s, Surface::Sphere(_) | Surface::Torus(_)))
     };
     if !ok(first.face)
         || other.is_some_and(|f| !ok(f))

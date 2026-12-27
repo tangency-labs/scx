@@ -1317,7 +1317,7 @@ fn replaced_on_nets(
     let met = if nets {
         let closed: BTreeMap<FaceId, &Surface> = with
             .iter()
-            .filter(|(f, s)| !exacts.contains_key(f) && is_closed_form(s))
+            .filter(|(f, s)| !exacts.contains_key(f) && s.is_analytic())
             .map(|(f, s)| (*f, s))
             .collect();
         let early: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
@@ -1491,7 +1491,7 @@ fn replaced_on_nets(
     // The rest are read off the nets: the carried edges, and the creases left to now.
     let closed: BTreeMap<FaceId, &Surface> = with
         .iter()
-        .filter(|(f, s)| !exacts.contains_key(f) && is_closed_form(s))
+        .filter(|(f, s)| !exacts.contains_key(f) && s.is_analytic())
         .map(|(f, s)| (*f, s))
         .collect();
     let carried = crate::stations::creases(
@@ -3071,19 +3071,6 @@ pub(crate) fn plane_loops_reading(
         loops.push(segs);
     }
     Some(loops)
-}
-
-/// Whether `s` is a closed-form surface, its offset exact: met with a net's exact offset at
-/// stations as one ([`crate::stations::creases`]).
-fn is_closed_form(s: &Surface) -> bool {
-    matches!(
-        s,
-        Surface::Plane(_)
-            | Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::Sphere(_)
-            | Surface::Torus(_)
-    )
 }
 
 #[cfg(test)]

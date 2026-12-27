@@ -368,20 +368,13 @@ fn one_surface(
     within: f64,
 ) -> Result<Same, BodyqError> {
     let (sa, sb) = (fa.surface(), fb.surface());
-    let analytic = |s: &Surface| {
-        matches!(
-            s,
-            Surface::Plane(_)
-                | Surface::Cylinder(_)
-                | Surface::Sphere(_)
-                | Surface::Cone(_)
-                | Surface::Torus(_)
-        )
-    };
-    if analytic(sa) && analytic(sb) && core::mem::discriminant(sa) != core::mem::discriminant(sb) {
+    if sa.is_analytic()
+        && sb.is_analytic()
+        && core::mem::discriminant(sa) != core::mem::discriminant(sb)
+    {
         return Ok(Same::No);
     }
-    if !analytic(sa) || !analytic(sb) {
+    if !sa.is_analytic() || !sb.is_analytic() {
         return Ok(Same::Doubt(FlushDoubt::Surface));
     }
     let (Some((pa, na)), Some((pb, nb))) = (sample(a, fa)?, sample(b, fb)?) else {

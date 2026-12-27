@@ -344,14 +344,7 @@ fn crease(
         return Ok(None);
     };
     // these meet themselves smoothly or not at all (module docs)
-    if matches!(
-        face.surface(),
-        Surface::Plane(_)
-            | Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::Sphere(_)
-            | Surface::Torus(_)
-    ) {
+    if face.surface().is_analytic() {
         return Ok(None);
     }
     meter.spend(1)?;

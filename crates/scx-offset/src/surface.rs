@@ -436,7 +436,7 @@ fn identity(
     let net = b.base();
     let blend = net.blend();
     let [first, second] = blend.supports();
-    if !analytic(first.surface()) || !analytic(second.surface()) {
+    if !first.surface().is_analytic() || !second.surface().is_analytic() {
         return Ok(None);
     }
     let Some(side) = towards_centre(face, b, 1.0) else {
@@ -498,17 +498,6 @@ pub(crate) fn towards_centre(face: &Surface, b: &BlendSurface, k: f64) -> Option
     let towards = b.place().apply(station.centre()) - face.point(uv);
     let cos = Vec3::from(n).dot(towards) / (k * station.radius());
     (cos.abs() > CLEAR).then(|| cos.signum())
-}
-
-const fn analytic(s: &Surface) -> bool {
-    matches!(
-        s,
-        Surface::Plane(_)
-            | Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::Sphere(_)
-            | Surface::Torus(_)
-    )
 }
 
 // ------------------------------------------------------------------ defined
