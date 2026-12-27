@@ -146,6 +146,7 @@ fn take_off(
         return Err(unsupported(patch, BlendWhy::Chain));
     }
     stop::collect_ends(body, faces, &mut carried);
+    chord::collect(body, faces, &mut carried)?;
     let stop::Layers {
         outer,
         middle,

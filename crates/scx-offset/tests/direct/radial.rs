@@ -318,3 +318,67 @@ fn the_bevel_runs_off_the_rim_and_back_with_its_cap() {
         }
     }
 }
+
+#[test]
+fn the_upright_round_carries_the_bevel_on_its_oblique_end() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = cube(cx);
+    let lid = top(&stock);
+    let [x, y] = [Vec3::X, Vec3::Y].map(|n| {
+        stock
+            .faces()
+            .find(|f| {
+                f.uses()
+                    .all(|u| u.edge().start().point().to_vec().dot(n) > 9.)
+            })
+            .unwrap()
+            .id()
+    });
+    for (axis, angle) in [
+        (Vec3::Y, 0.025),
+        (Vec3::Y, -0.025),
+        (Vec3::X - Vec3::Y, -0.025),
+    ] {
+        let tilted = direct::move_faces(
+            &stock,
+            &[lid],
+            Motion::Rotate {
+                point: Point3::ORIGIN,
+                axis: axis.normalized().unwrap(),
+                angle,
+            },
+            cx,
+        )
+        .unwrap()
+        .body;
+        let rounded = on_corner(&tilted, false, cx);
+        let b = on_corner(&rounded, true, cx);
+        for (ids, by) in [
+            (&[x][..], 0.015),
+            (&[y][..], -0.015),
+            (&[x, y][..], 0.015),
+            (&[y, x][..], 0.015),
+        ] {
+            let edit = |body: &Brep, amount: f64, cx: &mut Cx<'_>| {
+                direct::move_faces(body, ids, Motion::Offset(mm(amount)), cx).unwrap()
+            };
+            // The edit can also precede both treatments of the corner.
+            let moved = edit(&tilted, by, cx);
+            let expected = on_corner(&on_corner(&moved.body, false, cx), true, cx);
+            let d = edit(&b, by, cx);
+            same(&d.body, &expected, cx);
+            no_tool(&d.changes);
+            for f in b.faces().filter(|f| tilted.face(f.id()).is_none()) {
+                let kept = d.changes.faces.kept(f.id());
+                assert_eq!(kept.len(), 1);
+                assert_eq!(
+                    d.body.face(kept[0]).unwrap().uses().count(),
+                    f.uses().count()
+                );
+            }
+            same(&edit(&d.body, -by, cx).body, &b, cx);
+        }
+    }
+}

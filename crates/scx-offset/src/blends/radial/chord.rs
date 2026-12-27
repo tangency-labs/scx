@@ -127,23 +127,24 @@ fn read(b: &Brep, id: FaceId) -> Option<Rim> {
     })
 }
 
+fn follows(c: &Carried) -> bool {
+    c.section == Section::Chord
+        && c.route == Route::Reblend
+        && !c.picked
+        && !c.linked
+        && c.stretches.is_none()
+}
+
 pub(in crate::blends) fn rims(b: &Brep, layer: &[Carried]) -> Vec<Rim> {
-    let carried = |c: &Carried| {
-        c.section == Section::Chord
-            && c.route == Route::Reblend
-            && !c.picked
-            && !c.linked
-            && c.stretches.is_none()
-    };
     layer
         .iter()
-        .filter(|c| carried(c))
+        .filter(|c| follows(c))
         .filter_map(|c| {
             let rim = read(b, c.face)?;
             for strip in rim.sides.iter().filter_map(|s| s.strip) {
                 if !layer
                     .iter()
-                    .any(|d| d.face == strip && carried(d) && c.size == d.size)
+                    .any(|d| d.face == strip && follows(d) && c.size == d.size)
                 {
                     return None;
                 }
@@ -268,4 +269,85 @@ impl Rim {
         }
         Ok(())
     }
+}
+
+/// A side move carries its tangent round. The bevel on the round's
+/// end then loses a rail too, even if neither of its supports was
+/// picked directly. Include the whole bevel, never just its runout.
+pub(in crate::blends) fn collect(
+    b: &Brep,
+    picks: &[FaceId],
+    layer: &mut Vec<Carried>,
+) -> Result<(), OffsetError> {
+    let mut add: Vec<Carried> = Vec::new();
+    for round in layer.iter() {
+        if round.section != Section::Circle || round.route != Route::Reblend || round.picked {
+            continue;
+        }
+        let Some(wall) = b.face(round.face) else {
+            continue;
+        };
+        if !matches!(wall.surface(), Surface::Cylinder(_)) {
+            continue;
+        }
+        for u in wall.uses() {
+            let Some(id) = across(u.edge(), round.face) else {
+                continue;
+            };
+            let Some(rim) = read(b, id) else { continue };
+            if rim.wall != round.face
+                || !rim
+                    .sides
+                    .iter()
+                    .all(|s| round.supports.contains(&s.end.stop))
+            {
+                continue;
+            }
+            for face in std::iter::once(id).chain(rim.sides.iter().filter_map(|s| s.strip)) {
+                if picks.contains(&face) {
+                    return Err(unsupported(face, BlendWhy::Supports));
+                }
+                if let Some(c) = layer.iter().chain(&add).find(|c| c.face == face) {
+                    if !follows(c) {
+                        return Err(unsupported(face, BlendWhy::Supports));
+                    }
+                    continue;
+                }
+                let (supports, size) =
+                    panel(b, face).ok_or_else(|| unsupported(face, BlendWhy::Supports))?;
+                add.push(Carried {
+                    face,
+                    supports,
+                    size,
+                    section: Section::Chord,
+                    route: Route::Reblend,
+                    linked: false,
+                    picked: false,
+                    stretches: None,
+                });
+            }
+        }
+    }
+    layer.extend(add);
+    Ok(())
+}
+
+/// A strip on a tangent flat belongs in the same layer as its rim
+/// panel. It also depends on the cylinder, though it only meets the
+/// cylinder at a vertex.
+pub(in crate::blends) fn dependencies(b: &Brep, layer: &[Carried]) -> Vec<(FaceId, FaceId)> {
+    if !layer.iter().any(|c| c.section == Section::Circle)
+        || layer.iter().filter(|c| follows(c)).take(2).count() < 2
+    {
+        return Vec::new();
+    }
+    let mut links = Vec::new();
+    for rim in rims(b, layer) {
+        links.extend(
+            rim.sides
+                .iter()
+                .filter_map(|s| s.strip.map(|f| (f, rim.wall))),
+        );
+    }
+    links
 }

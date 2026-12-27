@@ -433,7 +433,14 @@ pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'
         // Whether `c` stands on a face of `on`: on a support, or, as a named chamfer, on a
         // carried round it ends on. A chamfer planned to come off with its rounds
         // ([`kept_corners`]) is of their layer: it stands on what they stand on.
+        let strips = super::chord::dependencies(body, carried);
         let depends = |c: &Carried, on: &BTreeSet<FaceId>| {
+            if strips
+                .iter()
+                .any(|(strip, wall)| *strip == c.face && on.contains(wall))
+            {
+                return true;
+            }
             if supported(c, on)
                 || stops
                     .iter()
