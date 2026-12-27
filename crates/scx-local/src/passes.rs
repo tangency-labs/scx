@@ -1357,6 +1357,23 @@ fn sliding_strip(
         };
         let dh = level(base).hull(level(top));
         let height_range = (fraction * dh).hull(Ivl::from(travel));
+        // The allowance for two rounded copies includes coordinates
+        // along the rail. At a far origin it may exceed the zone. In
+        // that case do not use it to identify contact. Instead enclose
+        // the travel from both stored levels and their recorded errors.
+        // Leave room for both the travel error and the largest shortfall
+        // that would be accepted as contact.
+        let mut told = share * e0.max(e1);
+        if told > tol {
+            let acc = |v: scx_brep::Vertex<'_>| v.accuracy().map_or(0., |r| r.acc.length().mm());
+            let slack = acc(base).max(acc(top));
+            let exact = fraction * (dh + Ivl::new(-slack, slack));
+            let error = exact - Ivl::from(travel);
+            if !error.is_finite() || 2. * error.mag() > tol {
+                continue;
+            }
+            told = error.mag();
+        }
         let tip = |v: Point3, id, cap: Plane| {
             if cap.normal.dot(axis).abs() <= TANGENT_ANGLE {
                 return None;
@@ -1392,7 +1409,7 @@ fn sliding_strip(
         let closing = Closing {
             height: travel,
             tolerance: tol,
-            told: share * e0.max(e1),
+            told,
             staying: Vec::new(),
             merges: false,
             across: Across::Between,
@@ -2016,6 +2033,54 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn a_sliding_strip_cannot_close_a_gap_larger_than_the_zone() {
+        use scx_brep::{Document, op::PlainCx};
+        use scx_num::math::Affine;
+
+        // A 0.25 bevel on the inside of an L. Move the side x=10 and
+        // the bottom. A translation along the rail changes no height.
+        let outline = [
+            (0., 0.),
+            (20., 0.),
+            (20., 10.),
+            (10.25, 10.),
+            (10., 10.25),
+            (10., 20.),
+            (0., 20.),
+        ];
+        let n = outline.len();
+        let points: Vec<_> = [0., 20.]
+            .into_iter()
+            .flat_map(|z| outline.map(|(x, y)| Point3::new(x, y, z)))
+            .collect();
+        let mut faces = vec![(0..n).rev().collect::<Vec<_>>(), (n..2 * n).collect()];
+        for i in 0..n {
+            let j = (i + 1) % n;
+            faces.push(vec![i, j, j + n, i + n]);
+        }
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let b = scx_make::polyhedron(&points, &faces, &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let at = |i| b.faces().nth(i).unwrap().id();
+        let ask = |body: &Brep, d: f64| {
+            let picks = [at(6), at(0)].map(|id| (id, Length::from_mm(d)));
+            closes(body, &picks, at(5), &Stop::new())
+        };
+        let short = 0.25 - 1.25e-5;
+        assert!(ask(&b, 0.25));
+        assert!(!ask(&b, short));
+        let mut draft = b.edit();
+        draft
+            .transform(&Affine::translation(Vec3::Z * 4e9), &doc)
+            .unwrap();
+        let far = draft.finish(&doc).unwrap().0;
+        assert!(!ask(&far, short));
+        assert!(ask(&far, 0.25));
+    }
+
     #[test]
     fn a_sliding_tip_needs_a_bound_along_the_rail() {
         let axis = *Vec3::new(1., 2., 3.).normalized().unwrap();
