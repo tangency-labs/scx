@@ -718,9 +718,13 @@ mod tests {
         // the pin's mesh: straight down onto the square (face 0), and along +y onto the
         // triangle in y = 0 (face 1), each named as its record face
         let full = v.full.as_ref().unwrap();
-        let (f, _) = full.pick_face([0.6, 0.3, 5.0], [0.0, 0.0, -1.0]).unwrap();
+        let (f, _) = full
+            .pick_face([0.6, 0.3, 5.0], [0.0, 0.0, -1.0], None)
+            .unwrap();
         assert_eq!(v.face_at(&full.faces[f].id), Some(0));
-        let (f, _) = full.pick_face([0.2, -5.0, 0.2], [0.0, 1.0, 0.0]).unwrap();
+        let (f, _) = full
+            .pick_face([0.2, -5.0, 0.2], [0.0, 1.0, 0.0], None)
+            .unwrap();
         assert_eq!(v.face_at(&full.faces[f].id), Some(1));
         // scx's mesher of the opened body names its faces by the opened ids, in its own order
         // (here the reverse): the pick on its face F7 is the pin's record face 1 still, with
@@ -731,7 +735,9 @@ mod tests {
             *f = 1 - *f;
         }
         assert_eq!(scx.faces[0].id, "F7");
-        let (f, _) = scx.pick_face([0.2, -5.0, 0.2], [0.0, 1.0, 0.0]).unwrap();
+        let (f, _) = scx
+            .pick_face([0.2, -5.0, 0.2], [0.0, 1.0, 0.0], None)
+            .unwrap();
         assert_eq!(
             super::face_lines(&v, &scx.faces[f].id),
             super::face_lines(&v, "F7")

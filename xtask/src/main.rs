@@ -1545,42 +1545,164 @@ fn check_workspace_format(root: &Path) -> Result<(), String> {
     cargo_parallel(root, jobs)
 }
 
+/// Share syntax only within the three independent walks of one crate.
+mod syntax {
+    use super::{
+        Report, Role, checked, layer_roles, ledger, located_lint, parallel, read, site_lint,
+    };
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    pub(super) fn parse(path: &Path) -> Result<syn::File, String> {
+        syn::parse_file(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub(super) fn libraries(root: &Path) -> Result<Vec<String>, String> {
+        let mut libs: Vec<_> = layer_roles(root)?
+            .roles
+            .into_iter()
+            .filter(|(_, r)| matches!(r, Role::Library(_)))
+            .map(|(name, _)| name)
+            .collect();
+        libs.sort();
+        Ok(libs)
+    }
+
+    pub(super) fn checks(root: &Path, width: usize) -> Result<Vec<Report>, String> {
+        let libs = checked(|| libraries(root));
+        let located = checked(|| located_lint::scoped_crates(root));
+        // Reassemble in the original sorted order, including the first error of each walk.
+        let names: BTreeSet<_> = libs.iter().chain(&located).flatten().collect();
+        let crates = root.join("crates");
+        let scans = parallel(&names.into_iter().collect::<Vec<_>>(), width, |&name| {
+            // No syntax outlives this job. Drop the previous crate's source map too.
+            proc_macro2::extra::invalidate_current_thread_spans();
+            let lib = libs.as_ref().is_ok_and(|v| v.contains(name));
+            let scoped = located.as_ref().is_ok_and(|v| v.contains(name));
+            let mut files = scoped.then(|| checked(|| located_lint::Files::new(root, name)));
+            let mut modules = Ok(ledger::Modules::default());
+            let site = lib.then(|| {
+                checked(|| {
+                    site_lint::scan(&crates, name, &mut |file, ast| {
+                        // A panic in one visitor must not prevent the others from finishing.
+                        if let Ok(m) = &mut modules
+                            && let Err(e) = checked(|| {
+                                m.record(&crates, file, ast);
+                                Ok(())
+                            })
+                        {
+                            modules = Err(e);
+                        }
+                        if let Some(Ok(f)) = &mut files
+                            && let Err(e) = checked(|| {
+                                f.record(root, name, file, ast);
+                                Ok(())
+                            })
+                        {
+                            files = Some(Err(e));
+                        }
+                    })
+                })
+            });
+            let ledger = lib.then(|| checked(|| ledger::scan(&crates, name, &modules?)));
+            let places = files.map(|files| checked(|| files?.scan(root, name)));
+            (site, ledger, places)
+        })?;
+        let mut sites = Vec::new();
+        let mut entries = Vec::new();
+        let mut places = Vec::new();
+        for (s, e, p) in scans {
+            sites.extend(s);
+            entries.extend(e);
+            places.extend(p);
+        }
+        Ok(vec![
+            (
+                "sample sites",
+                checked(|| {
+                    site_lint::check(root, libs.clone().and_then(|_| sites.into_iter().collect()))
+                }),
+            ),
+            (
+                "ledger",
+                checked(|| {
+                    libs?;
+                    ledger::check(root, entries.into_iter().collect::<Result<_, _>>()?)
+                }),
+            ),
+            (
+                "located errors",
+                checked(|| {
+                    located?;
+                    located_lint::report(root, places.into_iter().collect::<Result<_, _>>()?)
+                }),
+            ),
+        ])
+    }
+}
+
 type Check = fn(&Path) -> Result<String, String>;
 
-/// Runs the named checks, `width` at a time, and prints their reports in the order given. Every
-/// check runs to its end; the error names each one that failed or panicked.
-fn run_checks(root: &Path, checks: &[(&str, Check)], width: usize) -> Result<(), String> {
+/// Runs at most `width` jobs at once and returns the answers in input order.
+fn parallel<T: Sync, U: Send + Sync>(
+    items: &[T],
+    width: usize,
+    work: impl Fn(&T) -> U + Sync,
+) -> Result<Vec<U>, String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let next = AtomicUsize::new(0);
-    let results: Vec<std::sync::OnceLock<Result<String, String>>> =
-        checks.iter().map(|_| std::sync::OnceLock::new()).collect();
+    let results: Vec<std::sync::OnceLock<U>> =
+        items.iter().map(|_| std::sync::OnceLock::new()).collect();
     std::thread::scope(|scope| {
-        for _ in 0..width.clamp(1, checks.len().max(1)) {
+        for _ in 0..width.clamp(1, items.len().max(1)) {
             // The main thread's stack size: the syntax scans recurse.
             std::thread::Builder::new()
                 .stack_size(8 * 1024 * 1024)
                 .spawn_scoped(scope, || {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
-                        let (Some((_, check)), Some(slot)) = (checks.get(i), results.get(i)) else {
+                        let (Some(item), Some(slot)) = (items.get(i), results.get(i)) else {
                             return;
                         };
-                        // The panic's own message and place are already on stderr.
-                        let result = std::panic::catch_unwind(|| check(root))
-                            .unwrap_or_else(|_| Err("panicked".to_string()));
-                        slot.get_or_init(|| result);
+                        slot.get_or_init(|| work(item));
                     }
                 })
                 .map_err(|e| format!("lint worker: {e}"))?;
         }
         Ok::<_, String>(())
     })?;
+    results
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .ok_or_else(|| "lint worker: did not run".to_string())
+        })
+        .collect()
+}
+
+type Report = (&'static str, Result<String, String>);
+
+/// A panic's own message and place are already on stderr.
+fn checked<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or_else(|_| Err("panicked".to_string()))
+}
+
+/// Finish every check, then report in the order given, naming every failure.
+fn run_checks(
+    root: &Path,
+    checks: &[(&'static str, Check)],
+    width: usize,
+    mut reports: Vec<Report>,
+) -> Result<(), String> {
+    reports.extend(parallel(checks, width, |&(name, check)| {
+        (name, checked(|| check(root)))
+    })?);
     let mut failed = Vec::new();
-    for ((name, _), result) in checks.iter().zip(results) {
-        match result.into_inner() {
-            Some(Ok(report)) => println!("{report}"),
-            Some(Err(e)) => failed.push(format!("{name}: {e}")),
-            None => failed.push(format!("{name}: did not run")),
+    for (name, result) in reports {
+        match result {
+            Ok(report) => println!("{report}"),
+            Err(e) => failed.push(format!("{name}: {e}")),
         }
     }
     if failed.is_empty() {
@@ -1623,11 +1745,9 @@ fn lint_static(root: &Path) -> Result<String, String> {
 
 /// The checks of `lint` that read files only (rustfmt reads the files outside the workspace).
 fn static_checks(root: &Path) -> Result<(), String> {
-    // The three long syntax scans first, so none of them starts last.
-    let checks: [(&str, Check); 12] = [
-        ("sample sites", site_lint::check),
-        ("ledger", ledger::check),
-        ("located errors", located_lint::check),
+    let width = lint_width();
+    let reports = syntax::checks(root, width)?;
+    let checks: [(&str, Check); 9] = [
         ("fmt outside the workspace", fmt_own_workspaces),
         ("solidcraft calls", sc_calls::check),
         ("layers", layers),
@@ -1638,7 +1758,7 @@ fn static_checks(root: &Path) -> Result<(), String> {
         ("values", value_lint::check),
         ("test programs", test_programs::check),
     ];
-    run_checks(root, &checks, lint_width())
+    run_checks(root, &checks, width, reports)
 }
 
 /// The tier-1 tests of `fast`. `crates` names the crates to test (default every library and test
@@ -1999,12 +2119,12 @@ mod tests {
         ];
         for width in [0, 1, 2, 9] {
             assert_eq!(
-                run_checks(root, &checks, width),
+                run_checks(root, &checks, width, Vec::new()),
                 Err("two: a bad line\nthree: panicked\nfive: another".to_string())
             );
-            assert_eq!(run_checks(root, &checks[..1], width), Ok(()));
+            assert_eq!(run_checks(root, &checks[..1], width, Vec::new()), Ok(()));
         }
-        assert_eq!(run_checks(root, &[], 4), Ok(()));
+        assert_eq!(run_checks(root, &[], 4, Vec::new()), Ok(()));
     }
 
     use super::*;

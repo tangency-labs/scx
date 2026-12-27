@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point unblended
   note The cube and the sphere in common, no blend: 6 planes and 8 sphere triangles (closed form in tests/ext.rs).
@@ -12,7 +12,7 @@ point unblended
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":2301.894935702376,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":7900.721557356079}
+  pin {"area":2301.894935702376,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":7900.721557356076}
   expect match
 
 point unblended_nurbs
@@ -40,7 +40,7 @@ point arcs_round
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":2290.511554296246,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7895.887371888502}
+  pin {"area":2290.5115542962462,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7895.887371888506}
   expect match
 
 point arcs_round_nurbs
@@ -68,7 +68,7 @@ point arcs_chamfer
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":2245.8745923479,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7838.932004104233}
+  pin {"area":2245.8745923478973,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7838.932004104235}
   expect match
 
 point arcs_chamfer_nurbs
@@ -98,7 +98,7 @@ point small_ball
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":2231.1599096663335,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7807.12943292662}
+  pin {"area":2231.159957657691,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7807.129432926689}
   expect match
 
 point small_ball_nurbs
@@ -159,7 +159,7 @@ point all_round
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":2236.0013155476254,"edges":144,"faces":74,"outcome":"valid","rank":4,"vertices":72,"volume":7867.6117807664605}
+  pin {"area":2236.001315547625,"edges":144,"faces":74,"outcome":"valid","rank":4,"vertices":72,"volume":7867.611780766461}
   expect match
 
 point all_round_nurbs
@@ -187,7 +187,7 @@ point all_chamfer
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":2189.805582717026,"edges":144,"faces":50,"outcome":"valid","rank":4,"vertices":96,"volume":7784.989665133231}
+  pin {"area":2189.8055827170256,"edges":144,"faces":50,"outcome":"valid","rank":4,"vertices":96,"volume":7784.989665133227}
   expect match
 
 point all_chamfer_nurbs
@@ -217,7 +217,7 @@ point ball_14
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":2161.4157629029532,"edges":11,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":7673.863655168666}
+  pin {"area":2161.4157629029532,"edges":11,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":7673.863655168667}
   expect match
 
 point ball_14_nurbs
@@ -277,7 +277,7 @@ point ball_14_round_0_25
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":2157.528549485788,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":7673.377659908233}
+  pin {"area":2157.528549485787,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":7673.377659908234}
   expect match
 
 point ball_14_round_0_25_nurbs
@@ -338,7 +338,7 @@ point ball_14_chamfer_0_1
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":2155.840080001065,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":7672.565476367831}
+  pin {"area":2155.8400800010654,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":7672.56547636783}
   expect match
 
 point ball_14_chamfer_0_1_nurbs
@@ -564,7 +564,7 @@ point touch
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":2189.866874929407,"edges":24,"faces":14,"outcome":"valid","rank":4,"vertices":12,"volume":7720.55086571998}
+  pin {"area":2189.8668749294075,"edges":24,"faces":14,"outcome":"valid","rank":4,"vertices":12,"volume":7720.55086571998}
   expect match
 
 point touch_nurbs
@@ -593,7 +593,7 @@ point touch_round
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":2153.863168440947,"edges":144,"faces":74,"outcome":"valid","rank":4,"vertices":72,"volume":7700.942481508227}
+  pin {"area":2153.8631771904847,"edges":144,"faces":74,"outcome":"valid","rank":4,"vertices":72,"volume":7700.942481508229}
   expect truth 7712.815612454 tol 0.000001 bug pin-round-at-the-arcs-touch-refused
 
 point touch_round_nurbs
@@ -627,7 +627,7 @@ point touch_round_0_25
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":2183.3979595154965,"edges":144,"faces":74,"outcome":"valid","rank":4,"vertices":72,"volume":7719.6851829225525}
+  pin {"area":2183.394788629345,"edges":144,"faces":74,"outcome":"valid","rank":4,"vertices":72,"volume":7719.6851829225525}
   expect truth 7720.063541951 tol 0.000001 bug pin-round-at-the-arcs-touch-refused
 
 point touch_round_0_25_nurbs
@@ -660,7 +660,7 @@ point ball_12
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":1734.159501161277,"edges":11,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":6383.716272094461}
+  pin {"area":1734.1595011612785,"edges":11,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":6383.71627209446}
   expect match
 
 point ball_12_nurbs
@@ -688,7 +688,7 @@ point ball_12_round
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":1729.4145803107588,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":6381.343797796264}
+  pin {"area":1729.4145803107597,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":6381.343797796263}
   expect match
 
 point ball_12_round_nurbs
@@ -716,7 +716,7 @@ point ball_12_chamfer
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":1706.2852104747121,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":6309.177985494133}
+  pin {"area":1706.285210474714,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":6309.177985494133}
   expect match
 
 point ball_12_chamfer_nurbs
@@ -774,7 +774,7 @@ point ball_11_round
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":1500.3991170753866,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":5373.576576379835}
+  pin {"area":1500.399117075387,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":5373.576576379836}
   expect match
 
 point ball_11_round_nurbs
@@ -802,7 +802,7 @@ point ball_11_chamfer
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":1489.8086410856645,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":5333.581314498937}
+  pin {"area":1489.808641085664,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":5333.581314498937}
   expect match
 
 point ball_11_chamfer_nurbs
@@ -832,7 +832,7 @@ point offset_x
   param x 2.0
   param y 0.0
   param z 0.0
-  pin {"area":2245.9673052897806,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":7778.618168895962}
+  pin {"area":2245.9673052897824,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":7778.618168895961}
   expect match
 
 point offset_x_nurbs
@@ -860,7 +860,7 @@ point offset_x_round
   param x 2.0
   param y 0.0
   param z 0.0
-  pin {"area":2234.9204969504462,"edges":67,"faces":28,"outcome":"valid","rank":4,"vertices":42,"volume":7773.658708353037}
+  pin {"area":2234.920496950447,"edges":67,"faces":28,"outcome":"valid","rank":4,"vertices":42,"volume":7773.658708353038}
   expect match
 
 point offset_x_round_nurbs
@@ -888,7 +888,7 @@ point offset_x_far
   param x 6.0
   param y 0.0
   param z 0.0
-  pin {"area":1967.5871266938293,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":6581.978355414106}
+  pin {"area":1967.58712669383,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":6581.978355414106}
   expect match
 
 point offset_x_far_nurbs
@@ -916,7 +916,7 @@ point offset_x_far_round
   param x 6.0
   param y 0.0
   param z 0.0
-  pin {"area":1961.6512917165717,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":6579.153594280871}
+  pin {"area":1961.651291716572,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":6579.153594280874}
   expect match
 
 point offset_x_far_round_nurbs
@@ -944,7 +944,7 @@ point offset_xy
   param x 2.0
   param y 3.0
   param z 0.0
-  pin {"area":2150.1533920027478,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":7483.597031843656}
+  pin {"area":2150.1533920027487,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":7483.597031843659}
   expect match
 
 point offset_xy_nurbs
@@ -1004,7 +1004,7 @@ point offset_xy_round_0_5
   param x 2.0
   param y 3.0
   param z 0.0
-  pin {"area":2145.5084760108907,"edges":36,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":7482.463991148181}
+  pin {"area":2145.5084760108925,"edges":36,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":7482.46399114818}
   expect match
 
 point offset_xy_round_0_5_nurbs
@@ -1032,7 +1032,7 @@ point offset_xy_far
   param x 6.0
   param y 6.0
   param z 0.0
-  pin {"area":1740.4685985190006,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":5507.074097718823}
+  pin {"area":1740.4685985190008,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":5507.074097718824}
   expect match
 
 point offset_xy_far_nurbs
@@ -1060,7 +1060,7 @@ point offset_xy_far_round
   param x 6.0
   param y 6.0
   param z 0.0
-  pin {"area":1726.4766581592144,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":5500.287348601082}
+  pin {"area":1726.4766581592166,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":5500.2873486010785}
   expect match
 
 point offset_xy_far_round_nurbs
@@ -1088,7 +1088,7 @@ point offset_xyz
   param x 2.0
   param y 3.0
   param z 4.0
-  pin {"area":2030.3671716407557,"edges":20,"faces":8,"outcome":"valid","rank":4,"vertices":14,"volume":6960.319670092457}
+  pin {"area":2030.3671716407553,"edges":20,"faces":8,"outcome":"valid","rank":4,"vertices":14,"volume":6960.319670092458}
   expect match
 
 point offset_xyz_nurbs
@@ -1148,7 +1148,7 @@ point offset_xyz_round_0_1
   param x 2.0
   param y 3.0
   param z 4.0
-  pin {"area":2029.39944040263,"edges":55,"faces":21,"outcome":"valid","rank":4,"vertices":36,"volume":6960.27171708992}
+  pin {"area":2029.399440402629,"edges":55,"faces":21,"outcome":"valid","rank":4,"vertices":36,"volume":6960.27171708992}
   expect match
 
 point offset_xyz_round_0_1_nurbs
@@ -1176,7 +1176,7 @@ point offset_xyz_far
   param x 6.0
   param y 6.0
   param z 6.0
-  pin {"area":1568.3002606398247,"edges":8,"faces":4,"outcome":"valid","rank":4,"vertices":6,"volume":4604.093833460402}
+  pin {"area":1568.3002606398245,"edges":8,"faces":4,"outcome":"valid","rank":4,"vertices":6,"volume":4604.0938334604025}
   expect match
 
 point offset_xyz_far_nurbs
@@ -1204,7 +1204,7 @@ point offset_xyz_far_round
   param x 6.0
   param y 6.0
   param z 6.0
-  pin {"area":1545.799682920106,"edges":16,"faces":8,"outcome":"valid","rank":4,"vertices":10,"volume":4593.092039924872}
+  pin {"area":1545.7996829201122,"edges":16,"faces":8,"outcome":"valid","rank":4,"vertices":10,"volume":4593.092039924873}
   expect match
 
 point offset_xyz_far_round_nurbs
@@ -1280,7 +1280,7 @@ point offset_xy_seam_touch_nurbs
   param x 1.53125
   param y 3.0
   param z 0.0
-  pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
   twin scx PF6508 verdict right=analytic
@@ -1297,7 +1297,7 @@ point offset_x_chamfer
   param x 2.0
   param y 0.0
   param z 0.0
-  pin {"area":2226.1585951859734,"edges":67,"faces":28,"outcome":"valid","rank":4,"vertices":42,"volume":7761.134434970906}
+  pin {"area":2226.1585951859533,"edges":67,"faces":28,"outcome":"valid","rank":4,"vertices":42,"volume":7761.134434970905}
   expect match
 
 point offset_x_chamfer_nurbs
@@ -1327,7 +1327,7 @@ point offset_xy_far_chamfer
   param x 6.0
   param y 6.0
   param z 0.0
-  pin {"area":1708.3434283716254,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":5466.5482226183185}
+  pin {"area":1708.343428371626,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":5466.5482226183185}
   expect match
 
 point offset_xy_far_chamfer_nurbs
@@ -1423,7 +1423,7 @@ point ball_10_5_round
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":1380.3965619267333,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":4800.186460567898}
+  pin {"area":1380.3965619267337,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":4800.186460567899}
   expect match
 
 point ball_10_5_round_nurbs
@@ -1452,7 +1452,7 @@ point ball_10_5_chamfer
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":1375.5743276534697,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":4778.276518524436}
+  pin {"area":1375.5743276534708,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":4778.276518524436}
   expect match
 
 point ball_10_5_chamfer_nurbs

@@ -32,8 +32,8 @@
 //! the principal value plus the whole periods that bring it nearest the line at `t`. A
 //! recorded turn count alone cannot do this: a closed curve's two ends are the same point
 //! with different lifts. The maker (scx-surface `pcurve_of`) centres the line on the
-//! curve's lifted values and checks that they stay within a quarter period of it, so the
-//! nearest lift is the curve's own with a quarter period to spare.
+//! curve's lifted values and proves that they stay strictly inside half a period of it, so the
+//! nearest lift is the curve's own.
 //!
 //! The pcurve's parameter can be the 3-D curve's moved by a [`ParamShift`]
 //! ([`OnChart::reparametrized`]): the uv at `s` is the chart's at `t = shift.unapply(s)`,
@@ -245,8 +245,8 @@ pub struct OnChart {
 impl OnChart {
     /// The pcurve of `curve` on `chart`, each periodic coordinate lifted to the copy
     /// nearest the straight line that is `reference` at `over`'s ends. The caller has
-    /// checked that the curve lies on the surface and that its lifted values stay within a
-    /// quarter period of that line (scx-surface `pcurve_of` does).
+    /// checked that the curve lies on the surface and that its lifted values stay strictly
+    /// inside half a period of that line (scx-surface `pcurve_of` proves it).
     ///
     /// # Errors
     ///

@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point slit_only
   note The block and its through slit (e 2, w 3, d 4), no blend: 60*20*10 - 60*3*4 = 11280.
@@ -49,7 +49,7 @@ point chamfer_1
   param nurbs off
   param s 1.0
   param w 3.0
-  pin {"area":4383.705627484771,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":11220.0}
+  pin {"area":4383.705627484771,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":11220.000000000002}
   expect match
 
 point chamfer_1_nurbs
@@ -117,7 +117,7 @@ point run_on
   param nurbs off
   param s 3.0
   param w 3.0
-  pin {"area":4143.264068711928,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":10770.0}
+  pin {"area":4143.264068711926,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":10770.0}
   expect match
 
 point run_on_nurbs
@@ -151,7 +151,7 @@ point run_on_prove
   param nurbs off
   param s 3.0
   param w 3.0
-  pin {"area":4143.264068711928,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":10770.0}
+  pin {"area":4143.264068711926,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":10770.0}
   expect match
 
 point run_on_prove_nurbs
@@ -219,7 +219,7 @@ point blind_chamfer_1
   param nurbs off
   param s 1.0
   param w 3.0
-  pin {"area":4390.877200360026,"edges":32,"faces":15,"outcome":"valid","rank":4,"vertices":20,"volume":11293.666666666666}
+  pin {"area":4390.877200360025,"edges":32,"faces":15,"outcome":"valid","rank":4,"vertices":20,"volume":11293.666666666668}
   expect match
 
 point blind_chamfer_1_nurbs
@@ -257,7 +257,7 @@ point blind_run_on
   expect ahead
 
 point blind_run_on_nurbs
-  note NURBS twin of blind_run_on: Blind, s 2.5 > e 2: the run-on plane cuts the side face, mitred into the end chamfers: 43929/4 = 10982.25 (exact). The pin refuses (BlendFailed, docs/12 pin-slit-rim-chamfer-run-on-refused). With geometry promotion disabled (PF6194) scx refuses blend_corner at node 3 (PF6289).
+  note NURBS twin of blind_run_on: Blind, s 2.5 > e 2: the run-on plane cuts the side face, mitred into the end chamfers: 43929/4 = 10982.25 (exact). The pin builds it from 0b976da3bc on these faces, not on the analytic ones. With geometry promotion disabled (PF6194) scx refuses blend_corner at node 3 (PF6289).
   row PF6289
   mode sample
   param H 10.0
@@ -271,10 +271,11 @@ point blind_run_on_nurbs
   param nurbs on
   param s 2.5
   param w 3.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":4257.936904245653,"edges":35,"faces":15,"outcome":"valid","rank":4,"vertices":22,"volume":10982.250000000002}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_corner","node":3,"outcome":"blend_corner","rank":0,"volume":null}
   twin scx PF6289 verdict right=analytic
+  twin pin pin-slit-rim-chamfer-run-on-refused verdict right=nurbs
   equivalence required the box's NURBS twin is the same solid as the analytic block, so the chamfer must give the same body on both.
 
 point blind_end_knife
@@ -295,7 +296,7 @@ point blind_end_knife
   expect ahead
 
 point blind_end_knife_nurbs
-  note NURBS twin of blind_end_knife: Blind, s = g = 3 > e: the end chamfers' top feet on the end faces' top edges, the side run on: 32498/3 = 10832.666666667 (exact). The pin refuses (BlendFailed, docs/12 pin-slit-rim-chamfer-run-on-refused). With geometry promotion disabled (PF6194) scx refuses blend_corner at node 3 (PF6289).
+  note NURBS twin of blind_end_knife: Blind, s = g = 3 > e: the end chamfers' top feet on the end faces' top edges, the side run on: 32498/3 = 10832.666666667 (exact). The pin builds it from 0b976da3bc on these faces, not on the analytic ones. With geometry promotion disabled (PF6194) scx refuses blend_corner at node 3 (PF6289).
   row PF6289
   mode sample
   param H 10.0
@@ -309,10 +310,11 @@ point blind_end_knife_nurbs
   param nurbs on
   param s 3.0
   param w 3.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":4186.719912834644,"edges":33,"faces":15,"outcome":"valid","rank":4,"vertices":20,"volume":10832.666666666666}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_corner","node":3,"outcome":"blend_corner","rank":0,"volume":null}
   twin scx PF6289 verdict right=analytic
+  twin pin pin-slit-rim-chamfer-run-on-refused verdict right=nurbs
   equivalence required the box's NURBS twin is the same solid as the analytic block, so the chamfer must give the same body on both.
 
 point blind_run_off
@@ -333,7 +335,7 @@ point blind_run_off
   expect ahead
 
 point blind_run_off_nurbs
-  note NURBS twin of blind_run_off: Blind, s 3.5 > g 3 > e 2: the end rims' chamfers run off through the end faces, the side one through the side face: 63997/6 = 10666.166666667 (exact). The pin refuses (BlendFailed, docs/12 pin-slit-rim-chamfer-run-on-refused). With geometry promotion disabled (PF6194) scx refuses blend_corner at node 3 (PF6289).
+  note NURBS twin of blind_run_off: Blind, s 3.5 > g 3 > e 2: the end rims' chamfers run off through the end faces, the side one through the side face: 63997/6 = 10666.166666667 (exact). The pin builds it from 0b976da3bc on these faces, not on the analytic ones. With geometry promotion disabled (PF6194) scx refuses blend_corner at node 3 (PF6289).
   row PF6289
   mode sample
   param H 10.0
@@ -347,10 +349,11 @@ point blind_run_off_nurbs
   param nurbs on
   param s 3.5
   param w 3.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":4103.896319705836,"edges":35,"faces":15,"outcome":"valid","rank":4,"vertices":22,"volume":10666.166666666668}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_corner","node":3,"outcome":"blend_corner","rank":0,"volume":null}
   twin scx PF6289 verdict right=analytic
+  twin pin pin-slit-rim-chamfer-run-on-refused verdict right=nurbs
   equivalence required the box's NURBS twin is the same solid as the analytic block, so the chamfer must give the same body on both.
 
 point blind_run_off_prove
@@ -371,7 +374,7 @@ point blind_run_off_prove
   expect ahead
 
 point blind_run_off_prove_nurbs
-  note NURBS twin of blind_run_off_prove: blind_run_off under Prove: 63997/6 = 10666.166666667 (exact). The pin refuses (BlendFailed, docs/12 pin-slit-rim-chamfer-run-on-refused). With geometry promotion disabled (PF6194) scx refuses blend_corner at node 3 (PF6289).
+  note NURBS twin of blind_run_off_prove: blind_run_off under Prove: 63997/6 = 10666.166666667 (exact). The pin builds it from 0b976da3bc on these faces, not on the analytic ones. With geometry promotion disabled (PF6194) scx refuses blend_corner at node 3 (PF6289).
   row PF6289
   mode prove
   param H 10.0
@@ -385,14 +388,15 @@ point blind_run_off_prove_nurbs
   param nurbs on
   param s 3.5
   param w 3.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":4103.896319705837,"edges":35,"faces":15,"outcome":"valid","rank":4,"vertices":22,"volume":10666.166666666668}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_corner","node":3,"outcome":"blend_corner","rank":0,"volume":null}
   twin scx PF6289 verdict right=analytic
+  twin pin pin-slit-rim-chamfer-run-on-refused verdict right=nurbs
   equivalence required the box's NURBS twin is the same solid as the analytic block, so the chamfer must give the same body on both.
 
 point blind_knife_edge
-  note Blind, s = e = 2: knife edge along the thin wall: 33340/3 = 11113.333333333 (exact). The pin refuses the NURBS twin (docs/12 pin-slit-rim-chamfer-run-on-refused).
+  note Blind, s = e = 2: knife edge along the thin wall: 33340/3 = 11113.333333333 (exact). The pin builds the NURBS twin too from 0b976da3bc.
   mode sample
   param H 10.0
   param L 60.0
@@ -405,11 +409,11 @@ point blind_knife_edge
   param nurbs off
   param s 2.0
   param w 3.0
-  pin {"area":4329.068109219034,"edges":33,"faces":15,"outcome":"valid","rank":4,"vertices":20,"volume":11113.333333333332}
+  pin {"area":4329.068109219035,"edges":33,"faces":15,"outcome":"valid","rank":4,"vertices":20,"volume":11113.333333333334}
   expect match
 
 point blind_knife_edge_nurbs
-  note NURBS twin of blind_knife_edge: Blind, s = e = 2: knife edge along the thin wall: 33340/3 = 11113.333333333 (exact). The pin refuses the NURBS twin (docs/12 pin-slit-rim-chamfer-run-on-refused). With geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 3 (PF6003).
+  note NURBS twin of blind_knife_edge: Blind, s = e = 2: knife edge along the thin wall: 33340/3 = 11113.333333333 (exact). The pin builds it from 0b976da3bc. With geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 3 (PF6003).
   row PF6003
   mode sample
   param H 10.0
@@ -423,9 +427,8 @@ point blind_knife_edge_nurbs
   param nurbs on
   param s 2.0
   param w 3.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":4329.068109219035,"edges":33,"faces":15,"outcome":"valid","rank":4,"vertices":20,"volume":11113.333333333334}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
   twin scx PF6003 verdict right=analytic
-  twin pin pin-slit-rim-chamfer-run-on-refused verdict right=analytic
   equivalence required the box's NURBS twin is the same solid as the analytic block, so the chamfer must give the same body on both (exact 33340/3)

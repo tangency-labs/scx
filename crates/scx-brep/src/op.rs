@@ -1261,6 +1261,17 @@ impl Trace for NoTrace {
     fn event(&self, _: Event) {}
 }
 
+/// Why a net keeps a fold past its face ([`WarningKind::MarginFolds`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum MarginFold {
+    /// The margin cannot be cut without a change to the net where the face reads it, or the net
+    /// closes and has no margin to cut.
+    NotCut,
+    /// Cut as near the face as leaves it unchanged, the net folds still.
+    StillFolds,
+}
+
 /// What a [`Warning`] says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
@@ -1344,6 +1355,13 @@ pub enum WarningKind {
     /// or the part or the section where its ends' planes meet could not be told. The blend is as asked;
     /// not known, never known to be lost.
     BlendContactsUnread,
+    /// The entity, a face an offset or a shell moved, lies on a net that folds past the face (row
+    /// `PF9058`), and the margin with the fold could not be cut off: the full check reads the whole net and
+    /// finds the fold there, and an offset of the face again may meet it. The face and its bounds are as made.
+    MarginFolds {
+        /// Why the fold is still there.
+        why: MarginFold,
+    },
     /// The entity's accuracy was raised (see the matching [`Raise`]).
     AccuracyRaised,
     /// The entity was identified with one of the other operand within coincidence.
@@ -1544,6 +1562,10 @@ pub enum WarningKind {
     /// [`EndedShort`](WarningKind::EndedShort) instead, never both. One warning for the faces
     /// that go at one distance and touch each other, naming the first by id; the changes
     /// list every one as removed.
+    ///
+    /// Also said by a deletion, of a face that was not picked and has nothing left of it once its
+    /// neighbours close the gap (a flat at an end of a bevel across a round's end arc, row
+    /// `PF9798`): one warning each, `after` `None`, as nothing moved.
     FaceUsedUp {
         /// Where the finished body closes over it, x, y and z.
         at: [Mm; 3],

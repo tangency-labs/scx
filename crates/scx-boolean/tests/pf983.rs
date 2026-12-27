@@ -24,6 +24,7 @@ use scx_brep::{Brep, Document};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_testkit::relations::arcs_as_nets;
 
 fn read(text: &str) -> Brep {
     scx_record::read_text(text, &Document::default(), scx_record::Limits::default()).unwrap()
@@ -113,6 +114,35 @@ fn a_short_arc_beside_a_corner_runs_along_the_arc_holding_its_ends() {
         "{} {want}",
         vol(&out)
     );
+}
+
+/// The same with every arc of both bodies stored as its rational net: the same solids, the last
+/// with one edge cut in two.
+#[test]
+fn the_wall_and_ledge_pairs_are_cut_alike_with_their_arcs_as_nets() {
+    let cases = [
+        ("identity", pair!("l3.0001-identity"), 3.0001, [9, 21, 14]),
+        ("turned", pair!("l3.0001-turned"), 3.0001, [9, 21, 14]),
+        ("mirrored", pair!("l3.0001-mirrored"), 3.0001, [9, 21, 14]),
+        ("mirrored", pair!("l3.00004-mirrored"), 3.00004, [9, 21, 14]),
+        ("identity", pair!("l4.003-identity"), 4.003, [10, 26, 18]),
+    ];
+    for (name, ops, l, counts) in cases {
+        let cut = if l < 4.0 {
+            10.0 * taken(l)
+        } else {
+            42.0 * taken(1.0)
+        };
+        let want = vol(&ops[0]) - cut;
+        let nets = ops.map(|b| arcs_as_nets(&b).unwrap());
+        let out = subtract(&nets).unwrap_or_else(|e| panic!("{l} {name}: {e:?}"));
+        built(&out, counts);
+        let got = vol(&out);
+        assert!(
+            (got - want).abs() <= 1e-10 * want,
+            "{l} {name}: {got} {want}"
+        );
+    }
 }
 
 /// The volume against the exact chamfer is checked by the blend's own test

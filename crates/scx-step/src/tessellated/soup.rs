@@ -44,7 +44,7 @@ pub struct TessellatedMesh {
     pub closed: Result<(), MeshError>,
     /// The polylines of curve sets and wires.
     pub curves: Vec<TessellatedCurve>,
-    /// The points of point sets and of a wire's vertices.
+    /// The points of point sets, of a wire's vertices and of point clouds.
     pub points: Vec<TessellatedPoints>,
     /// How far a position may be from what the file states, mm ([`read_error`]), and how much of
     /// that is not the same for all of one item.
@@ -114,18 +114,30 @@ pub struct TessellatedCurve {
     pub points: Vec<u32>,
 }
 
-/// Points of a [`TessellatedMesh`] that stand alone.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Points of a [`TessellatedMesh`] that stand alone, and what a point cloud gives each: a normal,
+/// a colour, an intensity, several of these or none.
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct TessellatedPoints {
-    /// The `TESSELLATED_POINT_SET` or `TESSELLATED_VERTEX`.
+    /// The `TESSELLATED_POINT_SET`, `TESSELLATED_VERTEX` or `POINT_CLOUD_DATASET`.
     pub entity: u64,
-    /// The wire or set that lists it (entity id); itself where it is the item.
+    /// The wire, set, `POINT_CLOUD_SUPERDATASET` or `SCAN_3D_MODEL` that lists it (entity id);
+    /// itself where it is the item.
     pub within: u64,
     /// The exact vertex a tessellated one stands for, where the file gives one.
     pub link: Option<u64>,
     /// Their places in [`TessellatedMesh::positions`].
     pub points: Vec<u32>,
+    /// The unit normal of each point, in the order of [`TessellatedPoints::points`]; empty where
+    /// the file gives none. It is zero where the file's has no direction.
+    pub normals: Vec<Vec3>,
+    /// The red, green and blue of each point, 0 to 255, in the same order; empty where the file
+    /// gives none. One colour of all its points is in
+    /// [`ImportedMesh::style`](crate::ImportedMesh::style).
+    pub colours: Vec<[u8; 3]>,
+    /// The intensity of each point, as the file has it, in the same order; empty where the file
+    /// gives none. The schema says no scale.
+    pub intensities: Vec<f64>,
 }
 
 impl TessellatedMesh {

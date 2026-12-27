@@ -50,7 +50,6 @@ use scx_surface::Surface;
 use crate::error::{OffsetDefect, OffsetError};
 use crate::join::Offset;
 use crate::regions::{outward, transplant};
-use crate::round::fins;
 use crate::shell::{Outer, Shelled, solid_boolean as boolean};
 
 /// The angle below which two faces are tangent (no convexity).
@@ -365,12 +364,9 @@ const fn unmade() -> OffsetError {
     OffsetError::Defect(OffsetDefect::Geometry)
 }
 
-/// A maker's refusal of a side's solid: the stop is passed on, anything else is [`unmade`].
-const fn made_err(e: &MakeError) -> OffsetError {
-    match e {
-        MakeError::Stopped(_) => OffsetError::Stopped,
-        _ => unmade(),
-    }
+/// A maker's refusal of a side's solid: the stop and a spent budget are passed on, anything else is [`unmade`].
+fn made_err(e: &MakeError) -> OffsetError {
+    OffsetError::of_spent(e.kind()).unwrap_or_else(unmade)
 }
 
 /// A Boolean's refusal of the terms: the stop and the budget are passed on, any other is
@@ -1015,7 +1011,7 @@ fn read(
         if matches!(edge.shape(), EdgeShape::Collapsed) && on_sphere(body, edge.fins()) {
             continue;
         }
-        let Some([fa, fb]) = fins(body, e) else {
+        let Some([fa, fb]) = body.edge_face_pair(e) else {
             return Ok(None);
         };
         let (Some(&a), Some(&b)) = (of_face.get(&fa), of_face.get(&fb)) else {

@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! Faces of separate shells that lie apart although their boxes and surfaces meet (row
+//! Separating trimmed faces by cells. For a shared boundary see [`Joint`].
+//! Faces of separate shells can lie apart although their boxes and surfaces meet (row
 //! PF6567): a mark's wall crosses the surface of the ring round it inside that ring's hole.
 
 use scx_brep::{CellSides, Face, UvSide};
@@ -167,6 +168,120 @@ pub(super) fn parted(
     Ok(true)
 }
 
+/// A shared boundary whose band leaves an end run at a collapsed side. A fitted
+/// corner can have no proved tangent plane there. The untrimmed surfaces may
+/// touch beyond the edge even where the faces themselves are disjoint.
+///
+/// Along shared edges the check asks for crossings. Every common
+/// point in a pair of cells lies in the intersection of their image boxes.
+/// Discard a pair only if a cell is outside its trim, the boxes miss, or the
+/// entire overlap is proved within the allowance of one point of the shared
+/// curve. Otherwise split one cell and account for both children. A search
+/// that leaves even one pair open proves nothing about the ask.
+pub(super) struct Joint<'a> {
+    curve: &'a scx_curve::Curve,
+    span: (f64, f64),
+    start: f64,
+    left: usize,
+}
+
+impl<'a> Joint<'a> {
+    pub(super) fn new(edge: scx_brep::Edge<'a>, vertex: scx_brep::VertexId) -> Option<Self> {
+        let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return None;
+        };
+        let (lo, hi) = (interval.min(), interval.max());
+        let start = if edge.start().id() == vertex { lo } else { hi };
+        Some(Self {
+            curve,
+            span: (lo, hi),
+            start,
+            // One cap across all asks of this pair. The common strip along a
+            // rounded circular segment can take tens of thousands of cells.
+            left: 1 << 17,
+        })
+    }
+
+    /// Two projections from the end only choose a parameter. Acceptance uses
+    /// the enclosure of the curve at it, even for a poor or nonunique foot.
+    fn covers(&self, common: Extent3d, allowed: f64) -> bool {
+        use scx_nurbs::Approach;
+        let (lo, hi) = self.span;
+        let mut t = self.start;
+        for _ in 0..2 {
+            let side = if t < hi {
+                Approach::Above
+            } else {
+                Approach::Below
+            };
+            let j = self.curve.jet::<1>(t, side);
+            let [d] = j.d;
+            let step = (common.mid() - j.point).dot(d) / d.dot(d);
+            if !step.is_finite() {
+                break;
+            }
+            t = (t + step).clamp(lo, hi);
+        }
+        let (l, h) = (common.min(), common.max());
+        let overlap = [Ivl::new(l.x, h.x), Ivl::new(l.y, h.y), Ivl::new(l.z, h.z)];
+        let point = super::boxed(self.curve.enclose_over(t, t));
+        point.iter().all(|x| x.is_finite()) && super::boxes_far(&overlap, &point) <= allowed
+    }
+
+    /// One unit per cell pair. Keep the halves of a cell when several cells
+    /// on the other face meet it, particularly along a collapsed row of a net.
+    pub(super) fn clear(
+        &mut self,
+        [a, b]: [Face<'_>; 2],
+        [ea, eb]: [Extent2d; 2],
+        [sa, sb]: &mut [CellSides<'_>; 2],
+        allowed: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<()> {
+        use std::collections::{BTreeMap, btree_map::Entry};
+        if self.left == 0 || stop.is_set() || budget.remaining() == 0 {
+            return None;
+        }
+        let mut todo = vec![(
+            Cell::of(a.surface(), sa, ea).ok()??,
+            Cell::of(b.surface(), sb, eb).ok()??,
+        )];
+        let (mut ca, mut cb) = (BTreeMap::new(), BTreeMap::new());
+        while let Some((x, y)) = todo.pop() {
+            self.left = self.left.checked_sub(1)?;
+            spend(budget, stop).ok()?;
+            let Some(common) = x.image.intersect(y.image) else {
+                continue;
+            };
+            if common.size().length() <= 2. * allowed && self.covers(common, allowed) {
+                continue;
+            }
+            let first = x.size() >= y.size();
+            let (cut, s, side, kept) = if first {
+                (x, a.surface(), &mut *sa, &mut ca)
+            } else {
+                (y, b.surface(), &mut *sb, &mut cb)
+            };
+            // Leave a possible crossing well inside both trims to the intersector.
+            if cut.size() < allowed * 0.01 {
+                return None;
+            }
+            let kids = match kept.entry(super::box_key(cut.uv)) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => {
+                    let [u, v] = cut.halves(s)?;
+                    e.insert([Cell::of(s, side, u).ok()?, Cell::of(s, side, v).ok()?])
+                }
+            };
+            for &c in kids.iter().flatten() {
+                todo.push(if first { (c, y) } else { (x, c) });
+            }
+        }
+        Some(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! Squares of side 3 turned 45 degrees about `x`, so that no box of a whole face tells
@@ -290,6 +405,35 @@ mod tests {
         assert!(matches!(got, Ok(false)), "{got:?}");
         let got = ask(foot, 10.0);
         assert!(matches!(got, Ok(true)), "{got:?}");
+    }
+
+    #[test]
+    fn a_shared_edge_does_not_excuse_the_interior_of_a_face() {
+        let body = cube(&Affine::IDENTITY);
+        let edge = body.edges().next().unwrap();
+        let face = edge.uses().next().unwrap().face();
+        let mut joint = Joint::new(edge, edge.start().id()).unwrap();
+        let mut sides = [face.cell_sides(), face.cell_sides()];
+        let uv = face.uv_box().unwrap();
+        let stop = Stop::new();
+        let ask = |joint: &mut Joint<'_>, sides: &mut [CellSides<'_>; 2], budget: &mut Budget| {
+            joint.clear([face; 2], [uv; 2], sides, REACH, budget, &stop)
+        };
+        let mut budget = Budget::unlimited();
+        assert!(ask(&mut joint, &mut sides, &mut budget).is_none());
+        assert!(budget.used() > 1);
+        let mut joint = Joint::new(edge, edge.start().id()).unwrap();
+        let left = joint.left;
+        let mut empty = Budget::new(0);
+        assert!(ask(&mut joint, &mut sides, &mut empty).is_none());
+        assert_eq!(empty.used(), 0);
+        assert_eq!(joint.left, left);
+
+        stop.set();
+        let mut fresh = Budget::unlimited();
+        assert!(ask(&mut joint, &mut sides, &mut fresh).is_none());
+        assert_eq!(fresh.used(), 0);
+        assert_eq!(joint.left, left);
     }
 
     #[test]

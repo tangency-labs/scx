@@ -34,15 +34,28 @@ one of these tests succeeds.
 
 A centre sample cannot stand in for the last test. Subdivide unresolved
 cells into four closed children and require all children to resolve.
-The point and first derivatives come from `Surface::jet1_over`.
+Inside the domain the point and first derivatives come from `Surface::jet1_over`.
 `Face::cell_sides` shares trim enclosures within the query.
 
-For a clamped nonperiodic spline the initial cells are all nonempty knot
-span pairs. The trim cover must fit the domain. Degrees through seven in
+For a clamped spline the initial cells are all nonempty knot span pairs.
+Along a periodic direction whose domain is exactly [0, period] the trim cover
+may reach into the copy on either side, (−period, 2 period). A cell is then
+outside the trim only when each of its copies that meets the cover is. The two
+ends of a periodic net agree only to a tolerance, so at a cell on the cut the
+slope across the cut excludes nothing, and the other direction still may. The
+distance bracket reads neither a periodic net nor a cover past the domain. Degrees through seven in
 each direction fit the stack tables for interval partials. Reject a copy
 carrying a different surface's formula, and internal multiplicity above
 the degree. A knot of multiplicity equal to the degree keeps the surface
 continuous but may give a crease.
+
+Where `Face::net_reach` extends past an open end, add the interval
+beyond that knot to the grid. This includes corners past both ends, and
+the cells beside an open end of a net that is periodic the other way.
+Read the end polynomial with `partials_over_continued` on each such
+cell and any adjoining strip used for a crease check. The end knot
+itself introduces no crease. A clipped trim test cannot discard these
+cells, so only distance and slope checks can resolve them.
 
 At a retained local minimum on such a knot the one-sided derivatives of
 squared distance in that direction must satisfy D₋ ≤ 0 ≤ D₊. If a cell's
@@ -150,11 +163,11 @@ For w = (1, 0, 0), c = (2, 1, 0), p = (t, 1, 0) the exact dot product
 is t. Taking t as the least positive subnormal and subtracting first
 in floating point gives a false tie. The regression checks both signs.
 
-Both the control hull and the stationary check on splines require the
+The control hull and the separate distance bracket require the
 entire trim to stay in the natural domain. Use `Face::net_reach` since
 `uv_cover` can clip a loop at an open knot end. A flat net ending at
 u = 1 − 1e-6 with its original trim at 1 can have an interior minimum
-at 1 − 5e-7. Searching only the natural spans misses that point.
+at 1 − 5e-7. The stationary check retains it on the extra cell.
 
 The hull test charges work for each
 control visited. A failed support test leaves the other checks in place.

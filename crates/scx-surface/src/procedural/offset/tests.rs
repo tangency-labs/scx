@@ -471,7 +471,7 @@ fn a_near_cusp_is_unproven() {
         s.clone(),
         near,
         ([over, over], &WholeBox),
-        (AIM, AIM, Proofs::Prove),
+        (AIM, Coarser::none(AIM), Proofs::Prove),
         1 << 10,
         &mut budget,
         &Stop::new(),
@@ -2731,41 +2731,32 @@ fn a_runaway_fit_s_floor_is_a_ten_thousandth_of_its_distance_up_to_250_zones() {
     assert_eq!(fit_floor(5e-6, 0.0, 1e-5), 5e-6);
 }
 
-/// PF5835 (the pin's #33805 retry, opted into): the uneven ring offset by 0.5 asked within
-/// 1e-8 runs past its knot budget (256 a direction). Asked strictly ([`Offset::new`],
-/// [`Offset::regular_on`]: the ceiling the aim) it keeps the aim, certified (the seam test
-/// above); where the operation allows the floor of its 1e-5 zone ([`Offset::regular_within`])
-/// it is fitted again there, certified within it, and its seam still closes.
+/// PF10044: where the operation allows a coarser fit ([`Offset::regular_within`], the floor of a
+/// 1e-5 zone), a fit that is had at the aim is the one asked for strictly, bit for bit, however
+/// many knots it takes: the uneven ring's offset by 0.5 within 1e-8 takes more than the 256 a
+/// direction at which the pin gives up. Its seam closes.
 #[test]
-fn a_runaway_fit_is_fitted_again_at_its_floor_only_where_allowed() {
+fn a_fit_had_at_the_aim_is_kept_where_a_coarser_one_is_allowed() {
     let over = boxed(0.0, 0.0, 4.0, 1.0);
     let (d, aim) = (0.5, 1e-8);
-    let fit = |coarsest: f64| {
+    let fit = |coarser: Coarser| {
         Offset::regular_within(
             uneven_ring(),
             Length::from_mm(d),
             over,
             (over, &WholeBox),
-            (aim, coarsest, Proofs::Prove),
+            (aim, coarser, Proofs::Prove),
             &mut Budget::new(50_000_000),
             &Stop::new(),
         )
         .unwrap()
     };
-    let strict = fit(aim);
-    assert_eq!(strict.aim(), aim);
-    assert!(strict.proof().is_certified() && strict.bound() <= aim);
-    let floor = fit_floor(aim, d, 1e-5);
-    let allowed = fit(floor);
-    assert_eq!(allowed.aim(), floor);
-    assert!(allowed.proof().is_certified(), "{:?}", allowed.proof());
-    assert!(
-        aim < allowed.bound() && allowed.bound() <= floor,
-        "{}",
-        allowed.bound()
-    );
-    let knots = |o: &Offset| o.net().knots(ParamAxis::U).len();
-    assert!(knots(&allowed) < knots(&strict));
+    let strict = fit(Coarser::none(aim));
+    let allowed = fit(Coarser::allowed(aim, d, (4.0, 1e-5)));
+    assert_eq!(allowed.aim(), aim);
+    assert!(allowed.proof().is_certified() && allowed.bound() <= aim);
+    assert_eq!(allowed.net(), strict.net());
+    assert!(allowed.net().knots(ParamAxis::U).len() > 256);
     assert!(allowed.net().clone().with_period(ParamAxis::U).is_ok());
 }
 
@@ -2804,31 +2795,42 @@ fn a_fast_offset_net_is_sampled_and_agrees_with_the_certified_one() {
     );
 }
 
-/// PF5835 (#33805): the loft's offset by -1.2 sampled at the default aim (5e-6) runs past its
-/// knot budget (256 a direction: 515 points round the section in the pin's fit to the file's
-/// tolerance, 519 knots here). Where the operation allows the floor of its 1e-5 zone it is
-/// fitted again there, a ten-thousandth of the distance, and states within it.
+/// PF10044, PF5835 (#33805): the loft's offset by -1.2, sampled in the default 1e-5 zone. Asked as
+/// a wall up to [`FINE_FIT_LARGEST`] tolerances large it is within the aim, half the zone, on 519
+/// knots round the section, though the operation allows a ten-thousandth of the distance; asked as
+/// a larger one it is given up at 256, as the pin's, and fitted again within that, stating so. So
+/// is a small one asked within 5e-8, whose net would pass its cap (the pin's took 866 x 512 spans).
 #[test]
-fn a_runaway_sampled_offset_fit_is_fitted_to_its_distance_s_tolerance() {
-    let base = c1_loft();
-    let aim = 5e-6;
-    let floor = fit_floor(aim, -1.2, 1e-5);
-    let whole = boxed(0.0, 0.0, 1.0, 1.0);
-    let sampled = Offset::regular_within(
-        base,
-        Length::from_mm(-1.2),
-        whole,
-        (whole, &WholeBox),
-        (aim, floor, Proofs::Sample),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap();
-    assert_eq!(sampled.aim(), floor);
-    assert!(sampled.bound() <= sampled.aim(), "{}", sampled.bound());
-    let knots = |o: &Offset| [ParamAxis::U, ParamAxis::V].map(|a| o.net().knots(a).len());
-    let [ku, kv] = knots(&sampled);
-    assert!(ku <= 2 * 256 && kv <= 256, "{ku} x {kv} knots");
+fn a_sampled_offset_is_fitted_coarser_past_its_cap_or_on_a_large_wall() {
+    let (whole, zone) = (boxed(0.0, 0.0, 1.0, 1.0), 1e-5);
+    let fit = |aim: f64, size: f64| {
+        let made = Offset::regular_within(
+            c1_loft(),
+            Length::from_mm(-1.2),
+            whole,
+            (whole, &WholeBox),
+            (
+                aim,
+                Coarser::allowed(aim, -1.2, (size, zone)),
+                Proofs::Sample,
+            ),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(made.bound() <= made.aim(), "{}", made.bound());
+        made
+    };
+    let points = |o: &Offset| o.net().points().points().len();
+    let (aim, line) = (0.5 * zone, FINE_FIT_LARGEST * zone);
+    let fine = fit(aim, line);
+    assert_eq!(fine.aim(), aim);
+    assert!(points(&fine) <= crate::MAX_CAPPED_POINTS);
+    for (aim, size) in [(5e-8, line), (aim, line.next_up())] {
+        let coarse = fit(aim, size);
+        assert_eq!(coarse.aim(), fit_floor(aim, -1.2, zone));
+        assert!(points(&coarse) < points(&fine));
+    }
 }
 
 /// The pin's `a_base_patch_on_its_sample_grid_is_its_points_one_by_one` (#35100): a net base's

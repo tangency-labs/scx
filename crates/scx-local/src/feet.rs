@@ -13,7 +13,7 @@ use std::sync::Arc;
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::invert::Inversion;
+use scx_num::invert::{Foot, Inversion};
 use scx_num::vector3d::Point3;
 
 /// One kept answer: the curve (held, so its allocation stays its own while kept), the
@@ -69,5 +69,21 @@ impl Feet {
             foot,
         });
         Ok(foot)
+    }
+    /// The nearest point of `curve` to `p` ([`Self::invert`]), `None` where the curve has no
+    /// inversion. A search that was stopped or ran out has not looked, so it is an error and
+    /// never `None`.
+    pub(crate) fn nearest(
+        &mut self,
+        curve: &Curve,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Foot>, CurveError> {
+        match self.invert(curve, p, None, budget, stop) {
+            Ok(i) => Ok(Some(i.into_foot())),
+            Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => Err(e),
+            Err(_) => Ok(None),
+        }
     }
 }

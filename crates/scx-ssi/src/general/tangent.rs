@@ -64,7 +64,7 @@ use super::march::{Rule, Through, hermite_branch, span_length};
 use super::rim_curves::{CurveBoxes, on_branch, runs_near};
 use super::rims::Cut;
 use super::traced::{Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, Traced};
-use super::{key, surveyed};
+use super::{before, surveyed};
 use crate::error::SsiError;
 
 /// A traced curve (the pin's `NewCurve`).
@@ -94,7 +94,7 @@ pub(super) fn trace(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Traced, Owed)>, SsiError> {
-    let swap = key(b, be) < key(a, ae);
+    let swap = before(b, be, a, ae);
     let [acc_a, acc_b] = acc;
     let (s, e, acc) = if swap {
         ([b, a], [be, ae], [acc_b, acc_a])

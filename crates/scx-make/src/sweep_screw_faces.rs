@@ -46,14 +46,7 @@ const SMALL: f64 = 1e-12;
 
 /// Whether this route takes `face`: on a plane, sphere, cylinder, cone or torus.
 pub(crate) fn takes_face(face: Face<'_>) -> bool {
-    matches!(
-        face.surface(),
-        Surface::Plane(_)
-            | Surface::Sphere(_)
-            | Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::Torus(_)
-    )
+    face.surface().is_analytic()
 }
 
 /// The solid `body` (every face [`takes_face`]) fills under the screw `h` (the module docs).

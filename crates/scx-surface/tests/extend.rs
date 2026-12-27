@@ -34,8 +34,9 @@ use scx_surface::{
     Cone, ContinueAs, Continuity, Cylinder, Extrusion, Joint, Offset, Plane, Procedural,
     Revolution, SideGrown, SideMargins, Sphere, Surface, SurfaceError, Torus, continuation_for,
     distance_is_uniform, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
-    extend_by_side_margins, extend_offset_by_distance, extend_ruling, extend_short_of_itself,
-    extend_sides, extend_sides_over, extend_sides_over_by, extended_within, grown_to_hold,
+    extend_by_side_margins, extend_offset_by_distance, extend_ruled_by_margin, extend_ruling,
+    extend_short_of_itself, extend_sides, extend_sides_over, extend_sides_over_by, extended_within,
+    grown_to_hold,
 };
 
 fn frame() -> Frame {
@@ -1105,11 +1106,122 @@ fn a_flank_turned_round_reaches_the_margin_at_its_inner_radius() {
         let s = Surface::Nurbs(Arc::new(n));
         let fb = boxed(0.0, 0.0, f64::from(steps), 1.0);
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let (x, to, _) = scx_surface::extend_ruled_by_margin(&s, fb, 0.5, &mut budget, &stop);
+        let (x, to, _) = extend_ruled_by_margin(&s, fb, 0.5, &mut budget, &stop);
         for (near, far) in [(0.0, to.x_min()), (f64::from(steps), to.x_max())] {
             let at = |u: f64| x.point(Point2::new(u, 0.0));
             let across = at(near).distance(at(far));
             assert!(across >= 0.5 * (1.0 - 1e-9), "{quarters} {far}: {across}");
+        }
+    }
+}
+
+/// A strip of `rows.len()` stations at the knots `knots` (degree 3), each from its point by its
+/// step, straight across: `u` across, `v` along, both weights 1 or a station's own.
+fn strip(rows: &[([f64; 3], [f64; 3])], knots: Vec<f64>, weights: Option<&[f64]>) -> Surface {
+    let near = rows.iter().map(|r| r.0);
+    let far = rows
+        .iter()
+        .map(|(p, d)| [p[0] + d[0], p[1] + d[1], p[2] + d[2]]);
+    let n = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(3, knots).unwrap(),
+        Net::new(2, rows.len(), near.chain(far).collect()).unwrap(),
+        weights.map(|w| Net::new(2, rows.len(), [w, w].concat()).unwrap()),
+    )
+    .unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// The least and the greatest reach past the two `u` sides of `fb`, over 2000 stations.
+fn across_u(x: &Surface, fb: Extent2d, to: Extent2d) -> (f64, f64) {
+    let (u, tu, v) = (fb.x_interval(), to.x_interval(), fb.y_interval());
+    let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
+    for i in 0..=2000 {
+        let at = v.min() + (v.max() - v.min()) * f64::from(i) / 2000.0;
+        for (near, far) in [(u.min(), tu.min()), (u.max(), tu.max())] {
+            let d = x
+                .point(Point2::new(near, at))
+                .distance(x.point(Point2::new(far, at)));
+            (least, most) = (least.min(d), most.max(d));
+        }
+    }
+    (least, most)
+}
+
+/// A wall that turns 1.5 times round, 4.47 across everywhere, leaning so that its steps along
+/// their one mean direction come to a sixteenth of their length (row PF9008, a coil's wall):
+/// continued by 2 it reaches 2 everywhere and passes it by less than a quarter (it reached 29).
+#[test]
+fn a_margin_past_a_side_that_turns_round_is_not_overshot() {
+    use scx_num::fmath::{cos, sin};
+    let spans = 60_u32;
+    let rows: Vec<_> = (0..spans + 3)
+        .map(|i| {
+            let a = 3.0 * core::f64::consts::PI * f64::from(i) / f64::from(spans + 2);
+            let (c, s) = (cos(a), sin(a));
+            ([20.0 * c, 20.0 * s, 2.4 * a], [4.0 * c, 4.0 * s, 2.0])
+        })
+        .collect();
+    let mut knots = vec![0.0; 3];
+    knots.extend((0..=spans).map(|i| f64::from(i) / f64::from(spans)));
+    knots.extend([1.0; 3]);
+    let weights: Vec<f64> = (0..spans + 3)
+        .map(|i| 1.0 + 0.2 * f64::from(i % 3))
+        .collect();
+    let fb = boxed(0.0, 0.0, 1.0, 1.0);
+    let sides = SideMargins {
+        u_min: 2.0,
+        u_max: 2.0,
+        ..SideMargins::default()
+    };
+    for w in [None, Some(weights.as_slice())] {
+        let s = strip(&rows, knots.clone(), w);
+        let (natural, to) = extend_by_side_margins(&s, fb, sides);
+        let (ruled, over, _) =
+            extend_ruled_by_margin(&s, fb, 2.0, &mut Budget::unlimited(), &Stop::new());
+        for (x, to) in [(natural, to), (ruled, over)] {
+            let (least, most) = across_u(&x, fb, to);
+            assert!(least >= 2.0 * (1.0 - 1e-9), "{least}");
+            assert!(most <= 2.5, "{most}");
+        }
+    }
+}
+
+/// A side of one long span and twenty short ones, its rows 0.5 to 9 across and the parameter
+/// running a hundred times faster on the long span than on the short: every station of the
+/// side still reaches what was asked, Natural and Ruled, plain and rational.
+#[test]
+fn a_margin_is_reached_past_a_steep_side_of_uneven_spans() {
+    let short = 20_u32;
+    let rows: Vec<_> = (0..short + 4)
+        .map(|i| {
+            let k = f64::from(i);
+            let x = if i < 2 { 30.0 * k } else { 60.0 + 0.3 * k };
+            // the width falls from 9 to 0.5 over a few short spans and comes back
+            let y = 0.5 + 8.5 * fmath::powi((k - 9.0) / 9.0, 2).min(1.0);
+            ([x, 0.0, 0.2 * k * k], [0.6 * y, 0.8 * y, 0.0])
+        })
+        .collect();
+    let mut knots = vec![0.0; 4];
+    knots.extend((0..=short).map(|i| 0.8 + 0.2 * f64::from(i) / f64::from(short)));
+    knots.extend([1.0; 3]);
+    let weights: Vec<f64> = (0..short + 4)
+        .map(|i| 1.0 + 0.5 * f64::from(i % 2))
+        .collect();
+    let fb = boxed(0.0, 0.0, 1.0, 1.0);
+    let sides = SideMargins {
+        u_min: 1.5,
+        u_max: 1.5,
+        ..SideMargins::default()
+    };
+    for w in [None, Some(weights.as_slice())] {
+        let s = strip(&rows, knots.clone(), w);
+        let (natural, to) = extend_by_side_margins(&s, fb, sides);
+        let (ruled, over, _) =
+            extend_ruled_by_margin(&s, fb, 1.5, &mut Budget::unlimited(), &Stop::new());
+        for (x, to) in [(natural, to), (ruled, over)] {
+            let (least, _) = across_u(&x, fb, to);
+            assert!(least >= 1.5 * (1.0 - 1e-9), "{least}");
         }
     }
 }
@@ -2980,6 +3092,62 @@ fn a_box_grown_to_hold_reaches_past_every_side_or_is_none() {
     let cone = Surface::Cone(Cone::new(f, mm(r), half, Sense::Forward).unwrap());
     let apex = -r / fmath::tan(half);
     assert!(grown_to_hold(&cone, boxed(0.1, apex, 0.3, 1.0), margin).is_none());
+}
+
+/// A face's box asked a second time to grow comes to its net's own end but for the roundings of
+/// the estimate it is asked by, and stops there: the net gains no knot span a rounding wide. So
+/// far from the origin and on a small part, where a fixed share of the growth would be under those
+/// roundings. An ask a thousandth more goes past the end.
+#[test]
+fn a_box_grown_onto_its_nets_end_adds_no_sliver_span() {
+    // The net ends at `end`; the face's box ends `g` below it.
+    for (end, g) in [
+        (10.0, 4.0),
+        (1e6, 1e-3),
+        (1e6, 4.0),
+        (-1e6, 1e-3),
+        (0.01, 0.004),
+        (0.0, 1e-3),
+    ] {
+        let low = end - 100.0 * g;
+        // x = u, y = v, bent so that it is no plane
+        let points = [[0.0, 0.0], [0.5 * g, 0.2 * g], [g, 0.0]]
+            .iter()
+            .flat_map(|&[x, z]| [[x, low, z], [x, end, z]])
+            .collect();
+        let n = NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![low, low, end, end]).unwrap(),
+            Net::new(3, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let own = n.knots(ParamAxis::V).to_vec();
+        let s = Surface::Nurbs(Arc::new(n));
+        let fb = boxed(0.0, end - 3.0 * g, 1.0, end - g);
+        // Half of `g` past the upper side and `g` past the lower: both are asked again at twice.
+        let grown = || {
+            let sides = SideMargins {
+                v_min: g,
+                v_max: 0.5 * g,
+                ..SideMargins::default()
+            };
+            let (x, to) = extend_by_side_margins(&s, fb, sides);
+            let Surface::Nurbs(x) = x else { panic!() };
+            (to, x.knots(ParamAxis::V).to_vec(), x.domain())
+        };
+        let (to, knots, net) = grown();
+        assert!((to.y_max() - end).abs() <= 1e-4 * g, "{end} {g}: {to:?}");
+        assert!(to.y_max() <= end, "{end} {g}: {:e} past", to.y_max() - end);
+        assert_eq!(knots, own, "{end} {g}");
+        assert!(to.y_max() <= net.y_max(), "the box stated is there");
+        let more = SideMargins {
+            v_max: 1.001 * g,
+            ..SideMargins::default()
+        };
+        let past = extend_by_side_margins(&s, fb, more).1.y_max() - end;
+        assert!((past / g - 0.001).abs() < 1e-4, "{end} {g}: {past:e}");
+    }
 }
 
 /// The zone, as an accuracy.

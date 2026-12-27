@@ -10,7 +10,7 @@ use scx_p21::part42::read::Reader as P42;
 use scx_p21::product::representation_params;
 use scx_p21::units::{Units, UnitsFault};
 
-use super::component::path as path_to;
+use super::component::{COMPONENT_PATH, aspect_of, path as path_to};
 use super::placeholder::{boxed, frame, placeholder};
 use super::shapes::{Shapes, mapped, one};
 use super::strokes::{path, take};
@@ -785,16 +785,8 @@ fn link_to(ex: &Exchange, id: u64) -> LinkTo {
         LinkTo::DatumTarget
     } else if is(&["PRODUCT_DEFINITION_SHAPE"]) {
         LinkTo::Part
-    } else if e.has("COMPONENT_PATH_SHAPE_ASPECT") {
-        let aspect = if e.is_complex() {
-            e.record("COMPONENT_PATH_SHAPE_ASPECT")
-                .and_then(|p| p.get(1))
-        } else {
-            e.params().get(5)
-        };
-        aspect
-            .and_then(Param::as_ref_id)
-            .map_or(LinkTo::Other, |aspect| LinkTo::Component { aspect })
+    } else if e.has(COMPONENT_PATH) {
+        aspect_of(e).map_or(LinkTo::Other, |aspect| LinkTo::Component { aspect })
     } else if is(&["PROPERTY_DEFINITION"]) {
         LinkTo::Property
     } else if e

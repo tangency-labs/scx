@@ -21,7 +21,7 @@
 //! | any other curve on a cylinder, cone, sphere or torus (a tilted circle on a sphere, a cone's conic section) | [`OnChart`]: the curve through the surface's chart inverse, at its own parameter (73 SM1) |
 //! | such a curve through a pole or a cone's apex inside the interval | [`PcurveError::CrossesPole`]: split it there |
 //! | such a curve whose certified axis or band check (interval subdivision) can neither pass nor fail | [`PcurveError::Undecided`] |
-//! | such a curve meeting the axis at an end, or whose angle spans a band half a period wide or more about the straight line between its ends' | [`PcurveError::NoClosedForm`] |
+//! | such a curve meeting the axis at an end, or whose angle spans a band three quarters of a period wide or more about the straight line between its ends' | [`PcurveError::NoClosedForm`] |
 //! | a curve within the tolerance of a NURBS surface's iso curve at every parameter (certified: a side row, or an iso inside the domain) on that surface | [`Line2`]: `t -> (f, t)` or `(t, f)`, at the surface's own parameter |
 //! | a line within the tolerance of a NURBS surface's straight iso curve, at a parameter affine in the surface's (certified the same way, PF1794) | [`Line2`]: `t -> (f, a + s t)` or `(a + s t, f)` |
 //! | a NURBS curve within the tolerance of a NURBS surface over the whole interval, by the bound of `on_net` (nets close to linear in `(u, v)`) | the NURBS curve of its control points carried into `uv` |
@@ -97,6 +97,11 @@ const NEAR: f64 = 1e-6;
 
 /// The samples [`on_chart`] unwraps the angle across, ends included.
 pub(crate) const DENSE: usize = 64;
+
+/// The widest band, in parts of a period, that [`on_chart`] tries a curve's sampled lift in: three
+/// eighths each side of the line at the samples. That says nothing of the lift between them: that it
+/// stays strictly inside half a period of the line over the whole span is for [`certify`] to prove.
+const BAND: f64 = 0.75;
 
 /// How many times [`on_chart`] may halve a step that turns too fast (near the axis).
 const MAX_HALVINGS: usize = 40;
@@ -2842,8 +2847,8 @@ fn closed_form(
 
 /// The curve through the surface's chart ([`OnChart`]), for a curve on an analytic surface
 /// with no other closed form: `Ok(None)` for a NURBS surface, and where the curve's angle
-/// spans a band half a period wide or more about the straight line between its ends' (the
-/// branch rule `OnChart` lifts by, nearest to the band's centre line, would be unsafe there);
+/// spans a band of [`BAND`] periods or more about the straight line between its ends' (the
+/// branch rule `OnChart` lifts by, nearest to the band's centre line, is not sure there);
 /// [`PcurveError::CrossesPole`] where the curve meets the axis (a pole, an apex) inside the
 /// interval; [`PcurveError::NoClosedForm`] (as `None`) where it meets it at an end, where
 /// the angle has no value.
@@ -2900,7 +2905,8 @@ fn on_chart(
     let end = walk.last().map_or(start, |w| w.1);
     // The reference line: the chord between the lifted ends, moved to the middle of the
     // band the curve's lifted values span about it. The nearest lift is the curve's own
-    // while the band's half-width is under half a period; a quarter keeps a margin.
+    // while the band's half-width is under half a period, which `certify` proves: a curve that
+    // goes half way round and back, as two equal bars' section does, has its exact pcurve.
     let mut reference = [start, end];
     for (k, p) in periods.iter().enumerate() {
         let Some(p) = *p else { continue };
@@ -2911,7 +2917,7 @@ fn on_chart(
                 let d = coord(at, k) - (a + (b - a) * ((t - lo) / (hi - lo)));
                 (low.min(d), high.max(d))
             });
-        if high - low >= 0.5 * p {
+        if high - low >= BAND * p {
             return Ok(None);
         }
         let mid = 0.5 * (low + high);
@@ -5322,6 +5328,127 @@ mod tests {
     /// Curves with no other closed form go through the chart: small circles of a sphere at
     /// many tilts, senses and spans (long ones cross the seam). Each lifts back onto the curve at fine samples, starts in the base window,
     /// and its derivative is the chain rule's.
+    /// The polyline of chords through `at(t)`, a place in `surface`'s uv, at `n` even steps of
+    /// `t` over `[0, 1]`.
+    fn chords(surface: &Surface, n: u32, at: impl Fn(f64) -> Point2) -> Curve {
+        let ts = || (0..=n).map(|i| f64::from(i) / f64::from(n));
+        let points = ts().map(|t| surface.point(at(t)).to_array()).collect();
+        let knots = core::iter::once(0.0).chain(ts()).chain([1.0]).collect();
+        let knots = KnotVector::new(1, knots).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+    }
+
+    /// Row `PF10324`: a curve that goes round a wall and back has its exact pcurve while it goes
+    /// under three quarters of the turn, half of it and either side of that included; one that
+    /// goes farther has none. A cylinder, a cone down to 1e-3 of its tip and a ball up to 1e-3 of
+    /// its pole; either way round; from beside the seam, and with the seam amid the way. The
+    /// pcurve is the curve's own place at every knot, on one lift all along.
+    #[test]
+    fn a_curve_there_and_back_past_half_a_turn_has_its_exact_pcurve() {
+        let mut rng = Rng::new(0x9c_00c2);
+        let f = frame(&mut rng, 1.0);
+        let ball = Surface::Sphere(Sphere::new(f, mm(1.0), Sense::Forward).unwrap());
+        let pole = ball.domain().v.working(scx_num::domain::Clamp::Sample);
+        let slope = 0.4;
+        let tip = -1.0 / fmath::tan(slope);
+        // each wall with its height at the way's ends and at the farthest
+        let walls = [
+            (
+                Surface::Cylinder(Cylinder::new(f, mm(1.0), Sense::Forward).unwrap()),
+                [0.0, 1.0],
+            ),
+            (
+                Surface::Cone(Cone::new(f, mm(1.0), slope, Sense::Forward).unwrap()),
+                [0.0, tip + 1e-3],
+            ),
+            (
+                ball,
+                [pole.mid(), pole.max() - 1e-3 * (pole.max() - pole.min())],
+            ),
+        ];
+        for (wall, [low, high]) in &walls {
+            let turn = wall.domain().u.period().unwrap();
+            for (swing, kept) in [
+                (0.49, true),
+                (0.5, true),
+                (0.51, true),
+                (0.74, true),
+                (0.76, false),
+            ] {
+                for way in [1.0, -1.0] {
+                    for start in [0.05, -0.5 * swing * way] {
+                        let at = |t: f64| {
+                            let part = 2.0 * t.min(1.0 - t);
+                            let v = low + (high - low) * part;
+                            Point2::new(turn * (start + way * swing * part), v)
+                        };
+                        let c = chords(wall, 2048, at);
+                        let what = format!("{wall:?}: {swing} by {way} from {start}");
+                        let got = pcurve_of(&c, wall, span(0.0, 1.0), res(1e-5));
+                        if !kept {
+                            let none = matches!(got, Err(PcurveError::NoClosedForm { .. }));
+                            assert!(none, "{what}: {got:?}");
+                            continue;
+                        }
+                        let pc = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                        assert!(matches!(pc, Curve2::OnChart(_)), "{what}: {pc:?}");
+                        let lift = ((pc.point(0.0).x - at(0.0).x) / turn).round() * turn;
+                        for i in 0..=2048 {
+                            let t = f64::from(i) / 2048.0;
+                            let (p, q) = (pc.point(t), at(t));
+                            let off = (p.x - lift - q.x).abs().max((p.y - q.y).abs());
+                            assert!(off < 1e-6 * turn, "{what} at {t}: {p:?} {q:?}");
+                        }
+                    }
+                }
+            }
+        }
+        // through the pole or the tip there is no angle, however little the curve goes round
+        for (wall, end) in [(&walls[1].0, tip), (&walls[2].0, pole.max())] {
+            let low = if end < 0.0 { 0.0 } else { pole.mid() };
+            let at = |t: f64| Point2::new(0.05, low + (end - low) * 2.0 * t.min(1.0 - t));
+            let got = pcurve_of(&chords(wall, 2048, at), wall, span(0.0, 1.0), res(1e-5));
+            let crosses = matches!(got, Err(PcurveError::CrossesPole { .. }));
+            assert!(crosses, "{wall:?}: {got:?}");
+        }
+    }
+
+    /// Row `PF10324`: the certificate alone holds a lift to its line, whatever the samples say. A
+    /// curve that goes round a cylinder and back between two of [`on_chart`]'s samples is clear
+    /// about a level line while it goes under half a turn from it, and past the band beyond, more
+    /// than once round included; and such a curve gets no pcurve by its samples.
+    #[test]
+    fn a_turn_between_the_samples_is_seen_by_the_certificate() {
+        let f = frame(&mut Rng::new(0x9c_00c3), 1.0);
+        let wall = Surface::Cylinder(Cylinder::new(f, mm(1.0), Sense::Forward).unwrap());
+        let turn = wall.domain().u.period().unwrap();
+        let (chart, axes) = (wall.chart().unwrap(), Axes::new(&f, Sense::Forward));
+        // within the step after the 31st sample
+        let (from, long) = (31.25 / 63.0, 0.5 / 63.0);
+        for (swing, want) in [
+            (0.49, Verdict::Clear),
+            (0.51, Verdict::Band),
+            (1.0, Verdict::Band),
+            (1.3, Verdict::Band),
+            (2.0, Verdict::Band),
+        ] {
+            for way in [1.0, -1.0] {
+                let at = |t: f64| {
+                    let part = (1.0 - (2.0 * (t - from) / long - 1.0).abs()).max(0.0);
+                    Point2::new(turn * (0.05 + way * swing * part), t)
+                };
+                let c = chords(&wall, 1 << 16, at);
+                let over = span(0.0, 1.0);
+                let level = Point2::new(turn * 0.05, 0.0);
+                let pc = OnChart::new(c.clone(), chart, over, [level; 2]).unwrap();
+                let got = certify(&c, &pc, &axes, over, 1e-5, false, chart.periods());
+                assert_eq!(got.unwrap(), want, "{swing} by {way}");
+                let got = pcurve_of(&c, &wall, over, res(1e-5));
+                assert_eq!(got.is_ok(), swing < BAND, "{swing} by {way}: {got:?}");
+            }
+        }
+    }
+
     #[test]
     fn other_curves_go_through_the_chart() {
         let mut rng = Rng::new(0x9c_00c1);

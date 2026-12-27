@@ -99,6 +99,9 @@
 //! again (row `PF1826`: a disc's rim against a round running out through it, 267 asks
 //! where its mirror image, whose band proof the budget's share for the pair cut short, asked
 //! one).
+//! A face whose trim runs on past its seam has pcurves outside the one turn its box is cut to:
+//! a tube there also stands moved into the box by whole periods, the same points of the
+//! surface, or its strip was searched along the whole joint (row `PF6147`).
 //!
 //! **Cylinder rulings.** A cylindrical wall and a spline corner may share
 //! a planar curve even where the corner ends at a pole. Bound the heights
@@ -186,6 +189,18 @@
 //! found and never taken as the edge (it is clean otherwise, wrongly). Where a face's use
 //! has no pcurve, or the samples run on past a closed branch's end, the reach alone decides,
 //! as before; a closed-form curve has no pcurves and is cut by the reach alone.
+//!
+//! **A ball and its wall a rounding off** (row PF10201). A round and the corner ball of its own
+//! radius touch along the edge they share. A turn of the body leaves the ball's centre a rounding off
+//! the round's axis, and the closed form then reads two crossing circles, to either side of the
+//! edge: `sqrt(2 R g)` from it for a depth `g`, 1e-4 mm for 1e-12 at a radius of 5000, past the
+//! follow reach. Neither circle runs in both faces: the ball's face ends at the edge on the one side,
+//! the round's on the other. That is read from the faces themselves (module `beside`): how far
+//! the trims of each reach along the wall's axis, past the height the two surfaces touch near. The
+//! circle on a side that one of the two faces is proved not to reach into, by more than leaves its points
+//! within the allowance of its edges, is not scored. A face that comes back past that height anywhere
+//! keeps the circle, scored whole as before. How near the surfaces are to touching, and how the faces
+//! fold, decide nothing; a smooth joint only says where to ask.
 //!
 //! **Shared corners** (row PF1213). No point lies further inside a face than its distance
 //! from the end of one of the face's boundary edges, so a point within `d` of a vertex both
@@ -819,6 +834,7 @@ use self::corner::Local;
 mod asks;
 mod balls;
 mod band;
+mod beside;
 mod conic_at;
 mod corner;
 #[cfg(test)]
@@ -2686,6 +2702,22 @@ fn one_period(surface: &Surface, uv: Extent2d) -> Option<Extent2d> {
     Extent2d::from_bounds(lo.x, lo.y, end(d.u, lo.x, hi.x), end(d.v, lo.y, hi.y))
 }
 
+/// The whole-period moves of `b` along one direction that may meet `a`: `0` alone on an open
+/// direction (or where the reach is not finite).
+fn whole_moves(period: Option<f64>, a: Extent1d, b: Extent1d) -> Vec<f64> {
+    let Some(per) = period.filter(|p| p.is_finite() && *p > 0.0) else {
+        return vec![0.0];
+    };
+    let (k0, k1) = (
+        ((a.min() - b.max()) / per).floor(),
+        ((a.max() - b.min()) / per).ceil(),
+    );
+    if !(k0.is_finite() && k1.is_finite()) {
+        return vec![0.0];
+    }
+    (k0 as i64..=k1 as i64).map(|k| k as f64 * per).collect()
+}
+
 /// The pieces two faces of one surface in one parameterization share (module doc, "One NURBS
 /// surface"): their uv boxes' common box, the same polygon on both up to the lift. In a
 /// direction with a period the boxes are met at every lift of `eb` by whole periods that
@@ -2697,23 +2729,8 @@ fn one_period(surface: &Surface, uv: Extent2d) -> Option<Extent2d> {
 // perf: one box intersection per lift tried (about two to four on a periodic axis), only on a
 // pair of faces of one surface.
 fn one_surface_overlap(domain: UvDomain, ea: Extent2d, eb: Extent2d) -> Vec<analytic::Overlap> {
-    // The whole-period moves of `b`'s extent along one direction that may meet `a`'s: `0`
-    // alone on an open direction (or where the reach is not finite).
-    let moves = |period: Option<f64>, a: Extent1d, b: Extent1d| -> Vec<f64> {
-        let Some(per) = period.filter(|p| p.is_finite() && *p > 0.0) else {
-            return vec![0.0];
-        };
-        let (k0, k1) = (
-            ((a.min() - b.max()) / per).floor(),
-            ((a.max() - b.min()) / per).ceil(),
-        );
-        if !(k0.is_finite() && k1.is_finite()) {
-            return vec![0.0];
-        }
-        (k0 as i64..=k1 as i64).map(|k| k as f64 * per).collect()
-    };
-    let du = moves(domain.u.period(), ea.x_interval(), eb.x_interval());
-    let dv = moves(domain.v.period(), ea.y_interval(), eb.y_interval());
+    let du = whole_moves(domain.u.period(), ea.x_interval(), eb.x_interval());
+    let dv = whole_moves(domain.v.period(), ea.y_interval(), eb.y_interval());
     let mut out = Vec::new();
     for &mu in &du {
         for &mv in &dv {
@@ -3451,6 +3468,19 @@ fn pair<'n, 'b: 'n>(
             )
         };
         out.asked.short |= short;
+        // A face trimmed past its seam has pcurves outside the one turn its box is cut to: its
+        // tubes are read where the box holds them (module doc, "The band").
+        let domains = [nets[0].domain(), nets[1].domain()];
+        let bands: Vec<_> = bands
+            .into_iter()
+            .map(|(e, [s, t])| {
+                let strips = [
+                    s.turned_into(domains[0], ia_box),
+                    t.turned_into(domains[1], ib_box),
+                ];
+                (e, strips)
+            })
+            .collect();
         // Where no band holds the shared edges' ends, a net is asked all round a pole one of them
         // ends at (module doc, "Round a net's pole"; row PF4788).
         // perf: a wider ask of such a pair, whose crossings past the trim are traced too; the
@@ -3570,6 +3600,7 @@ fn pair<'n, 'b: 'n>(
             .iter()
             .map(|k| dropped_at(body, &bands, k.vertex))
             .collect();
+        let mut tip = None;
         // The balls proved, each by its centre and radius: an ask with a box inside one is
         // not asked (module doc, "Corners decided first").
         let mut balls: Vec<(Point3, f64)> = Vec::new();
@@ -3699,6 +3730,21 @@ fn pair<'n, 'b: 'n>(
                 budget,
                 stop,
             ) else {
+                // A tube ending at a net's pole can leave a run the corner
+                // cannot read as a graph. Decide the remaining boxes directly
+                // on the two trimmed faces where possible (parted::Joint).
+                if least > 0.0
+                    && pads == [0.0; 2]
+                    && let [id] = shared.as_slice()
+                    && let Some(edge) = body.edge(*id)
+                    && edge.ends().contains(&k.vertex)
+                    && [a, b].iter().any(|&f| {
+                        matches!(f.surface(), Surface::Nurbs(_))
+                            && corner::collapsed_at(f, k.vertex)
+                    })
+                {
+                    tip = parted::Joint::new(edge, k.vertex);
+                }
                 continue;
             };
             balls.push((at, r));
@@ -3954,6 +4000,20 @@ fn pair<'n, 'b: 'n>(
                     return Ok(());
                 }
             }
+            // perf: charge the cell proof to the pair's existing share for
+            // boundary proofs. Anything left open takes the usual ask.
+            // perf: PF10001: a pair it does not settle pays for up to `Joint`'s cap of cell pairs
+            // and is asked as before: a full check of the rounded segment at radius 0.4 takes 9
+            // times as long in all, 17 at worst, and all but one pair stays undecided (at 0.15 and
+            // under they are settled, in about the same time as before).
+            if let Some(joint) = &mut tip
+                && on_share(budget, &mut out.asked, |own| {
+                    joint.clear([a, b], [ea, eb], &mut sides, allowed, own, stop)
+                })
+                .is_some()
+            {
+                continue;
+            }
             let asked = match kept_as {
                 Some((ka, kb)) => general::intersect_kept(
                     ka, &ea, kb, &eb, asked_accs, res, within, cells, budget, stop,
@@ -4174,6 +4234,9 @@ fn pair<'n, 'b: 'n>(
     let mut coincident = false;
     match &closed {
         Some(Intersection::Pieces { curves, .. }) => {
+            // Which sides of a ball and its wall hold no crossing (module doc, "A ball and its
+            // wall a rounding off"), asked at the first circle left beside a smooth joint.
+            let mut sides: Option<Option<beside::Sides>> = None;
             for c in curves.iter().filter(|c| c.contact == Contact::Transversal) {
                 let claim = claim_of(c.near);
                 let spans = unshared(
@@ -4186,10 +4249,28 @@ fn pair<'n, 'b: 'n>(
                     budget,
                     stop,
                 );
-                for (s0, s1) in match spans {
+                let spans = match spans {
                     Ok(s) => s,
                     Err(h) => return halt(h, open, out),
-                } {
+                };
+                if spans.is_empty() {
+                    continue;
+                }
+                if smooth_joint && matches!(c.curve, Curve::Circle(_)) {
+                    let known = match sides.take() {
+                        Some(known) => known,
+                        None => match beside::sides([a, b], (allowed, zone, size), budget, stop) {
+                            Ok(read) => read,
+                            Err(h) => return halt(h, open, out),
+                        },
+                    };
+                    let clear = known.as_ref().is_some_and(|k| k.clears(&c.curve));
+                    sides = Some(known);
+                    if clear {
+                        continue;
+                    }
+                }
+                for (s0, s1) in spans {
                     items.push(Item {
                         claim,
                         ..Item::on(&c.curve, s0, s1)

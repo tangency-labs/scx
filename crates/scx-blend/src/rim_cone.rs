@@ -67,6 +67,7 @@ use scx_surface::{Definition, Motion, Surface, pcurve_of};
 
 use crate::carry_on::{own, stopped, stops};
 use crate::insert::{Blended, InsertError, MadeFace, NoItems};
+use crate::past_opening::faces_of;
 use crate::{BlendAsk, BlendOptions, Chamfer, Size};
 
 /// The most two unit directions (the circles' axes, the flat face's normal, the cylinders'
@@ -482,19 +483,6 @@ fn screw_axis(surface: &Surface) -> Option<(Point3, Vec3)> {
         Motion::Screw(m) => Some((m.origin(), Vec3::from(m.axis()))),
         _ => None,
     }
-}
-
-/// The faces on either side of edge `e`, each once.
-fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
-    let mut faces = Vec::new();
-    if let Some(edge) = body.edge(e) {
-        for fin in edge.fins() {
-            if !faces.contains(&fin.face) {
-                faces.push(fin.face);
-            }
-        }
-    }
-    faces
 }
 
 /// Whether face `f` of `body` lies on a plane.

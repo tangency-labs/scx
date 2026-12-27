@@ -17,6 +17,7 @@
 
 use core::fmt;
 
+use scx_algo::bernstein::binomial;
 use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_nurbs::bezier::{bezier_spans, split};
@@ -156,17 +157,6 @@ impl std::error::Error for CanalError {
 /// A homogeneous Bernstein polynomial of one variable: `[x, y, z, w]` coefficients.
 type Bez = Vec<[f64; 4]>;
 
-/// `C(n, k)` as a double (the pin's `binom`).
-fn binom(n: usize, k: usize) -> f64 {
-    let mut r = 1.0_f64;
-    for i in 0..k {
-        #[allow(clippy::cast_precision_loss)] // degrees are at most MAX_DEGREE
-        let f = (n - i) as f64 / (i + 1) as f64;
-        r *= f;
-    }
-    r
-}
-
 /// The Bernstein product of `a` (degree `a.len() - 1`) and `b`, coefficient by coefficient:
 /// `c[i + k] += C(p, i) C(q, k) / C(p + q, i + k) a[i] b[k]` (the pin's `BPoly::mul`).
 fn mul(a: &[f64], b: &[f64]) -> Vec<f64> {
@@ -174,7 +164,7 @@ fn mul(a: &[f64], b: &[f64]) -> Vec<f64> {
     let mut c = vec![0.0; p + q + 1];
     for (i, x) in a.iter().enumerate() {
         for (k, y) in b.iter().enumerate() {
-            let f = binom(p, i) * binom(q, k) / binom(p + q, i + k);
+            let f = binomial(p, i) * binomial(q, k) / binomial(p + q, i + k);
             if let Some(slot) = c.get_mut(i + k) {
                 *slot += f * x * y;
             }
@@ -278,10 +268,10 @@ impl Poly2 {
                 for k in 0..=o.p {
                     for l in 0..=o.q {
                         let b = o.c.get(k * (o.q + 1) + l).copied().unwrap_or(0.0);
-                        let f = binom(self.p, i) * binom(o.p, k) / binom(p, i + k)
-                            * binom(self.q, j)
-                            * binom(o.q, l)
-                            / binom(q, j + l);
+                        let f = binomial(self.p, i) * binomial(o.p, k) / binomial(p, i + k)
+                            * binomial(self.q, j)
+                            * binomial(o.q, l)
+                            / binomial(q, j + l);
                         if let Some(slot) = c.get_mut((i + k) * (q + 1) + j + l) {
                             *slot += f * a * b;
                         }

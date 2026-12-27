@@ -25,6 +25,7 @@
 //!
 //! No recursion: [`nodes`] halves on an explicit stack.
 
+use scx_algo::bernstein::binomial;
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -205,7 +206,7 @@ fn bezier_rates<V: Coords>(ctrl: &[(V, f64)], width: f64) -> Option<([f64; 4], f
     for (k, ra) in (1..=4usize).zip(rate_a) {
         let mut sum = ra;
         for ((j, rw), dj) in (1..=k).zip(rate_w).zip(d.iter().rev()) {
-            sum += choose(k, j) * rw * dj;
+            sum += binomial(k, j) * rw * dj;
         }
         d.push(sum / light * (1.0 + ROUNDING));
     }
@@ -216,11 +217,6 @@ fn bezier_rates<V: Coords>(ctrl: &[(V, f64)], width: f64) -> Option<([f64; 4], f
     out.iter()
         .all(|x| x.is_finite())
         .then_some((out, light, far))
-}
-
-/// The binomial coefficient `C(k, j)`, `j ≤ k`.
-fn choose(k: usize, j: usize) -> f64 {
-    (0..j).fold(1.0, |c, i| c * (k - i) as f64 / (i + 1) as f64)
 }
 
 /// A bound on the length of the fourth derivative of a map `g` of a curve `c`, `g(c(t))`, from

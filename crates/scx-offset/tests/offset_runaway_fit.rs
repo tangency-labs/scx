@@ -26,7 +26,7 @@ use scx_offset::{
     Join, OffsetError, OffsetFacesError, OffsetSurfaceError, Part, Thicken, certified_offset_net,
     offset_sheets, thicken,
 };
-use scx_surface::{Definition, Offset, OffsetProof, Procedural, Surface, WholeBox};
+use scx_surface::{Coarser, Definition, Offset, OffsetProof, Procedural, Surface, WholeBox};
 
 use crate::thicken_spline::{layer_truth, vol};
 
@@ -382,7 +382,11 @@ fn a_strict_net_of_a_coarse_offset_is_fitted_at_the_asked_tolerance() {
         Length::from_mm(d),
         over,
         (over, &WholeBox),
-        (aim, floor, Proofs::Prove),
+        (
+            aim,
+            Coarser::allowed(aim, d, (f64::INFINITY, 1e-5)),
+            Proofs::Prove,
+        ),
         &mut Budget::new(50_000_000),
         &Stop::new(),
     )

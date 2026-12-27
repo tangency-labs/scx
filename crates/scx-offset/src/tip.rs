@@ -39,7 +39,6 @@ use scx_bodyq::ConvexAlong;
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done, Mm};
 use scx_brep::{Brep, Entity, Face, FaceId, Origin};
-use scx_make::MakeError;
 use scx_num::fmath::atan2;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
@@ -100,10 +99,8 @@ pub(crate) fn joined(
     if !tip.within(d.mm() * side, tol) {
         return Err(refused(id));
     }
-    let made = scx_make::polyhedron(&tip.corners, &tip.rings, cx).map_err(|e| match e {
-        MakeError::Stopped(_) => OffsetError::Stopped,
-        _ => refused(id),
-    })?;
+    let made = scx_make::polyhedron(&tip.corners, &tip.rings, cx)
+        .map_err(|e| OffsetError::of_spent(e.kind()).unwrap_or_else(|| refused(id)))?;
     let done = solid_boolean(body, &made.body, op, cx).map_err(|e| match e {
         BooleanError::Cancelled => OffsetError::Stopped,
         BooleanError::Exhausted { .. } => OffsetError::Exhausted,

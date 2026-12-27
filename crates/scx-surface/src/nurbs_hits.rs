@@ -149,6 +149,7 @@ use crate::trim_image::KNOT_RANGE_SLACK;
 mod exact_gap;
 mod extruded;
 mod flat;
+mod leaves;
 mod rim;
 pub(crate) mod seeded;
 mod side_touch;
@@ -996,7 +997,7 @@ fn moved_from(
         let d = (dot(e, step) + dot(e, normal) - dot(e, other) * by) / dot(e, s);
         let near = m + d;
         if near.is_finite() {
-            meet_opt(x, near).unwrap_or(x)
+            x.narrowed(near)
         } else {
             x
         }
@@ -1035,18 +1036,12 @@ fn within<const N: usize>(x: &[Ivl; N], y: &[Ivl; N]) -> bool {
 fn held_in(k: [Ivl; 2], y: [Ivl; 2]) -> Option<[Ivl; 2]> {
     let [ku, kv] = k;
     let [yu, yv] = y;
-    Some([meet_opt(ku, yu)?, meet_opt(kv, yv)?])
+    Some([ku.meet(yu)?, kv.meet(yv)?])
 }
 
 /// Whether `x` and `y` meet.
 fn meets<const N: usize>(x: &[Ivl; N], y: &[Ivl; N]) -> bool {
     x.iter().zip(y).all(|(a, b)| a.lo <= b.hi && b.lo <= a.hi)
-}
-
-/// The overlap of two intervals that meet (`a` where they do not).
-fn meet(a: Ivl, b: Ivl) -> Ivl {
-    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    if lo <= hi { Ivl::new(lo, hi) } else { a }
 }
 
 /// `x` grown by an eighth of each side and a little more, so a root on a face is inside.
@@ -1103,7 +1098,7 @@ fn k_test<const N: usize>(
     }
     let mut out = k;
     for (o, b) in out.iter_mut().zip(x) {
-        *o = meet(*o, *b);
+        *o = o.narrowed(*b);
     }
     Test::Unique(out)
 }
@@ -1180,7 +1175,7 @@ fn range(c: &Curve, ce: &Extent1d, bbox: &Extent3d) -> Option<(Ivl, bool)> {
     let mid = bbox.mid();
     let reach = 0.5 * bbox.size().length();
     let out = |a: f64, b: f64| {
-        let r = meet_opt(full, Ivl::new(a, b))?;
+        let r = full.meet(Ivl::new(a, b))?;
         r.is_finite().then_some(r)
     };
     match c {
@@ -1213,11 +1208,6 @@ fn range(c: &Curve, ce: &Extent1d, bbox: &Extent3d) -> Option<(Ivl, bool)> {
         }
         _ => None,
     }
-}
-
-fn meet_opt(a: Ivl, b: Ivl) -> Option<Ivl> {
-    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    (lo <= hi).then(|| Ivl::new(lo, hi))
 }
 
 /// The `t` range over which `o + t d` lies in `b`, widened by a few ulps for the rounding.
@@ -1850,7 +1840,7 @@ impl<'a> Search<'a> {
     fn may_meet(&self, b: &Extent3d) -> bool {
         match (self.c, &self.curve_box) {
             (Curve::Line(l), _) => slab(b, l.origin(), l.direction())
-                .and_then(|[a, z]| meet_opt(self.range, Ivl::new(a, z)))
+                .and_then(|[a, z]| self.range.meet(Ivl::new(a, z)))
                 .is_some(),
             (Curve::Nurbs(_), cb) => {
                 cb.is_none_or(|cb| cb.intersect(*b).is_some())
@@ -1903,7 +1893,7 @@ impl<'a> Search<'a> {
             clip_slab(&mut t, o, d, r.lo - pad, r.hi + pad)?;
         }
         let [a, z] = t;
-        meet_opt(self.range, Ivl::new(a, z))
+        self.range.meet(Ivl::new(a, z))
     }
 
     fn origin(&self, t: f64) -> [f64; 3] {
@@ -2265,8 +2255,8 @@ impl<'a> Search<'a> {
         let (r, rm) = (sub(s, c), sub(s, cm));
         let dt = ts - Ivl::from(tm);
         let g = [
-            meet(dot(r, su), dot(rm, su) - dot(dc, su) * dt),
-            meet(dot(r, sv), dot(rm, sv) - dot(dc, sv) * dt),
+            dot(r, su).narrowed(dot(rm, su) - dot(dc, su) * dt),
+            dot(r, sv).narrowed(dot(rm, sv) - dot(dc, sv) * dt),
         ];
         let uv = dot(su, sv) + dot(rm, suv);
         let cols = [
@@ -2282,7 +2272,7 @@ impl<'a> Search<'a> {
         let [ku, kv] = self.foot_image(job, y, ts)?;
         let [yu, yv] = y;
         let inside = |k: Ivl, y: Ivl| k.lo > y.lo && k.hi < y.hi;
-        (inside(ku, yu) && inside(kv, yv)).then(|| [meet(ku, yu), meet(kv, yv)])
+        (inside(ku, yu) && inside(kv, yv)).then(|| [ku.narrowed(yu), kv.narrowed(yv)])
     }
 
     /// Krawczyk's image of `y` for the feet of `ts`.
@@ -2515,7 +2505,7 @@ impl<'a> Search<'a> {
             let [a, b] = k;
             let [c, d] = next;
             let shrunk = width(c) < 0.5 * width(a) || width(d) < 0.5 * width(b);
-            k = [meet(c, a), meet(d, b)];
+            k = [c.narrowed(a), d.narrowed(b)];
             if !shrunk {
                 break;
             }
@@ -2541,7 +2531,7 @@ impl<'a> Search<'a> {
         }
         let [iu, iv] = image;
         let [yu, yv] = y;
-        let k = [meet(iu, yu), meet(iv, yv)];
+        let k = [iu.narrowed(yu), iv.narrowed(yv)];
         self.foot_tight(job, k, ts)
     }
 
@@ -3452,7 +3442,7 @@ impl<'a> Search<'a> {
             // the box around it, not the whole of `y`
             let [gu, gv] = grow(&k);
             let [yu, yv] = y;
-            let sub = [meet(yu, gu), meet(yv, gv)];
+            let sub = [yu.narrowed(gu), yv.narrowed(gv)];
             // A foot box past the clip is another patch's where it lies past a side inside the
             // extent, or past a seam side. Past another side of the extent it is dropped unread
             // only where no point of the extent is within `tol` of its feet
@@ -3490,7 +3480,7 @@ impl<'a> Search<'a> {
             let slope = dot(dc, n);
             let dm = self.delta_at(job, km, tm).ok_or(Halt::Undecided(tm))?;
             let delta = dm + slope * (t - Ivl::from(tm));
-            let delta = meet(delta, dot(self::sub(c, s), n));
+            let delta = delta.narrowed(dot(self::sub(c, s), n));
             if delta.lo > self.tol || delta.hi < -self.tol {
                 if beyond {
                     self.exits.push(t);

@@ -523,6 +523,95 @@ mod tests {
         }
     }
 
+    /// A quadratic pcurve with an acceleration of its own, across an inner knot line of a bicubic net each
+    /// way (`u = 1/2`, then `v = 1/2`), offset by 1/2: a piece that holds a crossing, or none, holds the
+    /// curve's points and its chords' slopes and second differences. The second derivative needs the
+    /// pcurve's acceleration: without `S_u u'' + S_v v''` it leaves the jet of a short piece.
+    #[test]
+    fn a_curved_rail_s_jet_holds_the_curve_across_an_inner_knot() {
+        let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let mut pts = Vec::new();
+        for (i, x) in [0.0, 2.0, 5.0, 9.0, 11.0].into_iter().enumerate() {
+            for (j, y) in [0.0, 1.5, 4.0, 7.0, 9.0].into_iter().enumerate() {
+                let bump = [0.0, 0.5, 2.0, 1.0, 0.0];
+                pts.push([x, y, bump[i] + 0.7 * bump[j]]);
+            }
+        }
+        let n = NurbsSurface::new(k(), k(), Net::new(5, 5, pts).unwrap(), None).unwrap();
+        let o = Offset::new(
+            Surface::Nurbs(Arc::new(n)),
+            Length::from_mm(0.5),
+            Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+            1e-3,
+            &mut Budget::new(50_000_000),
+            &Stop::new(),
+        )
+        .unwrap();
+        let surface = Procedural::new(o).unwrap();
+        // u = 0.1 + 1.2 t - 0.4 t^2, v = 0.2 + 0.3 t + 0.45 t^2
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let poles = vec![[0.1, 0.2], [0.7, 0.35], [0.9, 0.95]];
+        let pcurve = Curve2::Nurbs(Arc::new(NurbsCurve::new(kv, poles, None).unwrap()));
+        let (accel_u, accel_v) = (-0.8, 0.9);
+        let map = UvMap::IDENTITY;
+        let rail = OnOffset {
+            surface: &surface,
+            pcurve: &pcurve,
+            map: map.matrix(),
+            shift: map.offset(),
+            over: unit(),
+            breaks: Vec::new(),
+            held: [Some((0.0, 1.0)); 2],
+            corners: Smoothness::default(),
+        };
+        let at = |t: f64| rail.eval(t);
+        let on = |u: f64, v: f64| {
+            let q = surface.eval(u, v, Point2::new(u, v));
+            [q.x, q.y, q.z]
+        };
+        let u_knot = (1.2 - (1.44_f64 - 1.6 * 0.4).sqrt()) / 0.8;
+        let v_knot = (-0.3 + (0.09_f64 + 1.8 * 0.3).sqrt()) / 0.9;
+        assert!((pcurve.point(u_knot).x - 0.5).abs() < 1e-12);
+        assert!((pcurve.point(v_knot).y - 0.5).abs() < 1e-12);
+        let near = 1e-6;
+        let holds = |i: Ivl, x: f64| i.lo - near <= x && x <= i.hi + near;
+        for (mid, crossed) in [(u_knot, true), (v_knot, true), (0.2, false), (0.8, false)] {
+            for h in [0.06, 0.03, 0.015, 0.0075] {
+                // the crossing inside, off the middle
+                let (a, b) = (mid - 0.4 * h, mid + 0.6 * h);
+                let j = rail.jet(a, b).unwrap();
+                let s = h / 16.0;
+                for i in 0..=14_u8 {
+                    let t = a + s * f64::from(i);
+                    let (p, q, r) = (at(t), at(t + s), at(t + 2.0 * s));
+                    for c in 0..3 {
+                        assert!(holds(j[c].f, p[c]), "{mid} {h} {t}");
+                        assert!(holds(j[c].d1, (q[c] - p[c]) / s), "{mid} {h} {t}");
+                        let bend = (r[c] - 2.0 * q[c] + p[c]) / (s * s);
+                        assert!(holds(j[c].d2, bend), "{mid} {h} {t}: {bend}");
+                    }
+                }
+                if crossed || h > 0.01 {
+                    continue;
+                }
+                let (p, q, r) = (at(mid - s), at(mid), at(mid + s));
+                let (w, e) = (pcurve.point(mid), 1e-5);
+                let [u0, u1, v0, v1] = [
+                    on(w.x - e, w.y),
+                    on(w.x + e, w.y),
+                    on(w.x, w.y - e),
+                    on(w.x, w.y + e),
+                ];
+                let out = (0..3).any(|c| {
+                    let bend = (r[c] - 2.0 * q[c] + p[c]) / (s * s);
+                    let own = (u1[c] - u0[c]) * accel_u + (v1[c] - v0[c]) * accel_v;
+                    !holds(j[c].d2, bend - own / (2.0 * e))
+                });
+                assert!(out, "{mid} {h}");
+            }
+        }
+    }
+
     /// The sheet `(l u, l v, c max(0, u - k)^2)`, whose curvature jumps at `u = k`, offset by
     /// `d`: a procedural surface on the same uv, on `-u` where `flip`.
     fn bent_at(k: f64, [l, c, d]: [f64; 3], flip: bool) -> Surface {

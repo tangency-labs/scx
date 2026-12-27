@@ -154,7 +154,7 @@ These are not core. The feature families among them (07 §10, research 89) depen
 | `scx-fabrication` | fabrication features: dogbone corner relief and finger joints (planned FC1: tab and slot, plate contact, machinability) | boolean, make, bodyq, mass, check |
 | `scx-cadir` | the CADIR neutral model read into bodies | brep, stitch |
 | `scx-import-sc` | opens designs saved by solidcore: decodes their records and heals on load, as the pin's reader does. `scx-record` reads only its own exact form | stitch, record |
-| `scx-qif` | QIF 3.0 (ISO 23952) documents: a part's model and its PMI as features, datums and characteristics, with the caller's persistent identifiers, and measured results read with the requirement each answers, on scx-step's geometry mapping and division into solids | brep, step; `quick-xml` (§1.6) |
+| `scx-qif` | QIF 3.0 (ISO 23952) documents: a part's model and its PMI as features, datums and characteristics, with the caller's persistent identifiers, written and read, and measured results read with the requirement each answers, on scx-step's geometry mapping and division into solids | brep, step; `quick-xml` (§1.6) |
 | `scx-testkit` | fixtures built in code, property generators, oracles, determinism harnesses, `assert_kept`; a dev-dependency only | brep, bodyq, check, record |
 | `scx-difftest` | differential tests against the pinned solidcore, and a converter between pin records and `Brep`. The only crate that links the pin; never published | everything ported |
 
@@ -178,7 +178,11 @@ These are not core. The feature families among them (07 §10, research 89) depen
   classification. A file written by `scx-record` is exact, so its reader has nothing to heal.
 - **Exchange without operations.** `scx-step` depends on `scx-p21`, `scx-bodyq`, `scx-stitch` and
   `scx-check`, not on Booleans, so reading STEP pulls in neither `scx-boolean` nor `scx-make`. This is revised
-  after review-architecture-v2 (S3), where the earlier `scx-heal` pulled both.
+  after review-architecture-v2 (S3), where the earlier `scx-heal` pulled both. Corrected 12-26: it
+  has depended on both since it uses `scx-repair` and `scx-mesh`, and it uses `scx-make` and
+  `scx-planar` itself for the solids a file gives by their construction (issue 562). No Boolean is
+  run to read a file, but the constructors link that code: a release program that only imports grew
+  from 51.2 to 66.4 MB with them, 4.2 MB of it `scx-boolean`.
 
 ### 1.3 What maps where: the inventory
 

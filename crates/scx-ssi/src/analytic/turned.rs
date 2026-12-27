@@ -128,6 +128,7 @@ fn solve(
             points.push(IntersectionPoint {
                 point: foot,
                 contact: Contact::Tangent,
+                narrow: false,
             });
             continue;
         }

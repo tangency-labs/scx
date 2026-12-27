@@ -1,5 +1,5 @@
 points 1
-pin 0b976da3bc
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point final
   note The full acid test, all 7 stages, with the M6x1 thread in the bore. Derived volume 22421, allowance 1. Measured failure at stage 6, the closed shell of 1.2: both kernels refuse it, with the thread alone too. The groove grown by the wall is wider than the pitch of 1. Stages 1 to 5 build on both.
@@ -24,7 +24,7 @@ point drilled
   param rounds no
   param threaded no
   param wall 0.0
-  pin {"area":19083.69039568915,"edges":123,"faces":56,"outcome":"valid","rank":4,"vertices":82,"volume":143330.57702504884}
+  pin {"area":19083.690395689155,"edges":123,"faces":56,"outcome":"valid","rank":4,"vertices":82,"volume":143330.57702504887}
   expect match
 
 point drilled_shell
@@ -62,7 +62,7 @@ point pads_shell_rounds
   param rounds yes
   param threaded no
   param wall 1.2
-  pin {"area":34515.12989309771,"edges":176,"faces":76,"outcome":"valid","rank":4,"vertices":116,"volume":20723.329806607733}
+  pin {"area":34515.12989309771,"edges":176,"faces":76,"outcome":"valid","rank":4,"vertices":116,"volume":20723.32980660774}
   expect match
 
 point notch_1e_5

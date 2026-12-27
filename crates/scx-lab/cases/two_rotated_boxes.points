@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point join_exact
   note The join at the exact turn: 40 faces, 64 edges, 26 vertices; 64000/3 - 8000 sqrt2 = 10019.624834349.
@@ -9,7 +9,7 @@ point join_exact
   param nurbs off
   param off 0.0
   param s 1.0
-  pin {"area":3005.887450304573,"edges":64,"faces":40,"outcome":"valid","rank":4,"vertices":26,"volume":10019.624834348568}
+  pin {"area":3005.8874503045718,"edges":64,"faces":40,"outcome":"valid","rank":4,"vertices":26,"volume":10019.624834348573}
   expect match
 
 point join_exact_nurbs
@@ -31,7 +31,7 @@ point join_typed_angle
   param nurbs off
   param off -2.96e-5
   param s 1.0
-  pin {"area":3005.8874136988875,"edges":64,"faces":40,"outcome":"valid","rank":4,"vertices":26,"volume":10019.62483434829}
+  pin {"area":3005.8874057085545,"edges":64,"faces":40,"outcome":"valid","rank":4,"vertices":26,"volume":10019.624834348293}
   expect match
 
 point join_typed_angle_nurbs
@@ -53,7 +53,7 @@ point join_off_1e_3
   param nurbs off
   param off 0.001
   param s 1.0
-  pin {"area":3005.8874502069352,"edges":60,"faces":32,"outcome":"valid","rank":4,"vertices":30,"volume":10019.624834023112}
+  pin {"area":3005.8874502069366,"edges":60,"faces":32,"outcome":"valid","rank":4,"vertices":30,"volume":10019.624834023114}
   expect match
 
 point join_off_1e_3_nurbs

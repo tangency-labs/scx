@@ -246,7 +246,7 @@ impl Reader<'_> {
         let [item] = self.usages.get(&aspect)?.as_slice() else {
             return None;
         };
-        let rep = self.find(*self.representations.get(&aspect)?)?;
+        let rep = self.find(*self.representations.get(&aspect)?.first()?)?;
         let context = representation(rep).get(2).and_then(Param::as_ref_id);
         let resolve = || Some(crate::units::resolve(self.ex, context, None).ok()?.units);
         let units = (*units.entry(context).or_insert_with(resolve))?;

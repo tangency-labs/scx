@@ -646,6 +646,19 @@ fn a_bevel_stop_slides_over_the_end_of_a_round_wall() {
             assert_eq!(back.body.vertices().count(), b.vertices().count());
             assert_eq!(back.body.edges().count(), b.edges().count());
             assert!((valid(&back.body, cx) - before).abs() < 1e-7);
+            // The stopped bar in a mirror goes back the same way.
+            for normal in [Vec3::Y, Vec3::Z] {
+                let mirror = Affine::reflection(Point3::ORIGIN, normal).unwrap();
+                let mut draft = next.body.edit();
+                draft.transform(&mirror, &doc).unwrap();
+                let image = draft.finish(&doc).unwrap().0;
+                let stop = bevel_stop(&next.body);
+                let back =
+                    direct::move_faces(&image, &[stop], Motion::Offset(mm(d + 0.05)), cx).unwrap();
+                assert_eq!(back.body.vertices().count(), b.vertices().count());
+                assert_eq!(back.body.edges().count(), b.edges().count());
+                assert!((valid(&back.body, cx) - before).abs() < 1e-7);
+            }
         }
     }
 }

@@ -1,28 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! Immutable face broad phase. A box covers the trimmed face, its edges and
 //! their end vertices. No classification or inversion happens here.
-use super::{BrepSolid, Budget, Error, Face, FaceId, Point3, Stop, closest_to_point, query_error};
+use super::{BrepSolid, Budget, Error, FaceId, Point3, Stop, closest_to_point, query_error};
 use core::ops::ControlFlow::{Break, Continue};
 use scx_algo::box_tree::BoxTree;
 use scx_bodyq::Nearest;
-use scx_num::extent3d::Extent3d;
-
-/// A box holding every place the nearest-point search can return for `face`, or `None` where
-/// one of its parts has no box.
-///
-/// The search returns points of the edges and the end vertices themselves. A finished body lets
-/// a vertex stand off a face by the face's, the edge's and its own reach added up, while
-/// [`Face::bounding_box`] is grown by the largest of them alone.
-pub(super) fn cover(face: Face<'_>) -> Option<Extent3d> {
-    let mut all = face.bounding_box()?;
-    for use_ in face.uses() {
-        let edge = use_.edge();
-        all = all.union(edge.bounding_box()?);
-        all = all.union(edge.start().bounding_box()?);
-        all = all.union(edge.end().bounding_box()?);
-    }
-    Some(all)
-}
+use scx_num::{extent3d::Extent3d, interval::Ivl};
 
 /// A bound on the rounding of one computed distance between places in `bx` and `p`.
 fn slack(bx: &Extent3d, p: Point3) -> f64 {
@@ -32,6 +15,39 @@ fn slack(bx: &Extent3d, p: Point3) -> f64 {
 }
 
 pub(super) struct FaceIndex(BoxTree<Extent3d>);
+
+// Lower bound on the distance to one face box. Round each nonnegative
+// gap down just as in separation_lower. Keep that axis bound even when
+// the final product overflows. Scaling first also handles tiny diagonals.
+pub(super) fn gap(b: &Extent3d, p: Point3) -> f64 {
+    let axis = |x: f64, lo: f64, hi: f64| (lo - x).max(x - hi).next_down().max(0.);
+    let x = axis(p.x, b.x_min(), b.x_max());
+    let y = axis(p.y, b.y_min(), b.y_max());
+    let z = axis(p.z, b.z_min(), b.z_max());
+    let m = x.max(y).max(z);
+    if [x, y, z].into_iter().filter(|d| *d > 0.).count() < 2 {
+        return m;
+    }
+    let scale = Ivl::from(m);
+    let square = |d: f64| {
+        let t = Ivl::from(d).div_ulp(scale);
+        t.mul_ulp(t)
+    };
+    let sum = square(x).add_ulp(square(y)).add_ulp(square(z));
+    m.max(sum.sqrt_ulp().mul_ulp(scale).lo)
+}
+
+// The cheap axis bound can rule out improving either endpoint before
+// paying for a norm. In particular, once lo is zero it cannot decrease.
+pub(super) fn tighten(b: &Extent3d, p: Point3, lo: &mut f64, hi: &mut f64) {
+    let axis = b.separation_lower(p);
+    if axis < *lo {
+        *lo = lo.min(gap(b, p));
+    }
+    if axis < *hi {
+        *hi = hi.min(b.radius_upper(p));
+    }
+}
 
 pub(super) struct Search {
     pub(super) hit: Nearest,
@@ -61,6 +77,42 @@ impl FaceIndex {
             return None;
         }
         Some(Self(BoxTree::new(boxes)))
+    }
+
+    // A skipped node lies farther away than an already visited face
+    // box's farthest corner. It cannot improve either endpoint. Only
+    // leaves need a radius; computing the norm on every node can cost
+    // more than the original scan on a drilled plate.
+    pub(super) fn magnitude(
+        &self,
+        boxes: &[Extent3d],
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(f64, f64), Error> {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::INFINITY;
+        let walk = self.0.visit_pruned(
+            &mut hi,
+            |a, b| a.separation_lower(p) > b.separation_lower(p),
+            |upper, b| {
+                if let Err(e) = scx_field::charge(budget, stop, 1) {
+                    return Break(e);
+                }
+                Continue(b.separation_lower(p) <= *upper)
+            },
+            |upper, i| {
+                let Some(b) = boxes.get(i) else {
+                    return Break(Error::Defect);
+                };
+                tighten(b, p, &mut lo, upper);
+                Continue(())
+            },
+        );
+        match walk {
+            Break(e) => Err(e),
+            Continue(()) => Ok((lo, hi)),
+        }
     }
 
     fn candidates(

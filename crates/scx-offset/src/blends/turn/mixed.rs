@@ -8,6 +8,7 @@ use super::{
     Surface, Turn, apply_turn, found, unsupported,
 };
 use crate::direct::stage;
+use crate::read_nets::OwnSurfaces;
 use scx_blend::MixedPatch;
 use scx_brep::op::Event;
 use scx_num::budget::Budget;
@@ -74,7 +75,9 @@ fn round(b: &Brep, id: FaceId) -> Option<([FaceId; 2], Length)> {
             let Definition::Blend(net) = p.definition() else {
                 return None;
             };
-            let (pair, AskSize::Radius(r), Section::Circle) = stored(b, id, net).ok()?? else {
+            let (pair, AskSize::Radius(r), Section::Circle) =
+                stored(b, &OwnSurfaces::new(), id, net).ok()??
+            else {
                 return None;
             };
             Some((pair, r))
@@ -643,6 +646,7 @@ pub(super) fn prepare(
         cx.metered(budget, |cx| {
             found(
                 body,
+                &OwnSurfaces::new(),
                 &[(shared, Length::ZERO)],
                 Moves::Turned,
                 (c.picks(body), &std::collections::BTreeSet::new()),
@@ -674,7 +678,7 @@ pub(super) fn prepare(
     let a = stage(
         cx,
         budget,
-        |cx| scx_local::delete_faces(body, &peel, cx).map_err(OffsetError::Local),
+        |cx| scx_local::delete_picks_alone(body, &peel, cx).map_err(OffsetError::Local),
         |d| Some(&d.report),
     )?;
     let other = a.changes.faces.kept(left);
@@ -684,7 +688,7 @@ pub(super) fn prepare(
     let d = stage(
         cx,
         budget,
-        |cx| scx_local::delete_faces(&a.body, &[*id], cx).map_err(OffsetError::Local),
+        |cx| scx_local::delete_picks_alone(&a.body, &[*id], cx).map_err(OffsetError::Local),
         |d| Some(&d.report),
     )?;
     let mut sharp = a.then(d);

@@ -220,6 +220,9 @@ pub enum PmiCause {
     },
     /// A path of an angle: only a length is measured along one.
     PathOfAnAngle,
+    /// A dimension between components of an assembly ([`Placements`](crate::pmi::Placements)), which
+    /// is read and not written.
+    Placements,
     /// A number format of a deviation the dimension does not have, one in a unit of another
     /// kind, or the two deviations' in two units.
     Format,
@@ -315,6 +318,7 @@ impl PmiCause {
             Self::NoValue => "step_pmi_no_value",
             Self::Range { .. } => "step_pmi_range",
             Self::PathOfAnAngle => "step_pmi_path_of_an_angle",
+            Self::Placements => "step_pmi_placements",
             Self::Format => "step_pmi_format",
             Self::DimensionModifier { .. } => "step_pmi_dimension_modifier",
             Self::ValueInUnit { .. } => "step_pmi_value_in_unit",
@@ -460,6 +464,7 @@ impl fmt::Display for PmiCause {
                 (None, None) => f.write_str("a range has no limit"),
             },
             Self::PathOfAnAngle => f.write_str("an angle is not measured along a path"),
+            Self::Placements => f.write_str("it is between components of an assembly"),
             Self::Format => f.write_str("a number format does not fit the number it is of"),
             Self::ValueInUnit { value, unit } => {
                 let unit = unit.name();
@@ -1016,6 +1021,15 @@ impl std::error::Error for NetCause {}
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum WriteError {
+    /// A look that cannot be written for just the requested occurrence.
+    OccurrenceStyle {
+        /// Its index in the options.
+        at: usize,
+        /// Child indices from the root, as handed in.
+        path: Vec<usize>,
+        /// Why the assignment could not be written.
+        cause: super::StyleFault,
+    },
     /// No part, a root that is not one, or no body with a face in the parts the root reaches.
     Nothing,
     /// A child that is not one of the parts.
@@ -1173,6 +1187,7 @@ impl WriteError {
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Nothing
+            | Self::OccurrenceStyle { .. }
             | Self::BadReference { .. }
             | Self::ChildDensity { .. }
             | Self::Recursive
@@ -1198,6 +1213,7 @@ impl WriteError {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Nothing => "step_write_nothing",
+            Self::OccurrenceStyle { .. } => "step_write_occurrence_style",
             Self::BadReference { .. } => "step_write_bad_reference",
             Self::ChildDensity { .. } => "step_write_child_density",
             Self::DrawnPart { .. } => "step_write_drawn_part",
@@ -1340,6 +1356,7 @@ impl fmt::Display for WriteError {
                     write!(f, "relationship {k} between identifiers does not write")
                 }
             },
+            Self::OccurrenceStyle { at, .. } => write!(f, "occurrence style {at} does not write"),
             Self::Net { at, .. } => write!(f, "{at} does not write"),
             Self::Unnamed(unnamed) => unnamed.fmt(f),
             Self::Composite { .. } => f.write_str("the layers of a composite part do not write"),
@@ -1433,6 +1450,7 @@ impl scx_brep::Located for PmiCause {
             | Self::NoValue
             | Self::Range { .. }
             | Self::PathOfAnAngle
+            | Self::Placements
             | Self::Format
             | Self::DimensionModifier { .. }
             | Self::ValueInUnit { .. }
@@ -1525,6 +1543,7 @@ impl scx_brep::Located for WriteError {
             Self::Composite { cause } => cause.loci(),
             Self::Drawn { cause, .. } => cause.loci(),
             Self::Nothing
+            | Self::OccurrenceStyle { .. }
             | Self::BadReference { .. }
             | Self::ChildDensity { .. }
             | Self::DrawnPart { .. }

@@ -86,7 +86,9 @@ impl Prism {
         let (a, b) = (c + k * t * t, 1.0 / s + k * t * q);
         let x = (b - (b * b - a * (cot2 + k * q * q)).max(0.0).sqrt()) / a;
         let y = x * t - q;
-        assert!(y > 0.0, "the walls meet before the round");
+        if y <= 0.0 {
+            return 0.0; // the walls meet before the round
+        }
         let (a, b) = (1.0 / (s * s) - c * cot2, c * k);
         let under =
             y / 2.0 * (a - b * y * y).sqrt() + a / (2.0 * b.sqrt()) * asin(y * (b / a).sqrt());
@@ -168,20 +170,46 @@ fn walls_run_on_to_a_round_of_two_radii_as_to_a_constant_one() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Walls that meet each other before the round over the lower part of the opening only: no one
-/// end runs along it, and the shell is refused by name: the ends of the wall's edge pass each other.
+/// Walls that meet each other before the round over the part of the opening where its radius is
+/// small: the opening ends where they do. The ends of the wall's edge there pass each other, and
+/// it flips between the two walls (row PF9058). Refused before.
 #[test]
-fn walls_that_meet_before_the_round_over_part_of_its_height_are_refused() {
+fn walls_that_meet_before_the_round_over_part_of_its_height_open_the_rest() {
+    let prism = |radii| Prism {
+        degrees: 41.238_262_201_499_104,
+        length: 8.0,
+        radii,
+        wall: 1.5197,
+    };
+    // The walls meet on the way from the foot to where the round's radius lets them part.
+    let p = prism([1.6, 5.576]);
+    let (low, high) = (p.wall, p.length - p.wall);
+    let (mut met, mut apart) = (low, high);
+    for _ in 0..60 {
+        let mid = 0.5 * (met + apart);
+        if p.corner(p.radii[0] + p.slope() * mid, p.wall) > 0.0 {
+            apart = mid;
+        } else {
+            met = mid;
+        }
+    }
+    let want = p.inside([0.0, p.length], 0.0)
+        - p.inside([low, met], p.wall)
+        - p.inside([met, high], p.wall);
     for radii in [[1.6, 5.576], [5.576, 1.6]] {
-        let p = Prism {
-            degrees: 41.238_262_201_499_104,
-            length: 8.0,
-            radii,
-            wall: 1.5197,
-        };
         for proofs in [Proofs::Prove, Proofs::Sample] {
-            let e = p.shelled(proofs).unwrap_err();
-            assert!(e.contains("EndsPassed"), "{radii:?} {proofs:?}: {e}");
+            let made = prism(radii).shelled(proofs).unwrap();
+            let r = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+            assert!(
+                r.is_clean() && r.class == Class::Solid,
+                "{radii:?} {proofs:?}"
+            );
+            let got = vol(&made);
+            assert!(
+                rel(got, want) < 1e-9,
+                "{radii:?} {proofs:?}: {got} for {want}"
+            );
+            assert_eq!(counts(&made)[0], 11);
         }
     }
 }

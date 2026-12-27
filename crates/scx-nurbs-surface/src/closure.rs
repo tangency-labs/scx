@@ -33,6 +33,7 @@ use scx_algo::geom::line::line_point_distance;
 use scx_num::cert::{Basis, Owed};
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::eft;
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, norm3_upper, round_up};
 use scx_num::math::{Affine, EFF_ZERO, EFF_ZERO_SQRT, PI};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -850,6 +851,160 @@ impl NurbsSurface<3> {
         let moved = Self::remade(u, v, points, weights, sides)?
             .with_periods_of([None, self.period(ParamAxis::V)]);
         moved.with_period(axis)
+    }
+
+    /// The one net this surface and `next` are two pieces of, `next` running on past this one's
+    /// end along `axis`; `None` where that is not shown (row `PF9081`).
+    ///
+    /// Shown from the control points and knots alone, as a closure is: this one's last line across
+    /// and `next`'s first are one curve to [`NurbsSurface::with_period`]'s scale, and the partials
+    /// along `axis` leave that line the same way on both sides at every parameter of it
+    /// ([`NurbsSurface::smooth_at_cut`]'s proof), so it is no crease. Where `next` starts further
+    /// back, the two overlap (a piece is often cut a little past its face) and `next` is taken from
+    /// this one's end on.
+    ///
+    /// The net's parameters are both pieces' own, and at every parameter of either's domain it lies
+    /// within `within` (mm) of that piece, certified ([`NurbsSurface::apart_over`]): so the overlap
+    /// is one surface at the same parameters, whatever its knots and weights are written as, and a
+    /// gap or a move between the two along `axis` counts by what it does to the points, however far
+    /// out the net or its parameters lie. No scale of rounding stands for that bound. A `next` that
+    /// starts a rounding from this one's end has its first knots alone moved there: moved whole, as
+    /// many roundings as joints would add up in the period of a ring.
+    #[must_use]
+    pub fn run_on(&self, next: &Self, axis: ParamAxis, within: f64) -> Option<Self> {
+        let (to, from) = (self.knot_vector(axis).ends(), next.knot_vector(axis).ends());
+        // (a column of the one is a column of the other)
+        if [ParamAxis::U, ParamAxis::V].map(|a| self.degree(a))
+            != [ParamAxis::U, ParamAxis::V].map(|a| next.degree(a))
+            || self.knots(other(axis)) != next.knots(other(axis))
+            || from.0 <= to.0
+            || from.1 <= to.1
+        {
+            return None;
+        }
+        // a start within the rounding of the end is the end: no piece as short is cut off
+        let hair = EFF_ZERO * to.0.abs().max(to.1.abs()).max(from.1.abs());
+        let rest = if to.1 - from.0 > hair {
+            next.split(axis, to.1).ok()?.1
+        } else if from.0 - to.1 <= hair {
+            next.starting_at(axis, to.1)?
+        } else {
+            return None;
+        };
+        let scale = rounding_scale(self).max(rounding_scale(&rest));
+        let last = match axis {
+            ParamAxis::U => self.points().nrows() - 1,
+            ParamAxis::V => self.points().ncols() - 1,
+        };
+        let (after, before) = (rest.legs(axis, 0, 1)?, self.legs(axis, last, last - 1)?);
+        self.leg_factor(&after, &before)?;
+        let scale = scale.min(within);
+        let joined = self.joined(&rest, axis, scale).ok()?;
+        let joined = (joined.bound <= scale).then_some(joined.surface)?;
+        [self, next]
+            .into_iter()
+            .all(|own| {
+                let gap = joined.once().apart_over(&own.once(), own.domain());
+                gap.is_some_and(|gap| gap <= within)
+            })
+            .then_some(joined)
+    }
+
+    /// The net with its domain along `axis` starting at `t`, a rounding from where it does: only
+    /// its first knots move, so every other line of it, its end too, stays at its parameter, and a
+    /// ring put together from pieces has the length its ends say.
+    fn starting_at(&self, axis: ParamAxis, t: f64) -> Option<Self> {
+        let kv = self.knot_vector(axis);
+        let mut knots = kv.knots().to_vec();
+        knots.iter_mut().take(kv.degree() + 1).for_each(|k| *k = t);
+        self.laid(axis, KnotVector::new(kv.degree(), knots).ok()?, 1)
+    }
+
+    /// The net over its own domain, repeating nowhere.
+    fn once(&self) -> Self {
+        self.clone().with_periods_of([None; 2])
+    }
+
+    /// [`NurbsSurface::apart_over`] of two nets that may repeat: a bound on how far `other` lies
+    /// from this one at any parameter of `region`, each read there as evaluation reads it, its
+    /// copies past a cut and the step at the cut in the bound ([`NurbsSurface::repeated`]). That
+    /// step is taken over all of the region the other way, past the net's ends too, where its end
+    /// piece run on can widen it.
+    ///
+    /// `None` as there, and for a region more than a period past a net that repeats.
+    #[must_use]
+    pub fn apart_repeating(&self, other: &Self, region: Extent2d) -> Option<f64> {
+        let (mut a, mut b, mut off) = (self.clone(), other.clone(), 0.0);
+        let (mut lo, mut hi) = (region.min(), region.max());
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            // the region the other way, which this axis leaves as it is
+            let across = match axis {
+                ParamAxis::U => (lo.y, hi.y),
+                ParamAxis::V => (lo.x, hi.x),
+            };
+            let (l, h) = match axis {
+                ParamAxis::U => (&mut lo.x, &mut hi.x),
+                ParamAxis::V => (&mut lo.y, &mut hi.y),
+            };
+            let ends = |s: &Self| s.knot_vector(axis).ends();
+            // both take every parameter to the same one of their one domain
+            if a.period(axis).is_some() && a.period(axis) == b.period(axis) && ends(&a) == ends(&b)
+            {
+                (*l, *h) = ends(&a);
+                (a, b) = (a.open_along(axis), b.open_along(axis));
+                continue;
+            }
+            for s in [&mut a, &mut b] {
+                let (from, to) = ends(s);
+                let Some(period) = s.period(axis) else {
+                    continue;
+                };
+                if from <= *l && *h <= to {
+                    *s = s.open_along(axis);
+                } else if from - period <= *l && *h <= to + period {
+                    let (whole, past) = s.run_on_across(axis, across)?;
+                    let copies = whole.repeated(axis, -1..=1)?;
+                    off += past + copies.gap;
+                    *s = copies.surface;
+                } else {
+                    return None;
+                }
+            }
+        }
+        let region = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y)?;
+        let gap = (a.apart_over(&b, region)? + off) * (1.0 + 4.0 * f64::EPSILON);
+        gap.is_finite().then_some(gap)
+    }
+
+    /// The net with its lines along `axis` run on over `across` the other way, where it does not
+    /// repeat that way, its period along `axis` kept, and a bound on how far that is from what
+    /// evaluation reads there ([`NurbsSurface::extended_within`]).
+    fn run_on_across(&self, axis: ParamAxis, across: (f64, f64)) -> Option<(Self, f64)> {
+        let other = match axis {
+            ParamAxis::U => ParamAxis::V,
+            ParamAxis::V => ParamAxis::U,
+        };
+        let ends = self.knot_vector(other).ends();
+        // (one that repeats that way is read on its own domain there, wherever the region is)
+        if self.period(other).is_some() || (ends.0 <= across.0 && across.1 <= ends.1) {
+            return Some((self.clone(), 0.0));
+        }
+        let own = self.knot_vector(axis).ends();
+        let over = match axis {
+            ParamAxis::U => Extent2d::from_bounds(own.0, across.0, own.1, across.1),
+            ParamAxis::V => Extent2d::from_bounds(across.0, own.0, across.1, own.1),
+        };
+        let (longer, past) = self.extended_within(over?).ok()?;
+        Some((longer.with_periods_of(self.periods()), past?))
+    }
+
+    /// The net without a period along `axis`.
+    fn open_along(&self, axis: ParamAxis) -> Self {
+        let [u, v] = self.periods();
+        self.clone().with_periods_of(match axis {
+            ParamAxis::U => [None, v],
+            ParamAxis::V => [u, None],
+        })
     }
 
     /// Whether the surface closes across its ends along `axis` as [`NurbsSurface::with_period`]

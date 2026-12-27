@@ -95,14 +95,7 @@ fn truth(curve: &Curve, over: Extent1d) -> Vec<Point3> {
 }
 
 fn to_segment(p: Point3, a: Point3, b: Point3) -> f64 {
-    let d = b - a;
-    let l2 = d.dot(d);
-    let s = if l2 > 0.0 {
-        ((p - a).dot(d) / l2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (p - (a + d * s)).length()
+    p.distance(scx_num::line::nearest_on_segment(p, a, b).0)
 }
 
 fn to_path(p: Point3, path: &[Point3]) -> f64 {

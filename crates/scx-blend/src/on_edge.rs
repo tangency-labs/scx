@@ -411,6 +411,9 @@ pub(crate) struct Touch {
     /// A kept cylinder's axis in the section (row `PF1953`): `P F` is its arc about it, not a
     /// line.
     pub(crate) kept_centre: Option<Point2>,
+    /// Whether the ball held on this far edge has passed the other face's, a shorter one between sides that
+    /// lean in: said with the blend (row `PF9311`).
+    pub(crate) past_both: bool,
     pub(crate) kept_side: Side,
     /// A chamfer (row `PF7858`): the section region is the triangle `P F Q`, its cut the chord
     /// `F Q`; no ball, so `c` and `r` are read by nothing.
@@ -1411,6 +1414,7 @@ fn taken(
         rolled: None,
         r,
         kept_centre,
+        past_both: false,
         kept_side: side_k,
         chord: false,
         off_side: None,
@@ -1533,6 +1537,12 @@ pub(crate) fn is_round(t: &Touch, s: &Surface, tol: f64) -> Option<ExactRound> {
             };
             scx_surface::blend::SpindleRound::new(*view.frame(), view.major(), view.minor(), sense)
                 .map(ExactRound::Spindle)
+        }
+        // the ball of a round as wide as the bar, its centre on the axis (row `PF9277`)
+        Surface::Sphere(ball) if t.sect.circle => {
+            let d = ball.frame().origin() - t.sect.lift(t.c);
+            (d.length() <= tol && (ball.radius().mm() - t.c.distance(t.f)).abs() <= tol)
+                .then_some(ExactRound::Sphere(ball))
         }
         // the ball's: about C (a kept cylinder's arc sweeps a cylinder along it too)
         Surface::Cylinder(c) if !t.sect.circle => {

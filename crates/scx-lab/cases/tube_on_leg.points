@@ -20,10 +20,9 @@ point strip_left_nurbs
   param top 2.0
   param wall 4.0
   pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
-  expect known
-  scx {"area":2263.2140552070673,"edges":100,"faces":42,"outcome":"invalid","rank":1,"vertices":52,"volume":3542.2127462551894}
-  twin scx PF9678 verdict right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input
+  expect ahead
+  twin scx PF6548 faces:44/42 right=undecided
+  equivalence required the NURBS twin is the same solid as the analytic input, its volume the closed form; equal merged patch counts (38), different raw face counts (PF6548, cause not looked at)
 
 point nearly_half
   note A strip of 0.2 is left between the rounds, so they do not meet. A failure: refused from r 1.5 on.

@@ -208,6 +208,22 @@ fn wide_products_are_the_same_products_past_the_guard() {
     assert!(e.mul_wide(&f).is_ok());
 }
 
+/// Every binomial to degree 56 is the whole number itself, against integer arithmetic: the
+/// enclosures that take one as exact rest on it. The next row holds one that no double is.
+#[test]
+fn binomials_are_exact_to_degree_56() {
+    let whole = |n: u128, k: u128| (0..k).fold(1_u128, |c, i| c * (n - i) / (i + 1));
+    for n in 0..=56_u8 {
+        for k in 0..=n {
+            let got = binomial(n.into(), k.into());
+            assert_eq!(got as u128, whole(n.into(), k.into()), "C({n}, {k})");
+        }
+    }
+    let past = whole(57, 25);
+    assert_ne!(binomial(57, 25) as u128, past);
+    assert_ne!(past as f64 as u128, past);
+}
+
 /// The binomials past the common table continue Pascal's triangle and stay finite to its
 /// last row: `C(n, k)` against the multiplicative formula, to rounding.
 #[test]

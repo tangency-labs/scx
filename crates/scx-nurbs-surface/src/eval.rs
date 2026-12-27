@@ -17,6 +17,7 @@
 //! as the pin computes them: the sums are taken once over the net, the quotient once per
 //! partial.
 
+use scx_algo::bernstein::binomial;
 use scx_num::jet::SurfaceJet;
 use scx_nurbs::{Approach, Basis, BasisJet};
 
@@ -436,16 +437,6 @@ fn quotient<const D: usize, const N: usize>(
         }
     }
     s
-}
-
-/// The binomial `C(n, k)`, exact: every partial product is an integer below `2^53` for
-/// `n <= MAX_ORDER`.
-fn binomial(n: usize, k: usize) -> f64 {
-    let mut c = 1.0;
-    for i in 0..k.min(n.saturating_sub(k)) {
-        c = c * (n - i) as f64 / (i + 1) as f64;
-    }
-    c
 }
 
 #[cfg(test)]

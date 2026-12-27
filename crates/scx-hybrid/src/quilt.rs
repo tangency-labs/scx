@@ -23,8 +23,8 @@ pub struct Quilt {
     upward: bool,
     // Includes the source brackets and all active control heights.
     heights: [f64; 2],
-    // Same enclosure per knot rectangle in row-major order.
-    span_heights: Vec<Ivl>,
+    // Root enclosures between successive transverse controls.
+    source_blocks: Net<Ivl>,
 }
 
 impl Quilt {
@@ -148,50 +148,61 @@ pub fn quilt(
             }
         }
     }
-    let mut bound = 0_f64;
-    let mut heights = [f64::INFINITY, f64::NEG_INFINITY];
-    let mut span_heights = Vec::new();
-    // The two XY control sequences strictly increase and are independent.
-    // The active control indices on span i/2 are i-1, i+1, i+3 in
-    // the original grid, clamped at the endpoints. Their XY rectangle
-    // contains the whole span even for unequal row and column spacing.
-    // Include all source cells in that rectangle, not just the central four.
-    for i in (0..nx - 1).step_by(2) {
-        for j in (0..ny - 1).step_by(2) {
+    let (nu, nv) = (nx / 2 + 2, ny / 2 + 2);
+    // Keep both ends and all odd samples. Between consecutive retained
+    // controls lie either one or two source intervals on each axis.
+    let index = |i: usize, n: usize| (2 * i).saturating_sub(1).min(n - 1);
+    charge(budget, stop, (nx * ny) as u64)?;
+    let mut net_points = Vec::with_capacity(nu * nv);
+    let mut blocks = Vec::with_capacity((nu - 1) * (nv - 1));
+    for u in 0..nu {
+        charge(budget, stop, 0)?;
+        let i = index(u, nx);
+        for v in 0..nv {
+            let j = index(v, ny);
+            let p = *points.get(i * ny + j).ok_or(Error::Defect)?;
+            net_points.push(axis.cyclic_from_last(p));
+            if u == 0 || v == 0 {
+                continue;
+            }
             charge(budget, stop, 1)?;
-            let mut lo = f64::INFINITY;
-            let mut hi = f64::NEG_INFINITY;
-            for r in i.saturating_sub(1)..=(i + 3).min(nx - 1) {
-                for c in j.saturating_sub(1)..=(j + 3).min(ny - 1) {
-                    let k = r * ny + c;
-                    let z = points.get(k).ok_or(Error::Defect)?[2];
-                    let root = sheet.brackets().get(k).ok_or(Error::Defect)?;
-                    lo = lo.min(z).min(root.lo);
-                    hi = hi.max(z).max(root.hi);
+            let mut range = *sheet.brackets().get(i * ny + j).ok_or(Error::Defect)?;
+            for r in index(u - 1, nx)..=i {
+                for c in index(v - 1, ny)..=j {
+                    range = range.hull(*sheet.brackets().get(r * ny + c).ok_or(Error::Defect)?);
                 }
             }
-            span_heights.push(Ivl::new(lo, hi));
-            heights = [heights[0].min(lo), heights[1].max(hi)];
-            bound = bound.max((hi - lo).next_up());
+            blocks.push(range);
+        }
+    }
+    let net = Net::new(nu, nv, net_points).map_err(|_| Error::Defect)?;
+    let source_blocks = Net::new(nu - 1, nv - 1, blocks).map_err(|_| Error::Defect)?;
+    let mut bound = 0_f64;
+    let mut heights = [f64::INFINITY, f64::NEG_INFINITY];
+    // Each span projects inside its 3 x 3 active control rectangle.
+    // Its four blocks contain all underlying cells even on unequal grids.
+    for u in 0..nu - 2 {
+        for v in 0..nv - 2 {
+            charge(budget, stop, 1)?;
+            let mut range = *source_blocks.get(u, v).ok_or(Error::Defect)?;
+            for r in u..=u + 1 {
+                for c in v..=v + 1 {
+                    range = range.hull(*source_blocks.get(r, c).ok_or(Error::Defect)?);
+                }
+            }
+            for r in u..=u + 2 {
+                for c in v..=v + 2 {
+                    let p = *net.get(r, c).ok_or(Error::Defect)?;
+                    range = range.hull(Ivl::from(axis.cyclic_to_last(p)[2]));
+                }
+            }
+            heights = [heights[0].min(range.lo), heights[1].max(range.hi)];
+            bound = bound.max((range.hi - range.lo).next_up());
             if bound > allowance {
                 return Err(Error::Unknown);
             }
         }
     }
-    charge(budget, stop, (nx * ny) as u64)?;
-    let keep = |i: usize, n: usize| i == 0 || i + 1 == n || i % 2 == 1;
-    let mut net_points = Vec::new();
-    for (i, row) in points.chunks_exact(ny).enumerate() {
-        charge(budget, stop, 0)?;
-        if keep(i, nx) {
-            for (j, &p) in row.iter().enumerate() {
-                if keep(j, ny) {
-                    net_points.push(axis.cyclic_from_last(p));
-                }
-            }
-        }
-    }
-    let net = Net::new(nx / 2 + 2, ny / 2 + 2, net_points).map_err(|_| Error::Defect)?;
     let surface =
         NurbsSurface::new(knots(nx)?, knots(ny)?, net, None).map_err(|_| Error::Unknown)?;
     charge(budget, stop, 0)?;
@@ -201,6 +212,6 @@ pub fn quilt(
         bound,
         upward: sheet.upward(),
         heights,
-        span_heights,
+        source_blocks,
     })
 }

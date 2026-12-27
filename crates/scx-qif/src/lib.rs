@@ -6,6 +6,8 @@
 //!   surfaces, curves, vertices, edges, loops, faces, shells and bodies.
 //! - [`Requirements`]: the part's PMI ([`scx_step::pmi`]) as features, datums,
 //!   datum targets and characteristics with their designators and identifiers.
+//! - [`read::model`]: the bodies, checked by `scx-step`'s build, their identifiers and the part's
+//!   PMI from a document of any system.
 //! - [`read::results`]: measured characteristics, each with its value in mm or radians, its
 //!   verdict and the requirement it answers.
 //! - [`Uuid`]: the persistent identifiers (`QPId`) of the document, the part and its entities.

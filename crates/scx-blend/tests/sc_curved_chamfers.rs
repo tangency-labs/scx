@@ -213,10 +213,10 @@ fn a_distance_and_angle_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_on_th
 }
 
 /// SolidCraft `blend.rs::a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_section`:
-/// a distance on the sphere at a shallow angle to it (0.3 at 5 degrees, 1 at 5 and at 15)
+/// a distance on the sphere at a shallow angle to it (1 at 5 degrees)
 /// builds one valid solid that takes material off (row `PF3040`). On the faces' curves these
-/// sizes have no chamfer (the setbacks the offsets stand for fold at this wedge, or the line
-/// misses the cylinder), and no face bends away into the line's path, so the sizes are read on
+/// sizes have no chamfer (the line misses the cylinder; 0.3 at 5 and 1 at 15 meet it, and are held:
+/// `a_shallow_angle_whose_line_meets_the_cylinder_is_the_one_asked`), and no face bends away into the line's path, so the sizes are read on
 /// the straight section, as the pin reads them (docs/12 `chamfer-section-straight-fallback`):
 /// at the wedge `w = acos(-2/3)` the cylinder's setback is `d sin a / sin(w + a)`, the offsets
 /// `r_s = (d_c - d cos w) / sin w` off the sphere and `r_c = (d - d_c cos w) / sin w` off the
@@ -235,77 +235,115 @@ fn a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_sect
     let before = vol(&pin);
     let wedge = fmath::acos(-2.0 / 3.0);
     let (s, c) = fmath::sin_cos(wedge);
-    for (d, angle) in [(0.3, 5.0_f64), (1.0, 5.0), (1.0, 15.0)] {
-        let what = format!("{d} at {angle} degrees");
-        let a = angle.to_radians();
-        let on_cylinder = d * fmath::sin(a) / fmath::sin(wedge + a);
-        let (r_s, r_c) = ((on_cylinder - d * c) / s, (d - on_cylinder * c) / s);
-        let height = 2.0 - r_c;
-        let x = 2.0 + ((3.0 - r_s) * (3.0 - r_s) - height * height).sqrt();
-        let out_to = 3.0 / (3.0 - r_s);
-        let on_sphere = [2.0 + (x - 2.0) * out_to, height * out_to];
-        let want = pin_removed([x, 2.0], on_sphere);
-        let made = with_cx(|cx| {
+    let (d, angle) = (1.0, 5.0_f64);
+    let what = format!("{d} at {angle} degrees");
+    let a = angle.to_radians();
+    let on_cylinder = d * fmath::sin(a) / fmath::sin(wedge + a);
+    let (r_s, r_c) = ((on_cylinder - d * c) / s, (d - on_cylinder * c) / s);
+    let height = 2.0 - r_c;
+    let x = 2.0 + ((3.0 - r_s) * (3.0 - r_s) - height * height).sqrt();
+    let out_to = 3.0 / (3.0 - r_s);
+    let on_sphere = [2.0 + (x - 2.0) * out_to, height * out_to];
+    let want = pin_removed([x, 2.0], on_sphere);
+    let made = with_cx(|cx| {
+        scx_blend::blend_with(
+            &pin,
+            &[angle_ask(vec![rim], d, a, sph)],
+            &BlendOptions::default(),
+            cx,
+        )
+    })
+    .unwrap_or_else(|e| panic!("{what}: {e}"));
+    let out = &made.done.body;
+    assert!(shells(out) == 1 && vol(out) < before, "{what}");
+    let got = before - vol(out);
+    assert!((got - want).abs() < 1e-6, "{what}: took {got} of {want}");
+    full_clean(out, &what);
+    // the sizes built: the arc round the sphere (radius 3) from the rim (END, 2) to the
+    // sphere's foot, and the line to the cylinder's foot (x, 2) against the sphere's
+    // tangent towards the rim
+    let phi = fmath::atan2(on_sphere[1], on_sphere[0] - 2.0);
+    let built_d = 3.0 * (fmath::atan2(2.0, 5_f64.sqrt()) - phi);
+    let (sp, cp) = fmath::sin_cos(phi);
+    let line = [x - on_sphere[0], 2.0 - on_sphere[1]];
+    let built_a = fmath::atan2(-(line[0] * cp + line[1] * sp), -line[0] * sp + line[1] * cp);
+    let notes: Vec<_> = made
+        .done
+        .report
+        .warnings
+        .iter()
+        .filter_map(|w| match w.kind {
+            WarningKind::PickNotHonoured {
+                why:
+                    NotHonoured::ChamferOnStraightSection {
+                        along,
+                        asked,
+                        built,
+                    },
+            } => Some((w.entity, along, asked, built)),
+            _ => None,
+        })
+        .collect();
+    let [(entity, along, asked, built)] = notes[..] else {
+        panic!("{what}: one note on the rim: {notes:?}");
+    };
+    assert_eq!((entity, along), (Entity::Edge(rim), sph), "{what}");
+    assert_eq!(
+        asked,
+        ChamferSize::DistanceAngle {
+            distance: Mm::new(d),
+            angle: Rad::new(a),
+        },
+        "{what}"
+    );
+    let ChamferSize::DistanceAngle { distance, angle } = built else {
+        panic!("{what}: {built:?}");
+    };
+    assert!(
+        (distance.mm() - built_d).abs() < 1e-9 && (angle.rad() - built_a).abs() < 1e-9,
+        "{what}: built {} at {} degrees, wants {built_d} at {} degrees",
+        distance.mm(),
+        angle.rad().to_degrees(),
+        built_a.to_degrees()
+    );
+}
+
+/// 0.3 on the sphere at 5 degrees to it, and 1 at 15 (row `PF9077`): the line from the sphere's foot meets the
+/// cylinder, so the chamfer asked is there, though no pair of offsets states it (they fold at this
+/// wedge). It is built as asked, with no warning; it was built at other sizes under one, taking
+/// 0.0994 for this 0.0298, and 6.6658 for this 0.8190.
+#[test]
+fn a_shallow_angle_whose_line_meets_the_cylinder_is_the_one_asked() {
+    let pin = sphere_ended_pin();
+    let (rim, _, sph) = pin_rim(&pin);
+    for (d, angle) in [(0.3, 5.0_f64), (1.0, 15.0)] {
+        let foot = sphere_foot(d);
+        // the sphere's tangent at the foot towards the rim, turned `angle` into the solid
+        let phi = fmath::atan2(foot[1], foot[0] - 2.0);
+        let (s, c) = fmath::sin_cos(phi + FRAC_PI_2 + angle.to_radians());
+        let on_cylinder = [foot[0] + (2.0 - foot[1]) * c / s, 2.0];
+        let want = pin_removed(on_cylinder, foot);
+        let out = with_cx(|cx| {
             scx_blend::blend_with(
                 &pin,
-                &[angle_ask(vec![rim], d, a, sph)],
+                &[angle_ask(vec![rim], d, angle.to_radians(), sph)],
                 &BlendOptions::default(),
                 cx,
             )
         })
-        .unwrap_or_else(|e| panic!("{what}: {e}"));
-        let out = &made.done.body;
-        assert!(shells(out) == 1 && vol(out) < before, "{what}");
-        let got = before - vol(out);
-        assert!((got - want).abs() < 1e-6, "{what}: took {got} of {want}");
-        full_clean(out, &what);
-        // the sizes built: the arc round the sphere (radius 3) from the rim (END, 2) to the
-        // sphere's foot, and the line to the cylinder's foot (x, 2) against the sphere's
-        // tangent towards the rim
-        let phi = fmath::atan2(on_sphere[1], on_sphere[0] - 2.0);
-        let built_d = 3.0 * (fmath::atan2(2.0, 5_f64.sqrt()) - phi);
-        let (sp, cp) = fmath::sin_cos(phi);
-        let line = [x - on_sphere[0], 2.0 - on_sphere[1]];
-        let built_a = fmath::atan2(-(line[0] * cp + line[1] * sp), -line[0] * sp + line[1] * cp);
-        let notes: Vec<_> = made
-            .done
-            .report
-            .warnings
-            .iter()
-            .filter_map(|w| match w.kind {
-                WarningKind::PickNotHonoured {
-                    why:
-                        NotHonoured::ChamferOnStraightSection {
-                            along,
-                            asked,
-                            built,
-                        },
-                } => Some((w.entity, along, asked, built)),
-                _ => None,
-            })
-            .collect();
-        let [(entity, along, asked, built)] = notes[..] else {
-            panic!("{what}: one note on the rim: {notes:?}");
-        };
-        assert_eq!((entity, along), (Entity::Edge(rim), sph), "{what}");
-        assert_eq!(
-            asked,
-            ChamferSize::DistanceAngle {
-                distance: Mm::new(d),
-                angle: Rad::new(a),
-            },
-            "{what}"
-        );
-        let ChamferSize::DistanceAngle { distance, angle } = built else {
-            panic!("{what}: {built:?}");
-        };
+        .unwrap();
+        let got = taken(&pin, &out.done.body);
+        // a net fitted to the true cone frustum within a tenth of the zone, over its area
+        let run = fmath::hypot(on_cylinder[0] - foot[0], 2.0 - foot[1]);
+        let within = 1e-6 * PI * (2.0 + foot[1]) * run;
         assert!(
-            (distance.mm() - built_d).abs() < 1e-9 && (angle.rad() - built_a).abs() < 1e-9,
-            "{what}: built {} at {} degrees, wants {built_d} at {} degrees",
-            distance.mm(),
-            angle.rad().to_degrees(),
-            built_a.to_degrees()
+            (got - want).abs() < within,
+            "{d} at {angle}: took {got} of {want}"
         );
+        let other =
+            |w: &scx_brep::op::Warning| matches!(w.kind, WarningKind::PickNotHonoured { .. });
+        assert!(!out.done.report.warnings.iter().any(other));
+        full_clean(&out.done.body, "a shallow angle");
     }
 }
 

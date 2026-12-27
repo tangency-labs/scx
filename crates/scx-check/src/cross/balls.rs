@@ -31,7 +31,7 @@ use crate::gaps::{allowance, trim_bound_charged};
 
 /// Rounding of a height read from coordinates of size one: a few products and sums of doubles, as
 /// `apart_across_meridian` takes it.
-const ROUND: f64 = 64.0 * f64::EPSILON;
+pub(super) const ROUND: f64 = 64.0 * f64::EPSILON;
 
 /// Whether the ball faces `faces` are proved further apart than `allowed` along the line of their
 /// balls' centres (module doc); `size` is the largest coordinate the body reaches. `Ok(false)` for

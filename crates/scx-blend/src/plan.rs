@@ -4840,6 +4840,7 @@ fn plan_body(
                                         &ls,
                                         l,
                                         v,
+                                        &bend_of,
                                         budget,
                                         stop,
                                     )?
@@ -8293,12 +8294,14 @@ fn dropped(
 /// Rows `BL16-cove` and `PF953`: whether leave `l`, at end vertex `v`, is its rail's run past
 /// its end face onto the face beyond, the other rail's leave (of `ls`) onto its own end face
 /// ([`crate::corner::end_chain`], the end faces one or more). With two end faces (three
-/// other edges, row `BL16-cove`) topology only. Otherwise the face beyond must also continue
-/// its end face smoothly across the edge they share, to the pin's tangency (its walk past
-/// tangent edges round the vertex, `make_nx1_corner_topology`): the end face's surface runs on
-/// into it and still cuts the round there. Across a crease the rail leaves its face before the
-/// end, an overflow. A face beyond on the end face's own surface is a split of it (row
-/// `PF953` B's roll-on), not this end. A side that `rolled` over is read at the vertex by the face it
+/// other edges, row `BL16-cove`) topology only. Otherwise the face beyond may continue its end
+/// face smoothly across the edge they share, to the pin's tangency (its walk past tangent edges
+/// round the vertex, `make_nx1_corner_topology`), or turn from it at a crease (an end wall
+/// folded within the round's depth): each face cuts the round in turn, up to their edge, where
+/// the crease trim is not asked and the fold is met inside the round ([`cut_in_turn`]); one that
+/// comes further forward than the end face's plane is not cut: the round stops at that plane
+/// ([`crate::turned_back`]), or the leave stays an overflow. A face that folds back along its end face there ends nothing, and one on the end face's own
+/// surface is a split of it (row `PF953` B's roll-on), not this end. A side that `rolled` over is read at the vertex by the face it
 /// rolled off (row `PF8622`): the end faces go round from that one.
 fn past_end_faces(
     body: &Brep,
@@ -8307,6 +8310,7 @@ fn past_end_faces(
     ls: &[Leave],
     l: &Leave,
     v: VertexId,
+    bend_of: &BTreeMap<EdgeId, Bend>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, PlanError> {
@@ -8361,12 +8365,130 @@ fn past_end_faces(
         Ok(r) => {
             let ([n0, n1], [b0, b1]) = (r.n, r.into);
             let sin = crate::corner::PIN_TANGENCY_SIN * n0.length() * n1.length();
-            Ok(n0.cross(n1).length() <= sin && b0.dot(b1) <= 0.0)
+            if n0.cross(n1).length() > sin {
+                // at a hollow fold the face beyond comes forward of the end face's plane, where
+                // the round stops, as in a request the crease trim takes
+                let size = (l.point - other.point).length();
+                if !convex(body, x, size, budget, stop)? {
+                    return Ok(false);
+                }
+                let asked: BTreeSet<EdgeId> = bend_of.keys().copied().collect();
+                return cut_in_turn(body, &asked, run, [l, other], x, v, budget, stop);
+            }
+            Ok(b0.dot(b1) <= 0.0)
         }
         Err(TraceError::Exhausted(e)) => Err(PlanError::Exhausted(e)),
         Err(TraceError::Stopped) => Err(PlanError::Stopped),
         Err(_) => Ok(false),
     }
+}
+
+/// Whether the end faces the two rails of `run` leave onto at `v` (`ls`), folded along `fold`, cut
+/// the blend in turn, each up to the fold:
+/// - the blend ends at `v`: at a turn onto another of the `asked` edges, the turn ends the rail;
+/// - the crease trim, which otherwise cuts a rail that leaves across a crease, does not take some
+///   corner of the request ([`crate::crease::takes_corner`]);
+/// - `fold` is a line that meets the blend once, strictly between its rails.
+///
+/// `false` too where the last is not read in closed form: a blend that is no plane or cylinder
+/// along a line, or a curved fold.
+#[allow(clippy::too_many_arguments)]
+fn cut_in_turn(
+    body: &Brep,
+    asked: &BTreeSet<EdgeId>,
+    run: &Run,
+    ls: [&Leave; 2],
+    fold: EdgeId,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    // the edges at a vertex, the asked ones and the rest
+    let at = |v: VertexId| -> (Vec<EdgeId>, Vec<EdgeId>) {
+        let edges = body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
+        edges
+            .map(scx_brep::Edge::id)
+            .partition(|e| asked.contains(e))
+    };
+    let trimmed = asked
+        .iter()
+        .filter_map(|&e| body.edge(e))
+        .flat_map(scx_brep::Edge::ends)
+        .all(|w| {
+            let (on, others) = at(w);
+            crate::crease::takes_corner(body, &on, &others, w)
+        });
+    if trimmed || !matches!(at(v).0[..], [e] if run.covers(e)) {
+        return Ok(false);
+    }
+    let (
+        Some(EdgeShape::Curve {
+            curve: line @ Curve::Line(_),
+            interval,
+        }),
+        Some(Curve::Line(spine)),
+        Some(round),
+    ) = (
+        body.edge(fold).map(scx_brep::Edge::shape),
+        run.blend().spine().single(),
+        run.exact(),
+    )
+    else {
+        return Ok(false);
+    };
+    let surface = round.surface();
+    let [a, b] = ls.map(|l| l.point);
+    let d = spine.direction() * (1.0 / spine.direction().length());
+    let across = |w: Vec3| w - d * w.dot(d);
+    // the arc's side of its chord; a chamfer is its chord
+    let out = match &surface {
+        Surface::Cylinder(c) => across(a - c.frame().origin()) + across(b - c.frame().origin()),
+        Surface::Plane(_) => Vec3::ZERO,
+        _ => return Ok(false),
+    };
+    let mut uv = Vec::with_capacity(4);
+    for q in [a, b, line.point(interval.min()), line.point(interval.max())] {
+        match surface.invert(q, None, None, budget, stop) {
+            Ok(i) => uv.push(i.foot().at),
+            Err(scx_surface::SurfaceError::Exhausted(e)) => return Err(PlanError::Exhausted(e)),
+            Err(scx_surface::SurfaceError::Stopped) => return Err(PlanError::Stopped),
+            Err(_) => return Ok(false),
+        }
+    }
+    let Some(region) = crate::geom::bounds(&uv).and_then(|r| crate::geom::padded(&r)) else {
+        return Ok(false);
+    };
+    // the whole turn: a foot's angle says nothing of the arc's side of the seam
+    let turn = surface.domain().u.period();
+    let Some(region) = turn.map_or(Some(region), |p| {
+        let y = region.y_interval();
+        Extent2d::from_bounds(0.0, y.min(), p, y.max())
+    }) else {
+        return Ok(false);
+    };
+    let res = body.resolution();
+    let hits =
+        match scx_surface::intersect_curve(line, interval, &surface, &region, res, budget, stop) {
+            Ok(hits) => hits,
+            Err(scx_surface::SurfaceError::Exhausted(e)) => return Err(PlanError::Exhausted(e)),
+            Err(scx_surface::SurfaceError::Stopped) => return Err(PlanError::Stopped),
+            Err(_) => return Ok(false),
+        };
+    let (chord, reach) = (across(b - a), res.zone().mm());
+    let between = |q: Point3| {
+        let (x, y) = (across(q - a), across(q - b));
+        x.dot(chord) > reach * chord.length()
+            && -y.dot(chord) > reach * chord.length()
+            && x.dot(out) >= -reach * out.length()
+    };
+    let inside = hits.iter().filter(|h| match h {
+        scx_surface::CurveSurfaceHit::Point { point, .. } => between(*point),
+        scx_surface::CurveSurfaceHit::Overlap { .. } => true,
+    });
+    Ok(inside.count() == 1
+        && hits
+            .iter()
+            .all(|h| matches!(h, scx_surface::CurveSurfaceHit::Point { .. })))
 }
 
 /// The pin's #15767 case 1 (`rolled_rail_turns_back`): whether leave `l` of `run`, at its

@@ -47,6 +47,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use scx_algo::bernstein::binomial;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::vector2d::Point2;
@@ -257,19 +258,6 @@ fn halve(c: &[V3]) -> (Vec<V3>, Vec<V3>) {
     }
     hi.reverse();
     (lo, hi)
-}
-
-/// `C(n, k)`, exact for the degrees here.
-#[allow(clippy::cast_precision_loss)] // small
-fn binomial(n: usize, k: usize) -> f64 {
-    if k > n {
-        return 0.0;
-    }
-    let mut b = 1.0;
-    for i in 0..k {
-        b = b * (n - i) as f64 / (i + 1) as f64;
-    }
-    b
 }
 
 /// The Bernstein points of degree `to` of the polynomial with points `c` (degree

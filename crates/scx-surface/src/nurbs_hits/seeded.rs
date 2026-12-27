@@ -8,19 +8,25 @@
 //! from the curve's side of the surface at sampled points. The answer is the same shape as the
 //! certified one ([`Search::answer`]), so the caller reads both alike.
 //!
-//! - **Pairs.** Each patch (a [`Job`]) whose box, grown by `tol`, the curve may meet, against
-//!   each piece of `t` [`Search::job_ranges`] gives it (a NURBS curve's Bézier pieces whose
-//!   boxes meet the patch's, a conic's whole range), halved while it turns more than
-//!   [`LEAF_TURN_DEG`] or is more than twice the patch's size, a half whose box misses the
-//!   patch's dropped: the pin's leaf pairs of its curve and surface trees whose boxes meet.
-//! - **Guesses** (`LocalSolve`): the patch's middle and the piece's middle; where the piece's
-//!   box is more than twice the patch's (`bigger`) the curve's foot of the patch's middle point
+//! - **Pairs.** Each patch (a [`Job`]) halved until it is as flat as a leaf of the pin's surface
+//!   tree ([`super::leaves`]), each leaf whose box, grown by `tol`, the curve may meet, against
+//!   each piece of `t` [`Search::job_ranges`] gives its patch (a NURBS curve's Bézier pieces
+//!   whose boxes meet the patch's, a conic's whole range), halved while it turns more than
+//!   [`LEAF_TURN_DEG`] or is more than twice the leaf's size, a half whose box misses the
+//!   leaf's dropped, and a pair whose boxes along their own shapes miss: the pin's leaf pairs of
+//!   its curve and surface trees whose boxes meet.
+//! - **Guesses** (`LocalSolve`): the leaf's middle and the piece's middle; where the piece's
+//!   box is more than twice the leaf's (`bigger`) the curve's foot of the leaf's middle point
 //!   first. The surface's point is then dropped to the curve's point by one tangent-plane step
 //!   (`tangent_drop`). Where that leaves the patch, the pin's further guesses: for a bigger piece
 //!   the curve's foot of the clamped point; else the piece's ends, then its middle and three more.
 //! - **Local solve** (`Surface::local_curve_intersect`): Newton on `S(u, v) - C(t) = 0` by the
 //!   pin's `LocalSolveNd`, its steps cut to the patch's clip and the piece and shortened where
-//!   they do not close the gap, at most [`LOCAL_STEPS`] steps; where the curve is within
+//!   they do not close the gap, at most [`LOCAL_STEPS`] steps. The leaf is only where the solve
+//!   starts: the pin holds it in the leaf and the leaf's piece of the curve, and so misses a
+//!   crossing 6e-4 from a corner of four leaves (row PF8448); here it may end anywhere on the
+//!   patch and on the piece the curve came to it with, so solves from several leaves may come to
+//!   one root, which the combining takes as one. Where the curve is within
 //!   [`TANGENT_PLANE_DEG`] of the tangent plane the closest pair from there (Newton on the
 //!   squared gap's gradient in `(u, v, t)`) where it does better. A root farther than `tol` is none.
 //! - **Ends** (`LocalSolve`'s span ends at a C0 joint or the interval's end): each end of the
@@ -50,11 +56,13 @@ use std::sync::Arc;
 
 use scx_algo::error::{EvalError, SolveError};
 use scx_algo::local_solve_nd::{BoundaryHandler, LocalSolveNd};
+use scx_algo::pseudo_box::{BoxBasis, PseudoBox};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::Budget;
 use scx_num::cert::{Licence, Proofs};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -64,7 +72,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::{Halt, Search, TOUCH_REL, dedup, order};
+use super::{Halt, Job, Search, TOUCH_REL, dedup, order};
 use crate::gap::{CurveGapSamples, sampled_curve_curve_gap};
 use crate::intersect::{Contact, CurveSurfaceHit};
 
@@ -136,6 +144,12 @@ impl Cell {
 /// The diagonal of a box.
 fn diagonal(b: &Extent3d) -> f64 {
     b.size().length()
+}
+
+/// Whether a piece of the curve in the box `b` is more than twice as big as a part of the
+/// surface in the box `with`; one without a box is not told so.
+fn much_bigger(b: Option<Extent3d>, with: &Extent3d) -> bool {
+    b.is_some_and(|b| diagonal(&b) > 2.0 * diagonal(with))
 }
 
 /// Why the equations of a local solve have no value at a point.
@@ -488,41 +502,77 @@ impl Search<'_> {
         budget: &mut Budget,
     ) -> Result<Option<(Vec<CurveSurfaceHit>, bool)>, Halt> {
         let mut roots = Vec::new();
+        let leaves = super::leaves::Leaves::of(self.n, self.hulls);
         for job in &self.patches.jobs {
-            let Some(patch_box) = self
-                .hulls
-                .get(job.hull)
-                .and_then(super::super::hull::Hull::bbox)
-                .and_then(|b| b.expanded(self.tol))
-            else {
-                continue;
+            // A patch without a box cannot be left out: the certified search answers.
+            let hull = self.hulls.get(job.hull);
+            let Some(patch_box) = hull.and_then(super::super::hull::Hull::bbox) else {
+                return Ok(None);
+            };
+            let Some(patch_box) = patch_box.expanded(self.tol) else {
+                return Ok(None);
             };
             if !self.may_meet(&patch_box) {
                 continue;
             }
+            // The curve is met with the whole patch first: most patches of a surface are far
+            // from it, and their leaves are never made.
+            let mut near = Vec::new();
             for t in self.job_ranges(job) {
                 let mut todo = vec![(t, self.piece_box(t))];
-                while let Some((t, b)) = todo.pop() {
+                while let Some((p, b)) = todo.pop() {
                     self.tick(budget)?;
                     if b.is_some_and(|b| b.intersect(patch_box).is_none()) {
                         continue;
                     }
-                    let bigger = b.is_some_and(|b| diagonal(&b) > 2.0 * diagonal(&patch_box));
-                    // The curve's tree as the pin's curve cache holds it, descended against
-                    // the patch as its global solver does: a piece that turns more than a
-                    // leaf may, or is much bigger than the patch, is halved, and a half whose
-                    // box misses the patch's is no pair.
-                    let split = bigger || self.turn_deg(t) > LEAF_TURN_DEG;
-                    if split && let Some(halves) = super::halves(t) {
-                        todo.extend(halves.into_iter().rev().map(|h| (h, self.span_box(h))));
+                    if let Some(halves) = self.halved(p, b, &patch_box) {
+                        todo.extend(halves);
+                    } else {
+                        near.push((p, b, t));
+                    }
+                }
+            }
+            if near.is_empty() {
+                continue;
+            }
+            let Some(cut) = leaves.patch(self.n, self.hulls, job.hull, self.stop)? else {
+                return Ok(None);
+            };
+            for leaf in cut {
+                self.tick(budget)?;
+                let Some(leaf_box) = leaf.bbox.expanded(self.tol) else {
+                    continue;
+                };
+                let Some([u, v]) = self.leaf_clip(job, leaf.uv) else {
+                    continue;
+                };
+                if !self.may_meet(&leaf_box) {
+                    continue;
+                }
+                let mut todo: Vec<_> = near.iter().rev().copied().collect();
+                while let Some((t, b, whole)) = todo.pop() {
+                    self.tick(budget)?;
+                    if b.is_some_and(|b| b.intersect(leaf_box).is_none()) {
                         continue;
                     }
-                    let cell = Cell {
-                        u: job.clip[0],
-                        v: job.clip[1],
-                        t,
+                    if let Some(halves) = self.halved(t, b, &leaf_box) {
+                        todo.extend(halves.map(|(h, b)| (h, b, whole)));
+                        continue;
+                    }
+                    let bigger = much_bigger(b, &leaf_box);
+                    // The pin's second test of a pair, its boxes each along its own shape: along
+                    // the axes the boxes of a leaf and of a curve that passes it aslant meet far
+                    // from any crossing.
+                    if leaf.turned.is_some_and(|b| self.passes(t, &b)) {
+                        continue;
+                    }
+                    let [pu, pv] = job.clip;
+                    let room = Cell {
+                        u: pu,
+                        v: pv,
+                        t: whole,
                     };
-                    self.local_pair(&cell, bigger, &mut roots, budget)?;
+                    self.local_pair(&Cell { u, v, t }, &room, bigger, &mut roots, budget)?;
                 }
             }
         }
@@ -574,6 +624,32 @@ impl Search<'_> {
         hits.sort_by(order);
         dedup(&mut hits, self.tol);
         Ok(Some((hits, dropped)))
+    }
+
+    /// The part of `job`'s clip on a leaf over `uv` of its patch; a leaf on a side of the patch
+    /// goes as far as the clip does, which may reach past the patch (`merge_slivers`). `None`
+    /// where the clip only touches the leaf; a clip of no width, a search along one line of the
+    /// surface, is on each leaf that holds it, on both sides of a split.
+    fn leaf_clip(&self, job: &Job, uv: Extent2d) -> Option<[Ivl; 2]> {
+        let whole = self.hulls.get(job.hull)?.uv();
+        let part = |clip: Ivl, leaf: [f64; 2], whole: [f64; 2]| {
+            let lo = if leaf[0] <= whole[0] {
+                clip.lo
+            } else {
+                clip.lo.max(leaf[0])
+            };
+            let hi = if leaf[1] >= whole[1] {
+                clip.hi
+            } else {
+                clip.hi.min(leaf[1])
+            };
+            (lo < hi || (lo == hi && clip.lo == clip.hi)).then(|| Ivl::new(lo, hi))
+        };
+        let [cu, cv] = job.clip;
+        Some([
+            part(cu, [uv.x_min(), uv.x_max()], [whole.x_min(), whole.x_max()])?,
+            part(cv, [uv.y_min(), uv.y_max()], [whole.y_min(), whole.y_max()])?,
+        ])
     }
 
     /// `roots` without those a stretch of `stretches` holds: inside it (on a closed curve,
@@ -675,6 +751,23 @@ impl Search<'_> {
         Ok(gap.filter(|g| g.mm() <= self.tol).map(|_| t))
     }
 
+    /// The halves of the curve's piece `t` in the box `b`, the later first, with their boxes,
+    /// where it is halved to be paired with a part of the surface in the box `with`: the curve's
+    /// tree as the pin's curve cache holds it, descended as its global solver does, a piece that
+    /// turns more than a leaf may, or is much bigger than the part.
+    fn halved(
+        &self,
+        t: Ivl,
+        b: Option<Extent3d>,
+        with: &Extent3d,
+    ) -> Option<[(Ivl, Option<Extent3d>); 2]> {
+        if !much_bigger(b, with) && self.turn_deg(t) <= LEAF_TURN_DEG {
+            return None;
+        }
+        let [a, z] = super::halves(t)?;
+        Some([z, a].map(|h| (h, self.span_box(h))))
+    }
+
     /// The box of the curve over the piece `t`: a NURBS piece's control-hull box, else the
     /// curve's enclosure over it.
     fn piece_box(&self, t: Ivl) -> Option<Extent3d> {
@@ -711,11 +804,28 @@ impl Search<'_> {
         Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)
     }
 
+    /// Whether the curve over `t` stays farther than the tolerance from the leaf in the box
+    /// `leaf`, told by a face plane of that box or of the piece's own, along its chord
+    /// (`pseudo_box.are_disjoint` in `SmCSIGlobalSolver::LocalSolve`). `false` where not told.
+    fn passes(&self, t: Ivl, leaf: &PseudoBox) -> bool {
+        let own = || {
+            let (points, rounding) = self.c.hull_points(t.lo, t.hi)?;
+            let (first, last) = (*points.first()?, *points.last()?);
+            let bow = *points.get(points.len() / 2)? - first;
+            let [x, y, z] = (last - first).make_unit_ortho_vectors(Some(bow)).ok()?;
+            PseudoBox::bounding(BoxBasis::new(*x, *y, *z)?, points)?.expanded(self.tol + rounding)
+        };
+        own().is_some_and(|b| b.are_disjoint(leaf))
+    }
+
     /// `SmCSIGlobalSolver::LocalSolve` on one patch and one piece of the curve: the pin's
-    /// guesses, each solved locally; the roots within `tol` inside the cell are kept.
+    /// guesses, each solved locally; each within `room`, the whole patch's clip and
+    /// curve piece: a leaf is where a solve starts, not where it must end (row PF8448: a crossing
+    /// 6e-4 from a corner of four leaves was met from none of them, held in its own).
     fn local_pair(
         &self,
         cell: &Cell,
+        room: &Cell,
         bigger: bool,
         roots: &mut Vec<Root>,
         budget: &mut Budget,
@@ -755,7 +865,7 @@ impl Search<'_> {
             *first = (uv, t);
         }
         for (uv, t) in guesses {
-            if let Some(r) = self.local_solve(cell, uv, t, budget)? {
+            if let Some(r) = self.local_solve(room, uv, t, budget)? {
                 roots.push(r);
             }
         }
@@ -1424,6 +1534,160 @@ mod tests {
             if let Some(r) = r {
                 assert!(r.gap < 1e-10, "{r:?}");
             }
+        }
+    }
+
+    /// Row PF8448: the seam of a spindle 20 long and 6 across, on an equal spindle whose axis
+    /// leans a hair from its own through the same middle. Each stands off its axis by the height
+    /// along it alone, so they meet where a point's two heights are equal or opposite: the seam
+    /// crosses the other spindle near its middle and near a tip. Near the middle it is
+    /// shallow, 2.5e-4 to the surface at the least lean here, and the crossing lies by a corner of four of the surface's leaves,
+    /// and at some leans no solve held in its own leaf comes to it (nor does the pin's). Every
+    /// crossing the certified search finds is found, once, on both, and no other. Each is a
+    /// crossing: the seam stands hundreds of tolerances off on both sides of it. (The certified
+    /// search calls the shallowest, 2.5e-4 to the surface, a touch.)
+    #[test]
+    fn a_seam_crosses_a_spindle_that_leans_a_hair_beside_a_corner_of_leaves() {
+        let (major, minor) = (91.0 / 6.0, 109.0 / 6.0);
+        let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+        let tol = res.zone().mm();
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let place = |tilt: f64, turn: f64| {
+            let (st, ct) = fmath::sin_cos(turn.to_radians());
+            let (sa, ca) = (tilt / 10.0, (1.0 - tilt * tilt / 100.0).sqrt());
+            let axis = Vec3::new(sa * ct, sa * st, ca);
+            (axis, Vec3::new(ca * ct, ca * st, -sa))
+        };
+        for tilt in [0.05, 0.1, 0.2, 0.3, 0.5, 1.0] {
+            let (axis, out) = place(tilt, 0.0);
+            let at = |r: f64, z: f64| (out * r + axis * z).to_array();
+            let arc = vec![at(0.0, -10.0), at(600.0 / 91.0, 0.0), at(0.0, 10.0)];
+            let arc = NurbsCurve::new(knots.clone(), arc, Some(vec![1.0, 91.0 / 109.0, 1.0]));
+            let c = (Curve::from(arc.unwrap()), Extent1d::new(0.0, 1.0).unwrap());
+            for turn in [20.0, 45.0, 77.0, 90.0, 135.0, 200.0, 315.0] {
+                let (axis2, out2) = place(tilt, turn);
+                let frame = Frame::new(Point3::ORIGIN, axis2, out2).unwrap();
+                let lemon = SpindlePart::new(
+                    &frame,
+                    Length::from_mm(major),
+                    Length::from_mm(minor),
+                    TorusPart::Lemon,
+                )
+                .unwrap();
+                let s = Surface::Nurbs(Arc::new(lemon.to_nurbs().unwrap()));
+                let over = lemon.over();
+                let points = |hits: &[CurveSurfaceHit]| -> Vec<(Point3, Contact)> {
+                    let point = |h: &CurveSurfaceHit| match h {
+                        CurveSurfaceHit::Point { point, contact, .. } => (*point, *contact),
+                        CurveSurfaceHit::Overlap { .. } => panic!("{tilt} {turn}: {h:?}"),
+                    };
+                    hits.iter().map(point).collect()
+                };
+                let got = points(&seeded(&c, &s, &over, res));
+                let mut units = Budget::unlimited();
+                let want =
+                    intersect_curve_ranged(&c.0, &c.1, &s, &over, res, &mut units, &Stop::new());
+                let want = points(&want.unwrap().0);
+                assert_eq!(
+                    got.len(),
+                    want.len(),
+                    "{tilt} {turn}: {got:?} want {want:?}"
+                );
+                for ((g, gc), (w, _)) in got.iter().zip(&want) {
+                    assert_eq!(*gc, Contact::Crossing, "{tilt} {turn}: {got:?}");
+                    let (h, h2) = (g.to_vec().dot(axis), g.to_vec().dot(axis2));
+                    let off = (h - h2).abs().min((h + h2).abs());
+                    // the heights part by the lean over the seam's way
+                    assert!(off <= 10.0 * tol, "{tilt} {turn}: {g:?} is off by {off}");
+                    assert!(
+                        (*g - *w).length() * tilt / 10.0 <= 10.0 * tol,
+                        "{g:?} {w:?}"
+                    );
+                }
+                let middle =
+                    |(g, _): &&(Point3, Contact)| g.to_vec().dot(axis + axis2).abs() < 1e-3;
+                assert_eq!(
+                    got.iter().filter(middle).count(),
+                    1,
+                    "{tilt} {turn}: {got:?}"
+                );
+            }
+        }
+    }
+
+    /// The one place `c` meets `n` over the box from `from` to `to`, by the seeds.
+    fn one_meeting(
+        c: &(Curve, Extent1d),
+        n: NurbsSurface<3>,
+        [from, to]: [[f64; 2]; 2],
+    ) -> (Point3, Contact) {
+        let over = Extent2d::from_bounds(from[0], from[1], to[0], to[1]).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+        let hits = seeded(c, &Surface::from(n), &over, res);
+        let [CurveSurfaceHit::Point { point, contact, .. }] = hits.as_slice() else {
+            panic!("one meeting wanted over {over:?}: {hits:?}");
+        };
+        (*point, *contact)
+    }
+
+    /// Review 1269G: a search over one line of a surface, a box of no width, has its seeds: a
+    /// short arc square through a saddle's middle, its ends off the saddle's box, over the line
+    /// through the middle in either direction.
+    #[test]
+    fn an_arc_meets_a_saddle_over_one_line_of_it() {
+        let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let saddle = || {
+            let at = |u: f64, v: f64| [u, v, (u - 0.5) * (v - 0.5) / 8.0];
+            let net = vec![at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)];
+            NurbsSurface::new(line(), line(), Net::new(2, 2, net).unwrap(), None).unwrap()
+        };
+        // (1.5 - cos t, 0.5, sin t), and with x and y swapped
+        for (axis, x, middle, over) in [
+            (Vec3::Y, -Vec3::X, [1.5, 0.5], [[0.5, 0.0], [0.5, 1.0]]),
+            (-Vec3::X, -Vec3::Y, [0.5, 1.5], [[0.0, 0.5], [1.0, 0.5]]),
+        ] {
+            let frame = Frame::new(Point3::new(middle[0], middle[1], 0.0), axis, x).unwrap();
+            let c = Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+            let c = (Curve::Circle(c), Extent1d::new(-0.1, 0.1).unwrap());
+            assert!((c.0.point(0.1).z - fmath::sin(0.1)).abs() < 1e-12);
+            let (p, contact) = one_meeting(&c, saddle(), over);
+            assert!((p - Point3::new(0.5, 0.5, 0.0)).length() < 1e-5, "{p:?}");
+            assert_eq!(contact, Contact::Crossing);
+        }
+    }
+
+    /// As [`an_arc_meets_a_saddle_over_one_line_of_it`], over the line a quarter tube's leaves
+    /// are split at: both leaves beside it hold it, and an arc through it is met once.
+    #[test]
+    fn an_arc_meets_a_tube_once_over_the_line_its_leaves_are_split_at() {
+        let round = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let along = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let (rows, w) = ([[5.0, 0.0], [5.0, 5.0], [0.0, 5.0]], FRAC_1_SQRT_2);
+        // out through the tube's wall at the middle of its round, bending down
+        let h = FRAC_1_SQRT_2;
+        let middle = Point3::new(5.0 * h, 5.0 * h, 2.0);
+        let frame = Frame::new(middle - Vec3::Z, Vec3::new(-h, h, 0.0), Vec3::Z).unwrap();
+        let c = Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let c = (Curve::Circle(c), Extent1d::new(-0.1, 0.1).unwrap());
+        for swapped in [false, true] {
+            let point = |i: usize, j: usize| [rows[i][0], rows[i][1], 6.0 * j as f64];
+            let weight = |i: usize| if i == 1 { w } else { 1.0 };
+            let (n, over) = if swapped {
+                let ij = || (0..2).flat_map(|j| (0..3).map(move |i| (i, j)));
+                let net = Net::new(2, 3, ij().map(|(i, j)| point(i, j)).collect()).unwrap();
+                let ws = Net::new(2, 3, ij().map(|(i, _)| weight(i)).collect()).unwrap();
+                let n = NurbsSurface::new(along(), round(), net, Some(ws)).unwrap();
+                (n, [[0.0, 0.5], [1.0, 0.5]])
+            } else {
+                let ij = || (0..3).flat_map(|i| (0..2).map(move |j| (i, j)));
+                let net = Net::new(3, 2, ij().map(|(i, j)| point(i, j)).collect()).unwrap();
+                let ws = Net::new(3, 2, ij().map(|(i, _)| weight(i)).collect()).unwrap();
+                let n = NurbsSurface::new(round(), along(), net, Some(ws)).unwrap();
+                (n, [[0.5, 0.0], [0.5, 1.0]])
+            };
+            let (p, contact) = one_meeting(&c, n, over);
+            assert!((p - middle).length() < 1e-5, "{p:?}");
+            assert_eq!(contact, Contact::Crossing);
         }
     }
 

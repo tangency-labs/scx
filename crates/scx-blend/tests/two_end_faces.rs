@@ -11,6 +11,12 @@
 //! `∫∫_D min(u, v) = r^3 (1 + √2) / 3 - π r^3 / 4`, so the removed volume is
 //! `L (1 - π/4) r^2 + c (r^3 (1 + √2) / 3 - π r^3 / 4)`, and the bar's is `L W^2 + c W^3 / 3`.
 //! Each body passes the check as a solid and repeats byte for byte.
+//!
+//! The bar's far end is flat, or folded ([`Fold`]): two planes that meet along a line `deep`
+//! under the top. The top front edge ends on the upper one alone, and where the round is deeper
+//! than it the front rail runs on past it and leaves onto the lower one, or, where the lower one
+//! comes further forward than the upper one's plane, stops at that plane. The far end takes
+//! `∫ far(v) (r - √(2rv - v^2)) dv` more, `far` its distance past `x = L` at depth `v`.
 
 #![allow(
     clippy::unwrap_used,
@@ -36,6 +42,7 @@ use scx_curve::{Curve, Line};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
@@ -56,7 +63,7 @@ fn p(x: f64, y: f64, z: f64) -> Point3 {
 
 /// The solid bounded by `faces`, each a polygon of indices into `points` counter-clockwise
 /// seen from outside, its edges lines.
-fn polyhedron(points: &[Point3], faces: &[&[usize]]) -> Brep {
+pub(crate) fn polyhedron(points: &[Point3], faces: &[&[usize]]) -> Brep {
     let doc = Document::default();
     let mut draft = Draft::new();
     let outside = draft
@@ -102,6 +109,59 @@ fn polyhedron(points: &[Point3], faces: &[&[usize]]) -> Brep {
     draft.finish(&doc).expect("a closed polyhedron").0
 }
 
+/// The far end's fold: `out` past `x = L` and `deep` under the top, the face under it going back
+/// by `back` for each unit down.
+#[derive(Debug, Clone, Copy)]
+struct Fold {
+    out: f64,
+    deep: f64,
+    back: f64,
+}
+
+impl Fold {
+    /// The end's distance past `x = L` at depth `v`, as `from + by v`, above the fold and under it.
+    fn lines(self) -> [[f64; 2]; 2] {
+        let Self { out, deep, back } = self;
+        [[0.0, out / deep], [out + back * deep, -back]]
+    }
+
+    /// Whether the lower face comes further forward than the upper one's plane: the round stops
+    /// at that plane, and what stands out under it stays.
+    fn stops(self) -> bool {
+        -self.back > self.out / self.deep
+    }
+}
+
+/// [`bar`] with its far end folded.
+fn folded_bar(c: f64, fold: Fold) -> Brep {
+    let far = L + fold.out - fold.back * (W - fold.deep);
+    let pts = [
+        p(0.0, 0.0, 0.0),
+        p(0.0, -W, 0.0),
+        p(-c * W, -W, -W),
+        p(0.0, 0.0, -W),
+        p(L, 0.0, 0.0),
+        p(L, -W, 0.0),
+        p(far, -W, -W),
+        p(far, 0.0, -W),
+        p(L + fold.out, 0.0, -fold.deep),
+        p(L + fold.out, -W, -fold.deep),
+    ];
+    polyhedron(
+        &pts,
+        &[
+            &[0, 1, 5, 4],
+            &[0, 4, 8, 7, 3],
+            &[1, 2, 6, 9, 5],
+            &[3, 7, 6, 2],
+            &[4, 5, 9, 8],
+            &[8, 9, 6, 7],
+            &[0, 2, 1],
+            &[0, 3, 2],
+        ],
+    )
+}
+
 /// The bar `x >= c max(y, z)`, `x <= L`, `y, z in [-W, 0]`.
 fn bar(c: f64) -> Brep {
     let pts = [
@@ -128,7 +188,7 @@ fn bar(c: f64) -> Brep {
     )
 }
 
-fn edge_at(body: &Brep, q: Point3) -> EdgeId {
+pub(crate) fn edge_at(body: &Brep, q: Point3) -> EdgeId {
     let mut best = (f64::INFINITY, None);
     for e in body.edges() {
         if let EdgeShape::Curve { curve, interval } = e.shape() {
@@ -157,7 +217,7 @@ fn run(body: &Brep, asks: &[BlendAsk]) -> Result<Blended, InsertError> {
     blend(body, asks, &mut cx)
 }
 
-fn vol(b: &Brep) -> f64 {
+pub(crate) fn vol(b: &Brep) -> f64 {
     volume(
         b,
         RelAccuracy::new(1e-12).unwrap(),
@@ -169,16 +229,21 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
-fn sound(b: &Brep) {
+pub(crate) fn sound(b: &Brep) {
     let d = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
     let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
+    let full = scx_check::check(b, &mut cx, Scope::Full).unwrap();
+    assert!(
+        full.class == Class::Solid && full.list.is_empty() && full.undecided.is_empty(),
+        "{full:?}"
+    );
     scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
 }
 
-fn close(a: f64, b: f64) {
+pub(crate) fn close(a: f64, b: f64) {
     assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "{a} != {b}");
 }
 
@@ -276,6 +341,110 @@ fn a_round_ending_on_two_end_faces_removes_the_clipped_corner() {
         assert!(
             !a.vertices()
                 .any(|v| (v.point() - p(0.0, 0.0, 0.0)).length() < 1e-6)
+        );
+    }
+}
+
+/// What [`Fold`] adds to [`truth`]: to the bar's volume, and to what the round removes.
+fn folded_truth(fold: Fold, r: f64) -> (f64, f64) {
+    // of the depth `v`: the integrals of 1 and `v`, and of those times the round's width there
+    let [bar, round] = [
+        |v: f64, _: f64| [v, 0.5 * v * v],
+        |v: f64, r: f64| {
+            let s = r - v;
+            let q = (r * r - s * s).max(0.0).sqrt();
+            let under = 0.5 * (s * q + r * r * fmath::asin(s / r));
+            [r * v + under, 0.5 * r * v * v + r * under + q * q * q / 3.0]
+        },
+    ];
+    let [upper, lower] = fold.lines();
+    let cut = [upper, if fold.stops() { upper } else { lower }];
+    let upto = |of: fn(f64, f64) -> [f64; 2], lines: [[f64; 2]; 2], deep: f64| {
+        let at = [0.0, fold.deep.min(deep), deep];
+        let mut sum = 0.0;
+        for (k, [from, by]) in lines.into_iter().enumerate() {
+            let ([a0, a1], [b0, b1]) = (of(at[k], r), of(at[k + 1], r));
+            sum += from * (b0 - a0) + by * (b1 - a1);
+        }
+        sum
+    };
+    (W * upto(bar, [upper, lower], W), upto(round, cut, r))
+}
+
+/// The folds, each with the round's radius and the slant of the near end: the lower face going
+/// back, both going back, both coming forward, and the lower one coming further forward.
+const FOLDS: [(Fold, f64, f64); 5] = [
+    (fold(0.15, 0.4, 0.6), 1.0, 0.5),
+    (fold(0.15, 0.4, 0.6), 1.9, 0.25),
+    (fold(-0.1, 0.4, 0.6), 1.0, 0.5),
+    (fold(0.3, 0.4, -0.2), 1.0, 0.5),
+    (fold(0.0, 0.4, -0.6), 1.0, 0.5),
+];
+
+const fn fold(out: f64, deep: f64, back: f64) -> Fold {
+    Fold { out, deep, back }
+}
+
+/// The round of `r` on the folded bar builds and takes what it should; its body.
+fn folded(fold: Fold, r: f64, c: f64) -> Brep {
+    let body = folded_bar(c, fold);
+    let ((bar_vol, removed), (more, past)) = (truth(c, r), folded_truth(fold, r));
+    close(vol(&body), bar_vol + more);
+    let e = edge_at(&body, p(L / 2.0, 0.0, 0.0));
+    let made = run(&body, &[ask(e, r)])
+        .unwrap_or_else(|e| panic!("{fold:?} {r}: {e:?}"))
+        .done
+        .body;
+    sound(&made);
+    close(vol(&made), bar_vol + more - removed - past);
+    made
+}
+
+/// The end is cut by the upper face down to the fold and by the lower one from there (once
+/// refused as a rail leaving its face partway), or by the upper one's plane alone where the
+/// lower one comes further forward.
+#[test]
+fn a_round_deeper_than_its_end_faces_fold_is_cut_by_both_faces() {
+    for (fold, r, c) in FOLDS {
+        let made = folded(fold, r, c);
+        if fold.stops() {
+            // the upper one's plane goes on to the front rail
+            let at = p(L + fold.out * r / fold.deep, 0.0, -r);
+            assert!(
+                made.vertices().any(|v| (v.point() - at).length() < 1e-9),
+                "{fold:?}"
+            );
+            continue;
+        }
+        assert_eq!(made.faces().len(), 9, "{fold:?}");
+        // the fold ends on the round, `deep` under the top
+        let s = r - fold.deep;
+        let at = p(L + fold.out, (r * r - s * s).sqrt() - r, -fold.deep);
+        assert!(
+            made.vertices().any(|v| (v.point() - at).length() < 1e-9),
+            "{fold:?}"
+        );
+    }
+}
+
+/// A stop whose upper face leans is refused by name where the near end is on two faces.
+#[test]
+fn a_stop_at_a_leaning_upper_face_is_refused() {
+    let body = folded_bar(0.5, fold(0.1, 0.4, -0.6));
+    let e = edge_at(&body, p(L / 2.0, 0.0, 0.0));
+    let why = format!("{:?}", run(&body, &[ask(e, 1.0)]).unwrap_err());
+    assert!(why.contains("Unrolled"), "{why}");
+}
+
+/// The limit: a fold at or under the round's depth, where the upper face alone cuts it.
+#[test]
+fn a_round_no_deeper_than_its_end_faces_fold_is_cut_by_the_upper_face() {
+    for deep in [1.0 + 1e-3, 1.3] {
+        let made = folded(fold(0.15, deep, 0.6), 1.0, 0.5);
+        let corner = p(L + 0.15, 0.0, -deep);
+        assert!(
+            made.vertices()
+                .any(|v| (v.point() - corner).length() < 1e-9)
         );
     }
 }

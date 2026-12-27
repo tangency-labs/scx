@@ -15,7 +15,7 @@ use core::cmp::Ordering;
 use core::f64::consts::{PI, TAU};
 use std::collections::BTreeMap;
 
-use scx_brep::Entity;
+use scx_brep::{Entity, FaceId};
 use scx_step::pmi::{Item, On};
 
 use super::Omission;
@@ -514,6 +514,34 @@ impl<'m> Features<'m> {
                 Ok(Form::Point(p.1))
             }
         }
+    }
+
+    /// The ends `items` of a distance with the one centre of several faces as the centre of each,
+    /// where these are one whole cylinder: they are one feature then, whose place is that axis.
+    pub fn centres(&self, items: &[On]) -> Made<Vec<On>> {
+        let mut out = Vec::with_capacity(items.len());
+        for on in items {
+            let Item::CentreOf(faces) = &on.item else {
+                out.push(on.clone());
+                continue;
+            };
+            let each = |item: fn(FaceId) -> Item| {
+                let of = |f: &FaceId| On {
+                    body: on.body,
+                    item: item(*f),
+                };
+                faces.iter().map(of).collect::<Vec<_>>()
+            };
+            let walls = each(Item::Face);
+            let forms = walls.iter().map(|f| self.form(f));
+            let forms = forms.collect::<Made<Vec<_>>>()?;
+            let round = forms.iter().all(|f| matches!(f, Form::Cylinder { .. }));
+            if !round || pieces(&forms).len() != 1 || Form::joined(&forms).is_none() {
+                return Err(Omission::Unsaid(Unsaid::CentreOfFaces).into());
+            }
+            out.extend(each(Item::Centre));
+        }
+        Ok(out)
     }
 
     /// The feature of `items` taken together.

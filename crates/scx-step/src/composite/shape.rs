@@ -21,6 +21,7 @@ use super::orientation::item_name;
 use super::unit::{NoValue, angle, length, sizes};
 use super::{Unread, UnreadKind};
 use crate::skeleton::{self, wrong};
+use crate::solids;
 use crate::units::{self, Resolved};
 use crate::{ImportedBody, ReadOptions};
 
@@ -404,7 +405,11 @@ impl<'a> Geometry<'a> {
             .resolved(context)
             .ok_or_else(|| wrong(e, id, "a body with units"))?;
         self.charge_plan(id, e)?;
-        let plan = skeleton::body(self.ex, id, kind, self.opts.closed_models)?;
+        let plan = if kind.is_constructed() {
+            solids::plan(self.ex, id, &resolved)?
+        } else {
+            skeleton::body(self.ex, id, kind, self.opts.closed_models)?
+        };
         let name = text(e.params(), 0);
         let pieces = skeleton::pieces(plan);
         let proved_to = self.opts.proved_to;
@@ -696,7 +701,14 @@ pub(super) struct Unsaid {
     said: BTreeSet<(u64, &'static str)>,
     /// What was taken or said (entity ids); `None` where nobody asks.
     pub taken: Option<BTreeSet<u64>>,
+    /// The values that are in the result, where it is asked for.
+    pub consumed: BTreeSet<Consumed>,
 }
+
+/// A value of the result, as the file states it: the property (entity id), its representation and
+/// the item of that. A property is of one ply or shape; a representation and an item may be of
+/// many properties, of a part too.
+pub(crate) type Consumed = (u64, u64, u64);
 
 impl Unsaid {
     /// Nothing yet; what is taken is kept where it is `asked` for.
@@ -710,6 +722,13 @@ impl Unsaid {
     pub fn takes(&mut self, entity: u64) {
         if let Some(taken) = &mut self.taken {
             taken.insert(entity);
+        }
+    }
+
+    /// The value `of` is in the result.
+    pub fn consumes(&mut self, of: Consumed) {
+        if self.taken.is_some() {
+            self.consumed.insert(of);
         }
     }
 

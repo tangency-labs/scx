@@ -14,7 +14,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Plane, Surface};
 use std::sync::Arc;
 
@@ -49,15 +49,6 @@ pub(crate) struct Band {
     ruling: ParamAxis,
     /// Whether the net's section runs from the far foot to the foot (the reverse of `ctrl`).
     reversed: bool,
-}
-
-/// The net of a NURBS surface, or a procedural one's exact net.
-fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
-    match s {
-        Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => p.exact_net(),
-        _ => None,
-    }
 }
 
 const fn across(a: ParamAxis) -> ParamAxis {
@@ -114,7 +105,7 @@ impl Band {
         up: Vec3,
         tol: f64,
     ) -> Option<Self> {
-        let net = net_of(surface)?;
+        let net = surface.exact_net()?;
         let pts = net.points();
         let weight = |r: usize, c: usize| net.weights().map_or(Some(1.0), |w| w.get(r, c).copied());
         for ruling in [ParamAxis::U, ParamAxis::V] {
@@ -414,7 +405,7 @@ impl Band {
         let Some(surface) = body.face(self.face).map(|f| f.surface().clone()) else {
             return Ok(None);
         };
-        let Some(net) = net_of(&surface) else {
+        let Some(net) = surface.exact_net() else {
             return Ok(None);
         };
         let corners = b.corners();

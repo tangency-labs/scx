@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point unblended
   note The tower and wings, untapered, no blend: 4000 mm3.
@@ -13,7 +13,7 @@ point unblended
   param taper_tower 0.0
   param taper_wing_x 0.0
   param taper_wing_y 0.0
-  pin {"area":1800.0,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":17,"volume":4000.0}
+  pin {"area":1800.0000000000016,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":17,"volume":4000.0}
   expect match
 
 point unblended_nurbs
@@ -44,7 +44,7 @@ point all_rounded
   param taper_tower 0.0
   param taper_wing_x 0.0
   param taper_wing_y 0.0
-  pin {"area":1734.1444873405517,"edges":57,"faces":24,"outcome":"valid","rank":4,"vertices":35,"volume":4000.0000000008013}
+  pin {"area":1734.1444873405533,"edges":57,"faces":24,"outcome":"valid","rank":4,"vertices":35,"volume":4000.0000000008013}
   expect match
 
 point all_rounded_nurbs
@@ -170,7 +170,7 @@ point tall
   param taper_tower 0.0
   param taper_wing_x 0.0
   param taper_wing_y 0.0
-  pin {"area":1934.1444873407513,"edges":57,"faces":24,"outcome":"valid","rank":4,"vertices":35,"volume":5019.31416529035}
+  pin {"area":1934.1444873407524,"edges":57,"faces":24,"outcome":"valid","rank":4,"vertices":35,"volume":5019.31416529035}
   expect match
 
 point tall_nurbs
@@ -203,7 +203,7 @@ point tower_in
   param taper_tower 5.0
   param taper_wing_x 0.0
   param taper_wing_y 0.0
-  pin {"area":1671.9792114652832,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.4996200617416}
+  pin {"area":1671.979211465251,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.499620056786}
   expect free tol 2
 
 point tower_in_nurbs
@@ -238,7 +238,7 @@ point tower_in_10
   param taper_tower 10.0
   param taper_wing_x 0.0
   param taper_wing_y 0.0
-  pin {"area":1617.0307723273806,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3675.101389635324}
+  pin {"area":1617.0307723274227,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3675.1013896360855}
   expect free tol 2
 
 point tower_9_wing_10_in
@@ -308,7 +308,7 @@ point tower_out
   param taper_tower -5.0
   param taper_wing_x 0.0
   param taper_wing_y 0.0
-  pin {"area":1805.0719954460947,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.02695247459}
+  pin {"area":1805.0719954460037,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952464576}
   expect free tol 2
 
 point tower_out_nurbs
@@ -343,7 +343,7 @@ point wing_x_in
   param taper_tower 0.0
   param taper_wing_x 5.0
   param taper_wing_y 0.0
-  pin {"area":1671.9792114651125,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.4996200607907}
+  pin {"area":1671.9792114654033,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.4996200660307}
   expect free tol 2
 
 point wing_x_in_nurbs
@@ -378,7 +378,7 @@ point wing_x_out
   param taper_tower 0.0
   param taper_wing_x -5.0
   param taper_wing_y 0.0
-  pin {"area":1805.0719954462659,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952421156}
+  pin {"area":1805.0719954461129,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952464346}
   expect free tol 2
 
 point wing_x_out_nurbs
@@ -413,7 +413,7 @@ point wing_y_in
   param taper_tower 0.0
   param taper_wing_x 0.0
   param taper_wing_y 5.0
-  pin {"area":1671.97921313387,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.499614505662}
+  pin {"area":1671.979212685441,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.499582738905}
   expect free tol 2
 
 point wing_y_in_nurbs
@@ -448,7 +448,7 @@ point wing_y_out
   param taper_tower 0.0
   param taper_wing_x 0.0
   param taper_wing_y -5.0
-  pin {"area":1805.0719954463561,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952436194}
+  pin {"area":1805.0719954458934,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952450527}
   expect free tol 2
 
 point wing_y_out_nurbs
@@ -483,7 +483,7 @@ point all_in
   param taper_tower 5.0
   param taper_wing_x 5.0
   param taper_wing_y 5.0
-  pin {"area":1546.7543251887766,"edges":72,"faces":33,"outcome":"valid","rank":4,"vertices":41,"volume":3484.6919266654354}
+  pin {"area":1546.7543251887473,"edges":72,"faces":33,"outcome":"valid","rank":4,"vertices":41,"volume":3484.691926661818}
   expect free tol 2
 
 point all_in_nurbs
@@ -518,7 +518,7 @@ point mixed
   param taper_tower 5.0
   param taper_wing_x -5.0
   param taper_wing_y 5.0
-  pin {"area":1681.1747555129982,"edges":72,"faces":33,"outcome":"valid","rank":4,"vertices":41,"volume":3848.9632393650336}
+  pin {"area":1681.1747555129077,"edges":72,"faces":33,"outcome":"valid","rank":4,"vertices":41,"volume":3848.963239364226}
   expect free tol 2
 
 point mixed_nurbs
@@ -552,7 +552,7 @@ point all_in_unblended
   param taper_tower 5.0
   param taper_wing_x 5.0
   param taper_wing_y 5.0
-  pin {"area":1603.3951011066013,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":3505.685083826666}
+  pin {"area":1603.395101106599,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":3505.685083826664}
   expect match
 
 point all_in_unblended_nurbs
@@ -582,7 +582,7 @@ point mixed_unblended
   param taper_tower 5.0
   param taper_wing_x -5.0
   param taper_wing_y 5.0
-  pin {"area":1743.644316733325,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":3855.63973793036}
+  pin {"area":1743.644316733321,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":3855.6397379303594}
   expect match
 
 point mixed_unblended_nurbs

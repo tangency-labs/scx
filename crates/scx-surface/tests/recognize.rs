@@ -1692,6 +1692,23 @@ fn a_sphere_found_from_a_turning_form_keeps_the_forms_seam() {
     }
 }
 
+/// Row `PF5973`: a net that records its period is read over a box longer than its turn, the box of a
+/// face whose loops lie either side of its cut, as over the turn.
+#[test]
+fn a_box_past_a_nets_turn_is_read_as_the_turn() {
+    let s = Surface::Sphere(Sphere::new(tilted(), mm(4.0), Sense::Forward).unwrap());
+    let turn = ext((0.0, 1.0), (0.0, 1.0));
+    let Surface::Nurbs(n) = nurbs(s.to_nurbs(&turn).unwrap()).0 else {
+        panic!("a net")
+    };
+    let n = n.as_ref().clone().with_period(ParamAxis::U).unwrap();
+    let n = Surface::Nurbs(std::sync::Arc::new(n));
+    let past = ext((-0.030_840_203, 1.009_279_581), (0.0, 1.0));
+    let (one, whole) = (rec(&n, &past, 1e-6), rec(&n, &turn, 1e-6));
+    assert_eq!(one, whole);
+    assert!(matches!(whole.unwrap().surface, Surface::Sphere(_)));
+}
+
 /// PF3728: a sphere cap's form whose row at the pole is collapsed to one point (an
 /// exporter's rational B-spline of a cap from a pole) is still framed on the form's turn and
 /// seam: the pole row has no arc, so the closed-form axis skips it, as the pin's

@@ -13,6 +13,7 @@
 
 use core::cmp::Ordering;
 
+use scx_algo::bernstein::binomial;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -678,14 +679,7 @@ fn balance(net: &mut [Hb]) -> Option<f64> {
 /// None where the products leave the range of a number.
 fn same_curve(a: &[Hb], b: &[Hb]) -> Option<bool> {
     let (p, q) = (a.len().checked_sub(1)?, b.len().checked_sub(1)?);
-    let binomials = |n: usize| -> Vec<f64> {
-        let step = |c: &mut f64, k: usize| {
-            let now = *c;
-            *c *= (n - k) as f64 / (k + 1) as f64;
-            Some(now)
-        };
-        (0..=n).scan(1.0, step).collect()
-    };
+    let binomials = |n: usize| -> Vec<f64> { (0..=n).map(|k| binomial(n, k)).collect() };
     let (cp, cq) = (binomials(p), binomials(q));
     // Per coefficient of the product, its difference in each direction and what that may be.
     let mut sums = vec![([0.0; 3], [0.0; 3]); p + q + 1];

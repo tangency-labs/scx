@@ -28,24 +28,51 @@ pub struct CurvePiece {
     pub range: Extent1d,
 }
 
+/// A piece as it is made, and what of it the file writes. A caller is given the piece alone: where
+/// its numbers are from is no part of it.
+#[derive(Clone, Debug)]
+pub(crate) struct Drawn {
+    pub piece: CurvePiece,
+    pub written: Written,
+}
+
+/// What of a piece is as the file writes it, and not computed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Written {
+    /// The points the file gives for its first and last end (a trim, a vertex). The curve is there
+    /// within the tolerance they were put on it with.
+    pub ends: [Option<Point3>; 2],
+    /// Whether the numbers of the curve are the file's own: not those of a replica, which are
+    /// moved.
+    pub curve: bool,
+}
+
 impl CurvePiece {
     /// Its first and last point.
     #[must_use]
     pub fn ends(&self) -> [Point3; 2] {
         [self.range.min(), self.range.max()].map(|t| self.curve.point(t))
     }
+}
 
+impl Drawn {
     /// The piece run the other way.
     pub(crate) fn turned(&self) -> Self {
         // `Curve::reversed` is `C(-t)` for every kind.
         Self {
-            curve: self.curve.reversed(),
-            range: self.range.negated(),
+            piece: CurvePiece {
+                curve: self.piece.curve.reversed(),
+                range: self.piece.range.negated(),
+            },
+            written: Written {
+                ends: [self.written.ends[1], self.written.ends[0]],
+                ..self.written
+            },
         }
     }
 }
 
-type Made = Result<Vec<CurvePiece>, NotMade>;
+type Made = Result<Vec<Drawn>, NotMade>;
 
 /// What finding a point's parameter on a curve takes.
 pub(crate) struct Feet<'a> {
@@ -85,7 +112,8 @@ pub(crate) fn pieces(c: &geom::Curve, feet: &mut Feet<'_>) -> Made {
             if let [Some(t1), Some(t2)] = [number_of(trim_1), number_of(trim_2)]
                 && (points != [true; 2] || *preference == TrimPreference::Parameter)
             {
-                return Base::of(basis, feet)?.pieces([t1, t2], *sense, feet);
+                let ends = [trim_1, trim_2].map(|t| point_of(t));
+                return Base::of(basis, feet)?.pieces([t1, t2], ends, *sense, feet);
             }
             // The curve under every trim: an outer trim says the ends alone, the inner ones
             // which way it runs, those of a replica's parent too.
@@ -105,7 +133,11 @@ pub(crate) fn pieces(c: &geom::Curve, feet: &mut Feet<'_>) -> Made {
                 (None, None) => Err(NotMade::Bad(GeomCause::OffCurve)),
             };
             let ends = [end(trim_1)?, end(trim_2)?];
-            between(g, ends, *sense == same, feet.near)
+            let written = Written {
+                ends: [trim_1, trim_2].map(|t| point_of(t)),
+                curve: is_own(under),
+            };
+            between(g, ends, written, *sense == same, feet.near)
         }
         geom::Curve::Replica {
             parent,
@@ -116,6 +148,10 @@ pub(crate) fn pieces(c: &geom::Curve, feet: &mut Feet<'_>) -> Made {
         }
         _ => {
             let (g, _) = edge_curve(c)?;
+            let mut written = Written {
+                curve: true,
+                ..Written::default()
+            };
             let (lo, hi) = match c {
                 geom::Curve::Circle { .. } | geom::Curve::Ellipse { .. } => (0.0, TAU),
                 geom::Curve::BSpline(_) | geom::Curve::Polyline(_) => {
@@ -123,11 +159,15 @@ pub(crate) fn pieces(c: &geom::Curve, feet: &mut Feet<'_>) -> Made {
                     let Curve::Nurbs(n) = curve(c)? else {
                         return Err(NotMade::Bad(GeomCause::Unbounded));
                     };
+                    if n.knot_vector().is_clamped() {
+                        let of = |p: Option<&[f64; 3]>| p.map(|p| Point3::from_array(*p));
+                        written.ends = [of(n.points().first()), of(n.points().last())];
+                    }
                     (n.domain().min(), n.domain().max())
                 }
                 _ => return Err(NotMade::Bad(GeomCause::Unbounded)),
             };
-            Ok(vec![piece(g, lo, hi)?])
+            Ok(vec![piece(g, lo, hi, written)?])
         }
     }
 }
@@ -146,6 +186,18 @@ fn point_of(trims: &[Trim]) -> Option<Point3> {
     })
 }
 
+/// Whether the numbers of the curve under every trim of `c` are the file's: not a replica's.
+fn is_own(mut c: &geom::Curve) -> bool {
+    loop {
+        c = match c {
+            geom::Curve::SurfaceCurve { curve_3d, .. } => curve_3d,
+            geom::Curve::Trimmed { basis, .. } => basis,
+            geom::Curve::Replica { .. } => return false,
+            _ => return true,
+        };
+    }
+}
+
 /// The curve of `c` at the parameter the file counts it by.
 fn at_own_parameter(c: &geom::Curve) -> Result<Curve, NotMade> {
     match edge_curve(c)? {
@@ -155,12 +207,14 @@ fn at_own_parameter(c: &geom::Curve) -> Result<Curve, NotMade> {
 }
 
 /// `pieces` moved by the operator of a replica, each run as it was.
-fn moved(pieces: Vec<CurvePiece>, o: &Operator) -> Made {
+fn moved(pieces: Vec<Drawn>, o: &Operator) -> Made {
     let map = crate::products::operator(o).ok_or(NotMade::Bad(GeomCause::Placement))?;
-    let image = |p: CurvePiece| {
+    let image = |Drawn { piece: p, .. }: Drawn| {
         let (curve, shift) = p.curve.transformed(&map).map_err(curve_err)?;
         let ends = [p.range.min(), p.range.max()].map(|t| shift.apply(t));
-        let moved = piece(curve, ends[0].min(ends[1]), ends[0].max(ends[1]))?;
+        // Every number of it is computed.
+        let (lo, hi) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
+        let moved = piece(curve, lo, hi, Written::default())?;
         Ok(if shift.stretch() < 0.0 {
             moved.turned()
         } else {
@@ -265,11 +319,21 @@ impl<'c> Base<'c> {
     }
 
     /// The pieces of the other curve from its parameter `ts[0]` to `ts[1]`, run its way with
-    /// `sense`, else against it.
-    fn pieces(&self, ts: [f64; 2], sense: bool, feet: &mut Feet<'_>) -> Made {
+    /// `sense`, else against it; `written` the points the file gives beside the parameters.
+    fn pieces(
+        &self,
+        ts: [f64; 2],
+        written: [Option<Point3>; 2],
+        sense: bool,
+        feet: &mut Feet<'_>,
+    ) -> Made {
         let g = at_own_parameter(self.curve)?;
         let ends = [self.at(&g, ts[0], feet)?, self.at(&g, ts[1], feet)?];
-        let mut made = between(g, ends, sense == self.same, feet.near)?;
+        let written = Written {
+            ends: written,
+            curve: true,
+        };
+        let mut made = between(g, ends, written, sense == self.same, feet.near)?;
         for o in self.replicas.iter().rev() {
             made = moved(made, o)?;
         }
@@ -329,11 +393,13 @@ fn parameter(under: &geom::Curve, g: &Curve, t: f64, feet: &mut Feet<'_>) -> Res
 /// The piece of `g` from the parameter `ends[0]` to `ends[1]`, run up the parameter with `up`,
 /// else down. Round a closed curve it may pass the start, a spline's then in two pieces; along
 /// an open one the ends alone say the way.
-pub(crate) fn between(g: Curve, ends: [f64; 2], up: bool, near: f64) -> Made {
+///
+/// `written` is what of it the file writes, its ends in the order of `ends`.
+pub(crate) fn between(g: Curve, ends: [f64; 2], written: Written, up: bool, near: f64) -> Made {
     let [t1, t2] = ends;
     if matches!(g, Curve::Circle(_) | Curve::Ellipse(_)) {
         let t2 = wound(t1, t2, up).ok_or(NotMade::Bad(GeomCause::Trim))?;
-        return one_way(g, t1, t2);
+        return one_way(g, t1, t2, written);
     }
     if let Curve::Nurbs(n) = &g {
         let (lo, hi) = (n.domain().min(), n.domain().max());
@@ -341,29 +407,39 @@ pub(crate) fn between(g: Curve, ends: [f64; 2], up: bool, near: f64) -> Made {
         if closed && (if up { t1 >= t2 } else { t1 <= t2 }) {
             let (first, last) = if up { (hi, lo) } else { (lo, hi) };
             let mut round = Vec::new();
-            for (from, to) in [(t1, first), (last, t2)] {
+            // Where the spline closes it has a point of its own.
+            let [p1, p2] = written.ends;
+            for (from, to, ends) in [(t1, first, [p1, None]), (last, t2, [None, p2])] {
                 if from != to {
-                    round.extend(one_way(g.clone(), from, to)?);
+                    let written = Written { ends, ..written };
+                    round.extend(one_way(g.clone(), from, to, written)?);
                 }
             }
             if round.is_empty() {
-                return one_way(g, last, first);
+                return one_way(g, last, first, written);
             }
             return Ok(round);
         }
     }
-    one_way(g, t1, t2)
+    one_way(g, t1, t2, written)
 }
 
 /// The piece from `from` to `to`, whichever is greater.
-fn one_way(g: Curve, from: f64, to: f64) -> Made {
-    let run = piece(g, from.min(to), from.max(to))?;
-    Ok(vec![if from <= to { run } else { run.turned() }])
+fn one_way(g: Curve, from: f64, to: f64, written: Written) -> Made {
+    if from <= to {
+        return Ok(vec![piece(g, from, to, written)?]);
+    }
+    let ends = [written.ends[1], written.ends[0]];
+    let run = piece(g, to, from, Written { ends, ..written })?;
+    Ok(vec![run.turned()])
 }
 
-fn piece(curve: Curve, lo: f64, hi: f64) -> Result<CurvePiece, NotMade> {
+fn piece(curve: Curve, lo: f64, hi: f64, written: Written) -> Result<Drawn, NotMade> {
     match Extent1d::new(lo, hi) {
-        Some(range) if lo < hi => Ok(CurvePiece { curve, range }),
+        Some(range) if lo < hi => Ok(Drawn {
+            piece: CurvePiece { curve, range },
+            written,
+        }),
         _ => Err(NotMade::Bad(GeomCause::Unbounded)),
     }
 }
@@ -372,8 +448,12 @@ fn piece(curve: Curve, lo: f64, hi: f64) -> Result<CurvePiece, NotMade> {
 /// which is said of `c` as written.
 pub(crate) fn edge(c: &geom::Curve, ends: [Point3; 2], up: bool, feet: &mut Feet<'_>) -> Made {
     let (g, _) = edge_curve(c)?;
+    let written = Written {
+        ends: ends.map(Some),
+        curve: is_own(c),
+    };
     let ends = [feet.at(&g, ends[0])?, feet.at(&g, ends[1])?];
-    between(g, ends, up == runs_as_made(c), feet.near)
+    between(g, ends, written, up == runs_as_made(c), feet.near)
 }
 
 /// How many control points the curve under every trim and replica of `c` has.

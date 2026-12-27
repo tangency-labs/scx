@@ -66,16 +66,17 @@ use core::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, Fin, Use, UseGeom, UseProof};
-use scx_curve::{Curve, Curve2};
+use scx_curve::{ChartKind, Circle, Curve, Curve2, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, Licence, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::frame::Sense;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Aim, Bracket, GapError, Short, Surface};
 
 use crate::error::CheckError;
@@ -244,11 +245,14 @@ impl Lifts {
 /// [`Lifts::sampled`] a [`costly`]
 /// use's lift is the pin's trim samples' largest distance, doubled ([`sampled_use`]'s reading,
 /// the pin's `sampled_trim_gap`), where that is within the allowance; a use not seen, or seen
-/// past it, is searched as under [`Lifts::SEARCHED`]. The samples pick the route before any
-/// search runs; nothing runs twice.
+/// past it, is searched as under [`Lifts::SEARCHED`]. One seen within it but past [`SEEN_SHARE`]
+/// of it is searched too, and the smaller of the two taken: both hold, and the doubled reading
+/// alone would leave no band where the search leaves one (row PF9058: the mitre of two rounds,
+/// traced 3.65e-6 off, was undecided under Sample and proved apart under Prove). The samples
+/// pick the route before any search runs; nothing runs twice.
 // perf: the pin's trim samples (point evaluations, no foot search) in place of the certified
 // search under the sampled arm only (row PF4905: seam pin alone -0.2, the gate's two lifts
-// 0.75 s of the op's 1.15 s).
+// 0.75 s of the op's 1.15 s). perf: a use seen past the share is searched as well (PF9058).
 pub(crate) fn trim_bound_by<'r>(
     u: Use<'_>,
     records: impl IntoIterator<Item = Option<&'r Recorded>>,
@@ -257,8 +261,11 @@ pub(crate) fn trim_bound_by<'r>(
     kept: &KeptLifts,
 ) -> Option<f64> {
     raised(u, records, zone, |allowed| {
-        let seen = lifts.samples().then(|| seen_lift(u, allowed)).flatten();
-        seen.or_else(|| kept.lift(u, zone))
+        match lifts.samples().then(|| seen_lift(u, allowed)).flatten() {
+            Some(seen) if seen < SEEN_SHARE * allowed => Some(seen),
+            Some(seen) => Some(kept.lift(u, zone).map_or(seen, |g| g.min(seen))),
+            None => kept.lift(u, zone),
+        }
     })
 }
 
@@ -310,6 +317,117 @@ pub(crate) fn trim_bound_charged<'r>(
     })
 }
 
+/// Whether use `u`'s trim is proved within `limit` of its edge's curve, at the same parameter: by its
+/// [`allowance`], or else by the search [`trim_bound_charged`] makes, which here only decides `limit`,
+/// to within the same width. `false` where that is not proved, a search `budget` cuts short among
+/// them, and for a collapsed edge past its allowance. The points the search evaluates are charged.
+pub(crate) fn trim_within(
+    u: Use<'_>,
+    limit: f64,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CheckError> {
+    if allowance(u, zone) <= limit {
+        return Ok(true);
+    }
+    let (EdgeShape::Curve { curve, interval }, UseGeom::Pcurve { curve: pc, .. }) =
+        (u.edge().shape(), u.geom())
+    else {
+        return Ok(false);
+    };
+    if limit.is_nan() || limit <= 0.0 {
+        return Ok(false);
+    }
+    // perf: a few sums in place of a search of thousands of points at a radius of 5000, for a corner
+    // ball's rim on its leaning chart.
+    if round_on_ball(u.face().surface(), pc, curve, interval).is_some_and(|by| by <= limit) {
+        return Ok(true);
+    }
+    let aim = Aim::Decide {
+        allowance: limit,
+        width: JOINT_WIDTH * zone,
+    };
+    let mut own = Budget::new(LIFT_WORK.min(budget.remaining()));
+    let surface = u.face().surface();
+    let found = scx_surface::pcurve_edge_gap(surface, pc, curve, interval, aim, &mut own, stop);
+    budget.record(own.used().max(1));
+    match found {
+        Ok(b) => Ok(b.upper() <= limit),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(CheckError::Cancelled),
+        Err(_) => Ok(false),
+    }
+}
+
+/// How far an edge's circle lies from its use's image on a ball, at most and at the same parameter,
+/// where `pc` is a circle through a ball's chart. A point's image on the chart's own ball is the ball's
+/// point on its ray from the centre, so it lies as far off as its distance from the centre differs from
+/// the radius. The circle's distances run from `hypot(r - d, n)` to `hypot(r + d, n)`, `d` and `n` its
+/// centre's offset from the ball's in the circle's plane and square to it.
+///
+/// A moved body keeps its uses as they were: the chart and its circle stand where the body was built,
+/// the ball and the edge where it is now. The image is the same in the ball's own axes, so the two
+/// circles are compared there, each in the axes of its own ball, and what they differ by is added.
+///
+/// The image is the ball's point at the turn as stored: the fraction and the whole turns that bring it
+/// nearest the use's reference line in one double, which rounds by up to half an ulp of the sum. That
+/// moves the point along the ball, off the ray, by the ball's radius times the angle's greatest speed on
+/// a rational quarter arc, `16 tan(pi/8)`, under 8 a turn. So a copy many turns up pays for them, the
+/// line's run past its own span to the ends of `over` too, and one too far up is left to the search.
+/// Widened by the rounding of the coordinates, as the search's own closed forms widen theirs. `None`
+/// for any other use.
+fn round_on_ball(surface: &Surface, pc: &Curve2, curve: &Curve, over: &Extent1d) -> Option<f64> {
+    let (Surface::Sphere(ball), Curve2::OnChart(on), Curve::Circle(edge)) = (surface, pc, curve)
+    else {
+        return None;
+    };
+    let (Curve::Circle(c), chart) = (on.curve(), on.chart()) else {
+        return None;
+    };
+    if chart.kind() != ChartKind::Sphere || on.shift() != ParamShift::NONE {
+        return None;
+    }
+    // A circle's centre and its two axes, `y` as its sense takes it, in a ball's own axes.
+    let within = |c: &Circle, f: &Frame, way: f64| -> [Vec3; 3] {
+        let (x, y, z) = (f.x().as_vec(), f.y().as_vec(), f.z().as_vec() * way);
+        let own = |v: Vec3| Vec3::new(v.dot(x), v.dot(y), v.dot(z));
+        let (g, turn) = (c.frame(), c.sense().sign());
+        [
+            own(g.origin() - f.origin()),
+            own(g.x().as_vec()),
+            own(g.y().as_vec() * turn),
+        ]
+    };
+    let (r, whole) = (c.radius().mm(), ball.radius().mm());
+    let [o, x, y] = within(c, chart.frame(), chart.sense().sign());
+    let [eo, ex, ey] = within(edge, ball.frame(), ball.sense().sign());
+    let n = o.dot(x.cross(y));
+    let d = fmath::hypot(o.dot(x), o.dot(y));
+    let [least, most] = [r - d, r + d].map(|x| (fmath::hypot(x, n) - whole).abs());
+    let apart = (eo - o).length()
+        + (edge.radius().mm() - r).abs()
+        + r * ((ex - x).length() + (ey - y).length());
+    let from = [
+        c.frame().origin(),
+        chart.frame().origin(),
+        edge.frame().origin(),
+        ball.frame().origin(),
+    ];
+    let size = from.iter().fold(r + whole, |s, p| s + p.to_vec().length());
+    // The most turns the lifted `u` stands at: the reference line's, and at most half a turn from it.
+    let (line, [a, b]) = (on.over(), on.reference());
+    let run = (over.min() - line.min())
+        .abs()
+        .max((over.max() - line.min()).abs());
+    let turns = 1.0 + a.x.abs() + (b.x - a.x).abs() * (run / line.length());
+    // Twice the half ulp, for the few roundings of `turns` itself.
+    let lifted = 8.0 * whole * f64::EPSILON * turns;
+    Some(least.max(most) + apart + lifted + 64.0 * f64::EPSILON * size)
+}
+
 /// [`trim_bound`] with the lift as `measure` reads it, given the allowance, where it is read.
 fn raised<'r>(
     u: Use<'_>,
@@ -328,6 +446,11 @@ fn raised<'r>(
     };
     Some(b).filter(|b| b.is_finite())
 }
+
+/// The share of a use's allowance its doubled samples must be under to stand alone for its lift
+/// ([`trim_bound_by`]): a band through an edge holds at least `2 acc + acc'` for its two sides'
+/// bounds, so two sides at a third of the allowance each leave none.
+const SEEN_SHARE: f64 = 1.0 / 3.0;
 
 /// A [`costly`] use's lift as the pin's trim samples read it, doubled, where within `allowed`
 /// ([`sampled_use`]'s reading); `None` for any other use, one not seen, or one seen past it.
@@ -381,12 +504,15 @@ pub(crate) fn lift(u: Use<'_>, zone: f64) -> Option<f64> {
     // At a smooth joint even two flat graphs give a corner band bound of
     // sqrt(2) times the trim bound when both lifts are alike. A quarter-zone
     // bracket above a recorded half-zone gap can already lose that proof.
-    // Where the record plus that width straddles the flat limit, choose the
-    // finer search up front. The record predicts work only, never a bound.
+    // The band along the joint is lost from nearer still (row PF9821). Linked through
+    // the two images, which lie up to twice the record `a` apart, its bound is half the
+    // link and a trim's bound (`band` module doc, "Both sides at once"): with the wide
+    // bracket up to `a + (a + w)`, over the zone from `a = (1 - w) / 2` on. That is
+    // under where the flat limit asks it, so it alone says where the finer search
+    // starts, up to the flat limit. The record predicts work only, never a bound.
     let near_limit = u.edge().accuracy().is_some_and(|r| {
         let a = r.acc.length().mm();
-        let limit = zone * core::f64::consts::FRAC_1_SQRT_2;
-        a < limit && a + LIFT_WIDTH * zone >= limit
+        2.0 * a + LIFT_WIDTH * zone >= zone && a < zone * core::f64::consts::FRAC_1_SQRT_2
     });
     // perf: the finer width where the record is near the limit: 2 % more units over 1920 edits
     // of a rounded block's end, 40 % more on the lab's `disc_rim_overflow` (46 of 108 lifts).
@@ -2000,7 +2126,7 @@ mod trim_tests {
         };
         let (a, b) = (interval.min(), interval.max());
         let dir = l.direction();
-        let side = Vec2::new(-dir.y, dir.x) * (off / scx_num::fmath::hypot(dir.x, dir.y));
+        let side = Vec2::new(-dir.y, dir.x) * (off / fmath::hypot(dir.x, dir.y));
         let bumped = bump(l, a, b, side);
         u.geom = UseGeom::Pcurve {
             curve: Curve2::Nurbs(Arc::new(bumped)),
@@ -2047,6 +2173,29 @@ mod trim_tests {
         );
     }
 
+    /// Row PF9821: a trim 0.36 zones off its edge, recorded at 0.38, is bounded to the finer width.
+    #[test]
+    fn a_trim_recorded_past_three_eighths_of_the_zone_is_bounded_closely() {
+        let z = zone();
+        // a cubic with one control point off by `off` stands off by `4/9 off` at most
+        let (body, f, id) = with_bump(0.81 * z, None, Some(0.38 * z), |l, a, b, side| {
+            let h = (b - a) / 3.0;
+            let pts = [
+                l.point(a),
+                l.point(a + h) + side,
+                l.point(a + 2.0 * h),
+                l.point(b),
+            ]
+            .map(|p| [p.x, p.y]);
+            let knots = KnotVector::new(3, vec![a, a, a, a, b, b, b, b]).unwrap();
+            NurbsCurve::new(knots, pts.to_vec(), None).unwrap()
+        });
+        let e = body.edge(id).unwrap();
+        let u = e.uses().find(|x| x.face().id() == f).unwrap();
+        let b = lift(u, z).unwrap() / z;
+        assert!((0.3599..=0.3601 + JOINT_WIDTH).contains(&b), "{b}");
+    }
+
     /// A trim of 22500 cubic spans, bumped up to 0.55 zones along its line beside an edge
     /// recorded at half a zone. The finer width takes more work than [`LIFT_WORK`] (the wider
     /// one, at 20000 spans, 80001 units against 91541), so the finer search gives the end it reached, not no bound.
@@ -2085,12 +2234,7 @@ mod trim_tests {
     fn a_kept_lift_is_the_one_searched() {
         let doc = Document::default();
         let mm = Length::from_mm;
-        let made = scx_testkit::bodies::made::cylinder(
-            &scx_num::frame::Frame::WORLD,
-            mm(5.0),
-            mm(3.0),
-            &doc,
-        );
+        let made = scx_testkit::bodies::made::cylinder(&Frame::WORLD, mm(5.0), mm(3.0), &doc);
         let body = made.unwrap().body;
         let zone = body.resolution().zone().mm();
         let edges: Vec<EdgeId> = body.edges().map(Edge::id).collect();
@@ -2211,5 +2355,137 @@ mod trim_tests {
         assert!(truth > 1.5 * z, "{truth:e}");
         let b = trim_bound(u, [e.accuracy()], z).unwrap();
         assert!(b >= truth && b <= 3.0 * z, "{b:e} vs {truth:e}");
+    }
+
+    /// Row PF10201: the closed form of a ball's rim on a leaning chart is over every point's distance
+    /// from its image, and no more than the largest of a whole turn's and what the turned copies differ
+    /// by, where the circle stands off the ball, and where the ball and the edge were moved and the use
+    /// was not.
+    #[test]
+    fn a_ball_s_rim_on_a_leaning_chart_is_bounded_in_closed_form() {
+        let mm = Length::from_mm;
+        let axis = |z: [f64; 3], x: [f64; 3]| {
+            let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+            (v(z), v(x))
+        };
+        let (cz, cx) = axis([0.7, 0.1, 0.7], [-0.5, -0.6, 0.5]);
+        let (rz, rx) = axis([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        // A turn and a shift.
+        let to = [
+            Vec3::new(0.6, 0.8, 0.0),
+            Vec3::new(-0.224, 0.168, 0.96),
+            Vec3::new(0.768, -0.576, 0.28),
+        ];
+        let turned = |v: Vec3| to[0] * v.x + to[1] * v.y + to[2] * v.z;
+        let moved = |f: &Frame| {
+            let o = Point3::new(1e3, -2e3, 5e2) + turned(f.origin().to_vec());
+            Frame::new(o, turned(f.z().as_vec()), turned(f.x().as_vec())).unwrap()
+        };
+        let mut asked = 0;
+        for (r, far) in [(2.0, 0.0), (5000.0, 0.0), (5000.0, 2e5)] {
+            let c = Point3::new(far, -far, 0.5 * far);
+            for (off, hair) in [(0.0, 0.0), (4e-6, 0.0), (0.0, 1e-9), (3e-6, 1e-10)] {
+                for (up, out, sense) in [
+                    (0.0, 0.0, Sense::Forward),
+                    (0.4, 0.0, Sense::Reversed),
+                    (0.0, 1e-3, Sense::Forward),
+                ] {
+                    let ball = Surface::Sphere(
+                        scx_surface::Sphere::new(
+                            moved(&Frame::new(c, cz, cx).unwrap()),
+                            mm(r),
+                            Sense::Forward,
+                        )
+                        .unwrap(),
+                    );
+                    let chart = scx_curve::Chart::new(
+                        Frame::new(c, cz + rx * hair, cx).unwrap(),
+                        Sense::Forward,
+                        ChartKind::Sphere,
+                    )
+                    .unwrap();
+                    let o = c + rz * (r * up) + rx * out;
+                    let rim = r * (1.0f64 - up * up).sqrt() + off;
+                    let circle = |f: Frame| Curve::Circle(Circle::new(f, mm(rim), sense).unwrap());
+                    let edge = circle(moved(&Frame::new(o, rz, rx).unwrap()));
+                    let near = rx + Vec3::new(0.0, hair, 0.0);
+                    let own = circle(Frame::new(o, rz, near).unwrap());
+                    let over = Extent1d::new(0.0, 1.5).unwrap();
+                    let ends = [0.0, 1.5].map(|t| chart.inverse(own.point(t)));
+                    let on = scx_curve::OnChart::new(own, chart, over, ends).unwrap();
+                    let pc = Curve2::OnChart(Arc::new(on));
+                    let bound = round_on_ball(&ball, &pc, &edge, &over).unwrap();
+                    let seen = |to: f64| {
+                        (0..=400)
+                            .map(|i| to * f64::from(i) / 400.0)
+                            .map(|t| (ball.point(pc.point(t)) - edge.point(t)).length())
+                            .fold(0.0, f64::max)
+                    };
+                    let tag = format!("r {r} far {far} off {off} hair {hair} up {up} out {out}");
+                    assert!(bound >= seen(1.5), "{tag}: {bound:e} {:e}", seen(1.5));
+                    let slack = 4.0 * r * hair + 1e-10 * (1.0 + 1e-3 * (r + far));
+                    let whole = off + out + slack;
+                    assert!(bound <= whole, "{tag}: {bound:e} {whole:e}");
+                    asked += 1;
+                }
+            }
+        }
+        assert_eq!(asked, 36);
+        // Another curve, or another surface, has none.
+        let line = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        let f = Frame::new(Point3::ORIGIN, cz, cx).unwrap();
+        let ball = scx_surface::Sphere::new(f, mm(2.0), Sense::Forward).unwrap();
+        let circle = Curve::Circle(Circle::new(f, mm(2.0), Sense::Forward).unwrap());
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let ball = Surface::Sphere(ball);
+        assert_eq!(round_on_ball(&ball, &line, &circle, &over), None);
+    }
+
+    /// Row PF10201: a use on a copy whole turns up is evaluated at one double for the turns and the
+    /// fraction, and its image leaves the edge by that rounding: the closed form pays for it, and is
+    /// past what a use of the zone asks where the copy is too far up. Also where only the reference line's run
+    /// past its own span brings the edge that far up.
+    #[test]
+    fn a_ball_s_rim_many_turns_up_pays_for_the_turns_rounding() {
+        let r = 5000.0;
+        let mm = Length::from_mm;
+        let (z, x) = (Vec3::new(0.7, 0.1, 0.7), Vec3::new(-0.5, -0.6, 0.5));
+        let f = Frame::new(Point3::ORIGIN, z, x).unwrap();
+        let ball = Surface::Sphere(scx_surface::Sphere::new(f, mm(r), Sense::Forward).unwrap());
+        let chart = scx_curve::Chart::new(f, Sense::Forward, ChartKind::Sphere).unwrap();
+        let edge = Curve::Circle(Circle::new(Frame::WORLD, mm(r), Sense::Forward).unwrap());
+        let over = Extent1d::new(0.0, 1.5).unwrap();
+        let ends = [0.0, 1.5].map(|t| chart.inverse(edge.point(t)));
+        let on = |span: Extent1d, ends| {
+            scx_curve::OnChart::new(edge.clone(), chart, span, ends).unwrap()
+        };
+        let ask = |on: scx_curve::OnChart, at: f64| {
+            let pc = Curve2::OnChart(Arc::new(on));
+            let seen = (ball.point(pc.point(at)) - edge.point(at)).length();
+            (round_on_ball(&ball, &pc, &edge, &over).unwrap(), seen)
+        };
+        // What a use of the zone asks of the bound, for a rim at the plane it is read against.
+        let limit = 0.5 * zone();
+        for (turns, at, off) in [
+            (0.0, 1.0, 0.0),
+            (1.0, 1.0, 0.0),
+            (-3.0, 1.0, 0.0),
+            (2_097_152.0, 1.4925, 7.5e-6),
+            (16_777_216.0, 1.0, 2.2e-5),
+        ] {
+            let up = on(over, ends).shifted([turns, 0.0]).unwrap();
+            let (bound, seen) = ask(up, at);
+            assert!(seen >= off, "{turns}: {seen:e}");
+            assert!(bound >= seen, "{turns}: {bound:e} {seen:e}");
+            assert_eq!(bound <= limit, off == 0.0, "{turns}: {bound:e}");
+            assert!(off > 0.0 || bound < 1e-9, "{turns}: {bound:e}");
+        }
+        // A turn in every 1e-6 of the parameter, from a line made over no more than that.
+        let span = Extent1d::new(0.0, 1e-6).unwrap();
+        let steep = [ends[0], ends[0] + Vec2::new(1.0, 0.0)];
+        for i in 0..=400 {
+            let (bound, seen) = ask(on(span, steep), 1.5 * f64::from(i) / 400.0);
+            assert!(bound >= seen && bound > limit, "{i}: {bound:e} {seen:e}");
+        }
     }
 }

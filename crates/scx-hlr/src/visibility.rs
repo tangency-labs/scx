@@ -2036,16 +2036,7 @@ impl<'a> Work<'a, '_> {
         let (b, acc) = (item.body, item.accuracy);
         let body: &'a Brep = at(&self.bodies, b)?;
         let closed = body.edges().len() > 0 && body.edges().all(|e| e.fins().count() == 2);
-        let exact = body.faces().all(|f| {
-            matches!(
-                f.surface(),
-                Surface::Plane(_)
-                    | Surface::Cylinder(_)
-                    | Surface::Cone(_)
-                    | Surface::Sphere(_)
-                    | Surface::Torus(_)
-            )
-        });
+        let exact = body.faces().all(|f| f.surface().is_analytic());
         if !closed || !exact {
             return Ok(None);
         }

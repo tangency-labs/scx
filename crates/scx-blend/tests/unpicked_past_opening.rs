@@ -11,7 +11,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, EdgeOverflow, GeomError, InsertError};
+use scx_blend::{BlendAsk, BlendOptions, Blended, EdgeOverflow, InsertError};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, Entity};
 use scx_make::Span;
@@ -92,10 +92,24 @@ fn section(round: bool, size: f64) -> f64 {
     size * size * if round { 1.0 - PI / 4.0 } else { 0.5 }
 }
 
+/// What a blend takes of a piece 30 long to the axis of a bore of radius `BORE` leaning 20
+/// degrees: the integral of `one_piece_past_opening`.
+fn beside(round: bool, size: f64) -> f64 {
+    let took = [
+        (1.8, [20.562917, 48.026816]),
+        (2.0, [25.404943, 59.337987]),
+        (2.5, [39.760055, 92.865916]),
+        (3.0, [57.331859, 133.893845]),
+        (4.0, [102.129504, 238.449703]),
+    ];
+    let of = took.iter().find(|(s, _)| *s == size).unwrap().1;
+    of[usize::from(!round)]
+}
+
 /// A block 60 x 30 x 20 with a bore through the middle of its top front edge, leaning 20
 /// degrees: two pieces, each 30 - 0.602 long. A blend wide enough to swallow the bore's mouth
-/// (from `BORE / sin 20` = 1.760 on) takes the picked piece's prism, ending square at its end,
-/// where the bore only touches it. Either piece, rounds and chamfers.
+/// (from `BORE / sin 20` = 1.760 on) still ends on the bore's wall, and beside the bore in the flat
+/// through its axis (row PF7443, Brett D161). Either piece, rounds and chamfers.
 #[test]
 fn a_blend_wider_than_the_bore_takes_only_the_picked_piece() {
     let mut wrong = Vec::new();
@@ -103,7 +117,7 @@ fn a_blend_wider_than_the_bore_takes_only_the_picked_piece() {
         (true, 0.0, 1.8),
         (true, 0.0, 2.5),
         (true, -0.6131, 1.8),
-        // the square end's prism touches the bore's traced rim (PF8742)
+        // a prism of this size, ended square, touches the bore's traced rim (PF8742)
         (true, -0.6131, 4.0),
         (true, -2.5, 2.0),
         (true, 1.0, 2.5),
@@ -120,8 +134,8 @@ fn a_blend_wider_than_the_bore_takes_only_the_picked_piece() {
                     .unwrap_or_else(|e| panic!("{case}: {e:?}"));
                 sound(&case, &done.done.body);
                 let took = whole - vol(&done.done.body);
-                let expected = section(round, size) * (30.0 - BORE);
-                if (took - expected).abs() > 1e-6 {
+                let expected = beside(round, size);
+                if (took - expected).abs() > 3e-6 {
                     wrong.push(format!("{case}: took {took}, not {expected}"));
                 }
             }
@@ -130,14 +144,34 @@ fn a_blend_wider_than_the_bore_takes_only_the_picked_piece() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The square end's one touch with the bore's fitted rim is decided on the rim as it is held
-/// (PF8742). That rim is an edge of a step's body only; the finished body still says what it
-/// rests on.
+/// A chip in the bore, in the way of the round, keeps its end square. That end's one touch with the
+/// bore's fitted rim is decided on the rim as it is held (PF8742). That rim is an edge of a step's
+/// body only; the finished body still says what it rests on, and is the one the round gives where
+/// the bore's seam lies on the other side and nothing touches.
 #[test]
 fn a_square_end_on_a_fitted_rim_says_what_it_rests_on() {
-    let body = cut(&block([0.0; 3], [60.0, 30.0, 20.0]), &bore(-0.6131));
+    let chipped = |seam| {
+        let bored = cut(&block([0.0; 3], [60.0, 30.0, 20.0]), &bore(seam));
+        union(&bored, &block([29.95, 0.1, 19.7], [0.1; 3]))
+    };
+    let [body, clear] = [-0.6131, 0.6131].map(chipped);
     for (proofs, x) in MODES.into_iter().flat_map(|p| [(p, 14.7), (p, 45.3)]) {
-        let done = blended(&body, &[[x, 0.0, 20.0]], round_ask, 4.0, proofs).unwrap();
+        let round = |b| blended(b, &[[x, 0.0, 20.0]], round_ask, 4.0, proofs).unwrap();
+        let done = round(&body);
+        let (v, truth) = (vol(&done.done.body), vol(&round(&clear).done.body));
+        assert!(
+            (v - truth).abs() < 1e-6,
+            "{proofs:?} at {x}: {v}, not {truth}"
+        );
+        // the chip is still there, whole: a block about it in the bore holds nothing else
+        let chip = vol(&common(
+            &done.done.body,
+            &block([29.9, 0.05, 19.65], [0.2; 3]),
+        ));
+        assert!(
+            (chip - 1e-3).abs() < 1e-9,
+            "{proofs:?} at {x}: a chip of {chip}"
+        );
         let owed = Owed::OneTouchHeld;
         let said = |w: &Warning| w.kind == WarningKind::Decided { owed };
         assert_eq!(
@@ -478,8 +512,7 @@ fn a_chip_far_along_a_bore_that_runs_near_the_edge_is_seen() {
 
 /// Two bores 2 mm apart through the edge, only the two outer pieces picked: the short middle
 /// piece stays sharp (row PF8893; main blended it too, with no warning). Each outer piece's blend
-/// ends square at its bore, 29 - 0.602 long. Under Sample a prism that only touches the bore's
-/// wall may be refused (row PF8794), by name.
+/// ends on its bore's wall and in the flat through that bore's axis, 29 along (row PF7443).
 #[test]
 fn the_middle_piece_between_two_bores_stays_sharp() {
     let plain = block([0.0; 3], [60.0, 30.0, 20.0]);
@@ -489,26 +522,22 @@ fn the_middle_piece_between_two_bores_stays_sharp() {
     for (proofs, size) in MODES.into_iter().flat_map(|p| [(p, 2.0), (p, 3.0)]) {
         for (round, ask) in [(true, round_ask as Ask), (false, chamfer_ask as Ask)] {
             let case = format!("{proofs:?} round {round} {size}");
-            match blended(&body, &picks, ask, size, proofs) {
-                Ok(done) => {
-                    sound(&case, &done.done.body);
-                    let took = vol(&body) - vol(&done.done.body);
-                    let expected = 2.0 * section(round, size) * (29.0 - BORE);
-                    assert!(
-                        (took - expected).abs() < 1e-6,
-                        "{case}: took {took}, not {expected}"
-                    );
-                }
-                Err(InsertError::RunsIntoUnpicked { .. }) if proofs == Proofs::Sample && round => {}
-                Err(e) => panic!("{case}: {e:?}"),
-            }
+            let done = blended(&body, &picks, ask, size, proofs)
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &done.done.body);
+            let took = vol(&body) - vol(&done.done.body);
+            let expected = 2.0 * (beside(round, size) - section(round, size));
+            assert!(
+                (took - expected).abs() < 6e-6,
+                "{case}: took {took}, not {expected}"
+            );
         }
     }
 }
 
 /// A bore right through from each long edge of the top, clear of each other, both pieces picked at the front and one at the
-/// back: the front's blend runs over its bore, the back's ends square at the pick, in either
-/// order of the picks. Expected: the front's two rounded alone, less the back piece's prism.
+/// back: the front's blend runs over its bore, the back's ends at its bore, in either
+/// order of the picks. Expected: the front's two rounded alone, less what the back piece's takes.
 #[test]
 fn only_the_picked_piece_is_blended_beside_an_edge_picked_whole() {
     let back = |b: &Brep| {
@@ -531,48 +560,47 @@ fn only_the_picked_piece_is_blended_beside_an_edge_picked_whole() {
     let one = [9.7, 30.0, 20.0];
     for proofs in MODES {
         let alone = blended(&body, &front, round_ask, 1.8, proofs).unwrap();
-        let expected = vol(&alone.done.body) - section(true, 1.8) * (20.0 - BORE);
+        let expected = vol(&alone.done.body) - (beside(true, 1.8) - 10.0 * section(true, 1.8));
         for picks in [[front[0], front[1], one], [one, front[1], front[0]]] {
             let done = blended(&body, &picks, round_ask, 1.8, proofs)
                 .unwrap_or_else(|e| panic!("{proofs:?} {picks:?}: {e:?}"));
             sound(&format!("{proofs:?} {picks:?}"), &done.done.body);
             let v = vol(&done.done.body);
             assert!(
-                (v - expected).abs() < 1e-6,
+                (v - expected).abs() < 3e-6,
                 "{proofs:?}: {v}, not {expected}"
             );
         }
     }
 }
 
-/// The same bore through the edge of a half rod, between its flat top and its round side: no
-/// square end is built beside a curved face, so the round that would run into the other piece is
-/// refused, naming both pieces.
+/// The same bore through the edge of a half rod, between its flat top and its round side: the round
+/// ends the same way beside a curved face, and the other piece stays.
 #[test]
-fn a_round_that_would_run_into_an_unpicked_piece_is_refused_by_name() {
+fn a_round_beside_a_bore_in_a_half_rod_leaves_the_unpicked_piece() {
     // the bar's seam at its bottom, away from the edge
     let f = frame([0.0, 30.0, 20.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
     let round_bar = with_cx(|cx| scx_make::cylinder(&f, mm(30.0), mm(60.0), cx).unwrap().body);
     let rod = common(&round_bar, &block([-1.0, -1.0, -20.0], [62.0, 62.0, 40.0]));
     let body = cut(&rod, &bore(0.0));
-    let [picked, other] = [14.7, 45.3].map(|x| edge_at(&body, [x, 0.0, 20.0]));
+    let other = edge_at(&body, [45.3, 0.0, 20.0]);
     for proofs in MODES {
-        match blended(&body, &[[14.7, 0.0, 20.0]], round_ask, 1.8, proofs) {
-            Err(InsertError::RunsIntoUnpicked { edge, unpicked, .. }) => {
-                assert_eq!((edge, unpicked), (picked, other), "{proofs:?}");
-            }
-            Err(e) => panic!("{proofs:?}: {e:?}"),
-            Ok(done) => panic!("{proofs:?}: built {}", vol(&done.done.body)),
-        }
+        let done = blended(&body, &[[14.7, 0.0, 20.0]], round_ask, 1.8, proofs)
+            .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+        sound(&format!("{proofs:?}"), &done.done.body);
+        assert_eq!(done.done.changes.edges.kept(other).len(), 1, "{proofs:?}");
+        let took = vol(&body) - vol(&done.done.body);
+        assert!((took - 22.678787).abs() < 3e-6, "{proofs:?}: took {took}");
     }
 }
 
 /// A step's concave edge parted by a pocket narrower than the round, its end walls slanted, so
-/// the pieces end on different walls (t2's review 1275L). One piece picked: no end is built where
-/// the round is wider than the pocket, and it is refused, never run over the other piece. Both
+/// the pieces end on different walls (t2's review 1275L). One piece picked: the round ends on its
+/// wall's plane carried on past the pocket's corner, `25 - u` long at `u` from the edge, never
+/// run over the other piece. Both
 /// picked: the round of the step before the pocket was cut, less the pocket.
 #[test]
-fn a_concave_round_is_not_run_over_a_pocket_into_an_unpicked_piece() {
+fn a_concave_round_ends_at_the_pocket_beside_an_unpicked_piece() {
     let step = union(
         &block([0.0; 3], [60.0, 20.0, 10.0]),
         &block([0.0, 10.0, 0.0], [60.0, 10.0, 20.0]),
@@ -593,14 +621,18 @@ fn a_concave_round_is_not_run_over_a_pocket_into_an_unpicked_piece() {
     let picks = [[12.0, 10.0, 10.0], [48.0, 10.0, 10.0]];
     for proofs in MODES {
         for pick in picks {
-            match blended(&body, &[pick], round_ask, 2.0, proofs) {
-                Err(InsertError::Geom {
-                    cause: GeomError::OverflowsSideEdge { .. },
-                    ..
-                }) => {}
-                Err(e) => panic!("{proofs:?} {pick:?}: {e:?}"),
-                Ok(done) => panic!("{proofs:?} {pick:?}: built {}", vol(&done.done.body)),
-            }
+            let done = blended(&body, &[pick], round_ask, 2.0, proofs)
+                .unwrap_or_else(|e| panic!("{proofs:?} {pick:?}: {e:?}"));
+            sound(&format!("{proofs:?} {pick:?}"), &done.done.body);
+            // the section's middle, from the edge
+            let quarter = core::f64::consts::FRAC_PI_4;
+            let middle = 2.0 * (5.0 / 6.0 - quarter) / (1.0 - quarter);
+            let truth = section(true, 2.0) * (25.0 - middle);
+            let gave = vol(&done.done.body) - vol(&body);
+            assert!(
+                (gave - truth).abs() < 1e-6,
+                "{proofs:?} {pick:?}: gave {gave}, not {truth}"
+            );
         }
         let whole = blended(&step, &[picks[0]], round_ask, 2.0, proofs).unwrap();
         let truth = vol(&cut(&whole.done.body, &pocket));

@@ -28,11 +28,18 @@ impl Chain {
     /// The end faces crossed from rail 1's end to rail 0's. The face and edge a refusal names
     /// stay.
     fn other_way(&self) -> Self {
-        let Self { faces, edges, head } = self;
+        let Self {
+            faces,
+            edges,
+            head,
+            feet,
+        } = self;
         Self {
             faces: faces.iter().rev().copied().collect(),
             edges: edges.iter().rev().copied().collect(),
             head: *head,
+            // one of each edge
+            feet: feet.map(swap),
         }
     }
 }

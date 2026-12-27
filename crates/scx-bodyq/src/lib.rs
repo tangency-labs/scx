@@ -210,6 +210,7 @@ mod walls;
 
 pub use across_opening::{
     EdgeOpenings, EndOpening, NoOpenEnds, NotAcross, OpeningWall, PastEnd, edges_across_openings,
+    edges_across_openings_as_stored,
 };
 pub use betti::{Betti, betti};
 pub use boundary_ends::{cylinder_generator_meets_faces, face_boundary_ends};
@@ -246,7 +247,7 @@ pub use cylinder_wall::{
     line_along_axis, wall_frame,
 };
 pub use edge_beside::{EdgeBeside, edge_beside};
-pub use edge_chain::{ChainAngles, EdgeChain, curve_chain, tangent_edge_chain};
+pub use edge_chain::{ChainAngles, ChainWalk, EdgeChain, curve_chain, tangent_edge_chain};
 pub use edge_contacts::{
     ContactKind, EdgeContact, EdgeOnFace, FacePlane, FlushArcs, FlushEdges, OpenStretch, RunArc,
     SideArc, SideEdge, contacts, edges_on_faces, flush_arcs, flush_edges, open_stretches,

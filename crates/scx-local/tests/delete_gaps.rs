@@ -11,12 +11,12 @@ use crate::common;
 use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
-use common::{class, doc, mm, with_cx};
+use common::{and_mirrored, class, doc, mm, with_cx};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Done;
 use scx_brep::{Brep, FaceId};
 use scx_check::Class;
-use scx_local::{Deleted, LocalError, delete_faces};
+use scx_local::{DeleteRefusal, Deleted, LocalError, LocalRefusal, delete_faces};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
@@ -25,6 +25,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 
 fn vol(b: &Brep) -> f64 {
     volume(
@@ -225,7 +226,78 @@ fn a_frustum_ring_groove_deleted_gives_the_frustum() {
     ]));
     let g = faces_in(&b, [-4.8, -4.8, 8.0], [4.8, 4.8, 12.0]);
     assert_eq!(g.len(), 3);
-    healed(&b, &g, PI * 20.0 / 3.0 * (36.0 + 18.0 + 9.0));
+    for b in and_mirrored(&b) {
+        healed(&b, &g, PI * 20.0 / 3.0 * (36.0 + 18.0 + 9.0));
+    }
+}
+
+/// The frustum of radius `6 - 0.15 z` over `0 <= z <= 20` made of two, `z <= 8` and `z >= 12`, on
+/// a neck: the upper one drawn from its foot up or from its top down. Its cone is the lower one's
+/// either way, and in a mirror, so the neck taken away leaves the one frustum.
+#[test]
+fn a_neck_between_two_frustums_of_one_cone_deleted_gives_the_frustum() {
+    let frustum = |z: f64, up: f64, r: [f64; 2]| {
+        let at = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z * up, Vec3::X).unwrap();
+        with_cx(|cx| scx_make::cone(&at, r.map(mm), mm(8.0), cx))
+            .unwrap()
+            .body
+    };
+    let join = |a: &Brep, b: &Brep| {
+        with_cx(|cx| boolean(a, b, BooleanOp::Union, cx))
+            .unwrap()
+            .body
+    };
+    for upper in [
+        frustum(12.0, 1.0, [4.2, 3.0]),
+        frustum(20.0, -1.0, [3.0, 4.2]),
+    ] {
+        let lower = frustum(0.0, 1.0, [6.0, 4.8]);
+        let b = join(
+            &join(&lower, &upper),
+            &cylinder_at([0.0, 0.0, 4.0], 1.5, 12.0),
+        );
+        let g = faces_in(&b, [-4.8, -4.8, 8.0], [4.8, 4.8, 12.0]);
+        assert_eq!(g.len(), 3);
+        for b in and_mirrored(&b) {
+            healed(&b, &g, PI * 20.0 / 3.0 * (36.0 + 18.0 + 9.0));
+        }
+    }
+}
+
+/// A block with two windows through it, so three arms on one post; the middle arm has a hole of
+/// radius 3.5, and a tapered rod (radius 4 at `z = 30`, 2 at `z = -10`) runs from the top arm down
+/// its middle, clear of its wall, into the bottom arm. The hole can't be filled, the rod stands in
+/// it: refused naming the rod, and in a mirror too (its radius read the wrong way along its axis,
+/// the rod seemed wider than the hole, and the arm was filled through it).
+#[test]
+fn a_hole_with_a_tapered_rod_through_it_is_not_filled_in_a_mirror_either() {
+    let block = block_at([-10.0, -10.0, -14.0], [34.0, 20.0, 48.0]);
+    let block = minus(&block, &block_at([-11.0, -11.0, 10.0], [29.0, 22.0, 18.0]));
+    let block = minus(&block, &block_at([-11.0, -11.0, -8.0], [29.0, 22.0, 8.0]));
+    let block = minus(&block, &cylinder_at([0.0, 0.0, -4.0], 3.5, 18.0));
+    let down = Frame::new(Point3::new(0.0, 0.0, 30.0), -Vec3::Z, Vec3::X).unwrap();
+    let rod = with_cx(|cx| scx_make::cone(&down, [mm(4.0), mm(2.0)], mm(40.0), cx))
+        .unwrap()
+        .body;
+    let b = with_cx(|cx| boolean(&block, &rod, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let on = |want: fn(&Surface) -> bool| {
+        let mut faces = b.faces().filter(|f| want(f.surface()));
+        let one = faces.next().unwrap().id();
+        assert!(faces.next().is_none());
+        one
+    };
+    let hole = on(|s| matches!(s, Surface::Cylinder(_)));
+    let rod = on(|s| matches!(s, Surface::Cone(_)));
+    for b in and_mirrored(&b) {
+        assert_eq!(
+            delete(&b, &[hole]).unwrap_err(),
+            LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::PatchIntersectsFace {
+                face: rod
+            }))
+        );
+    }
 }
 
 #[test]
@@ -291,7 +363,7 @@ fn two_flats_deleted_give_the_shaft() {
 /// The faces on a torus: the rounds of a turned profile.
 fn tori(b: &Brep) -> Vec<FaceId> {
     b.faces()
-        .filter(|f| matches!(f.surface(), scx_surface::Surface::Torus(_)))
+        .filter(|f| matches!(f.surface(), Surface::Torus(_)))
         .map(scx_brep::Face::id)
         .collect()
 }
@@ -726,7 +798,7 @@ fn a_chamfer_on_a_shaft_flat_deleted_gives_the_flatted_shaft() {
         let g: Vec<FaceId> = b
             .faces()
             .filter(|f| {
-                matches!(f.surface(), scx_surface::Surface::Plane(p)
+                matches!(f.surface(), Surface::Plane(p)
                     if (p.frame().z().dot(Vec3::new(s, 0.0, s)).abs() - 1.0).abs() < 1e-9)
             })
             .map(scx_brep::Face::id)
@@ -751,7 +823,6 @@ fn with_nurbs_side(b: &Brep, h: f64, turn_in_v: bool) -> Brep {
 /// from the cylinder's own).
 fn with_nurbs_side_from(b: &Brep, h: f64, turn_in_v: bool, u0: f64) -> Brep {
     use scx_num::extent2d::Extent2d;
-    use scx_surface::Surface;
     let f = b
         .faces()
         .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
@@ -795,7 +866,7 @@ fn an_open_keyway_in_a_nurbs_shaft_deleted_gives_the_shaft() {
     assert!(
         done.body
             .faces()
-            .any(|f| matches!(f.surface(), scx_surface::Surface::Nurbs(_)))
+            .any(|f| matches!(f.surface(), Surface::Nurbs(_)))
     );
 }
 
@@ -897,7 +968,7 @@ fn an_open_keyway_in_a_barrel_deleted_gives_the_barrel() {
     assert!(
         whole
             .faces()
-            .any(|f| matches!(f.surface(), scx_surface::Surface::Procedural(_)))
+            .any(|f| matches!(f.surface(), Surface::Procedural(_)))
     );
     let b = minus(&whole, &block_at([-1.0, -10.0, 8.0], [2.0, 7.0, 20.0]));
     let g = faces_in(&b, [-1.0, -5.0, 8.0], [1.0, -3.0, 20.0]);
@@ -1050,11 +1121,11 @@ fn two_flats_at_different_angles_on_one_cylinder_are_refused() {
     let flatted = flatted_shaft(10.0, 8.0);
     let side: Vec<FaceId> = flatted
         .faces()
-        .filter(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
         .map(scx_brep::Face::id)
         .collect();
     assert_eq!(side.len(), 1, "{side:?}");
-    let plane = scx_surface::Surface::Plane(scx_surface::Plane::new(frame_at([0.0, 0.0, 20.0])));
+    let plane = Surface::Plane(scx_surface::Plane::new(frame_at([0.0, 0.0, 20.0])));
     let split = with_cx(|cx| {
         scx_boolean::split_faces(&flatted, &side, &[scx_boolean::Tool::Surface(&plane)], cx)
     })
@@ -1063,22 +1134,28 @@ fn two_flats_at_different_angles_on_one_cylinder_are_refused() {
     let both = minus(&split, &block_at([6.0, -11.0, 20.0], [7.0, 22.0, 21.0]));
     let halves = both
         .faces()
-        .filter(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
         .count();
     assert_eq!(halves, 2, "one face for each half of the shaft");
     let flats: Vec<FaceId> = both
         .faces()
         .filter(|f| match f.surface() {
-            scx_surface::Surface::Plane(p) => p.frame().z().x.abs() > 0.5,
+            Surface::Plane(p) => p.frame().z().x.abs() > 0.5,
             _ => false,
         })
         .map(scx_brep::Face::id)
         .collect();
     assert_eq!(flats.len(), 2, "{flats:?}");
     // scx names the vertex where the two halves' closings meet (a junction it does not build).
-    let err = delete(&both, &flats).expect_err("refused");
-    assert!(
-        matches!(err, LocalError::Unsupported(_)) && format!("{err:?}").contains("Junction"),
-        "{err:?}"
-    );
+    // The deeper flat alone is refused there too: the upper half closed round takes the whole
+    // circle at `z = 20`, so the step's arcs on it have nothing to be cut back to.
+    let deeper = faces_in(&both, [6.0, -8.0, 20.0], [6.0, 8.0, 40.0]);
+    assert_eq!(deeper.len(), 1);
+    for gone in [flats, deeper] {
+        let err = delete(&both, &gone).expect_err("refused");
+        assert!(
+            matches!(err, LocalError::Unsupported(_)) && format!("{err:?}").contains("Junction"),
+            "{err:?}"
+        );
+    }
 }

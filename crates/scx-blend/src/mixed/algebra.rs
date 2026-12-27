@@ -32,7 +32,7 @@
 //! |------------------------------|---------------------------------------|
 //! | [`V4`], [`Bez`], [`Crv`], [`Srf`] | `SmMxV4`, `SmMxBez`, `SmMxCrv`, `SmMxSrf` |
 //! | [`add`], [`sub`], [`mul`], [`lerp`], [`point`], [`dir`], [`project`] | `sm_MxAdd`, `sm_MxSub`, `sm_MxMul`, `sm_MxLerp`, `sm_MxPoint`, `sm_MxDir`, `sm_MxProject` |
-//! | `choose` (private)           | `sm_MxChoose`                         |
+//! | [`binomial`] (`scx-algo`'s)  | `sm_MxChoose`                         |
 //! | `bez_eval`, `bez_split`, `bez_elevate`, `bez_deriv`, `bez_times` (private) | `sm_MxBezEval`, `sm_MxBezSplit`, `sm_MxBezElevate`, `sm_MxBezDeriv`, `sm_MxBezTimes` |
 //! | [`eval`], [`elevate`], [`refine`], `union` (private), [`common`], [`sum`], [`times`], [`deriv`], [`map`] | `sm_MxEval`, `sm_MxElevate`, `sm_MxRefine`, `sm_MxUnion`, `sm_MxCommon`, `sm_MxSum`, `sm_MxTimes`, `sm_MxDeriv`, `sm_MxMap` |
 //! | `hermite` (private), [`constant`], [`unit_weights`], [`c1`] | `sm_MxHermite`, `sm_MxConst`, `sm_MxUnitWeights`, `sm_MxC1` |
@@ -47,6 +47,7 @@
 //! the caller's sides instead of a pointer. `sm_MxRoots` recurses at most 61 deep (its own
 //! `depth > 60` stop, as the fork).
 
+use scx_algo::bernstein::{MAX_WIDE_DEGREE, binomial};
 use scx_num::expansion::Expansion;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -263,15 +264,6 @@ pub fn project(a: V4) -> Point3 {
     Point3::new(a[0] / a[3], a[1] / a[3], a[2] / a[3])
 }
 
-/// `sm_MxChoose`.
-fn choose(n: usize, k: usize) -> f64 {
-    let mut d = 1.0;
-    for i in 1..=k {
-        d = d * (n - k + i) as f64 / i as f64;
-    }
-    d
-}
-
 /// `sm_MxBezEval`.
 fn bez_eval(b: &[V4], t: f64) -> Result<V4> {
     let mut c = b.to_vec();
@@ -341,21 +333,26 @@ fn bez_deriv(b: &[V4], len: f64) -> Result<Bez> {
     Ok(d)
 }
 
-/// `sm_MxBezTimes`: the product of a scalar Bezier (its first coordinates) and a Bezier.
+/// `sm_MxBezTimes`: the product of a scalar Bezier (its first coordinates) and a Bezier;
+/// [`MixedStep::Table`] past degree `2 * MAX_WIDE_DEGREE`, where [`binomial`] is zero and the
+/// product would divide by it (no caller is near it).
 fn bez_times(s: &[V4], p: &[V4]) -> Result<Bez> {
     let m = s.len().checked_sub(1).ok_or_else(out_of_table)?;
     let n = p.len().checked_sub(1).ok_or_else(out_of_table)?;
+    if m + n > 2 * MAX_WIDE_DEGREE {
+        return Err(out_of_table());
+    }
     let mut r = vec![V4::default(); m + n + 1];
     for i in 0..=m {
         for j in 0..=n {
-            let term = mul(*g(p, j)?, g(s, i)?[0] * choose(m, i) * choose(n, j));
+            let term = mul(*g(p, j)?, g(s, i)?[0] * binomial(m, i) * binomial(n, j));
             let slot = gm(&mut r, i + j)?;
             *slot = add(*slot, term);
         }
     }
     for k in 0..=m + n {
         let slot = gm(&mut r, k)?;
-        *slot = mul(*slot, 1.0 / choose(m + n, k));
+        *slot = mul(*slot, 1.0 / binomial(m + n, k));
     }
     Ok(r)
 }
@@ -794,7 +791,7 @@ pub fn compose(srf: &Srf, pc: &Crv) -> Result<Crv> {
         for a in 0..=srf.du {
             let mut t = bez_times(&power(&xs, a)?, &power(&xw, srf.du - a)?)?;
             for c in &mut t {
-                *c = mul(*c, choose(srf.du, a));
+                *c = mul(*c, binomial(srf.du, a));
             }
             bu.push(t);
         }
@@ -802,7 +799,7 @@ pub fn compose(srf: &Srf, pc: &Crv) -> Result<Crv> {
         for b in 0..=srf.dv {
             let mut t = bez_times(&power(&ys, b)?, &power(&yw, srf.dv - b)?)?;
             for c in &mut t {
-                *c = mul(*c, choose(srf.dv, b));
+                *c = mul(*c, binomial(srf.dv, b));
             }
             bv.push(t);
         }

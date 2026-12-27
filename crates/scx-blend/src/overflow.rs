@@ -73,6 +73,7 @@ use scx_surface::blend::{Blend, ExactRound, Section, Size, Support};
 use scx_surface::{Closed, Plane, Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
+use crate::flat::Halt;
 use crate::{
     BlendAsk, BlendFace, CornerKind, EndKind, FaceEnd, FaceRail, GeomError, InsertError, JoinKind,
     Leave, Overflow, Plan, PlanError, Rib,
@@ -1305,25 +1306,43 @@ fn open_cut(draft: &mut Draft, r: &Roll, cleared: &mut Cleared) -> Result<EdgeId
 /// Whether `leave` of the chain's run `run` is at a smooth vertex's cap ([`EndKind::AtSmooth`],
 /// row `BL10`) or a set-back join of unequal rounds (row `BL14e`), and past it: its window
 /// starts at or beyond the vertex's spine parameter.
-pub(crate) fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave: &Leave) -> bool {
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn past_cap(
+    body: &Brep,
+    plan: &Plan,
+    (chain, run, leave): (usize, usize, &Leave),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let Some((v, edge, _)) = run_end(body, plan, chain, run, leave) else {
+        return Ok(false);
+    };
+    let ends = matches!(
+        plan.corner(v).map(crate::Corner::kind),
+        Some(CornerKind::End(EndKind::OnEndFace))
+    );
+    let cap = if ends {
+        crate::free_cap::free_cap(body, plan, (v, edge), budget, stop)?.unwrap_or(None)
+    } else {
+        None
+    };
     // a free cap's chained spoke (row PF4356): the rail ends on the edge the spoke runs on
     // along, where it leaves its support onto the face the cap is built into, so a leave on
     // that edge whose window reaches the end is the cap's
-    let chained = |v: VertexId, edge: EdgeId| {
-        matches!(
-            plan.corner(v).map(crate::Corner::kind),
-            Some(CornerKind::End(EndKind::OnEndFace))
-        ) && matches!(
-            crate::free_cap::free_cap(body, plan, v, edge),
-            Ok(Some(cap)) if cap.spokes.get(leave.rail).is_some_and(|s| {
+    let chained = |_, _| {
+        cap.as_ref()
+            .and_then(|cap| cap.spokes.get(leave.rail))
+            .is_some_and(|s| {
                 matches!(s.kind, crate::corner::SpokeKind::Chain { on, .. } if on == leave.edge)
             })
-        )
     };
     if reaches_end(body, plan, chain, run, leave, chained) {
-        return true;
+        return Ok(true);
     }
-    past(body, plan, chain, run, leave, |v, edge| {
+    Ok(past(body, plan, chain, run, leave, |v, _| {
         // a join of unequal rounds is set back from the vertex (row `BL14e`): past it the
         // round is cut away, as at a cap
         match plan.corner(v).map(crate::Corner::kind) {
@@ -1335,14 +1354,14 @@ pub(crate) fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave
             ) => true,
             // a crowded end's free cap (rows BL14i, BL38a)
             Some(CornerKind::End(EndKind::OnEndFace)) => {
-                matches!(crate::free_cap::free_cap(body, plan, v, edge), Ok(Some(_)))
+                cap.is_some()
                     // the rail on the support that runs on, clipped by the one curved end
                     // face's surface (row PF6777): that rail's leave alone
                     || clipped(plan, chain, run, leave, v)
             }
             _ => false,
         }
-    })
+    }))
 }
 
 /// Whether `leave` of the chain's run `run`, at the end `v`, is the running rail's that the
@@ -1482,7 +1501,8 @@ pub fn plan_overflow(
         match *o {
             Overflow::Unsettled { .. } => {}
             // a rail leaving past a smooth vertex's cap is cut off by the cap (row BL10)
-            Overflow::Leaves { chain, run, leave } if past_cap(body, plan, chain, run, &leave) => {}
+            Overflow::Leaves { chain, run, leave }
+                if past_cap(body, plan, (chain, run, &leave), budget, stop)? => {}
             // a rail leaving past a concave N x N corner is cut off by its face (row PT67h)
             Overflow::Leaves { chain, run, leave }
                 if past_nxn(body, plan, asks, chain, run, &leave) => {}
@@ -1557,7 +1577,7 @@ pub fn plan_overflow(
             // are re-ended at the rail's vertex
             let mut trims = Vec::new();
             for x in at.edges_at(b.w0).map_err(refuse)? {
-                if x != b.far && Some(x) != b.seam && at.faces_of(x).contains(&b.onto) {
+                if x != b.far && Some(x) != b.seam && at.body.edge_faces(x).contains(&b.onto) {
                     trims.push(x);
                 }
             }
@@ -1780,12 +1800,6 @@ impl At<'_> {
         out
     }
 
-    fn faces_of(&self, e: EdgeId) -> Vec<FaceId> {
-        self.body
-            .edge(e)
-            .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
-    }
-
     /// `v`'s edges, refused unless three.
     fn three(&self, v: VertexId) -> Result<Vec<EdgeId>, RollWhy> {
         let mut es: Vec<EdgeId> = self
@@ -1849,7 +1863,7 @@ impl At<'_> {
             }
         };
         let far_ends = why!(self.ends(far));
-        let onto = self.faces_of(far).into_iter().find(|f| *f != off);
+        let onto = self.body.edge_faces(far).into_iter().find(|f| *f != off);
         let Some(onto) = onto else {
             return Ok(Err(RollWhy::NotStrip { face: off }));
         };
@@ -1903,7 +1917,7 @@ impl At<'_> {
         let mut turned = [false; 2];
         for (k, (v, (s, w))) in [(v0, (s0, w0)), (v1, (s1, w1))].into_iter().enumerate() {
             let c = self.plan.corner(v);
-            let next = self.faces_of(s).into_iter().find(|f| *f != off);
+            let next = self.body.edge_faces(s).into_iter().find(|f| *f != off);
             let Some(next) = next else {
                 return Ok(Err(RollWhy::NotStrip { face: off }));
             };
@@ -1911,7 +1925,7 @@ impl At<'_> {
             // the open cut's ([`At::open_end`] checked the corner)
             if open.get(k).copied().flatten().is_some() {
                 let tk = c.and_then(|c| c.others().iter().copied().find(|x| *x != s));
-                let Some(tk) = tk.filter(|x| self.faces_of(*x).contains(&next)) else {
+                let Some(tk) = tk.filter(|x| self.body.edge_faces(*x).contains(&next)) else {
                     return Ok(Err(RollWhy::Crowded { vertex: v }));
                 };
                 if let (Some(ts), Some(gs)) = (t.get_mut(k), g.get_mut(k)) {
@@ -1937,7 +1951,7 @@ impl At<'_> {
                 let (4, Some(_), [uk]) = (at_w.len(), next_far, rest.as_slice()) else {
                     return Ok(Err(RollWhy::Crowded { vertex: w }));
                 };
-                if !self.faces_of(*uk).contains(&onto) {
+                if !self.body.edge_faces(*uk).contains(&onto) {
                     return Ok(Err(RollWhy::NotStrip { face: off }));
                 }
                 (*uk, None, None)
@@ -1985,7 +1999,8 @@ impl At<'_> {
             }
             for x in other.chain().links().iter().flat_map(|l| l.pieces().iter()) {
                 let touches = self
-                    .faces_of(x)
+                    .body
+                    .edge_faces(x)
                     .iter()
                     .any(|f| faces.contains(f) || ends.contains(&Some(*f)))
                     || self.ends(x).unwrap_or(own).iter().any(|v| ws.contains(v));
@@ -2011,7 +2026,8 @@ impl At<'_> {
         let crowded = RollWhy::Crowded { vertex: v };
         let c = self.plan.corner(v).ok_or(crowded)?;
         let g = self
-            .faces_of(s)
+            .body
+            .edge_faces(s)
             .into_iter()
             .find(|f| *f != self.off)
             .ok_or(not)?;
@@ -2042,7 +2058,7 @@ impl At<'_> {
         .filter(|b| b.side == s && b.far == w);
         let turned = back.is_some();
         let u = if let Some(b) = back {
-            let own_seam = |x: EdgeId| self.faces_of(x).iter().all(|f| *f == onto);
+            let own_seam = |x: EdgeId| self.body.edge_faces(x).iter().all(|f| *f == onto);
             if self.edges_at(w)?.iter().filter(|&&x| !own_seam(x)).count() != 3 {
                 return Err(RollWhy::Crowded { vertex: w });
             }
@@ -2050,7 +2066,7 @@ impl At<'_> {
         } else {
             self.at(&self.three(w)?, &[s, far], w)?
         };
-        if ![t, u].iter().all(|x| self.faces_of(*x).contains(&g)) {
+        if ![t, u].iter().all(|x| self.body.edge_faces(*x).contains(&g)) {
             return Err(not);
         }
         Ok(StripEnd {
@@ -2104,7 +2120,8 @@ impl At<'_> {
         let off = self.off;
         let not = RollWhy::NotStrip { face: off };
         let g = self
-            .faces_of(s)
+            .body
+            .edge_faces(s)
             .into_iter()
             .find(|f| *f != off)
             .ok_or(not)?;
@@ -2202,7 +2219,7 @@ impl At<'_> {
             _ => return false,
         };
         matches!(c.kind(), CornerKind::Join(_))
-            && self.faces_of(next).contains(&self.off)
+            && self.body.edge_faces(next).contains(&self.off)
             && !self
                 .plan
                 .rolled_over()
@@ -2522,13 +2539,13 @@ impl At<'_> {
         let (o, a): (Point3, Vec3) = (fr.origin(), fr.z().into());
         let not_band = RollWhy::NotStrip { face: off };
         // another chain changing these faces comes first or after: not settled
-        let on_face = self.faces_of(e).into_iter().find(|f| *f != off);
+        let on_face = self.body.edge_faces(e).into_iter().find(|f| *f != off);
         for (k, other) in self.plan.chains().iter().enumerate() {
             if k == self.chain {
                 continue;
             }
             for link in other.chain().links() {
-                let fs = self.faces_of(link.lead());
+                let fs = self.body.edge_faces(link.lead());
                 if fs
                     .iter()
                     .any(|f| *f == off || *f == onto || Some(*f) == on_face)
@@ -2888,7 +2905,8 @@ impl At<'_> {
             return Err(not_band);
         }
         let onto = self
-            .faces_of(far)
+            .body
+            .edge_faces(far)
             .into_iter()
             .find(|f| *f != off)
             .ok_or(not_band)?;

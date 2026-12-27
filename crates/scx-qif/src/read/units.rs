@@ -20,6 +20,7 @@
 //! `mil` is in [`LENGTHS`] alone, the thousandth of an inch. The angular mil has several sizes, so
 //! an angle in a unit of that name is not read, with a conversion or without.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use super::error::Malformed;
@@ -102,6 +103,11 @@ pub(crate) struct Factor {
 }
 
 impl Factor {
+    /// Whether this and `other` are the same unit for certain.
+    pub fn is(self, other: Self) -> bool {
+        self.same && other.same
+    }
+
     /// A factor the caller gives, which is what it is.
     fn given(by: f64) -> Self {
         Self {
@@ -136,6 +142,15 @@ enum Size {
     Of(Factor),
     /// The document does not say, or says two.
     Unsaid,
+}
+
+impl Size {
+    fn by(&self) -> Option<Factor> {
+        match self {
+            Self::Of(factor) => Some(*factor),
+            Self::Unsaid => None,
+        }
+    }
 }
 
 /// The units stated for one quantity.
@@ -194,6 +209,30 @@ impl Units {
         Ok(out)
     }
 
+    /// The factor for a length of the geometry that names the unit `name`, or none; `None`
+    /// where the document does not state it.
+    pub fn length(&self, name: Option<&str>) -> Option<Factor> {
+        match name {
+            Some(name) => self.lengths.named.get(name).and_then(Size::by),
+            None => match self.lengths.primary {
+                Some(size) => size.by(),
+                None => self.assumed.map(|a| Factor::given(a.len)),
+            },
+        }
+    }
+
+    /// The factor for an angle of the geometry that names the unit `name`, or none; `None` where
+    /// the document does not state it.
+    pub fn angle(&self, name: Option<&str>) -> Option<Factor> {
+        match name {
+            Some(name) => self.angles.named.get(name).and_then(Size::by),
+            None => match self.angles.primary {
+                Some(size) => size.by(),
+                None => self.assumed.map(|a| Factor::given(a.ang)),
+            },
+        }
+    }
+
     /// The factor for a PMI value of `quantity` that names the unit `name`, or none; `None`
     /// where the document does not state it.
     pub fn pmi(&self, quantity: Quantity, name: Option<&str>) -> Option<Factor> {
@@ -206,8 +245,7 @@ impl Units {
             None => table.pmi.or(table.primary),
         };
         match stated {
-            Some(Size::Of(factor)) => Some(factor),
-            Some(Size::Unsaid) => None,
+            Some(size) => size.by(),
             None => assumed.map(Factor::given),
         }
     }
@@ -308,6 +346,98 @@ fn decimal(text: &str) -> Option<(String, i64)> {
     Some((all.trim_start_matches('0').to_owned(), last))
 }
 
+/// Two numbers as whole ones of the same power of ten, which is the third; `None` for more
+/// digits than fit.
+fn aligned(a: &str, b: &str) -> Option<(i128, i128, i64)> {
+    let whole = |text: &str| {
+        let (digits, last) = decimal(text)?;
+        let digits = if is_zero(text) { "0" } else { &digits };
+        Some((digits.parse::<i128>().ok()?, last))
+    };
+    let ((a, i), (b, k)) = (whole(a)?, whole(b)?);
+    let last = i.min(k);
+    let up = |x: i128, from: i64| {
+        let more = u32::try_from(from.checked_sub(last)?).ok()?;
+        x.checked_mul(10i128.checked_pow(more)?)
+    };
+    Some((up(a, i)?, up(b, k)?, last))
+}
+
+/// The number `a` less the number `b`, as they are written: rounded once, however many digits
+/// the two have in common. `None` for more digits than fit.
+pub(crate) fn difference(a: &str, b: &str, factor: Factor) -> Option<f64> {
+    let (a, b, last) = aligned(a, b)?;
+    let less: f64 = format!("{}e{last}", a.checked_sub(b)?).parse().ok()?;
+    Some(less * factor.by)
+}
+
+/// How the numbers `a` and `b` compare as they are written, however many digits they have; `None`
+/// for a power of ten that is no number of 64 bits.
+pub(crate) fn order(a: &str, b: &str) -> Option<Ordering> {
+    // Below 0, the power of ten of the first digit, and the digits from there without the zeros
+    // they end with, which compare as they would filled up with those.
+    let parts = |text: &str| {
+        let below = text.starts_with('-');
+        let (digits, last) = decimal(text.trim_start_matches('-'))?;
+        let first = last.checked_add(i64::try_from(digits.len()).ok()?)?;
+        Some((below, first, digits.trim_end_matches('0').to_owned()))
+    };
+    let sign = |text: &str| match (is_zero(text), text.starts_with('-')) {
+        (true, _) => 0,
+        (false, false) => 1,
+        (false, true) => -1,
+    };
+    match sign(a).cmp(&sign(b)) {
+        Ordering::Equal if is_zero(a) => Some(Ordering::Equal),
+        Ordering::Equal => {
+            let ((below, i, x), (_, k, y)) = (parts(a)?, parts(b)?);
+            let size = i.cmp(&k).then_with(|| x.cmp(&y));
+            Some(if below { size.reverse() } else { size })
+        }
+        other => Some(other),
+    }
+}
+
+/// Half a unit of the last digit of the number `text`, in mm or radians: how far the number it
+/// was rounded from can be.
+pub(crate) fn half_unit(text: &str, factor: Factor) -> Option<f64> {
+    let (_, last) = decimal(text)?;
+    let half: f64 = format!("5e{}", last.checked_sub(1)?).parse().ok()?;
+    // Without a bound it would let everything pass.
+    Some(half * factor.by).filter(|x| x.is_finite())
+}
+
+/// The numbers of a direction, whose size says nothing, and half a unit of the finest digit any of
+/// them has; `None` where one is no number, or is not 0 and too small for a double.
+///
+/// Numbers all very large or very small are taken by a power of ten that they have in common: a
+/// double holds fewer digits of the smallest, and the squares of others are 0 or infinite.
+pub(crate) fn of_direction(texts: [&str; 3]) -> Option<([f64; 3], f64)> {
+    let (mut first, mut finest) = (None, i64::MAX);
+    for text in texts {
+        exact(text)?;
+        let (digits, last) = decimal(text.trim_start_matches('-'))?;
+        finest = finest.min(last);
+        if !is_zero(text) {
+            first = first.max(Some(last.checked_add(i64::try_from(digits.len()).ok()?)?));
+        }
+    }
+    let common = first.filter(|p| p.abs() > 100).unwrap_or(0);
+    let mut out = [0.0; 3];
+    for (x, text) in out.iter_mut().zip(texts) {
+        if is_zero(text) {
+            *x = number(text)?;
+        } else {
+            let (digits, power) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+            let power = power.parse::<i64>().ok()?.checked_sub(common)?;
+            *x = number(&format!("{digits}e{power}"))?;
+        }
+    }
+    let half = finest.checked_sub(common)?.checked_sub(1)?;
+    let half = format!("5e{half}").parse::<f64>().ok()?;
+    half.is_finite().then_some((out, half))
+}
+
 /// Whether the number `text` writes is 0 itself, not one that a double rounds to 0.
 fn is_zero(text: &str) -> bool {
     let digits = text.split(['e', 'E']).next().unwrap_or(text);
@@ -340,6 +470,11 @@ pub(crate) fn scaled(text: &str, factor: Factor) -> Option<f64> {
             read.is_normal() && out.is_normal()
         };
     kept.then_some(out).filter(|x| x.is_finite())
+}
+
+/// The number `text` writes, without a unit; `None` also for one that is not 0 but would be.
+pub(crate) fn exact(text: &str) -> Option<f64> {
+    number(text).filter(|x| *x != 0.0 || is_zero(text))
 }
 
 #[cfg(test)]
@@ -418,6 +553,58 @@ mod tests {
             Some((PI / 180.0, false))
         );
         assert_eq!(same(ANGLES[2].1, Quantity::Angle), Some((2.0 * PI, false)));
+    }
+
+    /// However the two are spelt, and whatever a double makes of them.
+    #[test]
+    fn numbers_compare_as_they_are_written() {
+        let zeros = "0".repeat(60);
+        for (a, b, want) in [
+            ("0.1", "0.10000000000000001", Ordering::Less),
+            (
+                "0.1",
+                &format!("0.10000000000000001{zeros}"),
+                Ordering::Less,
+            ),
+            ("0.1", &format!("0.1{zeros}"), Ordering::Equal),
+            ("0.1", &format!("0.1{zeros}1"), Ordering::Less),
+            (&format!("{zeros}9.5"), "10", Ordering::Less),
+            ("1e2", "+100.0", Ordering::Equal),
+            ("-0.1", "-0.10000000000000001", Ordering::Greater),
+            ("-3", "2", Ordering::Less),
+            ("-0.0", "0e5", Ordering::Equal),
+            ("-0", "1e-300", Ordering::Less),
+            ("0", "-1e-300", Ordering::Greater),
+            ("12e-1", "1.21", Ordering::Less),
+        ] {
+            assert_eq!(order(a, b), Some(want), "{a} {b}");
+            assert_eq!(order(b, a), Some(want.reverse()), "{b} {a}");
+        }
+    }
+
+    /// A direction is the same however large it is written, with as many digits.
+    #[test]
+    fn a_direction_has_no_size() {
+        let at = |x: &str| {
+            let each = ["0.6000", "-0.0000", "0.8000"].map(|t| format!("{t}{x}"));
+            let none = ([f64::NAN; 3], f64::NAN);
+            let (v, half) = of_direction([&each[0], &each[1], &each[2]]).unwrap_or(none);
+            assert_eq!(v[1], 0.0);
+            (v[0] / v[2], half / v[2])
+        };
+        for x in [
+            "", "e-99", "e99", "e-162", "e-200", "E+200", "e307", "e-319",
+        ] {
+            let (ratio, half) = at(x);
+            assert!((ratio - 0.75).abs() < 1e-15, "{x} {ratio}");
+            assert!((half / 6.25e-5 - 1.0).abs() < 1e-14, "{x} {half}");
+        }
+        // Not taken by another power of ten than they are written with, if they need not be.
+        let own = of_direction(["0.1", "0.2", "0.3"]);
+        assert_eq!(own, Some(([0.1, 0.2, 0.3], 0.05)));
+        assert_eq!(of_direction(["1e400", "0", "1"]), None);
+        assert_eq!(of_direction(["1e-400", "0", "1"]), None);
+        assert_eq!(half_unit("0e400", Factor::given(1.0)), None);
     }
 
     /// What is not 0 does not become 0, and a 0 stays one.

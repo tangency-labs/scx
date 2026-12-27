@@ -62,7 +62,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
-use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Boundary, Net, NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{
     Aim, Closed, GapError, Growth, Short, Surface, SurfaceError, curve_surface_gap, extend,
@@ -3279,15 +3279,6 @@ fn exactly2(p: Point2) -> Point2<Ivl> {
     Point2::new(Ivl::from(p.x), Ivl::from(p.y))
 }
 
-/// The net `s` is, or is exactly ([`scx_surface::Procedural::exact_net`]).
-fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
-    match s {
-        Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => p.exact_net(),
-        _ => None,
-    }
-}
-
 /// How a face is read at a point of its boundary: from its own side.
 struct ReadInside {
     /// The box of the face on its surface.
@@ -3312,7 +3303,7 @@ struct ReadInside {
 /// `None` where the surface has no partials there, or the box of a face on a closed net passes the
 /// net's cut at all: only one side of the cut would be read.
 fn read_inside((s, face): On<'_>, at: Point2, rounding: f64) -> Option<ReadInside> {
-    let Some(net) = net_of(s) else {
+    let Some(net) = s.exact_net() else {
         let Some(own) = face else {
             return Some(ReadInside {
                 whole: None,
@@ -3395,7 +3386,7 @@ impl ReadInside {
 /// [`Surface::grown_over`] would prove it of the whole net, however long. `None` where it has no
 /// such continuation.
 fn run_on_about(s: &Surface, own: Option<Extent2d>, over: Extent2d, room: Vec2) -> Option<Surface> {
-    if let (Some(net), Some(own)) = (net_of(s), own) {
+    if let (Some(net), Some(own)) = (s.exact_net(), own) {
         if over.is_contained_by(&own, 0.0) {
             return Some(s.clone());
         }
@@ -3437,7 +3428,7 @@ fn left_out(
     room: Vec2,
     run_on: (Vec3<Ivl>, Vec3<Ivl>),
 ) -> Option<f64> {
-    let (Some(whole), Some(own), Some(net)) = (read.whole, read.own, net_of(s)) else {
+    let (Some(whole), Some(own), Some(net)) = (read.whole, read.own, s.exact_net()) else {
         return Some(0.0);
     };
     let domain = net.domain();
@@ -3948,6 +3939,25 @@ fn period_seams(s: &Surface, p: Point2) -> [bool; 2] {
     [on(&d.u, p.x), on(&d.v, p.y)]
 }
 
+/// Whether `s` is closed as a ball is, its seam running from one pole to the other: a sphere, or
+/// a net that records its period along one parameter and is one point at both ends of the other.
+/// A net that records no period keeps its seam by [`on_seam`].
+fn pole_to_pole(s: &Surface) -> bool {
+    let d = s.domain();
+    match s {
+        Surface::Sphere(_) => true,
+        Surface::Nurbs(_) => [
+            (d.u, [Boundary::VMin, Boundary::VMax]),
+            (d.v, [Boundary::UMin, Boundary::UMax]),
+        ]
+        .into_iter()
+        .any(|(round, ends)| {
+            round.period().is_some() && ends.into_iter().all(|side| s.collapsed_side(side))
+        }),
+        _ => false,
+    }
+}
+
 /// A use, by (face, loop, position).
 type At = (FaceId, usize, usize);
 
@@ -4321,11 +4331,12 @@ fn spliced(
     let net = seams == Seams::KeptOnNet;
     let seams = seams != Seams::Joined;
     let mut seam_kept = false;
-    // On a sphere only: a cylinder's or cone's seam runs on along its ruling ([`run_on`]),
-    // and elsewhere the pieces between group faces go as before.
-    let through = match (cut, &surface) {
-        (None, Surface::Sphere(_)) => seam_through(m, &by_edge, &members, slits, &record),
-        _ => BTreeSet::new(),
+    // On a ball only ([`pole_to_pole`]): a cylinder's or cone's seam runs on along its ruling
+    // ([`run_on`]), and elsewhere the pieces between group faces go as before.
+    let through = if cut.is_none() && pole_to_pole(&surface) {
+        seam_through(m, &by_edge, &members, slits, &record)
+    } else {
+        BTreeSet::new()
     };
     // The edges inside: both uses in the group, on two faces, at one place.
     let mut twin: BTreeMap<At, At> = BTreeMap::new();
@@ -4713,7 +4724,7 @@ fn outer_to_front<T>(loops: &[T], outer: impl Fn(&T) -> Option<bool>) -> Option<
 /// at both places, so the merged face's seam runs whole from its boundary or pole to its
 /// boundary, as the pin completes a merged face's seam (`complete_merged_face_seam`).
 /// A piece continues a seam of its own period only (its uses apart along the same
-/// parameter). Asked for a sphere's group only: on cylinders and tori it kept pieces the
+/// parameter). Asked for a ball's group only ([`pole_to_pole`]): on cylinders and tori it kept pieces the
 /// pin's merged faces do not have (coaxial sweeps refused non-manifold, the peg's blends).
 /// Decided from the group's uses before its walk; a pole ends a seam and joins none.
 fn seam_through(
@@ -4810,8 +4821,47 @@ fn seam_through(
             across.push((e, vs, p, q));
         }
     }
+    // The parameter the piece `e` runs along the seam at: where the two faces place it at one side
+    // of the seam, a period of one face's chart from the other's (PF8328), its uses are not apart,
+    // and it lies on the surface's own seam line all the same. A seam piece runs at one place in the
+    // parameter its uses lie apart along; a piece across it (a band's parallel through the kept
+    // seam's end, its uses a period apart only as the two faces place it) is an edge inside.
+    let seam_of = |p: At, q: At| {
+        apart(p, q)
+            .or_else(|| on_line(p))
+            .filter(|&along| iso(p, along))
+    };
+    let own = seam_at.clone();
+    // Whether the seam run on from the vertex `v` by the piece `e` comes to the group's boundary,
+    // through however many pieces it is cut in: a cut inside it is the same seam.
+    let to_boundary = |e: EdgeId, v: VertexId, along: bool| {
+        let (mut e, mut v, mut gone) = (e, v, BTreeSet::from([e]));
+        loop {
+            let Some((_, vs, _, _)) = across.iter().find(|(x, ..)| *x == e) else {
+                return false;
+            };
+            let Some(&far) = vs.iter().find(|&&w| w != v) else {
+                return false;
+            };
+            if bounded.contains(&far) {
+                return true;
+            }
+            // a pole ends a seam, and one of the group's kept seams goes on from its own end
+            if poles.contains(&far) || own.contains(&(far, along)) {
+                return false;
+            }
+            let on = across.iter().find(|(x, ws, p, q)| {
+                !gone.contains(x) && ws.contains(&far) && seam_of(*p, *q) == Some(along)
+            });
+            let Some(&(next, ..)) = on else {
+                return false;
+            };
+            gone.insert(next);
+            (e, v) = (next, far);
+        }
+    };
     let mut through = BTreeSet::new();
-    let mut read: BTreeMap<EdgeId, (Option<bool>, bool)> = BTreeMap::new();
+    let mut read: BTreeMap<EdgeId, Option<bool>> = BTreeMap::new();
     loop {
         let before = through.len();
         for &(e, vs, p, q) in &across {
@@ -4822,26 +4872,17 @@ fn seam_through(
             {
                 continue;
             }
-            // Where the two faces place the piece at one side of the seam, a period of one face's
-            // chart from the other's (PF8328), its uses are not apart: it lies on the surface's own
-            // seam line all the same. Such a piece is kept only where the seam would end inside the
-            // merged face without it; run on from the boundary it would be a slit there.
-            let (along, beside) = *read.entry(e).or_insert_with(|| {
-                let along = apart(p, q);
-                (along.or_else(|| on_line(p)), along.is_none())
-            });
-            let Some(along) = along else {
+            let Some(along) = *read.entry(e).or_insert_with(|| seam_of(p, q)) else {
                 continue;
             };
-            // A seam piece runs along the seam, at one place in the parameter its uses lie
-            // apart along; a piece across it (a band's parallel through the kept seam's end,
-            // its uses a period apart only as the two faces place it) is an edge inside.
-            if !iso(p, along) {
-                continue;
-            }
+            // Kept only where the seam would end inside the merged face without it: run on from
+            // the boundary to the boundary it would be a slit there, however the two faces' charts
+            // place it and however many pieces it is in.
+            let beside = apart(p, q).is_none();
+            let slit = |v| bounded.contains(&v) && (beside || to_boundary(e, v, along));
             if vs
                 .iter()
-                .any(|&v| seam_at.contains(&(v, along)) && !(beside && bounded.contains(&v)))
+                .any(|&v| seam_at.contains(&(v, along)) && !slit(v))
             {
                 through.insert(e);
                 seam_at.extend(
@@ -6223,7 +6264,9 @@ fn apply_join(
     Ok(true)
 }
 
-/// Gives each connected set of kept faces its region and shells.
+/// Gives each connected set of kept faces its region and shells. Faces are connected across an edge
+/// of two fins only: parts of the result that share no more than a line or a point are solids of
+/// their own, whichever operand's line it is (a trough that touches the floor, row `PF10000`).
 fn shells(
     ops: Operands<'_>,
     m: &mut Imprint,
@@ -6243,19 +6286,6 @@ fn shells(
         let fins: Vec<_> = e.fins().collect();
         if let [f, g] = fins.as_slice() {
             set.join(f.face, g.face);
-        }
-    }
-    // An operand face crossing an edge it meets on two fins keeps its pieces one shell across
-    // the edge's pieces, as in the pin (PF4675, [`crate::imprint::own_contacts`]).
-    for &e in &m.own_contacts {
-        let Some(view) = m.draft.edge(e) else {
-            continue;
-        };
-        let mut faces = view.fins().map(|fin| fin.face).filter(|f| live.contains(f));
-        if let Some(first) = faces.next() {
-            for f in faces {
-                set.join(first, f);
-            }
         }
     }
     let mut comps: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();

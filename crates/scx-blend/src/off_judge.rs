@@ -563,12 +563,5 @@ fn nearest_edge(
 
 /// The distance of `p` from the segment `a b`.
 fn chord_distance(a: Point3, b: Point3, p: Point3) -> f64 {
-    let ab = b - a;
-    let len2 = ab.dot(ab);
-    let s = if len2 > 0.0 {
-        ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (a + ab * s).distance(p)
+    p.distance(scx_num::line::nearest_on_segment(p, a, b).0)
 }

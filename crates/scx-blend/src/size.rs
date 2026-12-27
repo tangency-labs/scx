@@ -876,6 +876,41 @@ pub enum Chamfer {
     },
 }
 
+/// A chamfer's size held from the edge at every station ([`Size::held`]), in the trace's
+/// support order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Held {
+    /// The setbacks along the two faces: asked, or a distance and angle's at the wedge read.
+    pub setbacks: [Length; 2],
+    /// The angle asked and the support, 0 or 1, it and its distance are held at.
+    pub angle: Option<(f64, usize)>,
+}
+
+impl Held {
+    /// The definition's size, held from the edge.
+    #[must_use]
+    pub fn size(&self) -> DefSize {
+        let [d0, d1] = self.setbacks;
+        match self.angle {
+            None => DefSize::Chords(self.setbacks),
+            Some((angle, on)) => DefSize::Angled {
+                distance: if on == 0 { d0 } else { d1 },
+                angle,
+                on,
+            },
+        }
+    }
+
+    /// This size with its supports in the other order: the angle stays on its own support.
+    pub(crate) fn other_way(self) -> Self {
+        let [d0, d1] = self.setbacks;
+        Self {
+            setbacks: [d1, d0],
+            angle: self.angle.map(|(angle, on)| (angle, 1 - on)),
+        }
+    }
+}
+
 impl Chamfer {
     /// The chamfer with its first face, if it names one, `to` of it.
     pub(crate) fn with_along(self, to: impl FnOnce(FaceId) -> FaceId) -> Self {
@@ -961,26 +996,43 @@ impl Size {
     /// Whether the size on `section` is a chamfer of distances on the chord profile, which
     /// is held at every station: each foot the asked distance from the edge along its face's
     /// section in the plane square to the edge ([`DefSize::Chords`]), on every link of every
-    /// chain alike (row `PF1992`, Brett's ruling D70 = B, D59). A distance and angle
-    /// (row `PF5618`), explicit offsets and a two-distance conic keep their wedge's offsets.
+    /// chain alike (row `PF1992`, Brett's ruling D70 = B, D59); or a distance and an angle,
+    /// held at every station alike ([`DefSize::Angled`], row `PF9077`, the pin's #37347).
+    /// Explicit offsets and a two-distance conic keep their wedge's offsets.
     #[must_use]
     pub fn held_law(&self, section: Section) -> bool {
         section == Section::Chord
             && matches!(
                 self,
-                Self::Chamfer(Chamfer::Equal(_) | Chamfer::Distances { .. })
+                Self::Chamfer(
+                    Chamfer::Equal(_) | Chamfer::Distances { .. } | Chamfer::DistanceAngle { .. }
+                )
             )
     }
 
     /// A chamfer's setbacks in the trace's support order, `faces`, to be held at every
     /// station where the trace holds them ([`DefSize::Setbacks`]; module docs), else `None`: a radius, a chord width,
-    /// a law, or a distance and angle (whose second setback follows the wedge).
+    /// or a law. A distance and angle on the chord profile ([`Size::held_law`]) gives its
+    /// setbacks at the wedge `wedge`, or its distance for both where the angle leaves no room
+    /// there: they are its reach, its law is [`Held::size`]. On a conic it is `None`.
     ///
     /// # Errors
     ///
     /// [`SizeError::NotPositive`] for a setback not finite and above zero,
-    /// [`SizeError::NotAlong`] for `along` not one of `faces`.
-    pub fn held(&self, edge: EdgeId, faces: [FaceId; 2]) -> Result<Option<[Length; 2]>, SizeError> {
+    /// [`SizeError::NotAlong`] for `along` not one of `faces`, [`SizeError::AngleOutOfRange`].
+    pub fn held(
+        &self,
+        edge: EdgeId,
+        faces: [FaceId; 2],
+        wedge: f64,
+        section: Section,
+    ) -> Result<Option<Held>, SizeError> {
+        let distances = |setbacks| {
+            Ok(Some(Held {
+                setbacks,
+                angle: None,
+            }))
+        };
         let positive = |l: Length| {
             if l.mm().is_finite() && l.mm() > 0.0 {
                 Ok(l)
@@ -991,7 +1043,7 @@ impl Size {
         match *self {
             Self::Chamfer(Chamfer::Equal(d)) => {
                 let d = positive(d)?;
-                Ok(Some([d, d]))
+                distances([d, d])
             }
             Self::Chamfer(Chamfer::Distances {
                 first,
@@ -1000,10 +1052,35 @@ impl Size {
             }) => {
                 let d = [positive(first)?, positive(second)?];
                 match faces {
-                    [f, _] if f == along => Ok(Some(d)),
-                    [_, f] if f == along => Ok(Some([d[1], d[0]])),
+                    [f, _] if f == along => distances(d),
+                    [_, f] if f == along => distances([d[1], d[0]]),
                     _ => Err(SizeError::NotAlong { edge, face: along }),
                 }
+            }
+            Self::Chamfer(Chamfer::DistanceAngle {
+                distance,
+                angle,
+                along,
+            }) if self.held_law(section) => {
+                let d = positive(distance)?;
+                if !(angle.is_finite() && angle > 0.0) {
+                    return Err(SizeError::AngleOutOfRange { angle });
+                }
+                let far = d.mm() * fmath::sin(angle) / fmath::sin(wedge + angle);
+                let far = if angle + wedge < PI && far.is_finite() {
+                    Length::from_mm(far)
+                } else {
+                    d
+                };
+                let (setbacks, on) = match faces {
+                    [f, _] if f == along => ([d, far], 0),
+                    [_, f] if f == along => ([far, d], 1),
+                    _ => return Err(SizeError::NotAlong { edge, face: along }),
+                };
+                Ok(Some(Held {
+                    setbacks,
+                    angle: Some((angle, on)),
+                }))
             }
             _ => Ok(None),
         }
@@ -1711,7 +1788,7 @@ impl scx_brep::Located for SizeError {
 
 #[cfg(test)]
 mod tests {
-    use super::{EdgeLaw, Size};
+    use super::{DefSize, EdgeLaw, Held, Size};
 
     /// A size is as small with laws of up to 99 pieces as it was with eight (24 bytes): the
     /// law's pieces are on the heap behind the `Arc` (row PF1526).
@@ -1719,6 +1796,24 @@ mod tests {
     fn a_size_carries_no_law_storage() {
         assert!(size_of::<Size>() <= 24, "{}", size_of::<Size>());
         assert!(size_of::<EdgeLaw>() <= 128, "{}", size_of::<EdgeLaw>());
+    }
+
+    /// A distance and angle turned round keeps its distance and its angle on the face they were
+    /// asked on, which is then the other support.
+    #[test]
+    fn a_held_size_turned_round_stays_on_its_own_face() {
+        use scx_num::units::Length;
+        let mm = Length::from_mm;
+        let held = Held {
+            setbacks: [mm(2.0), mm(3.0)],
+            angle: Some((0.7, 0)),
+        };
+        let turned = held.other_way();
+        assert_eq!(turned.setbacks, [mm(3.0), mm(2.0)]);
+        assert!(
+            matches!(turned.size(), DefSize::Angled { distance, on: 1, .. } if distance == mm(2.0))
+        );
+        assert_eq!(turned.other_way(), held);
     }
 
     /// Which breaks an edge's share keeps: one is left out only where the piece beyond it reads

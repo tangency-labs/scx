@@ -32,13 +32,13 @@ use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
+use scx_num::certified::gamma;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::extent3d::Extent3d;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::Vec3;
 use scx_nurbs::NurbsCurve;
 use scx_nurbs::arc_length::AtLength;
 use scx_nurbs_surface::closure::ends_within;
@@ -329,30 +329,29 @@ pub const MARGIN_BASIS: Basis = Basis::Sampled {
 /// extension margin is sized (they add no reach): the pin's executive default, two degrees.
 pub const MARGIN_ANGLE: f64 = 2.0 * core::f64::consts::PI / 180.0;
 
-/// A lower bound of the distance from each side of `fb` to the same side of `to` on the
-/// continued NURBS surface `s`, over the side's stations on `fb` (the pin's
+/// An estimate, from below, of the least distance from each side of `fb` to the same side of
+/// `to` on the continued NURBS surface `s`, over the side's stations on `fb` (the pin's
 /// `shortest_across`, `offset_executive/reach.rs`): `None` where `s` is no NURBS surface
 /// (the pin asks again only for a B-spline), no side moved, a side's two rows differ in
-/// weights or knots, or the bound is not positive.
+/// weights or knots, or the estimate is not positive.
 ///
-/// **The bound.** Each row is the iso curve at the side ([`NurbsSurface::iso`]), cut to the
-/// other direction's range of `fb` ([`scx_nurbs::NurbsCurve::trimmed`]): the two rows of a side are
-/// curves in the same parameter and basis, with the same weights, so their difference at a
-/// station is a convex combination of the differences of their control points, and its
-/// length is at least the least of those along their mean direction. Where a row turns towards
-/// half round and past it, a coil's flank, its differences turn with it and that says less and
-/// less, then nothing. So where it would have the `margin` asked again by more than the size of the
-/// surface made, each knot span has its own direction, the difference at a station being a
-/// combination of its span's alone (row PF8816; the pin asks for a continuation without end up to half
-/// a turn and for none from there on, so an auger's flank ended short of a plane its inner radius
-/// had to reach). It is a proof, not a
-/// reading at stations, up to the rounding of the insertions (it sizes the continuation
-/// only: callers certify what they build over the box they get). Past the box's corners
-/// the rows go on narrowing; the margin's one offset past the reach stands for them, as in
-/// the pin.
+/// **What it is read on.** Each row is the iso curve at the side ([`NurbsSurface::iso`]), cut to
+/// the other direction's range of `fb` ([`scx_nurbs::NurbsCurve::trimmed`]). [`stored_step`] is a
+/// lower bound for the two rows *as stored*. It is none for the surface: the two cuts round
+/// each row by its own size, not by the step's, so on a net far from the origin the estimate can
+/// be more than the true distance by a few roundings of the net's largest control point (`1e-8`
+/// for a step of 1 at `1.3e8`).
+///
+/// **What it may be used for.** The size of a second ask, nothing else: a continuation a little
+/// short or long is the same surface over another box, and callers certify what they build over the box
+/// they get and refuse an edge that runs past it. Whoever needs a proof that a margin is reached
+/// must carry the net's own errors through the cuts.
+///
+/// Past the box's corners the rows go on narrowing; the margin's one offset past the reach stands
+/// for them, as in the pin.
 ///
 /// [`NurbsSurface::iso`]: scx_nurbs_surface::NurbsSurface::iso
-fn shortest_across(s: &Surface, fb: Extent2d, to: Extent2d, margin: f64) -> Option<f64> {
+fn estimated_across(s: &Surface, fb: Extent2d, to: Extent2d) -> Option<f64> {
     let Surface::Nurbs(n) = s else {
         return None;
     };
@@ -364,15 +363,6 @@ fn shortest_across(s: &Surface, fb: Extent2d, to: Extent2d, margin: f64) -> Opti
     );
     let mut least = f64::INFINITY;
     let mut moved = false;
-    // The bound below which `margin^2 / bound` is more than the size of the surface made.
-    let mut size: Option<Extent3d> = None;
-    for at in [tu.min(), tu.mid(), tu.max()] {
-        for up in [tv.min(), tv.mid(), tv.max()] {
-            let p = Extent3d::from_point(s.point(Point2::new(at, up)))?;
-            size = Some(size.map_or(p, |b| b.union(p)));
-        }
-    }
-    let turned = margin * margin / size.map(|b| b.min().distance(b.max()))?;
     // `axis` is the parameter held at the side, `along` the other's range on `fb`.
     for (axis, near, far, along) in [
         (ParamAxis::U, u.min(), tu.min(), v),
@@ -392,34 +382,60 @@ fn shortest_across(s: &Surface, fb: Extent2d, to: Extent2d, margin: f64) -> Opti
         {
             return None;
         }
-        let diffs: Vec<Vec3> = a
-            .points()
-            .iter()
-            .zip(b.points())
-            .map(|(&p, &q)| Point3::from_array(q) - Point3::from_array(p))
-            .collect();
-        let along_mean = |own: &[Vec3]| -> Option<f64> {
-            let mean = own.iter().fold(Vec3::ZERO, |m, &d| m + d);
-            let (_, direction) = mean.length_and_unit()?;
-            let along = own.iter().map(|d| d.dot(direction.as_vec()));
-            Some(along.fold(f64::INFINITY, f64::min))
-        };
-        let whole = along_mean(&diffs).unwrap_or(0.0);
-        if whole >= turned {
-            least = least.min(whole);
-            continue;
-        }
-        let knots = a.knot_vector();
-        let p = knots.degree();
-        let mut own = f64::INFINITY;
-        for (i, span) in diffs.windows(p + 1).enumerate() {
-            if knots.knots().get(i + p) != knots.knots().get(i + p + 1) {
-                own = own.min(along_mean(span)?);
-            }
-        }
-        least = least.min(if whole > 0.0 { own.min(turned) } else { own });
+        least = least.min(stored_step(&a, &b));
     }
     (moved && least.is_finite() && least > 0.0).then_some(least)
+}
+
+/// A lower bound of the distance between the curves `a` and `b` as stored, at one parameter, both
+/// in one basis with the same weights ([`estimated_across`]'s rows). Over a knot span the
+/// difference is `sum w_i N_i (B_i - A_i) / sum w_i N_i` over the span's `degree + 1` control
+/// points, the weights positive, so its length is at least the least of those steps along any
+/// one unit vector. Taken along the span's own mean step, or along the whole side's (the
+/// pin's one direction) where that proves more; the least of the spans'. Not positive where some
+/// span's steps have no common direction either way.
+///
+/// The pin's one direction reads nearly nothing on a side that turns round: a coil's wall of
+/// 1.5 turns, continued 2.4 mm, read as 0.1 and was asked again for 54 mm, where it turns back
+/// on itself (row PF9008). From half a turn on it reads nothing, and the pin does not ask again: an
+/// auger's flank ended short of a plane its inner radius had to reach (row PF8816).
+///
+/// **Rounding.** The steps are read from the stored homogeneous points. `gamma(16 (degree + 1))`
+/// of the largest point of either row is taken off for the arithmetic here: each point's
+/// division by its weight, the difference, the unit vector and the dot product. How `a` and `b` came
+/// to be stored is not in it.
+fn stored_step(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> f64 {
+    let at = |c: &NurbsCurve<3>| -> Vec<Vec3> {
+        match (c.weighted_points(), c.weights()) {
+            (Some(h), Some(w)) => h.iter().zip(w).map(|(&h, &w)| Vec3::from(h) / w).collect(),
+            _ => c.points().iter().map(|&p| Vec3::from(p)).collect(),
+        }
+    };
+    let (from, to) = (at(a), at(b));
+    let size = from
+        .iter()
+        .chain(&to)
+        .map(|p| p.length())
+        .fold(0.0, f64::max);
+    let steps: Vec<Vec3> = from.iter().zip(&to).map(|(&p, &q)| q - p).collect();
+    let mean = |of: &[Vec3]| {
+        let sum = of.iter().fold(Vec3::ZERO, |m, &d| m + d);
+        sum.length_and_unit().map(|(_, w)| w.as_vec())
+    };
+    let along = |of: &[Vec3], w: Option<Vec3>| {
+        w.map_or(0.0, |w| {
+            of.iter().map(|d| d.dot(w)).fold(f64::INFINITY, f64::min)
+        })
+    };
+    let (whole, p) = (mean(&steps), a.degree());
+    // the span `[U_i+p, U_i+p+1]` has the control points `i ..= i + p`
+    let least = steps
+        .windows(p + 1)
+        .zip(a.knots().windows(2).skip(p))
+        .filter(|(_, u)| u.first() < u.last())
+        .map(|(span, _)| along(span, mean(span)).max(along(span, whole)))
+        .fold(f64::INFINITY, f64::min);
+    least - gamma(16 * (p + 1)) * size
 }
 
 /// How far (in model length) a face's box is grown past each of its sides
@@ -677,7 +693,7 @@ pub fn short_of_poles(s: &Surface, to: Extent2d) -> Extent2d {
 /// `s` continued past a face's box `fb` by `margin` (model length) on every side, and the
 /// box it is continued over (the pin's `extended_by_margin`): the box is grown at the
 /// face's least chord speed across it, and where the continuation of a NURBS surface may
-/// reach less than `margin` across a side (a lower bound from the control rows, as the
+/// reach less than `margin` across a side (an estimate from the control rows, as the
 /// pin's `shortest_across`), it is asked again by `margin^2 / shortest`; a continuation
 /// refused that far keeps the first. Other kinds are not asked again, as in the pin. A
 /// margin of 0, or a continuation refused, is `s` over `fb`.
@@ -695,6 +711,8 @@ pub fn extend_by_margin(s: &Surface, fb: Extent2d, margin: f64) -> (Surface, Ext
 /// whose margin is 0 is not grown. Where the continuation may reach less than the largest
 /// margin across a side (`shortest`), every side is asked again by its margin times
 /// `largest / shortest`, which is the pin's `margin^2 / shortest` where the four agree.
+///
+/// A side that lands on the net's own end but for rounding stops there ([`on_net_ends`]).
 #[must_use]
 pub fn extend_by_side_margins(
     s: &Surface,
@@ -705,25 +723,106 @@ pub fn extend_by_side_margins(
     if largest <= 0.0 {
         return (s.clone(), fb);
     }
-    let to = grown_by_sides(s, fb, margins);
+    let to = on_net_ends(s, fb, grown_by_sides(s, fb, margins), margins, None);
     let Ok(made) = extend(s, to) else {
         return (s.clone(), fb);
     };
     let first = (made.surface, to);
-    match shortest_across(&first.0, fb, to, largest) {
+    match estimated_across(&first.0, fb, to) {
         Some(shortest) if shortest < largest * (1.0 - 1.0e-9) => {
-            let wider = grown_by_sides(s, fb, margins.scaled(largest / shortest));
+            let asked = margins.scaled(largest / shortest);
+            let wider = on_net_ends(s, fb, grown_by_sides(s, fb, asked), asked, Some(shortest));
             extend(s, wider).map_or(first, |x| (x.surface, wider))
         }
         _ => first,
     }
 }
 
+/// `to`, `fb` grown on `s` by `asked`, with every side that passes the net's own end by no more
+/// than the roundings of its own growth put on that end. Such a side comes to the end: the
+/// overshoot is noise (a round's moved contact 4 below a wall's end, asked again to grow by 4,
+/// came 2.6e-13 past it). Kept, it would add a knot span that wide, no part of the surface, over
+/// which no fit of the offset is certified.
+///
+/// **The roundings.** A side grows by `margin / speed`, and `asked` holds the margins times
+/// `largest / shortest` where `shortest` is given. The speed is a distance of two of the surface's points over
+/// the box's width, and `shortest` a distance of two rows cut from the net less the amount
+/// [`stored_step`] takes off. Both are read by convex combinations of the net's points, at most
+/// `3 (p + q)` deep at degrees `p` and `q`, with four roundings each, on two rows or points; and
+/// [`stored_step`] takes off `gamma(16 (p + 1))` more. `gamma(64 (p + q + 1))` of the net's
+/// largest point covers them, times the largest weight over the least on a rational net. So the
+/// growth is off by that over each distance, relatively, and the side by a few roundings of the
+/// parameters it is summed from. It goes with the net's size and place, not with the growth
+/// alone: far from the origin it is more than any fixed share of a small growth.
+///
+/// It sizes a choice and proves nothing: a side put on the end wrongly is short by that much, and
+/// one left past it keeps its span, as before.
+///
+/// **What is stated.** The box returned is the one the surface is continued over, so it is
+/// no more than what is there; no caller is told that a margin was reached
+/// ([`estimated_across`]). A side of `fb` on the net's end is always grown.
+fn on_net_ends(
+    s: &Surface,
+    fb: Extent2d,
+    to: Extent2d,
+    asked: SideMargins,
+    shortest: Option<f64>,
+) -> Extent2d {
+    let Surface::Nurbs(n) = s else {
+        return to;
+    };
+    let net = n.domain();
+    let sides = [
+        (net.x_min() - to.x_min(), fb.x_min() - to.x_min()),
+        (net.y_min() - to.y_min(), fb.y_min() - to.y_min()),
+        (to.x_max() - net.x_max(), to.x_max() - fb.x_max()),
+        (to.y_max() - net.y_max(), to.y_max() - fb.y_max()),
+    ];
+    // perf: most boxes end well inside the net or on its end, and read no point of it.
+    if !(sides.iter()).any(|&(past, grew)| past > 0.0 && past < 0.5 * grew) {
+        return to;
+    }
+    let size = n
+        .points()
+        .points()
+        .iter()
+        .map(|&p| Vec3::from(p).length())
+        .fold(0.0, f64::max);
+    let ratio = n.weights().map_or(1.0, |w| {
+        let all = w.points().iter().copied();
+        all.clone().fold(0.0, f64::max) / all.fold(f64::INFINITY, f64::min)
+    });
+    let off = gamma(64 * (n.degree(ParamAxis::U) + n.degree(ParamAxis::V) + 1)) * size * ratio;
+    let again = shortest.map_or(0.0, |across| off / across);
+    // One side, from the face's `own` to `grown`, where the net ends at `end`.
+    let put = |own: f64, grown: f64, end: f64, margin: f64, width: f64, i: usize| {
+        let Some(&(past, grew)) = sides.get(i) else {
+            return grown;
+        };
+        // the speed is `margin / grew`, read over `width`
+        let noise = grew * (again + off * grew / (margin * width))
+            + 4.0 * f64::EPSILON * own.abs().max(end.abs());
+        if past > 0.0 && past < 0.5 * grew && past <= noise {
+            end
+        } else {
+            grown
+        }
+    };
+    let (w, h) = (fb.x_max() - fb.x_min(), fb.y_max() - fb.y_min());
+    Extent2d::from_bounds(
+        put(fb.x_min(), to.x_min(), net.x_min(), asked.u_min, w, 0),
+        put(fb.y_min(), to.y_min(), net.y_min(), asked.v_min, h, 1),
+        put(fb.x_max(), to.x_max(), net.x_max(), asked.u_max, w, 2),
+        put(fb.y_max(), to.y_max(), net.y_max(), asked.v_max, h, 3),
+    )
+    .unwrap_or(to)
+}
+
 /// A face's surface continued for its offset as the pin's `extended_by_margin`
 /// (`offset_executive/reach.rs`) continues it: a NURBS surface's net is grown `margin` past
 /// each of its own sides, Ruled ([`extend_sides_over`], the pin's
 /// `extended_sides_keeping_parameters(.., Continuity::Ruled, ..)`), and where the grown rows
-/// may reach less than `margin` across a side (`shortest`, a lower bound from the control
+/// may reach less than `margin` across a side (`shortest`, an estimate from the control
 /// rows), grown again by `margin^2 / shortest`, the pin's second ask. A second ask refused
 /// keeps the first, as the pin keeps it on `ExtendRefused` (not a retry after a failure: the
 /// pin's two-step sizing, decided by the first extension's geometry).
@@ -765,7 +864,7 @@ pub fn extend_ruled_by_margin(
     let Ok(first) = extend_sides_over(s, net, ContinueAs::Ruled, margin, budget, stop) else {
         return (s.clone(), fb, Vec::new());
     };
-    let made = match shortest_across(&first.surface, net, first.to, margin) {
+    let made = match estimated_across(&first.surface, net, first.to) {
         Some(shortest) if shortest < margin * (1.0 - 1.0e-9) => {
             let again = margin * (margin / shortest);
             extend_sides_over(s, net, ContinueAs::Ruled, again, budget, stop).unwrap_or(first)
@@ -866,7 +965,7 @@ pub fn extend_ruled_past(
         let (grown, to) = natural_rest(s, fb, asked);
         return (grown, to, Vec::new());
     };
-    let made = match shortest_across(&first.surface, net, first.to, largest) {
+    let made = match estimated_across(&first.surface, net, first.to) {
         Some(shortest) if shortest < largest * (1.0 - 1.0e-9) => {
             let k = largest / shortest;
             let again = asked.map(|a| a.map(|m| m * k));
@@ -1379,4 +1478,61 @@ pub(crate) fn flipped(b: Extent2d, flip: [bool; 2]) -> Extent2d {
         [lo.y, hi.y]
     };
     Extent2d::from_bounds(u[0], v[0], u[1], v[1]).unwrap_or(b)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    /// A flat net far from the origin: `x = 2^26 (u - 1)`, `y = v`, its controls at `-2^26` and
+    /// `2^27`. From `u = 1` to `1 + 2^-26` it steps exactly 1. The cuts round each row at the
+    /// controls' size, so the estimate is over 1: it is a bound for the rows as stored, never more
+    /// than their own step, and off the surface's by no more than the cuts' roundings. A second
+    /// ask is sized by it, so the margin of 1 is met to that much.
+    #[test]
+    fn the_estimate_is_the_stored_rows_not_the_surface() {
+        let big = 67_108_864.0_f64; // 2^26
+        let (low, high) = (-big, 2.0 * big);
+        let points = vec![
+            [low, 0.0, 0.0],
+            [low, 1.0, 0.0],
+            [high, 0.0, 0.0],
+            [high, 1.0, 0.0],
+        ];
+        let n = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 3.0, 3.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(2, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let far = 1.0 + 1.0 / big;
+        let along = Extent1d::new(0.0, 1.0).unwrap();
+        let row = |at: f64| n.iso(ParamAxis::U, at).unwrap().trimmed(along).unwrap();
+        let (a, b) = (row(1.0), row(far));
+        let stored = (a.points().iter().zip(b.points()))
+            .map(|(&p, &q)| (Vec3::from(q) - Vec3::from(p)).length())
+            .fold(f64::INFINITY, f64::min);
+
+        let s = Surface::Nurbs(Arc::new(n.clone()));
+        let fb = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let to = Extent2d::from_bounds(0.0, 0.0, far, 1.0).unwrap();
+        let got = estimated_across(&s, fb, to).unwrap();
+        // four roundings at the largest control
+        let cuts = 4.0 * 0.5 * f64::EPSILON * high;
+        assert!(got > 1.0 + 1e-8, "no bound for the surface: {got}");
+        assert!(got <= stored, "{got} over the stored rows' {stored}");
+        assert!(got - 1.0 <= cuts, "{got} off by more than {cuts:e}");
+
+        let one = SideMargins {
+            u_max: 1.0,
+            ..SideMargins::default()
+        };
+        let (_, over) = extend_by_side_margins(&s, fb, one);
+        let reached = big * (over.x_max() - 1.0);
+        assert!((reached - 1.0).abs() <= cuts, "{reached}");
+    }
 }

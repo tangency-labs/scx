@@ -98,6 +98,68 @@ fn namespaces_hold_inside_their_element() {
     );
 }
 
+/// A namespace is the value of its declaration, however that is spelled.
+#[test]
+fn a_namespace_is_its_value_and_not_its_spelling() {
+    let spelled = [
+        NAMESPACE.replace('3', "&#51;"),
+        NAMESPACE.replace('3', "&#x33;"),
+        NAMESPACE.replace('q', "&#113;"),
+    ];
+    for n in &spelled {
+        assert_ne!(n, NAMESPACE);
+        assert_eq!(
+            read(&format!("<q:a xmlns:q='{n}'><b xmlns=\"{n}\"/><c/></q:a>")),
+            ["<*a", "<*b", ">", "<c", ">", ">"]
+        );
+        // One attribute under two prefixes, whose namespaces are one.
+        let twice = format!("<a xmlns:p='{NAMESPACE}' xmlns:q='{n}' p:x='1' q:x='2'/>");
+        assert!(matches!(refused(&twice).2, XmlFault::Syntax(_)));
+    }
+    // Another one stays another, and what a reference gives is not read again.
+    for n in [
+        NAMESPACE.replace('3', "&#50;"),
+        NAMESPACE.replace('3', "&amp;#51;"),
+    ] {
+        assert_eq!(read(&format!("<a xmlns='{n}'/>")), ["<a", ">"]);
+    }
+}
+
+#[test]
+fn a_declaration_has_its_parts_in_order() {
+    for good in [
+        "<?xml version='1.0'?>",
+        "<?xml version=\"1.0\" ?>",
+        "<?xml\tversion = '1.1'\r\n encoding= \"utf-8\"\n?>",
+        "<?xml version='1.0' standalone='no'?>",
+        "<?xml version='1.0' encoding='UTF-8' standalone=\"yes\" ?>",
+    ] {
+        assert_eq!(read(&format!("{good}<a/>")), ["<a", ">"], "{good}");
+    }
+    for bad in [
+        "<?xml?>",
+        "<?xml ?>",
+        "<?xml standalone='yes'?>",
+        "<?xml version='1.0' standalone='maybe'?>",
+        "<?xml version='1.0' standalone='YES'?>",
+        "<?xml version='1.0' standalone=''?>",
+        "<?xml version='1.0' encoding='UTF-8' broken?>",
+        "<?xml version='1.0' other='1'?>",
+        "<?xml version='1.0' version='1.0'?>",
+        "<?xml version='1.0' standalone='yes' encoding='UTF-8'?>",
+        "<?xml encoding='UTF-8' version='1.0'?>",
+        "<?xml version='1.0'encoding='UTF-8'?>",
+        "<?xml version='1.0' encoding='UTF-8'standalone='yes'?>",
+        "<?xml version=1.0?>",
+        "<?xml version='1.0\"?>",
+        "<?xml version='1.0' encoding?>",
+    ] {
+        let (line, column, fault) = refused(&format!("{bad}<a/>"));
+        assert!(matches!(fault, XmlFault::Syntax(_)), "{bad}: {fault}");
+        assert_eq!((line, column), (1, 1), "{bad}");
+    }
+}
+
 #[test]
 fn a_document_that_is_no_xml_is_refused_at_its_place() {
     for (text, line, column) in [
@@ -162,6 +224,12 @@ fn a_document_that_is_no_xml_is_refused_at_its_place() {
         ("<a xmlns:xmlns='u'/>", 1, 1),
         ("<a xmlns:p='http://www.w3.org/XML/1998/namespace'/>", 1, 1),
         ("<a xmlns:p='http://www.w3.org/2000/xmlns/'/>", 1, 1),
+        ("<a xmlns:p='http://www.w3.org/2000/xmlns&#47;'/>", 1, 1),
+        (
+            "<a xmlns='http://www.w3.org/XML/1998/namespac&#101;'/>",
+            1,
+            1,
+        ),
     ] {
         let (l, c, fault) = refused(text);
         assert!(matches!(fault, XmlFault::Syntax(_)), "{text:?}: {fault}");

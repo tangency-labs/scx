@@ -28,6 +28,8 @@ use scx_num::jet::CurveJet;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 
+use super::walk::{Walk, whole};
+
 /// A piece past a joint: its curve read at `u = at + scale (t - joint)`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Piece {
@@ -105,7 +107,7 @@ fn knot_images(
     rising: bool,
     lo: f64,
     hi: f64,
-) -> impl Iterator<Item = f64> {
+) -> impl DoubleEndedIterator<Item = f64> {
     let kv = n.knot_vector();
     let (d, knots) = (kv.domain(), kv.knots());
     let from = knots.partition_point(|&k| k <= d.min());
@@ -124,7 +126,18 @@ fn knot_images(
         )
     };
     let between = inside.get(from..to).unwrap_or(&[]);
-    between.iter().map(move |&k| t(k))
+    between.iter().map(move |&k| {
+        #[cfg(test)]
+        super::walk::seen::one();
+        t(k)
+    })
+}
+
+/// `t` after the last of `out`, once.
+fn push(out: &mut Vec<f64>, t: f64) {
+    if out.last() != Some(&t) {
+        out.push(t);
+    }
 }
 
 /// A spine: one curve, or a curve run on past its ends along the pieces joined there.
@@ -143,10 +156,24 @@ const LEAST_UNIT: f64 = 0.01;
 
 /// The lengths of the legs of `n`'s control polygon.
 fn legs(n: &scx_nurbs::NurbsCurve<3>) -> impl Iterator<Item = f64> + '_ {
-    n.points().windows(2).map(|leg| match *leg {
-        [a, b] => Point3::from_array(a).distance(Point3::from_array(b)),
-        _ => 0.0,
+    n.points().windows(2).map(|leg| {
+        #[cfg(test)]
+        super::walk::seen::one();
+        match *leg {
+            [a, b] => Point3::from_array(a).distance(Point3::from_array(b)),
+            _ => 0.0,
+        }
     })
+}
+
+/// The two lengths a spine's stations are told apart by, each a walk of its control polygon: read
+/// once ([`Spine::scales`]) by a caller that compares many.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Scales {
+    /// [`Spine::unit`].
+    pub(super) unit: f64,
+    /// [`Spine::even_end_run`].
+    pub(super) even_end_run: Option<f64>,
 }
 
 impl From<Curve> for Spine {
@@ -228,6 +255,39 @@ impl Spine {
             Curve::Nurbs(n) => Some(n.knot_vector().degree() as f64 * legs(n).sum::<f64>()),
             _ => None,
         }
+    }
+
+    /// [`Self::unit`] and [`Self::even_end_run`], bit for bit, from one walk of the polygon that tells
+    /// `poll` of its legs as they are read.
+    ///
+    /// # Errors
+    ///
+    /// `poll`'s, which ends the walk.
+    pub(super) fn scales<E>(&self, poll: impl FnMut(usize) -> Result<(), E>) -> Result<Scales, E> {
+        let Curve::Nurbs(n) = &self.own else {
+            return Ok(Scales {
+                unit: 1.0,
+                even_end_run: None,
+            });
+        };
+        let whole = n.domain().length();
+        let unit = whole.min(1.0);
+        let enough = LEAST_UNIT * whole / unit;
+        let (mut length, mut long) = (0.0, false);
+        let mut walk = Walk::new(poll);
+        for leg in legs(n) {
+            length += leg;
+            long |= length >= enough;
+            walk.step(1)?;
+        }
+        walk.end()?;
+        let even_end_run = Some(n.knot_vector().degree() as f64 * length);
+        let unit = if !long && length > 0.0 {
+            (LEAST_UNIT * whole / length).min(whole)
+        } else {
+            unit
+        };
+        Ok(Scales { unit, even_end_run })
     }
 
     /// Whether the spine is its own curve alone.
@@ -335,32 +395,51 @@ impl Spine {
     /// curve's interior knots (none for an analytic curve).
     #[must_use]
     pub fn breaks(&self, lo: f64, hi: f64) -> Vec<f64> {
-        let mut out: Vec<f64> = self
-            .joints()
-            .into_iter()
-            .filter(|&j| j > lo && j < hi)
-            .collect();
+        whole(self.breaks_walked(lo, hi, |_| Ok(())))
+    }
+
+    /// [`Self::breaks`], telling `poll` of the pieces and the knots as they are read.
+    ///
+    /// # Errors
+    ///
+    /// `poll`'s, which ends the walk.
+    pub(super) fn breaks_walked<E>(
+        &self,
+        lo: f64,
+        hi: f64,
+        poll: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Vec<f64>, E> {
+        let mut walk = Walk::new(poll);
+        walk.step(self.before.len() + self.after.len())?;
+        // the spans, their joints and each one's knots come in order, so nothing is sorted after
+        let mut out: Vec<f64> = Vec::new();
         for (a, b, p) in self.spans() {
+            // a joint starts the span after it
+            if a > lo && a < hi {
+                push(&mut out, a);
+            }
             let (from, to) = (lo.max(a), hi.min(b));
             if from.partial_cmp(&to) != Some(Ordering::Less) {
                 continue;
             }
-            match p {
-                None => {
-                    if let Curve::Nurbs(n) = &self.own {
-                        out.extend(knot_images(n, |k| k, true, from, to));
-                    }
+            let (curve, rising) = p.map_or((&self.own, true), |p| (&p.curve, p.scale > 0.0));
+            let Curve::Nurbs(n) = curve else { continue };
+            let t = |k: f64| p.map_or(k, |p| p.t(k));
+            let mut images = knot_images(n, t, rising, from, to);
+            let mut next = || {
+                if rising {
+                    images.next()
+                } else {
+                    images.next_back()
                 }
-                Some(p) => {
-                    if let Curve::Nurbs(n) = &p.curve {
-                        out.extend(knot_images(n, |k| p.t(k), p.scale > 0.0, from, to));
-                    }
-                }
+            };
+            while let Some(k) = next() {
+                push(&mut out, k);
+                walk.step(1)?;
             }
         }
-        out.sort_by(f64::total_cmp);
-        out.dedup();
-        out
+        walk.end()?;
+        Ok(out)
     }
 
     /// The spine parameter at each end where the spine's curve there ends (a NURBS curve's

@@ -123,7 +123,7 @@ pub(super) fn joint_sections(
         // where its reading is; the faces are the same along a pair
         let (e, _) = own.middle(body)?;
         // cheap first: a corner has a cylinder face
-        if !faces_of(body, e).iter().any(|f| is_cylinder(body, *f)) {
+        if !body.edge_faces(e).iter().any(|f| is_cylinder(body, *f)) {
             continue;
         }
         let Some(m) = measured.get(k) else {
@@ -228,8 +228,9 @@ pub(super) fn joint_sections(
 /// Whether the neighbour `x` of corner link `e` has one face of its own (not `e`'s) and
 /// that face is a cylinder or a plane, the walls [`axis_in_plane`] reads.
 fn wall_kind(body: &Brep, x: EdgeId, e: EdgeId) -> bool {
-    let corner = faces_of(body, e);
-    let own: Vec<FaceId> = faces_of(body, x)
+    let corner = body.edge_faces(e);
+    let own: Vec<FaceId> = body
+        .edge_faces(x)
         .into_iter()
         .filter(|f| !corner.contains(f))
         .collect();
@@ -239,12 +240,6 @@ fn wall_kind(body: &Brep, x: EdgeId, e: EdgeId) -> bool {
 /// The same plane, as two ends' sections read it: one point and the normal up to its sense.
 fn same_plane(a: EndPlane, b: EndPlane) -> bool {
     a.0 == b.0 && (a.1 == b.1 || a.1 == -b.1)
-}
-
-/// The faces along `e`.
-fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
-    body.edge(e)
-        .map_or_else(Vec::new, |edge| edge.fins().map(|f| f.face).collect())
 }
 
 fn is_cylinder(body: &Brep, f: FaceId) -> bool {
@@ -357,8 +352,9 @@ fn neighbour_section(
     (p, n): EndPlane,
     aim: f64,
 ) -> Result<Option<EndPlane>, TraceError> {
-    let corner = faces_of(body, e);
-    let own: Vec<FaceId> = faces_of(body, x)
+    let corner = body.edge_faces(e);
+    let own: Vec<FaceId> = body
+        .edge_faces(x)
         .into_iter()
         .filter(|f| !corner.contains(f))
         .collect();

@@ -16,14 +16,13 @@ use scx_bodyq::nurbs_twin;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, PlainCx, Scratch};
 use scx_brep::{Brep, Document, Edge};
-use scx_check::{Class, Finding, Scope};
+use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Flaw;
 use scx_surface::blend::Section;
 use scx_testkit::relations::{Map, moved};
 
@@ -77,33 +76,18 @@ fn round(r: f64) -> f64 {
     24.0 * r * r * (1.0 - PI / 4.0) + 2.0 * PI * r * r * r * (5.0 / 6.0 - PI / 4.0)
 }
 
-/// How many faces of `b`, clean to a Full check else, stand on a net with a row that is one point: a
-/// torus's NURBS twin has the pole in it.
-fn poled(b: &Brep, case: &str) -> usize {
+/// `b` is a solid clean to a Full check.
+fn clean(b: &Brep, case: &str) {
     let report = run(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
     assert_eq!(report.class, Class::Solid, "{case}: {report:?}");
-    for f in &report.list {
-        let row = matches!(
-            f,
-            Finding::SurfaceFlaw {
-                flaw: Flaw::DegenerateRow { .. },
-                ..
-            }
-        );
-        assert!(row, "{case}: {f:?}");
-    }
-    report.list.len()
+    assert!(report.list.is_empty(), "{case}: {report:?}");
 }
 
 /// `a op b`, clean to a Full check and of volume `want`.
 fn gives(a: &Brep, b: &Brep, op: BooleanOp, want: f64, case: &str) {
     let got = run(|cx| boolean(a, b, op, cx).map(|d| d.body));
     let got = got.unwrap_or_else(|e| panic!("{case}: {e:?}"));
-    // (None but the bodies' own.)
-    assert!(
-        poled(&got, case) <= poled(a, case) + poled(b, case),
-        "{case}"
-    );
+    clean(&got, case);
     let v = volume(
         &got,
         RelAccuracy::new(1e-10).unwrap(),

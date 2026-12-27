@@ -15,8 +15,8 @@ use scx_qif::{
 use scx_step::pmi::{
     AffectedPlane, Bound, Compartment, Datum, DatumModifier, DatumRef, Dimension,
     DimensionModifier, Format, General, Item, Limit, Limits, Location, Material, Measured, Note,
-    NoteOn, On, PerUnit, Pmi, Principle, Projection, Qualifier, Range, Record, Size, Standard,
-    Target, TargetKind, TargetShape, Tolerance, ToleranceKind, ToleranceModifier, Zone,
+    NoteOn, On, PerUnit, Placements, Pmi, Principle, Projection, Qualifier, Range, Record, Size,
+    Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind, ToleranceModifier, Zone,
 };
 use scx_surface::Surface;
 
@@ -1109,7 +1109,7 @@ fn a_requirement_that_is_wrong_is_left_out_by_name() {
             ..Pmi::default()
         }
     };
-    let far = On {
+    let other = On {
         body: 3,
         item: p.hole.clone().item,
     };
@@ -1136,6 +1136,16 @@ fn a_requirement_that_is_wrong_is_left_out_by_name() {
             },
         }],
         ..Pmi::default()
+    };
+    let far = |shape: TargetShape| {
+        let mut out = moving([0.0, 0.0, 1.0]);
+        out.targets[0].kind = TargetKind::Placed {
+            shape,
+            at: frame([-1.7e308, -1.7e308, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            on: vec![p.bottom.clone()],
+            movable: None,
+        };
+        out
     };
     let twice = [plain("A"), plain("A")]
         .into_iter()
@@ -1185,7 +1195,7 @@ fn a_requirement_that_is_wrong_is_left_out_by_name() {
     let cases: Vec<(Pmi<On>, &str)> = vec![
         (with(size(Size::Diameter, vec![], 8.0)), "qif_no_items"),
         (
-            with(size(Size::Diameter, vec![far], 8.0)),
+            with(size(Size::Diameter, vec![other], 8.0)),
             "qif_not_written",
         ),
         (
@@ -1232,6 +1242,22 @@ fn a_requirement_that_is_wrong_is_left_out_by_name() {
         (moving([0.0; 3]), "qif_direction"),
         (moving([0.0, f64::NAN, 1.0]), "qif_direction"),
         (moving([f64::INFINITY, 0.0, 1.0]), "qif_direction"),
+        // Its place and its size are numbers, its corner or its end is none.
+        (far(TargetShape::Line { length: 1.7e308 }), "qif_value"),
+        (
+            far(TargetShape::Rectangle {
+                length: 1.7e308,
+                width: 1.0,
+            }),
+            "qif_value",
+        ),
+        (
+            far(TargetShape::Rectangle {
+                length: 1.0,
+                width: 1.7e308,
+            }),
+            "qif_value",
+        ),
     ];
     for (pmi, name) in cases {
         assert_eq!(p.wrong(pmi), name);
@@ -1328,6 +1354,51 @@ fn point_target(p: &Plate, id: &str, shape: TargetShape) -> Target<On> {
             on: vec![p.bottom.clone()],
             movable: None,
         },
+    }
+}
+
+/// A point and a line have their normal from the feature they lie on: on none it would be lost, and
+/// they are left out by name. The other shapes state it themselves.
+#[test]
+fn a_placed_target_keeps_its_normal_or_is_left_out() {
+    let p = Plate::new();
+    let bare = |id: &str, shape| {
+        let mut t = point_target(&p, id, shape);
+        if let TargetKind::Placed { on, .. } = &mut t.kind {
+            on.clear();
+        }
+        t
+    };
+    let round = TargetShape::Circle { diameter: 3.0 };
+    let area = TargetShape::Rectangle {
+        length: 8.0,
+        width: 2.0,
+    };
+    let pmi = |targets| Pmi {
+        datums: vec![datum("A", vec![p.bottom.clone()])],
+        targets,
+        ..Pmi::default()
+    };
+    for shape in [TargetShape::Point, TargetShape::Line { length: 6.0 }] {
+        let (_, left) = p.left(pmi(vec![bare("1", shape)]));
+        assert!(left.contains(&(Record::Target(0), Omission::Target)));
+        let (_, left) = p.left(pmi(vec![point_target(&p, "1", shape)]));
+        assert_eq!(left, []);
+    }
+    let own = pmi(vec![bare("1", round), bare("2", area)]);
+    let (text, left) = p.left(own.clone());
+    assert_eq!(left, []);
+    // A target on nothing is named, and read as it was.
+    let m = crate::read::read(&text);
+    assert_eq!(m.skipped.len(), 2, "{:?}", m.skipped);
+    let normal = |t: &Target<On>| match &t.kind {
+        TargetKind::Placed { at, on, .. } if on.is_empty() => at.z(),
+        other => panic!("{other:?}"),
+    };
+    let back = &m.requirements.pmi.targets;
+    assert_eq!(back.len(), 2);
+    for (a, b) in back.iter().zip(&own.targets) {
+        assert_eq!(normal(a), normal(b));
     }
 }
 
@@ -1719,6 +1790,10 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
         (
             sized(&|d| d.modifiers = vec![DimensionModifier::Other("between".to_owned())]),
             Unsaid::DimensionModifier,
+        ),
+        (
+            sized(&|d| d.placements = Some(Placements::default())),
+            Unsaid::Placements,
         ),
     ];
     let shown = sized(&|d| d.formats.value = Format::of("NR2 1.3"));

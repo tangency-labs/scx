@@ -86,7 +86,7 @@ pub(crate) struct FaceIntegral {
     pub(crate) gaps_proved: bool,
     /// [`Owed::StripArea`] where a strip's area error is no bound ([`crate::Mass::area_owed`]).
     pub(crate) area_owed: Option<Owed>,
-    /// [`Owed::ScxRetry`] where [`integrate`]'s second or third attempt made the integral:
+    /// [`Owed::ScxRetry`] where [`integrate`]'s second attempt made the integral:
     /// the first gave up (`StepControl`) and the face was integrated again on looser terms.
     pub(crate) owed: Option<Owed>,
 }
@@ -310,6 +310,41 @@ pub(crate) fn pole_turn(face: Face<'_>, lp: scx_brep::Loop<'_>) -> Option<(Point
         1.0 => Some((Point2::new(1.0, 1.0), Vec2::new(-1.0, 0.0))),
         _ => None,
     }
+}
+
+/// Whether `face` meets another face, or itself, along an edge: two boundaries that are each
+/// stored to the rounding of their coordinates, and no closer to each other than that.
+pub(crate) fn meets(face: Face<'_>) -> bool {
+    let along = |u: scx_brep::Use<'_>| matches!(u.edge().shape(), EdgeShape::Curve { .. });
+    face.uses().any(along)
+}
+
+/// How far a neighbour's boundary may stand off `face`'s because each is stored to the rounding
+/// of its coordinates, times that boundary's length: the area that may be open between them.
+/// An estimate, no bound (row PF10375): the length is that of [`SAMPLES`] chords a piece and the
+/// farthest coordinate the largest read at their ends, and between two reads either may be more.
+/// The coordinates' rounding only; a wider gap has a record, which the face's integral reads.
+/// Its evaluations are charged, a piece's before they are made, and the stop flag is asked.
+pub(crate) fn rim(face: Face<'_>, meter: &mut Meter<'_>) -> Result<f64, MassError> {
+    let at = Entity::from(face.id());
+    let surface = face.surface();
+    let domain = surface.domain();
+    let boundary = pieces_over(face, (domain.u.period(), domain.v.period()), &[])?;
+    let (mut far, mut length) = (0.0_f64, 0.0);
+    for p in &boundary.pieces {
+        meter
+            .charge_aside(u64::from(SAMPLES) + 1)
+            .map_err(|f| fail(at, f))?;
+        let mut last: Option<Point3> = None;
+        for i in 0..=SAMPLES {
+            let t = p.lo + (p.hi - p.lo) * f64::from(i) / f64::from(SAMPLES);
+            let here = surface.point(p.point(t));
+            far = far.max((here - Point3::ORIGIN).length());
+            length += last.map_or(0.0, |l| (here - l).length());
+            last = Some(here);
+        }
+    }
+    Ok(far * gamma(ORIGIN_ROUNDINGS) * length)
 }
 
 /// The face's loops as pieces, joined; refuses the windings the integral cannot close. The
@@ -941,12 +976,17 @@ pub(crate) fn reference(mid: Point3, size: f64) -> Point3 {
 /// of `eps far / size` and converged from 1.0; 8 is eight times the largest seen.
 const COORD_ROUNDINGS: f64 = 8.0;
 
+/// The largest coordinate of the box `min`..`max`.
+fn reachable_far(min: Point3, max: Point3) -> f64 {
+    [min.x, min.y, min.z, max.x, max.y, max.z]
+        .into_iter()
+        .fold(0.0_f64, |m, c| m.max(c.abs()))
+}
+
 /// The relative accuracy the coordinates of a thing in the box `min`..`max`, of longest side
 /// `size`, can give: their rounding over the size. Zero for a box at the origin.
 pub(crate) fn reachable(min: Point3, max: Point3, size: f64) -> f64 {
-    let far = [min.x, min.y, min.z, max.x, max.y, max.z]
-        .into_iter()
-        .fold(0.0_f64, |m, c| m.max(c.abs()));
+    let far = reachable_far(min, max);
     if size > 0.0 && far.is_finite() {
         COORD_ROUNDINGS * f64::EPSILON * far / size
     } else {
@@ -1028,8 +1068,8 @@ fn net_of(surface: &Surface) -> Option<&NurbsSurface<3>> {
 /// accuracy nor see why. Moved to `c`, its points are of the net's own size wherever it
 /// sits, and its integrals round as they do in place.
 ///
-/// Only nets move. An analytic kind's [`Terms::Frame`] already carries its origin's
-/// rounding, and moving one gained nothing on the far bench (74 `MR1t` as built).
+/// An analytic surface is moved by [`Near`], its frame's origin alone: its axes and sizes are
+/// its own, to the bit.
 ///
 /// `c` is the middle of the net's extent truncated to a multiple of `4 s`, `s` the least
 /// power of two at least that extent, as the general intersector's local frame (74 §85.2):
@@ -1198,9 +1238,10 @@ fn local_trims(face: Face<'_>) -> Vec<Option<Curve2>> {
 struct Near {
     /// The face's net moved, for its integral and its closure.
     net: Option<Local>,
-    /// An analytic surface moved, for its closure, and how far the move rounded its points.
+    /// An analytic surface moved by the face's reference, for its integral and its closure, and
+    /// how far the move rounded its points.
     surface: Option<(Surface, Vec3)>,
-    /// Whether the closure moves its edges' curves.
+    /// Whether the closure is read about the reference: its edges' curves moved, and `surface`.
     edges: bool,
     /// The face's charted spline trims in their charts' frames ([`local_trims`]).
     trims: Vec<Option<Curve2>>,
@@ -1215,20 +1256,68 @@ impl Near {
         trims: Vec::new(),
     };
 
-    /// The reading of `face`, of longest side `size`: its closure is read about `reference`
-    /// where that lies more than [`LOCAL_REACH`] sizes out.
+    /// The reading of `face`, of longest side `size`: an analytic surface's integral and the
+    /// closure are read about `reference` where that lies more than [`LOCAL_REACH`] sizes out.
     fn of(face: Face<'_>, set: Set, reference: Point3, size: f64) -> Self {
         let surface = face.surface();
         let shift = reference - Point3::new(0.0, 0.0, 0.0);
-        let far = set != Set::Area && max_abs(shift) > LOCAL_REACH * size;
+        let far = max_abs(shift) > LOCAL_REACH * size;
         Self {
             net: Local::of(surface, reference),
             surface: far
                 .then(|| closure::surface_about(surface, shift))
                 .flatten(),
-            edges: far,
+            edges: far && set != Set::Area,
             trims: local_trims(face),
         }
+    }
+
+    /// The relative accuracy the coordinates `face` is read from can give ([`reachable_on`]
+    /// where its surface is read), its box `min`..`max` of longest side `size`. An analytic
+    /// surface moves with its reference `shift`, its trims' curves only as [`local_trim`] says:
+    /// one still read in the world rounds there.
+    fn reachable(
+        &self,
+        face: Face<'_>,
+        shift: Vec3,
+        (min, max): (Point3, Point3),
+        size: f64,
+    ) -> f64 {
+        let far = pcurve_far(face);
+        match (&self.net, &self.surface) {
+            (Some(l), _) => l.reachable(far, min, max, size),
+            (None, Some((moved, _))) => {
+                let far = far.max(self.trims_far(face, reachable_far(min, max)));
+                reachable_on(moved, far, min - shift, max - shift, size)
+            }
+            (None, None) => reachable_on(face.surface(), far, min, max, size),
+        }
+    }
+
+    /// The largest coordinate a charted trim's curve is summed at as it is read: a spline's
+    /// control points', moved or not; `world` for a kind read there. A line, a circle and an
+    /// ellipse are read about their chart's origin ([`OnChart::jet_over`]).
+    fn trims_far(&self, face: Face<'_>, world: f64) -> f64 {
+        let curves = face.uses().filter_map(|u| match u.geom() {
+            UseGeom::Pcurve { curve, .. } => Some(curve),
+            UseGeom::Point(_) => None,
+        });
+        curves.enumerate().fold(0.0_f64, |m, (i, own)| {
+            let read = self.trims.get(i).and_then(Option::as_ref).unwrap_or(own);
+            let Curve2::OnChart(on) = read else {
+                return m;
+            };
+            let far = match on.curve() {
+                Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_) => 0.0,
+                Curve::Nurbs(c) => c
+                    .points()
+                    .iter()
+                    .flatten()
+                    .fold(0.0_f64, |m, x| larger(x.abs(), m)),
+                _ => world,
+            };
+            larger(far, m)
+        })
     }
 
     /// The surface as the closure reads it, `shift` the face's reference.
@@ -1237,8 +1326,8 @@ impl Near {
         let read = match (&self.net, &self.surface) {
             // the reference moves exactly ([`Local::of`] checks it)
             (Some(l), _) => Some((&l.net, shift - l.c, Vec3::new(l.off, l.off, l.off))),
-            (None, Some((s, off))) => Some((s, still, *off)),
-            (None, None) => None,
+            (None, Some((s, off))) if self.edges => Some((s, still, *off)),
+            _ => None,
         };
         FaceRail::of(surface, shift, read)
     }
@@ -2203,6 +2292,8 @@ pub(crate) enum Terms {
         radial: Vec3,
         along: Vec3,
         at: Vec3,
+        /// How far the surface lies from its exact place per axis, where it is moved ([`Near`]).
+        off: Vec3,
     },
     /// A NURBS surface: a convex combination of its control points, per axis the largest
     /// control point's size, and the roundings of its de Boor steps and division; and,
@@ -2247,7 +2338,25 @@ impl Terms {
             radial: abs3(x) + abs3(y),
             along: abs3(z),
             at: abs3(origin),
+            off: Vec3::new(0.0, 0.0, 0.0),
         }
+    }
+
+    /// What an analytic surface's origin rounds at where it is stored, per axis.
+    fn stored(self) -> Vec3 {
+        match self {
+            Self::Frame { at, .. } => at * gamma(ORIGIN_ROUNDINGS),
+            _ => Vec3::new(0.0, 0.0, 0.0),
+        }
+    }
+
+    /// The terms of an analytic surface whose points lie within `by` of their exact place;
+    /// other terms as they are.
+    fn displaced(mut self, by: Vec3) -> Self {
+        if let Self::Frame { off, .. } = &mut self {
+            *off = by;
+        }
+        self
     }
 
     /// A NURBS net's terms: per axis its largest control point, and the roundings of its de
@@ -2360,6 +2469,7 @@ impl Terms {
                 radial,
                 along,
                 at,
+                off,
             } => {
                 // A local vector's terms per world axis: its radial part (`x`, `y`) along
                 // both radial axes, its `z` part along the axis.
@@ -2367,7 +2477,7 @@ impl Terms {
                     let (vx, vy) = (v.dot(x), v.dot(y));
                     radial * (vx * vx + vy * vy).sqrt() + along * v.dot(z).abs()
                 };
-                let at = at * gamma(ORIGIN_ROUNDINGS) + terms(s - origin) * point;
+                let at = at * gamma(ORIGIN_ROUNDINGS) + terms(s - origin) * point + off;
                 let derivatives =
                     (derivative != 0.0).then(|| (terms(su) * derivative, terms(sv) * derivative));
                 (at, derivatives)
@@ -2604,16 +2714,20 @@ const ANY_FIRST_WORK: u64 = 50 * FIRST_WORK;
 /// face's size: [`reachable`]) is above that, the integration may be unable to meet it: a
 /// piece's difference of rules is the rounding's, however it is cut. Then the first attempt
 /// is made as always but with a bound on the work it may take; if it gives up
-/// (`StepControl`) the face is integrated again with each piece held to the rounding, and
-/// the rounding times the face's scale is added to the stated error. A request the
-/// coordinates allow never reaches the second attempt and its result is the same bits as
-/// without it.
+/// (`StepControl`) the face goes to the second and last attempt, each piece held to the
+/// rounding, and the rounding times the face's scale is added to the stated error.
 ///
-/// A net face far out ([`LOCAL_REACH`]) is first moved to its own origin ([`Local`]), what
-/// that rounds stated, and the test is made on the moved coordinates: it then integrates as it does in
-/// place (74 `MR1t` as built). Every other face is evaluated where it is, as before.
+/// There is no attempt between the two, held to the rounding with the inner integrals' error
+/// left out: it had no bound on its work, ran 64 million evaluations on a small sphere's face
+/// far out before it gave up, and every piece it passes the last attempt passes too (88
+/// `PF10174`).
 ///
-/// Where the outer rule still gives up, or takes more work than any face that converges
+/// A net or analytic face far out ([`LOCAL_REACH`]) is first moved to its own origin ([`Local`],
+/// [`Near`]), what that rounds stated, and the test is made on the moved coordinates: it then
+/// integrates as it does in place (74 `MR1t` as built, 88 `PF10174`). Every other face is
+/// evaluated where it is.
+///
+/// Where the first attempt gives up, or takes more work than any face that converges
 /// ([`ANY_FIRST_WORK`]), the face is integrated once more with the inner
 /// integrals' stated error read as the outer samples' noise ([`InnerError::Noise`]). Each
 /// `G(u, v)` is its own adaptive integral, and where its cuts change with `u` it steps by up
@@ -2646,14 +2760,12 @@ pub(crate) fn integrate(
         );
     };
     let (min, max, size) = (b.min(), b.max(), b.max_length());
-    let far = pcurve_far(face);
-    // A net face far out is evaluated about its own origin, where its terms round at its
-    // size; then only what that frame still cannot give is the coordinates'.
-    let near = &Near::of(face, set, reference(b.mid(), size), size);
-    let noise = match &near.net {
-        Some(l) => l.reachable(far, min, max, size),
-        None => reachable_on(face.surface(), far, min, max, size),
-    };
+    // A net or analytic face far out is evaluated about its own origin, where its terms round
+    // at its size; then only what that frame still cannot give is the coordinates'.
+    let reference = reference(b.mid(), size);
+    let near = &Near::of(face, set, reference, size);
+    let shift = reference - Point3::new(0.0, 0.0, 0.0);
+    let noise = near.reachable(face, shift, (min, max), size);
     let held = accuracy / 10.0;
     let (first, held, reported) = if noise <= held {
         meter.allow(Some(ANY_FIRST_WORK));
@@ -2664,12 +2776,6 @@ pub(crate) fn integrate(
         meter.allow(Some(FIRST_WORK));
         let first = attempt(face, set, held, 0.0, near, InnerError::Carried, meter);
         meter.allow(None);
-        let first = match first {
-            Err(MassError::Defect(MassDefect::StepControl { .. })) => {
-                attempt(face, set, noise, noise, near, InnerError::Carried, meter).map(retried)
-            }
-            done => done,
-        };
         (first, noise, noise)
     };
     match first {
@@ -2689,12 +2795,12 @@ pub(crate) fn debt(a: Option<Owed>, b: Option<Owed>) -> Option<Owed> {
     }
 }
 
-/// An integral made by [`integrate`]'s second or third attempt, owing [`Owed::ScxRetry`]
+/// An integral made by [`integrate`]'s second attempt, owing [`Owed::ScxRetry`]
 /// (PF1222): scx's own retry chain, which the pin does not have (it holds each piece to the
 /// face's scale up front). The first attempt, each piece held to `accuracy / 10` (with a bound
 /// on its work where the coordinates' rounding is above that), gave up with `StepControl`,
-/// and the face was integrated again held to the rounding, or with the inner integrals'
-/// stated error read as the outer samples' noise. Kept: holding to the rounding up front
+/// and the face was integrated again with the inner integrals' stated error read as the outer
+/// samples' noise, held to the rounding where that is above. Kept: holding to the rounding up front
 /// loosens the stated error of faces the first attempt meets (retry-fix1). The caller that
 /// holds the operation's scratch owes it on the result.
 fn retried(mut integral: FaceIntegral) -> FaceIntegral {
@@ -2876,9 +2982,15 @@ fn attempt(
     }
     // About `c`, the reference is `reference - c`, exact ([`Local::of`] checks it); what the net's
     // own move rounds is in its terms ([`NetRead`]).
-    let (evaluated, origin) = match local {
-        Some(l) => (&l.net, Point3::new(0.0, 0.0, 0.0) + l.c),
-        None => (surface, Point3::new(0.0, 0.0, 0.0)),
+    // An analytic surface is moved by the reference itself. Its terms hold what the move rounds
+    // and, as in the world, what its origin rounds at where it is stored: neighbouring faces
+    // each round there, so the body they bound is known no better.
+    let world = Point3::new(0.0, 0.0, 0.0);
+    let still = Vec3::new(0.0, 0.0, 0.0);
+    let (evaluated, origin, off) = match (local, &near.surface) {
+        (Some(l), _) => (&l.net, world + l.c, still),
+        (None, Some((moved, off))) => (moved, reference, *off + Terms::of(surface).stored()),
+        (None, None) => (surface, world, still),
     };
     // A moved net's derivatives are bounded from its polygon, and its inner rule reads that
     // bound (74 `MR2a` as built). A net in place does so only in a stuck face's last
@@ -2923,7 +3035,7 @@ fn attempt(
         along_u: along(ParamAxis::U),
         set,
         reference: reference - origin,
-        terms: Terms::of(evaluated),
+        terms: Terms::of(evaluated).displaced(off),
         counted: local.is_some() || in_place.is_some() || offset.is_some(),
         net,
         offset,

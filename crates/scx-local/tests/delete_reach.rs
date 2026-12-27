@@ -20,7 +20,7 @@ use crate::common;
 use scx_brep::op::PlainCx;
 use std::collections::BTreeMap;
 
-use common::{class, doc, mm, with_cx};
+use common::{and_mirrored, class, doc, mm, with_cx};
 use scx_brep::op::Done;
 use scx_brep::{Brep, FaceId};
 use scx_check::Class;
@@ -197,32 +197,63 @@ fn a_square_groove_reports_the_even_split_of_the_missing_reach() {
 fn a_tapered_groove_measures_the_reach_along_the_slant() {
     let b = turned(&TAPERED);
     let (gone, s) = groove(&b);
-    let got = sufficient(&b, &gone, s, [0.001, 0.003]);
-    let slant = scx_num::fmath::hypot(1.0, 0.1);
-    let axial = got.map(|x| x / slant);
-    assert!(axial[0] + axial[1] >= 4.0, "{axial:?}");
-    // Each keeps its reach and takes half the shortfall, to the rounding.
-    let half = 0.5 * (4.0 - 0.004 / slant) * slant;
-    assert!((got[0] - (0.001 + half)).abs() < 1e-12, "{got:?}");
-    assert!((got[1] - (0.003 + half)).abs() < 1e-12, "{got:?}");
-    retried(&b, &gone, s, got, 3, PI * 20.0 / 3.0 * (25.0 + 35.0 + 49.0));
+    for b in and_mirrored(&b) {
+        let got = sufficient(&b, &gone, s, [0.001, 0.003]);
+        let slant = scx_num::fmath::hypot(1.0, 0.1);
+        let axial = got.map(|x| x / slant);
+        assert!(axial[0] + axial[1] >= 4.0, "{axial:?}");
+        // Each keeps its reach and takes half the shortfall, to the rounding.
+        let half = 0.5 * (4.0 - 0.004 / slant) * slant;
+        assert!((got[0] - (0.001 + half)).abs() < 1e-12, "{got:?}");
+        assert!((got[1] - (0.003 + half)).abs() < 1e-12, "{got:?}");
+        retried(&b, &gone, s, got, 3, PI * 20.0 / 3.0 * (25.0 + 35.0 + 49.0));
+    }
 }
 
 #[test]
 fn a_cylinder_and_a_cone_need_the_reach_to_their_meet() {
     let b = turned(&CYLINDER_CONE);
     let (gone, s) = groove(&b);
-    let got = sufficient(&b, &gone, s, [1.0, 1.0]);
-    let want = [2.0, 2.0 * scx_num::fmath::hypot(0.25, 1.0)];
-    for k in 0..2 {
-        // The interval bound's far end: never below the closed form, within its rounding.
-        assert!(got[k] >= want[k] && got[k] - want[k] < 1e-12, "{got:?}");
+    for b in and_mirrored(&b) {
+        let got = sufficient(&b, &gone, s, [1.0, 1.0]);
+        let want = [2.0, 2.0 * scx_num::fmath::hypot(0.25, 1.0)];
+        for k in 0..2 {
+            // The interval bound's far end: never below the closed form, within its rounding.
+            assert!(got[k] >= want[k] && got[k] - want[k] < 1e-12, "{got:?}");
+        }
+        // Enough on one side only still refuses.
+        let one = sufficient(&b, &gone, s, [3.0, 1.0]);
+        assert!(one[1] >= want[1]);
+        let v = PI * (250.0 + 10.0 / 3.0 * (25.0 + 37.5 + 56.25));
+        retried(&b, &gone, s, got, 4, v);
     }
-    // Enough on one side only still refuses.
-    let one = sufficient(&b, &gone, s, [3.0, 1.0]);
-    assert!(one[1] >= want[1]);
-    let v = PI * (250.0 + 10.0 / 3.0 * (25.0 + 37.5 + 56.25));
-    retried(&b, &gone, s, got, 4, v);
+}
+
+/// A barrel (`r = 5 + z / 4` below, `12.5 - z / 2` above, meeting at `z = 10`, no rim there) grooved
+/// over its middle: `2 hypot(1/4, 1)` below and `2 hypot(1/2, 1)` above are enough, and in a mirror
+/// the same. Read with the slopes turned the two would meet at `z = 11.33`.
+#[test]
+fn a_barrel_needs_the_same_reach_in_a_mirror() {
+    let b = turned(&[
+        (0.0, 0.0),
+        (5.0, 0.0),
+        (7.0, 8.0),
+        (4.0, 8.0),
+        (4.0, 12.0),
+        (6.5, 12.0),
+        (2.5, 20.0),
+        (0.0, 20.0),
+    ]);
+    let (gone, s) = groove(&b);
+    let v = PI * 10.0 / 3.0 * ((25.0 + 37.5 + 56.25) + (56.25 + 18.75 + 6.25));
+    for b in and_mirrored(&b) {
+        let got = sufficient(&b, &gone, s, [1.0, 1.0]);
+        let want = [0.25, 0.5].map(|k| 2.0 * scx_num::fmath::hypot(k, 1.0));
+        for k in 0..2 {
+            assert!(got[k] >= want[k] && got[k] - want[k] < 1e-12, "{got:?}");
+        }
+        retried(&b, &gone, s, got, 4, v);
+    }
 }
 
 #[test]

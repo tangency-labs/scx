@@ -63,7 +63,7 @@ use super::{
     edge_middle, gap_box, gap_face, nth, planned_reach, span_of,
 };
 use crate::error::{LocalDefect, LocalError};
-use crate::replace::{NewCurve, Work, absent, is_analytic};
+use crate::replace::{NewCurve, Work, absent};
 
 /// One run of a cycle: the neighbour `n` and its loop, the neighbour `m` across, the run's
 /// ends, its bounds' positions in the loop (the way out), and its first old edge.
@@ -345,7 +345,7 @@ fn shape(
             // A whole loop of a plane, an analytic surface (a disc's side whose rims and edges
             // are all rounded) or a NURBS one (a spline prism's wall rounded all round,
             // PF1943): its new loop must bound a region on the surface alone.
-            if !is_analytic(&rec0.surface) && !matches!(rec0.surface, Surface::Nurbs(_)) {
+            if !rec0.surface.is_analytic() && !matches!(rec0.surface, Surface::Nurbs(_)) {
                 return Ok(None);
             }
             let lp = rec0.loops.get(b0.lp).ok_or(LocalDefect::Boundary)?;
@@ -367,7 +367,7 @@ fn shape(
                 }
                 // A NURBS neighbour meets its neighbours by section as an analytic one does
                 // (the pin's `edgeuse_across_collapsed_face` reads any surface, PF1943).
-                s if is_analytic(s) || matches!(s, Surface::Nurbs(_)) => {}
+                s if s.is_analytic() || matches!(s, Surface::Nurbs(_)) => {}
                 // A procedural face that is exactly its net (a blend's) meets as that net
                 // (`Surface::exact`, PF2002).
                 Surface::Procedural(p) if p.exact_net().is_some() => {}

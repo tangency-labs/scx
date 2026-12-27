@@ -912,16 +912,6 @@ fn corners(e: Extent2d) -> [f64; 4] {
     [u0, u1, v0, v1]
 }
 
-/// The NURBS surface whose points `s`'s are exactly, where it has one: a NURBS surface, or a
-/// procedural surface's exact net ([`Procedural::exact_net`](scx_surface::Procedural::exact_net)).
-fn exact_form(s: &Surface) -> Option<&NurbsSurface<3>> {
-    match s {
-        Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => p.exact_net(),
-        _ => None,
-    }
-}
-
 /// Whether `x` and `y` are one surface over the boxes `[u0, u1, v0, v1]` of each that are
 /// used, and if so which way their normals run (the pin's `one_surface_sense`): `Some(1.0)`
 /// where their normals run the same way, `Some(-1.0)` where they run opposite ways, `None`
@@ -940,7 +930,7 @@ fn one_surface_sense(
     if x == y {
         return Some(1.0);
     }
-    let proved = coincide::full(exact_form(x)?, exact_form(y)?, false)?;
+    let proved = coincide::full(x.exact_net()?, y.exact_net()?, false)?;
     if !(proved.covers_in_a(used_x) && proved.covers_in_b(used_y)) {
         return None;
     }

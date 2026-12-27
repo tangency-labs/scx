@@ -97,6 +97,8 @@ fn rounded(rise: f64, by: Affine, n: usize) -> f64 {
 fn rounds_of_unlike_radius_meet_on_a_leaning_top_far_from_the_origin() {
     let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
     let far = Affine::translation(Vec3::new(630_000.0, -220_500.0, 693_000.0));
+    // under the 140 m from which each step of the march works beside its place (row PF9821)
+    let near = Affine::translation(Vec3::new(98_000.1, -34_300.3, 107_800.7));
     let off_grid = Affine::translation(Vec3::new(630_000.1, -220_500.3, 693_000.7));
     for (rise, n, solidcore) in [
         (-0.125, 4, 7_892.124_894_478),
@@ -104,7 +106,14 @@ fn rounds_of_unlike_radius_meet_on_a_leaning_top_far_from_the_origin() {
         (0.75, 4, 8_069.205_675_505),
         (2.0, 3, 8_335.556_386_644),
     ] {
-        for by in [Affine::IDENTITY, far, off_grid, far * turn] {
+        for by in [
+            Affine::IDENTITY,
+            far,
+            off_grid,
+            far * turn,
+            near,
+            near * turn,
+        ] {
             let v = rounded(rise, by, n);
             // the coordinates' rounding, 1.2e-10, over the block's 2400 square mm
             assert!((v - solidcore).abs() < 3e-7, "{rise} {n} {by:?}: {v}");

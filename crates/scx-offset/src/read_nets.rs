@@ -21,7 +21,7 @@
 //!
 //! The reading and the way back are [`scx_local::read_nets`], shared with a face's move (row `PF8753`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, FaceId, FinishCause};
@@ -31,6 +31,10 @@ use scx_surface::{Definition, Surface};
 
 use crate::error::{OffsetDefect, OffsetError};
 use crate::join::{Gated, Passed};
+
+/// The own surfaces of the faces a [`read`] put on their nets, by face (the read keeps every
+/// id): what a round beside one is recorded to roll on. Empty where nothing was read.
+pub(crate) type OwnSurfaces = BTreeMap<FaceId, Surface>;
 
 fn unfinished(cause: FinishCause) -> OffsetError {
     OffsetError::Defect(OffsetDefect::Finish(cause))
@@ -52,6 +56,36 @@ pub(crate) fn read(
             near.extend(u.edge().fins().map(|f| f.face));
         }
     }
+    on_nets(body, near, asks, cx)
+}
+
+/// `body` with the walls beside the rounds `gone` on their nets, for the deletion of the rounds
+/// (row `PF8990`): the deletion runs an analytic or a NURBS wall on to the sharp edge, and
+/// refuses a procedural one. The offset that follows reads the same nets. `None` as [`read`]
+/// gives it: the deletion then refuses the wall by name.
+pub(crate) fn beside(
+    body: &Brep,
+    gone: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, OffsetError> {
+    let mut near: BTreeSet<FaceId> = BTreeSet::new();
+    for face in gone.iter().filter_map(|&f| body.face(f)) {
+        for u in face.uses() {
+            near.extend(u.edge().fins().map(|f| f.face));
+        }
+    }
+    near.retain(|f| !gone.contains(f));
+    let read = on_nets(body, near, &[], cx)?;
+    Ok(read.map(|read| read.kept(cx)))
+}
+
+/// [`read`] for the faces `near`.
+fn on_nets(
+    body: &Brep,
+    near: BTreeSet<FaceId>,
+    asks: &[(FaceId, Length)],
+    cx: &Cx<'_>,
+) -> Result<Option<Read>, OffsetError> {
     let mut picks = Vec::new();
     for f in near {
         let Some(face) = body.face(f) else { continue };
@@ -69,7 +103,7 @@ pub(crate) fn read(
                 && match b.base().blend().section() {
                     scx_surface::blend::Section::Chord => true,
                     scx_surface::blend::Section::Smooth { .. } => matches!(
-                        crate::blends::stored(body, f, b),
+                        crate::blends::stored(body, &OwnSurfaces::new(), f, b),
                         Ok(Some((supports, ..))) if supports.iter().all(|&g| ask(g) == ask(f))
                     ),
                     _ => false,

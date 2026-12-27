@@ -46,6 +46,7 @@
 //! | `iso_within`, `collapse_near`, `collapse_near_certified`, `onto_range`, `partial_bound`, `bezier_piece`, `rational_partial_bound`, `strip_shift_bound`, `pcurve_onto_knots` | the `near` module: [`NurbsSurface::iso_within`], [`NurbsSurface::collapse_near`], [`NurbsSurface::partial_bound`], [`NurbsSurface::strip_shift_bound`], [`NurbsSurface::pcurve_onto_knots`] |
 //! | `EvalError::Refused`, `Malformed`, `Degenerate` | [`CollapseCause`] under [`NurbsSurfaceError::Collapse`] |
 
+use scx_algo::bernstein::binomial;
 use scx_num::cert::{Basis, Owed};
 use scx_num::certified::{UNIT, above, gamma};
 use scx_num::eft::{fma, two_prod};
@@ -105,6 +106,22 @@ pub struct PoleNormal {
     pub error: f64,
 }
 
+/// The least weight whose products with the errors here keep their digits, `2^-970`, about `1e-292`:
+/// the least normal number over the spacing of numbers at 1.
+const LIGHTEST: f64 = f64::MIN_POSITIVE / f64::EPSILON;
+
+/// What one level of a convex combination loses beside its part of the inputs: each of its two
+/// products under the normal range is rounded by up to half the least number, whatever its size. With
+/// `2^-1060` for a weight that is `6e-5` of a unit. Twice that here, for the rounding of the bound.
+/// Nothing at a coefficient of 0 or 1, where the combination is exact, nor of points all 0.
+fn sunk(levels: u32, most: f64) -> f64 {
+    if most > 0.0 {
+        f64::from(levels) * f64::from_bits(2)
+    } else {
+        0.0
+    }
+}
+
 /// A homogeneous point with certified bounds on the rounding of its coordinates (`ex` on
 /// each coordinate, `ew` on the weight).
 #[derive(Clone, Copy)]
@@ -133,7 +150,13 @@ impl<const D: usize> Hom<D> {
         let len = norm(&p);
         // The numerator's and the weight's errors over the weight's floor, and the
         // division's own rounding.
-        let e = (root(D) * self.ex + len * self.ew) / (self.w - self.ew) + 2.0 * UNIT * len;
+        let over = self.w - self.ew;
+        let e = if over < LIGHTEST {
+            // Divided first: the products would lose their digits.
+            root(D) * (self.ex / over) + len * (self.ew / over)
+        } else {
+            (root(D) * self.ex + len * self.ew) / over
+        } + 2.0 * UNIT * len;
         (len.is_finite() && e.is_finite()).then_some((p, e))
     }
 }
@@ -148,12 +171,13 @@ fn norm<const D: usize>(p: &[f64; D]) -> f64 {
     p.iter().map(|c| c * c).sum::<f64>().sqrt()
 }
 
-/// The bounding box of an iso-line's control points and the largest of their rounding
-/// bounds.
+/// The bounding box of an iso-line's control points, the largest of their rounding bounds, and the
+/// largest of the parts of those that go with the points' size: all but what is [`sunk`].
 struct Row<const D: usize> {
     lo: [f64; D],
     hi: [f64; D],
     err: f64,
+    own: f64,
 }
 
 impl<const D: usize> Row<D> {
@@ -162,34 +186,52 @@ impl<const D: usize> Row<D> {
             lo: [f64::INFINITY; D],
             hi: [f64::NEG_INFINITY; D],
             err: 0.0,
+            own: 0.0,
         }
     }
 
-    fn push(&mut self, (p, e): ([f64; D], f64)) {
+    fn push(&mut self, (p, e): ([f64; D], f64), own: f64) {
         for ((lo, hi), c) in self.lo.iter_mut().zip(self.hi.iter_mut()).zip(p) {
             *lo = lo.min(c);
             *hi = hi.max(c);
         }
         self.err = self.err.max(e);
+        self.own = self.own.max(own);
     }
 
-    /// The box's diagonal and a certified bound on its error: every point within `err`, so
-    /// each extent within `2 err` and the diagonal within `2 √D err`; the extents'
-    /// differences, squares, sum and root rounded within `γ_(D+3)`.
-    fn diameter(&self) -> (f64, f64) {
+    /// The box's diagonal, a certified bound on its error, and the same of the points' own rounding
+    /// alone: every point within `err`, so each extent within `2 err` and the diagonal within
+    /// `2 √D err`; the extents' differences, squares, sum and root rounded within `γ_(D+3)`.
+    fn diameter(&self) -> (f64, [f64; 2]) {
         let mut d = [0.0; D];
         for ((x, lo), hi) in d.iter_mut().zip(self.lo).zip(self.hi) {
             *x = hi - lo;
         }
         let diag = norm(&d);
-        (diag, 2.0 * root(D) * self.err + gamma(D + 3) * diag)
+        let off = |e: f64| 2.0 * root(D) * e + gamma(D + 3) * diag;
+        (diag, [off(self.err), off(self.own)])
     }
 }
 
-/// Whether a line whose control points' box has diagonal `diameter` (within `err`) is one
-/// point to rounding, or within `reach`.
-fn decide(diameter: f64, err: f64, reach: f64) -> bool {
-    diameter <= err || (reach > 0.0 && diameter + err <= reach)
+/// Whether a line whose control points' box has diagonal `diameter`, within `err`, is one point to
+/// rounding, or within `reach`.
+///
+/// `own` is the part of `err` that goes with the points' size, and it alone can pass a gap for
+/// rounding. What is lost under the normal range is an amount of its own, `6e-5` at a weight of
+/// `2^-1060`: a gap within it may be one. Where it is the larger part, the line is a point only by
+/// `same`, which says that its points are made of the same numbers.
+fn decide(diameter: f64, [err, own]: [f64; 2], reach: f64, same: impl Fn() -> bool) -> bool {
+    (diameter <= own && (err <= 2.0 * own || same())) || (reach > 0.0 && diameter + err <= reach)
+}
+
+/// The first of the `p + 1` control points a B-spline of degree `p` on `knots` with `n` of them is
+/// made of at `t` (in the domain).
+fn first_read(p: usize, knots: &[f64], n: usize, t: f64) -> usize {
+    let mut k = p;
+    while k + 1 < n && knots.get(k + 1).is_some_and(|x| *x <= t) {
+        k += 1;
+    }
+    k - p
 }
 
 /// The control points' index span `[first, end]` of the iso-line of degree `p` on `knots`
@@ -227,7 +269,8 @@ fn indices(p: usize, knots: &[f64], n: usize, range: Option<[f64; 2]>) -> Option
 /// The point at `t` (in the domain) of the homogeneous B-spline of degree `p` on `knots`
 /// whose control points are `at(i)`, `i < n`, by de Boor's algorithm, with its rounding:
 /// the inputs' plus `γ_(12p+4)` of their largest coordinate (each of the `p` levels rounds
-/// its coefficient by three operations and its convex combination by four). `None` for
+/// its coefficient by three operations and its convex combination by four), and what is lost under
+/// the normal range ([`sunk`]). `None` for
 /// knots or points that do not fit.
 fn de_boor<const D: usize>(
     p: usize,
@@ -236,15 +279,25 @@ fn de_boor<const D: usize>(
     at: impl Fn(usize) -> Option<Hom<D>>,
     t: f64,
 ) -> Option<Hom<D>> {
+    let (mut q, [ex, ew]) = de_boor_apart(p, knots, n, at, t)?;
+    q.ex += ex;
+    q.ew += ew;
+    Some(q)
+}
+
+/// [`de_boor`] with what is lost under the normal range, on each coordinate and on the weight, apart
+/// from the point's own rounding.
+fn de_boor_apart<const D: usize>(
+    p: usize,
+    knots: &[f64],
+    n: usize,
+    at: impl Fn(usize) -> Option<Hom<D>>,
+    t: f64,
+) -> Option<(Hom<D>, [f64; 2])> {
     if p > MAX_DEGREE || n <= p {
         return None;
     }
-    let last = n - 1;
-    let mut k = p;
-    while k < last && knots.get(k + 1).is_some_and(|x| *x <= t) {
-        k += 1;
-    }
-    let first = k - p;
+    let first = first_read(p, knots, n, t);
     let mut d = [Hom::<D>::ZERO; MAX_DEGREE + 1];
     let (mut ex, mut ew, mut sx, mut sw) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     for (j, slot) in d.iter_mut().take(p + 1).enumerate() {
@@ -255,7 +308,9 @@ fn de_boor<const D: usize>(
         sw = sw.max(q.w.abs());
         *slot = q;
     }
+    let mut levels = 0;
     for r in 1..=p {
+        let mut mixed = false;
         for j in (r..=p).rev() {
             let i = first + j;
             let lo = *knots.get(i)?;
@@ -264,6 +319,7 @@ fn de_boor<const D: usize>(
                 return None;
             }
             let a = (t - lo) / span;
+            mixed |= a != 0.0 && a != 1.0;
             let prev = *d.get(j - 1)?;
             let cur = d.get_mut(j)?;
             for (c, q) in cur.x.iter_mut().zip(prev.x) {
@@ -271,12 +327,13 @@ fn de_boor<const D: usize>(
             }
             cur.w = (1.0 - a) * prev.w + a * cur.w;
         }
+        levels += u32::from(mixed);
     }
     let g = gamma(12 * p + 4);
     let mut out = *d.get(p)?;
     out.ex = ex + g * sx;
     out.ew = ew + g * sw;
-    Some(out)
+    Some((out, [sunk(levels, sx), sunk(levels, sw)]))
 }
 
 const fn other(axis: ParamAxis) -> ParamAxis {
@@ -391,8 +448,8 @@ impl<const D: usize> NurbsSurface<D> {
         let rational = self.weights().is_some();
         let mut row = Row::<D>::new();
         for j in first..=end {
-            let mut q =
-                de_boor(po, ko, no, |i| net(j, i), t0).ok_or(NurbsSurfaceError::Defect {
+            let (mut q, [ex, mut ew]) =
+                de_boor_apart(po, ko, no, |i| net(j, i), t0).ok_or(NurbsSurfaceError::Defect {
                     why: "a valid surface's line does not fit its knots",
                 })?;
             if !rational {
@@ -400,17 +457,30 @@ impl<const D: usize> NurbsSurface<D> {
                 // basis.
                 q.w = 1.0;
                 q.ew = 0.0;
+                ew = 0.0;
             }
-            let e = q
-                .euclid()
-                .ok_or_else(|| refused(CollapseCause::NotCertified { axis, uv }))?;
-            row.push(e);
+            let bounded = |q: Hom<D>| {
+                let e = q.euclid();
+                e.ok_or_else(|| refused(CollapseCause::NotCertified { axis, uv }))
+            };
+            let (_, own) = bounded(q)?;
+            q.ex += ex;
+            q.ew += ew;
+            row.push(bounded(q)?, own);
         }
-        let (diag, err) = row.diameter();
-        if !(diag.is_finite() && err.is_finite()) {
+        let (diag, errs) = row.diameter();
+        if !(diag.is_finite() && errs.iter().all(|e| e.is_finite())) {
             return Err(refused(CollapseCause::NotCertified { axis, uv }));
         }
-        Ok(decide(diag, err, reach))
+        // Every line's points that are read at `t0`, equal to the bit to the first line's.
+        let from = first_read(po, ko, no, t0);
+        let same = || {
+            (from..=from + po).all(|i| {
+                let one = net(first, i).map(|h| (h.x, h.w));
+                (first..=end).all(|j| net(j, i).map(|h| (h.x, h.w)) == one)
+            })
+        };
+        Ok(decide(diag, errs, reach, same))
     }
 
     /// Which directions are collapsed at `uv` ([`Self::collapsed`] along u and along v, each
@@ -647,17 +717,6 @@ pub(crate) fn same_product([a, b]: [f64; 2], [c, d]: [f64; 2]) -> bool {
 
 /// The highest order of partial the pole normal reads.
 const ORDER: usize = 4;
-
-/// `C(n, k)`, exact for the small orders used.
-fn binomial(n: usize, k: usize) -> f64 {
-    (1..=k).fold(1.0, |acc, i| {
-        let (num, den) = (
-            u32::try_from(n + 1 - i).map_or(f64::NAN, f64::from),
-            u32::try_from(i).map_or(f64::NAN, f64::from),
-        );
-        acc * num / den
-    })
-}
 
 /// `x^n` as a point interval's power, rounded outward.
 fn power(x: f64, n: usize) -> Ivl {

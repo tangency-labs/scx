@@ -126,8 +126,9 @@ pub enum InterferenceRefusal {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum InterferenceUnsupported {
-    /// The gap is the coincidence to within the floating point: neither above it (apart)
-    /// nor within it (touching).
+    /// The gap is the coincidence to within a quarter of it, or to within what the bodies' own
+    /// coordinates tell where that is more: proved neither above it (apart) nor within it
+    /// (touching).
     AtCoincidence {
         /// The gap reached.
         gap: Bracket,
@@ -145,6 +146,16 @@ pub enum InterferenceUnsupported {
     /// A body query this method reads does not answer for these bodies.
     Query(BodyqUnsupported),
 }
+
+/// How near the coincidence a gap is called equal to it, as a share of it: the search goes on while its
+/// bracket holds the coincidence and is wider than this, so a gap under three quarters of the coincidence is
+/// touching. Where the points themselves are read no finer (past some 1e8 mm at the default coincidence) the
+/// search ends on [`Short::Precision`] before.
+///
+/// At a share of 1 a gap of a tenth of the coincidence was refused as equal to it wherever the lower bound was
+/// good (two rings, a ball and a ring; row PF10096). Of 170 pairs at the coincidence none runs past 200,000 units
+/// at a quarter; at a 16th three do, whose nearest points lie along a line, and no more are told apart.
+const BESIDE: f64 = 0.25;
 
 /// Whether solids `a` and `b` are apart, touching or overlapping, with the gap, the
 /// contacts or the depth (see the module note for the method).
@@ -188,7 +199,7 @@ fn decide(
     let coin = ops.coincidence(None, None);
     let aim = Aim::Decide {
         allowance: coin,
-        width: coin,
+        width: coin * BESIDE,
     };
     let met: Met = match contact(a, b, aim, budget, stop) {
         Ok(m) => m,

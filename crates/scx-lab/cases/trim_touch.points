@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point flat_cross
   note The round sheet 1 past the flat one: a = 3, the flat's side past it 10 (8 - 3) = 50 (exact).
@@ -31,7 +31,7 @@ point flat_cross_middle
   param nurbs off
   param op split
   param sheet flat
-  pin {"area":60.00000000000001,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
+  pin {"area":59.99999999999999,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
   expect match
 
 point flat_cross_middle_nurbs
@@ -53,7 +53,7 @@ point round_cross
   param nurbs off
   param op trim
   param sheet round
-  pin {"area":20.18482212016565,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
+  pin {"area":20.184822120165652,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
   expect match
 
 point round_cross_nurbs
@@ -75,7 +75,7 @@ point round_cross_middle
   param nurbs off
   param op split
   param sheet round
-  pin {"area":64.35011087932847,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
+  pin {"area":64.35011087932848,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
   expect match
 
 point round_cross_middle_nurbs
@@ -97,7 +97,7 @@ point flat_dip_3e5
   param nurbs off
   param op trim
   param sheet flat
-  pin {"area":79.82679517905129,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
+  pin {"area":79.82679517904812,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
   expect match
 
 point flat_dip_3e5_nurbs
@@ -119,7 +119,7 @@ point flat_dip_3e5_split
   param nurbs off
   param op split
   param sheet flat
-  pin {"area":79.82679517905129,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
+  pin {"area":79.82679517904812,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
   expect match
 
 point flat_dip_3e5_split_nurbs
@@ -163,7 +163,7 @@ point flat_touch
   param nurbs off
   param op trim
   param sheet flat
-  pin {"area":79.99999999999999,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
+  pin {"area":80.00000000000003,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
   expect refused refused trim_only_touches at 2 bug trim-cuts-at-a-touch
 
 point flat_touch_nurbs
@@ -185,7 +185,7 @@ point flat_touch_split
   param nurbs off
   param op split
   param sheet flat
-  pin {"area":79.99999999999999,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
+  pin {"area":80.00000000000003,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
   expect refused refused trim_only_touches at 2 bug trim-cuts-at-a-touch
 
 point flat_touch_split_nurbs
@@ -229,7 +229,7 @@ point round_dip_9e6
   param nurbs off
   param op trim
   param sheet round
-  pin {"area":52.38359464583921,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
+  pin {"area":52.38359464583919,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
   expect refused refused trim_only_touches at 2 bug trim-cuts-at-a-touch
 
 point round_dip_9e6_nurbs
@@ -242,6 +242,8 @@ point round_dip_9e6_nurbs
   param sheet round
   pin {"area":52.26500921578592,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
   expect refused refused trim_only_touches at 2 bug trim-cuts-at-a-touch
+  twin pin trim-cuts-at-a-touch undecided-shape right=undecided
+  equivalence required the images are the same sheets, so nothing is to be cut on either: the pin cuts both
 
 point flat_dip_9e6
   note Dips 9e-6, within the coincidence (1e-5): one place with a touch, nothing passes through, so nothing is to be cut and the answer is a refusal; the pin cuts and keeps a side.
@@ -264,3 +266,5 @@ point flat_dip_9e6_nurbs
   param sheet flat
   pin {"area":79.90513171288369,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
   expect refused refused trim_only_touches at 2 bug trim-cuts-at-a-touch
+  twin pin trim-cuts-at-a-touch undecided-shape right=undecided
+  equivalence required the images are the same sheets, so nothing is to be cut on either: the pin cuts both

@@ -12,7 +12,9 @@
 //! - the end: a document cut off inside an element is refused, and so is one without a root,
 //!   with a second one, or with text beside it;
 //! - names, characters, `<` in a value and `]]>` in text, which quick-xml takes as they are;
-//! - the same attribute under two prefixes.
+//! - the same attribute under two prefixes, and namespaces by their values: quick-xml compares
+//!   them as they are spelled, with their references in them;
+//! - the declaration's parts, their order and their values.
 //!
 //! The text is borrowed; nothing recurses, and what is passed over is checked like the rest.
 
@@ -21,7 +23,8 @@ use std::borrow::Cow;
 use quick_xml::XmlVersion;
 use quick_xml::errors::{Error, IllFormedError, SyntaxError};
 use quick_xml::escape::{EscapeError, resolve_predefined_entity};
-use quick_xml::events::{BytesDecl, BytesStart, Event as Raw};
+use quick_xml::events::attributes::Attribute;
+use quick_xml::events::{BytesStart, Event as Raw};
 use quick_xml::name::{NamespaceError, QName, ResolveResult};
 use quick_xml::reader::NsReader;
 
@@ -237,11 +240,11 @@ impl<'a> Reader<'a> {
                         return Err(XmlFault::Syntax("an XML declaration out of its place"));
                     }
                 }
-                Raw::Decl(d) => {
+                Raw::Decl(_) => {
                     if at != 0 {
                         return Err(XmlFault::Syntax("an XML declaration out of its place"));
                     }
-                    declaration(&d)?;
+                    declaration(raw)?;
                 }
                 Raw::DocType(_) => return Err(XmlFault::DocumentType),
                 // quick-xml only says that there is no more.
@@ -282,15 +285,12 @@ impl<'a> Reader<'a> {
         }
         let resolver = self.inner.resolver();
         let ours = match resolver.resolve_element(QName(full)).0 {
-            ResolveResult::Bound(n) => {
-                length(n.into_inner())?;
-                n.into_inner() == NAMESPACE
-            }
+            ResolveResult::Bound(n) => namespace(n.into_inner())? == NAMESPACE,
             ResolveResult::Unbound => false,
             ResolveResult::Unknown(_) => return Err(PREFIX),
         };
         let mut given = Vec::new();
-        let mut prefixed: Vec<(String, String)> = Vec::new();
+        let mut prefixed: Vec<(Cow<'_, str>, String)> = Vec::new();
         let mut count = 1;
         for a in e.attributes() {
             count += 1;
@@ -313,16 +313,19 @@ impl<'a> Reader<'a> {
                 if value.is_empty() && a.key.into_inner() != "xmlns" {
                     return Err(XmlFault::Syntax("a prefix declared for no namespace"));
                 }
+                // quick-xml refuses these two where they are spelled without a reference.
+                if value != a.value && RESERVED.contains(&value.as_ref()) {
+                    return Err(BINDING);
+                }
                 continue;
             }
-            let (namespace, local) = resolver.resolve_attribute(a.key);
-            match namespace {
+            let (bound, local) = resolver.resolve_attribute(a.key);
+            match bound {
                 ResolveResult::Unbound => {
                     given.push((local.into_inner().to_owned(), value.into_owned()));
                 }
                 ResolveResult::Bound(n) => {
-                    length(n.into_inner())?;
-                    let named = (n.into_inner().to_owned(), local.into_inner().to_owned());
+                    let named = (namespace(n.into_inner())?, local.into_inner().to_owned());
                     if prefixed.contains(&named) {
                         return Err(XmlFault::Syntax("an attribute is malformed or given twice"));
                     }
@@ -343,6 +346,27 @@ impl<'a> Reader<'a> {
 
 const OUTSIDE: XmlFault = XmlFault::Syntax("content outside the root element");
 const PREFIX: XmlFault = XmlFault::Syntax("a prefix no declaration binds");
+const BINDING: XmlFault = XmlFault::Syntax("a namespace declaration XML does not allow");
+const DECLARATION: XmlFault = XmlFault::Syntax("an XML declaration is malformed");
+
+/// The namespaces that no declaration binds to another prefix (NS §3).
+const RESERVED: [&str; 2] = [
+    "http://www.w3.org/XML/1998/namespace",
+    "http://www.w3.org/2000/xmlns/",
+];
+
+/// The name of the namespace that a declaration spells `raw`: its value, as of any attribute.
+fn namespace(raw: &str) -> R<Cow<'_, str>> {
+    let declared = Attribute {
+        key: QName("xmlns"),
+        value: Cow::Borrowed(raw),
+    };
+    let name = declared
+        .normalized_value(XmlVersion::Explicit1_0)
+        .map_err(|e| fault(&e))?;
+    length(&name)?;
+    Ok(name)
+}
 
 /// Whether white space or the tag's end follows each value of a start tag.
 fn apart(tag: &str) -> bool {
@@ -371,26 +395,69 @@ fn entity(name: &str) -> XmlFault {
     XmlFault::Entity(name.chars().take(64).collect())
 }
 
-/// Checks an XML declaration: version 1.0, in an encoding [`decode`] reads.
-fn declaration(d: &BytesDecl<'_>) -> R<()> {
-    let version = d.version().map_err(|e| fault(&e))?;
+/// Checks the XML declaration `raw` (§2.8): version 1.0, then perhaps an encoding [`decode`]
+/// reads, and then perhaps whether the document stands alone, `yes` or `no`.
+fn declaration(raw: &str) -> R<()> {
+    let mut rest = raw
+        .strip_prefix("<?xml")
+        .and_then(|r| r.strip_suffix("?>"))
+        .ok_or(DECLARATION)?;
+    let mut parts = ["version", "encoding", "standalone"].into_iter();
+    let mut first = true;
+    loop {
+        let part = rest.trim_start_matches(SPACES);
+        if part.is_empty() {
+            break;
+        }
+        let (name, after) = part.split_once('=').ok_or(DECLARATION)?;
+        let name = name.trim_end_matches(SPACES);
+        let after = after.trim_start_matches(SPACES);
+        let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let (value, after) = quote
+            .and_then(|q| after.get(1..)?.split_once(q))
+            .ok_or(DECLARATION)?;
+        // White space before each, the version always, and each once in its turn.
+        if part.len() == rest.len()
+            || first && name != "version"
+            || !parts.any(|known| known == name)
+        {
+            return Err(DECLARATION);
+        }
+        first = false;
+        match name {
+            "version" => version(value)?,
+            "encoding" => encoding(value)?,
+            _ if matches!(value, "yes" | "no") => {}
+            _ => return Err(DECLARATION),
+        }
+        rest = after;
+    }
+    if first { Err(DECLARATION) } else { Ok(()) }
+}
+
+const SPACES: [char; 4] = [' ', '\t', '\r', '\n'];
+
+fn version(value: &str) -> R<()> {
     // A document of another 1.x is read as 1.0 (§2.8).
-    if !version
+    if value
         .strip_prefix("1.")
         .is_some_and(|minor| !minor.is_empty() && minor.bytes().all(|b| b.is_ascii_digit()))
     {
-        return Err(XmlFault::Syntax("an XML version that is not 1.0"));
+        Ok(())
+    } else {
+        Err(XmlFault::Syntax("an XML version that is not 1.0"))
     }
-    if let Some(name) = d.encoding() {
-        let name = name.map_err(|_| XmlFault::Syntax("an XML declaration is malformed"))?;
-        let known = [
-            "UTF-8", "US-ASCII", "ASCII", "UTF-16", "UTF-16LE", "UTF-16BE",
-        ];
-        if !known.iter().any(|k| name.eq_ignore_ascii_case(k)) {
-            return Err(XmlFault::Encoding(name.chars().take(64).collect()));
-        }
+}
+
+fn encoding(name: &str) -> R<()> {
+    let known = [
+        "UTF-8", "US-ASCII", "ASCII", "UTF-16", "UTF-16LE", "UTF-16BE",
+    ];
+    if known.iter().any(|k| name.eq_ignore_ascii_case(k)) {
+        Ok(())
+    } else {
+        Err(XmlFault::Encoding(name.chars().take(64).collect()))
     }
-    Ok(())
 }
 
 const fn length(name: &str) -> R<()> {
@@ -459,7 +526,7 @@ fn fault(e: &Error) -> XmlFault {
             XmlFault::Limit(XmlLimit::Attributes)
         }
         Error::Namespace(NamespaceError::TooDeeplyNested(_)) => XmlFault::Limit(XmlLimit::Depth),
-        Error::Namespace(_) => XmlFault::Syntax("a namespace declaration XML does not allow"),
+        Error::Namespace(_) => BINDING,
         Error::Io(_) | Error::Encoding(_) => XmlFault::Syntax("text that cannot be read"),
     }
 }

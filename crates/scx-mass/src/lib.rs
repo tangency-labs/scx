@@ -23,6 +23,13 @@
 //!   difference is held to a tenth of it, and every result returns the summed estimate
 //!   ([`Estimate`], [`MassErrors`]) with a first-order bound of its rounding added (the
 //!   `rounding` module; sums are compensated).
+//! - **What a stated error leaves out.** Two faces are each stored to the rounding of their
+//!   coordinates and don't meet closer than that. What passes there grows with the distance
+//!   from the point asked. The body's own size is left out of it, about its middle, another
+//!   point in its box or one outside: that no body misses by it is measured, not proved (88
+//!   `PF10174`). What a point outside the box ([`MassSpec::with_about`]) adds is in the error,
+//!   as an estimate. [`Mass::rounding_estimated`] says so on the result; a decision that needs
+//!   the volume contained goes by the certified volumes below.
 //! - **Which faces.** The volume counts each face between a solid and a void region,
 //!   signed so the solid is inside; the area every face not between two solids. A finished
 //!   body's fins agree about their sides (`scx_brep`'s `SidesDisagree` check), so a solid

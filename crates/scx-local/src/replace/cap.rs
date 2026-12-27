@@ -88,7 +88,7 @@ use scx_ssi::analytic::Contact;
 use scx_surface::{Aim, GapError, Plane, Short, Surface, curve_surface_gap};
 
 use super::split::{Held, Narrow, Split};
-use super::{NewCurve, Work, absent, is_analytic};
+use super::{NewCurve, Work, absent};
 use crate::error::{LocalDefect, LocalError};
 
 /// The cap of one vertex, planned.
@@ -362,7 +362,7 @@ impl Work<'_, '_> {
                 // The cap's side runs from `to` to `from`: the bridge run back.
                 let bridge = match &step {
                     Some(plane) => match self.held_on(p.into.0, [&s, plane], [from, to]) {
-                        Ok(Held::One(c, i)) => Bridge::One(c, i),
+                        Ok(Held::One(c, i, _)) => Bridge::One(c, i),
                         Ok(Held::None | Held::Two) | Err(LocalError::Unsupported(_)) => {
                             Bridge::NotEstablished
                         }
@@ -527,7 +527,7 @@ impl Work<'_, '_> {
         // a net that ends there stays refused (module docs)
         for &e in &edges {
             for f in self.fins(e)? {
-                if !is_analytic(self.surface_of(f)?) {
+                if !self.surface_of(f)?.is_analytic() {
                     return Ok(None);
                 }
             }
@@ -729,7 +729,7 @@ impl Work<'_, '_> {
                     continue;
                 }
                 match self.held_between(e, [f, g], ends) {
-                    Ok(Held::One(c, i)) => return Ok(Bridge::One(c, i)),
+                    Ok(Held::One(c, i, _)) => return Ok(Bridge::One(c, i)),
                     Ok(Held::Two) | Err(LocalError::Unsupported(_)) => {
                         return Ok(Bridge::NotEstablished);
                     }

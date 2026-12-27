@@ -1,8 +1,8 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point one_linear_02_01
-  note One edge rounded by a radius running from 0.2 at its pole to 0.1 at its corner. Truth 585.785396925: an integral with no kernel in it (docs/12), the radius running along the edge's length. Prove is undecided: PF7306.
+  note One edge rounded by a radius running from 0.2 at its pole to 0.1 at its corner. Truth 585.785396925: an integral with no kernel in it (docs/12), the radius running along the edge's length. Prove is undecided: PF7306. The pin builds it from 0b976da3bc, 1.7e-6 under.
   row PF7169
   mode sample
   param R 5.0
@@ -12,11 +12,11 @@ point one_linear_02_01
   param r_corner 0.1
   param r_pole 0.2
   param x 0.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":351.45446918017075,"edges":26,"faces":13,"outcome":"valid","rank":4,"vertices":15,"volume":585.7853952540128}
   expect truth 585.785396925 tol 0.00002 bug pin-changing-rounds-to-a-tangent-point-refused
 
 point one_linear_02_01_nurbs
-  note NURBS twin of one_linear_02_01: One edge rounded by a radius running from 0.2 at its pole to 0.1 at its corner. Truth 585.785396925: an integral with no kernel in it (docs/12), the radius running along the edge's length. Prove is undecided: PF7306.
+  note NURBS twin of one_linear_02_01: One edge rounded by a radius running from 0.2 at its pole to 0.1 at its corner. Truth 585.785396925: an integral with no kernel in it (docs/12), the radius running along the edge's length. Prove is undecided: PF7306. The pin builds it from 0b976da3bc, 1.7e-6 under.
   row PF7169
   mode sample
   param R 5.0
@@ -26,7 +26,7 @@ point one_linear_02_01_nurbs
   param r_corner 0.1
   param r_pole 0.2
   param x 0.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":351.45451079749176,"edges":26,"faces":13,"outcome":"valid","rank":4,"vertices":15,"volume":585.7853952540128}
   expect truth 585.785396925 tol 0.00002 bug pin-changing-rounds-to-a-tangent-point-refused
 
 point all_linear_2_1
@@ -95,7 +95,7 @@ point one_constant_1
   param r_corner 1.0
   param r_pole 1.0
   param x 0.0
-  pin {"area":351.2589977082056,"edges":26,"faces":13,"outcome":"valid","rank":4,"vertices":15,"volume":585.6978682465534}
+  pin {"area":351.2589977082054,"edges":26,"faces":13,"outcome":"valid","rank":4,"vertices":15,"volume":585.6978682465533}
   expect match
 
 point one_constant_1_nurbs

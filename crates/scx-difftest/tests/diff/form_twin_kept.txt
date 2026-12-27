@@ -2,6 +2,8 @@
 # row, and its cure makes the line `held`.
 # `pt-e38c67c35421a03d#0`: right to its closed form (row PF8584); a ball's net against the three round faces
 # tangent to it stays undecided.
+# `cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3`: right, the nets' volume within 5e-5 of the exact body's 129829.95 (row PF10065); two of its
+# nets stay undecided.
 booleans booleans/20780-clipped-sphere-bore-opens-at-the-rim#0 held
 booleans booleans/3011-revolved-dome-1e-8-off-joined-flush-to-a-cylinder#8 held
 booleans booleans/3011-revolved-dome-1e-8-off-joined-to-its-mirror#11 held
@@ -39,7 +41,7 @@ booleans pt/pin_tests/pt-fdf92bdf304d0209#0 held
 fillets 18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3 held
 fillets 18823-chamfer-slot-wall-edge-running-on-into-a-round#3 held
 fillets 4143-fillet-notch-rim-on-bspline-ramp#3 held
-fillets cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 held
+fillets cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 invalid 1 undecided, first SsiRefused PF10065
 fillets pt/pt-088ce3ee5229fc10#0 held
 fillets pt/pt-1eb2438bd17c225e#0 held
 fillets pt/pt-52942b8decc258f8#0 held

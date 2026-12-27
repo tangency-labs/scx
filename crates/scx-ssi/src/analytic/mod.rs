@@ -42,6 +42,9 @@
 //!   cylinder's and tangent to it (Viviani's curve), and two cylinders of unequal radii at
 //!   right angles, internally tangent (the tangent tee): the nodal pairs, two exact rational
 //!   quartic lobes through the node by projection from it (research 74 §82);
+//! - a sphere and a cylinder a rounding off touching inside it at one point, for a caller that
+//!   asks [`near_node`]: the lobes of the pair that touches, outside a ball about the touch
+//!   (`nodal.rs`, row PF10173);
 //! - a ring torus and a plane touching its inner equator: the third nodal pair, from
 //!   [`section_by_plane`];
 //! - a screw sweep's wall and a cylinder on its axis: the helices where the profile meets
@@ -172,6 +175,7 @@ mod mirrored;
 mod nodal;
 mod oblique;
 mod overlap;
+mod polygon;
 mod quadric;
 mod sampled;
 mod screw;
@@ -323,6 +327,15 @@ pub struct IntersectionPoint {
     /// cross, the surfaces tangent), `Transversal` for a crossing curve whose piece inside
     /// the extents is no longer than the tolerance.
     pub contact: Contact,
+    /// Whether the point stands for a plane's section round a cone's apex that no edge of the
+    /// tolerance can carry, though the plane is farther than the tolerance from the apex, so
+    /// that the tip past it is real. Either every point of the section lies within the
+    /// tolerance of an edge the cone's face has there: it is given by points alone, several
+    /// along a longer one. Or it is an ellipse that passes the cone's axis within half the
+    /// tolerance, where it has no pcurve on the cone: its curve is given, and this point is its
+    /// nearest to the axis. The rest of such an ellipse may lie far from every edge of the face,
+    /// and a face that leaves the point out may hold a piece that an edge can carry.
+    pub narrow: bool,
 }
 
 /// One piece of two coincident patches' overlap: the same region on both, a convex polygon
@@ -1018,6 +1031,49 @@ pub fn one_sweep(
     let [acc_a, acc_b] = acc;
     let tol = coincident(res, acc_a, acc_b);
     swept::pair(x, ae, y, be, tol.mm(), res.zone().mm())
+}
+
+/// What [`near_node`] answers.
+#[derive(Clone, Debug)]
+pub struct NearNode {
+    /// The two lobes of the pair that touches, outside the ball, each stating how far the section
+    /// may stand from it, and the touch.
+    pub answer: Intersection,
+    /// The touch, the ball's centre.
+    pub touch: Point3,
+    /// The ball's radius. In it the walls are within the tolerance of each other, and the section
+    /// runs there with no curve given.
+    pub within: Length,
+}
+
+/// Where a sphere and a cylinder nearly touching inside it at one point meet (row PF10173), but
+/// for a ball about the touch in which the walls are proved within the tolerance of each other.
+/// **The section left out there is real:** a caller takes the answer only where it proves that
+/// none of it matters. `None` for any other pair, one that touches exactly among them
+/// ([`intersect`]'s own), or one that is not settled so.
+#[must_use]
+pub fn near_node(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+) -> Option<NearNode> {
+    if !matches!(
+        (a, b),
+        (Surface::Sphere(_), Surface::Cylinder(_)) | (Surface::Cylinder(_), Surface::Sphere(_))
+    ) {
+        return None;
+    }
+    let [acc_a, acc_b] = acc;
+    let tol = coincident(res, acc_a, acc_b).mm();
+    let on = [
+        coaxial::Revolution::of(a, ae)?,
+        coaxial::Revolution::of(b, be)?,
+    ];
+    let clip = clip::Clip::new(clip::Part::of(a, ae)?, clip::Part::of(b, be)?, tol);
+    nodal::near_sphere_cylinder(on.each_ref(), &clip, tol)
 }
 
 /// How [`lens_by`] certifies two NURBS nets one surface over their extents.

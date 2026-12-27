@@ -32,13 +32,10 @@ point under_boss_nurbs
   equivalence required the NURBS twin is the same solid as the analytic input
 
 point cone_twice
-  note The carried wall comes out through the round a second time. A failure: scx keeps the loose piece, 19143.906550. Truth 19141.5270 (integral).
-  row PF9565
+  note The carried wall comes out through the round a second time and the loose piece goes, with a warning: 19141.5270 by integral.
   mode sample
   param nurbs off
   param r 15.4
   param tip 4.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":4390.019385193657,"edges":24,"faces":10,"outcome":"warned","rank":3,"vertices":16,"volume":19143.90655042604}
-  wrong scx
+  expect ahead

@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point chamfer_1
   note The column's edge chamfered 1, down to the foot of its side: it ends on the cube's top.
@@ -75,7 +75,7 @@ point chamfer_9
   param front rounded
   param front_r 9.0
   param nurbs off
-  pin {"area":2708.650890025119,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8421.172512351932}
+  pin {"area":2708.650890025119,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8421.172512351934}
   expect truth 8400.228318575 tol 0.000001 bug chamfer-stops-above-the-face-its-end-runs-on-into
 
 point chamfer_9_nurbs
@@ -119,7 +119,7 @@ point chamfer_10
   param front rounded
   param front_r 9.0
   param nurbs off
-  pin {"area":null,"kind":"pin","name":"TooLarge","node":4,"outcome":"TooLarge","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":4,"outcome":"NoRoom","rank":0,"volume":null}
   expect truth 8291.227773469 tol 0.000001 bug chamfer-stops-above-the-face-its-end-runs-on-into
 
 point chamfer_10_nurbs
@@ -182,14 +182,14 @@ point round_9_9999_nurbs
   expect truth 8605.178892289 tol 0.00001 bug round-never-rolls-down-past-its-foot
 
 point round_10
-  note The column's edge rounded 10, past the foot of its side: the ball rolls on down to the cube's round (PF6353).
+  note The column's edge rounded 10, past the foot of its side: the ball rolls on down to the cube's round (PF6353). The pin builds 8611.570676 from 0b976da3bc, 6.396 too much; it refused before.
   mode sample
   param blend round
   param d 10.0
   param front rounded
   param front_r 9.0
   param nurbs off
-  pin {"area":null,"kind":"pin","name":"NoRoom","node":4,"outcome":"NoRoom","rank":0,"volume":null}
+  pin {"area":2718.45130209103,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":8611.57067574938}
   expect truth 8605.17429 tol 0.00001 bug round-never-rolls-down-past-its-foot
 
 point round_10_nurbs
@@ -205,6 +205,7 @@ point round_10_nurbs
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":4,"outcome":"trace_undecided","rank":0,"volume":null}
   twin scx PF7341 verdict right=analytic
+  twin pin round-never-rolls-down-past-its-foot verdict right=undecided
   equivalence required the exact NURBS part is the same solid as the analytic one, so the round must give the same body on both.
 
 point sharp_chamfer_9

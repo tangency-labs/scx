@@ -151,6 +151,7 @@ fn a_cylinder_s_caps_are_g0_and_its_seam_g4() {
         let c = run(&m.body, e);
         assert_eq!(c.proved, Some(Order::G4));
         assert_eq!(c.limit, None);
+        assert_eq!(c.upper_bounds, [Some(0.0); 5]);
         for d in c.measured {
             assert_eq!(d.bracket.hi, 0.0);
         }
@@ -174,6 +175,7 @@ fn a_kink_at_the_angle_tolerance_is_undecided_at_g1() {
     let t = ContinuityTolerances { angle: k, ..tol() };
     let c = continuity(&body, e, &t, &mut Budget::unlimited(), &Stop::new()).unwrap();
     assert_eq!(c.proved, Some(Order::G0));
+    assert!(c.upper_bounds[1..].iter().all(Option::is_none));
     assert!(
         matches!(
             c.limit,
@@ -256,6 +258,8 @@ fn past_the_curvature_jump_the_rates_are_proved_equal() {
     let c = continuity(&body, e, &t, &mut Budget::unlimited(), &Stop::new()).unwrap();
     assert_eq!(c.proved, Some(Order::G4), "{c:?}");
     assert_eq!(c.limit, None);
+    assert!(c.upper_bounds.iter().all(Option::is_some));
+    assert!((0.5..=0.6).contains(&c.upper_bounds[2].unwrap()));
     near(&c, Order::G2, 0.5, 1e-9);
 }
 
@@ -557,4 +561,49 @@ fn a_net_cut_into_cells_along_the_edge_answers_as_one_cell_at_a_bounded_cost() {
         cost <= one_cost + 4 * lines.len() as u64,
         "{cost} vs {one_cost}"
     );
+}
+
+/// #694: a stated bound covers the edge between the stations. The curvature jump across a bump
+/// that no station of nine lies on is 0 at each of them and 0.02 between two; the bound is at least that,
+/// and on the first quarter of a bump at least the 27/64 of it reached there and less than it all.
+#[test]
+fn a_bound_covers_the_trimmed_edge_between_the_stations() {
+    for (bump, over, seen, most) in [
+        ([0.25, 0.375], [0.0, 1.0], 0.0, 0.02),
+        (
+            [0.0, 1.0],
+            [0.0, 0.25],
+            0.02 * 27.0 / 64.0,
+            0.02 * 27.0 / 64.0,
+        ),
+    ] {
+        let (body, e) = along_common::plane_beside_a_bump(2, bump, over);
+        assert_eq!(refuted_at(&run(&body, e)), Order::G2);
+        let loose = ContinuityTolerances {
+            curvature: 1.05 * most,
+            ..tol()
+        };
+        let c = continuity(&body, e, &loose, &mut Budget::new(256), &Stop::new()).unwrap();
+        near(&c, Order::G2, seen, 1e-9);
+        let bound = c.upper_bounds[2].unwrap();
+        assert!(
+            (most..=loose.curvature).contains(&bound),
+            "{bound} for {most}"
+        );
+    }
+}
+
+/// #694: the rates across a net are only sampled. Where the change of curvature jumps by 0.03
+/// between two stations the nine read 0 and G4 is met, with no bound stated for G3 or G4.
+#[test]
+fn a_sampled_order_states_no_bound() {
+    let (body, e) = along_common::plane_beside_a_bump(3, [0.25, 0.375], [0.0, 1.0]);
+    let c = run(&body, e);
+    sampled_past_g2(&c);
+    assert_eq!(c.proved, Some(Order::G4), "{c:?}");
+    near(&c, Order::G3, 0.0, 1e-9);
+    assert!(c.upper_bounds[..3].iter().all(Option::is_some));
+    assert_eq!(c.upper_bounds[3..], [None; 2]);
+    // the fifth of seventeen stations is the bump's middle
+    every_station(&stations_of(&body, e, 17)[5..6], Order::G3, 0.03, 1e-9);
 }

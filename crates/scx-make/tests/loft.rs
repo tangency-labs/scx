@@ -27,6 +27,7 @@ use scx_make::loft::{
 };
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -478,6 +479,52 @@ fn guided(rails: Vec<NurbsCurve<3>>, tol: f64) -> scx_make::Made<LoftFaces> {
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
+}
+
+/// The search for a place where the skin passes through itself is part of a loft's work, with rails
+/// or without: a loft with less than it takes says that its budget ran out.
+#[test]
+fn a_loft_short_of_the_work_for_its_skin_says_so() {
+    let doc = Document::default();
+    let plain = |limit: u64| {
+        let mut cx = PlainCx::with_budget(limit);
+        loft(&similar(), &Loft::new(), &mut cx.cx(&doc)).map(|_| ())
+    };
+    let line = rail(vec![[-5.0, -5.0, 0.0], [-10.0, -10.0, 10.0]]);
+    let zone = doc.resolution().zone().mm();
+    let railed = |limit: u64| {
+        loft_guided(
+            &similar(),
+            &Loft::new(),
+            &Corners {
+                rails: vec![line.clone()],
+            },
+            Accuracy::new(Length::from_mm(zone)).unwrap(),
+            &mut PlainCx::with_budget(limit).cx(&doc),
+        )
+        .map(|_| ())
+    };
+    let ways: [&dyn Fn(u64) -> Result<(), MakeError>; 2] = [&plain, &railed];
+    for (k, way) in ways.into_iter().enumerate() {
+        let (mut short, mut enough) = (0, 1_u64 << 40);
+        assert_eq!(way(enough), Ok(()));
+        while enough - short > 1 {
+            let mid = u64::midpoint(short, enough);
+            match way(mid) {
+                Ok(()) => enough = mid,
+                Err(e) => {
+                    assert_eq!(e.kind(), ErrorKind::Exhausted, "{k}, {mid}: {e:?}");
+                    short = mid;
+                }
+            }
+        }
+        // The search is the last of it: 17 lines of 3 points, their 63 blocks and the pairs of them.
+        assert!(
+            matches!(way(short), Err(MakeError::Loft(LoftError::Exhausted(_)))),
+            "{k}"
+        );
+        assert!(enough > 20, "{k}: {enough}");
+    }
 }
 
 // `tests/loft_rails.rs:147`: similar sections (the second the first scaled 2 and lifted 10)

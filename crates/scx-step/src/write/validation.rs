@@ -19,7 +19,8 @@
 //! reach ([`scx_bodyq::tight_body_boxes`]).
 //!
 //! The values come from [`scx_mass::mass`] at the accuracy the caller asks for, and are written
-//! only where the integrator's own estimate is within it. The file states a figure alone, not its
+//! only where the integrator's own estimate is within it (an estimate, with the faces' rounding
+//! where they meet in it only in part: [`Validation::rounding_estimated`]). The file states a figure alone, not its
 //! error: where the error counts gaps that are only sampled ([`Validation::gaps_proved`]), the file's
 //! `not certified` lines say so ([`Owed::FigureGaps`], row PF8739). A receiver compares a figure with
 //! its own to a tolerance the two sides agree on (the practice, 4.1), and the practice asks for no
@@ -103,6 +104,11 @@ pub struct Validation {
     /// As [`scx_mass::Mass::gaps_proved`]: whether the errors rest on proved gaps alone. The figures of
     /// a part where they don't are written, and owe [`Owed::FigureGaps`] in the file's provenance.
     pub gaps_proved: bool,
+    /// As [`scx_mass::Mass::rounding_estimated`], of any of the bodies: whether the errors of the
+    /// volume and the centroid leave out or estimate what the faces' stored places fail to meet
+    /// by. It says nothing of the gaps (`gaps_proved`), is so for nearly every part, and stands
+    /// here only: the file states a figure and no error.
+    pub rounding_estimated: bool,
 }
 
 /// Whether [`mass`] has `f` in a body's area: not where it has material on both sides, between two
@@ -131,6 +137,26 @@ impl Moment {
             sum.add(times, x, error);
         }
         self.any = true;
+    }
+
+    /// An amount and its first moment about a point, `by` from the point asked, each with its
+    /// error: the moment about the point asked. The amount does not change.
+    fn carried(by: Vec3, amount: [f64; 2], first: [Vec3; 2]) -> [Vec3; 2] {
+        let [value, error] = amount;
+        let axis = |by: f64, first: f64, off: f64| {
+            let lever = by * value;
+            let sum = first + lever;
+            // `by` is one rounding, the product a second, the sum a third.
+            let rounded = f64::EPSILON * (lever.abs() + sum.abs());
+            (sum, off + by.abs() * error + rounded)
+        };
+        let [f, e] = first;
+        let (x, y, z) = (
+            axis(by.x, f.x, e.x),
+            axis(by.y, f.y, e.y),
+            axis(by.z, f.z, e.z),
+        );
+        [Vec3::new(x.0, y.0, z.0), Vec3::new(x.1, y.1, z.1)]
     }
 
     /// The amount; `None` for no face.
@@ -171,30 +197,45 @@ pub(crate) fn totals<'b>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Validation, MassError> {
-    // The moments are about the bodies' middle: about the origin that of a part far from it would
-    // be known no better than its area times the distance.
+    // Each body is measured about its own middle, where a mass is known best: about a point far
+    // from it a volume is known no better than the faces' rounding times the distance (row
+    // PF10174). Its first moments are then carried to the bodies' middle; about the origin those
+    // of a part far from it would be known no better than its area times the distance.
     let boxes = bodies.clone().into_iter();
     let about_all = (boxes.filter_map(|(b, _)| b.bounding_box())).reduce(Extent3d::union);
     let about = about_all.map_or(Point3::ORIGIN, |b| b.mid());
     let size = about_all.map_or(0.0, |b| norm((b.max() - b.min()).to_array()));
-    let spec = MassSpec::new(accuracy).with_about(about);
     let (mut owed, mut area_owed, mut gaps_proved) = (None, None, true);
+    let mut rounding_estimated = false;
     let mut volume = Moment::default();
     // Added up apart: the smaller of the two is lost in the digits of their sum.
     let (mut solids, mut sheets) = (Moment::default(), Moment::default());
     for (b, written) in bodies.into_iter().filter(|(b, _)| b.faces().len() > 0) {
+        let own_middle = b.bounding_box().map_or(about, |b| b.mid());
+        let by = own_middle - about;
+        // The middle of the only body: nothing to carry, to the bit.
+        let carried = |amount: [f64; 2], first: [Vec3; 2]| {
+            if by.length() > 0.0 {
+                Moment::carried(by, amount, first)
+            } else {
+                first
+            }
+        };
+        let spec = MassSpec::new(accuracy).with_about(own_middle);
         let m = mass(b, &spec, scratch, budget, stop)?;
-        volume.add(1.0, [m.volume, m.error.volume], [m.first, m.error.first]);
+        let amount = [m.volume, m.error.volume];
+        volume.add(1.0, amount, carried(amount, [m.first, m.error.first]));
         owed = owed.or(m.owed);
         area_owed = area_owed.or(m.area_owed);
         gaps_proved &= m.gaps_proved;
+        rounding_estimated |= m.rounding_estimated;
         let mut skin = |f: Face<'_>, times: f64, area: [f64; 2], first: [Vec3; 2]| {
             let skin = if in_surface_model(f) {
                 &mut sheets
             } else {
                 &mut solids
             };
-            skin.add(times, area, first);
+            skin.add(times, area, carried(area, first));
         };
         // The body's own area is that of some of its faces, once each: taken as it is where they
         // are all of one kind.
@@ -216,7 +257,7 @@ pub(crate) fn totals<'b>(
             let counted = u32::from(own.is_some() && in_mass(face));
             let more = f64::from(times.saturating_sub(counted));
             if more > 0.0 {
-                let m = face_area_moment(face, about, accuracy, scratch, budget, stop)?;
+                let m = face_area_moment(face, own_middle, accuracy, scratch, budget, stop)?;
                 let area = m.area;
                 skin(
                     face,
@@ -252,6 +293,7 @@ pub(crate) fn totals<'b>(
         owed,
         area_owed,
         gaps_proved,
+        rounding_estimated,
     })
 }
 

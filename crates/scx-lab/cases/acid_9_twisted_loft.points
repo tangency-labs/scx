@@ -1,5 +1,5 @@
 points 1
-pin 0b976da3bc
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point final
   note The full acid test, all 6 stages: loft, bore, sphere, rounds, shell 1 from the top, then the cut in the plane x = y with both halves kept. Derived volume 20897.399, allowance 2 (the rounds' ends are left out); each half 10448.700. Both kernels are 0.92 under it. 76 faces on scx, 78 on solidcore.
@@ -13,7 +13,7 @@ point final
   param rounds yes
   param top 0.0
   param wall 1.0
-  pin {"area":43187.193076275806,"edges":211,"faces":78,"outcome":"valid","rank":4,"vertices":141,"volume":20896.480250213583}
+  pin {"area":43187.19312093974,"edges":211,"faces":78,"outcome":"valid","rank":4,"vertices":141,"volume":20896.480250213368}
   expect match
 
 point ball_rounds
@@ -27,7 +27,7 @@ point ball_rounds
   param rounds yes
   param top 0.0
   param wall 1.0
-  pin {"area":32784.36553132542,"edges":121,"faces":43,"outcome":"valid","rank":4,"vertices":81,"volume":16280.200521686316}
+  pin {"area":32784.36551923906,"edges":122,"faces":43,"outcome":"valid","rank":4,"vertices":82,"volume":16280.20052168635}
   expect match
 
 point ball_rounds_nurbs
@@ -60,7 +60,7 @@ point bore_ball
   param rounds no
   param top 0.0
   param wall 1.0
-  pin {"area":42568.75413650054,"edges":109,"faces":42,"outcome":"valid","rank":4,"vertices":73,"volume":20912.219079723607}
+  pin {"area":42568.754221237694,"edges":109,"faces":42,"outcome":"valid","rank":4,"vertices":73,"volume":20912.21907972355}
   expect match
 
 point bore_ball_nurbs
@@ -92,7 +92,7 @@ point bore_ball_rounds
   param rounds yes
   param top 0.0
   param wall 1.0
-  pin {"area":42532.37289800685,"edges":151,"faces":56,"outcome":"valid","rank":4,"vertices":101,"volume":20896.480250213484}
+  pin {"area":42532.37294579568,"edges":151,"faces":56,"outcome":"valid","rank":4,"vertices":101,"volume":20896.480250213353}
   expect match
 
 point bore_ball_rounds_nurbs
@@ -125,7 +125,7 @@ point ball
   param rounds no
   param top 0.0
   param wall 1.0
-  pin {"area":32820.74669371865,"edges":80,"faces":29,"outcome":"valid","rank":4,"vertices":54,"volume":16295.939351196766}
+  pin {"area":32820.746719343355,"edges":80,"faces":29,"outcome":"valid","rank":4,"vertices":54,"volume":16295.93935119678}
   expect match
 
 point loft
@@ -139,7 +139,7 @@ point loft
   param rounds no
   param top 0.0
   param wall 1.0
-  pin {"area":32740.97515862247,"edges":24,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":16289.700897514165}
+  pin {"area":32740.975091220185,"edges":24,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":16289.700897514207}
   expect match
 
 point bot
@@ -167,7 +167,7 @@ point bot_shell
   param rounds no
   param top 0.0
   param wall 1.0
-  pin {"area":32660.704996159973,"edges":36,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":16250.414909173485}
+  pin {"area":32660.704972122934,"edges":36,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":16250.414909173576}
   expect match
 
 point rims
@@ -182,5 +182,5 @@ point rims
   param rounds no
   param top 1.0
   param wall 0.0
-  pin {"area":18299.309817067606,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":144300.4563532681}
+  pin {"area":18299.309817067613,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":144300.4563532681}
   expect match

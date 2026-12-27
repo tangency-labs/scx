@@ -12,7 +12,7 @@
 use scx_num::budget::Budget;
 use scx_num::interval::Ivl;
 
-use super::{OP, at, charge, intersect, reserved};
+use super::{OP, at, charge, reserved};
 use crate::error::{FormsError, Result, invalid};
 
 /// The most controls of a tensor (the pin's `ray_spline::MAX_CONTROLS`).
@@ -294,7 +294,8 @@ impl Grid {
             } else {
                 let num = at(knot).sub_ulp(at(lo));
                 let den = at(hi).sub_ulp(at(lo));
-                intersect(num.div_ulp(den), Ivl::new(0.0, 1.0))
+                num.div_ulp(den)
+                    .meet(Ivl::new(0.0, 1.0))
                     .ok_or_else(|| bad("knot ratio outside the unit interval"))?
             };
         }
@@ -325,7 +326,10 @@ impl Grid {
                     // Unit weights and equal coordinates are fixed by this convex blend, even
                     // if the knot ratio is unrepresentable.
                     let hull = before.hull(after);
-                    *out = intersect(before.mul_ulp(beta).add_ulp(after.mul_ulp(alpha)), hull)
+                    *out = before
+                        .mul_ulp(beta)
+                        .add_ulp(after.mul_ulp(alpha))
+                        .meet(hull)
                         .unwrap_or(hull);
                 }
                 blended

@@ -21,9 +21,9 @@ use std::sync::Arc;
 
 use scx_brep::pcurve::shifted;
 use scx_brep::{
-    Between, Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, FitCause,
-    Given, LoopRecord, OnSurface, PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom,
-    UvSide, VertexId, VertexRecord, between_samples, undecided, within_reach,
+    Between, Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord,
+    FitCause, Given, LoopRecord, OnSurface, PcurveWriteError, RegionId, ShellId, ShellRecord,
+    UseGeom, UvSide, VertexId, VertexRecord, between_samples, undecided, within_reach,
 };
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Circle2, Curve, Curve2, Line, Line2, OnChart};
@@ -2413,6 +2413,8 @@ enum Side {
     Inner,
     /// [`Side::Inner`] with a double knot `7e-10` past the corner.
     Stub,
+    /// [`Side::Clamped`] run on past its far end, with a triple knot `8e-15` before that end.
+    FarStub,
     /// A polyline, along `y` for `4e-6` past the corner and straight to its far end from there:
     /// a short span with a bend of its own.
     Bend,
@@ -2421,13 +2423,13 @@ enum Side {
 /// [`off_corner`], its second side `side`.
 fn off_corner_with(acc: Option<f64>, end: bool, side: Side) -> ([Point2; 2], [Option<f64>; 2]) {
     let uses = off_corner_uses(acc, end, side);
-    let end = |u: &scx_brep::EdgeUse, last: bool| match &u.geom {
+    let end = |u: &EdgeUse, last: bool| match &u.geom {
         UseGeom::Pcurve { curve, interval } => {
             curve.point(if last { interval.max() } else { interval.min() })
         }
         UseGeom::Point(p) => *p,
     };
-    let bound = |u: &scx_brep::EdgeUse| u.bound.as_ref().map(|r| r.acc.length().mm());
+    let bound = |u: &EdgeUse| u.bound.as_ref().map(|r| r.acc.length().mm());
     (
         [end(&uses[0], true), end(&uses[1], false)],
         [bound(&uses[0]), bound(&uses[1])],
@@ -2435,7 +2437,7 @@ fn off_corner_with(acc: Option<f64>, end: bool, side: Side) -> ([Point2; 2], [Op
 }
 
 /// The uses of [`off_corner_with`]'s loop.
-fn off_corner_uses(acc: Option<f64>, end: bool, side: Side) -> Vec<scx_brep::EdgeUse> {
+fn off_corner_uses(acc: Option<f64>, end: bool, side: Side) -> Vec<EdgeUse> {
     let (mut d, sides) = solid();
     let o = Point3::new(0.0, 0.0, 0.0);
     let off = Point3::new(1.0, 1e-7, 0.0);
@@ -2468,6 +2470,20 @@ fn off_corner_uses(acc: Option<f64>, end: bool, side: Side) -> Vec<scx_brep::Edg
                 [0.0, 1.0, 0.0],
             ],
         ),
+        Side::FarStub => {
+            let own = bezier(
+                0.0,
+                vec![
+                    [1.0, 0.0, 0.0],
+                    [1.0, 0.3, 0.0],
+                    [0.3, 1.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                ],
+            );
+            let Curve::Nurbs(n) = own else { unreachable!() };
+            let long = n.lengthened(span(0.0, 1.4)).unwrap();
+            Curve::Nurbs(Arc::new(long.insert_knot(1.0 - 8e-15, 3).unwrap()))
+        }
         Side::Bend => {
             let knots = KnotVector::new(1, vec![0.0, 0.0, 4e-6, 1.0, 1.0]).unwrap();
             let pts = vec![[1.0, 0.0, 0.0], [1.0, 4e-6, 0.0], [0.0, 1.0, 0.0]];
@@ -2617,6 +2633,34 @@ fn a_nurbs_end_moved_beside_a_knot_keeps_no_stub_of_a_span() {
     }
     let [x, y] = at(&moved, 1.0);
     assert!(x.abs() < 1e-15 && (y - 1.0).abs() < 1e-15);
+}
+
+/// The same at the use's other end, a knot `8e-15` before it, where the move runs over the whole
+/// use and the curve is cut there too (row PF9058): no span is left between the knot and the end,
+/// where the control points' rounding turned the trim at a radius of `3e-14`.
+#[test]
+fn a_nurbs_end_moved_along_the_whole_use_leaves_no_stub_at_the_far_end() {
+    let (written, over, none) = second_pcurve(false, Side::FarStub);
+    assert_eq!((over, none), (span(0.0, 1.0), None));
+    assert_eq!(written.knot_vector().multiplicity(1.0 - 8e-15), 3);
+    let (moved, over, bound) = second_pcurve(true, Side::FarStub);
+    assert_eq!(over, span(0.0, 1.0));
+    assert_eq!(
+        moved.knots(),
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        "one span over the use"
+    );
+    let bound = bound.expect("the NURBS use records its move");
+    assert!((1e-7..=1e-7 * (1.0 + 1e-5)).contains(&bound), "{bound}");
+    let at = |n: &NurbsCurve<2>, t: f64| n.point(t, scx_nurbs::Approach::Below).unwrap();
+    for i in 0..=16 {
+        let t = f64::from(i) / 16.0;
+        let ([x, y], [a, b]) = (at(&moved, t), at(&written, t));
+        let far = fmath::hypot(x - a, y - b);
+        assert!(far <= bound, "{far} at {t}");
+    }
+    let [x, y] = at(&moved, 1.0);
+    assert!(x.abs() < 1e-14 && (y - 1.0).abs() < 1e-14, "{x} {y}");
 }
 
 /// A use whose exact form stands off an offset held by its definition, given with that same
@@ -3944,6 +3988,65 @@ fn a_restated_surface_widens_its_uses_by_its_bound() {
     }
 }
 
+/// A face's net cut where the face reads it: the uses and the edges that state a distance state it
+/// wider, an edge that states none stays, and with a use that states none nothing changes.
+#[test]
+fn a_recut_surface_widens_what_uses_and_edges_state() {
+    let made = generate(Kind::Block, 1, 1).unwrap();
+    let (body, _) = made.draft.finish(&doc()).unwrap();
+    let zone = body.resolution().zone();
+    let (f, s) = body
+        .faces()
+        .next()
+        .map(|f| (f.id(), f.surface().clone()))
+        .unwrap();
+    let mut d = body.edit();
+    assert_eq!(d.recut_surface(f, s.clone(), 1e-9, zone), None);
+    d.recut_surface(f, s.clone(), 0.0, zone).unwrap();
+    let stated = |mm: f64| {
+        Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis: Basis::Measured,
+        }))
+    };
+    let edges: Vec<_> = body
+        .face(f)
+        .unwrap()
+        .uses()
+        .map(|u| u.edge().id())
+        .collect();
+    let with = |mm: f64| {
+        let mut d = body.edit();
+        d.edit_face(f, |rec| {
+            for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                u.bound = stated(mm);
+            }
+        })
+        .unwrap();
+        d.edge_mut(edges[0]).unwrap().accuracy = stated(2e-7);
+        d
+    };
+    let mut d = with(1e-7);
+    d.recut_surface(f, s.clone(), 1e-9, zone).unwrap();
+    let (got, _) = d.finish(&doc()).unwrap();
+    let near = |r: Option<&Recorded>, want: f64| {
+        let mm = r.unwrap().acc.length().mm();
+        assert!(mm >= want && mm <= want * (1.0 + 1e-9), "{mm} {want}");
+    };
+    for u in got.face(f).unwrap().uses() {
+        near(u.bound(), 1.01e-7);
+        let edge = u.edge();
+        if edge.id() == edges[0] {
+            near(edge.accuracy(), 2.01e-7);
+        } else {
+            assert_eq!(edge.accuracy(), None);
+        }
+    }
+    // the edges that state none are within the resolution by their uses alone
+    let mut d = with(zone.mm());
+    assert_eq!(d.recut_surface(f, s, 1e-9, zone), None);
+}
+
 /// The debts [`owed_uses`] writes: how the use's face was made, and its pcurve's own gap.
 const MADE: Basis = Basis::Decided {
     owed: Owed::SampledTrace,
@@ -4075,5 +4178,393 @@ fn a_fresh_record_settles_what_its_caller_names() {
             Some((3e-7, Basis::Measured))
         );
         assert_eq!(told(&old, None, of_pcurve_gap), None);
+    }
+}
+
+/// A certified record of `bound` mm, as a fitted use has.
+fn proved(bound: f64) -> Recorded {
+    let cert = Cert {
+        claim: Claim::CurveOnSurfaces,
+        bound: mm(bound),
+        method: Method::Interval,
+        reads: Reads::NONE,
+    };
+    Recorded {
+        acc: Accuracy::new(mm(bound)).unwrap(),
+        basis: Basis::Certified(cert),
+    }
+}
+
+/// `curve` over `over`, a use on `s` recording `bound`, moved by `m` whole periods: the record it
+/// has then, the farthest its points on `s` moved and the farthest its points in uv stand from whole
+/// periods on, at 65 places. `None` where it is declined, the use then as it was.
+fn moved_on(
+    s: &Surface,
+    curve: &Curve2,
+    over: Extent1d,
+    m: [f64; 2],
+    bound: Option<Recorded>,
+) -> Option<(Option<Recorded>, [f64; 2])> {
+    let mut d = Draft::new();
+    let at = [Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)].map(|p| vertex(&mut d, p));
+    let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+    let edge = edge(&mut d, line, span(0.0, 1.0), at);
+    let geom = UseGeom::Pcurve {
+        curve: curve.clone(),
+        interval: over,
+    };
+    let mut u = EdgeUse::new(edge, Sense::Forward, geom);
+    u.bound = bound.map(Arc::new);
+    let before = u.clone();
+    if scx_brep::pcurve::move_use(s, &mut u, m).is_none() {
+        assert_eq!(u, before, "declined and changed");
+        return None;
+    }
+    let UseGeom::Pcurve { curve: now, .. } = &u.geom else {
+        panic!("a pcurve");
+    };
+    let [pu, pv] = [s.domain().u, s.domain().v].map(|d| d.period().unwrap_or(0.0));
+    let mut far = [0.0_f64; 2];
+    for i in 0..=64 {
+        let t = over.min() + (over.max() - over.min()) * f64::from(i) / 64.0;
+        let (p, q) = (curve.point(t), now.point(t));
+        let off = Vec2::new((q.x - p.x) - m[0] * pu, (q.y - p.y) - m[1] * pv).length();
+        let on = s.point(p).distance(s.point(q));
+        assert!(on.is_finite() && off.is_finite());
+        far = [far[0].max(on), far[1].max(off)];
+    }
+    Some((u.bound.as_deref().copied(), far))
+}
+
+/// `net` with its `u` or `v` run over `[0, turn]`, its period recorded there.
+fn over_a_turn(net: &NurbsSurface<3>, axis: ParamAxis, turn: f64) -> NurbsSurface<3> {
+    let scaled = |a: ParamAxis| {
+        let k = net.knot_vector(a);
+        let end = if a == axis { turn } else { k.ends().1 };
+        let to = |t: &f64| {
+            if *t == k.ends().1 {
+                end
+            } else {
+                t / k.ends().1 * end
+            }
+        };
+        KnotVector::new(k.degree(), k.knots().iter().map(to).collect()).unwrap()
+    };
+    let (u, v) = (scaled(ParamAxis::U), scaled(ParamAxis::V));
+    let weights = net.weights().cloned();
+    let net = NurbsSurface::new(u, v, net.points().clone(), weights).unwrap();
+    net.with_period(axis).unwrap()
+}
+
+/// t2's 1294V: a line whose origin is `2^50` from the use it is drawn over. One turn is lost to the
+/// origin's rounding (6.25 for `2 pi`), 0.03 mm on a unit cylinder, while the ends as evaluated show
+/// a rounding. The record covers what the surface's points moved by: on the cylinder, and on nets
+/// whose period is `2 pi` along `u` and along `v`, a turn on and a turn back, over a whole unit and over 1/8, certified before or stating nothing.
+#[test]
+fn a_line_moved_a_period_records_what_its_remote_origin_lost() {
+    let h = fmath::powi(2.0, 50);
+    let post = Cylinder::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+    let net = |axis| Surface::Nurbs(Arc::new(over_a_turn(&turned_net(axis), axis, TAU)));
+    for (s, along_v) in [
+        (&Surface::Cylinder(post), false),
+        (&net(ParamAxis::U), false),
+        (&net(ParamAxis::V), true),
+    ] {
+        for (turns, to) in [(1.0, 1.0), (-1.0, 1.0), (1.0, 0.125), (-1.0, 0.125)] {
+            let (o, d, m) = if along_v {
+                (Point2::new(0.5, h), Vec2::new(0.0, 1.0), [0.0, turns])
+            } else {
+                (Point2::new(h, 0.5), Vec2::new(1.0, 0.0), [turns, 0.0])
+            };
+            let line = Curve2::Line(Line2::new(o, d).unwrap());
+            for bound in [Some(proved(2.4e-14)), None] {
+                let what = format!("along v {along_v}, {turns} turns, to {to}, {bound:?}");
+                let (r, [far, _]) = moved_on(s, &line, span(-h, to - h), m, bound).unwrap();
+                let r = r.unwrap_or_else(|| panic!("{what}: nothing recorded"));
+                assert!(far > 0.02, "{what}: moved by {far:e}");
+                assert!(r.acc.length().mm() >= far, "{what}: {r:?} for {far:e}");
+                assert!(
+                    matches!(r.basis, Basis::Certified(c) if c.bound == r.acc.length()),
+                    "{what}: {r:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Where the numbers a pcurve is moved by are of the size of the place it lies at, the move is a
+/// rounding: an exact use stays one, and a certified one is certified still, by a rounding more. A
+/// line, a spline and a spline whose weights are far apart, an angle's line and wave.
+#[test]
+fn a_use_moved_a_period_near_by_is_as_exact_as_it_was() {
+    let s = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(2.0), Sense::Forward).unwrap());
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = vec![[0.1, 0.3], [0.7, 1.1], [1.3, 0.2]];
+    let spline = |w: Option<Vec<f64>>| {
+        let c = NurbsCurve::new(knots.clone(), points.clone(), w).unwrap();
+        Curve2::Nurbs(Arc::new(c))
+    };
+    let arcs = Arcs::turn(s.domain().u.period().unwrap());
+    let line = Line2::new(Point2::new(0.1, 0.3), Vec2::new(1.0, 0.5)).unwrap();
+    let turn = AngleLine2::new(arcs, AngleAxis::U, 0.3, Sense::Forward, 0.2, 0.7).unwrap();
+    let wave = scx_curve::AngleWave2::new(arcs, 0.3, Sense::Reversed, 0.2, 0.5, 0.1).unwrap();
+    for (what, c) in [
+        ("line", Curve2::Line(line)),
+        ("spline", spline(None)),
+        ("weighted", spline(Some(vec![1.0, 0.7, 1.0]))),
+        ("weights far apart", spline(Some(vec![1.0, 1e-9, 1e6]))),
+        ("angle", Curve2::AngleLine(turn)),
+        ("wave", Curve2::AngleWave(wave)),
+    ] {
+        for m in [[1.0, 0.0], [-1.0, 0.0], [3.0, 0.0]] {
+            let over = span(0.0, 1.0);
+            let (none, _) = moved_on(&s, &c, over, m, None).unwrap();
+            assert_eq!(none, None, "{what} {m:?}");
+            let (r, [far, _]) = moved_on(&s, &c, over, m, Some(proved(1e-9))).unwrap();
+            let r = r.unwrap();
+            let grown = r.acc.length().mm() - 1e-9;
+            assert!(
+                (far..1e-12).contains(&grown),
+                "{what} {m:?}: {grown:e}, {far:e}"
+            );
+            assert!(
+                matches!(r.basis, Basis::Certified(_)),
+                "{what} {m:?}: {r:?}"
+            );
+        }
+    }
+}
+
+/// The other kinds and a rational spline read from remote numbers: a spline whose points stand at
+/// `2^40`, its weights far apart, and an angle's line and wave that start there.
+#[test]
+fn a_remote_spline_or_angle_moved_a_period_records_what_it_lost() {
+    let h = fmath::powi(2.0, 40);
+    let s = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(2.0), Sense::Forward).unwrap());
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = vec![[h, 0.3], [h + 0.5, 1.1], [h + 1.0, 0.2]];
+    let spline = |w: Option<Vec<f64>>| {
+        let c = NurbsCurve::new(knots.clone(), points.clone(), w).unwrap();
+        Curve2::Nurbs(Arc::new(c))
+    };
+    let arcs = Arcs::turn(s.domain().u.period().unwrap());
+    let turn = AngleLine2::new(arcs, AngleAxis::U, h, Sense::Forward, 0.2, 0.7).unwrap();
+    let wave = scx_curve::AngleWave2::new(arcs, h, Sense::Forward, 0.2, 0.5, 0.1).unwrap();
+    for (what, c, over) in [
+        ("spline", spline(None), span(0.0, 1.0)),
+        (
+            "weighted",
+            spline(Some(vec![1.0, 0.7, 1.0])),
+            span(0.0, 1.0),
+        ),
+        (
+            "weights far apart",
+            spline(Some(vec![1.0, 1e-6, 1e3])),
+            span(0.0, 1.0),
+        ),
+        ("angle", Curve2::AngleLine(turn), span(-h, 1.0 - h)),
+        ("wave", Curve2::AngleWave(wave), span(-h, 1.0 - h)),
+    ] {
+        for m in [[1.0, 0.0], [-1.0, 0.0]] {
+            let (r, [far, off]) = moved_on(&s, &c, over, m, Some(proved(1e-9))).unwrap();
+            let grown = r.unwrap().acc.length().mm() - 1e-9;
+            // a point is read no nearer than its own remote parameter is, so what the pcurve lost
+            // is asked in uv too: the wall's speed is 0.9 and more
+            assert!(off > 1e-6, "{what} {m:?}: moved by {off:e}");
+            assert!(
+                grown >= far.max(0.9 * off),
+                "{what} {m:?}: {grown:e} for {far:e}, {off:e}"
+            );
+        }
+    }
+}
+
+/// An offset's partials have no enclosure: a rounding's move leaves a certified record with its
+/// bound and no proof, an exact use exact, and a move that loses more is declined.
+#[test]
+fn a_move_with_no_enclosure_keeps_no_proof() {
+    let at = |r: f64| Cylinder::new(Frame::WORLD, mm(r), Sense::Forward).unwrap();
+    let turn = Surface::Cylinder(at(2.0)).domain().u.period().unwrap();
+    let own = Surface::Cylinder(at(2.5)).domain().u.period().unwrap();
+    let over = Extent2d::from_intervals(span(0.0, own), span(0.0, 1.0));
+    // the offset's parameters are its base's
+    let net = over_a_turn(&at(2.5).to_nurbs(&over).unwrap(), ParamAxis::U, turn);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let base = Surface::Cylinder(at(2.0));
+    let o = Offset::from_net(base, mm(0.5), net, 1e-6, &mut budget, &stop).unwrap();
+    let s = Surface::from(Procedural::new(Definition::Offset(o)).unwrap());
+    let strip = Extent2d::from_intervals(span(0.5, 1.0), span(0.2, 0.4));
+    assert!(s.domain().u.period().is_some());
+    assert!(s.jet1_over(strip).is_none() && s.swept_jet_over(strip).is_none());
+
+    let line = |x: f64| Curve2::Line(Line2::new(Point2::new(x, 0.3), Vec2::new(1.0, 0.0)).unwrap());
+    let had = proved(1e-7);
+    let Basis::Certified(cert) = had.basis else {
+        panic!("certified");
+    };
+    let near = |bound| moved_on(&s, &line(0.5), span(0.0, 0.5), [1.0, 0.0], bound).unwrap();
+    assert_eq!(near(None).0, None);
+    let kept = near(Some(had)).0.unwrap();
+    assert_eq!((kept.acc, kept.basis), (had.acc, Basis::Unproven(cert)));
+
+    let h = fmath::powi(2.0, 50);
+    for bound in [None, Some(had)] {
+        let far = moved_on(&s, &line(h), span(-h, 1.0 - h), [1.0, 0.0], bound);
+        assert_eq!(far, None, "{bound:?}");
+    }
+}
+
+/// A cylinder's rim, three quarters of a turn long, as its chart's curve: the box of
+/// the arc holds the axis, so the pcurve has no enclosure read whole. The move is a rounding like any
+/// other: exact stays exact, certified stays certified.
+#[test]
+fn a_chart_curve_round_the_axis_moves_a_period_with_its_proof() {
+    let s = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(2.0), Sense::Forward).unwrap());
+    let at = Frame::new(Point3::new(0.0, 0.0, 0.5), Vec3::Z, Vec3::X).unwrap();
+    let rim = Curve::Circle(Circle::new(at, mm(2.0), Sense::Forward).unwrap());
+    let over = span(0.0, 1.5 * core::f64::consts::PI);
+    // `u` is the arc's length at its ends and at every quarter
+    let ends = [over.min(), over.max()].map(|t| Point2::new(2.0 * t, 0.5));
+    let c = Arc::new(OnChart::new(rim, s.chart().unwrap(), over, ends).unwrap());
+    let whole = c.enclose_over(over.min(), over.max());
+    assert!(!(whole.x.is_finite() && whole.y.is_finite()), "{whole:?}");
+    for m in [[1.0, 0.0], [-2.0, 0.0]] {
+        let c = Curve2::OnChart(c.clone());
+        assert_eq!(moved_on(&s, &c, over, m, None).unwrap().0, None);
+        let (r, [far, _]) = moved_on(&s, &c, over, m, Some(proved(1e-9))).unwrap();
+        let r = r.unwrap();
+        let grown = r.acc.length().mm() - 1e-9;
+        assert!((far..1e-12).contains(&grown), "{m:?}: {grown:e}, {far:e}");
+        assert!(matches!(r.basis, Basis::Certified(_)), "{m:?}: {r:?}");
+    }
+}
+
+/// t2's 1298T: the same rim at a parameter moved, and moved and stretched. A turn keeps that
+/// parameter: the rim moved 0.99 mm where it was lost, under a record of 1e-9.
+#[test]
+fn a_chart_curve_at_a_moved_parameter_moves_a_period_with_its_proof() {
+    let s = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(2.0), Sense::Forward).unwrap());
+    let at = Frame::new(Point3::new(0.0, 0.0, 0.5), Vec3::Z, Vec3::X).unwrap();
+    let rim = Curve::Circle(Circle::new(at, mm(2.0), Sense::Forward).unwrap());
+    let over = span(0.0, 1.5 * core::f64::consts::PI);
+    let ends = [over.min(), over.max()].map(|t| Point2::new(2.0 * t, 0.5));
+    let c = OnChart::new(rim, s.chart().unwrap(), over, ends).unwrap();
+    for (by, stretch) in [(0.5, 1.0), (0.5, 2.5)] {
+        let by = scx_curve::ParamShift::try_affine(by, stretch).unwrap();
+        let c = Curve2::OnChart(Arc::new(c.reparametrized(by).unwrap()));
+        let over = by.extent(over).unwrap();
+        for m in [[1.0, 0.0], [-2.0, 0.0], [0.0, 0.0]] {
+            let (r, [far, _]) = moved_on(&s, &c, over, m, None).unwrap();
+            assert_eq!(r, None, "{by:?} {m:?}");
+            assert!(far < 1e-12, "{by:?} {m:?}: {far:e}");
+            let (r, [far, _]) = moved_on(&s, &c, over, m, Some(proved(1e-9))).unwrap();
+            let r = r.unwrap();
+            let grown = r.acc.length().mm() - 1e-9;
+            assert!(
+                (far..1e-12).contains(&grown),
+                "{by:?} {m:?}: {grown:e}, {far:e}"
+            );
+            assert!(matches!(r.basis, Basis::Certified(_)), "{m:?}: {r:?}");
+        }
+    }
+}
+
+/// t2's 1297W: a rational line across `v = 0` whose stored numerators are `1.5 * 2^45` either way, moved
+/// a turn along `u`. Its `v` is not moved, and is the same numbers after: a product made again from
+/// the divided point is a rounding larger, 0.0046 mm where the two cancel.
+#[test]
+fn a_coordinate_not_moved_keeps_its_stored_numbers() {
+    let s = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(2.0), Sense::Forward).unwrap());
+    let h = 1.5 * fmath::powi(2.0, 45);
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let weights = vec![0.71, 1.0];
+    let c = NurbsCurve::from_homogeneous(knots, vec![[0.0, h], [1.0, -h]], weights).unwrap();
+    let periods = [s.domain().u.period(), s.domain().v.period()];
+    let c = Curve2::Nurbs(Arc::new(c));
+    assert_eq!(c.point(0.5).y, 0.0);
+    for m in [[1.0, 0.0], [-3.0, 0.0]] {
+        let now = shifted(&c, m, periods).unwrap();
+        assert_eq!(now.point(0.5).y, 0.0, "{m:?}");
+        for bound in [None, Some(proved(1e-9))] {
+            let (r, [far, _]) = moved_on(&s, &c, span(0.0, 1.0), m, bound).unwrap();
+            let had = bound.map_or(0.0, |b| b.acc.length().mm());
+            let grown = r.map_or(0.0, |r| r.acc.length().mm()) - had;
+            assert!(
+                grown.max(1e-13) >= far,
+                "{m:?} {bound:?}: {grown:e} for {far:e}"
+            );
+        }
+    }
+}
+
+/// t2's 1297W: a pcurve that turns about its own angle moves by a period of the surface only where its
+/// chart's turn is that period. An angle's line and wave of turn 1 on a cylinder whose turn is
+/// `4 pi`, and the chart curve of a cylinder half as large, are not moved, whatever they record; along
+/// the axis, which has no period, nothing moves.
+#[test]
+fn a_chart_with_another_turn_is_not_moved() {
+    let post =
+        |r: f64| Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(r), Sense::Forward).unwrap());
+    let s = post(2.0);
+    let period = s.domain().u.period().unwrap();
+    let lines = |arcs: Arcs| {
+        let line = AngleLine2::new(arcs, AngleAxis::U, 0.0, Sense::Forward, 0.2, 0.7).unwrap();
+        let wave = scx_curve::AngleWave2::new(arcs, 0.0, Sense::Forward, 0.2, 0.5, 0.1).unwrap();
+        [Curve2::AngleLine(line), Curve2::AngleWave(wave)]
+    };
+    let rim = |r: f64| {
+        let circle = Curve::Circle(Circle::new(Frame::WORLD, mm(r), Sense::Forward).unwrap());
+        let ends = [Point2::new(0.0, 0.0), Point2::new(r, 0.0)];
+        let c = OnChart::new(circle, post(r).chart().unwrap(), span(0.0, 1.0), ends);
+        Curve2::OnChart(Arc::new(c.unwrap()))
+    };
+    let over = span(0.0, 1.0);
+    let other = [lines(Arcs::turn(1.0)).to_vec(), vec![rim(1.0)]].concat();
+    let own = [lines(Arcs::turn(period)).to_vec(), vec![rim(2.0)]].concat();
+    for bound in [None, Some(proved(1e-9))] {
+        for c in &other {
+            for m in [[1.0, 0.0], [-1.0, 0.0]] {
+                assert_eq!(moved_on(&s, c, over, m, bound), None, "{c:?} {m:?}");
+            }
+        }
+        for c in &own {
+            let (r, [far, _]) = moved_on(&s, c, over, [1.0, 0.0], bound).unwrap();
+            assert!(far < 1e-13, "{c:?}: {far:e}");
+            assert_eq!(r.is_some(), bound.is_some(), "{c:?}");
+        }
+        for c in other.iter().chain(&own) {
+            let (r, [far, _]) = moved_on(&s, c, over, [0.0, 1.0], bound).unwrap();
+            assert_eq!((r, far), (bound, 0.0), "{c:?}");
+        }
+    }
+}
+
+/// A hyperbola's row, its own parameter along `v` and its other coordinate the turn: that one moves
+/// as a line's does, near by to a rounding and from `2^50` with what it lost recorded. Its own
+/// parameter has no period and no move.
+#[test]
+fn a_boost_line_moves_its_turn_and_not_its_own_parameter() {
+    let s = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(2.0), Sense::Forward).unwrap());
+    let boosts = scx_curve::Boosts::new(0.0, 1.0, 2).unwrap();
+    let row = |axis, start: f64, other: f64| {
+        let c = scx_curve::BoostLine2::new(boosts, axis, start, Sense::Forward, other, 1.0);
+        Curve2::BoostLine(c.unwrap())
+    };
+    let h = fmath::powi(2.0, 50);
+    let near = row(AngleAxis::V, 0.0, 0.5);
+    let far_off = row(AngleAxis::V, h, h);
+    for m in [[1.0, 0.0], [-1.0, 0.0]] {
+        let over = span(0.0, 1.0);
+        assert_eq!(moved_on(&s, &near, over, m, None).unwrap().0, None);
+        let (r, [far, _]) = moved_on(&s, &near, over, m, Some(proved(1e-9))).unwrap();
+        let grown = r.unwrap().acc.length().mm() - 1e-9;
+        assert!((far..1e-12).contains(&grown), "{m:?}: {grown:e}, {far:e}");
+        for bound in [None, Some(proved(1e-9))] {
+            let (r, [far, _]) = moved_on(&s, &far_off, span(-h, 1.0 - h), m, bound).unwrap();
+            assert!(far > 0.02, "{m:?}: moved by {far:e}");
+            assert!(r.unwrap().acc.length().mm() >= far, "{m:?}: {far:e}");
+        }
+        let own = row(AngleAxis::U, 0.0, 0.5);
+        assert_eq!(moved_on(&s, &own, over, m, Some(proved(1e-9))), None);
     }
 }

@@ -7485,7 +7485,8 @@ The pin has no such entry; an app ran a Boolean and looked at the result.
   interior, and a sheet through a solid would read as touching. Another document's body
   is `OtherDocument` as in every Boolean.
 - `InterferenceUnsupported`:
-  - `AtCoincidence { gap }`: the gap is the coincidence to within the floating point;
+  - `AtCoincidence { gap }`: the gap is the coincidence to within a quarter of it, or to within what the
+    coordinates tell where that is more (to within all of it until PF10096);
   - `Unsettled { a, b, why: FlushDoubt }`: a face pair `flush_contact` cannot settle;
   - `Query(BodyqUnsupported)`.
 - `BooleanDefect::Query(BodyqError)` and `BooleanDefect::Interference` carry what should

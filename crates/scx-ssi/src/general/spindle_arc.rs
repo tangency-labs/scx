@@ -560,7 +560,7 @@ impl Writer<'_> {
         b: &Vertex,
         nodes: &[Option<Saddle>; 2],
         ask: &mut Ask<'_>,
-    ) -> Option<Span> {
+    ) -> Result<Option<Span>, SsiError> {
         let len = super::march::span_length(a.at.p, a.t, b.at.p, b.t);
         let h = len / 3.0;
         let c = [a.at.p, a.at.p + a.t * h, b.at.p - b.t * h, b.at.p];
@@ -581,15 +581,19 @@ impl Writer<'_> {
             }
             Some(out)
         };
-        let (n, f) = (held(n, self.net.e)?, held(f, self.field.e)?);
+        let (Some(n), Some(f)) = (held(n, self.net.e), held(f, self.field.e)) else {
+            return Ok(None);
+        };
         if !self.sampled {
             let err = self.proved(a, b, len, &c, [&n, &f], ask)?;
-            return Some(Span { len, c, n, f, err });
+            return Ok(err.map(|err| Span { len, c, n, f, err }));
         }
         let mut err = [0.0_f64; 3];
         for s in [0.0].into_iter().chain(STATIONS).chain([1.0]) {
             let x = cubic3(&c, s);
-            let (g, dg, p, uv) = self.slope(cubic2(&n, s))?;
+            let Some((g, dg, p, uv)) = self.slope(cubic2(&n, s)) else {
+                return Ok(None);
+            };
             let on = (p - x).length();
             let other = (self.field.s.point(cubic2(&f, s)) - x).length();
             let mut off = on + g.abs() / Self::steep(dg, uv);
@@ -601,7 +605,7 @@ impl Writer<'_> {
             }
             err = [err[0].max(off), err[1].max(on), err[2].max(other)];
         }
-        Some(Span { len, c, n, f, err })
+        Ok(Some(Span { len, c, n, f, err }))
     }
 
     /// The span's three bounds, proved (module docs); the first infinite for a strip span, `None`
@@ -614,7 +618,7 @@ impl Writer<'_> {
         c: &[Point3; 4],
         [n, f]: [&[Point2; 4]; 2],
         (budget, stop): &mut Ask<'_>,
-    ) -> Option<[f64; 3]> {
+    ) -> Result<Option<[f64; 3]>, SsiError> {
         // The velocities of the controls as written.
         let r = 3.0 / len;
         let [n0, n1, n2, n3] = *n;
@@ -629,12 +633,14 @@ impl Writer<'_> {
             self.tol,
             budget,
             stop,
-        );
-        let [on, other] = super::march::span_residuals(&mut m, ends, &[*n, *f])?;
+        )?;
+        let Some([on, other]) = super::march::span_residuals(&mut m, ends, &[*n, *f]) else {
+            return Ok(None);
+        };
         let to = self
             .to_zero(c, on)
-            .or_else(|| self.open(a, b).then_some(f64::INFINITY))?;
-        Some([to, on, other])
+            .or_else(|| self.open(a, b).then_some(f64::INFINITY));
+        Ok(to.map(|to| [to, on, other]))
     }
 
     /// A proved bound of the distance from every point of the cubic `c`, which lies within `on`
@@ -912,7 +918,7 @@ impl Writer<'_> {
             while let Some((i, a, j, b, depth)) = todo.pop() {
                 ask.0.charge(1).map_err(|e| Lost::Limit(e.into()))?;
                 ask.1.check().map_err(|e| Lost::Limit(e.into()))?;
-                let made = self.span(&a, &b, &nodes, ask);
+                let made = self.span(&a, &b, &nodes, ask).map_err(Lost::Limit)?;
                 // The chain between runs beside the span: its middle vertex is by it.
                 let mid = (i + j) / 2;
                 let own = mid > i && mid < j && inner(mid);

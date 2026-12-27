@@ -4,10 +4,12 @@ use super::{
     AskSize, BlendWhy, Brep, Carried, Cx, Done, EdgeShape, FaceId, Length, Moves, OffsetError,
     Picks, Section, Surface, flat_end, found, rebuild, unsupported,
 };
+use crate::read_nets::OwnSurfaces;
 use scx_blend::MixedPatch;
 use scx_curve::Curve;
 use scx_local::Offsetting;
 
+mod end_bevel;
 pub(super) mod mixed;
 mod stop;
 pub(crate) use stop::a_round_stops;
@@ -112,6 +114,7 @@ fn take_off(
     let mut carried = cx.metered(&mut budget, |cx| {
         found(
             body,
+            &OwnSurfaces::new(),
             &asks,
             Moves::Turned,
             (picks, &std::collections::BTreeSet::new()),
@@ -171,7 +174,7 @@ fn take_off(
         crate::direct::stage(
             cx,
             &mut budget,
-            |cx| scx_local::delete_faces(b, ids, cx).map_err(OffsetError::Local),
+            |cx| scx_local::delete_picks_alone(b, ids, cx).map_err(OffsetError::Local),
             |d| Some(&d.report),
         )
     };
@@ -258,10 +261,18 @@ fn strip<K>(
 ) -> Result<Done<K>, OffsetError> {
     let mark = cx.scratch.owed_mark();
     let off = peel(stock, layer, gone, |b, ids| {
-        scx_local::delete_faces(b, ids, cx).map_err(OffsetError::Local)
+        scx_local::delete_picks_alone(b, ids, cx).map_err(OffsetError::Local)
     })?;
     let laid = (&[][..], Offsetting::Faces, MixedPatch::Current);
-    let mut done = rebuild(stock, layer, off.kind(), laid, cx, step)?;
+    let mut done = rebuild(
+        stock,
+        &OwnSurfaces::new(),
+        layer,
+        off.kind(),
+        laid,
+        cx,
+        step,
+    )?;
     done.settle(cx.scratch, mark);
     Ok(done)
 }
@@ -498,25 +509,33 @@ fn apply_turn<K>(
         inner,
     } = stop::layers(body, carried)?;
     let laid = (bridges, Offsetting::Faces, mixed_patch);
-    let mut out = rebuild(body, &outer, sharp, laid, cx, |stock, cx| {
-        if inner.is_empty() {
-            return step(stock, cx);
-        }
-        // Recognize stops on the original body, just as restore does.
-        // Removing an outer blend can change the shape of a neighbour.
-        // perf: each layer is a removal of its own. Where the walls are nets its cut can take
-        // minutes in scx-boolean's edge and face contacts: seen on a block with four blends
-        // in a chain, an edit that was refused at once while the bevel's size was misread.
-        let inside = with_ends(body, &inner, &[], cx)?;
-        if middle.is_empty() {
-            return strip(stock, &inner, &inside, cx, step).map(Some);
-        }
-        let between = with_ends(body, &middle, &[], cx)?;
-        strip(stock, &middle, &between, cx, |base, cx| {
-            strip(base, &inner, &inside, cx, step).map(Some)
-        })
-        .map(Some)
-    })?;
+    let mut out = rebuild(
+        body,
+        &OwnSurfaces::new(),
+        &outer,
+        sharp,
+        laid,
+        cx,
+        |stock, cx| {
+            if inner.is_empty() {
+                return step(stock, cx);
+            }
+            // Recognize stops on the original body, just as restore does.
+            // Removing an outer blend can change the shape of a neighbour.
+            // perf: each layer is a removal of its own. Where the walls are nets its cut can take
+            // minutes in scx-boolean's edge and face contacts: seen on a block with four blends
+            // in a chain, an edit that was refused at once while the bevel's size was misread.
+            let inside = with_ends(body, &inner, &[], cx)?;
+            if middle.is_empty() {
+                return strip(stock, &inner, &inside, cx, step).map(Some);
+            }
+            let between = with_ends(body, &middle, &[], cx)?;
+            strip(stock, &middle, &between, cx, |base, cx| {
+                strip(base, &inner, &inside, cx, step).map(Some)
+            })
+            .map(Some)
+        },
+    )?;
     for c in carried {
         stop::restore(body, c, &mut out)?;
         let mut found = false;
@@ -670,6 +689,23 @@ fn upright(body: &Brep, faces: &[FaceId]) -> Option<(FaceId, [FaceId; 2])> {
     Some((wall, [*caps.first()?, *caps.last()?]))
 }
 
+/// [`heal`] of a user's pick: the bare ends of a bevel across a round's
+/// end arc go with it and are said ([`end_bevel`]). A step inside another
+/// operation asks [`heal`] itself, which takes and says nothing more.
+pub(crate) fn heal_picked(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Done<scx_local::Deleted>, OffsetError> {
+    let mut picks = faces.to_vec();
+    let ends = end_bevel::include(body, &mut picks, cx.stop)?;
+    match heal(body, &picks, cx) {
+        Ok(done) => Ok(ends.say(done)),
+        Err(OffsetError::Local(error)) => Err(OffsetError::Local(ends.name(body, error))),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn heal(
     body: &Brep,
     faces: &[FaceId],
@@ -677,7 +713,7 @@ pub(crate) fn heal(
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
     let Some((wall, caps)) = upright(body, faces) else {
         let faces = scx_blend::with_flat_ends(body, faces, cx).map_err(OffsetError::Local)?;
-        return scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local);
+        return scx_local::delete_picks_alone(body, &faces, cx).map_err(OffsetError::Local);
     };
     let lost = || unsupported(wall, BlendWhy::Supports);
     let mut budget = cx.budget();
@@ -715,7 +751,10 @@ pub(crate) fn heal(
     let deleted = crate::direct::stage(
         cx,
         &mut budget,
-        |cx| scx_local::delete_faces(&turn.sharp.body, &[*pick], cx).map_err(OffsetError::Local),
+        |cx| {
+            scx_local::delete_picks_alone(&turn.sharp.body, &[*pick], cx)
+                .map_err(OffsetError::Local)
+        },
         |d| Some(&d.report),
     )?;
     let sharp = turn.sharp.then(deleted);

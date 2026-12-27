@@ -108,6 +108,7 @@ mod profile;
 mod ruled;
 mod sampled;
 mod trim;
+mod tube;
 
 // a search of its own, for every nearest place
 mod places;
@@ -1670,7 +1671,16 @@ fn axis_reach(b: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f64)> {
 /// How [`search`] pushes a pair: onto the heap, or set aside (marked on its side); with a lower
 /// bound known for it (its parent's), the nearest pair so far and its axis. The bound it was
 /// queued at, `None` where it was dropped or set aside.
-type PushFn<'a, 'f> = dyn FnMut(&mut Queue<'a>, &mut [bool; 2], Part<'a>, Part<'a>, f64, &Best, &mut Axis) -> Option<f64>
+type PushFn<'a, 'f> = dyn FnMut(
+        &mut Queue<'a>,
+        &mut [bool; 2],
+        Part<'a>,
+        Part<'a>,
+        f64,
+        &Best,
+        &mut Axis,
+        &mut Budget,
+    ) -> Result<Option<f64>, BodyqError>
     + 'f;
 
 /// Whether no point of cell `c` inside its face can be nearest to a point in `other`: the
@@ -2420,8 +2430,9 @@ fn search_within<'a>(
                     pb: Part<'a>,
                     floor: f64,
                     best: &Best,
-                    axis: &mut Axis|
-     -> Option<f64> {
+                    axis: &mut Axis,
+                    budget: &mut Budget|
+     -> Result<Option<f64>, BodyqError> {
         let seq = heap.queued;
         // perf: boxes further apart than the aim asks settle a pair the search starts from, and
         // boxes no nearer than the best pair settle any other, before the other bounds are read
@@ -2439,12 +2450,12 @@ fn search_within<'a>(
                     if let Some(f) = aside.get_mut(i) {
                         *f = true;
                     }
-                    return None;
+                    return Ok(None);
                 }
             }
         }
         if lo >= best.upper {
-            return None;
+            return Ok(None);
         }
         // two cylinders' cells of which one lies astride its face's edges, where the faces are nearest at an edge
         // of one or the other: the edges of both stand for them ([`ruled`], row PF8277)
@@ -2456,18 +2467,26 @@ fn search_within<'a>(
             && rims_b().is_some()
         {
             *aside = [true; 2];
-            return None;
+            return Ok(None);
         }
         let inner = inner_gap(heap, &pa, &pb);
         if inner > lo {
             *aside = [true; 2];
             if inner >= best.upper {
-                return None;
+                return Ok(None);
             }
             lo = inner;
         }
         if lo <= enough {
             lo = lo.max(lower(&pa, &pb));
+            // a sphere's or ring torus's points all at its radius from a point or circle: closes in one read
+            // what cells close only one by one, such as two linked rings ([`tube`])
+            if lo < best.upper
+                && let Some(g) = heap.tubes.gap(&pa, &pb, budget, stop)?
+            {
+                let round = ROUND * (scale(&pa.bx()) + scale(&pb.bx()));
+                lo = lo.max(g * (1.0 - ROUND) - round);
+            }
             if lo < best.upper {
                 let along = axis.gap(&pa, &pb, false).filter(|&g| g > telling);
                 lo = lo.max(along.unwrap_or(0.0));
@@ -2486,17 +2505,24 @@ fn search_within<'a>(
             b: pb,
         });
         heap.queued += 1;
-        Some(lo)
+        Ok(Some(lo))
     };
     let mut best = Best {
         upper: f64::INFINITY,
         witness: None,
     };
     let mut axis = Axis::default();
-    for &pa in tops_a {
-        for &pb in tops_b {
-            push(&mut heap, &mut aside, pa, pb, 0.0, &best, &mut axis);
-        }
+    // the pairs not queued yet bound nothing where the budget or the stop ends it here
+    let started_all = tops_a.iter().try_for_each(|&pa| {
+        tops_b.iter().try_for_each(|&pb| {
+            push(&mut heap, &mut aside, pa, pb, 0.0, &best, &mut axis, budget).map(|_| ())
+        })
+    });
+    if let Err(e) = started_all {
+        let gap = Bracket::new(0.0, f64::INFINITY).ok_or(ContactError::Query(
+            BodyqError::Defect(BodyqDefect::NoBoundary),
+        ))?;
+        return Err(cut(e, Found { gap, witness: None }));
     }
     // once a pair is set aside on a body's side, that body's edges stand for its faces'
     // boundaries: each against the other body's tops and, once both sides are, the other
@@ -2543,9 +2569,9 @@ fn search_within<'a>(
                 let others = tops.iter().chain(theirs);
                 for &o in others {
                     if first {
-                        push(heap, aside, e, o, 0.0, best, axis);
+                        push(heap, aside, e, o, 0.0, best, axis, budget)?;
                     } else {
-                        push(heap, aside, o, e, 0.0, best, axis);
+                        push(heap, aside, o, e, 0.0, best, axis, budget)?;
                     }
                 }
             }
@@ -2701,8 +2727,8 @@ fn search_within<'a>(
             // a pair queued before the search asked where its faces come nearest goes back at that bound, uncut
             if inner_gap(&mut heap, &top.a, &top.b) > top.lower {
                 push(
-                    &mut heap, &mut aside, top.a, top.b, top.lower, &best, &mut axis,
-                );
+                    &mut heap, &mut aside, top.a, top.b, top.lower, &best, &mut axis, budget,
+                )?;
                 return Ok(());
             }
             // looks for a witness, unless it is one to pass over (`Turns`) and `last` is not said:
@@ -2754,7 +2780,9 @@ fn search_within<'a>(
                 let mut open = false;
                 for k in kids {
                     let (ka, kb) = if split_a { (k, top.b) } else { (top.a, k) };
-                    let lower = push(&mut heap, &mut aside, ka, kb, top.lower, &best, &mut axis);
+                    let lower = push(
+                        &mut heap, &mut aside, ka, kb, top.lower, &best, &mut axis, budget,
+                    )?;
                     open |= lower.is_some_and(|lo| lo <= enough);
                 }
                 // perf: a pair whose parts are all proved past the allowance, dropped or set
@@ -2790,6 +2818,8 @@ struct Queue<'a> {
     queued: u64,
     /// How near the faces of the pairs come away from their edges, asked once many are made ([`NESTED_AFTER`]).
     nested: nested::Nested,
+    /// The tube bounds of the faces and edges of the pairs ([`tube`]).
+    tubes: tube::Tubes,
 }
 
 impl<'a> Queue<'a> {
@@ -2800,6 +2830,7 @@ impl<'a> Queue<'a> {
             spilled: f64::INFINITY,
             queued: 0,
             nested: nested::Nested::default(),
+            tubes: tube::Tubes::default(),
         }
     }
 

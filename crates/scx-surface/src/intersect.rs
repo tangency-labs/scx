@@ -511,14 +511,7 @@ pub struct ClosedCrossing {
 /// with no crossing to place.
 #[must_use]
 pub fn closed_crossing(c: &Curve, ce: &Extent1d, s: &Surface, t: f64) -> Option<ClosedCrossing> {
-    if !matches!(
-        s,
-        Surface::Plane(_)
-            | Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::Sphere(_)
-            | Surface::Torus(_)
-    ) {
+    if !s.is_analytic() {
         return None;
     }
     let target = Target::of(s)?;

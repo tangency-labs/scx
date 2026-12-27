@@ -16,7 +16,8 @@
 //!   characteristic with composite segments (position, profiles; symmetry up to three).
 //! - **Datums** in a frame have no material modifier `NONE`, or `MAXIMUM` or `LEAST`; several of
 //!   equal weight are one `CompoundDatum`. Frames that say the same are one.
-//! - **A datum target** has a feature zone of its shape and place.
+//! - **A datum target** has a feature zone of its shape and place. A point or a line has its normal
+//!   from the feature it lies on, so one on none is left out ([`Omission::Target`]).
 //! - **The standard** is required (`FormalStandardId`); where the part names none, the document
 //!   says `not stated`.
 //!
@@ -398,7 +399,7 @@ const fn is_name_character(c: char) -> bool {
 
 /// Whether `deviation` and `grade` are an ISO 286-1 class: one or two letters of one case, grade
 /// `01`, `0` or `1` to `18`.
-fn is_fit(deviation: &str, grade: &str) -> bool {
+pub(crate) fn is_fit(deviation: &str, grade: &str) -> bool {
     let graded = grade == "01"
         || grade
             .parse::<u8>()
@@ -597,6 +598,7 @@ impl<'a> Work<'a, '_> {
     fn dimension(&mut self, d: &Dimension<On>) -> Made<Characteristic> {
         let Dimension {
             measured: _,
+            placements,
             path,
             value,
             bound,
@@ -610,6 +612,7 @@ impl<'a> Work<'a, '_> {
             datum: _,
         } = d;
         let more = [
+            (placements.is_some(), Unsaid::Placements),
             (!path.is_empty(), Unsaid::Path),
             (bound.is_some(), Unsaid::Bound),
             (range.is_some(), Unsaid::Range),
@@ -668,6 +671,7 @@ impl<'a> Work<'a, '_> {
             }
             Measured::Distance { location, from, to } => {
                 size(value)?;
+                let (from, to) = (&self.features.centres(from)?, &self.features.centres(to)?);
                 let straight = match location {
                     Location::Linear => true,
                     // A feature's place is its centre or axis.
@@ -923,6 +927,10 @@ impl<'a> Work<'a, '_> {
                 on,
                 movable,
             } => {
+                // Their normal is their feature's, and the document has no other place for it.
+                if on.is_empty() && matches!(shape, TargetShape::Point | TargetShape::Line { .. }) {
+                    return Err(Omission::Target.into());
+                }
                 let (kind, e) = placed(*shape, at, self.unit)?;
                 if !e.is_finite() {
                     return Err(RequirementCause::Value {

@@ -148,14 +148,7 @@ fn cross([a, b]: [Point3; 2], [c, d]: [Point3; 2], seen: Seen) -> bool {
 
 /// The distance from `p` to the segment from `x` to `y`.
 fn to_segment(p: Point3, [x, y]: [Point3; 2]) -> f64 {
-    let e = y - x;
-    let l = e.dot(e);
-    let t = if l > 0.0 {
-        ((p - x).dot(e) / l).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (p - (x + e * t)).length()
+    p.distance(scx_num::line::nearest_on_segment(p, x, y).0)
 }
 
 #[cfg(test)]

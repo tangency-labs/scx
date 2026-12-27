@@ -284,7 +284,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-taper`](api/scx-taper.md) | 9 | solidcorex layer 9: tapered extrusion (research 78 §5, tasks TA1-TA5). | 10 |
 | [`scx-weld`](api/scx-weld.md) | 9 | solidcorex layer 9: weld beads and weld symbol marks (research 86 §5, tasks WE1 to WE3). | 44 |
 | [`scx-offset`](api/scx-offset.md) | 10 | solidcorex layer 11: offset faces, shell and thicken (research 80, tasks OF1-OF7). | 46 |
-| [`scx-qif`](api/scx-qif.md) | 13 | QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it and what was measured. | 75 |
+| [`scx-qif`](api/scx-qif.md) | 13 | QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it and what was measured. | 81 |
 <!-- api-index:end -->
 
 ## API1 as built (11-30)

@@ -46,7 +46,13 @@ use scx_num::eft::two_sum;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::trig::Trig;
-use scx_nurbs::length::{MAX_PIECES, PieceBracket, Pieces, SUM_EVERY};
+use scx_nurbs::length::{LengthError, MAX_PIECES, PieceBracket, Pieces, SUM_EVERY};
+
+use crate::proximity::MAX_QUARTER;
+
+/// The most quarter turns cut inside an ellipse's range: a turn has at most five with its rounding,
+/// which far from 0 is up to a turn more ([`Conic::parts`]).
+const MOST_QUARTERS: u32 = 16;
 
 /// A conic in its own frame, by its sizes (their signs dropped: a length does not see
 /// them).
@@ -64,31 +70,40 @@ impl Conic {
     /// The first parts of the range `[lo, hi]`: an ellipse's cut at the quarter turns
     /// `k pi / 2` (on a quarter its tangent turns at most a quarter turn), an open conic's
     /// whole.
-    pub(crate) fn parts(self, lo: f64, hi: f64) -> Vec<(Self, f64, f64)> {
+    ///
+    /// # Errors
+    ///
+    /// [`LengthError::Quarters`] for an ellipse past [`MAX_QUARTER`] quarter turns, where the next
+    /// quarter's number may be the same `f64`, and where the quarters do not reach `hi`: no part is
+    /// taken for a quarter that is not cut to one.
+    pub(crate) fn parts(self, lo: f64, hi: f64) -> Result<Vec<(Self, f64, f64)>, LengthError> {
         let mut breaks = vec![lo];
         if let Self::Ellipse { .. } = self {
+            let far = LengthError::Quarters { at: lo };
             let first = (lo / FRAC_PI_2).floor() + 1.0;
-            let mut k = first;
-            // an ellipse's range is at most a turn and a little: at most five quarter turns
-            while k < first + 5.0 {
-                let at = k * FRAC_PI_2;
+            if first.is_nan() || first.abs() > MAX_QUARTER {
+                return Err(far);
+            }
+            // counted, not stepped: every number is exact
+            let mut quarters = (0..=MOST_QUARTERS).map(|i| (first + f64::from(i)) * FRAC_PI_2);
+            loop {
+                let at = quarters.next().ok_or(far)?;
                 if at >= hi {
                     break;
                 }
                 if at > lo {
                     breaks.push(at);
                 }
-                k += 1.0;
             }
         }
         breaks.push(hi);
-        breaks
+        Ok(breaks
             .windows(2)
             .filter_map(|w| match *w {
                 [x, y] if x < y => Some((self, x, y)),
                 _ => None,
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -125,7 +140,9 @@ pub(crate) enum EllipseRoute {
 pub(crate) fn ellipse_route(a: f64, b: f64, range: Extent1d, width: f64) -> EllipseRoute {
     let series = crate::ellipse_length::nodes(a, b, range, width);
     let (lo, hi) = (range.min(), range.max());
-    let parts = Conic::Ellipse { a, b }.parts(lo, hi);
+    let Ok(parts) = (Conic::Ellipse { a, b }).parts(lo, hi) else {
+        return series.map_or(EllipseRoute::Pieces, EllipseRoute::Series);
+    };
     let mut rounding = 0.0_f64;
     let mut geometric = Vec::with_capacity(parts.len());
     for (c, x, y) in &parts {

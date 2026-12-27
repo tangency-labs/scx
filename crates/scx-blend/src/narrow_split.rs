@@ -25,7 +25,7 @@
 use std::collections::BTreeMap;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, SplitError};
+use scx_brep::{Brep, EdgeId, SplitError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::fmath;
@@ -67,6 +67,24 @@ pub(crate) fn cut(
             }
         }
     }
+    cut_at(body, asks, at, cx)
+}
+
+/// An asked edge to cut: its ask, its place in the ask's list, itself, and the parameters.
+pub(crate) type Places = (usize, usize, EdgeId, Vec<f64>);
+
+/// `asks` on `body` with each edge of `at` (in the asks' order) cut at its places, a place that is
+/// no point to cut at left out; `None` where nothing is cut.
+///
+/// # Errors
+///
+/// [`InsertError::Full`] and [`InsertError::Finish`] for the draft.
+pub(crate) fn cut_at(
+    body: &Brep,
+    asks: &[BlendAsk],
+    at: Vec<Places>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Cut>, InsertError> {
     if at.is_empty() {
         return Ok(None);
     }
@@ -81,8 +99,8 @@ pub(crate) fn cut(
             let new = match draft.split_edge(e, t) {
                 Ok((_, new)) => new,
                 Err(SplitError::Full(_)) => return Err(InsertError::Full),
-                // no point of the edge to cut it at: the chamfer keeps its crease in one face,
-                // which owes for it (module docs)
+                // no point of the edge to cut it at: the blend keeps its crease in one face (module
+                // docs)
                 Err(_) => continue,
             };
             back.insert(new, e);
@@ -112,7 +130,7 @@ pub(crate) fn cut(
 fn starts(
     body: &Brep,
     ask: &BlendAsk,
-    e: scx_brep::EdgeId,
+    e: EdgeId,
     size: f64,
     budget: &mut Budget,
     stop: &Stop,

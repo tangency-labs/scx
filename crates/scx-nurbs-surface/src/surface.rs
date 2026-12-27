@@ -735,6 +735,18 @@ impl<const D: usize> NurbsSurface<D> {
         lo: f64,
         hi: f64,
     ) -> Option<impl Iterator<Item = KnotLine> + '_> {
+        Some(self.knot_line_steps(axis, lo, hi)?.flatten())
+    }
+
+    /// [`NurbsSurface::knot_lines`] with each distinct knot the walk reads, `None` for one that is
+    /// not a line of the range: a caller that bounds its work counts them, as the lines alone do not
+    /// say how many knots were passed over between two.
+    pub fn knot_line_steps(
+        &self,
+        axis: ParamAxis,
+        lo: f64,
+        hi: f64,
+    ) -> Option<impl Iterator<Item = Option<KnotLine>> + '_> {
         if lo.is_nan() || hi.is_nan() {
             return None;
         }
@@ -747,7 +759,7 @@ impl<const D: usize> NurbsSurface<D> {
         };
         Some(copies.flat_map(move |m| {
             let m = m as f64;
-            kv.breakpoints().filter_map(move |(own, times)| {
+            kv.breakpoints().map(move |(own, times)| {
                 let at = match period {
                     None => own,
                     // A copy's start is the one below's end, listed there.

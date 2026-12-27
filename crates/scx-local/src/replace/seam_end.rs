@@ -452,7 +452,14 @@ impl Work<'_, '_> {
         let old = |v: VertexId| body.vertex(v).ok_or_else(|| absent(v.into()));
         let ran = old(l.end)?.point() - old(other)?.point();
         let along_line = line.jet::<1>(from, Approach::Above).d[0];
-        let way = ran.dot(along_line).signum();
+        let towards = ran.dot(along_line);
+        // square to its old way, to the tolerance, the line shows no side to go on to; nor does a
+        // rate that is not a number
+        let square = self.tol * along_line.length();
+        if towards.is_nan() || towards.abs() <= square {
+            return Ok(None);
+        }
+        let way = towards.signum();
         let along = |t: f64| (t - from) * way;
         let slack = self.tol / along_line.length().max(f64::MIN_POSITIVE);
         let face = body.face(l.face).ok_or_else(|| absent(l.face.into()))?;

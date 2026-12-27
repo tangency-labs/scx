@@ -1,5 +1,5 @@
 points 1
-pin d917cbe37f
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point design
   note The SolidCraft design (the defaults). Integrated from the design's own numbers, apart from either kernel: 71393.3.
@@ -20,7 +20,7 @@ point design
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10407.312690362676,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":71393.27896148287}
+  pin {"area":10407.312690362687,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":71393.27896148273}
   expect match
 
 point design_nurbs
@@ -64,7 +64,7 @@ point no_blends
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10453.898499449073,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":71526.27136083393}
+  pin {"area":10453.89849944909,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":71526.2713608339}
   expect match
 
 point no_blends_nurbs
@@ -108,7 +108,7 @@ point corner_only
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10421.841164336336,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":71460.37198466128}
+  pin {"area":10421.841164336352,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":71460.37198466124}
   expect match
 
 point corner_only_nurbs
@@ -152,7 +152,7 @@ point cut_chamfer
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10289.885376139375,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":69875.7523013029}
+  pin {"area":10289.885376139395,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":69875.75230130272}
   expect match
 
 point cut_chamfer_nurbs
@@ -196,7 +196,7 @@ point corner_chamfer
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10424.32717653651,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":71446.36671447656}
+  pin {"area":10424.327176536526,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":71446.36671447642}
   expect match
 
 point corner_chamfer_nurbs
@@ -240,7 +240,7 @@ point hole_inside_chamfer
   param together no
   param top none
   param top_size 8.0
-  pin {"area":11579.638311503988,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":19,"volume":64063.237363194086}
+  pin {"area":11579.638311503995,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":19,"volume":64063.23736319394}
   expect match
 
 point hole_inside_chamfer_nurbs
@@ -284,7 +284,7 @@ point hole_inside_round
   param together no
   param top none
   param top_size 8.0
-  pin {"area":11587.636394382693,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":19,"volume":64080.12226111244}
+  pin {"area":11587.6363943827,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":19,"volume":64080.122261112294}
   expect match
 
 point hole_inside_round_nurbs
@@ -328,7 +328,7 @@ point cut_45
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10505.995194166675,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":72263.01353889517}
+  pin {"area":10505.995194166662,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":72263.01353889516}
   expect match
 
 point cut_45_nurbs
@@ -372,7 +372,7 @@ point side_round
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10401.679701513696,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71388.23302522696}
+  pin {"area":10401.67970148575,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71388.23302522684}
   expect match
 
 point side_round_nurbs
@@ -417,7 +417,7 @@ point rim_chamfer_0_25
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10406.623961662981,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71392.90743337483}
+  pin {"area":10406.62396313201,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71392.90743337468}
   expect truth 71392.907958 tol 0.0001 bug chamfer-open-chain-one-offset
 
 point rim_chamfer_0_25_nurbs
@@ -461,7 +461,7 @@ point rim_chamfer_0_5
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10405.86348541774,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71391.75268307893}
+  pin {"area":10405.863490036198,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71391.7526830788}
   expect truth 71391.757257 tol 0.0001 bug chamfer-open-chain-one-offset
 
 point rim_chamfer_0_5_nurbs
@@ -489,7 +489,7 @@ point rim_chamfer_0_5_nurbs
   equivalence required the images are the same faces, so the chamfer is one solid; the pin refuses it with nurbs on
 
 point rim_chamfer_1
-  note the bore's rim chamfered 1: 6.388563 removed. The pin refuses. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
+  note the bore's rim chamfered 1: 6.388563 removed. The pin removes 27.070 from 0b976da3bc (refused before). Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
   mode sample
   param corner round
   param corner_size 15.0
@@ -507,11 +507,11 @@ point rim_chamfer_1
   param together no
   param top none
   param top_size 8.0
-  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  pin {"area":10398.853428643495,"edges":37,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":71366.20855723755}
   expect truth 71386.890398 tol 0.0001 bug chamfer-open-chain-one-offset
 
 point rim_chamfer_1_nurbs
-  note NURBS twin of rim_chamfer_1: the bore's rim chamfered 1: 6.388563 removed. The pin refuses. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
+  note NURBS twin of rim_chamfer_1: the bore's rim chamfered 1: 6.388563 removed. The pin refuses these faces (TooLarge). Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
   mode sample
   param corner round
   param corner_size 15.0
@@ -532,6 +532,7 @@ point rim_chamfer_1_nurbs
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
   expect truth 71386.890398 tol 0.0001 bug chamfer-open-chain-one-offset
   twin scx PF8219 shape right=analytic
+  twin pin chamfer-open-chain-one-offset verdict right=undecided
   equivalence required the images are the same faces, so the chamfer is one solid. Past the edge's end the NURBS edge's own polynomial carries the run on, 7.7e-5 mm off at the end cut
 
 point rim_chamfer_1_corner_10
@@ -553,7 +554,7 @@ point rim_chamfer_1_corner_10
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10433.874829938632,"edges":37,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":71454.22879706162}
+  pin {"area":10433.874824673945,"edges":37,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":71454.22879706146}
   expect truth 71450.00201 tol 0.0001 bug chamfer-open-chain-one-offset
 
 point rim_chamfer_1_corner_10_nurbs
@@ -598,7 +599,7 @@ point side_chamfer_2_cut_chamfer_6
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10378.602504992647,"edges":51,"faces":19,"outcome":"valid","rank":4,"vertices":34,"volume":71243.46515054256}
+  pin {"area":10378.602504992656,"edges":51,"faces":19,"outcome":"valid","rank":4,"vertices":34,"volume":71243.46515054254}
   expect truth 71243.5898 tol 0.0005 bug chamfer-section-chord-setback
 
 point side_chamfer_2_cut_chamfer_6_nurbs
@@ -621,7 +622,7 @@ point side_chamfer_2_cut_chamfer_6_nurbs
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10378.602505235174,"edges":51,"faces":19,"outcome":"valid","rank":4,"vertices":34,"volume":71243.46515054246}
+  pin {"area":10378.60250523517,"edges":51,"faces":19,"outcome":"valid","rank":4,"vertices":34,"volume":71243.46515054247}
   expect truth 71243.5898 tol 0.0005 bug chamfer-section-chord-setback
 
 point side_round_1_65_cut_15_rim_round_1_25
@@ -644,7 +645,7 @@ point side_round_1_65_cut_15_rim_round_1_25
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10401.837294469982,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.26094373658}
+  pin {"area":10401.837294470015,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.26094373643}
   expect match
 
 point side_round_1_65_cut_15_rim_round_1_25_nurbs
@@ -690,7 +691,7 @@ point side_round_1_65_cut_15_rim_round_1_3
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10401.798272068534,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.21161461943}
+  pin {"area":10401.798272068569,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.2116146193}
   expect match
 
 point side_round_1_65_cut_15_rim_round_1_3_nurbs
@@ -735,7 +736,7 @@ point side_round_1_65_cut_15_rim_round_1_4
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10401.719196573931,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.10582613187}
+  pin {"area":10401.719196573971,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.10582613174}
   expect match
 
 point side_round_1_65_cut_15_rim_round_1_4_nurbs
@@ -757,7 +758,7 @@ point side_round_1_65_cut_15_rim_round_1_4_nurbs
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10401.719106626122,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.10582613178}
+  pin {"area":10401.719106626124,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.10582613178}
   expect match
 
 point side_round_1_65_cut_15_rim_round_1_5
@@ -779,7 +780,7 @@ point side_round_1_65_cut_15_rim_round_1_5
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10401.638723705348,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71388.99027354333}
+  pin {"area":10401.638723705402,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71388.9902735432}
   expect match
 
 point side_round_1_65_cut_15_rim_round_1_5_nurbs
@@ -825,7 +826,7 @@ point side_round_1_65_cut_10_rim_round_0_8
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10408.76817972935,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71430.02189314959}
+  pin {"area":10408.76817972937,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71430.02189314942}
   expect match
 
 point side_round_1_65_cut_10_rim_round_0_8_nurbs
@@ -871,7 +872,7 @@ point side_round_1_65_cut_10_rim_round_1_3
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10408.242049893308,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71429.46959089844}
+  pin {"area":10408.242049893326,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71429.46959089828}
   expect match
 
 point side_round_1_65_cut_10_rim_round_1_3_nurbs
@@ -917,7 +918,7 @@ point side_round_1_65_cut_10_rim_round_1_5
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10408.027502905446,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71429.16950132701}
+  pin {"area":10408.027502905465,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71429.16950132683}
   expect match
 
 point side_round_1_65_cut_10_rim_round_1_5_nurbs
@@ -963,7 +964,7 @@ point side_round_1_65_cut_15_rim_round_1_33
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10401.774694945165,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.18088499253}
+  pin {"area":10401.774694945196,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.1808849924}
   expect match
 
 point side_round_1_65_cut_15_rim_round_1_33_nurbs
@@ -1008,7 +1009,7 @@ point side_round_1_65_cut_15_rim_round_1_35
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10401.758907739388,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.15992168646}
+  pin {"area":10401.758907739422,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.15992168635}
   expect match
 
 point side_round_1_65_cut_15_rim_round_1_35_nurbs
@@ -1053,7 +1054,7 @@ point side_round_corner_10
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10420.84442059231,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":71443.42117859908}
+  pin {"area":10420.844420592326,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":71443.42117859896}
   expect match
 
 point side_round_corner_10_8125
@@ -1076,7 +1077,7 @@ point side_round_corner_10_8125
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10420.844427260201,"edges":34,"faces":12,"outcome":"valid","rank":4,"vertices":24,"volume":71443.42117859908}
+  pin {"area":10420.844428145918,"edges":34,"faces":12,"outcome":"valid","rank":4,"vertices":24,"volume":71443.42117859896}
   expect match
 
 point side_round_corner_10_8125_nurbs
@@ -1148,7 +1149,7 @@ point top_round_with_cut
   param together yes
   param top round
   param top_size 6.0
-  pin {"area":10497.56175832037,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":70392.42201054303}
+  pin {"area":10497.561758320337,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":70392.4220105429}
   expect match
 
 point top_round_with_cut_nurbs
@@ -1198,7 +1199,7 @@ point flat_ridge
   param together no
   param top none
   param top_size 8.0
-  pin {"area":11197.707620355439,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":59394.72985888138}
+  pin {"area":11197.707620355424,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":59394.729858881365}
   expect match
 
 point flat_ridge_nurbs

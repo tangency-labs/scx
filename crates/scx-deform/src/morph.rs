@@ -398,7 +398,7 @@ impl SurfaceMorph {
             }
             let du = -(j22 * f1 - j12 * f2) / det;
             let dv = -(-j21 * f1 + j11 * f2) / det;
-            let next = clamp(Point2::new(uv.x + du, uv.y + dv), dom);
+            let next = dom.clamp_point(Point2::new(uv.x + du, uv.y + dv));
             let moved = (next.x - uv.x).abs() + (next.y - uv.y).abs();
             uv = next;
             if moved <= 1e-12 * (size.x.abs() + size.y.abs() + 1.0) {
@@ -777,11 +777,6 @@ fn finite(p: Point3) -> bool {
     p.x.is_finite() && p.y.is_finite() && p.z.is_finite()
 }
 
-fn clamp(uv: Point2, d: &Extent2d) -> Point2 {
-    let (lo, hi) = (d.min(), d.max());
-    Point2::new(uv.x.clamp(lo.x, hi.x), uv.y.clamp(lo.y, hi.y))
-}
-
 /// `uv` moved by whole periods of `surface` toward `d` (into it where it fits), then
 /// clamped into it: a periodic surface's foot may be read in another period than the
 /// domain's.
@@ -803,13 +798,10 @@ fn into_domain(uv: Point2, surface: &Surface, d: &Extent2d) -> Point2 {
             b
         }
     };
-    clamp(
-        Point2::new(
-            shift(uv.x, sd.u.period(), lo.x, hi.x),
-            shift(uv.y, sd.v.period(), lo.y, hi.y),
-        ),
-        d,
-    )
+    d.clamp_point(Point2::new(
+        shift(uv.x, sd.u.period(), lo.x, hi.x),
+        shift(uv.y, sd.v.period(), lo.y, hi.y),
+    ))
 }
 
 /// Two unit vectors across `d` (the pin's `orthonormal_basis`).

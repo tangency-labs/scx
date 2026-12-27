@@ -477,6 +477,30 @@ fn values_of_one_mesh_are_its_own() {
     );
 }
 
+/// A point cloud has no area to hold a stated one against: the values of an aspect that names one
+/// stay unchecked, as before clouds were read, and are no difference.
+#[test]
+fn values_of_a_point_cloud_are_not_checked() {
+    let cloud = "#70=POINT_CLOUD_DATASET('',((5.,0.,0.),(7.,0.,0.)));\n";
+    let data = [
+        solid(50),
+        cloud.to_owned(),
+        aspect(80, 70),
+        property(100, 80, 5, &BOX[1..2]),
+        property(200, 13, 5, &BOX[..1]),
+    ]
+    .concat();
+    let said = said(&report(&part("#50,#70", &data)));
+    let not = not(Why::Item { item: 70 });
+    assert!(
+        said.contains(&(On::Aspect(80), Kind::MeshArea, not)),
+        "{said:?}"
+    );
+    // Nor does it take anything from the box beside it.
+    let right = (On::Part(12), Kind::Facets, Outcome::Matches);
+    assert!(said.contains(&right), "{said:?}");
+}
+
 /// A mesh that does not read leaves the part's totals open: neither a match nor a difference.
 #[test]
 fn a_mesh_that_does_not_read_leaves_the_values_unchecked() {

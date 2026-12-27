@@ -728,14 +728,7 @@ impl Spans {
 
 /// The distance from `p` to the segment from `a` to `b`.
 pub(crate) fn point_segment(p: Point2, a: Point2, b: Point2) -> f64 {
-    let ab = b - a;
-    let l2 = ab.dot(ab);
-    let s = if l2 > 0.0 {
-        ((p - a).dot(ab) / l2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (p - (a + ab * s)).length()
+    p.distance(scx_num::line::nearest_on_segment_2d(p, a, b).0)
 }
 
 /// The distance between the segments `a0 a1` and `b0 b1` (0 when they cross).

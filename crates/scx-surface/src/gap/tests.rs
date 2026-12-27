@@ -5988,6 +5988,77 @@ fn a_long_cubic_starting_at_a_cylinder_break_keeps_its_span_budget() {
     );
 }
 
+/// Row PF8448: a circle about the axis of a ring, a ball or a cone is read in closed form as one
+/// about a cylinder's is. A rim the resolution off each is told from the coincidence of two copies at
+/// its size, `gamma(32)` of it past the zone, which the search's enclosure on the ring, `1.6e-13`
+/// wide, did not tell.
+#[test]
+fn a_rim_the_resolution_off_a_surface_about_its_axis_is_told_from_the_coincidence() {
+    let f = Frame::WORLD;
+    let g = 1e-5;
+    let slope = 0.8;
+    let lean = fmath::hypot(1.0, slope);
+    let cone = Cone::new(f, mm(10.0 - g * lean), fmath::atan(slope), Sense::Forward).unwrap();
+    for (what, z, r, s) in [
+        ("ring", 0.0, 10.0, torus(f, 8.0, 2.0 - g)),
+        ("ring, inside", 0.0, 6.0, torus(f, 8.0, 2.0 - g)),
+        ("ball", 0.0, 10.0, sphere(f, 10.0 - g)),
+        ("ball, up", 6.0, 8.0, sphere(f, 10.0 - g)),
+        ("cone", 0.0, 10.0, Surface::Cone(cone)),
+    ] {
+        let rim = circle(&f, (0.0, 0.0, z), r);
+        let allowance = g + scx_num::tol::rounding_of_copies(20.0).mm();
+        let aim = Aim::Against(allowance);
+        let b = curve_surface_gap(
+            &rim,
+            &over(0.0, TAU),
+            &s,
+            aim,
+            &mut Budget::new(1000),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert!(
+            b.upper() <= allowance && b.lower() > g - 1e-13,
+            "{what}: {b:?}"
+        );
+    }
+}
+
+/// The same off the axis by up to an eighth of the radius, in a tilted frame: the gap is the larger
+/// of those at the circle's nearest and farthest from the axis, and off a ring's side that at the
+/// ring's own radius where the circle passes it. Over an arc its ends count.
+#[test]
+fn a_circle_about_an_axis_off_centre_is_read_in_closed_form() {
+    let f = tilted();
+    let (r, e, slope) = (8.0, 0.5, 0.25);
+    let ball = |rho: f64| fmath::hypot(rho, 1.9) - 8.2;
+    let ring = |rho: f64| fmath::hypot(rho - 8.0, 1.9) - 2.0;
+    let wall = |rho: f64| (rho - 8.1 - slope * 1.9) / fmath::hypot(1.0, slope);
+    let cone = Cone::new(f, mm(8.1), fmath::atan(slope), Sense::Forward).unwrap();
+    let c = circle(&f, (e, 0.0, 1.9), r);
+    let (near, far) = (r - e, r + e);
+    let most = |at: &dyn Fn(f64) -> f64, rhos: &[f64]| {
+        rhos.iter().map(|&x| at(x).abs()).fold(0.0, f64::max)
+    };
+    // four times the width asked of a circle of 2: the rounding grows with the size
+    let w = 4e-13;
+    let whole = over(0.0, TAU);
+    let (s_ball, s_ring) = (sphere(f, 8.2), torus(f, 8.0, 2.0));
+    let s_cone = Surface::Cone(cone);
+    holds_within(gap(&c, whole, &s_ball), most(&ball, &[near, far]), w);
+    holds_within(gap(&c, whole, &s_ring), most(&ring, &[near, far, 8.0]), w);
+    holds_within(gap(&c, whole, &s_cone), most(&wall, &[near, far]), w);
+    // from a quarter to a third of the way round, past neither extreme nor the ring's radius
+    let (t0, t1) = (FRAC_PI_2 + 0.2, FRAC_PI_2 + 0.7);
+    let rho = |t: f64| fmath::hypot(e + r * fmath::cos(t), r * fmath::sin(t));
+    let arc = over(t0, t1);
+    let ends = [rho(t0), rho(t1)];
+    holds_within(gap(&c, arc, &s_ball), most(&ball, &ends), w);
+    holds_within(gap(&c, arc, &s_ring), most(&ring, &ends), w);
+    holds_within(gap(&c, arc, &s_cone), most(&wall, &ends), w);
+}
+
 /// On the tangent line (7,y,1/8) the distance from the torus increases
 /// with y. All poles, and their offsets by the frame origin, are dyadic.
 #[test]

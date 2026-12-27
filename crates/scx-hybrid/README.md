@@ -57,26 +57,277 @@ the first pass's candidates in face ID order. Otherwise it scans the full
 list. It charges one unit per face visited even when it avoids inversion.
 
 The kernel builds its face and body boxes over each face's UV box.
-For a spline, registration requires `Face::net_reach` to prove that
-the entire trim fits that box. A missing proof or a possible continuation
-past a clipped end returns `Error::Unsupported` before exposing any
-spatial bounds. An outward rounding at a knot is harmless when the
-stored trim data prove that the face stops at the knot.
-Even [passing every face to the kernel](../../docs/research/113-field-body-round-trip.md#why-retaining-an-overrun-face-does-not-suffice)
-can miss the nearest point on a continuation and report a farther wall
-as exact.
+For a spline, registration first checks whether `Face::net_reach`
+fits the stored UV box. A trim can cross a periodic seam and still
+fit in that chart, even when the whole period used for the control
+hull does not. Otherwise registration reads `Face::net_cover_past`.
+
+A trim past an open end can move away from the clipped patch.
+Bound that travel by the control net diameter times the continuation factor.
+Include both Cartesian controls and the quotients of the stored
+homogeneous controls and weights. A copied span using its parent's
+formula does not qualify for the continuation allowance.
+
+Require a finite bound of at most 1/1024 of the resolution zone.
+That keeps the continuation inside the kernel's existing zone pad.
+Also grow the adapter's body and face boxes, rounding out by the
+largest travel in this body. A missing proof or a larger excursion
+returns `Error::Unsupported` at registration. Even
+[passing every face to the kernel](../../docs/research/113-field-body-round-trip.md#why-retaining-an-overrun-face-does-not-suffice)
+can miss the nearest point on a larger continuation.
+
+Even an admitted continuation lies outside the inversion search.
+Before accepting a nonzero global distance, check the continued faces
+whose padded boxes could still compete. A foot inside the trim at an
+end that the trim may cross can be a clamped projection. Keep the
+witness as an upper estimate and return `Unknown` for signed distance,
+even if a different face supplied that witness. This check charges
+one unit per continued face plus any required inversions.
+A place on the continuation can still be nearer than an exact witness
+elsewhere, by at most the admitted travel.
+
+For interior exclusion the spline walk checks the end polynomial
+on separate cells past the knots, including at corners and on both
+sides of a crease. It cannot discard these cells by clipping the
+trim to the natural domain. An unresolved minimum can still leave
+the query undecided. The separate `trimmed_spline_distance` bracket
+still reports `OutsideDomain` for a continuation. The reader, the
+original trim and all recorded accuracies stay unchanged.
+
+Registration also checks the trim domain of every procedural face.
+A cap can run past a cut between the samples checked by the body
+builder. The resulting face box may cause both a wrong nearest point
+and an incorrect sign, even on a full scan. If the domain check fails,
+registration returns `Error::Unsupported` before exposing the snapshot.
+
+For a cylinder, a sphere between its poles, one cone nappe or a ring
+torus, a strictly exterior projection leaves no interior point closer
+than the searched rim. At positive radius the nearest angle is the
+query's azimuth, with every angle tied on the axis. The remaining
+meridian is a line, ray, semicircle or circle. Its local minima form a
+connected set of global minima. If a tied minimum survives inside the
+trim, the set crosses the rim on its way to the removed projection.
+The snapshot checks each sphere and cone's trim curves against its poles
+in full face order. On a sphere, subdivision can prove the trims stay
+between the poles. Where a trim continues past a pole, a separate check
+encloses the reflected strip at every longitude. Only when the strip fits
+the original surface box and lies strictly farther than the witness and
+its margins can the exterior projection rule apply. The check uses the
+cached strip after the charged rim search. Horn tori and projections in
+the coincidence band do not qualify.
+
+This relies on `scx-bodyq` comparing vertices and searching the trimmed
+edges, including secondary minima on conic arcs. `scx-brep` rejects a
+NURBS edge extending past its knot domain when it finishes the body.
 
 The STEP reader belongs higher in the workspace layers. Resolve assembly placement and units before querying. The adapter rechecks orientation when the source skipped it and rejects sheets, wires, unbounded bodies and faces that do not separate solid from void. The caller must establish geometric validity including absence of self-intersections.
 
 - `body()` retains the original B-rep topology. `closest()` reports a boundary witness and its entity. An inexact witness gives an upper estimate only. Multiple points can minimise distance, so a selected witness does not guarantee a unique gradient.
-- `signed_distance()` requires a global numerical minimum and an unambiguous region. A point in the coincidence band with nonzero distance returns `Unknown`. For a capped cylinder, a surface foot beyond the wall's full axial extent excludes any interior wall minimum. The already searched trim edges suffice there.
+- `signed_distance()` requires a global numerical minimum and an unambiguous region. A point in the coincidence band with nonzero distance returns `Unknown`.
 - A competing plane or cylinder can also be excluded when a lower bound on distance to its entire support strictly exceeds the upper distance to the selected witness plus the coincidence zone and the competitor’s recorded rim accuracy. SCX intervals enclose both distances. This handles a half cylinder’s flat seat, including probes on the axis where the end-cap feet lie on their diameter trims. The selected face cannot exclude itself. Unresolved competitors still yield `Unknown`, and the kernel must still resolve the sign.
 - An exact one-face sphere with a seam and two collapsed poles uses the field sphere for samples, gradients and cell bounds. Its centre has a distance but no unique gradient. On a trimmed spherical face, the distance to the full sphere is a lower bound for any interior minimum. Once the edges have been searched, this bound can exclude a closer interior point. It never introduces a witness on a removed cap.
 - For an exterior foot on a trimmed sphere or a clamped continuous spline through degree seven, [the interior check](../../docs/research/115-trimmed-distance.md) can prove the rim search sufficient. It bounds the two partials of squared distance and rejects whole parameter cells outside the trim. At a crease, an inner knot repeated as often as the degree, it also reads the slope on the side of descent. A competing interior minimum or a stalled proof can still leave the distance undecided.
 - A circular rim with the exact centre and radius of its spherical support can reach the global sphere minimum. The query checks coplanarity and encloses the radial angle strictly inside the actual arc before relying on its already tested foot. A foot at the arc's end at parameter zero counts only if the query lies exactly on that ray and the stored vertex is exactly the circle's point there. This check accepts signed coordinate frames only. It does not extend the arc or assume that the rest of the sphere belongs to the face. See [the meridian example](../../docs/research/113-field-body-round-trip.md#spherical-meridians).
-- Axis-aligned blocks, capped cylinders and whole spheres with verified support and topology use resolution-padded analytic ranges. Other bodies use the accuracy-expanded B-rep box independently of point queries. Each supporting halfspace bounds signed distance below. The farthest box separation bounds it above. Directed interval arithmetic permits exterior pruning even if inversion fails. Bounds can straddle zero throughout a cavity or the interior. No numerical closest point is used as a certificate.
+- Axis-aligned blocks, capped cylinders and whole spheres with verified support and topology use resolution-padded analytic ranges. The range includes zero wherever a cell meets a [vertex coincidence box](../../docs/12-solidcore-bugs.md#vertex-box-band), even when the diagonal distance exceeds one resolution unit. Other bodies use the accuracy-expanded B-rep box independently of point queries. Each supporting halfspace bounds signed distance below. The farthest box separation bounds it above. Directed interval arithmetic permits exterior pruning even if inversion fails. Bounds can straddle zero throughout a cavity or the interior. No numerical closest point is used as a certificate.
 
 Positive clearance expands the keep-out. `Registry::inside_keepout` uses only conservative intervals. Contact or overlapping error bands produce `Unknown`. Positive values at a few sample points cannot establish global clearance.
+
+## Bounds over a cell
+
+Use `BrepSolid::cell_report(cell, &mut budget, &stop)` to spend additional
+work on a local `Aabb`. The closed signed `range` is in mm, negative inside.
+A zero crossing alone does not establish contact. The field graph and
+`distance_range_with` keep their usual one-unit native enclosure.
+
+Registration rejects unproved procedural trims. A spherical trim without
+the [point query's domain proof](#undecided-distances) disables local
+refinement. The cell report then uses only the broad body box, expanded
+to include the entire sphere. This costs one unit and gives no separable
+padding.
+
+`padding` is the largest one-sided margin used by an analytic bound that
+tightened the range. This is the resolution for recognized primitives or
+the resolution plus recorded rim accuracy for a retained patch or edge.
+`None` means only already-expanded boxes supplied the bounds. Intersection
+can clip either end, so never subtract the margin from the result.
+
+Choose a stopping rule that accounts for this margin and a minimum cell
+size. For a plane normal to a cube's diagonal the signed support distance
+already spans the diagonal. Padding both ends can keep the range wider
+than the diagonal at **every** subdivision depth.
+
+On a general body, the report intersects the default enclosure with
+independent bounds on the stored geometry. It excludes source-file,
+recognition and placement differences.
+
+- Each face box also encloses its edges and their end vertices, including
+  their own accuracy records. The farthest separation from each face or
+  vertex box bounds the distance magnitude above. The least gap over all
+  face boxes bounds it below. If every point can reach infinity along a
+  common coordinate direction without meeting a face box, the entire cell
+  is outside.
+- For up to four faces with the smallest box gaps below the current upper
+  bound on magnitude, the query tries to prove that every orthogonal foot
+  survives trimming. It uses the actual span vectors of oblique planes.
+  A circular cylinder requires a signed coordinate frame. A full turn
+  requires proof that no trim cuts the open strip of heights in question.
+  A partial turn uses the cylinder's rational arc parameters.
+- A retained patch bounds the magnitude above. If every rival is farther
+  from the cell than the centre is from the patch, the centre's normal
+  segment is clear. Paths to that segment within the cell can cross only
+  the retained surface. Its outward orientation gives the sign on each
+  side. A rival can reduce the magnitude elsewhere but cannot take it
+  below the least distance to that support on the cell.
+- For a missing projection, admitted feet on straight and circular edges
+  can still improve the upper bound.
+- If the sign remains open and every face box has a positive gap, the
+  entire cell lies in one region. A definite region classification at the
+  centre gives its sign. An inconclusive classification leaves the range
+  open. No numerical distance at the centre serves as an endpoint.
+
+Recognized primitives and snapshots without complete face boxes keep
+the original enclosure. Otherwise the caller pays one unit per face
+box and vertex, then one per attempted face and per rim use on that face.
+An unproved projection adds one more unit per use for the edge search.
+Classifying the centre costs one unit plus the classifier's metered work.
+Cancellation, exhaustion and numerical failure discard the report.
+
+Run `cargo test --locked -p scx-hybrid --lib native::tests::cells -- --nocapture`
+to reproduce the [drilled plate check](src/native/tests/cells.rs). It
+checks 27 locations per cube against the dimensions of a plate with
+64 through bores and counts widths no greater than the cube diagonal.
+
+## Undecided distances
+
+The snapshot checks all spherical trims once for point queries.
+For a meridian in the sphere's half-turn parameter, latitude varies
+linearly with the curve parameter. The kernel's `UseGeom::stays`
+compares both endpoint angles at the poles. It distinguishes a trim
+ending at a pole from a small overrun that rounds to the same angle.
+For other curves, `UseGeom::overrun` can subdivide the curve to prove
+that it stays inside. Some tilted spheres carry a collapsed pole edge
+just beyond the chart. Only for such an edge do we check a continuation
+strip up to eight binary64 epsilons wide in the unit latitude parameter.
+Its entire image at every longitude must fit inside the original surface
+box before growth for accuracy or resolution. A meridian crossing the
+pole without that collapsed edge remains unproved.
+
+When the check is inconclusive, registration keeps the snapshot
+with spatial and cell bounds grown to cover the complete sphere,
+including rim accuracy and resolution. These broad bounds cannot
+justify a particular witness or sign. A point query then charges
+one unit. `distance_at` returns `Answer::Undecided`. Both `closest_with`
+and `query` return `Error::Unknown`. The two distance reports,
+`projection_at` and `normal_with` return `Error::Unsupported` before
+searching for a face. Exhaustion and cancellation remain errors.
+
+Use `BrepSolid::distance_report_at(point, &mut budget, &stop)` for a point in
+the stored body's local frame. `DistanceReport::Value` is the same numerical
+estimate as `distance_at`. An `Undecided` report retains a closed interval
+of signed distances in mm and the reason the scalar query stopped.
+
+- `DistanceLimit::Nearest` names the first face whose interior could still
+  compete with the witness. A separate region test can still settle the sign. This face
+  can differ from the one returned by `closest_with`.
+- `DistanceLimit::Sign` means the numerical minimum was available but the
+  region test could not settle its sign. A coincident face, edge or vertex
+  is named when available.
+- `DistanceLimit::Numerical` covers a numerical failure without a limiting
+  entity, such as a distance beyond binary64 range.
+
+The range starts with the point enclosure used by `distance_range_with`.
+For general solids each stored face box contains some boundary point.
+Its farthest radius bounds the magnitude above. On an unresolved face,
+each accuracy-expanded rim vertex box supplies another upper bound.
+Every boundary point belongs to some face box. Once the sign is known,
+the smallest box gap bounds the magnitude from below. At each face box
+take the Euclidean length of the three nonnegative axis gaps, rounding
+down. Scale by the largest gap before squaring and retain that axis
+bound even if the final product overflows. Radii round upwards.
+If the enclosure overflows, a separating body-box plane can still give a
+lower bound. An unbounded endpoint is infinite. The numerical witness
+never sets an endpoint.
+
+For a ball of radius r centered at the query, `range.lo > r` proves strict
+separation from this stored solid. An interval spanning zero leaves the
+sign unsettled. The bounds cover the validated SCX body in its local frame.
+They exclude differences from the original STEP file, including surface
+recognition deviations, and any uncertainty in placement. IDs refer to
+the snapshot and are independent of STEP entity numbers.
+
+A decided report costs the same as the point query. An undecided one adds
+one enclosure. On general bodies with face boxes, each visited box (including
+tree nodes) costs one more unit, as does each rim use of a face named by `Nearest`. When the nearest
+point is unresolved and both signs remain possible, the report spends
+one more unit plus a kernel region classification. A definite region
+cuts the range at zero. A coincidence, unsupported classification or
+numerical uncertainty leaves both signs possible. A sign failure already
+tried classification and is never retried.
+
+Use `distance_bounds_at(point, &mut budget, &stop)` for the bounds alone,
+even at a point where the scalar query would succeed. It skips nearest
+selection, uses the same enclosure and region test, and has no limiting
+face whose rim could further tighten the interval. Cancellation,
+exhaustion and hard failures discard the report. The
+[plate regression](src/native/tests/indexed.rs) puts a probe 1 mm above a
+cap beside one of 64 bores. The scalar query stops after 232 units. In 346
+units total the report identifies the cap and encloses the distance within
+[0.999989, 1.000011] mm. Inside the body box the interval can be much wider.
+
+For point bounds on 64 or more faces, try the existing face index.
+Skip a subtree only if one axis gap strictly exceeds the farthest radius
+of a visited face box. Every descendant has at least that axis gap and
+its diagonal bound is at least as large, so none can lower either
+magnitude bound. Equality keeps the subtree.
+Below 64 faces a linear scan avoids the extra internal visits.
+When boxes overlap, a tree can still cost more than a scan.
+The [indexed test](src/native/tests/indexed.rs) compares all endpoints
+with and without the index on plates with 16 through 1,024 bores.
+On the 64-bore plate, (8, 6, 3.5) is inside the material and equally
+close to two bore walls. The distance to either is √20 − 1 mm. Using
+the diagonal raises the lower bound on the magnitude from about 2.999990
+to 3.162265 mm at the same 54 indexed work units. Scanning all face
+boxes takes 74 units.
+
+## Nearest features and signed gradients
+
+Use `BrepSolid::projection_at` to ask for a numerical signed distance,
+one attaining point and its supporting face. Replaying that face can
+identify the face interior, edge or vertex. Without an exact match to the
+stored point, `feature` is `None` and the signed distance, point and face
+remain available. The kernel's ordering picks a representative at a tie.
+
+For a unique closest point q away from the surface, the gradient with
+respect to the query p is (p − q) / |p − q| outside the body and its
+negative in material. Both point toward increasing signed distance.
+The projection reports one of three outcomes for this derivative.
+
+- `Direction` requires an interior foot on a plane, cylinder or sphere,
+  a query away from the axis or centre when relevant, and separation
+  from all other faces by their boxes or complete supporting surfaces.
+- `Competing` names a different face with a distinct point at the same
+  numerical distance within the coincidence zone. It is evidence of a
+  possible tie. The query stops at the first such competitor even if
+  there are more, as at the centre of a cube.
+- `Unresolved` retains the signed projection without claiming a
+  derivative. This includes a selected edge, vertex or spline, which
+  can have a unique closest point even when these tests cannot prove it.
+
+An unresolved minimum or sign gives `Answer::Undecided` for the whole
+projection. A primitive scalar may be known even when a particular
+witness cannot be established. For instance, a cylinder axis can have
+an entire circle of nearest points.
+
+The existing primitive normal path is unchanged. For other bodies
+`normal_with` now attempts this search and yields `Unknown` without a
+usable direction. The derivative search can revisit every competing
+face. Each face, rim use and kernel operation draws on the caller's
+budget. A limit or cancellation leaves no partial projection. The
+scalar-only path does not pay these additional costs.
+
+These are numerical samples on the registered geometry. Neither
+uniqueness nor the result of a finite-difference check supplies a
+clearance bound.
 
 ## Shared work and cancellation
 
@@ -248,6 +499,92 @@ These checks address one spherical volume, straight segments and a fixed
 target. Tool shanks, holders, fixtures, positioning errors and machine
 motion require separate models.
 
+## A ball cover under a continuous rigid motion
+
+`sweep::motion::BallPath` checks a nonempty list of `ToolBall`s fixed in
+the tool frame against one field or validated B-rep in the part frame.
+The caller supplies a stable `Motion`. Its origin and rotation may vary
+independently. A point domain checks a single pose. Over every requested
+closed interval, `rates` must bound displacement of the origin in mm and
+relative rotation in radians per parameter unit, including roll. Endpoint
+differences can miss reversals. The caller also owns tool coverage, units,
+allowances and the error bounds on each returned pose.
+
+At each split, the two new midpoint poses must agree with the parent's
+rates. The search checks the change in origin and each rotation column
+over the actual difference in parameter, allowing for both poses' errors.
+A strict contradiction returns `Error::Invalid`. This check can catch
+wrong units at visited poses. It cannot verify the rates between them.
+
+Let R be the distance from the tool origin to a ball's centre, r its radius,
+and h the farther endpoint's distance in parameter from the computed
+midpoint. With rates v and w, the centre moves by at most
+`v h + R min(2, w h)` from its true midpoint location. The first term
+bounds translation. A unit vector's chord is at most both the angle and
+two. Rotation about the ball's own centre does not change it.
+
+The computed centre can differ from that location by at most e, the sum
+of the origin error, R times the basis operator error and the transform's
+rounding error. `Pose::enclosing` derives the first two bounds from supplied
+intervals for the true origin and all three true rotation columns. The
+calculation rounds the enclosing radius `r + e + v h + R min(2, w h)`
+outward. The ball of radius `r − e`, rounded down when positive, lies
+inside the true ball at the midpoint.
+
+- `against_field` tests the enclosing ball for separation and the smaller
+  ball for strict overlap. It never interprets a field level as distance.
+- `against_brep` excludes faces and their rims from the enclosing ball.
+  It checks edges and vertices against their own accuracy records. Each
+  ball needs one exterior point on its path. A ball reaching beyond the
+  body box can supply it. A signed distance lower bound at the nominal
+  centre can also establish an exterior point or exclude the whole ball
+  when it exceeds the enclosing radius.
+- When a face resists exclusion, `distance_bounds_at` can still prove
+  overlap. The same check runs once at the end for each boundary-free
+  ball lacking an anchor. Registration checks the trim domains once.
+  It rejects unproved procedural trims. An unproved spherical trim
+  disables the point fallback, preserving the original reason for an
+  unresolved span. The shared budget pays for point bounds and any
+  classification, alongside the sweep's own face exclusions.
+- A signed distance upper bound strictly below the contracted radius
+  `r − e > 0` at the nominal centre proves the true ball at the midpoint
+  contains material. This includes some cases with the centre outside.
+  Equality stays unresolved. `Overlap.witness` holds a common interior
+  box or point when one is known. An upper bound of zero proves overlap
+  here but gives no strict interior point, so the witness can be `None`.
+- The search bisects unresolved time intervals in breadth-first order.
+  Caps on spans and spatial work can leave `Unresolved`. The shared budget
+  pays one unit per pose and rate call, child pose comparison, ball
+  placement and final anchor check, plus callback and target work.
+  Exhaustion or cancellation aborts the query. An overlap identifies
+  one witness pose. Contact may be earlier.
+  The cover may overlap in space the physical tool does not occupy.
+  A machine check requires the rest of the assembly and its errors too.
+
+The example moves a curved tool-origin path with changing yaw and tilt.
+Three balls of radius 1.25 mm at local z = 0, 2 and 4 mm cover a cylinder
+of radius 0.75 mm between the end centres. Run it against the field alone
+by omitting the STEP argument, or compare the same flange dimensions
+with the body written by `field_flange` at a fresh file path.
+
+```sh
+cargo run -p scx-hybrid --example field_flange -- target/flange.step
+cargo run -p scx-hybrid --example tool_motion -- target/flange.step
+```
+
+| Target | Lateral shift | Evidence | Spans | Work units |
+| --- | ---: | --- | ---: | ---: |
+| Field | 0 mm | Separated through the 16 mm bore | 7 | 241,185 |
+| STEP | 0 mm | Separated | 7 | 20,045 |
+| Field | 10 mm | Overlap of ball 0 at t = 0.5 | 1 | 24,341 |
+| STEP | 10 mm | Overlap of ball 0 at t = 0.5, no common point located | 1 | 11,147 |
+
+The motion tests also include a rolling offset ball. Both endpoints and
+the midpoint are clear, but at t = 0.25 a strict overlap is found. The
+STEP saddle regression checks two balls independently. The first is
+outside the body box. The second lies wholly in material between two
+rational caps and proves overlap even though no boundary crosses it.
+
 ## From a field back to a body
 
 Use `solid.native_body(&registry, &doc, &mut budget, &stop)` to replay material
@@ -341,12 +678,27 @@ sets of boundary curves. Try a layer between two curved faces with
 `cargo run -p scx-hybrid --example quilt_solid -- layer.step z --layer`.
 Check both caps, their height gap and the volume with
 `python crates/scx-hybrid/examples/verify_solid.py layer.step --layer --gmsh`.
+Both commands accept an optional axial gap in mm after `--layer`, for
+example `--layer 0.25`. The default is 0.75. The example's box requires
+0 < gap < 1. The kernel checks separation of the source graphs and the
+fitted splines independently. Thin layers can still require finer sampling.
+
+When the fields need different refinement, use
+`scx_field_mesh::sheet::height_sheet_pair` with both fields and a common
+box. Each split applies to both grids. The visit limit counts both fields
+on all passes. Check separation independently before closing the layer.
+A shared grid does not show that the graphs stay apart.
+For a tapered layer between xy and xy/2 run
+`cargo run -p scx-hybrid --example quilt_solid -- taper.step z --taper`
+and `python crates/scx-hybrid/examples/verify_solid.py taper.step --taper --gmsh`.
 
 ## Probe and edit a STEP solid
 
 The `step_field` example binds the original solid as an external field
 node. A probe attempts a numerical signed distance. If inversion is
-undecided, a separate classification can still establish membership.
+undecided, `BrepSolid::classify_at` can still establish membership.
+If a spherical trim has no proved cover, classification returns
+`Error::Unsupported`. Both the probe and the cut readback stop there.
 A cut takes a centre inside material and a positive radius, subtracts a
 sphere node, replays the expression with native Booleans, reimports the
 STEP text and checks that the centre is in a void before creating a file.

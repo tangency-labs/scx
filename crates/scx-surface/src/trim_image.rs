@@ -51,6 +51,11 @@
 //! its knot span's control points' (the strong convex hull property, exact: the points are
 //! read, not computed), so a trim ending on the top of the surface's knot range is enclosed.
 //!
+//! On a net that repeats along an axis ([`NurbsSurface::with_period`]) a piece past the domain
+//! is moved back by whole periods, in rounded intervals: the surface there is the same one, and
+//! a trim that runs on over the seam is the trim of one turn after another. A piece that holds
+//! the seam is to clear on the last surface piece of the one turn and the first of the next.
+//!
 //! **Rounding.** Every coefficient is computed in rounded interval arithmetic ([`Ivl`]): the
 //! net and a polynomial trim's control points enter exactly, the basis derivatives are
 //! rounded intervals, and so is every sum and product after them. A NaN or an infinite
@@ -505,15 +510,14 @@ fn sliver_within(
 }
 
 /// An upper bound on the surface's Jacobian norm `sqrt(|S_u|^2 + |S_v|^2)` over the (u, v)
-/// box `ur x vr`, on every polynomial piece of `net` the box meets (at most
-/// [`MAX_PATCHES`]), the box clamped to each piece's spans
+/// box `ur x vr`, on every polynomial piece of `net` the box meets on any turn ([`pieces_met`], at
+/// most [`MAX_PATCHES`]), the box clamped to each piece's spans
 /// ([`NurbsSurface::partials_over_piece`], the pin's basis sums and quotient rule). `None`
 /// where the box leaves the knots, a weight's enclosure is not positive, or the bound is not
 /// finite (the pin's `jacobian_over`).
 fn jacobian_over(net: &NurbsSurface<3>, ur: Ivl, vr: Ivl) -> Option<f64> {
-    let met =
-        |axis: ParamAxis, x: Ivl| spans_met(net.knots(axis), net.knot_vector(axis).degree(), x);
-    let (us, vs) = (met(ParamAxis::U, ur)?, met(ParamAxis::V, vr)?);
+    let us = pieces_met(net, ParamAxis::U, ur)?;
+    let vs = pieces_met(net, ParamAxis::V, vr)?;
     if us.len() * vs.len() > MAX_PATCHES {
         return None;
     }
@@ -525,9 +529,12 @@ fn jacobian_over(net: &NurbsSurface<3>, ur: Ivl, vr: Ivl) -> Option<f64> {
     };
     let sq = |d: [Ivl; 3]| d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
     let mut worst = 0.0_f64;
-    for &ku in &us {
-        for &kv in &vs {
-            let uv = [clamp(ur, ParamAxis::U, ku)?, clamp(vr, ParamAxis::V, kv)?];
+    for &(ku, du) in &us {
+        for &(kv, dv) in &vs {
+            let uv = [
+                clamp(ur - du, ParamAxis::U, ku)?,
+                clamp(vr - dv, ParamAxis::V, kv)?,
+            ];
             let jet = net
                 .partials_over_piece::<1>([ku, kv], uv, About::Origin)
                 .ok()?;
@@ -652,22 +659,23 @@ fn piece_clears(
     let Some((ur, vr)) = piece_range(trim, span_t, (range(&cu), range(&cv))) else {
         return Some(false);
     };
-    let us = spans_met(
-        net.knots(ParamAxis::U),
-        net.knot_vector(ParamAxis::U).degree(),
-        ur,
-    )?;
-    let vs = spans_met(
-        net.knots(ParamAxis::V),
-        net.knot_vector(ParamAxis::V).degree(),
-        vr,
-    )?;
+    let us = pieces_met(net, ParamAxis::U, ur)?;
+    let vs = pieces_met(net, ParamAxis::V, vr)?;
     if us.len() * vs.len() > MAX_PATCHES {
         return Some(false);
     }
-    for &ku in &us {
-        for &kv in &vs {
-            if !patch_clears(net, [ku, kv], [&cu, &cv], [ur, vr], bound, h) {
+    // the trim moved by whole periods alone: the same points
+    let moved = |c: &Poly, by: Ivl| {
+        let mut c = c.clone();
+        if let Some(c0) = c.first_mut() {
+            *c0 = *c0 - by;
+        }
+        c
+    };
+    for &(ku, du) in &us {
+        for &(kv, dv) in &vs {
+            let (cu, cv) = (moved(&cu, du), moved(&cv, dv));
+            if !patch_clears(net, [ku, kv], [&cu, &cv], [ur - du, vr - dv], bound, h) {
                 return Some(false);
             }
         }
@@ -697,6 +705,47 @@ fn piece_range(trim: &NurbsCurve<2>, k: usize, taylor: (Ivl, Ivl)) -> Option<(Iv
     };
     Some((shared(taylor.0, hu)?, shared(taylor.1, hv)?))
 }
+
+/// The polynomial pieces of `net` along `axis` that `x` meets, each with the whole periods from the
+/// net's own turn to the one it is met on ([`spans_met`], 0 where the net does not repeat): a range
+/// that holds the seam meets the last piece of one turn and the first of the next, and so does one
+/// so near the seam that the turn it lies on is rounding: which of the two a reader of the net takes
+/// there is rounding too. A range within the net's own domain is read there alone. `None` as
+/// [`spans_met`], where `x` may meet more than three turns, and past [`FARTHEST_TURN`].
+fn pieces_met(net: &NurbsSurface<3>, axis: ParamAxis, x: Ivl) -> Option<Vec<(usize, Ivl)>> {
+    let vector = net.knot_vector(axis);
+    let met = |x: Ivl| spans_met(net.knots(axis), vector.degree(), x);
+    let Some(p) = net.period(axis) else {
+        return Some(met(x)?.into_iter().map(|k| (k, Ivl::from(0.0))).collect());
+    };
+    let (first, last) = (vector.domain().min(), vector.domain().max());
+    if first <= x.lo && x.hi <= last {
+        return Some(met(x)?.into_iter().map(|k| (k, Ivl::from(0.0))).collect());
+    }
+    let turns = (x - Ivl::from(first)) / Ivl::from(p);
+    let (from, to) = (turns.lo.floor(), turns.hi.floor());
+    // (written to accept: a NaN fails)
+    let told = from >= -FARTHEST_TURN && to <= FARTHEST_TURN && to - from <= 2.0;
+    if !told {
+        return None;
+    }
+    let mut out = Vec::new();
+    // whole numbers within `FARTHEST_TURN`
+    for j in from as i32..=to as i32 {
+        let by = Ivl::from(f64::from(j)) * Ivl::from(p);
+        let y = x - by;
+        // the part of the range on this turn: what is past it is met on the others
+        let (lo, hi) = (y.lo.max(first), y.hi.min(last));
+        if lo <= hi {
+            out.extend(met(Ivl::new(lo, hi))?.into_iter().map(|k| (k, by)));
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The most turns off a net's own one a trim is read on: a shift by so many is exact to about 1e-13
+/// of the period.
+const FARTHEST_TURN: f64 = 1024.0;
 
 /// The non-empty knot spans `k` (`U[k] < U[k+1]`, `p <= k < n`) that `x` meets; `None`
 /// where `x` passes the knots' range by more than [`KNOT_RANGE_SLACK`] or is not finite.

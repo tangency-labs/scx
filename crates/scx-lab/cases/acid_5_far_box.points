@@ -1,5 +1,5 @@
 points 1
-pin 0b976da3bc
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point final
   note The full acid test, all 6 stages. Derived volume 591.735. Measured failure at stage 4, the chamfer of 2e-5: both kernels refuse it. Stage 5, the round of 2.5e-5, fails too when asked alone (PF7696, point round_2_5e_5).
@@ -20,7 +20,7 @@ point shell
   param nurbs off
   param tiny 0.0
   param wall 0.4
-  pin {"area":2997.616048758067,"edges":80,"faces":35,"outcome":"valid","rank":4,"vertices":48,"volume":591.735268801172}
+  pin {"area":2997.6160487574207,"edges":80,"faces":35,"outcome":"valid","rank":4,"vertices":48,"volume":591.7352688011866}
   expect match
 
 point chamfer_2e_5

@@ -78,16 +78,7 @@ const MEET: f64 = 1e3;
 /// line (`of_revolution`, decided by the caller from the revolved route's own test).
 pub(crate) fn takes(body: &Brep, of_revolution: bool) -> bool {
     !of_revolution
-        && body.faces().all(|f| {
-            matches!(
-                f.surface(),
-                Surface::Plane(_)
-                    | Surface::Sphere(_)
-                    | Surface::Cylinder(_)
-                    | Surface::Cone(_)
-                    | Surface::Torus(_)
-            )
-        })
+        && body.faces().all(|f| f.surface().is_analytic())
         && body
             .faces()
             .any(|f| !matches!(f.surface(), Surface::Plane(_)))

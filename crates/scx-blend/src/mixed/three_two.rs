@@ -1181,18 +1181,7 @@ fn unblended(body: &Brep, eu: EdgeId, vp: Point3, tol: f64) -> Result<Unblended,
     let [a, b] = fins[..] else {
         return Err(refuse(ThreeTwoStep::Faces));
     };
-    let analytic = |f: FaceId| {
-        matches!(
-            surface(body, f),
-            Some(
-                Surface::Plane(_)
-                    | Surface::Cylinder(_)
-                    | Surface::Cone(_)
-                    | Surface::Sphere(_)
-                    | Surface::Torus(_)
-            )
-        )
-    };
+    let analytic = |f: FaceId| surface(body, f).is_some_and(Surface::is_analytic);
     // a line or a conic between analytic faces is its own continuation; any other curve is
     // continued by the faces' meeting past `V` (row `PF2004`), on faces with surfaces
     let free = match curve {

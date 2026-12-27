@@ -42,25 +42,21 @@ point b_over_sides
   expect match
 
 point a_design
-  note The design's size for the tapered boss. A failure: scx refuses from 3.5 on (3 builds); solidcore too.
-  row PF9584
+  note The design's size for the tapered boss: 23334.342421 by an integral outside the kernels, which scx's body meets; solidcore refuses from 3.5 on (docs/12 foot-round-over-a-plates-rounded-corner-refused).
   mode sample
   param foot_a 5.0
   param foot_b 0.0
   param lean 5.0
   param nurbs off
   pin {"area":null,"kind":"pin","name":"TooLarge","node":6,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_too_large","node":6,"outcome":"blend_too_large","rank":0,"volume":null}
+  expect ahead
 
 point b_design
-  note The design's size for the straight boss. A failure: scx refuses from 7 on (6 builds); solidcore too.
-  row PF9584
+  note The design's size for the straight boss: 23829.032333 by an integral outside the kernels, which scx's body meets; solidcore refuses from 7 on (docs/12 foot-round-over-a-plates-rounded-corner-refused).
   mode sample
   param foot_a 0.0
   param foot_b 8.0
   param lean 5.0
   param nurbs off
   pin {"area":null,"kind":"pin","name":"TooLarge","node":6,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_too_large","node":6,"outcome":"blend_too_large","rank":0,"volume":null}
+  expect ahead

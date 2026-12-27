@@ -14,9 +14,11 @@ Imports and exports IGES 5.3 solids and sheets, through the geometry and topolog
 
 - `import`: IGES text to bodies. It takes the STEP reader's `ReadOptions` and returns its `Import`.
 - `read`: text to a `File`, its directory and parameter data.
-- `to_step`: a `File` restated as a STEP exchange, with a `Translated` report.
+- `to_step`: a `File` restated as a STEP exchange, with a `Translated` report. A file whose length
+  unit is unknown is refused by name (`UnresolvedUnit`).
+- `to_step_with_scale`: the same, with the caller's millimetres per unit for such a file.
 - `write_bodies`: bodies to IGES text, in millimetres.
-- `IgesError` and `Malformed`: name the directory entry or line at fault.
+- `IgesError` and `Malformed`: name the fields, directory entry or line at fault.
 
 Compressed and binary IGES files are refused.
 

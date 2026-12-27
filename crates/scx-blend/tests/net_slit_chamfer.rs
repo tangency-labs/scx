@@ -14,7 +14,7 @@ use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_bodyq::{nurbs_twin, nurbs_twin_of};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::Scope;
 use scx_make::loft::{Loft, Section as Profile, loft};
 use scx_make::{Span, extrude};
@@ -490,29 +490,69 @@ fn an_edge_chamfered_by_an_angle_beside_a_net_rim_keeps_its_angle_in_either_orde
     }
 }
 
-/// A net rim asked by a distance and an angle is not proved to keep any distances: refused.
+/// A net rim asked by a distance and an angle, on either of its faces: refused before, as no distance
+/// was proved to be kept, and held at every station since row `PF9077`. Off the far rim, and off the
+/// near one with the distance down the slit, a right triangle of legs 3 and `3 tan 0.5` goes; with the
+/// distance over the thin wall's top, 2 wide, the same less the like one of leg 1 past the side face.
 #[test]
-fn a_net_rim_chamfered_by_an_angle_is_refused() {
+fn a_net_rim_is_chamfered_by_a_distance_and_an_angle() {
     let body = all_nets(&slit());
-    let edge = rim(&body, RIMS[0]);
-    let along = body.edge(edge).unwrap().fins().next().unwrap().face;
-    let ask = BlendAsk {
-        edges: vec![edge],
-        size: Size::Chamfer(Chamfer::DistanceAngle {
-            distance: mm(3.0),
-            angle: 0.5,
-            along,
-        }),
-        section: Section::Chord,
-    };
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let got = within(proofs, |cx| blend(&body, core::slice::from_ref(&ask), cx));
-        assert!(
-            matches!(got, Err(InsertError::Unrolled { .. })),
-            "{proofs:?}: {:?}",
-            got.map(|b| b.done.body.faces().count())
-        );
+    let tan = fmath::sin(0.5) / fmath::cos(0.5);
+    let mut tops = 0;
+    for y in RIMS {
+        let edge = rim(&body, y);
+        for along in body.edge(edge).unwrap().fins().map(|f| f.face) {
+            let flat = body.face(along).unwrap().bounding_box().unwrap();
+            let on_top = flat.z_max() - flat.z_min() < 1.0;
+            let past = on_top && y < 3.0;
+            tops += u32::from(on_top);
+            let (faces, area) = if past {
+                (10, 4.0 * tan)
+            } else {
+                (11, 4.5 * tan)
+            };
+            let ask = BlendAsk {
+                edges: vec![edge],
+                size: Size::Chamfer(Chamfer::DistanceAngle {
+                    distance: mm(3.0),
+                    angle: 0.5,
+                    along,
+                }),
+                section: Section::Chord,
+            };
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let name = format!("{y} top {on_top} {proofs:?}");
+                let got = within(proofs, |cx| blend(&body, core::slice::from_ref(&ask), cx))
+                    .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                let want = LONG * (20.0 * HIGH - 12.0 - area);
+                holds(&got.done.body, faces, want, proofs, &name);
+                // the whole chamfer lies on the line asked, from end to end of the rim
+                let made: Vec<FaceId> = got.made.iter().map(scx_blend::MadeFace::face).collect();
+                assert_eq!(made.len(), 1, "{name}");
+                let face = got.done.body.face(made[0]).unwrap();
+                let mut seen = [LONG, 0.0];
+                for u in face.uses() {
+                    let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                        panic!("{name}: a collapsed edge");
+                    };
+                    for k in 0..=16 {
+                        let t = interval.min() + interval.length() * f64::from(k) / 16.0;
+                        let q = curve.point(t);
+                        let (over, down) = ((q.y - y).abs(), HIGH - q.z);
+                        let (near, far) = if on_top { (over, down) } else { (down, over) };
+                        let off = far - (3.0 - near) * tan;
+                        assert!(off.abs() < 1e-9, "{name}: {off} off at {q:?}");
+                        seen = [seen[0].min(q.x), seen[1].max(q.x)];
+                    }
+                }
+                assert!(
+                    seen[0].abs() < 1e-9 && (seen[1] - LONG).abs() < 1e-9,
+                    "{name}: {seen:?}"
+                );
+            }
+        }
     }
+    assert_eq!(tops, 2, "each rim by its top and by the slit's wall");
 }
 
 /// A wall ruled from one end to the other, its section straight at every station and turning 11

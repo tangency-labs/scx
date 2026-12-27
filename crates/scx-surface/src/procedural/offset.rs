@@ -116,8 +116,8 @@ use super::series::{self, Ser, SeriesPoint};
 use super::{Definition, ProceduralError};
 use crate::Surface;
 use crate::approximate::{
-    ApproximateError, Approximation, BoxJet, Ended, KeepCell, NetBound, NetCells, SurfaceAim,
-    SurfaceFn, approximate, approximate_budgeted, approximate_by_pieces,
+    ApproximateError, Approximation, BoxJet, Ended, GiveUp, KeepCell, NetBound, NetCells,
+    SurfaceAim, SurfaceFn, approximate, approximate_budgeted, approximate_by_pieces,
     approximate_by_pieces_budgeted, approximate_deferred, net_bound, net_bound_by_pieces, net_gap,
     net_gap_about, net_gap_by_pieces,
 };
@@ -365,7 +365,7 @@ impl Offset {
             base,
             distance,
             ([over, over], &WholeBox),
-            (aim, aim, Proofs::Prove),
+            (aim, Coarser::none(aim), Proofs::Prove),
             MAX_FOLD_PIECES,
             budget,
             stop,
@@ -405,17 +405,17 @@ impl Offset {
             distance,
             over,
             (regular, region),
-            (aim, aim, proofs),
+            (aim, Coarser::none(aim), proofs),
             budget,
             stop,
         )
     }
 
-    /// [`Offset::regular_on`] where the operation allows a fit that runs past its knot
-    /// budget at `aim` to be fitted again within `coarsest` (the pin's retry in
+    /// [`Offset::regular_on`] where the operation allows a fit given up at `aim` to be fitted
+    /// again within `coarser`'s (the pin's retry in
     /// `certified_offset_within` / `sampled_offset_within`, #33805, `Owed::PinRetry` on the
     /// caller's result; [`fit_floor`]): the offset keeps the aim it was fitted to
-    /// ([`Offset::aim`]). `coarsest` at or below `aim` is [`Offset::regular_on`].
+    /// ([`Offset::aim`]). [`Coarser::none`] is [`Offset::regular_on`].
     ///
     /// # Errors
     ///
@@ -425,7 +425,7 @@ impl Offset {
         distance: Length,
         over: Extent2d,
         (regular, region): (Extent2d, &dyn FaceRegion),
-        (aim, coarsest, proofs): (f64, f64, Proofs),
+        (aim, coarser, proofs): (f64, Coarser, Proofs),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, ProceduralError> {
@@ -437,7 +437,7 @@ impl Offset {
             base,
             distance,
             ([over, regular], region),
-            (aim, coarsest, proofs),
+            (aim, coarser, proofs),
             MAX_FOLD_PIECES,
             budget,
             stop,
@@ -537,7 +537,7 @@ impl Offset {
             }
         }
         let base = opened(base.clone(), &over);
-        if over == regular || net_of(&base).is_none() {
+        if over == regular || base.exact_net().is_none() {
             return Ok(());
         }
         let poles = poles_of(&base, &over)?;
@@ -593,7 +593,8 @@ impl Offset {
             return Err(ProceduralError::Fit(ApproximateError::Domain));
         }
         let base = opened(base, &over);
-        let net = net_of(&base)
+        let net = base
+            .exact_net()
             .cloned()
             .ok_or(ProceduralError::Fit(ApproximateError::Domain))?;
         let poles = poles_of(&base, &over)?;
@@ -620,7 +621,7 @@ impl Offset {
         base: Surface,
         distance: Length,
         ([over, regular], region): ([Extent2d; 2], &dyn FaceRegion),
-        (aim, coarsest, proofs): (f64, f64, Proofs),
+        (aim, coarser, proofs): (f64, Coarser, Proofs),
         cap: usize,
         budget: &mut Budget,
         stop: &Stop,
@@ -656,7 +657,7 @@ impl Offset {
         // perf: one normal-cone pass over the fit box past the face (PF3139), at most +0.03%
         // on the margin cases measured under Prove (docs/research/88, "PF3139 as built"),
         // under Defer too since PF3365 ("PF3365 as built").
-        if over != regular && net_of(&base).is_some() {
+        if over != regular && base.exact_net().is_some() {
             defined_past(&base, &poles.factors, over, regular, budget, stop)?;
         }
         let def = Def {
@@ -674,7 +675,7 @@ impl Offset {
             within: aim,
             degrees: (3, 3),
         };
-        let (fit, aim) = fit_within(&source, aimed, coarsest, proofs, budget, stop)
+        let (fit, aim) = fit_within(&source, aimed, coarser, proofs, budget, stop)
             .map_err(ProceduralError::Fit)?;
         let mut bound = fit.bound.value();
         if !bound.is_finite() {
@@ -1009,7 +1010,7 @@ impl Offset {
     /// base, and for a box of no width on an inner break of the base, whose far side it would
     /// not hold.
     pub(crate) fn jet_beside(&self, uv: Extent2d) -> Option<crate::patch::Jet> {
-        net_of(&self.base)?;
+        self.base.exact_net()?;
         let (lo, hi) = (uv.min(), uv.max());
         let [fu, fv] = self.flip;
         // Read over the two floats beside `a`: no other break lies between them.
@@ -1706,14 +1707,15 @@ struct Poles {
 /// ([`poles_of`]) and for what an offset would rest on ([`has_estimated_pole`]) alike. `None` for a base
 /// that is no net.
 fn smooth_poles_of(base: &Surface) -> Option<(&NurbsSurface<3>, Vec<SmoothPole>)> {
-    let net = net_of(base)?;
+    let net = base.exact_net()?;
     Some((net, net.smooth_poles()))
 }
 
 /// Whether an offset of `base` over a box that reaches it reads a pole by estimate
 /// ([`SmoothPole::Estimated`]), which only a side marked [`SideOrigin::Older`] has.
 pub(crate) fn has_estimated_pole(base: &Surface) -> bool {
-    net_of(base).is_some_and(|n| n.side_origins().contains(&SideOrigin::Older))
+    base.exact_net()
+        .is_some_and(|n| n.side_origins().contains(&SideOrigin::Older))
         && smooth_poles_of(base)
             .is_some_and(|(_, poles)| poles.iter().any(|p| matches!(p, SmoothPole::Estimated(_))))
 }
@@ -2135,15 +2137,6 @@ fn shape_over(base: &Surface, d: f64, u: Ivl, v: Ivl) -> Shape<D1<Ivl>> {
     shape_of([p(1, 0), p(0, 1), p(2, 0), p(1, 1), p(0, 2)], d)
 }
 
-/// The NURBS net a base's points are exactly: a NURBS base, or a blend's placed net.
-fn net_of(base: &Surface) -> Option<&NurbsSurface<3>> {
-    match base {
-        Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => p.exact_net(),
-        _ => None,
-    }
-}
-
 /// The base's partials to total order `N` over the box `u x v` of the offset's uv (each
 /// flipped direction negated, and its odd partials with it), where the base is a net: the
 /// net's centred Taylor form about the box's middle, cut at its knots
@@ -2159,7 +2152,7 @@ fn net_partials<const N: usize>(
     v: Ivl,
     [fu, fv]: [bool; 2],
 ) -> Option<SurfaceJet<[Ivl; 3], N>> {
-    nurbs_partials(net_of(base)?, u, v, [fu, fv])
+    nurbs_partials(base.exact_net()?, u, v, [fu, fv])
 }
 
 /// [`net_partials`] of a net.
@@ -2924,20 +2917,71 @@ pub fn fit_floor(aim: f64, distance: f64, zone: f64) -> f64 {
     }
 }
 
+/// The largest wall, the diagonal of its box over the body's tolerance, whose fit with a coarser
+/// aim to fall back on is held to its own aim up to the cap ([`GiveUp::AtCap`]): 400 mm at the
+/// default 1e-5, 40 mm at 1e-6, 4 mm at 1e-7. The fit of a larger one is given up at the pin's knot
+/// budget ([`GiveUp::AtKnots`]), so the wall may stand off by up to [`OFFSET_FIT_RELATIVE`] of its
+/// distance, which its face states.
+///
+/// A stopgap, measured and not derived (PF10044): the search for crossings between the faces ends
+/// at its ceiling on large bodies, and a shell that builds on the coarser wall is then refused on
+/// the finer one: from 6.5e7 on for a pipe that swells and narrows, and none up to 4.8e7. It
+/// scales: a pipe at 1e-6 and one ten times larger at 1e-5 answer alike. It goes when that search
+/// finishes there (PF10227).
+pub const FINE_FIT_LARGEST: f64 = 4e7;
+
+/// The coarser aim an operation allows an offset's fit, and when the fit at its own aim is given
+/// up for it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Coarser {
+    aim: f64,
+    give_up: GiveUp,
+}
+
+impl Coarser {
+    /// No coarser fit than `aim`, the fit's own.
+    #[must_use]
+    pub const fn none(aim: f64) -> Self {
+        Self {
+            aim,
+            give_up: GiveUp::AtCap,
+        }
+    }
+
+    /// What an operation on a body of tolerance `zone` allows an offset by `distance` asked within
+    /// `aim`: [`fit_floor`], where the fit at `aim` would pass its cap, or for a wall of `size` (its
+    /// box's diagonal) past [`FINE_FIT_LARGEST`] tolerances where it passes the pin's knot budget.
+    /// Decided from these alone, before any fit.
+    #[must_use]
+    pub fn allowed(aim: f64, distance: f64, (size, zone): (f64, f64)) -> Self {
+        Self {
+            aim: fit_floor(aim, distance, zone),
+            give_up: if size <= FINE_FIT_LARGEST * zone {
+                GiveUp::AtCap
+            } else {
+                GiveUp::AtKnots
+            },
+        }
+    }
+
+    /// The coarser aim, the fit's own for [`Coarser::none`].
+    #[must_use]
+    pub const fn aim(self) -> f64 {
+        self.aim
+    }
+}
+
 /// The net of `source` within `aimed`, and the aim it is within: under [`Proofs::Defer`] and
 /// [`Proofs::Sample`] by the pin's sampled rule ([`approximate_deferred`], the pin's
 /// `sampled_offset_within`), else certified ([`Source::fit`], `certified_offset_within`).
-/// Where `coarsest` is coarser than the aim, the fit at the aim is budgeted
-/// ([`crate::approximate_budgeted`]: eight knots a base span each way, at least 256), and one
-/// that runs past its budget (a runaway fit: an aim far finer than the surface asks for, as an
-/// imported degree-12 loft's 1.2 mm offset at a file's 1e-7 mm took 866 × 512 spans in the
-/// pin) is fitted again from the start at `coarsest` (#33805). That second fit is the pin's
-/// own, a declared retry (`Owed::PinRetry`, RD row of PF5835): a budgeted fit within its budget
-/// is the unbudgeted one, bit for bit.
+/// Where `coarser` allows a coarser aim, a fit at the aim that is given up
+/// ([`approximate_budgeted`], when: [`Coarser::allowed`]) is fitted again from the start at it.
+/// That second fit is the pin's own (#33805), a declared retry (`Owed::PinRetry`, RD row of
+/// PF5835); a fit that is not given up is the one asked for alone, bit for bit.
 fn fit_within(
     source: &Source<'_>,
     aimed: SurfaceAim,
-    coarsest: f64,
+    coarser: Coarser,
     proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
@@ -2950,28 +2994,25 @@ fn fit_within(
             source.fit(aimed, budget, stop)
         }
     };
-    if coarsest <= aimed.within {
+    if coarser.aim <= aimed.within {
         return whole(&aimed, budget).map(|fit| (fit, aimed.within));
     }
     let first = if sampled {
-        approximate_budgeted(source, &aimed, true, budget, stop)?
+        approximate_budgeted(source, &aimed, (true, coarser.give_up), budget, stop)?
     } else {
-        source.fit_budgeted(&aimed, budget, stop)?
+        source.fit_budgeted(&aimed, coarser.give_up, budget, stop)?
     };
     if let Some(fit) = first {
         return Ok((fit, aimed.within));
     }
-    // the pin's retry (`sampled_offset_within` / `certified_offset_within`): a runaway fit
-    // fitted again at the coarsest aim, Owed::PinRetry (the caller owes it where the net is
-    // a face's: `scx_offset::surface::refit_coarse`)
-    // perf: the runaway fit's work up to its budget is spent before the refit (the pin's
-    // cost too); on the 13 x 5 degree-12 loft thickened 1.2 under Sample the whole is 1.6 s
-    // against 2.3 s for the runaway fit run to its end (PF5835)
+    // the pin's retry (`sampled_offset_within` / `certified_offset_within`): Owed::PinRetry
+    // (the caller owes it where the net is a face's: `scx_offset::surface::refit_coarse`)
+    // perf: the work of the fit given up is spent before the refit (the pin's cost too)
     let coarse = SurfaceAim {
-        within: coarsest,
+        within: coarser.aim,
         ..aimed
     };
-    whole(&coarse, budget).map(|fit| (fit, coarsest))
+    whole(&coarse, budget).map(|fit| (fit, coarser.aim))
 }
 
 /// `bound` and `apart`, two certified distances, added and rounded up (`bound` as it is for 0).
@@ -3118,18 +3159,18 @@ impl<'a> Source<'a> {
         }
     }
 
-    /// [`Source::fit`] with [`crate::approximate_budgeted`]'s knot budget: `None` for a fit
-    /// that runs past it.
+    /// [`Source::fit`], given up as [`crate::approximate_budgeted`] is.
     fn fit_budgeted(
         &self,
         aim: &SurfaceAim,
+        give_up: GiveUp,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Approximation<3>>, ApproximateError> {
         if self.by_forms() {
-            approximate_by_pieces_budgeted(self, aim, budget, stop)
+            approximate_by_pieces_budgeted(self, aim, give_up, budget, stop)
         } else {
-            approximate_budgeted(self, aim, false, budget, stop)
+            approximate_budgeted(self, aim, (false, give_up), budget, stop)
         }
     }
 
@@ -3255,7 +3296,7 @@ impl SurfaceFn<3> for Source<'_> {
     /// nearly every cell of a fit near its aim took [`crate::approximate::MAX_PIECES`] boxes
     /// (88 "PF655 as built").
     fn partials_over_deep(&self, u: Ivl, v: Ivl) -> Option<SurfaceJet<[Ivl; 3], 4>> {
-        net_of(self.def.base)?;
+        self.def.base.exact_net()?;
         Some(BoxJet::partials(&self.def.jet::<5, 6, 5>(u, v)))
     }
 

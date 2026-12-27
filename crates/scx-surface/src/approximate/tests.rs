@@ -1135,3 +1135,33 @@ fn the_sampled_search_splits_each_cell_past_the_aim_across_its_bend() {
         check_against_truth(&f, &a);
     }
 }
+
+/// PF10044: a source with many joints takes more than [`MAX_CAPPED_POINTS`] points within its knot
+/// budget, so a search told to go on to the cap has the fit that one held to the budget has.
+#[test]
+fn a_fit_within_its_knot_budget_is_not_given_up_at_the_cap() {
+    let mut f = Analytic::new([0.0, 6.0, -1.4, 1.4], Ball);
+    let even = |a: f64, b: f64, n: u32| -> Vec<f64> {
+        (1..n)
+            .map(|i| a + (b - a) * f64::from(i) / f64::from(n))
+            .collect()
+    };
+    f.joints = [even(0.0, 6.0, 300), even(-1.4, 1.4, 240)];
+    f.breaks = f.joints.clone();
+    let fit = |give_up| {
+        approximate_budgeted(
+            &f,
+            &aim(5e-10),
+            (true, give_up),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .expect("fits")
+        .expect("is not given up")
+        .surface
+    };
+    let held = fit(GiveUp::AtKnots);
+    assert!(held.points().points().len() > MAX_CAPPED_POINTS);
+    let same = fit(GiveUp::AtCap) == held;
+    assert!(same);
+}

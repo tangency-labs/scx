@@ -189,10 +189,25 @@ struct Read {
 ///   ([`CutUnsupported::Undecided`]), and as [`planar`](crate::planar) crossings the
 ///   certified arithmetic cannot settle;
 /// - [`BooleanRefusal::OtherDocument`], exhaustion and stop as the other entries.
+///
+/// The work of a call that fails is noted in the scratch
+/// ([`Scratch::unreported`](scx_brep::op::Scratch::unreported)): a caller that drops the curve a
+/// refusal names and asks again charges it to its own budget.
 pub fn imprint_curves(
     body: &Brep,
     face: FaceId,
     curves: &[Cut],
+    cx: &mut Cx<'_>,
+) -> Result<Imprinted, BooleanError> {
+    cx.own_budget(|budget, cx| imprinted_on(body, face, curves, budget, cx))
+}
+
+/// [`imprint_curves`] on `budget`.
+fn imprinted_on(
+    body: &Brep,
+    face: FaceId,
+    curves: &[Cut],
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Imprinted, BooleanError> {
     let res = cx.doc.resolution();
@@ -209,17 +224,16 @@ pub fn imprint_curves(
         .face(face)
         .ok_or_else(|| refuse(CutRefusal::NoFace(face)))?;
     let Surface::Plane(plane) = view.surface() else {
-        return uv::imprint_uv(body, view, curves, cx);
+        return uv::imprint_uv(body, view, curves, budget, cx);
     };
     // A spline lying on the plane has no line or arc atoms to cross here: the curves go to
     // the uv route, as the pin's `merge_curves_on_surface` reads every face in its uv (a
     // round's rail on a planar wall, row PF101).
     if curves.iter().any(|c| matches!(c.curve(), Curve::Nurbs(_))) {
         let clipped = clipped_lines(view, curves);
-        return uv::imprint_uv(body, view, &clipped, cx);
+        return uv::imprint_uv(body, view, &clipped, budget, cx);
     }
     let frame = *plane.frame();
-    let mut budget = cx.budget();
     let stop = cx.stop;
     // The boundary read once, cubics too: a plane face with a free-form stretch goes to the
     // uv route, as the pin's `merge_curves_on_surface` classifies every face in its uv (the
@@ -231,7 +245,7 @@ pub fn imprint_curves(
         .any(|lp| lp.segments().iter().any(Segment::is_general))
     {
         let clipped = clipped_lines(view, curves);
-        return uv::imprint_uv(body, view, &clipped, cx);
+        return uv::imprint_uv(body, view, &clipped, budget, cx);
     }
     let mut boundary: Vec<Atom> = Vec::new();
     for lp in core::iter::once(region.outer()).chain(region.holes()) {
@@ -240,7 +254,7 @@ pub fn imprint_curves(
         }
     }
     let reach = reach_of(&boundary);
-    let cuts = read(body, view, curves, &frame, reach, res, &mut budget, stop)?;
+    let cuts = read(body, view, curves, &frame, reach, res, budget, stop)?;
     let coin = coincidence(body, res);
     let mut pts: Vec<Point2> = Vec::new();
     let mut marks: Vec<Vec<(usize, Point2)>> = vec![Vec::new(); cuts.len()];
@@ -258,7 +272,7 @@ pub fn imprint_curves(
     for (i, c) in cuts.iter().enumerate() {
         for p in &c.atoms {
             for q in &boundary {
-                for at in meets(p, q, res, &mut budget, stop, None)? {
+                for at in meets(p, q, res, budget, stop, None)? {
                     note(&mut marks, &mut pts, i, at, coin);
                 }
             }
@@ -269,7 +283,7 @@ pub fn imprint_curves(
             }
             for p in &c.atoms {
                 for q in &d.atoms {
-                    for at in meets(p, q, res, &mut budget, stop, Some([i, j]))? {
+                    for at in meets(p, q, res, budget, stop, Some([i, j]))? {
                         note(&mut marks, &mut pts, i, at, coin);
                         note(&mut marks, &mut pts, j, at, coin);
                     }
@@ -289,7 +303,7 @@ pub fn imprint_curves(
         }
     }
     // Merged points for stage 5: each with what of the face passes through it.
-    let (points, feet) = merged(body, view, &pts, &frame, &mut budget, stop)?;
+    let (points, feet) = merged(body, view, &pts, &frame, budget, stop)?;
     imprint_kept(body, face, (points, feet), &kept, cx, budget)
 }
 
@@ -341,7 +355,7 @@ pub(crate) fn imprint_kept(
     (points, feet): (Vec<Point>, std::collections::BTreeSet<(Side, EdgeId)>),
     kept: &[Piece],
     cx: &mut Cx<'_>,
-    mut budget: scx_brep::op::StepBudget,
+    budget: &mut Budget,
 ) -> Result<Imprinted, BooleanError> {
     let refuse = |c| BooleanError::Refused(BooleanRefusal::Cut(c));
     let mut degree: BTreeMap<usize, usize> = BTreeMap::new();
@@ -410,11 +424,11 @@ pub(crate) fn imprint_kept(
         *cx.doc,
         cx.settings.proofs,
         Dangling::Dropped,
-        &mut budget,
+        budget,
         cx.stop,
     )?;
     let ids = m.pieces.get(&(Side::A, face)).cloned().unwrap_or_default();
-    let done = finish_target(m, cx, &budget)?;
+    let done = finish_target(m, cx, budget)?;
     let mut regions = Vec::with_capacity(ids.len());
     for id in ids {
         let f = done

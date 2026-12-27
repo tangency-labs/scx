@@ -1631,7 +1631,8 @@ fn a_followed_end_under_a_slanted_wall_is_said() {
 /// ends on the log's tangent plane at every size, as on the solids, or on the log where that is the pick
 /// (rows PF7373, PF7673), and a chamfer on the log (row PF7884). Joined before, the
 /// log's face is part of a longer net; joined after, the block's end and the log's are two faces
-/// on one plane and the round ends where they part.
+/// on one plane and the round ends where they part. With the log's cut at the top, inside the block,
+/// a round of over 10 that follows it runs on across the cut, off the face (row PF5973).
 #[test]
 fn a_block_and_log_of_nets_end_as_the_solids_do() {
     let p = |y: f64, z: f64| Point2::new(y, z);
@@ -1643,6 +1644,12 @@ fn a_block_and_log_of_nets_end_as_the_solids_do() {
     ]);
     let log = with_cx(|cx| {
         scx_make::cylinder(&x_frame(), mm(20.0), mm(100.0), cx)
+            .unwrap()
+            .body
+    });
+    let turned = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Z).unwrap();
+    let cut_at_the_top = with_cx(|cx| {
+        scx_make::cylinder(&turned, mm(20.0), mm(100.0), cx)
             .unwrap()
             .body
     });
@@ -1664,12 +1671,17 @@ fn a_block_and_log_of_nets_end_as_the_solids_do() {
         (
             "nets, then joined",
             join(&twin_settings(), &twin(&block), &twin(&log)),
-            9,
+            8,
+        ),
+        (
+            "nets cut at the top, then joined",
+            join(&twin_settings(), &twin(&block), &twin(&cut_at_the_top)),
+            8,
         ),
     ] {
         assert_eq!(b.faces().count(), faces, "{what}");
         let e = edge_at(&b, [100.0, -10.0, 0.5 * (z + 40.0)]);
-        for r in [3.0, 9.0, 16.0] {
+        for r in [3.0, 9.0, 13.0, 16.0] {
             for law in [SurfaceExtension::Tangent, SurfaceExtension::Follow] {
                 let want = over_corner(r, 0.0, r, |u| match law {
                     SurfaceExtension::Follow => 40.0 - (400.0 - (u - 10.0).powi(2)).sqrt(),

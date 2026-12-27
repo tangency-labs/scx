@@ -30,7 +30,8 @@
 //! It is the limit of the walls the loft is ruled to have (`μ` linear along a side). Walls whose
 //! `μ` dies out sooner beside the corner can hold a larger angle; they are another loft.
 
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 
 use super::build::{Loft, Plan};
 use super::error::{Apart, Crossed, End, LoftError, LoftRefusal};
@@ -53,9 +54,14 @@ pub(super) fn named(
     e: LoftError,
     how: &Loft,
     zone: f64,
+    budget: &mut Budget,
     stop: &Stop,
-    free: impl FnOnce() -> Result<Plan, LoftError>,
+    free: impl FnOnce(&mut Budget) -> Result<Plan, LoftError>,
 ) -> LoftError {
+    // Not every body is made with a look at the stop.
+    if let Err(stopped) = stop.check() {
+        return LoftError::Stopped(stopped);
+    }
     let LoftError::Refused(LoftRefusal::WallsCross {
         at,
         how: Crossed::Walls,
@@ -67,11 +73,15 @@ pub(super) fn named(
     let Ok(Some(_)) = leaves_of(how.ends) else {
         return e;
     };
-    let Ok(plan) = free() else { return e };
+    let plan = match free(budget) {
+        Ok(plan) => plan,
+        Err(other) => return ended(other).err().unwrap_or(e),
+    };
     let mut tried = Tried {
         plan,
         how,
         zone,
+        budget,
         stop,
     };
     let near = if at[1] < 0.5 {
@@ -79,9 +89,17 @@ pub(super) fn named(
     } else {
         [End::End, End::Start]
     };
-    let apart = near
-        .into_iter()
-        .find_map(|end| tried.suggested(end).map(|angle| Apart { end, angle }));
+    let mut apart = None;
+    for end in near {
+        match tried.suggested(end) {
+            Ok(None) => {}
+            Ok(Some(angle)) => {
+                apart = Some(Apart { end, angle });
+                break;
+            }
+            Err(ended) => return ended,
+        }
+    }
     if let Err(stopped) = stop.check() {
         return LoftError::Stopped(stopped);
     }
@@ -92,20 +110,32 @@ pub(super) fn named(
     })
 }
 
+/// `Err` where `e` is the end of the work, by the budget or the stop, and not an answer about the
+/// loft.
+fn ended(e: LoftError) -> Result<(), LoftError> {
+    if ends(e.kind()) { Err(e) } else { Ok(()) }
+}
+
+/// Whether an error of this kind is the end of the work, by the budget or the stop.
+pub(super) const fn ends(kind: ErrorKind) -> bool {
+    matches!(kind, ErrorKind::Exhausted | ErrorKind::Cancelled)
+}
+
 /// The loft with other angles.
 struct Tried<'a> {
     /// The loft before its ends are turned.
     plan: Plan,
     how: &'a Loft,
     zone: f64,
+    budget: &'a mut Budget,
     stop: &'a Stop,
 }
 
 impl Tried<'_> {
     /// Whether the skin with `angle` at `end` is made, regular and passes the crossing screen.
-    fn clear(&mut self, end: End, angle: f64) -> bool {
+    fn clear(&mut self, end: End, angle: f64) -> Result<bool, LoftError> {
         let Ok(Some(mut leaves)) = leaves_of(self.how.ends) else {
-            return false;
+            return Ok(false);
         };
         let [start, last] = &mut leaves;
         match end {
@@ -119,7 +149,15 @@ impl Tried<'_> {
             self.zone,
             self.stop,
         );
-        let clear = turned.is_ok() && self.plan.crossing(self.zone, self.stop).is_ok();
+        let read = turned.and_then(|()| {
+            self.plan
+                .crossing(self.zone, self.budget, self.stop)
+                .map(drop)
+        });
+        let clear = match read {
+            Ok(()) => Ok(true),
+            Err(e) => ended(e).map(|()| false),
+        };
         self.plan.plain = free;
         clear
     }
@@ -128,14 +166,16 @@ impl Tried<'_> {
     /// to two figures in degrees. `None` where the end asks for none, or its angle at 0 is no
     /// help. Nor is 0 suggested where both ends are then the default: that loft is free, planned
     /// with ends of its own ([`Plan::build`]) and not turned, so it is not the one read here.
-    fn suggested(&mut self, end: End) -> Option<f64> {
-        let [start, last] = leaves_of(self.how.ends).ok()??;
+    fn suggested(&mut self, end: End) -> Result<Option<f64>, LoftError> {
+        let Ok(Some([start, last])) = leaves_of(self.how.ends) else {
+            return Ok(None);
+        };
         let asked = match end {
             End::Start => start.angle,
             End::End => last.angle,
         };
-        if asked == 0.0 || !self.clear(end, 0.0) {
-            return None;
+        if asked == 0.0 || !self.clear(end, 0.0)? {
+            return Ok(None);
         }
         let named = |part: f64| rounded_in((asked * part).to_degrees());
         // Parts of the angle asked: clear at `lo`, not at `hi`.
@@ -145,7 +185,7 @@ impl Tried<'_> {
                 break;
             }
             let mid = 0.5 * (lo + hi);
-            if self.clear(end, asked * mid) {
+            if self.clear(end, asked * mid)? {
                 lo = mid;
             } else {
                 hi = mid;
@@ -158,14 +198,14 @@ impl Tried<'_> {
                 End::Start => start.angle = 0.0,
                 End::End => last.angle = 0.0,
             }
-            return (!(start.is_default() && last.is_default())).then_some(0.0);
+            return Ok((!(start.is_default() && last.is_default())).then_some(0.0));
         }
-        self.clear(end, angle).then_some(angle)
+        Ok(self.clear(end, angle)?.then_some(angle))
     }
 }
 
 /// `x` rounded toward 0 to two figures.
-fn rounded_in(x: f64) -> f64 {
+pub(super) fn rounded_in(x: f64) -> f64 {
     let near = super::error::two_figures(x);
     if near.abs() <= x.abs() {
         return near;
@@ -185,7 +225,6 @@ mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
-    use scx_num::budget::Budget;
     use scx_num::frame::{Frame, Sense};
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
@@ -236,11 +275,12 @@ mod tests {
             plan,
             how,
             zone,
+            budget: &mut Budget::unlimited(),
             stop: &stop,
         };
         (
-            tried.clear(End::Start, 0.0),
-            tried.suggested(End::Start).map(f64::to_degrees),
+            tried.clear(End::Start, 0.0).unwrap(),
+            tried.suggested(End::Start).unwrap().map(f64::to_degrees),
         )
     }
 
@@ -293,6 +333,46 @@ mod tests {
         }
     }
 
+    /// The angle is looked for within the loft's own work: short of it, that is the answer, and not a
+    /// refusal with no angle.
+    #[test]
+    fn a_budget_that_runs_out_while_an_angle_is_looked_for_is_said() {
+        let doc = Document::default();
+        let sections = [bowed(0.0, 3.0), bowed(18.0, 4.1), bowed(20.0, 3.0)];
+        let leave = Leave {
+            angle: 80_f64.to_radians(),
+            strength: 1.0,
+        };
+        let how = Loft::new().with_ends(LoftEnd::Leave(leave), LoftEnd::Free);
+        let made = |limit: u64| {
+            let mut cx = PlainCx::with_budget(limit);
+            crate::loft::loft(&sections, &how, &mut cx.cx(&doc)).unwrap_err()
+        };
+        let refused = |e: &MakeError| {
+            matches!(
+                e,
+                MakeError::Loft(LoftError::Refused(LoftRefusal::WallsCross { .. }))
+            )
+        };
+        let whole = made(u64::MAX);
+        assert!(refused(&whole), "{whole:?}");
+        let (mut short, mut enough) = (0, 1_u64 << 40);
+        assert_eq!(made(enough), whole);
+        while enough - short > 1 {
+            let mid = u64::midpoint(short, enough);
+            let e = made(mid);
+            if refused(&e) {
+                assert_eq!(e, whole, "{mid}");
+                enough = mid;
+            } else {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{mid}: {e:?}");
+                short = mid;
+            }
+        }
+        // Most of it goes to the angles tried.
+        assert!(enough > 200, "{enough}");
+    }
+
     #[test]
     fn an_angle_is_rounded_toward_zero_to_two_figures() {
         for (x, want) in [
@@ -305,9 +385,12 @@ mod tests {
             (9.96, 9.9),
             (12.0, 12.0),
             (0.0, 0.0),
+            // what a loft is said to pass through itself by, at least
+            (2.061e-5, 2.0e-5),
+            (9.99e-5, 9.9e-5),
         ] {
             assert!(
-                (rounded_in(x) - want).abs() < 1e-12,
+                (rounded_in(x) - want).abs() <= 1e-12 * want.abs(),
                 "{x}: {}",
                 rounded_in(x)
             );

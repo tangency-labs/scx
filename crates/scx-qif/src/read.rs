@@ -6,9 +6,18 @@
 //! does not ask for is checked for its syntax and passed over. A count the document states is
 //! never believed. Nothing recurses.
 //!
-//! Modules, bottom to top: `error`, `xml`, `tree`, `units`, `results`.
+//! Modules, bottom to top: `error`, `xml`, `tree`, `units`, `results`; `document`,
+//! `agree`,
+//! `geometry`, `covers`, `requirements`, `model`.
 
+mod agree;
+mod covers;
+mod document;
 mod error;
+mod geometry;
+mod model;
+mod placed;
+mod requirements;
 mod results;
 mod tree;
 mod units;
@@ -16,7 +25,9 @@ mod xml;
 
 use scx_p21::units::Units;
 
+pub use document::{NotRead, Unread};
 pub use error::{Malformed, Position, ReadError, XmlFault, XmlLimit};
+pub use model::{Model, ModelBody, model};
 pub use results::{
     Characteristic, Component, Measurement, Quantity, Reference, Requirement, ResultSet, Results,
     Skipped, Status, Unreadable, results,
@@ -30,8 +41,11 @@ pub use xml::{MAX_ATTRIBUTES, MAX_BYTES, MAX_DEPTH, MAX_NAME, MAX_NODES};
 pub struct ReadOptions {
     /// The units of the values of a document that states no primary unit, which the schemas
     /// allow without saying what then holds. With `None` such a value is
-    /// [`Unreadable::Unit`]. The document's own units always win.
+    /// [`Unreadable::Unit`] or [`Unread::Unit`]. The document's own units always win.
     pub assume_units: Option<Units>,
+    /// How [`model`](model()) builds the bodies. The units and what a closed surface is come from
+    /// the document and [`assume_units`](Self::assume_units), not from here.
+    pub build: scx_step::ReadOptions,
     /// What a document may ask for.
     pub limits: Limits,
 }

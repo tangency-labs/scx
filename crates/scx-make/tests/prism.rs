@@ -39,7 +39,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, Segment};
+use scx_planar::{PlanarError, Region, Segment};
 use scx_testkit::profile::Seg;
 use scx_testkit::solid;
 
@@ -438,6 +438,124 @@ fn regions_apart_are_kept_beside_and_in_holes() {
     assert_eq!(meets(&island, &ring), None);
     // Touching the hole's wall is still touching.
     assert_eq!(meets(&ring, &circle_shape([5.0, 5.0], 3.0)), Some((0, 1)));
+}
+
+/// Many regions, near and far: a grid of discs 3 apart is a sheet of a face each. One disc more
+/// that touches the grid's last by its rim, or lies in it, is refused with that pair's
+/// indices, wherever it comes in the list; at a gap past the resolution it is apart.
+#[test]
+fn a_grid_of_regions_meets_only_where_two_do() {
+    let n = 20;
+    let mut grid: Vec<Shape> = (0..n * n)
+        .map(|i| circle_shape([3.0 * f64::from(i % n), 3.0 * f64::from(i / n)], 1.0))
+        .collect();
+    let last = grid.len() - 1;
+    let far = 3.0 * f64::from(n - 1);
+    let zone = doc().resolution().zone().mm();
+    let built =
+        |shapes: &[Shape]| sheet(&regions(shapes), &plain(), &mut PlainCx::new().cx(&doc()));
+    assert_eq!(built(&grid).unwrap().body.faces().len(), grid.len());
+    // (its centre from the last disc's, and whether the two meet)
+    for (off, meets) in [(2.0, true), (0.25, true), (2.0 + 20.0 * zone, false)] {
+        let more = circle_shape([far + off, far], if off < 1.0 { 0.5 } else { 1.0 });
+        for at in [0, last + 1] {
+            grid.insert(at, more.clone());
+            let want = if at == 0 {
+                (0, last + 1)
+            } else {
+                (last, last + 1)
+            };
+            match built(&grid) {
+                Ok(made) => {
+                    assert!(!meets, "{off} at {at}");
+                    assert_eq!(made.body.faces().len(), grid.len());
+                }
+                Err(MakeError::Unsupported(Unsupported::RegionsMeet { first, second })) => {
+                    assert!(meets, "{off} at {at}");
+                    assert_eq!((first, second), want);
+                }
+                Err(e) => panic!("{e}"),
+            }
+            grid.remove(at);
+        }
+    }
+}
+
+/// Regions that all lie on one another are refused by the first two, without the other pairs
+/// (two thousand discs have two million) being looked for.
+#[test]
+fn regions_all_on_one_another_are_refused_by_the_first_two() {
+    let mut discs = vec![circle_shape([0.0, 0.0], 1.0); 2000];
+    discs[1] = circle_shape([2.0, 0.0], 1.0);
+    let e = sheet(&regions(&discs), &plain(), &mut PlainCx::new().cx(&doc())).unwrap_err();
+    let want = Unsupported::RegionsMeet {
+        first: 0,
+        second: 1,
+    };
+    assert_eq!(e, MakeError::Unsupported(want));
+}
+
+/// A plate 10 by 10 whose triangular hole touches its side in one point, (10, 5).
+fn pinched_plate() -> Region {
+    let ring = |q: &[[f64; 2]]| -> Vec<Segment> {
+        q.iter()
+            .zip(q.iter().cycle().skip(1))
+            .map(|(a, b)| Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1])))
+            .collect()
+    };
+    let plate = ring(&[
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 5.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+    ]);
+    let hole = ring(&[[10.0, 5.0], [6.0, 3.0], [6.0, 7.0]]);
+    Region::with_pinches(plate, vec![hole], doc().resolution()).unwrap()
+}
+
+/// A square 20 away from the pinched plate: the pinch is the plate's own and no meeting of the
+/// two, whichever comes first.
+#[test]
+fn a_region_with_a_pinch_does_not_meet_one_far_off() {
+    let (pinched, far) = (pinched_plate(), square([30.0, 0.0], [35.0, 5.0]).region());
+    for list in [[pinched.clone(), far.clone()], [far, pinched]] {
+        let made = prism(
+            &list,
+            &plain(),
+            Span::new(mm(0.0), mm(2.0)),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        assert_eq!(made.faces.solids.len(), 2);
+        let mut cx = PlainCx::new();
+        let found = scx_check::check(&made.body, &mut cx.cx(&doc()), scx_check::Scope::Full);
+        assert!(found.unwrap().is_clean());
+        // (100 - 8 + 25) 2
+        let (v, _) = volume_area(&made.body, Point3::ORIGIN);
+        assert!(rel(v, 234.0) < 1e-9, "{v}");
+    }
+}
+
+/// A sheet would hold the pinch as two vertices at one place, so it says where the pinch is
+/// instead, for the plate alone and beside another region. The other region alone builds.
+#[test]
+fn a_sheet_refuses_a_region_with_a_pinch() {
+    let (pinched, far) = (pinched_plate(), square([30.0, 0.0], [35.0, 5.0]).region());
+    let build = |list: &[Region]| sheet(list, &plain(), &mut PlainCx::new().cx(&doc()));
+    let at = Point2::new(10.0, 5.0);
+    let want = MakeError::Unsupported(Unsupported::Profile(PlanarError::Pinched { at }));
+    for list in [
+        vec![pinched.clone()],
+        vec![pinched.clone(), far.clone()],
+        vec![far.clone(), pinched],
+    ] {
+        assert_eq!(build(&list).unwrap_err(), want);
+    }
+    let made = build(&[far]).unwrap();
+    let mut cx = PlainCx::new();
+    let found = scx_check::check(&made.body, &mut cx.cx(&doc()), scx_check::Scope::Full);
+    assert!(found.unwrap().is_clean());
 }
 
 #[test]

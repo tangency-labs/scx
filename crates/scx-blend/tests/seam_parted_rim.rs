@@ -4,7 +4,7 @@
 //! acid test `acid_7_holed_cone`). A post, or a hole in a block, whose wall is a cylinder, a cone, a
 //! sphere or a torus with 5 across at its flat top (z 12), cut away over x > 3 above z 6, so the
 //! rim is an arc between two corners; the wall's seam stands on the cut-away side, or at one of
-//! two places along the arc. The seam moves no point of the body, so each blended body is the one whose seam is
+//! three places along the arc. The seam moves no point of the body, so each blended body is the one whose seam is
 //! off the arc: as many faces, the same volume.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -68,7 +68,7 @@ enum Wall {
 const WALLS: [Wall; 4] = [Wall::Cylinder, Wall::Cone, Wall::Sphere, Wall::Torus];
 
 /// Where the wall's seam stands on the arc, which runs from 53 to 307 degrees.
-const SEAMS: [f64; 2] = [100.0, 250.0];
+const SEAMS: [f64; 3] = [100.0, 180.0, 250.0];
 
 /// The post, or the block about the hole, its wall's seam at `seam` degrees.
 fn part(wall: Wall, hole: bool, seam: f64) -> Brep {
@@ -208,9 +208,8 @@ fn blended(b: &Brep, alone: bool, ask: Ask, proofs: Proofs) -> Result<(Brep, Vec
 /// The arc blended alone, and with the edge that closes the outline over the cut (a cylinder's wall:
 /// the others' corners there are refused for most sizes), its two edges listing their faces alike or
 /// not: the body of the unparted arc, each of its edges naming the blend; under Prove too on the
-/// cylinder. A chamfer longer along the wall of a hole in a sphere or a post in a torus keeps two
-/// faces whichever way the edges list theirs, from another cause (row `PF9192`: each edge's own setbacks are a few
-/// roundings apart, over the cap on one form), and is left out.
+/// cylinder. Each edge reads the chamfer's surface at a station of its own, a few roundings from the
+/// other's; the two are one by what they are made from, whichever way those fall (row `PF9192`).
 #[test]
 fn a_rim_parted_by_its_wall_s_seam_is_one_blend_in_either_order_of_its_faces() {
     let mut wrong = Vec::new();
@@ -223,14 +222,6 @@ fn a_rim_parted_by_its_wall_s_seam_is_one_blend_in_either_order_of_its_faces() {
                 let whole = part(wall, hole, 0.0);
                 assert_eq!(rim(&whole).1, 1, "{wall:?} hole {hole}");
                 for ask in ASKS {
-                    let other_row = matches!(
-                        (wall, hole, ask),
-                        (Wall::Sphere, true, Ask::Two(false))
-                            | (Wall::Torus, false, Ask::Two(false))
-                    );
-                    if other_row {
-                        continue;
-                    }
                     for proofs in [Proofs::Sample, Proofs::Prove] {
                         if proofs == Proofs::Prove && !matches!(wall, Wall::Cylinder) {
                             continue;

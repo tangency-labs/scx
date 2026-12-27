@@ -184,6 +184,11 @@ pub(crate) struct CellStore {
     /// How far each surface can be moved exactly ([`Room`]), by its place; `None` for a kind that
     /// is not moved.
     pub(super) rooms: BTreeMap<usize, Option<Room>>,
+    /// Each NURBS surface's proved plane over an extent ([`Implicit::planar`]), by the same key as
+    /// the cells, `None` where it is not flat (row PF7284: a face's pieces are each asked against
+    /// many pieces of the other face, and whether each is flat was half the cost of those
+    /// asks). It depends on the surface and the extent alone, so the bits are those made afresh.
+    planes: BTreeMap<(SideId, [u64; 4]), Option<Implicit>>,
 }
 
 impl CellStore {
@@ -191,6 +196,13 @@ impl CellStore {
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.cells.len()
+    }
+
+    /// How many surface-and-extent entries of planes are kept, and how many of them are flat.
+    #[cfg(test)]
+    pub(crate) fn planes(&self) -> (usize, usize) {
+        let flat = self.planes.values().filter(|p| p.is_some());
+        (self.planes.len(), flat.count())
     }
 
     /// Each net and range form kept with the cells, as its side's id, its cell's uv and its
@@ -231,6 +243,26 @@ pub(crate) type Keep<'k> = Option<(&'k mut CellStore, [SideId; 2])>;
 /// `keep` for the surfaces in the other order.
 pub(crate) fn turned(keep: Keep<'_>) -> Keep<'_> {
     keep.map(|(store, [i, j])| (store, [j, i]))
+}
+
+/// [`Implicit::planar`] of side `side`, `s` over `e`, from `keep` where it is kept there (and kept
+/// there where it is not), made afresh without a store.
+pub(super) fn kept_plane(
+    keep: &mut Keep<'_>,
+    side: usize,
+    s: &Surface,
+    e: &Extent2d,
+) -> Option<Implicit> {
+    let kept = keep
+        .as_mut()
+        .and_then(|(st, ids)| Some((st, *ids.get(side)?)));
+    match kept {
+        Some((st, id)) => (st.planes)
+            .entry((id, extent_bits(e)))
+            .or_insert_with(|| Implicit::planar(s, e))
+            .clone(),
+        None => Implicit::planar(s, e),
+    }
 }
 
 /// The bits of an extent's bounds, as a key.

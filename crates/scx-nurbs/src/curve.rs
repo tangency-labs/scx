@@ -236,6 +236,42 @@ impl<const D: usize> NurbsCurve<D> {
         &self.run_tree
     }
 
+    /// The curve moved by `by`. Along an axis with no move the points and the numerators `w P` stay
+    /// as they are stored, to the bit: a numerator made again from its point can differ by a
+    /// rounding, and where large numerators cancel that is any distance of the curve. Along the
+    /// others each is moved as it is stored, `P` by `by` and `w P` by `w by`, and rounded by itself.
+    ///
+    /// # Errors
+    ///
+    /// The curve's own cause where a moved point or its numerator is not finite.
+    pub fn moved(&self, by: [f64; D]) -> Result<Self> {
+        let mut points = self.points.clone();
+        for p in &mut points {
+            for (x, d) in p.iter_mut().zip(by) {
+                if d != 0.0 {
+                    *x += d;
+                }
+            }
+        }
+        check_finite(&points)?;
+        let rational = match &self.rational {
+            None => None,
+            Some(r) => {
+                let mut weighted = r.weighted.clone();
+                for (h, &w) in weighted.iter_mut().zip(&r.weights) {
+                    for (h, d) in h.iter_mut().zip(by) {
+                        if d != 0.0 {
+                            *h += d * w;
+                        }
+                    }
+                }
+                check_finite(&weighted)?;
+                Some((r.weights.clone(), weighted))
+            }
+        };
+        Ok(Self::from_valid_parts(self.knots.clone(), points, rational))
+    }
+
     /// The knot vector.
     #[must_use]
     pub const fn knot_vector(&self) -> &KnotVector {

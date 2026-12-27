@@ -833,6 +833,13 @@ where
 }
 
 /// [`newton_in_systems`], a step halved at most `halvings` times.
+///
+/// At the rounding of `F` the step and the residual may fall by turns, and the iterates go round a few
+/// neighbouring points for all the steps there are ([`Settle::Residual`]). What follows an iterate
+/// depends on it and on the one before it alone, `at` being a function of where it is asked: where those
+/// two come again so does all that came after them, and the iterate the last step ends on is given at
+/// once, the same to the bit. A held chamfer's station reads two sections along its surfaces at each
+/// iterate, and spent its whole allowance of work so, at a root it had after three (row PF10048).
 fn newton_back<E, F, const N: usize>(
     start: [f64; N],
     settle: Settle,
@@ -849,7 +856,26 @@ where
     let mut system = None;
     // the iterate before `y`
     let mut from = None;
-    for _ in 0..NEWTON_STEPS {
+    // the iterates so far, and the first of them no step was halved at or after
+    let (mut seen, mut whole) = ([start; NEWTON_STEPS], 0);
+    let same =
+        |a: &[f64; N], b: &[f64; N]| a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits());
+    for k in 0..NEWTON_STEPS {
+        if let Some(slot) = seen.get_mut(k) {
+            *slot = y;
+        }
+        // perf: at most 780 pairs of iterates compared, most of them by one number; it saves the readings
+        // of `F` of every step after the first round
+        let so_far = seen.get(whole..=k).unwrap_or_default();
+        if let [before @ .., a, b] = so_far
+            && let Some(i) = (so_far.windows(2).take(before.len()))
+                .position(|w| matches!(w, [x, z] if same(x, a) && same(z, b)))
+        {
+            // the pair at `i` is the pair at `before.len()`: `round` steps lead from one to the other
+            let round = before.len() - i;
+            let left = NEWTON_STEPS - (whole + i + 1);
+            return Ok(so_far.get(i + 1 + left % round).copied());
+        }
         let mut read = at(y)?;
         if let Some(from) = from {
             let from: [f64; N] = from;
@@ -861,6 +887,7 @@ where
                     *to = 0.5 * (*to + back);
                 }
                 read = at(y)?;
+                whole = k + 1;
             }
         }
         let Some((f, j, now)) = read else {
@@ -1472,6 +1499,38 @@ mod tests {
             assert_eq!(root, Some([3.0]), "{settle:?}");
             assert_eq!(newton_in_systems([11.0], settle, tagged).unwrap(), None);
             assert_eq!(newton_until([0.0], settle, at).unwrap(), None);
+        }
+    }
+
+    /// Row PF10048: iterates that go round. `F` is a table whose steps lead 0, 10, 11, 12, .. and back from
+    /// `10 + round - 1` to 10, its size and the step's never both up at once, so neither rule of settling
+    /// stops it: the residual falls where the step grows. The answer is the one forty steps end on, for
+    /// every length of the round, and `F` is asked for only until the first pair comes again.
+    #[test]
+    fn newton_that_goes_round_ends_where_all_its_steps_would_and_asks_once_round() {
+        for round in 3..=12_usize {
+            let next = |x: usize| if x == 0 || x == 9 + round { 10 } else { x + 1 };
+            let mut asked = 0;
+            let root = newton_until([0.0], Settle::Residual, |[x]: [f64; 1]| {
+                asked += 1;
+                let at = x.round() as usize;
+                let step = x - next(at) as f64;
+                // the way back is the one long step: it has the least residual, and the short ones after
+                // it the greater
+                let f = if at == 9 + round {
+                    0.5
+                } else {
+                    1.0 / (1.0 + x) + 1.0
+                };
+                Ok::<_, NumError>(Some(([f], [[f / step]])))
+            });
+            let mut want = 0;
+            for _ in 0..NEWTON_STEPS {
+                want = next(want);
+            }
+            let root = root.unwrap().unwrap()[0].round() as usize;
+            assert_eq!(root, want, "round {round}");
+            assert!(asked <= round + 3, "round {round}: asked {asked}");
         }
     }
 

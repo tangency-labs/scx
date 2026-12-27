@@ -14,9 +14,9 @@
 //! **Every entity of AP242, Editions 1 to 4, stands in one of them**, so that none is silent
 //! unless a line here says so (`every_entity_of_ap242_stands_somewhere`).
 
-/// The kinds no reader of this crate takes (and the tessellated kinds, of which the read says
-/// which it took), under the name their group is reported by, in the
-/// order they are reported.
+/// The kinds no reader of this crate takes (and the tessellated kinds and the point clouds read
+/// with them, of which the read says which it took), under the name their group is reported by, in
+/// the order they are reported.
 pub(super) const GROUPS: &[(&str, &[&str])] = &[
     (
         "surfaces",
@@ -243,7 +243,6 @@ pub(super) const GROUPS: &[(&str, &[&str])] = &[
         "constructed solids",
         &[
             "AREA_WITH_OUTER_BOUNDARY",
-            "BLOCK",
             "BOOLEAN_RESULT",
             "BOOLEAN_RESULT_2D",
             "BOXED_HALF_SPACE",
@@ -260,8 +259,6 @@ pub(super) const GROUPS: &[(&str, &[&str])] = &[
             "EDGE_BLENDED_SOLID",
             "ELLIPSOID",
             "ELLIPTIC_AREA",
-            "EXTRUDED_AREA_SOLID",
-            "EXTRUDED_FACE_SOLID",
             "EXTRUDED_FACE_SOLID_WITH_DRAFT_ANGLE",
             "EXTRUDED_FACE_SOLID_WITH_MULTIPLE_DRAFT_ANGLES",
             "EXTRUDED_FACE_SOLID_WITH_TRIM_CONDITIONS",
@@ -276,12 +273,7 @@ pub(super) const GROUPS: &[(&str, &[&str])] = &[
             "PRIMITIVE_2D_WITH_INNER_BOUNDARY",
             "RECTANGULAR_AREA",
             "RECTANGULAR_PYRAMID",
-            "REVOLVED_AREA_SOLID",
-            "REVOLVED_FACE_SOLID",
             "REVOLVED_FACE_SOLID_WITH_TRIM_CONDITIONS",
-            "RIGHT_ANGULAR_WEDGE",
-            "RIGHT_CIRCULAR_CONE",
-            "RIGHT_CIRCULAR_CYLINDER",
             "RULED_SURFACE_SWEPT_AREA_SOLID",
             "SCULPTURED_SOLID",
             "SHELLED_SOLID",
@@ -319,7 +311,6 @@ pub(super) const GROUPS: &[(&str, &[&str])] = &[
             "SOLID_WITH_THROUGH_DEPRESSION",
             "SOLID_WITH_TRAPEZOIDAL_SECTION_SLOT",
             "SOLID_WITH_VARIABLE_RADIUS_EDGE_BLEND",
-            "SPHERE",
             "SURFACE_CURVE_SWEPT_AREA_SOLID",
             "SURFACE_CURVE_SWEPT_FACE_SOLID",
             "SWEPT_AREA_SOLID",
@@ -327,7 +318,6 @@ pub(super) const GROUPS: &[(&str, &[&str])] = &[
             "SWEPT_FACE_SOLID",
             "TETRAHEDRON",
             "THICKENED_FACE_SOLID",
-            "TORUS",
             "TRACK_BLENDED_SOLID",
             "TRACK_BLENDED_SOLID_WITH_END_CONDITIONS",
         ],
@@ -1204,11 +1194,9 @@ pub(super) const GROUPS: &[(&str, &[&str])] = &[
             "POINT_CLOUD_DATASET_WITH_INTENSITIES",
             "POINT_CLOUD_DATASET_WITH_NORMALS",
             "POINT_CLOUD_SUPERDATASET",
-            "SCANNED_DATA_ITEM",
             "SCANNER_BASIC_PROPERTIES",
             "SCANNER_PROPERTY",
             "SCAN_3D_MODEL",
-            "SCAN_DATA_SHAPE_REPRESENTATION",
             "TRIANGULATED_POINT_CLOUD_DATASET",
         ],
     ),
@@ -2081,6 +2069,7 @@ pub(super) const KNOWN: &[&str] = &[
     "BETWEEN_SHAPE_ASPECT",
     "BEZIER_CURVE",
     "BEZIER_SURFACE",
+    "BLOCK",
     "BOUNDARY_CURVE",
     "BOUNDED_CURVE",
     "BOUNDED_PCURVE",
@@ -2188,6 +2177,8 @@ pub(super) const KNOWN: &[&str] = &[
     "ELLIPSE",
     "EVALUATED_DEGENERATE_PCURVE",
     "EXTERNAL_SOURCE",
+    "EXTRUDED_AREA_SOLID",
+    "EXTRUDED_FACE_SOLID",
     "FACE",
     "FACETED_BREP",
     "FACETED_BREP_SHAPE_REPRESENTATION",
@@ -2302,7 +2293,14 @@ pub(super) const KNOWN: &[&str] = &[
     "REPRESENTATION_ITEM",
     "REPRESENTATION_MAP",
     "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION",
+    "REVOLVED_AREA_SOLID",
+    "REVOLVED_FACE_SOLID",
+    "RIGHT_ANGULAR_WEDGE",
+    "RIGHT_CIRCULAR_CONE",
+    "RIGHT_CIRCULAR_CYLINDER",
     "ROUNDNESS_TOLERANCE",
+    "SCANNED_DATA_ITEM",
+    "SCAN_DATA_SHAPE_REPRESENTATION",
     "SEAM_CURVE",
     "SEAM_EDGE",
     "SECURITY_CLASSIFICATION_LEVEL",
@@ -2315,6 +2313,7 @@ pub(super) const KNOWN: &[&str] = &[
     "SHELL_BASED_WIREFRAME_SHAPE_REPRESENTATION",
     "SOLID_MODEL",
     "SPECIFIED_HIGHER_USAGE_OCCURRENCE",
+    "SPHERE",
     "SPHERICAL_SURFACE",
     "STRAIGHTNESS_TOLERANCE",
     "STYLED_ITEM",
@@ -2357,6 +2356,7 @@ pub(super) const KNOWN: &[&str] = &[
     "TOLERANCE_ZONE_DEFINITION",
     "TOLERANCE_ZONE_FORM",
     "TOROIDAL_SURFACE",
+    "TORUS",
     "TOTAL_RUNOUT_TOLERANCE",
     "TRIANGULATED_SURFACE_SET",
     "TRIMMED_CURVE",

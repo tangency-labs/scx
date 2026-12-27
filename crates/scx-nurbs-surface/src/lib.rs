@@ -126,6 +126,7 @@ pub mod rim_coincidence;
 pub mod ruled;
 pub mod seam_normals;
 mod seconds;
+pub mod self_cross;
 pub mod skin;
 #[cfg(test)]
 mod skin_tests;

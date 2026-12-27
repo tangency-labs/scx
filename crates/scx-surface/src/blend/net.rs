@@ -113,8 +113,9 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SideOri
 use super::breaks;
 use super::corrected::Off;
 use super::narrow;
+use super::rail::Allowance;
 use super::section::SectionMemo;
-use super::spine::Spine;
+use super::spine::{Scales, Spine};
 use super::station::{self, Home, Lines, OFF_LINES, Over, SizeAt};
 use super::{
     Blend, FeetNear, NetJoint, Section, SectionError, Size, Station, StationError, TangentClose,
@@ -124,6 +125,7 @@ use crate::Surface;
 mod bend;
 mod clear;
 mod coarse;
+mod corners;
 mod definition;
 mod forward;
 mod lines;
@@ -1994,7 +1996,7 @@ fn system_series(
     let (r, r2) = match at {
         SizeAt::Chords(d1, d2) => (d1, d2),
         // row PF5703: the held chord limited by the wedge reads only the feet too
-        SizeAt::Tapered { .. } => (Ser::lift(0.0), Ser::lift(0.0)),
+        SizeAt::Tapered { .. } | SizeAt::Angled { .. } => (Ser::lift(0.0), Ser::lift(0.0)),
         SizeAt::Radii(r1, r2) => (r1, r2),
         SizeAt::Width(w) => {
             let g = m1 - m2;
@@ -2031,6 +2033,31 @@ fn system_series(
             ],
             c,
         )
+    } else if let SizeAt::Angled {
+        d: ask,
+        cos,
+        sin,
+        on,
+    } = at
+    {
+        // station's `angled`: the feet in the plane, one its distance from the spine's point, the
+        // chord at the angle to that foot's tangent
+        let (own, m, chord) = if on == 0 {
+            (p1 - c, m1, p2 - p1)
+        } else {
+            (p2 - c, m2, p1 - p2)
+        };
+        let half = Ser::lift(0.5);
+        let length = (own.dot(own) - ask * ask) * half;
+        let turned = d.cross(m) * (sin / d.dot(d).sqrt()) - m * cos;
+        let angle = chord.dot(turned);
+        let (e1, e2) = (p1 - c, p2 - c);
+        let (r1, r3) = if on == 0 {
+            (length, angle)
+        } else {
+            (angle, length)
+        };
+        ([e1.dot(d), r1, e2.dot(d), r3], c)
     } else if let Some((d1, d2)) = held {
         let (e1, e2) = (p1 - c, p2 - c);
         let half = Ser::lift(0.5);
@@ -2457,7 +2484,7 @@ fn knot_with(
     // where a foot stands on a knot line at a spine knot (row PF4559); the series that
     // carries the held distances' change is row PF5247's follow-up. On a crease of its wall
     // elsewhere each side is differenced by itself.
-    let held = matches!(blend.size(), Size::Chords(_));
+    let held = blend.size().from_edge();
     if held && !proved && !(at_spine && on_line) {
         return sampled_knot(blend, layout, &near, x, two, memo, how);
     }
@@ -2593,7 +2620,11 @@ fn knot_lines(blend: &Blend, t: f64, approach: Approach, x: [f64; 4]) -> Lines {
             return Some(rate.map(|s| s.at(1).mid()));
         }
         let near = |u: f64| station::feet_from(blend, u, x).map(|f| feet_x(&f));
-        blend.rate_on(t, x, approach, false, near).ok().flatten()
+        // the sign picks the piece a proof is then made on, which does not check it
+        blend
+            .rate_within(Allowance::Summed, t, x, approach, false, None, near)
+            .ok()
+            .flatten()
     })
 }
 
@@ -2853,6 +2884,30 @@ fn share_joint_row(below: &mut Knot, above: &mut Knot, how: How) {
     }
 }
 
+/// Whether either rail's points at the span ends `a` and `b` are within the curve check's inner
+/// pole zone ([`INNER_POLE_ZONE`]) of each other.
+fn at_one_pole(a: &Knot, b: &Knot) -> bool {
+    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
+    [rail_point(a.q.first()), rail_point(a.q.last())]
+        .into_iter()
+        .zip([rail_point(b.q.first()), rail_point(b.q.last())])
+        .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
+}
+
+/// The end of a region's span ends `knots`, of those `ends` asks for, with a knot of the spine
+/// next to it and [`at_one_pole`] with it: the read of [`joint_sliver`] and [`end_sliver`].
+fn sliver_beside(spine: &Spine, knots: &[Knot], ends: [bool; 2]) -> Option<f64> {
+    let n = knots.len();
+    let sliver = |at: usize, end: usize| {
+        let (c, e) = (knots.get(at)?, knots.get(end)?);
+        (n > 2 && breaks::at_spine_knot(spine, c.t) && at_one_pole(c, e)).then_some(e.t)
+    };
+    ends[1]
+        .then(|| sliver(n.saturating_sub(2), n.saturating_sub(1)))
+        .flatten()
+        .or_else(|| ends[0].then(|| sliver(1, 0)).flatten())
+}
+
 /// The spine's knots next to a rail joint that would leave a span an inner pole of the rails,
 /// dropped from a region's first span ends `knots` under the pin's sampled fit (row
 /// `PF2584`). `joint` says which of the region's two ends is a joint.
@@ -2873,17 +2928,11 @@ fn share_joint_row(below: &mut Knot, above: &mut Knot, how: How) {
 /// piece across its knot changes nothing; one only `C0` there turns the feet by the turn of
 /// its tangent over less than the zone, which the span's samples read.
 fn drop_pole_cuts(spine: &Spine, knots: &mut Vec<Knot>, joint: [bool; 2]) {
-    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
-    let pole = |a: &Knot, b: &Knot| {
-        [rail_point(a.q.first()), rail_point(a.q.last())]
-            .into_iter()
-            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
-            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
-    };
     let drop = |knots: &[Knot], at: usize, end: usize| {
         knots.len() > 2
             && knots.get(at).is_some_and(|c| {
-                breaks::at_spine_knot(spine, c.t) && knots.get(end).is_some_and(|e| pole(c, e))
+                breaks::at_spine_knot(spine, c.t)
+                    && knots.get(end).is_some_and(|e| at_one_pole(c, e))
             })
     };
     let n = knots.len();
@@ -2939,22 +2988,7 @@ fn drop_beside(spine: &Spine, knots: &mut Vec<Knot>, at: usize, end: usize) {
 /// it), so this is the guard for a joint read back that does not; the sampled fit drops
 /// the knot ([`drop_pole_cuts`]); a certified net is refused there.
 fn joint_sliver(spine: &Spine, knots: &[Knot], joint: [bool; 2]) -> Option<f64> {
-    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
-    let pole = |a: &Knot, b: &Knot| {
-        [rail_point(a.q.first()), rail_point(a.q.last())]
-            .into_iter()
-            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
-            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
-    };
-    let n = knots.len();
-    let sliver = |at: usize, end: usize| {
-        let (c, e) = (knots.get(at)?, knots.get(end)?);
-        (n > 2 && breaks::at_spine_knot(spine, c.t) && pole(c, e)).then_some(e.t)
-    };
-    joint[1]
-        .then(|| sliver(n.saturating_sub(2), n.saturating_sub(1)))
-        .flatten()
-        .or_else(|| joint[0].then(|| sliver(1, 0)).flatten())
+    sliver_beside(spine, knots, joint)
 }
 
 /// The spine's own domain ends next to the run's ends that would leave a span an inner pole
@@ -2977,18 +3011,11 @@ fn joint_sliver(spine: &Spine, knots: &[Knot], joint: [bool; 2]) -> Option<f64> 
 /// PF2687: an edge cut by the Boolean at a closed face's seam ends one rounding (`3.6e-15`)
 /// past the knot its intersection curve has there, and the round over it stopped there.
 fn drop_end_slivers(spine: &Spine, knots: &mut Vec<Knot>, outer: [bool; 2], how: How) {
-    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
-    let pole = |a: &Knot, b: &Knot| {
-        [rail_point(a.q.first()), rail_point(a.q.last())]
-            .into_iter()
-            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
-            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
-    };
     let sliver = |knots: &[Knot], at: usize, end: usize| {
         knots.len() > 2
             && knots.get(at).is_some_and(|c| {
                 (how.samples() || !breaks::at_spine_knot(spine, c.t))
-                    && knots.get(end).is_some_and(|e| pole(c, e))
+                    && knots.get(end).is_some_and(|e| at_one_pole(c, e))
             })
     };
     let n = knots.len();
@@ -3008,22 +3035,7 @@ fn drop_end_slivers(spine: &Spine, knots: &mut Vec<Knot>, outer: [bool; 2], how:
 /// ([`drop_end_slivers`]); a certified net is refused there, as beside a joint
 /// ([`joint_sliver`]).
 fn end_sliver(spine: &Spine, knots: &[Knot], outer: [bool; 2]) -> Option<f64> {
-    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
-    let pole = |a: &Knot, b: &Knot| {
-        [rail_point(a.q.first()), rail_point(a.q.last())]
-            .into_iter()
-            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
-            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
-    };
-    let n = knots.len();
-    let sliver = |at: usize, end: usize| {
-        let (c, e) = (knots.get(at)?, knots.get(end)?);
-        (n > 2 && breaks::at_spine_knot(spine, c.t) && pole(c, e)).then_some(e.t)
-    };
-    outer[1]
-        .then(|| sliver(n.saturating_sub(2), n.saturating_sub(1)))
-        .flatten()
-        .or_else(|| outer[0].then(|| sliver(1, 0)).flatten())
+    sliver_beside(spine, knots, outer)
 }
 
 /// Feet nearer than this already make one point, as the check reads a nearly singular side
@@ -3038,6 +3050,10 @@ const MEET_ROUNDING: f64 = 1024.0 * f64::EPSILON;
 /// The last places of a coordinate `x`, per unit of `1 + |x|`: control points within it of one
 /// another in every coordinate are one point ([`meet_within`]).
 const ONE_POINT: f64 = 16.0 * f64::EPSILON;
+
+/// As [`ONE_POINT`], for the rows of a tip ([`flat_tip`]): the rounding of a point's two copies,
+/// since a row beside the tip carries a step of the sections' derivative too.
+const POINT_ROW: f64 = MEET_ROUNDING;
 
 /// [`meet_at_ends`] on one row of homogeneous control points.
 fn meet_at_end(q: &mut [Hom<f64>], tolerance: f64) {
@@ -3117,12 +3133,52 @@ fn coefs(a: &Knot, b: &Knot) -> [Vec<Hom<f64>>; 4] {
             })
             .collect()
     };
-    [
+    let mut rows = [
         a.q.clone(),
         step(&a.q, &a.after.dq, h3),
         step(&b.q, &b.below().dq, -h3),
         b.q.clone(),
-    ]
+    ];
+    flat_tip(rows.iter_mut());
+    flat_tip(rows.iter_mut().rev());
+    rows
+}
+
+/// The rows from a tip on that are points themselves (`rows`, the tip's own first), each stored as
+/// one. A round whose size runs to zero with its slope leaves its tip with no width, so two or
+/// three of a span's rows there are points, wide by their solve's rounding alone ([`POINT_ROW`]). A
+/// width of rounding is not the round's: it can point back across and pinch the surface again a
+/// hair off its tip. Each such row's control points go to its first foot, their weights kept; the
+/// ends of its arcs, whose weights are the first's to rounding, become the first. The span's
+/// certificate is taken of these very rows, the ones laid, so what it bounds holds with the move in
+/// it; nothing is claimed of a point row of another net. It stops at the first row with a width.
+fn flat_tip<'a>(rows: impl Iterator<Item = &'a mut Vec<Hom<f64>>>) {
+    let point = |&[x, y, z, w]: &Hom<f64>| [x / w, y / w, z / w];
+    for row in rows {
+        let (Some(&first), Some(&[.., last])) = (row.first(), row.last()) else {
+            return;
+        };
+        let [.., w] = first;
+        let at = point(&first);
+        let one = row.iter().all(|h| {
+            point(h)
+                .iter()
+                .zip(at)
+                .all(|(x, to)| (x - to).abs() <= POINT_ROW * (1.0 + to.abs()))
+        });
+        if !one || (last - w).abs() > MEET_ROUNDING * w {
+            return;
+        }
+        let p = Point3::from_array(at) - Point3::ORIGIN;
+        for h in row.iter_mut() {
+            let [.., own] = *h;
+            *h = if (own - w).abs() <= MEET_ROUNDING * w {
+                first
+            } else {
+                hom(p, own)
+            };
+        }
+    }
 }
 
 /// Whether the control points `beside` the section `q`, read over `t`, are as many as its own:
@@ -5092,13 +5148,18 @@ const SHORT_SPAN: f64 = 6.055_454_452_393_343e-6;
 /// `tolerance` can still be taken for it; and the first test is still the parameters', so on
 /// uneven or shifted knots which stations reach the second differs from curve to curve.
 fn one_station(spine: &Spine, a: f64, b: f64, tolerance: f64) -> bool {
+    one_station_by(spine, None, a, b, tolerance)
+}
+
+/// [`one_station`] by the spine's `scales` where the caller has read them: each is a walk of its
+/// control polygon ([`Spine::scales`]).
+fn one_station_by(spine: &Spine, scales: Option<Scales>, a: f64, b: f64, tolerance: f64) -> bool {
     let apart = || (spine.point(a) - spine.point(b)).length();
-    let short = (b - a).abs() <= SHORT_SPAN * (spine.unit() + b.abs().max(a.abs()));
+    let unit = || scales.map_or_else(|| spine.unit(), |s| s.unit);
+    let run = || scales.map_or_else(|| spine.even_end_run(), |s| s.even_end_run);
+    let short = || (b - a).abs() <= SHORT_SPAN * (unit() + b.abs().max(a.abs()));
     a == b
-        || short
-            && spine
-                .even_end_run()
-                .is_none_or(|l| apart() <= 2.0 * SHORT_SPAN * l)
+        || short() && run().is_none_or(|l| apart() <= 2.0 * SHORT_SPAN * l)
         || apart() <= tolerance
 }
 
@@ -5871,14 +5932,14 @@ fn divide(
 /// either end ([`one_station`]).
 fn crease_station(
     blend: &Blend,
-    (lo, hi): (&Knot, &Knot),
+    (lo, hi): ((f64, [f64; 4]), (f64, [f64; 4])),
     (i, k): (usize, f64),
-    tolerance: f64,
+    (tolerance, scales): (f64, Option<Scales>),
     how: How,
 ) -> Option<f64> {
     let off = |x: [f64; 4]| x.get(i).map(|x| x - k);
-    let (mut a, mut b) = ((lo.t, off(lo.x)?), (hi.t, off(hi.x)?));
-    let mut nearest = (f64::INFINITY, lo.t);
+    let (mut a, mut b) = ((lo.0, off(lo.1)?), (hi.0, off(hi.1)?));
+    let mut nearest = (f64::INFINITY, lo.0);
     let mut halved = true;
     for _ in 0..60 {
         let width = b.0 - a.0;
@@ -5906,8 +5967,8 @@ fn crease_station(
         halved = b.0 - a.0 <= 0.5 * width;
     }
     let (dist, t) = nearest;
-    let apart = |end: f64| !one_station(blend.spine(), t, end, tolerance);
-    (dist <= station::on_knot(k) && apart(lo.t) && apart(hi.t)).then_some(t)
+    let apart = |end: f64| !one_station_by(blend.spine(), scales, t, end, tolerance);
+    (dist <= station::on_knot(k) && apart(lo.0) && apart(hi.0)).then_some(t)
 }
 
 /// The span end a span is cut at: where a foot stands on a crease of its wall it passes
@@ -5924,10 +5985,16 @@ fn crease_cut(
 ) -> Option<Knot> {
     let (lo, hi) = (&span.lo, &span.hi);
     while let Some(line) = breaks::crease_passed(blend, lo.x, hi.x, jumped) {
-        let t = crease_station(blend, (lo, hi), line, tolerance, how)?;
+        let t = crease_station(
+            blend,
+            ((lo.t, lo.x), (hi.t, hi.x)),
+            line,
+            (tolerance, None),
+            how,
+        )?;
         if [lo.t, hi.t]
             .into_iter()
-            .any(|end| jumps_beside(blend, (t, end), line, tolerance, how))
+            .any(|end| jumps_beside(blend, (t, end), line, (tolerance, None), how))
         {
             jumped.push(line);
             continue;
@@ -5949,12 +6016,13 @@ fn jumps_beside(
     blend: &Blend,
     (t, end): (f64, f64),
     (i, k): (usize, f64),
-    tolerance: f64,
+    (tolerance, scales): (f64, Option<Scales>),
     how: How,
 ) -> bool {
     let run = end - t;
+    let unit = scales.map_or_else(|| blend.spine().unit(), |s| s.unit);
     let chord = (blend.spine().point(end) - blend.spine().point(t)).length();
-    let part = (tolerance / chord).max(SHORT_SPAN * (blend.spine().unit() + t.abs()) / run.abs());
+    let part = (tolerance / chord).max(SHORT_SPAN * (unit + t.abs()) / run.abs());
     let step = run * part.min(1.0);
     let off = |t: f64| {
         let x = feet_x(&station_as(blend, t, how).ok()?);

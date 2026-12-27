@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point top_at_node
   note The block's top through the node: the side's face holds two of its four arms.
@@ -9,7 +9,7 @@ point top_at_node
   param op intersect
   param top 0.0
   param x0 -0.4
-  pin {"area":5.410787264044565,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":0.6368715466896268}
+  pin {"area":5.410787264044564,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":0.6368715466896268}
   expect match
 
 point top_at_node_nurbs
@@ -30,7 +30,7 @@ point corner_at_node
   param op subtract
   param top 0.0
   param x0 0.0
-  pin {"area":0.24113840576635476,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":0.0015642266551866661}
+  pin {"area":0.24113840576635473,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":0.0015642266551866661}
   expect match
 
 point corner_at_node_nurbs

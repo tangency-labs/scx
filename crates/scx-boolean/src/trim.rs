@@ -29,9 +29,11 @@
 //!
 //! The target is operand 0 of the result's lineage, the tool operand 1. Both are read only.
 
+use core::ops::ControlFlow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::{BodyqError, BodyqUnsupported, pick_at};
+use scx_algo::box_tree::BoxTree;
+use scx_bodyq::{BodyqError, BodyqUnsupported, Picked, pick_at};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, EdgeId, Entity, EntityKind, FaceId, FaceSide, Operand, Origin, RegionId, ShellRecord,
@@ -41,8 +43,8 @@ use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
 use scx_num::union_find;
-use scx_num::units::{Length, coincident};
-use scx_num::vector3d::Point3;
+use scx_num::units::{Accuracy, Length, coincident};
+use scx_num::vector3d::{Point3, Vec3};
 
 use crate::boolean::{NoItems, same_document};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
@@ -425,7 +427,8 @@ fn regions_of(
 
 /// The regions (by number) the points in `keep` pick: each point the region of the face nearest
 /// it, as the face is trimmed; a point as near a second region as its own, within coincidence,
-/// is [`TrimRefusal::AmbiguousPick`]. An aperture that reaches every face from each point.
+/// is [`TrimRefusal::AmbiguousPick`]. Only faces near enough to decide a point are measured
+/// ([`near_faces`]).
 pub(crate) fn picked_regions(
     body: &Brep,
     region: &BTreeMap<FaceId, usize>,
@@ -434,19 +437,23 @@ pub(crate) fn picked_regions(
     cx: &Cx<'_>,
 ) -> Result<BTreeSet<usize>, BooleanError> {
     let bounds = body.bounding_box().ok_or_else(defect)?;
-    let reach = keep
+    cx.stop.check()?;
+    budget.charge(body.vertices().len().div_ceil(BOXES_PER_UNIT) as u64)?;
+    let worst = worst_accuracy(body);
+    let corners: Vec<Point3> = body.vertices().map(scx_brep::Vertex::point).collect();
+    let boxes: Option<Vec<Extent3d>> = corners.iter().map(|&c| Extent3d::from_point(c)).collect();
+    let tree = BoxTree::new(&boxes.ok_or_else(defect)?);
+    cx.stop.check()?;
+    let picked = keep
         .iter()
-        .map(|&p| bounds.max_distance_to_point(p))
-        .fold(0.0_f64, f64::max);
-    let picked = pick_at(
-        body,
-        keep,
-        EntityKind::Face,
-        Length::from_mm(reach),
-        budget,
-        cx.stop,
-    )
-    .map_err(query)?;
+        .map(|&p| {
+            let vertex = nearest(&tree, &corners, p, || {
+                cx.stop.check()?;
+                Ok(budget.charge(1)?)
+            })?;
+            near_faces(body, bounds, vertex, worst, p, budget, cx)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let res = cx.doc.resolution();
     let mut kept: BTreeSet<usize> = BTreeSet::new();
     for (i, row) in picked.iter().enumerate() {
@@ -482,6 +489,112 @@ pub(crate) fn picked_regions(
         kept.insert(r);
     }
     Ok(kept)
+}
+
+/// The greatest accuracy recorded on `body`'s faces, edges and vertices: no two of its faces
+/// are coincident farther apart than this or the resolution.
+fn worst_accuracy(body: &Brep) -> Accuracy {
+    let faces = body.faces().filter_map(scx_brep::Face::accuracy);
+    let edges = body.edges().filter_map(|e| e.accuracy().map(|r| r.acc));
+    let vertices = body.vertices().filter_map(|v| v.accuracy().map(|r| r.acc));
+    faces
+        .chain(edges)
+        .chain(vertices)
+        .fold(Accuracy::ZERO, |a, b| if b > a { b } else { a })
+}
+
+/// Vertices put in the tree, or boxes of it looked at, for one unit of work
+/// ([`picked_regions`], [`nearest`]).
+const BOXES_PER_UNIT: usize = 64;
+
+/// How far the nearest of `points` is from `p`, infinite where there is none; `tree` is over
+/// their boxes. `group` is called before each [`BOXES_PER_UNIT`] boxes looked at, to charge
+/// them and to ask the stop; its error ends the walk. Points all as far from `p` can make
+/// the walk long.
+///
+/// To the bit what a loop over the points gives: a box's gap is summed as the distance is, and
+/// is no more than that of any point in it, so only what can't be nearer is passed over.
+fn nearest(
+    tree: &BoxTree<Extent3d>,
+    points: &[Point3],
+    p: Point3,
+    mut group: impl FnMut() -> Result<(), BooleanError>,
+) -> Result<f64, BooleanError> {
+    let gap = |b: &Extent3d| b.min_distance_to_point(p);
+    // the least distance so far, and the boxes looked at
+    let mut found = (f64::INFINITY, 0_usize);
+    let walked = tree.visit_pruned(
+        &mut found,
+        |l, r| gap(r) < gap(l),
+        |(best, looked), b| {
+            if looked.is_multiple_of(BOXES_PER_UNIT)
+                && let Err(e) = group()
+            {
+                return ControlFlow::Break(e);
+            }
+            *looked += 1;
+            ControlFlow::Continue(gap(b) < *best)
+        },
+        |(best, _), i| {
+            if let Some(q) = points.get(i) {
+                *best = best.min(q.distance(p));
+            }
+            ControlFlow::Continue(())
+        },
+    );
+    match walked {
+        ControlFlow::Break(e) => Err(e),
+        ControlFlow::Continue(()) => Ok(found.0),
+    }
+}
+
+/// The faces of `body` that decide which region `p` picks, nearest first: every face as near as
+/// the nearest and the coincidence of any two faces (`worst`, or the resolution) together.
+///
+/// The nearest vertex, `vertex` away, says how far to look: a face is measured to its rim's
+/// vertices too, so the nearest face is no farther. That is only where to look. What settles
+/// the point is the faces found. A face left out has its box, or its distance, past the reach,
+/// and its box holds every point it is measured to, its rim's records included. So where the
+/// gap from the nearest found to the reach, taken as the ambiguity test takes it, is more than
+/// any coincidence, no face left out is nearer or as near.
+///
+/// Otherwise every face is measured: at once on a body with no vertex, and for a point so far
+/// off that a distance's rounding is no longer small beside the coincidence (64 epsilons of the
+/// largest number, so about 704 km at the default resolution), where the reach rounds away and an exact tie would look settled; and
+/// after the near ones where the nearest vertex is on no face (a wire's), or where the foot a
+/// face is measured to is not its nearest point (a net's, or a torus's from inside its hole).
+fn near_faces(
+    body: &Brep,
+    bounds: Extent3d,
+    vertex: f64,
+    worst: Accuracy,
+    p: Point3,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<Picked>, BooleanError> {
+    let mut within = |reach: f64| -> Result<Vec<Picked>, BooleanError> {
+        let reach = Length::from_mm(reach);
+        let rows = pick_at(body, &[p], EntityKind::Face, reach, budget, cx.stop).map_err(query)?;
+        rows.into_iter().next().ok_or_else(defect)
+    };
+    let every = bounds.max_distance_to_point(p);
+    let coin = coincident(cx.doc.resolution(), worst, Accuracy::ZERO).mm();
+    // What a foot and its distance can be off by, with room: some units in the last place of
+    // the largest number they are made of.
+    let largest = every.max(p.x.abs()).max(p.y.abs()).max(p.z.abs());
+    let rounding = 64.0 * f64::EPSILON * largest;
+    // Twice the coincidence, the second for the rounding.
+    let apart = 2.0 * coin;
+    let reach = vertex + 2.0 * apart;
+    if rounding <= coin && reach < every {
+        let row = within(reach)?;
+        // the least a face left out can measure, by the norm it would be measured with
+        let least = reach.min(Vec3::new(reach, 0.0, 0.0).length());
+        if row.first().is_some_and(|f| least - f.distance >= apart) {
+            return Ok(row);
+        }
+    }
+    within(every)
 }
 
 /// A body query's error as the trim's.
@@ -704,30 +817,36 @@ pub(crate) fn without(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 mod pick_tests {
-    use std::collections::BTreeMap;
+    use core::f64::consts::TAU;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
+    use scx_algo::box_tree::BoxTree;
+    use scx_bodyq::pick_at;
     use scx_brep::op::PlainCx;
-    use scx_brep::{Brep, Document};
-    use scx_num::budget::Budget;
+    use scx_brep::{Brep, Document, Entity, EntityKind, FaceId};
+    use scx_num::budget::{Budget, Stop};
     use scx_num::cert::{Basis, Recorded};
+    use scx_num::extent3d::Extent3d;
+    use scx_num::fmath::{cos, sin};
     use scx_num::frame::Frame;
-    use scx_num::units::{Accuracy, Length};
+    use scx_num::hash::Rng;
+    use scx_num::units::{Accuracy, Length, coincident};
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made::block;
 
-    use super::picked_regions;
+    use super::{BooleanError, TrimRefusal, nearest, picked_regions, refused};
+    use crate::geom::accuracy_near;
 
-    /// Research 98 (PF2329 S3, the trim's pick): a point is as near a second region as its
-    /// own within the faces' own accuracies, and a rim record only where the point's feet
-    /// are. The unit block's top (region 0, the rest region 1), its far edge on y = 1
-    /// recorded 1e-3: a point on the top 5e-4 from its edge on y = 0 picks the top (the whole
-    /// rim's record made it ambiguous); one 5e-4 from the recorded edge is ambiguous.
-    #[test]
-    fn a_pick_reads_rim_records_only_where_its_feet_are() {
-        let doc = Document::default();
+    /// The unit block with its top's far edge, on y = 1, recorded 1e-3, and the top.
+    fn recorded_block(doc: Document) -> (Brep, FaceId) {
         let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
         let made = block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap();
         let top = made.faces.top;
@@ -748,7 +867,186 @@ mod pick_tests {
             acc: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
             basis: Basis::Measured,
         }));
-        let body: Brep = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        (d.finish(&doc).map_err(|u| u.cause).unwrap().0, top)
+    }
+
+    /// Measuring the near faces alone picks as measuring every face does: over a lattice of
+    /// points in, on and round the block (its corners, edges and middle, and points beside the
+    /// recorded edge), each face a region of its own, the same region or the same refusal.
+    #[test]
+    fn near_faces_pick_as_all_faces_do() {
+        let doc = Document::default();
+        let (body, _) = recorded_block(doc);
+        let region: BTreeMap<_, _> = body.faces().map(scx_brep::Face::id).zip(0..).collect();
+        let mut plain = PlainCx::new();
+        let cx = plain.cx(&doc);
+        let at = [
+            -40.0,
+            -0.3,
+            0.0,
+            5e-4,
+            0.2,
+            0.5,
+            0.9,
+            1.0 - 5e-4,
+            1.0,
+            1.0 + 2e-3,
+            7.0,
+        ];
+        let (mut sure, mut unsure) = (0, 0);
+        let mut work = (0, 0);
+        for x in at {
+            for y in at {
+                for z in at {
+                    let p = Point3::new(x, y, z);
+                    let mut near = Budget::unlimited();
+                    let got = picked_regions(&body, &region, &[p], &mut near, &cx);
+                    let mut every = Budget::unlimited();
+                    let far = Length::from_mm(200.0);
+                    let row = pick_at(&body, &[p], EntityKind::Face, far, &mut every, cx.stop)
+                        .unwrap()
+                        .remove(0);
+                    assert_eq!(row.len(), 6);
+                    let face_at = |k: usize| match row[k].entity {
+                        Entity::Face(f) => f,
+                        e => panic!("{e:?} is no face"),
+                    };
+                    let accuracy = |k: usize| {
+                        let face = body.face(face_at(k)).unwrap();
+                        let foot = Extent3d::from_point(row[k].at).unwrap();
+                        accuracy_near(face, &foot).unwrap_or_default()
+                    };
+                    let coin = coincident(doc.resolution(), accuracy(0), accuracy(1)).mm();
+                    if row[1].distance - row[0].distance <= coin {
+                        assert_eq!(got, Err(refused(TrimRefusal::AmbiguousPick(0))), "{p:?}");
+                        unsure += 1;
+                    } else {
+                        let nearest = face_at(0);
+                        assert_eq!(got.unwrap(), BTreeSet::from([region[&nearest]]), "{p:?}");
+                        sure += 1;
+                    }
+                    // a unit each for the vertices' tree and the walk of it
+                    assert!(near.used() <= every.used() + 2, "{p:?}");
+                    work = (work.0 + near.used(), work.1 + every.used());
+                }
+            }
+        }
+        assert!(sure > 100 && unsure > 100, "{sure} sure, {unsure} not");
+        assert!(work.0 < work.1, "{work:?}");
+    }
+
+    /// The nearest point through the tree is the nearest of them all, to the bit.
+    #[test]
+    fn the_nearest_vertex_is_the_nearest_of_all() {
+        let mut draw = Rng::new(11);
+        let mut point = |size: f64| {
+            let mut one = || size * draw.next_signed_unit();
+            Point3::new(one(), one(), one())
+        };
+        for n in [0, 1, 7, 300] {
+            let points: Vec<Point3> = (0..n).map(|_| point(10.0)).collect();
+            let boxes: Vec<_> = points
+                .iter()
+                .map(|&q| Extent3d::from_point(q).unwrap())
+                .collect();
+            let tree = BoxTree::new(&boxes);
+            for _ in 0..50 {
+                let p = point(20.0);
+                let all = points.iter().map(|q| q.distance(p));
+                let want = all.fold(f64::INFINITY, f64::min);
+                let got = nearest(&tree, &points, p, || Ok(())).unwrap();
+                assert_eq!(got.to_bits(), want.to_bits(), "{n} points, {p:?}");
+            }
+        }
+    }
+
+    /// The walk is charged and asks the stop as it goes: from the middle of a ring of points
+    /// all as far off, none can be passed over. It ends at the group the budget or the stop
+    /// ends at, not after the ring.
+    #[test]
+    fn a_walk_over_equally_far_points_ends_when_told() {
+        let ring: Vec<Point3> = (0..2000)
+            .map(|i| {
+                let t = TAU * f64::from(i) / 2000.0;
+                Point3::new(5.0 * cos(t), 5.0 * sin(t), 0.0)
+            })
+            .collect();
+        let boxes: Vec<_> = ring
+            .iter()
+            .map(|&q| Extent3d::from_point(q).unwrap())
+            .collect();
+        let tree = BoxTree::new(&boxes);
+        let middle = Point3::new(0.0, 0.0, 0.0);
+        let walk = |budget: &mut Budget, stop: &Stop, stops_at: u64| {
+            let mut groups = 0;
+            let got = nearest(&tree, &ring, middle, || {
+                groups += 1;
+                if groups == stops_at {
+                    stop.set();
+                }
+                stop.check()?;
+                Ok(budget.charge(1)?)
+            });
+            (got, groups)
+        };
+        let mut all = Budget::unlimited();
+        let (got, groups) = walk(&mut all, &Stop::new(), u64::MAX);
+        assert!((got.unwrap() - 5.0).abs() < 1e-12);
+        assert_eq!(groups, all.used());
+        assert!(groups > 2000 / 64, "{groups}");
+        let got = walk(&mut Budget::new(3), &Stop::new(), u64::MAX);
+        assert_eq!(got, (Err(BooleanError::Exhausted { limit: 3 }), 4));
+        let got = walk(&mut Budget::unlimited(), &Stop::new(), 5);
+        assert_eq!(got, (Err(BooleanError::Cancelled), 5));
+    }
+
+    /// A second region past the nearest vertex, but within the coincidence recorded there, still
+    /// makes the pick ambiguous: a plate 5e-4 thick, its floor a region of its own, and a point
+    /// off the top's corner. The corner is the nearest vertex, at 0.75^0.5; the floor's own is
+    /// 2.9e-4 farther. With the top's corner recorded 1e-3 the two are as near; without, not.
+    #[test]
+    fn a_region_within_the_nearest_vertexs_record_is_as_near() {
+        let doc = Document::default();
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let size = [1.0, 1.0, 5e-4].map(Length::from_mm);
+        let made = block(&frame, size, &doc).unwrap();
+        let floor = made.faces.bottom;
+        let region: BTreeMap<_, _> = made
+            .body
+            .faces()
+            .map(|f| (f.id(), usize::from(f.id() == floor)))
+            .collect();
+        let corner = Point3::new(0.0, 0.0, 5e-4);
+        let p = Point3::new(-0.5, -0.5, 0.5 + 5e-4);
+        let at = made
+            .body
+            .vertices()
+            .find(|v| v.point().distance(corner) < 1e-9)
+            .unwrap()
+            .id();
+        let mut d = made.body.edit();
+        d.vertex_mut(at).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        let wide = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let mut plain = PlainCx::new();
+        let cx = plain.cx(&doc);
+        let pick = |body: &Brep| picked_regions(body, &region, &[p], &mut Budget::unlimited(), &cx);
+        assert_eq!(pick(&made.body).unwrap(), BTreeSet::from([0]));
+        let got = pick(&wide);
+        assert!(got.is_err(), "{got:?}");
+    }
+
+    /// Research 98 (PF2329 S3, the trim's pick): a point is as near a second region as its
+    /// own within the faces' own accuracies, and a rim record only where the point's feet
+    /// are. The unit block's top (region 0, the rest region 1), its far edge on y = 1
+    /// recorded 1e-3: a point on the top 5e-4 from its edge on y = 0 picks the top (the whole
+    /// rim's record made it ambiguous); one 5e-4 from the recorded edge is ambiguous.
+    #[test]
+    fn a_pick_reads_rim_records_only_where_its_feet_are() {
+        let doc = Document::default();
+        let (body, top) = recorded_block(doc);
         let region: BTreeMap<_, _> = body
             .faces()
             .map(|f| (f.id(), usize::from(f.id() != top)))

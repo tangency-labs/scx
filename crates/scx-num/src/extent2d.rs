@@ -749,6 +749,7 @@ impl Extent2d {
 
     /// `p` with each coordinate clamped to its interval (`ClampPoint2d`).
     #[must_use]
+    #[inline]
     pub fn clamp_point(&self, p: Point2) -> Point2 {
         let mut r = p;
         if p.x < self.min.x {

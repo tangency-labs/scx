@@ -21,7 +21,7 @@
 //! as the pin's B-spline does, and the operation owes [`Owed::FitNetRead`] (the proof that the
 //! result's faces on such a net lie within the resolution of the definition the caller made).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done};
@@ -44,9 +44,10 @@ pub struct Pick {
 pub struct Read {
     /// The body read, every id kept.
     pub body: Brep,
-    /// Each face read whose net is its definition's closed form, with its own surface.
-    back: Vec<(FaceId, Surface)>,
-    /// The faces read on fitted nets.
+    /// Each face read, with its own surface.
+    pub own: BTreeMap<FaceId, Surface>,
+    /// The faces read on fitted nets, which keep them; the others' nets are their definitions'
+    /// closed forms, and they are put back on their own surfaces.
     fitted: BTreeSet<FaceId>,
     /// The read's changes: surfaces replaced, every id kept.
     changes: Changes,
@@ -102,15 +103,14 @@ pub fn read(
         return Ok(None);
     }
     let mut draft = body.edit();
-    let mut back = Vec::new();
+    let mut own = BTreeMap::new();
     let mut fit = BTreeSet::new();
     for (f, net, is_fit) in nets {
-        let own = draft.edit_face(f, |r| std::mem::replace(&mut r.surface, net));
-        let Some(own) = own else { return Ok(None) };
+        let was = draft.edit_face(f, |r| std::mem::replace(&mut r.surface, net));
+        let Some(was) = was else { return Ok(None) };
+        own.insert(f, was);
         if is_fit {
             fit.insert(f);
-        } else {
-            back.push((f, own));
         }
     }
     let (read, changes) = draft.finish(cx.doc).map_err(|un| un.cause)?;
@@ -121,13 +121,24 @@ pub fn read(
     }
     Ok(Some(Read {
         body: read,
-        back,
+        own,
         fitted: fit,
         changes,
     }))
 }
 
 impl Read {
+    /// [`Read::body`] itself, for an edit that works on the nets and puts none back:
+    /// [`Owed::FitNetRead`] is recorded for each face on a fitted one.
+    #[must_use]
+    pub fn kept(self, cx: &mut Cx<'_>) -> Brep {
+        // sampled: as in [`Read::back`] (Owed::FitNetRead).
+        for &f in &self.fitted {
+            cx.scratch.owe(Owed::FitNetRead, Some(Entity::Face(f)));
+        }
+        self.body
+    }
+
     /// `done`, the edit of [`Read::body`], with the faces not `asked` put back on their own
     /// surfaces where their nets were closed forms, and [`Owed::FitNetRead`] recorded where a
     /// fitted net stays. Every id of `done` stands; some surfaces change.
@@ -144,9 +155,9 @@ impl Read {
         let mark = cx.scratch.owed_mark();
         let faces = &done.changes.faces;
         let mut draft = done.body.edit();
-        for (f, own) in self.back {
+        for (f, own) in self.own {
             let gone = faces.split_of(f).is_some() || faces.removed.binary_search(&f).is_ok();
-            if !gone && !asked(f) {
+            if !gone && !asked(f) && !self.fitted.contains(&f) {
                 draft.edit_face(f, |r| r.surface = own);
             }
         }

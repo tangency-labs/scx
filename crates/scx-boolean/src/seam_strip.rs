@@ -954,14 +954,7 @@ impl Wall<'_> {
     /// in angle is the nearer, so each point in the ball is joined there to one on the point's own
     /// meridian, and the ball cuts a line in one stretch and a circle in one arc.
     const fn one_part(&self) -> bool {
-        matches!(
-            self.surface,
-            Surface::Plane(_)
-                | Surface::Cylinder(_)
-                | Surface::Cone(_)
-                | Surface::Sphere(_)
-                | Surface::Torus(_)
-        )
+        self.surface.is_analytic()
     }
 
     /// Whether the part of the surface the section runs on over `t` is told from any other: there is

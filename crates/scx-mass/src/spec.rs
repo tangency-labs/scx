@@ -52,6 +52,8 @@ pub struct Estimate {
     pub edges: f64,
     /// As [`Mass::gaps_proved`]; true for a length.
     pub gaps_proved: bool,
+    /// As [`Mass::rounding_estimated`]; false for an area or a length.
+    pub rounding_estimated: bool,
     /// As [`Mass::area_owed`]; `None` for a volume or a length.
     pub area_owed: Option<Owed>,
     /// [`Owed::ScxRetry`] where scx's own integration retry made part of the value (PF1222:
@@ -88,7 +90,8 @@ pub struct MassSpec {
     /// The density, uniform: finite and above zero, 1 unless given.
     pub density: f64,
     /// Where the moments are taken about; the body box's middle, rounded to a grid, when
-    /// `None`.
+    /// `None`. A point outside the box costs accuracy ([`mass`](crate::mass)) and some work, which
+    /// is charged.
     pub about: Option<Point3>,
 }
 
@@ -158,6 +161,17 @@ pub struct Mass {
     /// search bounded: the error then counts the widest gap recorded or seen, and is no bound for
     /// one wider in between. True for a body with no recorded gap.
     pub gaps_proved: bool,
+    /// Whether [`Mass::error`] is no bound of the volume and its moments, for a reason of its own
+    /// beside `gaps_proved` and `owed` (row PF10375). Two faces that meet along an edge are each
+    /// stored to the rounding of their coordinates and may stand off each other by that. What
+    /// passes there is about the rounding times the edges' length times the farthest a point of
+    /// the body lies from [`Mass::about`]. The error leaves the body's own size out of that
+    /// distance; no body measured missed by it (88 `PF10174`), which is no proof. For a point
+    /// outside the body's box it holds the rest, by an estimate: the edges are read at samples.
+    /// True for a body with a face on its volume that has an edge; false for one with none, and
+    /// for a mesh. Where a decision needs the volume contained, take
+    /// [`enclose_volume`](crate::enclose_volume) or [`volume_sign`](crate::volume_sign).
+    pub rounding_estimated: bool,
     /// [`Owed::StripArea`] where the area's error (and `area_first`'s) is an estimate and no bound though
     /// every gap may be proved: a face is closed onto an edge that stands off its trim, and its
     /// surface is not proved to turn little enough in the gap. One that folds back over in it has
@@ -180,13 +194,15 @@ pub struct Mass {
     /// `Removed::bound` over `Brep::removed` (12-10 sub-resolution ruling (d), PF2791).
     /// Zero for a body nothing was left out of; a flat a round took whole
     /// (`Removal::Rounded`) adds nothing, its result being exact. It is separate from [`Mass::error`], the
-    /// integration's own error: the exact volume lies within `error.volume + removed` of
-    /// `volume`. It bounds the volume only; the moments are not widened.
+    /// integration's own error: as far as that holds the exact volume lies within
+    /// `error.volume + removed` of `volume`, and that is no proof while
+    /// [`Mass::rounding_estimated`] is set or [`Mass::gaps_proved`] is not. It is of the volume
+    /// only; the moments are not widened.
     /// Where [`Mass::removed_owed`] names a debt it is the sum of the figures there are, no
     /// bound on the volume.
     pub removed: f64,
-    /// Why [`Mass::removed`] is no bound, so that `volume` has no proved distance from the exact
-    /// body's; `None` where it is one. First a volume that is no part of it, the first the body
+    /// Why [`Mass::removed`] is no bound of what was left out; `None` where it is one (of what was
+    /// left out alone: [`Mass::error`] has its own reservations). First a volume that is no part of it, the first the body
     /// notes (`Brep::noted`): [`Owed::LensBound`] where an operation left out a lens no proved
     /// bound reads, or an edit moved a part of what stands at one that has a bound (PF6251,
     /// PF6834); [`Owed::FilmReadApart`] where it may have left out a film between two NURBS faces

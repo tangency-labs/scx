@@ -94,6 +94,7 @@ pub mod spine;
 mod station;
 #[cfg(test)]
 mod tests;
+mod walk;
 
 pub use section::{SectionCurve, SectionMemo};
 pub use spine::{JoinError, Piece, Spine};
@@ -337,6 +338,16 @@ impl Support {
         self
     }
 
+    /// The same support held on `surface`: its own, run on over a larger domain, so its rail and
+    /// all it is marked with stand as they are.
+    #[must_use]
+    pub fn on_surface(self, surface: Arc<Surface>) -> Self {
+        Self {
+            surface: corrected::Held::new(surface),
+            ..self
+        }
+    }
+
     /// Whether the surface is marked as a blend's own net ([`Support::of_blend_net`]).
     pub(crate) const fn is_blend_net(&self) -> bool {
         self.blend_net
@@ -532,6 +543,21 @@ pub enum Size {
     /// the section the offsets that would hold these feet can fold or change sign, so the
     /// feet are solved alone. Only a [`Section::Chord`] takes it.
     Chords([Length; 2]),
+    /// A chamfer's distance and angle, held at every station (row `PF9077`): the foot on support
+    /// `on` stands `distance` from the spine's point along its face's section, as a foot of
+    /// [`Size::Chords`] does, and the chord leaves it at `angle` (radians) to that section's
+    /// tangent there, from the side of the edge. The other foot is where the chord meets the
+    /// other support. Between planes of wedge `w` it stands `d sin a / sin(w + a)` from the edge.
+    /// The supports' sides are the wedge's: the angle opens towards them. Only a
+    /// [`Section::Chord`] takes it.
+    Angled {
+        /// The distance along support `on`.
+        distance: Length,
+        /// The chord's angle to that support's section at its foot, in `(0, pi)`.
+        angle: f64,
+        /// The support the distance is along and the angle is to: 0 or 1.
+        on: usize,
+    },
 }
 
 impl Size {
@@ -541,7 +567,7 @@ impl Size {
     #[must_use]
     pub fn length(&self) -> Length {
         match *self {
-            Self::Constant(l) | Self::ChordWidth(l) => l,
+            Self::Constant(l) | Self::ChordWidth(l) | Self::Angled { distance: l, .. } => l,
             Self::Offsets([a, b]) | Self::Setbacks([a, b]) | Self::Chords([a, b]) => {
                 if a.mm() >= b.mm() { a } else { b }
             }
@@ -562,10 +588,17 @@ impl Size {
     #[must_use]
     pub fn lengths(&self) -> [Length; 2] {
         match *self {
-            Self::Constant(l) | Self::ChordWidth(l) => [l, l],
+            Self::Constant(l) | Self::ChordWidth(l) | Self::Angled { distance: l, .. } => [l, l],
             Self::Offsets(o) | Self::Setbacks(o) | Self::Chords(o) => o,
             Self::Law(ref law) => [Length::from_mm(law.largest()); 2],
         }
+    }
+
+    /// Whether the size is a chamfer's held from the edge at every station: its two distances
+    /// ([`Size::Chords`]) or its distance and angle ([`Size::Angled`]).
+    #[must_use]
+    pub const fn from_edge(&self) -> bool {
+        matches!(self, Self::Chords(_) | Self::Angled { .. })
     }
 }
 
@@ -791,6 +824,11 @@ impl Blend {
                 return Err(BlendError::SizeNotPositive { size: l });
             }
         }
+        if let Size::Angled { angle, on, .. } = size
+            && !(angle > 0.0 && angle < core::f64::consts::PI && on < 2)
+        {
+            return Err(BlendError::AngleOutOfRange { angle, on });
+        }
         let larger_positive = size.length().mm() > 0.0;
         if signed && !larger_positive {
             return Err(BlendError::SizeNotPositive {
@@ -802,7 +840,7 @@ impl Blend {
         // chord alone (the pin builds the conic only where the wedge is the same all along)
         let takes = match size {
             Size::Offsets(_) => matches!(section, Section::Chord | Section::Conic(_)),
-            Size::Setbacks(_) | Size::Chords(_) => section == Section::Chord,
+            Size::Setbacks(_) | Size::Chords(_) | Size::Angled { .. } => section == Section::Chord,
             _ => true,
         };
         if !takes {
@@ -872,9 +910,13 @@ impl Blend {
     /// whole distances at every station (rulings D59 and D70), and one too large for its wedge
     /// is refused ([`Blend::chord_crosses`]), never narrowed. The caller reads the ends off
     /// the faces before it traces anything, never off a distance that did not fit.
+    ///
+    /// Only [`Size::Chords`] narrows. A distance and angle ([`Size::Angled`]) is held throughout,
+    /// and it and every other size name no end here, whatever `ends` says.
     #[must_use]
     pub const fn narrowing_to(mut self, ends: [bool; 2]) -> Self {
-        self.narrows = ends;
+        let narrows = matches!(self.size, Size::Chords(_));
+        self.narrows = [narrows && ends[0], narrows && ends[1]];
         self
     }
 
@@ -895,7 +937,7 @@ impl Blend {
     /// all along, so one reading holds over the edge. A blend of any other size is as it was.
     #[must_use]
     pub fn opening(mut self, t: f64, into: [Vec3; 2], normals: [Vec3; 2], over: [f64; 2]) -> Self {
-        if !matches!(self.size, Size::Chords(_)) {
+        if !self.size.from_edge() {
             return self;
         }
         let d = station::heading_at(&self, t);
@@ -933,17 +975,17 @@ impl Blend {
     /// the blend of the same edge it was made from. A support now on another face, with no lead over
     /// the edge's own, has its way unknown: that face's normal may be turned the other way.
     #[must_use]
-    pub fn narrowing_as(mut self, other: &Self) -> Self {
-        self.narrows = other.narrows;
-        self.opens = other.opens;
-        self.creases = other.creases;
-        let pairs = self.supports.iter().zip(&other.supports);
-        for (way, (s, o)) in self.opens.into.iter_mut().zip(pairs) {
+    pub fn narrowing_as(self, other: &Self) -> Self {
+        let mut out = self.narrowing_to(other.narrows);
+        out.opens = other.opens;
+        out.creases = other.creases;
+        let pairs = out.supports.iter().zip(&other.supports);
+        for (way, (s, o)) in out.opens.into.iter_mut().zip(pairs) {
             if s.leads().is_empty() && !core::ptr::eq(s.surface(), o.surface()) {
                 *way = None;
             }
         }
-        self
+        out
     }
 
     /// The step into the run from `t`, where an end this blend narrows into
@@ -983,7 +1025,8 @@ impl Blend {
     /// at `t`, its feet at `uv`; `None` for any other size, or where a section does not read.
     #[must_use]
     pub fn held_lengths_at(&self, t: f64, uv: [Point2; 2]) -> Option<[f64; 2]> {
-        matches!(self.size, Size::Chords(_))
+        self.size
+            .from_edge()
             .then(|| station::lengths_at(self, t, uv))
             .flatten()
     }
@@ -1096,7 +1139,7 @@ impl Blend {
     #[must_use]
     pub fn held_along(&self) -> bool {
         let plane = |s: &Surface| matches!(s, Surface::Plane(_));
-        matches!(self.size, Size::Chords(_))
+        self.size.from_edge()
             && self
                 .supports
                 .iter()
@@ -1337,6 +1380,13 @@ pub enum BlendError {
         /// The length given.
         size: Length,
     },
+    /// A [`Size::Angled`] whose angle is not between 0 and pi, or whose support is not 0 or 1.
+    AngleOutOfRange {
+        /// The angle given, radians.
+        angle: f64,
+        /// The support given.
+        on: usize,
+    },
     /// [`Size::Offsets`] was asked with a section other than [`Section::Chord`] or
     /// [`Section::Conic`], or [`Size::Setbacks`] with one other than [`Section::Chord`].
     OffsetsNeedChord {
@@ -1376,6 +1426,7 @@ impl BlendError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::SizeNotPositive { .. }
+            | Self::AngleOutOfRange { .. }
             | Self::OffsetsNeedChord { .. }
             | Self::BallsFold { .. }
             | Self::FoldUndecided { .. }
@@ -1389,6 +1440,7 @@ impl BlendError {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::SizeNotPositive { .. } => "blend_size_not_positive",
+            Self::AngleOutOfRange { .. } => "blend_angle_out_of_range",
             Self::OffsetsNeedChord { .. } => "blend_offsets_need_chord",
             Self::RollingBallLaw => "blend_rolling_ball_law",
             Self::BallsFold { .. } => "blend_balls_fold",
@@ -1406,6 +1458,13 @@ impl fmt::Display for BlendError {
                     f,
                     "the blend's size {} mm is not finite and above zero",
                     size.mm()
+                )
+            }
+            Self::AngleOutOfRange { angle, on } => {
+                write!(
+                    f,
+                    "a chamfer's angle of {angle} radians to support {on} is not between 0 and pi \
+                     on support 0 or 1"
                 )
             }
             Self::OffsetsNeedChord { section } => {

@@ -266,8 +266,8 @@ impl Search<'_> {
         let at_m = self.pc.point_over::<Ivl>(Ivl::from(m));
         let [d] = jet.d;
         let dt = bx - Ivl::from(m);
-        let ex = meet(jet.point.x, at_m.x + d.x * dt) - Ivl::from(self.p.x);
-        let ey = meet(jet.point.y, at_m.y + d.y * dt) - Ivl::from(self.p.y);
+        let ex = jet.point.x.narrowed(at_m.x + d.x * dt) - Ivl::from(self.p.x);
+        let ey = jet.point.y.narrowed(at_m.y + d.y * dt) - Ivl::from(self.p.y);
         let g = ex * d.x + ey * d.y;
         if g.lo > 0.0 || g.hi < 0.0 {
             return Ok(None);
@@ -343,12 +343,6 @@ impl Search<'_> {
         let curv = speed + e.dot(d2);
         (t, foot, e.dot(d1), if curv > 0.0 { curv } else { speed })
     }
-}
-
-/// The common part of two enclosures of one value; the first where they miss (a NaN).
-fn meet(a: Ivl, b: Ivl) -> Ivl {
-    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    if lo <= hi { Ivl::new(lo, hi) } else { a }
 }
 
 #[cfg(test)]

@@ -614,12 +614,6 @@ fn face_edges(f: Face<'_>) -> BTreeSet<EdgeId> {
     f.uses().map(|u| u.edge().id()).collect()
 }
 
-/// The faces of `e`'s fins, in radial order (a face twice for a seam).
-pub(crate) fn edge_faces(body: &Brep, e: EdgeId) -> Vec<FaceId> {
-    body.edge(e)
-        .map_or_else(Vec::new, |e| e.fins().map(|fin| fin.face).collect())
-}
-
 /// The recorded accuracy of `v`, mm (0 within the body's resolution).
 fn vertex_accuracy(body: &Brep, v: VertexId) -> f64 {
     body.vertex(v)
@@ -775,7 +769,7 @@ fn classify_planar(
         };
         let (x1, d1) = (&a.numerator, &a.denominator);
         let (x2, d2) = (&b.numerator, &b.denominator);
-        let sides = edge_faces(body, e);
+        let sides = body.edge_faces(e);
         let [g1, g2] = sides[..] else {
             unmeasured.insert(e);
             continue;
@@ -836,7 +830,7 @@ fn classify_planar(
     let mut losing = BTreeSet::new();
     for e in &report.events {
         if let EventKind::EdgeVanishes { edge } = e.kind {
-            losing.extend(edge_faces(body, edge));
+            losing.extend(body.edge_faces(edge));
         }
     }
     for &f in &losing {
@@ -1043,7 +1037,7 @@ fn weaker(a: Decision, b: Decision) -> Decision {
 fn neighbours(body: &Brep, f: Face<'_>) -> BTreeSet<FaceId> {
     face_edges(f)
         .into_iter()
-        .flat_map(|e| edge_faces(body, e))
+        .flat_map(|e| body.edge_faces(e))
         .filter(|&g| g != f.id())
         .collect()
 }
@@ -1067,7 +1061,7 @@ fn face_closures(
     };
     let faces: BTreeSet<FaceId> = (0..events.len())
         .filter_map(vanishing)
-        .flat_map(|e| edge_faces(body, e))
+        .flat_map(|e| body.edge_faces(e))
         .collect();
     let ends = |e: EdgeId| {
         body.edge(e)

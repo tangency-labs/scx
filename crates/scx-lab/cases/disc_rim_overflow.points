@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point unblended
   note The disc with its through bite, no round.
@@ -13,11 +13,11 @@ point unblended
   param overflow roll_past
   param r 22.0
   param turn2 0.0
-  pin {"area":21877.917897100004,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":154071.5071231332}
+  pin {"area":21877.917897100004,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":154071.50712313323}
   expect match
 
 point roll_past
-  note The design: the top rim rounded 22 over a wall of 20, rolling past the bottom rim (roll_past). The pin builds; scx refuses (blend_unrolled).
+  note The design: the top rim rounded 22 over a wall of 20, rolling past the bottom rim (roll_past): 126185.502083, the rounded disc less the bite by quadrature, which scx builds. The pin built it up to d917cbe37f and refuses it from 0b976da3bc (TooLarge; docs/12 rolled-past-round-refused-again).
   row PF5931
   mode sample
   param R 50.0
@@ -29,11 +29,11 @@ point roll_past
   param overflow roll_past
   param r 22.0
   param turn2 0.0
-  pin {"area":18669.657294253157,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":126185.50208300518}
-  expect match
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
 
 point keep_edges
-  note keep_edges, r 22: the ball tangent to the top and through the bottom rim (centre rho 50 - sqrt 480, z -2) turned whole, less the bite: 126673.163685949 (the disc by slices, the bite by its lens at each, Gauss in the arc's angle, converged to 5e-8; docs/12 open-arc-round-past-its-wall-status-1001). The pin builds its roll_past body, 126185.502083, here.
+  note keep_edges, r 22: the ball tangent to the top and through the bottom rim (centre rho 50 - sqrt 480, z -2) turned whole, less the bite: 126673.163685949 (the disc by slices, the bite by its lens at each, Gauss in the arc's angle, converged to 5e-8; docs/12 open-arc-round-past-its-wall-status-1001). The pin built its roll_past body, 126185.502083, here; it refuses from 0b976da3bc.
   mode sample
   param R 50.0
   param at -8.34
@@ -44,7 +44,7 @@ point keep_edges
   param overflow keep_edges
   param r 22.0
   param turn2 0.0
-  pin {"area":18669.657294253157,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":126185.50208300518}
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
   expect truth 126673.163685949 tol 0.000001 bug open-arc-round-past-its-wall-status-1001
 
 point plain_disc
@@ -63,7 +63,7 @@ point plain_disc
   expect match
 
 point keep_edges_30
-  note keep_edges with r 30: the ball's centre circle (rho 21.72) is inside its radius, a spindle torus; scx keeps the edge on the apple band. Truth: closed form (ext.rs overflowed_disc less the bite's lens), checked by tanh-sinh over the sections. The pin rolls past, 105557.409331. Prove leaves one face pair undecided (PF6173).
+  note keep_edges with r 30: the ball's centre circle (rho 21.72) is inside its radius, a spindle torus; scx keeps the edge on the apple band. Truth: closed form (ext.rs overflowed_disc less the bite's lens), checked by tanh-sinh over the sections. The pin rolled past, 105557.409331; it refuses from 0b976da3bc. Prove leaves one face pair undecided (PF6173).
   row PF6105
   mode sample
   param R 50.0
@@ -75,7 +75,7 @@ point keep_edges_30
   param overflow keep_edges
   param r 30.0
   param turn2 0.0
-  pin {"area":16877.481470715004,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":105557.40933118829}
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
   expect truth 114144.15209468 tol 0.000001 bug pin-keep-edges-spindle-rolls-past
 
 point small_round
@@ -90,11 +90,11 @@ point small_round
   param overflow roll_past
   param r 5.0
   param turn2 0.0
-  pin {"area":21225.45855309544,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":152528.81067111713}
+  pin {"area":21225.458553095435,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":152528.81067111716}
   expect match
 
 point keep_edges_spindle
-  note Brett's report 1777b642: R 42 kept, the ball's centre circle (rho 20.09) inside its radius 22, a spindle torus; scx keeps the edge on the apple band. Truth: closed form (ext.rs overflowed_disc less the bite's lens), checked by tanh-sinh over the sections. The pin rolls past, 85175.526787. Prove leaves one face pair undecided (PF6173).
+  note Brett's report 1777b642: R 42 kept, the ball's centre circle (rho 20.09) inside its radius 22, a spindle torus; scx keeps the edge on the apple band. Truth: closed form (ext.rs overflowed_disc less the bite's lens), checked by tanh-sinh over the sections. The pin rolled past, 85175.526787; it refuses from 0b976da3bc. Prove leaves one face pair undecided (PF6173).
   row PF6105
   mode sample
   param R 42.0
@@ -106,11 +106,11 @@ point keep_edges_spindle
   param overflow keep_edges
   param r 22.0
   param turn2 0.0
-  pin {"area":13516.763286860058,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":85175.52678706891}
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
   expect truth 85571.738506441 tol 0.000001 bug pin-keep-edges-spindle-rolls-past
 
 point keep_edges_horn
-  note The spindle's end, R = r + sqrt(r^2 - (r - h)^2) = 43.909: the centre circle's radius is the ball's, a horn torus; scx keeps the edge. Truth: closed form (ext.rs overflowed_disc less the bite's lens), checked by tanh-sinh over the sections. The pin rolls past, 94229.913794 (its outline takes no open arc).
+  note The spindle's end, R = r + sqrt(r^2 - (r - h)^2) = 43.909: the centre circle's radius is the ball's, a horn torus; scx keeps the edge. Truth: closed form (ext.rs overflowed_disc less the bite's lens), checked by tanh-sinh over the sections. The pin rolled past, 94229.913794; it refuses from 0b976da3bc.
   row PF6105
   mode sample
   param R 43.90890230020664
@@ -122,11 +122,11 @@ point keep_edges_horn
   param overflow keep_edges
   param r 22.0
   param turn2 0.0
-  pin {"area":14673.341902967397,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":94229.91379364005}
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
   expect truth 94647.942415501 tol 0.000001 bug open-arc-round-past-its-wall-status-1001
 
 point keep_edges_ring
-  note R 44, past the spindle: a ring torus, kept by scx before row PF6105 too. Truth: closed form (ext.rs overflowed_disc less the bite's lens), checked by tanh-sinh over the sections. The pin rolls past, 94673.469827 (its outline takes no open arc).
+  note R 44, past the spindle: a ring torus, kept by scx before row PF6105 too. Truth: closed form (ext.rs overflowed_disc less the bite's lens), checked by tanh-sinh over the sections. The pin rolled past, 94673.469827; it refuses from 0b976da3bc.
   row PF6105
   mode sample
   param R 44.0
@@ -138,11 +138,11 @@ point keep_edges_ring
   param overflow keep_edges
   param r 22.0
   param turn2 0.0
-  pin {"area":14729.679965944966,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":94673.46982663164}
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
   expect truth 95092.539681514 tol 0.000001 bug open-arc-round-past-its-wall-status-1001
 
 point rim_bite_passes_over
-  note Brett's report afaaeefa: round 26 under h 40 (no overflow); its top rail (radius 54) runs past the bite (reaching 60) while the side rail is cut by the bite's wall. Round and vertical bite commute: the rounded disc less the bite, 717962.854390550 mm3. scx builds it since PF6211 (round on the filled disc, bite cut again); the pin refuses TooLarge (docs/12 round-over-opening-refused).
+  note Brett's report afaaeefa: round 26 under h 40 (no overflow); its top rail (radius 54) runs past the bite (reaching 60) while the side rail is cut by the bite's wall. Round and vertical bite commute: the rounded disc less the bite, 717962.854390550 mm3. scx builds it since PF6211 (round on the filled disc, bite cut again); the pin from 0b976da3bc.
   row PF6211
   mode sample
   param R 80.0
@@ -154,11 +154,11 @@ point rim_bite_passes_over
   param overflow keep_edges
   param r 26.0
   param turn2 0.0
-  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
-  expect ahead
+  pin {"area":54095.254081974126,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":717962.8543905459}
+  expect match
 
 point rim_bite_passes_over_small
-  note The family at the defaults' size: R 50, h 20, bite 10, round 15 (between b and h), top rail at 35 inside the bite's reach (40). scx builds the rounded disc less the bite since PF6211; the pin refuses every round between b and h TooLarge (chamfers too), and builds r 19 under b 20.
+  note The family at the defaults' size: R 50, h 20, bite 10, round 15 (between b and h), top rail at 35 inside the bite's reach (40). scx builds the rounded disc less the bite since PF6211; 140745.014983 by quadrature. The pin builds it from 0b976da3bc.
   row PF6211
   mode sample
   param R 50.0
@@ -170,11 +170,11 @@ point rim_bite_passes_over_small
   param overflow keep_edges
   param r 15.0
   param turn2 0.0
-  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
-  expect ahead
+  pin {"area":19789.51687741634,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":140745.0149593339}
+  expect match
 
 point rim_bite_one_round_face
-  note Brett's report cd9616e5: a split in the torus left of the bite. The wall's seam parts the rim, and the round was two tori an ulp apart. One round face, 5 faces, 9 edges, 6 vertices (the case expects them), the rounded disc less the bite, 145444.300370 mm3 by quadrature. The pin refuses TooLarge.
+  note Brett's report cd9616e5: a split in the torus left of the bite. The wall's seam parts the rim, and the round was two tori an ulp apart. One round face, 5 faces, 9 edges, 6 vertices (the case expects them), the rounded disc less the bite, 145444.300370 mm3 by quadrature. The pin builds it from 0b976da3bc, in more faces.
   row PF7072
   mode sample
   param R 50.0
@@ -186,11 +186,11 @@ point rim_bite_one_round_face
   param overflow keep_edges
   param r 12.0
   param turn2 0.0
-  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
-  expect ahead
+  pin {"area":20239.004838068242,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":145444.30037000866}
+  expect match
 
 point rim_bite_one_chamfer_face
-  note The same rim chamfered 12: one cone face, 5 faces, 9 edges, 6 vertices, 134439.813150 mm3 by quadrature. The pin refuses TooLarge.
+  note The same rim chamfered 12: one cone face, 5 faces, 9 edges, 6 vertices, 134439.813150 mm3 by quadrature. The pin builds it from 0b976da3bc, in more faces.
   row PF7072
   mode sample
   param R 50.0
@@ -202,11 +202,11 @@ point rim_bite_one_chamfer_face
   param overflow keep_edges
   param r 12.0
   param turn2 0.0
-  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
-  expect ahead
+  pin {"area":19491.2357290443,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":134439.8131499392}
+  expect match
 
 point rim_bite_across_the_seam_chamfer
-  note rim_bite_across_the_seam chamfered 12: one cone face, 134439.813150 mm3 by quadrature. The pin refuses TooLarge.
+  note rim_bite_across_the_seam chamfered 12: one cone face, 134439.813150 mm3 by quadrature. The pin builds it from 0b976da3bc, in more faces.
   row PF7104
   mode sample
   param R 50.0
@@ -218,11 +218,11 @@ point rim_bite_across_the_seam_chamfer
   param overflow keep_edges
   param r 12.0
   param turn2 0.0
-  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
-  expect ahead
+  pin {"area":19491.235657952846,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":134439.8131499393}
+  expect match
 
 point two_bites_round
-  note Two bites, at -30 and 60 degrees, rounded 12: one round face over both, 7 faces, 15 edges, 10 vertices (the case expects them), 142996.877789 mm3 by quadrature. The pin refuses TooLarge.
+  note Two bites, at -30 and 60 degrees, rounded 12: one round face over both, 7 faces, 15 edges, 10 vertices (the case expects them), 142996.877789 mm3 by quadrature. The pin builds it from 0b976da3bc, in more faces.
   row PF7105
   mode sample
   param R 50.0
@@ -234,11 +234,11 @@ point two_bites_round
   param overflow keep_edges
   param r 12.0
   param turn2 90.0
-  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
-  expect ahead
+  pin {"area":20168.975836099107,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":142996.87778850182}
+  expect match
 
 point two_bites_chamfer
-  note The same two bites, the rim chamfered 12: one cone face, 132609.903358 mm3 by quadrature. The pin refuses TooLarge.
+  note The same two bites, the rim chamfered 12: one cone face, 132609.903358 mm3 by quadrature. The pin builds it from 0b976da3bc, in more faces.
   row PF7105
   mode sample
   param R 50.0
@@ -250,8 +250,8 @@ point two_bites_chamfer
   param overflow keep_edges
   param r 12.0
   param turn2 90.0
-  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
-  expect ahead
+  pin {"area":19387.07147445847,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":132609.90335776753}
+  expect match
 
 point overlapping_bites_passed_over
   note Two bites that overlap out past the rim, rounded wider than they are deep: the rounded disc less both, 142999.855109 mm3 by quadrature. scx capped the round square at each bite and left the ridge between them (143025.345764, 8 faces). The pin refuses.
@@ -286,7 +286,7 @@ point sliver_passed_over
   expect ahead
 
 point rim_bite_across_the_seam
-  note The bite at 180 degrees, across the disc from the wall's seam: the rim is one edge with the seam's end at its middle. One round face as at any other angle, 145444.300370 mm3 by quadrature. The pin refuses TooLarge.
+  note The bite at 180 degrees, across the disc from the wall's seam: the rim is one edge with the seam's end at its middle. One round face as at any other angle, 145444.300370 mm3 by quadrature. The pin builds it from 0b976da3bc, in more faces.
   row PF7104
   mode sample
   param R 50.0
@@ -298,8 +298,8 @@ point rim_bite_across_the_seam
   param overflow keep_edges
   param r 12.0
   param turn2 0.0
-  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
-  expect ahead
+  pin {"area":20239.00482796801,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":145444.30037000898}
+  expect match
 
 point sliver_between_bites
   note Brett's report 47f0895c: the bites' circles cross 0.21 inside the rim and leave a sliver of the disc, a second body. Both rims are rounded; the ball's rail lies off the sliver's top, which goes whole. 145436.638334 mm3 by quadrature: 145436.596217 and the sliver's 0.042117; the neck behind the bites stays sharp, as at turn2 22.9. The pin refuses.
@@ -334,7 +334,7 @@ point sliver_between_bites_small
   expect ahead
 
 point rim_bite_one_round_face_nurbs
-  note NURBS twin of rim_bite_one_round_face: scx refuses geom_run_out, as the lab blends a twin with geometry promotion disabled; with promotion on the nets are put on their planes and cylinders and the round is the analytic one (row PF7107, rim_across_seam). The pin refuses TooLarge.
+  note NURBS twin of rim_bite_one_round_face: scx refuses geom_run_out, as the lab blends a twin with geometry promotion disabled; with promotion on the nets are put on their planes and cylinders and the round is the analytic one (row PF7107, rim_across_seam). The pin refuses these faces still (TooLarge).
   row PF7107
   mode sample
   param R 50.0
@@ -349,10 +349,11 @@ point rim_bite_one_round_face_nurbs
   pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
   expect match
   twin scx PF7107 verdict right=analytic
-  equivalence required the images are the same faces, so the round is one solid: scx builds it from the analytic faces and refuses the images' (geom_run_out); the pin refuses both ways
+  twin pin round-over-opening-refused verdict right=analytic
+  equivalence required the images are the same faces, so the round is one solid: each kernel builds it from the analytic faces and refuses the images' (scx geom_run_out, the pin TooLarge)
 
 point rim_bite_one_chamfer_face_nurbs
-  note NURBS twin of rim_bite_one_chamfer_face: scx refuses geom_run_out, as the lab blends a twin with geometry promotion disabled; with promotion on the nets are put on their planes and cylinders and the chamfer is the analytic one (row PF7107, rim_across_seam). The pin refuses TooLarge.
+  note NURBS twin of rim_bite_one_chamfer_face: scx refuses geom_run_out, as the lab blends a twin with geometry promotion disabled; with promotion on the nets are put on their planes and cylinders and the chamfer is the analytic one (row PF7107, rim_across_seam). The pin refuses these faces still (TooLarge).
   row PF7107
   mode sample
   param R 50.0
@@ -367,7 +368,8 @@ point rim_bite_one_chamfer_face_nurbs
   pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
   expect match
   twin scx PF7107 verdict right=analytic
-  equivalence required the images are the same faces, so the chamfer is one solid: scx builds it from the analytic faces and refuses the images' (geom_run_out); the pin refuses both ways
+  twin pin round-over-opening-refused verdict right=analytic
+  equivalence required the images are the same faces, so the chamfer is one solid: each kernel builds it from the analytic faces and refuses the images' (scx geom_run_out, the pin TooLarge)
 
 point rim_bite_of_the_rounds_radius
   note A round of the bite's own radius, 2: its rail on the top touches the bite's circle in one point. 78213.511487502 mm3 by quadrature over the radius (blend tests round_over_opening.rs). scx refused it blend_trim: it read the touch 1e-3 mm to either side and the rail ran past itself.
@@ -382,7 +384,7 @@ point rim_bite_of_the_rounds_radius
   param overflow keep_edges
   param r 2.0
   param turn2 0.0
-  pin {"area":18589.405362736838,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":78213.51148750217}
+  pin {"area":18589.405362736474,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":78213.51148750217}
   expect match
 
 point round_a_hair_past_the_wall

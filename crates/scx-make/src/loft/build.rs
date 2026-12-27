@@ -542,7 +542,7 @@ fn uncapped_within(
     }
     let zone = cx.doc.resolution().zone().mm();
     let us = plan.cuts(&plan.plain.surface).us;
-    let found = crossing_alone(&plan.asked(&us), true, zone)?;
+    let found = crossing_alone(&plan.asked(&us), true, zone, budget, cx.stop)?;
     plan.neck(found, cx);
     let skin = &plan.plain.surface;
     made(&plan, cx).map_err(|e| named(e, skin, &us, zone))
@@ -556,6 +556,30 @@ fn loft_within(
     piecewise: bool,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
+) -> Result<Made<LoftFaces>, MakeError> {
+    let stop = cx.stop;
+    loft_searched(
+        sections,
+        how,
+        piecewise,
+        cx,
+        budget,
+        &mut |plan, zone, budget| plan.crossing(zone, budget, stop),
+    )
+}
+
+/// What reads a plan's skin for walls that cross: [`Plan::crossing`], or a test's.
+type Search<'a> = &'a mut dyn FnMut(&Plan, f64, &mut Budget) -> Result<Necks, LoftError>;
+
+/// [`loft_within`], its crossing walls looked for by `search`.
+#[allow(clippy::too_many_arguments)]
+fn loft_searched(
+    sections: &[Section],
+    how: &Loft,
+    piecewise: bool,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    search: Search<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
     let doc = cx.doc;
     let stop = cx.stop;
@@ -587,22 +611,26 @@ fn loft_within(
     lies_back(&plan, &how.folds, zone, budget, stop)?;
     // A loft asked for with its folds may cross itself where they are.
     let marked = how.folds.iter().any(|f| !f.is_empty());
-    let crossed = |plan: &Plan| {
+    let mut crossed = |plan: &Plan, budget: &mut Budget| {
         if marked {
             Ok(Necks::default())
         } else {
-            plan.crossing(zone, stop)
+            search(plan, zone, budget)
         }
     };
     // A refusal of crossing walls suggests an angle. The free skin is planned
     // again for it, so only a refused loft pays.
     let named = |e: LoftError, way: Way, budget: &mut Budget| -> MakeError {
-        apart::named(e, how, zone, stop, || {
+        apart::named(e, how, zone, budget, stop, |budget| {
             Plan::build(sections, how.ends, holds(way), *doc, budget, stop)
         })
         .into()
     };
-    let mut first = crossed(&plan);
+    // Only an answer about the loft waits for its body: a spent budget or a set stop is the end.
+    let mut first = match crossed(&plan, budget) {
+        Err(e) if apart::ends(e.kind()) => return Err(e.into()),
+        first => first,
+    };
     if let Ok(found) = &mut first {
         plan.neck(core::mem::take(found), cx);
     }
@@ -624,7 +652,7 @@ fn loft_within(
             let mut plan = planned(Way::Back, cx, budget)?;
             // Matched anew, its sections may lie back where the first plan's did not.
             lies_back(&plan, &how.folds, zone, budget, stop)?;
-            let found = crossed(&plan).map_err(|e| named(e, Way::Back, budget))?;
+            let found = crossed(&plan, budget).map_err(|e| named(e, Way::Back, budget))?;
             plan.neck(found, cx);
             let back = made(&plan, cx)?;
             // Owed::ScxRetry (PF1227, G10): scx's own retry, which the pin does not have (it
@@ -634,6 +662,7 @@ fn loft_within(
             cx.scratch.owe(Owed::ScxRetry, None);
             Ok(back)
         }
+        Err(e) if apart::ends(e.kind()) => Err(e),
         // Only now: a loft that is inside out may cross itself this way round and not the other.
         other => match first {
             Ok(_) => other,
@@ -694,7 +723,7 @@ fn loft_to_point_within(
     // PF1047).
     let mut plan = Plan::to_apex(sections, apex, start, *cx.doc, budget, cx.stop)?;
     plan.owe(cx);
-    let found = plan.crossing(cx.doc.resolution().zone().mm(), cx.stop)?;
+    let found = plan.crossing(cx.doc.resolution().zone().mm(), budget, cx.stop)?;
     plan.neck(found, cx);
     made(&plan, cx)
 }
@@ -711,12 +740,18 @@ impl Plan {
     }
 
     /// [`crossing`](super::crossing::crossing) of its skin.
-    pub(super) fn crossing(&self, zone: f64, stop: &Stop) -> Result<Necks, LoftError> {
+    pub(super) fn crossing(
+        &self,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Necks, LoftError> {
         let us = self.cuts(&self.plain.surface).us;
         let level = self.placed.first().map(|on| on.n);
         let last = self.placed.last().filter(|_| self.apex.is_none());
         let caps = [level, last.map(|on| on.n)];
-        super::crossing::crossing(&self.asked(&us), &self.curves, caps, level, zone, stop)
+        let walls = self.asked(&us);
+        super::crossing::crossing(&walls, &self.curves, caps, level, zone, budget, stop)
     }
 
     /// Takes what [`crossing`](Self::crossing) read of the necks: the places to end a lobe at, and
@@ -936,8 +971,8 @@ impl Plan {
         swell: Swell,
         zone: f64,
         stop: &Stop,
-    ) -> Result<(), MakeError> {
-        stop.check()?;
+    ) -> Result<(), LoftError> {
+        stop.check().map_err(LoftError::Stopped)?;
         let Left { skin, limited, off } = leave::left(
             &self.curves,
             &self.v,
@@ -1876,4 +1911,115 @@ fn held(
         })
         .collect::<Result<_, LoftError>>()?;
     Ok(Edge::Held(held))
+}
+
+/// A loft made the other way round only after an answer about it, never after the end of the work.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod either_way {
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::budget::{Exhausted, Stopped};
+    use scx_num::error::ErrorKind;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector2d::Point2;
+    use scx_planar::Segment;
+
+    use super::*;
+
+    /// Circles whose first step goes down where the loft goes up: inside out the first way.
+    fn dish() -> Vec<Section> {
+        [(0.0, 0.0, 1.0), (-1.0, 0.3, 3.0), (1.0, 0.9, 7.0)]
+            .map(|(z, x, r)| {
+                let on = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+                let circle = Segment::circle(Point2::new(x, 0.0), r, Sense::Forward);
+                Section::new(on, vec![circle])
+            })
+            .to_vec()
+    }
+
+    /// The loft through `sections` with `limit`, its walls looked for by `search`: what is said, and
+    /// the work charged.
+    fn asked(
+        sections: &[Section],
+        limit: u64,
+        stop: &Stop,
+        search: Search<'_>,
+    ) -> (Result<(), MakeError>, u64) {
+        let (doc, settings) = (Document::default(), Settings::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let mut budget = Budget::new(limit);
+        let how = Loft::new();
+        let made = loft_searched(sections, &how, false, &mut cx, &mut budget, search);
+        (made.map(drop), budget.used())
+    }
+
+    #[test]
+    fn a_budget_that_ends_in_the_first_search_ends_the_loft() {
+        let stop = Stop::new();
+        // The work before and after each search.
+        let run = |limit: u64| {
+            let mut seen = Vec::new();
+            let (made, used) = asked(&dish(), limit, &stop, &mut |plan, zone, budget| {
+                let before = budget.used();
+                let found = plan.crossing(zone, budget, &stop);
+                seen.push([before, budget.used()]);
+                found
+            });
+            (made, used, seen)
+        };
+        let (made, _, seen) = run(u64::MAX);
+        assert_eq!((made, seen.len()), (Ok(()), 2));
+        let [before, after] = seen[0];
+        assert!(after > before + 10, "{before} {after}");
+        for limit in before..after {
+            let (made, used, seen) = run(limit);
+            let spent = LoftError::Exhausted(Exhausted { limit });
+            assert_eq!(made, Err(MakeError::Loft(spent)));
+            // Nothing is charged past the search: no other plan is begun.
+            assert_eq!(seen, [[before, used]], "{limit}");
+        }
+        // With enough for the first search the other way round is begun.
+        let (made, used, _) = run(after);
+        assert_eq!(made.unwrap_err().kind(), ErrorKind::Exhausted);
+        assert!(used > after);
+    }
+
+    /// The search alone is stopped, so that what would follow could run.
+    #[test]
+    fn a_stop_in_the_first_search_ends_the_loft() {
+        let (stop, set) = (Stop::new(), Stop::new());
+        set.set();
+        let mut seen = Vec::new();
+        let (made, used) = asked(&dish(), u64::MAX, &stop, &mut |plan, zone, budget| {
+            let found = plan.crossing(zone, budget, &set);
+            seen.push(budget.used());
+            found
+        });
+        assert_eq!(made, Err(MakeError::Loft(LoftError::Stopped(Stopped))));
+        assert_eq!(seen, [used]);
+    }
+
+    /// A stop met while the body is made goes before what was found on the skin.
+    #[test]
+    fn a_stop_after_a_refusal_is_the_answer() {
+        let mut sections = dish();
+        sections.reverse();
+        let refused = LoftError::Refused(LoftRefusal::TurnsOver { at: 0.5 });
+        for stopped in [false, true] {
+            let stop = Stop::new();
+            let (made, _) = asked(&sections, u64::MAX, &stop, &mut |_, _, _| {
+                if stopped {
+                    stop.set();
+                }
+                Err(refused)
+            });
+            let e = made.unwrap_err();
+            if stopped {
+                assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
+            } else {
+                assert_eq!(e, MakeError::Loft(refused));
+            }
+        }
+    }
 }

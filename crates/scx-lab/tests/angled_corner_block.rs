@@ -204,8 +204,9 @@ fn the_bore_rims_round_is_cut_by_the_planes_beside_a_narrow_chamfer() {
                 "cut {cut}, nurbs {nurbs}, {mode:?}: {got:?}, not {removed}"
             );
             let counts = body.map(|b| (b.faces().count(), b.edges().count(), b.vertices().count()));
-            // under Prove the nets' section at one end may come in two pieces (5.9 and 6.1)
-            let two = nurbs == "on" && mode == Mode::Prove && counts == Some((13, 34, 23));
+            // under Prove the nets' section at one end may come in two pieces, at 5.9 and 6.1 alone
+            let split = (cut - 5.9_f64).abs() < 1e-9 || (cut - 6.1_f64).abs() < 1e-9;
+            let two = split && nurbs == "on" && mode == Mode::Prove && counts == Some((13, 34, 23));
             assert!(
                 two || counts == Some((13, 33, 22)),
                 "cut {cut}, nurbs {nurbs}, {mode:?}: {counts:?}"

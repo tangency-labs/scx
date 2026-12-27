@@ -5,7 +5,8 @@ under `Proofs::Sample` a curve that is not a line and that the coincidence check
 as lying on the surface is met as `Surface::global_curve_intersect` meets it (the pin's route
 in its edge-face and boundary start-point solves, `find_boundary_start_points_under` ->
 `surface_global_curve_intersect`): the curve's pieces against the surface's patches whose
-boxes meet, the pin's guesses on each pair and a local Newton solve from each
+boxes meet, each patch taken by the leaves of the pin's surface tree, the pin's guesses on each
+pair and a local Newton solve from each, held in the patch where the pin holds it in the leaf (PF8448)
 (`CsiGlobalSolver`, `SmCSIGlobalSolver::LocalSolve`, `Surface::local_curve_intersect`), the
 curve's ends dropped to the surface, then the roots combined into runs
 (`GlobalCurveIntersectCombineSolutions`). Nothing bounds a region, so a meeting no seed's

@@ -153,12 +153,6 @@ const fn axis(i: usize) -> ParamAxis {
     if i == 0 { ParamAxis::U } else { ParamAxis::V }
 }
 
-/// `a ∩ b`, `None` where empty.
-fn meet(a: Ivl, b: Ivl) -> Option<Ivl> {
-    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    (lo <= hi).then(|| Ivl::new(lo, hi))
-}
-
 /// `a` widened by `by` each way, rounded outward.
 fn grow(a: Ivl, by: f64) -> Ivl {
     if by == 0.0 {
@@ -334,7 +328,7 @@ impl<'a> Side<'a> {
 
     /// `b` clipped to the domain, `None` where it misses it.
     fn clip(&self, b: Box2) -> Option<Box2> {
-        Some([meet(b[0], self.dom[0])?, meet(b[1], self.dom[1])?])
+        Some([b[0].meet(self.dom[0])?, b[1].meet(self.dom[1])?])
     }
 
     /// Whether the surface is continuous over `b` (no knot line of full multiplicity inside).
@@ -496,7 +490,7 @@ fn nearest_step(side: &Side, x: Box2, c: V) -> Option<Box2> {
         });
     };
     let k = krawczyk(side, x, c)?;
-    if let (Some(u), Some(v)) = (meet(k[0], x[0]), meet(k[1], x[1])) {
+    if let (Some(u), Some(v)) = (k[0].meet(x[0]), k[1].meet(x[1])) {
         add([u, v]);
     }
     let dom = side.dom;
@@ -511,7 +505,7 @@ fn nearest_step(side: &Side, x: Box2, c: V) -> Option<Box2> {
             continue;
         }
         let k = krawczyk_edge(side, pinned, at, free, c)?;
-        if let Some(s) = meet(k, free) {
+        if let Some(s) = k.meet(free) {
             add(with([s, s], pinned, lift(at)));
         }
     }
@@ -772,7 +766,7 @@ fn apex_strip(
     }
     let (along_i, across_i) = (1 - apex.across, apex.across);
     let (along, across) = (coord(side.dom, along_i), coord(side.dom, across_i));
-    let Some(w_across) = meet(coord(w, across_i), across) else {
+    let Some(w_across) = coord(w, across_i).meet(across) else {
         return Ok(None);
     };
     let edge = if apex.at_max { across.hi } else { across.lo };
@@ -1188,7 +1182,7 @@ impl Seam<'_> {
             let range = |x: f64, y: f64| Ivl::new(x.min(y), x.max(y));
             let rate = |x: f64, y: f64| (lift(y) - lift(x)) / span;
             let (ku, kv) = (rate(a.x, b.x), rate(a.y, b.y));
-            let mid = |x: f64, k: Ivl, r: Ivl| meet(lift(x) + k * dm, r);
+            let mid = |x: f64, k: Ivl, r: Ivl| (lift(x) + k * dm).meet(r);
             let (bu, bv) = (range(a.x, b.x), range(a.y, b.y));
             *w.get_mut(k)? = [bu, bv];
             *w1.get_mut(k)? = [ku, kv];

@@ -382,6 +382,15 @@ fn shrunk(blend: &Blend, f: f64) -> Option<Blend> {
         DefSize::Offsets(o) => DefSize::Offsets(o.map(times)),
         DefSize::Setbacks(o) => DefSize::Setbacks(o.map(times)),
         DefSize::Chords(o) => DefSize::Chords(o.map(times)),
+        DefSize::Angled {
+            distance,
+            angle,
+            on,
+        } => DefSize::Angled {
+            distance: times(distance),
+            angle,
+            on,
+        },
         _ => return None,
     };
     Blend::new(
@@ -1016,7 +1025,7 @@ impl Judge<'_, '_, '_> {
         let Some(own) = grown(&blend, (t, at), near, self.tolerance.mm()) else {
             return Ok(false);
         };
-        let held = matches!(blend.size(), DefSize::Chords(_));
+        let held = blend.size().from_edge();
         let ball = Ball::read(faces, &own, held, at);
         if foot_past_a_pole(self.body, &ball) {
             return Ok(false);

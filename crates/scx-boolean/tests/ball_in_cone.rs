@@ -199,3 +199,55 @@ fn a_ball_a_hair_off_a_cones_axis_away_from_its_seam_touches_it_in_a_circle() {
         }
     }
 }
+
+/// PF10201: a ball of radius 5000 a hair past a rod of its radius crosses it in two circles
+/// `sqrt(2 r past)` to either side of the one they touch along, 1e-3 to 0.2 here, and each operation
+/// keeps an edge on both. The check follows the body on both.
+#[test]
+fn a_ball_a_hair_past_a_rod_of_its_radius_is_followed_on_both_circles() {
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+    let (r, mm) = (5000.0, Length::from_mm);
+    for past in [1e-10, 1e-8, 5e-6] {
+        let rod = scx_testkit::bodies::made::cylinder(
+            &frame(Point3::new(0.0, 0.0, -2.0 * r)),
+            mm(r),
+            mm(4.0 * r),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let ball = sphere(&frame(Point3::ORIGIN), mm(r + past), &doc)
+            .unwrap()
+            .body;
+        let (all, round) = (4.0 * PI * r * r * r, 4.0 / 3.0 * PI * r * r * r);
+        for (op, want) in [
+            (BooleanOp::Union, all),
+            (BooleanOp::Intersect, round),
+            (BooleanOp::Subtract, all - round),
+        ] {
+            let tag = format!("past {past:e} {op:?}");
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done =
+                boolean(&rod, &ball, op, &mut cx).unwrap_or_else(|e| panic!("{tag}: {}", e.name()));
+            let half = (past * (2.0 * r + past)).sqrt();
+            for side in [-half, half] {
+                let on = |e: scx_brep::Edge<'_>| {
+                    matches!(e.shape(), scx_brep::EdgeShape::Curve {
+                        curve: scx_curve::Curve::Circle(c), ..
+                    } if (c.frame().origin().z - side).abs() < 1e-3 * half)
+                };
+                assert!(done.body.edges().any(on), "{tag}: no edge at {side}");
+            }
+            let found = scx_check::check(&done.body, &mut cx, Scope::Full).unwrap();
+            assert!(
+                found.is_clean() && found.undecided.is_empty(),
+                "{tag}: {:?} {:?}",
+                found.list,
+                found.undecided
+            );
+            let v = volume(&done.body);
+            assert!((v - want).abs() <= 1e-8 * want, "{tag}: {v} against {want}");
+        }
+    }
+}

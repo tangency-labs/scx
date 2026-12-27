@@ -142,7 +142,7 @@ pub fn spans(t: &[f64], p: usize, c: &[Hb]) -> Vec<(f64, f64, Vec<Hb>)> {
 
 /// The Bezier points over `[a, b]` of the span `s` (`t[s] <= a < b <= t[s + 1]`) of the
 /// B-spline of degree `p` on knots `t`, its points `window` (`c[s - p..=s]`): the blossoms
-/// `f(a^(p - k), b^k)`, by de Boor's levels in the buffer `d`. Each step is [`lerp`]'s, its
+/// `f(a^(p - k), b^k)`, by de Boor's levels, sharing those at `a`. Each step is [`lerp`]'s, its
 /// fraction's rounding counted, so the points are those of the exact polynomial over the
 /// exact `[a, b]`, each within its bound.
 fn blossoms(
@@ -153,35 +153,46 @@ fn blossoms(
     (a, b): (f64, f64),
     d: &mut Vec<Hb>,
 ) -> Vec<Hb> {
-    (0..=p)
-        .map(|k| {
-            // The blossom f(a^(p - k), b^k): de Boor's levels, level r at its argument.
-            d.clear();
-            d.extend_from_slice(window);
-            for r in 1..=p {
-                let x = if r <= p - k { a } else { b };
-                for j in (s - p + r..=s).rev() {
-                    let i = j - (s - p);
-                    let (tj, tk) = (knot(t, j), knot(t, j + p + 1 - r));
-                    let (Some(&prev), Some(&cur)) = (d.get(i - 1), d.get(i)) else {
-                        continue;
-                    };
-                    // At a knot the blossom is a point itself: exact, so a tiny
-                    // weight keeps its own relative error.
-                    if let Some(slot) = d.get_mut(i) {
-                        *slot = if x == tj || tk <= tj {
-                            prev
-                        } else if x == tk {
-                            cur
-                        } else {
-                            lerp(&prev, &cur, x, tj, tk)
-                        };
-                    }
-                }
+    // Level r combines adjacent entries from left to right, writing over the left one.
+    // Its live row starts at knot index s - p + r instead of keeping the dead prefix.
+    let level = |row: &mut [Hb], r: usize, x: f64| {
+        for i in 0..=p - r {
+            let j = s - p + r + i;
+            let (tj, tk) = (knot(t, j), knot(t, j + p + 1 - r));
+            // At a knot keep the point itself, including its error.
+            if x == tj || tk <= tj {
+                continue;
             }
-            d.get(p).copied().unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
-        })
-        .collect()
+            let Some(&right) = row.get(i + 1) else {
+                continue;
+            };
+            if let Some(left) = row.get_mut(i) {
+                *left = if x == tk {
+                    right
+                } else {
+                    lerp(left, &right, x, tj, tk)
+                };
+            }
+        }
+    };
+    // After r levels at a, finish point p - r with the remaining levels at b in d.
+    // One more level at a frees its slot and serves every point still to its left.
+    let mut out = window.to_vec();
+    let mut live = out.as_mut_slice();
+    for r in 0..p {
+        d.clear();
+        d.extend_from_slice(live);
+        for k in r + 1..=p {
+            level(d, k, b);
+        }
+        level(live, r + 1, a);
+        let Some((slot, rest)) = live.split_last_mut() else {
+            break;
+        };
+        *slot = d.first().copied().unwrap_or(([f64::NAN; 4], [f64::NAN; 4]));
+        live = rest;
+    }
+    out
 }
 
 /// Every Bezier patch of `n`, `u` spans outer.
@@ -623,4 +634,54 @@ pub fn restriction_error(
         most = most.max(d);
     }
     Some(most)
+}
+
+/// Compare every homogeneous coordinate and its rounding bound with a fresh de Boor
+/// triangle per point, including the shifted knot index of a derivative patch.
+#[test]
+#[allow(clippy::indexing_slicing)]
+fn shared_levels_match_separate_blossoms() {
+    for degree in [0_u16, 1, 2, 3, 4, 11, 12] {
+        let p = usize::from(degree);
+        let window: Vec<Hb> = (0..=degree)
+            .map(|i| {
+                let x = f64::from(i) - 3.5;
+                (
+                    [x, x * x, -0.0, 1.0 / (x.abs() + 1.0)],
+                    [x.abs() * f64::EPSILON; 4],
+                )
+            })
+            .collect();
+        let mut d = Vec::new();
+        for s in [p, p + 1] {
+            for step in [0.0, 0.25] {
+                let offsets = (0..=degree + 1).take(s + 1).map(|i| step * f64::from(i));
+                let mut t: Vec<_> = offsets.clone().rev().map(|x| -2.0 - x).collect();
+                t.extend(offsets.map(|x| 4.0 + x));
+                for (a, b) in [(-2.0, 4.0), (-2.0, 0.1), (0.2, 4.0), (-0.3, 0.7)] {
+                    let got = blossoms(&t, p, &window, s, (a, b), &mut d);
+                    assert_eq!(got.len(), p + 1);
+                    for (k, (point, error)) in got.iter().enumerate() {
+                        let mut row = window.clone();
+                        for r in 1..=p {
+                            let x = if r <= p - k { a } else { b };
+                            for j in (s - p + r..=s).rev() {
+                                let i = j - (s - p);
+                                let (lo, hi) = (t[j], t[j + p + 1 - r]);
+                                row[i] = if x == lo || hi <= lo {
+                                    row[i - 1]
+                                } else if x == hi {
+                                    row[i]
+                                } else {
+                                    lerp(&row[i - 1], &row[i], x, lo, hi)
+                                };
+                            }
+                        }
+                        assert_eq!(point.map(f64::to_bits), row[p].0.map(f64::to_bits));
+                        assert_eq!(error.map(f64::to_bits), row[p].1.map(f64::to_bits));
+                    }
+                }
+            }
+        }
+    }
 }

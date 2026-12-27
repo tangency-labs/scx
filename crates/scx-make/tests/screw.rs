@@ -316,8 +316,9 @@ fn volume_by(b: &Brep, frame: &Frame, nv: i32, gv: &[(f64, f64)]) -> f64 {
     let g = gauss(10);
     let mut total = 0.0;
     for face in b.faces() {
-        let s = match face.surface() {
-            Surface::Procedural(s) => s.clone(),
+        let surface = face.surface();
+        let s = match surface {
+            Surface::Procedural(s) => s,
             Surface::Plane(_) | Surface::Cylinder(_) => continue,
             other => panic!("{other:?}"),
         };
@@ -341,14 +342,16 @@ fn volume_by(b: &Brep, frame: &Frame, nv: i32, gv: &[(f64, f64)]) -> f64 {
         us.insert(0, u0);
         us.push(u1);
         let dv = (v1 - v0) / f64::from(nv);
+        // Each row of the rule shares a turn. The same profile points recur at every station.
+        let mut jets = surface.jets::<1>();
         for w in us.windows(2) {
             let du = w[1] - w[0];
             for j in 0..nv {
                 let (cu, cv) = (w[0] + 0.5 * du, v0 + dv * (f64::from(j) + 0.5));
                 for &(x, wx) in &g {
+                    let mut line = jets.iso_u(cu + 0.5 * du * x, Approach::Above);
                     for &(y, wy) in gv {
-                        let p = Point2::new(cu + 0.5 * du * x, cv + 0.5 * dv * y);
-                        let jet = s.jet::<1>(p, [Approach::Above; 2]);
+                        let jet = line.jet(cv + 0.5 * dv * y, Approach::Above);
                         let (q, su, sv) = (
                             jet.get(0, 0).unwrap(),
                             jet.get(1, 0).unwrap(),

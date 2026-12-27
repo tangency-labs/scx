@@ -85,7 +85,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
@@ -303,7 +303,7 @@ pub(crate) fn carried(
     let Some(first) = plan.overflows().first() else {
         return Ok(None);
     };
-    let Some((size, section, reach)) = one_size(asks, opts) else {
+    let Some((_, _, reach)) = one_size(asks, opts) else {
         return Ok(None);
     };
     // the solids are counted at the end in place of the check that a blend cuts the part
@@ -357,7 +357,7 @@ pub(crate) fn carried(
     }
     let mut meter = Meter::new(cx, budget.used(), true, passes.first().map(|p| p.face))?;
     let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
-    let on_columns = || {
+    let mut on_columns = || {
         let refused = || InsertError::Unrolled {
             overflow: Box::new(*first),
             why: RollWhy::Partway,
@@ -368,11 +368,11 @@ pub(crate) fn carried(
             Columns::Failed => return Err(refused()),
         };
         let made = Made {
-            size,
-            section,
             picked: &picked,
             plans: &plans,
             columns,
+            notches: &[],
+            near: 0.0,
             retry: false,
             parted: false,
             clear: true,
@@ -1285,7 +1285,8 @@ fn out_of(s: &Surface, passes: &[&Pass], past: f64) -> Option<(Surface, f64)> {
 /// piece across each ([`scx_surface::Continuity::SamePiece`]), so the knots are the
 /// representation's, and a rail that crosses the joint would be asked to prove a crossing
 /// where nothing changes. Taken out only within the rounding of the net's own points; a joint
-/// that would move the surface more stays. With it, the sum of the removals' certified bounds.
+/// that would move the surface more stays, and one without which a period of `s` is not proved
+/// again (row `PF6060`: a wall trimmed past its seam). With it, the sum of the removals' certified bounds.
 fn joined_up(s: Surface, joints: &[scx_surface::Joint]) -> (Surface, f64) {
     let Surface::Nurbs(n) = &s else {
         return (s, 0.0);
@@ -1301,8 +1302,16 @@ fn joined_up(s: Surface, joints: &[scx_surface::Joint]) -> (Surface, f64) {
             .fold(1.0_f64, |m, x| m.max(x.abs()));
         let rounding = 1024.0 * f64::EPSILON * size;
         let times = out.knot_vector(j.axis).degree();
-        if let Ok(r) = out.remove_knot(j.axis, j.at, times, rounding) {
-            out = r.surface;
+        let Ok(r) = out.remove_knot(j.axis, j.at, times, rounding) else {
+            continue;
+        };
+        // the net without the knots records no period; a trim may run past the turn
+        let round = [ParamAxis::U, ParamAxis::V]
+            .into_iter()
+            .filter(|&a| out.period(a).is_some())
+            .try_fold(r.surface, NurbsSurface::with_period);
+        if let Ok(joined) = round {
+            out = joined;
             by = Ivl::from(by).add_ulp(Ivl::from(r.bound)).hi;
         }
     }
@@ -1368,6 +1377,9 @@ fn column_of(body: &Brep, p: &Pass, reach: f64, near: f64, cx: &Cx<'_>) -> Optio
         tolerance: near,
         walls: vec![p.face],
         both: true,
+        caps: Vec::new(),
+        rest: Vec::new(),
+        gives: Vec::new(),
     })
 }
 
@@ -1646,7 +1658,7 @@ mod tests {
                 [q.x, q.y, q.z]
             })
             .collect();
-        let bulged = scx_nurbs_surface::NurbsSurface::new(
+        let bulged = NurbsSurface::new(
             n.knot_vector(ParamAxis::U).clone(),
             n.knot_vector(ParamAxis::V).clone(),
             scx_nurbs_surface::Net::new(4, 4, points).unwrap(),

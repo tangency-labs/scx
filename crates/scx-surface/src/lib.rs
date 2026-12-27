@@ -175,6 +175,7 @@ mod tangent_field;
 mod to_nurbs;
 mod torus;
 pub mod trace_refit;
+mod trim_cut;
 mod trim_image;
 mod trough;
 mod turns;
@@ -186,10 +187,10 @@ pub use about_axis::{
 };
 pub use any_curve::{AnyCurve, CurveOnSurface};
 pub use approximate::{
-    ApproximateError, Approximation, Bound, CellBound, Ended, KNOTS_PER_FIRST_SPAN,
-    LEAST_KNOT_BUDGET, MAX_CONTROL_POINTS, MAX_PIECES, SAMPLE_STEPS, SPLIT, STATED_FACTOR,
-    STATED_SAMPLES, SurfaceAim, SurfaceFn, SurfaceFnF64, approximate, approximate_budgeted,
-    approximate_deferred, approximate_sampled,
+    ApproximateError, Approximation, Bound, CellBound, Ended, GiveUp, KNOTS_PER_FIRST_SPAN,
+    LEAST_KNOT_BUDGET, MAX_CAPPED_POINTS, MAX_CONTROL_POINTS, MAX_PIECES, SAMPLE_STEPS, SPLIT,
+    STATED_FACTOR, STATED_SAMPLES, SurfaceAim, SurfaceFn, SurfaceFnF64, approximate,
+    approximate_budgeted, approximate_deferred, approximate_sampled,
 };
 pub use axial::{
     AxialError, AxialPiece, CommonAxis, Holds, axial_section, common_axis, holds_axis,
@@ -266,27 +267,27 @@ pub use pcurve::{
 pub use pieces::FormPiece;
 pub use plane::Plane;
 pub use procedural::{
-    BlendSurface, Carry, Climb, Definition, DraftWall, Extrusion, FaceRegion, Fold, FoldProof,
-    Generator, InVolume, MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS,
-    MAX_WALL_ORDER, MeridianError, Motion, NetProof, NetRevolution, NetScrew,
-    OFFSET_FIT_MOST_BODY_TOLERANCES, OFFSET_FIT_RELATIVE, Offset, OffsetProof, OffsetWritten,
-    PathMotion, Place, Procedural, ProceduralError, REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw,
-    Rail, RailPiece, Revolution, RevolutionTwin, RevolvedError, RevolvedOffset, SCREW_RECOGNISED,
-    Screw, ScrewLine, ScrewedError, ScrewedOffset, SectionFault, Separator, Smoothness, Sweep,
-    Turning, WholeBox, as_screw, climb, collapses_everywhere, continued_along_meridian,
-    continued_along_profile, controls_in_meridian, fit_floor, meridian_rail, net_revolution,
-    net_screw, offset_revolved, offset_revolved_rimmed, offset_screwed, revolution_axis,
-    revolution_twin, same_revolution, screw_line, turning,
+    BlendSurface, Carry, Climb, Coarser, Definition, DraftWall, Extrusion, FINE_FIT_LARGEST,
+    FaceRegion, Fold, FoldProof, Generator, InVolume, MAX_DRAFT_PIECES, MAX_FOLD_PIECES,
+    MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS, MAX_WALL_ORDER, MeridianError, Motion, NetProof,
+    NetRevolution, NetScrew, OFFSET_FIT_MOST_BODY_TOLERANCES, OFFSET_FIT_RELATIVE, Offset,
+    OffsetProof, OffsetWritten, PathMotion, Place, Procedural, ProceduralError, REVOLVED_PLANE,
+    REVOLVED_RECOGNISED, RadialLaw, Rail, RailPiece, Revolution, RevolutionTwin, RevolvedError,
+    RevolvedOffset, SCREW_RECOGNISED, Screw, ScrewLine, ScrewedError, ScrewedOffset, SectionFault,
+    Separator, Smoothness, Sweep, Turning, WholeBox, as_screw, climb, collapses_everywhere,
+    continued_along_meridian, continued_along_profile, controls_in_meridian, fit_floor,
+    meridian_rail, net_revolution, net_screw, offset_revolved, offset_revolved_rimmed,
+    offset_screwed, revolution_axis, revolution_twin, same_revolution, screw_line, turning,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as, read_stated};
 pub use recognize::{
     Candidate, NormalSide, RecognizeKinds, Recognized, RepairedPole, RepairedSide, RevolvedShape,
-    RuledShape, Rulings, SurfaceShape, Written, candidates, normals_oppose, recognize,
+    RuledShape, Rulings, SurfaceShape, Written, candidates, normals_oppose, on_own_copy, recognize,
     recognize_kinds, recognize_revolution, recognize_written, repaired_side, surface_shape,
 };
 pub use revolution::{Profile, Turned};
-pub use same::{same_surface, uv_twin_gap};
+pub use same::{one_sweep, same_surface, uv_twin_gap};
 pub use sector::Sector;
 pub use sheet_reach::{CoverError, SheetCover, sheet_reach};
 pub use sphere::Sphere;
@@ -302,6 +303,7 @@ pub use swept_quadric::{
 pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use to_nurbs::restricted_from;
 pub use torus::Torus;
+pub use trim_cut::{MarginCut, MarginKept, OtherSides, cut_margin};
 pub use trim_image::{ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_image, certify_stretch};
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
 pub use turns::{TurnedHit, Turns};

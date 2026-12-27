@@ -164,13 +164,11 @@ impl Span<'_> {
                         if !(lo <= t && t <= hi && lo < hi) {
                             return None;
                         }
-                        let alpha = intersect(
-                            Ivl::from(t)
-                                .sub_ulp(Ivl::from(lo))
-                                .div_ulp(Ivl::from(hi).sub_ulp(Ivl::from(lo))),
-                            unit,
-                        )?;
-                        let inverse = intersect(Ivl::from(1.0).sub_ulp(alpha), unit)?;
+                        let alpha = Ivl::from(t)
+                            .sub_ulp(Ivl::from(lo))
+                            .div_ulp(Ivl::from(hi).sub_ulp(Ivl::from(lo)))
+                            .meet(unit)?;
+                        let inverse = Ivl::from(1.0).sub_ulp(alpha).meet(unit)?;
                         let x = *values.get(i - 1)?;
                         let y = values.get_mut(i)?;
                         for (x, y) in x.into_iter().zip(y.iter_mut()) {
@@ -182,12 +180,6 @@ impl Span<'_> {
             })
             .collect()
     }
-}
-
-/// The overlap of two intervals, when they meet (the pin's `Interval::intersect`).
-fn intersect(a: Ivl, b: Ivl) -> Option<Ivl> {
-    let result = Ivl::new(a.lo.max(b.lo), a.hi.min(b.hi));
-    (result.lo <= result.hi).then_some(result)
 }
 
 /// The enclosed de Casteljau halves of a Bézier piece at `1/2` (the pin's

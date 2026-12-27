@@ -16,7 +16,8 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::super::{Blend, Law, LawRound, Measure, Rho, Section, Side, Size, Support};
 use super::{
-    KnotLine, RailError, RailJoint, RailKnot, RailSpan, SURFACE_EXTENSION, secant, station,
+    Allowance, KnotLine, RailError, RailJoint, RailKnot, RailSpan, SURFACE_EXTENSION, secant,
+    station,
 };
 use crate::{Cone, Cylinder, Plane, Surface};
 
@@ -2827,7 +2828,10 @@ fn a_sampled_knot_between_two_close_turns_reads_its_own_piece() {
         let x = super::station_x(k.station().unwrap());
         // the rule a held chamfer's knots are read by
         let near = |u: f64| station::feet_from(&b, u, x).map(|f| super::feet_x(&f));
-        let rates = b.sampled_dx_by_sides(t, x, side, near).unwrap().unwrap();
+        let rates = b
+            .sampled_dx_by_sides(t, x, side, None, near)
+            .unwrap()
+            .unwrap();
         for i in [0, 2] {
             let got = rates[i];
             assert!((got - (2.0 + bend)).abs() <= 0.02, "{t} {side:?}: {got}");
@@ -2868,7 +2872,7 @@ fn a_sampled_side_with_no_step_of_its_own_is_not_read() {
             }
         };
         assert!(
-            b.sampled_dx_by_sides(1.0, [1.0; 4], side, other_only)
+            b.sampled_dx_by_sides(1.0, [1.0; 4], side, None, other_only)
                 .is_err()
         );
         let own_only = |u: f64| {
@@ -2879,7 +2883,7 @@ fn a_sampled_side_with_no_step_of_its_own_is_not_read() {
             }
         };
         let got = b
-            .sampled_dx_by_sides(1.0, [1.0; 4], side, own_only)
+            .sampled_dx_by_sides(1.0, [1.0; 4], side, None, own_only)
             .unwrap()
             .unwrap();
         assert!(got.iter().all(|d| (d - 1.0).abs() < 1e-9), "{got:?}");
@@ -2889,7 +2893,7 @@ fn a_sampled_side_with_no_step_of_its_own_is_not_read() {
     let any = |u: f64| Ok::<_, f64>([u; 4]);
     for (t, side) in [(1.0, Approach::Above), (end, Approach::Below)] {
         let got = b
-            .sampled_dx_by_sides(t, [t; 4], side, any)
+            .sampled_dx_by_sides(t, [t; 4], side, None, any)
             .unwrap()
             .unwrap();
         assert!(got.iter().all(|d| (d - 1.0).abs() < 1e-9), "{got:?}");
@@ -2901,7 +2905,10 @@ fn a_sampled_side_with_no_step_of_its_own_is_not_read() {
                 Ok([u; 4])
             }
         };
-        assert!(b.sampled_dx_by_sides(t, [t; 4], side, other_only).is_err());
+        assert!(
+            b.sampled_dx_by_sides(t, [t; 4], side, None, other_only)
+                .is_err()
+        );
     }
 }
 
@@ -3187,6 +3194,56 @@ fn a_foots_line_is_the_same_wherever_its_parameter_starts() {
     }
 }
 
+/// Row PF9706 (t2 1322K): a rail along its support's crease, the equator of a ball's net of 10 whose
+/// flat cut 3 below is rounded by 3. The rate across the line is a rounding, which falls out of both
+/// pieces at some stations. A sampled rail takes it there; held to the terms summed, as where its
+/// sign picks the piece a proof is made on, it is no rate. Where both take one the two are one rate
+/// to the rounding alone: they may be read on different pieces, the rate across the line then of the
+/// other sign, so the wider scale may not stand in for the narrower where that sign is used.
+#[test]
+fn a_rate_along_a_crease_is_taken_for_a_sampled_rail_alone() {
+    let whole = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ball = crate::Sphere::new(Frame::WORLD, mm(10.0), Sense::Forward).map(Surface::from);
+    let ball = ball.unwrap().to_nurbs(&whole).unwrap();
+    let flat = Point3::new(0.0, 0.0, -3.0);
+    let rim = Circle::new(
+        Frame::new(flat, UP, Vec3::X).unwrap(),
+        mm(91.0_f64.sqrt()),
+        Sense::Forward,
+    );
+    let rail = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+    let supports = [
+        (Surface::Nurbs(Arc::new(ball)), Side::Back),
+        (plane(flat, UP, Vec3::X), Side::Front),
+    ]
+    .map(|(s, side)| Support::new(Arc::new(s), side, rail.clone()));
+    let spine = Curve::Circle(rim.unwrap());
+    let b = Blend::new(supports, spine, Size::Constant(mm(3.0)), Section::Circle).unwrap();
+    let mut refused = 0;
+    for i in 1..200 {
+        let t = 0.03 * f64::from(i);
+        let (c, s) = (7.0 * scx_num::fmath::cos(t), 7.0 * scx_num::fmath::sin(t));
+        let near = [
+            Point2::new(t / core::f64::consts::TAU, 0.5),
+            Point2::new(c, s),
+        ];
+        let f = b.feet_from(t, near).unwrap().uv;
+        let x = [f[0].x, f[0].y, f[1].x, f[1].y];
+        let rate = |a| b.sampled_rate(a, t, x, Approach::Above);
+        let taken = rate(Allowance::Evaluated).unwrap();
+        let off = (taken[2] + s).abs().max((taken[3] - c).abs());
+        assert!(taken[1].abs() < 1e-12 && off < 1e-9, "{t}: {taken:?}");
+        match rate(Allowance::Summed) {
+            Some(r) => assert!(
+                r.iter().zip(taken).all(|(r, k)| (r - k).abs() < 1e-12),
+                "{t}: {r:?} {taken:?}"
+            ),
+            None => refused += 1,
+        }
+    }
+    assert!(refused > 0);
+}
+
 /// t2 1221zzXC: an end of a support's domain is no line of it: the end span's polynomial runs
 /// on past it, so a foot there has the one rate, the incident span's, read from either side,
 /// and a step over the end meets no crease there.
@@ -3215,8 +3272,12 @@ fn a_foot_at_its_domains_end_has_the_end_spans_rate() {
         let d = 1e-5;
         let (lo, hi) = (feet(t1 - d, end), feet(t1 + d, end));
         let want = (hi[0] - lo[0]) / (2.0 * d);
-        let below = b.sampled_rate(t1, x, Approach::Below).unwrap();
-        let above = b.sampled_rate(t1, x, Approach::Above).unwrap();
+        let below = b
+            .sampled_rate(Allowance::Evaluated, t1, x, Approach::Below)
+            .unwrap();
+        let above = b
+            .sampled_rate(Allowance::Evaluated, t1, x, Approach::Above)
+            .unwrap();
         assert_eq!(below, above, "{end}");
         assert!((below[0] - want).abs() < 1e-6, "{end}: {below:?} {want}");
         assert!(!b.on_crease(t1, x), "{end}");
@@ -3316,5 +3377,175 @@ fn a_foot_whose_enclosure_just_excludes_the_line_is_not_held_on_it() {
         assert!(!far.contains(&'h'), "{sign}: {read}");
         let told = far.iter().filter(|&&c| c == 'o').count();
         assert!(told >= 16, "{sign}: {read}");
+    }
+}
+
+/// The ridge `z = -s |x|` on a degree-2 wall, `u` knots scaled by `h`, a round of radius 1
+/// to it and the plane `y = 0` along the spine `(t, 1, 1)`; the wall, the plane and the
+/// spine all moved by `dy` in `y` (their parameters unchanged), and where `lift` is set the
+/// wall closed into a ring of period `8` along `u` (its rows on past `x = 1.5` back under to
+/// `x = -2`, the ridge's span unchanged), the line and the seed read `lift` periods on.
+struct Ridge {
+    s: f64,
+    h: f64,
+    dy: f64,
+    lift: Option<f64>,
+    /// In place of the ridge, a wall `z = 0` over `x` in `[-2, 2]` closed into a ring of
+    /// period 8 whose seam is at `x = 0` (`u = 0`, `8`, `x = u` on the copy past it), the line
+    /// read at `u = 8`: a line the support turns across (multiplicity 3) where the rail runs
+    /// on smoothly, as a closed rail's foot meets its support's seam.
+    seam: bool,
+}
+
+impl Ridge {
+    const fn new(s: f64, h: f64) -> Self {
+        Self {
+            s,
+            h,
+            dy: 0.0,
+            lift: None,
+            seam: false,
+        }
+    }
+
+    /// The sampled joint over `[t0, t1]` across the ridge's line, from the near foot
+    /// `u = h (t0 + s / q)` ([`Blend::rail_joint_sampled`]).
+    fn joint(&self, t0: f64, t1: f64) -> Result<Option<RailJoint>, RailError> {
+        let Self {
+            s,
+            h,
+            dy,
+            lift,
+            seam,
+        } = *self;
+        let z = |x: f64| -s * x.abs();
+        let mut rows = vec![
+            [-2.0, z(-2.0)],
+            [-1.0, z(-1.0)],
+            [0.0, 0.0],
+            [1.0, z(1.0)],
+            [1.5, z(1.5)],
+        ];
+        let mut knots = vec![-2.0, -2.0, -2.0, 0.0, 0.0, 2.0, 2.0, 2.0];
+        if seam {
+            rows = vec![
+                [0.0, 0.0],
+                [1.0, 0.0],
+                [2.0, 0.0],
+                [2.0, -1.5],
+                [0.0, -1.5],
+                [-2.0, -1.5],
+                [-2.0, 0.0],
+                [-1.0, 0.0],
+                [0.0, 0.0],
+            ];
+            knots = vec![0.0, 0.0, 0.0, 2.0, 2.0, 4.0, 4.0, 6.0, 6.0, 8.0, 8.0, 8.0];
+        } else if lift.is_some() {
+            rows.extend([[1.5, -3.0], [-0.25, -3.0], [-2.0, -3.0], [-2.0, z(-2.0)]]);
+            knots = vec![
+                -2.0, -2.0, -2.0, 0.0, 0.0, 2.0, 2.0, 4.0, 4.0, 6.0, 6.0, 6.0,
+            ];
+        }
+        let n = rows.len();
+        let points = rows
+            .into_iter()
+            .flat_map(|[x, z]| [-1.0, 4.0].map(|y| [x, y + dy, z]))
+            .collect();
+        let ku = KnotVector::new(2, knots.into_iter().map(|k| h * k).collect()).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let mut wall = NurbsSurface::new(ku, kv, Net::new(n, 2, points).unwrap(), None).unwrap();
+        if seam || lift.is_some() {
+            wall = wall.with_period(ParamAxis::U).unwrap();
+        }
+        let shift = if seam {
+            8.0 * h
+        } else {
+            lift.map_or(0.0, |k| k * 8.0 * h)
+        };
+        let spine = Curve::Line(
+            Line::new(Point3::new(0.0, 1.0 + dy, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+        );
+        let b = blend(
+            [
+                Surface::Nurbs(Arc::new(wall)),
+                plane(
+                    Point3::new(0.0, dy, 0.0),
+                    Vec3::new(0.0, 1.0, 0.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                ),
+            ],
+            spine,
+            1.0,
+        );
+        let line = KnotLine {
+            support: 0,
+            axis: ParamAxis::U,
+            knot: shift,
+        };
+        let q = (1.0 + s * s).sqrt();
+        let from = b
+            .rail_knot_sampled_from(
+                t0,
+                [
+                    Point2::new(h * (t0 + s / q) + shift, 0.4),
+                    Point2::new(t0, -1.0),
+                ],
+                Approach::Above,
+            )
+            .unwrap()
+            .unwrap();
+        b.rail_joint_sampled(line, &from, None, t1, None, 1e-5)
+    }
+}
+
+/// t2 1220zzL8 3: a ridge crossing is read on the parameters, wherever the model stands. The
+/// ridge `s = 0.0004` stepped from `-0.01` to `0.00045` crosses its line (the far foot about
+/// `5e-5` past it); moved `1e5` along `y`, wall, spine and plane together, it is the same
+/// ridge, where a margin read in model units (`1e-9 (1 + |p|)` of the far foot's point) put
+/// that step on the line and gave no joint.
+#[test]
+fn a_ridge_crossing_is_the_same_moved_far_from_the_origin() {
+    let s = 0.0004_f64;
+    let q = (1.0 + s * s).sqrt();
+    for dy in [0.0, 1e5] {
+        let j = Ridge {
+            dy,
+            ..Ridge::new(s, 1.0)
+        }
+        .joint(-0.01, 0.00045)
+        .unwrap()
+        .unwrap_or_else(|| panic!("{dy}: no joint"));
+        let super::JointContact::Ridge { near, far } = j.contact else {
+            panic!("{dy}: {:?}", j.contact);
+        };
+        assert!((near + s / q).abs() <= 1e-9, "{dy}: {near}");
+        assert!((far - s / q).abs() <= 1e-9, "{dy}: {far}");
+    }
+}
+
+/// t2 1220zzL8 2: the ridge's kink on a wall closed into a ring is the same turn on every
+/// copy: read on the line a period on or back, with the foot there, it is the same joint as
+/// on the net's own chart, its knot's coordinate on that copy (the turn was counted at the
+/// lifted knot, which the net's knots do not hold, and no joint was made).
+#[test]
+fn a_kink_of_a_closed_support_turns_on_every_copy() {
+    let s = 0.0004_f64;
+    let q = (1.0 + s * s).sqrt();
+    for lift in [0.0, 1.0, -1.0] {
+        let j = Ridge {
+            lift: Some(lift),
+            ..Ridge::new(s, 1.0)
+        }
+        .joint(-0.01, 0.01)
+        .unwrap()
+        .unwrap_or_else(|| panic!("{lift}: no joint"));
+        let super::JointContact::Ridge { near, far } = j.contact else {
+            panic!("{lift}: {:?}", j.contact);
+        };
+        assert!((near + s / q).abs() <= 1e-12, "{lift}: {near}");
+        assert!((far - s / q).abs() <= 1e-12, "{lift}: {far}");
+        // the march's coordinate stays on the copy it reads
+        let foot = j.near_knot.x()[0];
+        assert!((foot - 8.0 * lift).abs() <= 1e-12, "{lift}: {foot}");
     }
 }

@@ -95,9 +95,11 @@ fn evaluate(text: &str, center: [f64; 3], cut: Option<f64>) -> Result<Option<Str
     let before = match probe(&solid, &mut work) {
         Ok(value) => value,
         Err(scx_field::Error::Unknown) if cut.is_none() => {
-            let body = registry.brep(1, 1).map_err(explain)?.body();
-            let class = scx_bodyq::classify_point(body, center.into(), &mut work, &stop)
+            let snapshot = registry.brep(1, 1).map_err(explain)?;
+            let class = snapshot
+                .classify_at(center.into(), &mut work, &stop)
                 .map_err(explain)?;
+            let body = snapshot.body();
             let location = match class {
                 scx_bodyq::PointClass::In(id) => {
                     if body.region(id).ok_or("Missing region")?.is_solid() {
@@ -150,8 +152,9 @@ fn evaluate(text: &str, center: [f64; 3], cut: Option<f64>) -> Result<Option<Str
     // Every point on an enclosed spherical wall ties at the centre.
     // Membership can still decide even when inversion is inconclusive.
     let body = reopened.body();
-    let class =
-        scx_bodyq::classify_point(body, center.into(), &mut work, &stop).map_err(explain)?;
+    let class = reopened
+        .classify_at(center.into(), &mut work, &stop)
+        .map_err(explain)?;
     if !matches!(class, scx_bodyq::PointClass::In(id)
         if body.region(id).is_some_and(|region| !region.is_solid()))
     {
@@ -191,6 +194,29 @@ mod tests {
             let result = evaluate(&step, [4., 4., 7.], cut);
             assert!(matches!(result, Err(e) if e.contains("WIBBLE")));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_probe_can_still_locate_a_point_in_the_boundary_band() -> Result<(), String> {
+        let doc = Document::default();
+        let mut plain = PlainCx::with_budget(10_000_000);
+        let mut cx = plain.cx(&doc);
+        let step = block_step(&mut cx)?;
+        let mut work = Budget::new(10_000_000);
+        let snapshot = read(&step, &mut cx, &mut work)?;
+        let p = [4., 4., 8. - snapshot.body().resolution().zone().mm() / 4.];
+        let stop = Stop::new();
+        assert_eq!(
+            snapshot.query(p, &mut work, &stop),
+            Err(scx_field::Error::Unknown)
+        );
+        assert!(matches!(
+            snapshot.classify_at(p.into(), &mut work, &stop),
+            Ok(scx_bodyq::PointClass::On(_))
+        ));
+        assert!(evaluate(&step, p, None)?.is_none());
+        assert!(evaluate(&step, p, Some(1.)).is_err());
         Ok(())
     }
 

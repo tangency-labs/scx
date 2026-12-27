@@ -34,4 +34,4 @@ report-peg-concave-round-then-front-round-r2#3 built sampled pin=built owed=EndB
 report-round-branch-tube-under-flange-ledge#20 built sampled pin=built owed=RailMeetings
 report-round-inside-corner-ending-on-coves#13 built sampled pin=built owed=TraceMargin
 report-round-wider-than-a-round-the-edge-ends-on#5 built sampled pin=built owed=TraceMargin
-t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1 failed - pin=built blend_corner_solve
+t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1 built sampled pin=built owed=RibTrace differs=1e-3

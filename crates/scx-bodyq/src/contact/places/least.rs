@@ -182,12 +182,6 @@ fn finite(v: Vec3<Ivl>) -> bool {
     v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
 }
 
-/// The part of `a` and `b`, both holding a value, that holds it.
-fn meet(a: Ivl, b: Ivl) -> Ivl {
-    let m = Ivl::new(a.lo.max(b.lo), a.hi.min(b.hi));
-    if m.lo <= m.hi { m } else { a }
-}
-
 impl<const N: usize> Jets<N> {
     fn still() -> Self {
         let zero = Vec3::splat(ZERO);
@@ -771,7 +765,7 @@ where
     {
         let step: [Ivl; N] = core::array::from_fn(|i| at(y, i) - Ivl::from(at(&mid, i)));
         let sum = |f: &dyn Fn(usize) -> Ivl| (0..N).map(f).fold(ZERO, |s, x| s + x);
-        value = meet(value, m.value + sum(&|i| at(&slopes, i) * at(&step, i)));
+        value = value.narrowed(m.value + sum(&|i| at(&slopes, i) * at(&step, i)));
         let bow = sum(&|i| {
             sum(&|j| match i.cmp(&j) {
                 core::cmp::Ordering::Less => cell(second, i, j) * at(&step, i) * at(&step, j),
@@ -781,10 +775,10 @@ where
                 core::cmp::Ordering::Greater => ZERO,
             })
         });
-        value = meet(value, m.value + sum(&|i| at(g, i) * at(&step, i)) + bow);
+        value = value.narrowed(m.value + sum(&|i| at(g, i) * at(&step, i)) + bow);
         slopes = core::array::from_fn(|i| {
             let about = at(g, i) + sum(&|j| cell(second, i, j) * at(&step, j));
-            meet(at(&slopes, i), about)
+            at(&slopes, i).narrowed(about)
         });
     }
     if past(value) {

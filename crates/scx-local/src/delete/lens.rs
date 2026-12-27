@@ -77,7 +77,7 @@ use super::{
     placed, shared_ok, spoke_growth,
 };
 use crate::error::{LocalDefect, LocalError};
-use crate::replace::{NewCurve, Work, absent, is_analytic};
+use crate::replace::{NewCurve, Work, absent};
 
 /// Plans the closure of a two-run cycle (module docs); `None` where it is not a lens whose
 /// two spokes lie on one closed curve.
@@ -111,7 +111,7 @@ pub(super) fn close(
         if matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
             return Ok(None);
         }
-        if !is_analytic(s) {
+        if !s.is_analytic() {
             return Err(DeleteUnsupported::Surface { face: r.face }.into());
         }
     }
@@ -454,7 +454,7 @@ fn mated(
     else {
         return Ok(None);
     };
-    let Some(pc) = piece_through(work, &pieces, &[(from, tol), (to, tol)]) else {
+    let Some(pc) = piece_through(work, &pieces, &[(from, tol), (to, tol)])? else {
         return Ok(None);
     };
     if pc.contact == Contact::Tangent {

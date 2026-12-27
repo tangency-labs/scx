@@ -142,7 +142,7 @@ fn resolve_face(
         let Some(face) = draft.face(f) else {
             return Ok(None);
         };
-        super::self_crossings(face, res, &mut budget, stop, false)?
+        super::self_crossings(face, 0, res, &mut budget, stop, false)?
     };
     // Two crossings a lens.
     if found.len() < 2 || !found.len().is_multiple_of(2) {

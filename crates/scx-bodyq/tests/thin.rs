@@ -276,7 +276,9 @@ fn a_spent_budget_gives_what_was_found() {
 }
 
 /// Wherever the budget runs out, also while a search still queues its rims, the answer is what was
-/// found and that the budget ran out, never a body without a boundary.
+/// found and that the budget ran out, never a body without a boundary. The first unit
+/// goes to the pairs of the first face, before one is searched: a limit of 0 is
+/// `ThinError::Query`, every other `ThinError::Short`.
 #[test]
 fn any_budget_too_small_is_a_short_answer() {
     let s = slotted();
@@ -287,10 +289,26 @@ fn any_budget_too_small_is_a_short_answer() {
             Err(ThinError::Short(cut)) => {
                 assert!(matches!(cut.why, Short::Exhausted(_)), "{units}: {cut:?}");
                 assert_eq!(cut.found[..], all[..cut.found.len()], "{units}");
+                assert!(units >= 1, "{units}: {cut:?}");
+            }
+            Err(ThinError::Query(BodyqError::Exhausted { .. })) => {
+                assert_eq!(units, 0);
             }
             r => panic!("{units} of {}: {r:?}", full.used()),
         }
     }
+}
+
+/// A stopped search is cancelled with nothing charged.
+#[test]
+fn a_stopped_search_is_cancelled() {
+    let (mut budget, stop) = (budget(), Stop::new());
+    stop.set();
+    assert_eq!(
+        thin_places(&slotted().body, mm(5.0), &mut budget, &stop),
+        Err(ThinError::Query(BodyqError::Cancelled))
+    );
+    assert_eq!(budget.used(), 0);
 }
 
 #[test]

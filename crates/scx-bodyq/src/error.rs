@@ -556,7 +556,8 @@ impl BodyqError {
     }
 
     /// The error a surface's inversion or intersection gave at `face`.
-    pub(crate) const fn of_surface(e: SurfaceError, face: FaceId) -> Self {
+    #[must_use]
+    pub const fn of_surface(e: SurfaceError, face: FaceId) -> Self {
         match e {
             SurfaceError::Exhausted(x) => Self::of_budget(x),
             SurfaceError::Stopped => Self::Cancelled,

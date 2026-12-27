@@ -561,7 +561,7 @@ pub(crate) fn empty(
     let Some((lens, side)) = found else {
         return Ok(None);
     };
-    let mut cut = scx_local::delete_faces(body, &[lens], cx).map_err(|e| match e {
+    let mut cut = scx_local::delete_picks_alone(body, &[lens], cx).map_err(|e| match e {
         LocalError::Refused(_) | LocalError::Unsupported(_) => refused(lens),
         LocalError::Stopped => OffsetError::Stopped,
         e => OffsetError::Local(e),

@@ -22,6 +22,7 @@
 use core::ops::{Add, Div, Mul, Sub};
 
 use crate::approximate::BoxJet;
+use crate::gap::arcs_of;
 use crate::procedural::dual::D1;
 use crate::{Generator, Procedural, Surface};
 use scx_num::budget::{Budget, Exhausted};
@@ -626,6 +627,29 @@ impl<'s> Patch<'s> {
             _ => Home::Arc(m),
         };
         Some(Self { surface, home })
+    }
+
+    /// Whether `other`, a patch of the same surface, is read by the same formula: the same knot
+    /// spans on the same copy of a net, the same arcs of an analytic kind or a definition. Two
+    /// formulas may agree nearly everywhere and still be two.
+    pub(crate) fn same_formula(&self, other: &Self) -> bool {
+        match (self.home, other.home) {
+            (Home::Span(a), Home::Span(b)) => a == b,
+            (Home::Arc(a), Home::Arc(b)) => {
+                let [u, v] = match self.surface {
+                    Surface::Procedural(p) => p.near_arcs(),
+                    s => arcs_of(s).into(),
+                };
+                [(u, a.x, b.x), (v, a.y, b.y)]
+                    .into_iter()
+                    .all(|(arcs, a, b)| {
+                        arcs.is_none_or(|k| {
+                            k.piece(a, Approach::Above) == k.piece(b, Approach::Above)
+                        })
+                    })
+            }
+            _ => false,
+        }
     }
 
     /// The box `uv` in the parameters the home formula takes ([`OnCopy::own`]).
@@ -1366,6 +1390,8 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+    use std::sync::Arc;
 
     #[test]
     fn lifted_products_and_paired_quotients_keep_every_endpoint() {
@@ -1425,7 +1451,7 @@ mod tests {
             .unwrap(),
         );
         let ex = Extent2d::from_bounds(0.3, 0.2, 0.9, 0.7).unwrap();
-        let nurbs = |s: &Surface| Surface::Nurbs(std::sync::Arc::new(s.to_nurbs(&ex).unwrap()));
+        let nurbs = |s: &Surface| Surface::Nurbs(Arc::new(s.to_nurbs(&ex).unwrap()));
         for s in [sphere.clone(), nurbs(&sphere), torus.clone(), nurbs(&torus)] {
             let piece = Extent2d::from_bounds(0.4, 0.3, 0.5, 0.4).unwrap();
             let patch = Patch::new(&s, &piece).unwrap();
@@ -1475,7 +1501,7 @@ mod tests {
         let r = Length::from_mm(2.0);
         let sphere = Surface::Sphere(Sphere::new(frame(), r, Sense::Forward).unwrap());
         let ex = Extent2d::from_bounds(0.3, 0.2, 0.9, 0.7).unwrap();
-        let s = Surface::Nurbs(std::sync::Arc::new(sphere.to_nurbs(&ex).unwrap()));
+        let s = Surface::Nurbs(Arc::new(sphere.to_nurbs(&ex).unwrap()));
         let (u, v) = (Ivl::new(0.45, 0.55), Ivl::new(0.3, 0.4));
         let hull = Patch::jet1_over_pieces(&s, u, v, &mut Budget::unlimited())
             .unwrap()
@@ -1523,11 +1549,11 @@ mod tests {
         let n = NurbsSurface::new(
             KnotVector::new(1, ku).unwrap(),
             KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-            scx_nurbs_surface::Net::new(rows.len(), 2, points).unwrap(),
+            Net::new(rows.len(), 2, points).unwrap(),
             None,
         )
         .unwrap();
-        Surface::Nurbs(std::sync::Arc::new(n))
+        Surface::Nurbs(Arc::new(n))
     }
 
     /// Krawczyk's test on `line(t) - S(u, v) = 0` in `(t, u, v)` about `mid`, with the
@@ -1578,13 +1604,13 @@ mod tests {
         let n = NurbsSurface::new(
             KnotVector::new(1, u).unwrap(),
             KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-            scx_nurbs_surface::Net::new(z.len(), 2, points.collect()).unwrap(),
+            Net::new(z.len(), 2, points.collect()).unwrap(),
             None,
         )
         .unwrap()
         .with_period(ParamAxis::U)
         .unwrap();
-        Surface::Nurbs(std::sync::Arc::new(n))
+        Surface::Nurbs(Arc::new(n))
     }
 
     /// t2 1261K: a copy's line is rounded as written, so a box beside it may need the span past it.
@@ -1719,11 +1745,11 @@ mod tests {
             let n = NurbsSurface::new(
                 KnotVector::new(1, knots).unwrap(),
                 KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-                scx_nurbs_surface::Net::new(4, 2, points).unwrap(),
+                Net::new(4, 2, points).unwrap(),
                 None,
             );
             let n = n.unwrap().with_stated_period(ParamAxis::U).unwrap();
-            Surface::Nurbs(std::sync::Arc::new(n))
+            Surface::Nurbs(Arc::new(n))
         };
         let step = |s: &Surface, u: Ivl| {
             let met = Met::of(s, [u, Ivl::new(0.2, 0.6)], &mut Budget::unlimited());
@@ -1765,11 +1791,11 @@ mod tests {
             let n = NurbsSurface::new(
                 KnotVector::new(1, vec![a, a, a + w, a + 2.0 * w, b - w, b, b]).unwrap(),
                 KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-                scx_nurbs_surface::Net::new(5, 2, points).unwrap(),
+                Net::new(5, 2, points).unwrap(),
                 None,
             );
             let n = n.unwrap().with_stated_period(ParamAxis::U).unwrap();
-            let s = Surface::Nurbs(std::sync::Arc::new(n));
+            let s = Surface::Nurbs(Arc::new(n));
             for turn in -6..8 {
                 let mut t = a + f64::from(turn) * (b - a);
                 for _ in 0..4 {
@@ -1937,6 +1963,75 @@ mod tests {
         if let Some(p) = got {
             let [_, u, _] = p.region;
             assert!(!(u.lo <= l && r <= u.hi), "three roots in {p:?}");
+        }
+    }
+
+    /// Row `PF6060`: a net with a period is its own piece on every copy. The unit square's
+    /// boundary, one side per unit of `u` from the origin (degree 1, period 4), its side at
+    /// `u` the same whole periods off: each reader's box there holds the side's point and
+    /// direction, on the seam the side each approach lies on, and a box across the seam both
+    /// sides. Read on the raw span, a box past the domain met the last side run on.
+    #[test]
+    fn a_periodic_net_s_patch_is_the_piece_on_every_copy() {
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let ring = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+        let points = ring
+            .iter()
+            .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]))
+            .collect();
+        let net = NurbsSurface::new(u, v, Net::new(5, 2, points).unwrap(), None)
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap();
+        let s = Surface::Nurbs(Arc::new(net));
+        let half = Ivl::from(0.5);
+        let near = |i: Ivl, x: f64| (i.lo - x).abs() < 1e-12 && (i.hi - x).abs() < 1e-12;
+        let is = |p: Vec3<Ivl>, [x, y]: [f64; 2]| near(p.x, x) && near(p.y, y);
+        for turns in [-2.0, -1.0, 0.0, 1.0, 2.0] {
+            let off = 4.0 * turns;
+            // a side's inside: on the first side, and on the last
+            for (own, p, d) in [
+                (0.25, [0.25, 0.0], [1.0, 0.0]),
+                (3.25, [0.0, 0.75], [0.0, -1.0]),
+            ] {
+                let at = Ivl::from(own + off);
+                let patch = Patch::at(&s, Point2::new(own + off, 0.5)).unwrap();
+                let two = patch.near::<2>(at, half).unwrap();
+                for (point, along) in [
+                    patch.jet(at, half).map(|j| (j.p, j.su)),
+                    patch.jet1(at, half).map(|j| (j.p, j.su)),
+                    patch.jet_tight(at, half).map(|j| (j.p, j.su)),
+                    patch.jet1_tight(at, half).map(|j| (j.p, j.su)),
+                    two.jet(at, half).map(|j| (j.p, j.su)),
+                    Patch::jet1_over_pieces(&s, at, half, &mut Budget::unlimited())
+                        .unwrap()
+                        .map(|j| (j.p, j.su)),
+                ]
+                .map(Option::unwrap)
+                {
+                    assert!(
+                        is(point, p) && is(along, d),
+                        "{turns} {own}: {point:?} {along:?}"
+                    );
+                }
+            }
+            // the seam: the last side below it, the first above, both over a box on it
+            let seam = Point2::new(off, 0.5);
+            for (side, d) in [
+                (Approach::Below, [0.0, -1.0]),
+                (Approach::Above, [1.0, 0.0]),
+            ] {
+                let patch = Patch::at_from(&s, seam, [side, Approach::Above]).unwrap();
+                let j = patch.jet1(Ivl::from(off), half).unwrap();
+                assert!(is(j.p, [0.0, 0.0]) && is(j.su, d), "{turns}: {j:?}");
+            }
+            for b in [Ivl::from(off), Ivl::new(off - 0.25, off + 0.25)] {
+                let j = Patch::jet1_over_pieces(&s, b, half, &mut Budget::unlimited())
+                    .unwrap()
+                    .unwrap();
+                assert!(j.su.x.hi >= 1.0 && j.su.y.lo <= -1.0, "{turns}: {j:?}");
+            }
         }
     }
 }

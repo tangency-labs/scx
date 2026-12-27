@@ -88,6 +88,7 @@ mod loop_offset;
 mod loose;
 mod nurbs_segments;
 mod offset;
+mod own_crossing;
 mod pinch;
 mod placement;
 pub mod point_identity;

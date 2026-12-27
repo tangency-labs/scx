@@ -228,7 +228,7 @@ use super::implicit::Implicit;
 use super::lens::{Around, Lenses, open_lens, seam_loops, seams, shallow};
 use super::march::Rule;
 use super::net::{Net, up};
-use super::pieces::{Candidates, boxes_apart};
+use super::pieces::{Candidates, Keep, boxes_apart, kept_plane};
 use super::spindle_arc::{Ask, Fold, Lost, NECK, Saddle, Seat, Side as ArcSide, Tip, Writer};
 use super::touch_end::{self, Contact as NodeContact, TouchEnd, touch_end};
 use super::traced::{
@@ -600,6 +600,16 @@ pub(crate) fn field_side(
     e: [&Extent2d; 2],
     zone: f64,
 ) -> Option<(usize, Implicit)> {
+    field_side_kept(s, e, zone, &mut None)
+}
+
+/// [`field_side`], each side's proved plane taken from `keep` and kept there: the same bits.
+pub(super) fn field_side_kept(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    zone: f64,
+    keep: &mut Keep<'_>,
+) -> Option<(usize, Implicit)> {
     let [a, b] = s;
     let [ae, be] = e;
     let cost = |form: Option<Implicit>, other: &Surface, ext: &Extent2d| {
@@ -614,7 +624,7 @@ pub(crate) fn field_side(
     // has an analytic one: as the pin fits forms to a pair of NURBS patches alone
     // (`patches::algebraic`), and an analytic side's form is exact.
     let (fa, fb) = match (Implicit::of(a), Implicit::of(b)) {
-        (None, None) => (Implicit::planar(a, ae), Implicit::planar(b, be)),
+        (None, None) => (kept_plane(keep, 0, a, ae), kept_plane(keep, 1, b, be)),
         forms => forms,
     };
     match (cost(fa, b, be), cost(fb, a, ae)) {
@@ -644,7 +654,12 @@ pub(crate) fn field_side(
 /// Both are asked. A strip past a line that is told from the other side is kept however thin, as
 /// a curve may cross it alone, and so is a wide one however flat. Without a form nothing is left
 /// out.
-pub(super) fn off_rounding(s: [&Surface; 2], e: [&Extent2d; 2], tol: f64) -> [Extent2d; 2] {
+pub(super) fn off_rounding(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    tol: f64,
+    keep: &mut Keep<'_>,
+) -> [Extent2d; 2] {
     let kept = [*e[0], *e[1]];
     let near = 0.125 * tol;
     // perf: two points a strip rule out all but the thinnest, before any form or field.
@@ -685,7 +700,7 @@ pub(super) fn off_rounding(s: [&Surface; 2], e: [&Extent2d; 2], tol: f64) -> [Ex
     if asked.iter().all(Vec::is_empty) {
         return kept;
     }
-    let Some((f, form)) = field_side(s, e, tol) else {
+    let Some((f, form)) = field_side_kept(s, e, tol, keep) else {
         return kept;
     };
     let side = 1 - f;
@@ -2244,7 +2259,7 @@ impl FieldRules<'_> {
                         let clipped = clip_rect(&moved(du, dv), &grown);
                         if clipped.len() >= 3 {
                             let flat: Vec<Point2> =
-                                clipped.iter().map(|q| clamp_to(*q, fe)).collect();
+                                clipped.iter().map(|q| fe.clamp_point(*q)).collect();
                             out.push(piece(&flat, du, dv));
                         }
                     }
@@ -2691,7 +2706,7 @@ impl Out<'_> {
             return Ok(None);
         }
         let inside = self.fe.contains_point(at, 0.0);
-        Ok((inside || !near(clamp_to(at, self.fe), self.bar)).then_some((at, inside)))
+        Ok((inside || !near(self.fe.clamp_point(at), self.bar)).then_some((at, inside)))
     }
 
     fn place(
@@ -2786,7 +2801,7 @@ impl Out<'_> {
             }
         } && !past_apex(self.fs, p, self.bar);
         let foot = inv.into_foot();
-        let q = clamp_to(foot.at, self.fe);
+        let q = self.fe.clamp_point(foot.at);
         let node = self
             .nodes
             .iter()
@@ -3184,13 +3199,6 @@ fn past_end(fs: &Surface, p: Point3, q: Point2, foot: Point3) -> u8 {
         }
     }
     past
-}
-
-fn clamp_to(q: Point2, e: &Extent2d) -> Point2 {
-    Point2::new(
-        q.x.clamp(e.x_min(), e.x_max()),
-        q.y.clamp(e.y_min(), e.y_max()),
-    )
 }
 
 /// The sides of `fe` that `q` lies on, as bits: `u` low, `u` high, `v` low, `v` high.
@@ -4418,7 +4426,7 @@ fn seam_cut(
             let v = pole_v(&pole, q.y, pv, out.fe).unwrap_or_else(|| {
                 pv.map_or(pole.v, |p| pole.v + p * ((q.y - pole.v) / p).round())
             });
-            clamp_to(Point2::new(q.x, v), out.fe)
+            out.fe.clamp_point(Point2::new(q.x, v))
         };
         let (qa, qb) = (foot(a.q), foot(b.q));
         let off = foot_off(out.fs, qa, p).max(foot_off(out.fs, qb, p));
@@ -4481,7 +4489,7 @@ fn seam_cut(
     let end = Placed {
         uv,
         p,
-        q: clamp_to(q, fe),
+        q: fe.clamp_point(q),
         inside: true,
         past: 0,
         err,
@@ -4489,7 +4497,7 @@ fn seam_cut(
         apart: a.apart_at(p).max(b.apart_at(p)),
     };
     let start = Placed {
-        q: clamp_to(q_after, fe),
+        q: fe.clamp_point(q_after),
         ..end
     };
     Ok((end, start, NodeKind::Seam))
@@ -5062,7 +5070,7 @@ fn proved(
     // perf: the floor is read only for a proof past the tolerance's bar, whose answer it
     // decides; a run within that bar is kept whatever the floor.
     if d.mm() > out.bar {
-        let floor = super::march::rounding_floor(surfaces, extents, &pts);
+        let floor = super::march::rounding_floor(surfaces, extents, &pts, budget, stop)?;
         if d.mm() > floor {
             return Ok(Proof::Refused);
         }
@@ -7740,14 +7748,8 @@ fn floor_kept(ns: &Surface, c: &Chain, curve: &NurbsCurve<3>, t_sag: f64, floor:
 /// The distance from `p` to the segment from `a` to `b`, and the place along it (0 at `a`,
 /// 1 at `b`) of the nearest point.
 fn to_segment(p: Point3, a: Point3, b: Point3) -> (f64, f64) {
-    let ab = b - a;
-    let len2 = ab.dot(ab);
-    let s = if len2 > 0.0 {
-        ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    ((p - (a + ab * s)).length(), s)
+    let (foot, s) = scx_num::line::nearest_on_segment(p, a, b);
+    (p.distance(foot), s)
 }
 
 #[cfg(test)]

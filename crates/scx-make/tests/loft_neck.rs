@@ -16,8 +16,8 @@ use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::{Finding, Scope, Undecided, check};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
-    Crossed, Leave, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, loft, loft_capped,
-    loft_capped_loops, loft_sheet, loft_sheet_with_ends, loft_to_point, loft_uncapped,
+    Crossed, Leave, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, SectionPoint, loft,
+    loft_capped, loft_capped_loops, loft_sheet, loft_sheet_with_ends, loft_to_point, loft_uncapped,
 };
 use scx_make::{Made, MakeError, PatchSide, Record, nurbs_sheet};
 use scx_mass::{RelAccuracy, volume};
@@ -57,8 +57,12 @@ fn made(sections: &[Section]) -> Result<Brep, LoftRefusal> {
 }
 
 fn whole(sections: &[Section]) -> Result<Made<LoftFaces>, LoftRefusal> {
+    whole_as(sections, &Loft::new())
+}
+
+fn whole_as(sections: &[Section], how: &Loft) -> Result<Made<LoftFaces>, LoftRefusal> {
     let doc = Document::default();
-    match loft(sections, &Loft::new(), &mut PlainCx::new().cx(&doc)) {
+    match loft(sections, how, &mut PlainCx::new().cx(&doc)) {
         Ok(m) => Ok(m),
         Err(MakeError::Loft(LoftError::Refused(r))) => Err(r),
         Err(e) => unreachable!("{e:?}"),
@@ -279,8 +283,9 @@ fn a_round_waist_that_runs_through_its_axis_is_refused() {
     assert!(found.is_clean(), "{found:?}");
 }
 
-/// A circle that starts on the other side is matched half a turn round: the scale of the slices
-/// goes from 1 to less than 0 once, through one point, with a lobe on either side of it.
+/// A circle that a connector matches half a turn round: the scale of the slices goes from 1 to
+/// less than 0 once, through one point, with a lobe on either side of it. The connector asks for
+/// the half turn. Where a circle starts does not (issue #637).
 #[test]
 fn a_circle_turned_half_round_is_two_lobes() {
     for (r, first, last) in [
@@ -297,7 +302,14 @@ fn a_circle_turned_half_round_is_two_lobes() {
             round(20.0, 15.0, first),
             round(40.0, 18.0, last),
         ];
-        let m = whole(&sections).unwrap();
+        let starts = vec![
+            SectionPoint {
+                segment: 0,
+                fraction: 0.0,
+            };
+            3
+        ];
+        let m = whole_as(&sections, &Loft::new().with_connectors(vec![starts])).unwrap();
         // The middle section is at the mean, over the net's five points on a circle and its four
         // corners off it, of the first step's share.
         let share = |out: f64| {

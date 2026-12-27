@@ -124,7 +124,7 @@ pub(crate) fn ring(
     let [(f0, s0, _), (f1, s1, _)] = supports;
     let frame = |s: &Surface| match s {
         Surface::Cylinder(c) => Some((*c.frame(), c.radius().mm(), 0.0)),
-        Surface::Cone(c) => Some((*c.frame(), c.radius().mm(), c.slope())),
+        Surface::Cone(c) => Some((*c.frame(), c.radius().mm(), c.slope_along_z())),
         _ => None,
     };
     let (Some(a), Some(b)) = (frame(s0), frame(s1)) else {

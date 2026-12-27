@@ -453,6 +453,7 @@ pub(in super::super) fn pair(
             points.push(IntersectionPoint {
                 point: origin + e * (0.5 * (t0 + t1)),
                 contact,
+                narrow: false,
             });
             continue;
         }

@@ -89,6 +89,7 @@
 //! while scx's side and the comparison, nearly all of the time, are still to come.
 
 pub mod apart;
+pub mod booleans;
 pub mod extruded;
 pub mod loft;
 pub mod moved;

@@ -13,7 +13,7 @@
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
-use scx_mass::{MassError, MassSpec, RelAccuracy, mass, volume};
+use scx_mass::{MassError, MassSpec, RelAccuracy, area, mass, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::math::Affine;
@@ -183,13 +183,13 @@ fn moved(kind: Kind, at: f64) -> Brep {
     d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
 
-/// scx's own integration retry (PF1222) is reported, not hidden: a sphere far out, whose first
-/// attempt gives up on the coordinates' rounding, measures owing `ScxRetry`; the same sphere at
-/// the origin converges on its first attempt and owes nothing.
+/// scx's own integration retry (PF1222) is reported, not hidden: a sphere asked at 1e-14, near
+/// rounding itself, whose first attempt gives up, measures owing `ScxRetry`. At 1e-10 it
+/// converges on its first attempt and owes nothing, at the origin and far out (PF10174).
 #[test]
 fn a_measure_made_by_the_retry_owes_scx_retry() {
-    let a = RelAccuracy::new(1e-10).unwrap();
-    let run = |b: &Brep| {
+    let run = |b: &Brep, a: f64| {
+        let a = RelAccuracy::new(a).unwrap();
         let budget = || Budget::new(20_000_000);
         let v = volume(b, a, &mut Scratch::new(), &mut budget(), &Stop::new());
         let m = mass(
@@ -201,7 +201,89 @@ fn a_measure_made_by_the_retry_owes_scx_retry() {
         );
         (v.unwrap().owed, m.unwrap().owed)
     };
-    assert_eq!(run(&moved(Kind::Sphere, 0.0)), (None, None));
+    for at in [0.0, 1e9] {
+        assert_eq!(run(&moved(Kind::Sphere, at), 1e-10), (None, None), "{at:e}");
+    }
+    let sphere = generate(Kind::Sphere, 1, 2).unwrap().draft;
+    let (b, _) = sphere
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap();
     let retried = Some(Owed::ScxRetry);
-    assert_eq!(run(&moved(Kind::Sphere, 1e9)), (retried, retried));
+    assert_eq!(run(&b, 1e-14), (retried, retried));
+}
+
+/// A curved body far out measures as it does at the origin, for the same work (PF10174): it
+/// is read about its own reference. The moves are powers of two and multiples of one, both
+/// sides of the 1,024 sizes from where a face is moved.
+#[test]
+fn a_far_curved_body_costs_and_states_what_it_does_in_place() {
+    let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
+    let run = |b: &Brep| {
+        let mut budget = Budget::new(20_000_000);
+        let m = mass(b, &spec, &mut Scratch::new(), &mut budget, &Stop::new()).unwrap();
+        (m, budget.used())
+    };
+    for kind in [Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus] {
+        let (near, work) = run(&moved(kind, 0.0));
+        for at in [1e3, 4e3, 5e3, 1e5, 1e6, 536_870_912.0] {
+            let (far, used) = run(&moved(kind, at));
+            let name = kind.name();
+            assert_eq!(far.owed, None, "{name} at {at:e}");
+            assert!(used <= 2 * work, "{name} at {at:e}: {used} against {work}");
+            // the stored origin rounds to its place, which moves a cap by as much
+            let placed = f64::EPSILON * at * near.area;
+            let miss = (far.volume - near.volume).abs();
+            assert!(
+                miss <= far.error.volume + near.error.volume + placed,
+                "{name} at {at:e}: miss {miss:e}, stated {:e}",
+                far.error.volume
+            );
+        }
+    }
+}
+
+/// The rounding between the faces is an estimate in a volume's error, and the result says so by
+/// itself (PF10375): with every gap proved and nothing else owed, about any point.
+#[test]
+fn a_volume_says_that_its_rounding_is_estimated() {
+    let a = RelAccuracy::new(1e-9).unwrap();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    for at in [0.0, 1e5] {
+        let b = cube(1.0, at);
+        for about in [None, Some(Point3::new(at, at, at)), Some(Point3::ORIGIN)] {
+            let mut spec = MassSpec::new(a);
+            spec.about = about;
+            let m = mass(&b, &spec, &mut scratch, &mut Budget::unlimited(), &stop).unwrap();
+            assert!(m.rounding_estimated && m.gaps_proved, "{at:e} {about:?}");
+            assert_eq!((m.owed, m.area_owed, m.removed_owed), (None, None, None));
+        }
+        let v = volume(&b, a, &mut scratch, &mut Budget::unlimited(), &stop).unwrap();
+        assert!(v.rounding_estimated && v.gaps_proved && v.owed.is_none());
+        let s = area(&b, a, &mut scratch, &mut Budget::unlimited(), &stop).unwrap();
+        assert!(!s.rounding_estimated);
+    }
+}
+
+/// A far point's own work is charged beside the integrals', on a memo hit as on a fill, so a
+/// budget ends at the same place whichever it is (PF10375).
+#[test]
+fn a_far_point_is_charged_on_a_memo_hit_too() {
+    let (b, stop) = (cube(1.0, 0.0), Stop::new());
+    let own = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
+    let far = own.with_about(Point3::new(1e4, 0.0, 0.0));
+    let used = |spec: &MassSpec, scratch: &mut Scratch| {
+        let mut budget = Budget::unlimited();
+        mass(&b, spec, scratch, &mut budget, &stop).unwrap();
+        budget.used()
+    };
+    let mut scratch = Scratch::new();
+    let home = used(&own, &mut Scratch::new());
+    let fill = used(&far, &mut scratch);
+    // six faces of four edges, 17 points an edge
+    assert_eq!(fill, home + 6 * 4 * 17);
+    assert_eq!(used(&far, &mut scratch), fill);
+    let mut short = Budget::new(fill - 1);
+    let e = mass(&b, &far, &mut scratch, &mut short, &stop);
+    assert!(matches!(e, Err(MassError::Exhausted { .. })), "{e:?}");
 }

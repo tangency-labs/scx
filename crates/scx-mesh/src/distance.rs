@@ -901,14 +901,7 @@ impl<'b> Faces<'b> {
         let mut place = Vec::new();
         for face in body.faces() {
             let id = face.id();
-            if !matches!(
-                face.surface(),
-                Surface::Plane(_)
-                    | Surface::Cylinder(_)
-                    | Surface::Cone(_)
-                    | Surface::Sphere(_)
-                    | Surface::Torus(_)
-            ) {
+            if !face.surface().is_analytic() {
                 return Err(MeshError::Unsupported(MeshCause::FaceKind { face: id }));
             }
             let uv = face

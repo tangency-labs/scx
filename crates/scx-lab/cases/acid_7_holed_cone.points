@@ -1,5 +1,5 @@
 points 1
-pin 0b976da3bc
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point final
   note The full acid test, all 6 stages: holes, draft, the outline's rounds, the pocket and the shell, two solids (the outer wall and the pocket's lining). Derived volume 288338.055, allowance 0.55.
@@ -10,7 +10,7 @@ point final
   param rounds yes
   param seams outside
   param wall 2.0
-  pin {"area":290199.2360826853,"edges":118,"faces":46,"outcome":"valid","rank":4,"vertices":78,"volume":288338.0502076789}
+  pin {"area":290199.2360130899,"edges":118,"faces":46,"outcome":"valid","rank":4,"vertices":78,"volume":288338.0502076784}
   expect match
 
 point rounds
@@ -22,7 +22,7 @@ point rounds
   param rounds yes
   param seams outside
   param wall 2.0
-  pin {"area":203943.66818572392,"edges":112,"faces":41,"outcome":"valid","rank":4,"vertices":74,"volume":202861.5972888064}
+  pin {"area":203943.66811612848,"edges":112,"faces":41,"outcome":"valid","rank":4,"vertices":74,"volume":202861.5972888063}
   expect match
 
 point rounds_nurbs
@@ -60,7 +60,7 @@ point holes_draft
   param rounds no
   param seams outside
   param wall 2.0
-  pin {"area":203988.56823802082,"edges":76,"faces":29,"outcome":"valid","rank":4,"vertices":50,"volume":202872.71918583591}
+  pin {"area":203988.56823802076,"edges":76,"faces":29,"outcome":"valid","rank":4,"vertices":50,"volume":202872.71918583606}
   expect match
 
 point holes_draft_nurbs
@@ -85,7 +85,7 @@ point holes_draft_pocket
   param rounds no
   param seams outside
   param wall 2.0
-  pin {"area":290244.13613498217,"edges":82,"faces":34,"outcome":"valid","rank":4,"vertices":54,"volume":288349.1721047086}
+  pin {"area":290244.13613498217,"edges":82,"faces":34,"outcome":"valid","rank":4,"vertices":54,"volume":288349.17210470734}
   expect match
 
 point holes_draft_pocket_nurbs
@@ -110,7 +110,7 @@ point holes
   param rounds no
   param seams outside
   param wall 2.0
-  pin {"area":213973.269918562,"edges":59,"faces":29,"outcome":"valid","rank":4,"vertices":39,"volume":212722.80093372051}
+  pin {"area":213973.269918562,"edges":59,"faces":29,"outcome":"valid","rank":4,"vertices":39,"volume":212722.80093372057}
   expect match
 
 point holes_nurbs
@@ -135,7 +135,7 @@ point rounds_seam_inside
   param rounds yes
   param seams one_inside
   param wall 0.0
-  pin {"area":133451.90995865857,"edges":76,"faces":28,"outcome":"valid","rank":4,"vertices":50,"volume":3061171.1701658987}
+  pin {"area":133451.90995556331,"edges":76,"faces":28,"outcome":"valid","rank":4,"vertices":50,"volume":3061171.1701658987}
   expect match
 
 point rounds_seam_inside_nurbs

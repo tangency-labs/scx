@@ -119,7 +119,7 @@ pub use in_volume::InVolume;
 use meridian::Meridian;
 pub use meridian::SectionFault;
 pub use offset::{
-    FaceRegion, Fold, FoldProof, MAX_FOLD_PIECES, MAX_SUPPORT_SPANS,
+    Coarser, FINE_FIT_LARGEST, FaceRegion, Fold, FoldProof, MAX_FOLD_PIECES, MAX_SUPPORT_SPANS,
     OFFSET_FIT_MOST_BODY_TOLERANCES, OFFSET_FIT_RELATIVE, Offset, OffsetProof, OffsetWritten,
     Place, WholeBox, fit_floor,
 };
@@ -1836,6 +1836,15 @@ impl Sweep {
             },
             None => self,
         })
+    }
+
+    /// Whether `self` and `other`, two path sweeps, are equal once each is run on over the
+    /// other's range.
+    pub(crate) fn one_run(&self, other: &Self) -> bool {
+        let (Some(m), Some(n)) = (self.path(), other.path()) else {
+            return false;
+        };
+        self.profile.one_run(&other.profile) && m.one_run(n)
     }
 
     const fn screw(&self) -> Option<&Screw> {
@@ -4118,6 +4127,16 @@ impl Profile {
             Shape::Meridian(_) => Err(outside),
         }
     }
+
+    /// Whether the two generators are one curve, each over a range of its own: one line or
+    /// conic, or two NURBS curves equal once each is continued over the other's range.
+    fn one_run(&self, other: &Self) -> bool {
+        let (Shape::Nurbs(a), Shape::Nurbs(b)) = (&self.shape, &other.shape) else {
+            return self.shape == other.shape;
+        };
+        let on = |c: &NurbsCurve<3>, to: Extent1d| c.extended(c.domain().union(to));
+        matches!((on(a, other.range), on(b, self.range)), (Ok(a), Ok(b)) if a == b)
+    }
 }
 
 /// The joints an extension left: each continued NURBS generator end, as (direction, old end).
@@ -4343,7 +4362,7 @@ pub(crate) enum TurnAt<const D: usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Surface, Torus};
+    use crate::{Cylinder, Surface, Torus};
     use scx_curve::{Circle, Ellipse, Line};
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
@@ -4371,6 +4390,25 @@ mod tests {
             &line(Point3::new(2.0, 0.0, 0.0), Point3::new(1.0, 0.0, 3.0)),
             ext(0.0, 1.0),
         )
+    }
+
+    /// A surface is analytic by how it is held: a revolved line is a cone's points and a
+    /// cylinder's net a cylinder's, and neither is; only the net has an exact net.
+    #[test]
+    fn a_net_or_a_revolution_of_an_analytic_shape_is_not_analytic() {
+        let turned = Surface::Procedural(Arc::new(cone()));
+        assert!(!turned.is_analytic() && turned.exact_net().is_none());
+        let wall = Cylinder::new(
+            Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+            Length::from_mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 3.0).unwrap();
+        let net = Arc::new(wall.to_nurbs(&over).unwrap());
+        let held = Surface::Nurbs(Arc::clone(&net));
+        assert!(!held.is_analytic());
+        assert!(std::ptr::eq(held.exact_net().unwrap(), &raw const *net));
     }
 
     /// The pin's `bezier()`: a cubic, not planar.

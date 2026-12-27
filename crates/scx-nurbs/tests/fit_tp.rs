@@ -226,10 +226,36 @@ fn with_no_direction_the_fit_is_the_plain_least_squares_fit() {
         let plain = least_squares(&knots, &data, &t, &End::Point, &End::Point).unwrap();
         assert_eq!((along.start_reach, along.end_reach), (None, None));
         assert_eq!(along.spline.knot_vector(), plain.knot_vector());
-        for (a, b) in along.spline.points().iter().zip(plain.points()) {
-            assert!(len(sub(*a, *b)) < 1e-13, "{a:?} {b:?}");
-        }
+        assert_eq!(bits(along.spline.points()), bits(plain.points()));
     }
+}
+
+/// With no directions the two points of a line are fixed even when the reciprocal of
+/// its parameter span overflows. No endpoint derivative is needed.
+#[test]
+fn a_line_with_no_directions_keeps_its_points_on_the_shortest_span() {
+    let hi = f64::from_bits(1);
+    let knots = KnotVector::new(1, vec![0.0, 0.0, hi, hi]).unwrap();
+    let data = [[-0.0, 1.0, 2.0], [1.0, 0.0, -0.0]];
+    let fit = least_squares_along(&knots, &data, &[0.0, hi], None, None).unwrap();
+    assert_eq!((fit.start_reach, fit.end_reach), (None, None));
+    assert_eq!(bits(fit.spline.points()), bits(&data));
+}
+
+/// With no directions the free middle control of a quadratic needs an interior datum.
+/// A datum at the midpoint with both ends zero gives twice that datum as the control.
+#[test]
+fn a_fit_with_no_directions_reports_the_missing_pivot_or_overflowing_point() {
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    assert_eq!(
+        least_squares_along(&knots, &[[0.0]; 2], &[0.0, 1.0], None, None),
+        Err(FitError::Singular { column: 0 })
+    );
+    let data = [[0.0], [f64::MAX], [0.0]];
+    assert_eq!(
+        least_squares_along(&knots, &data, &[0.0, 0.5, 1.0], None, None),
+        Err(FitError::Overflow { index: 1 })
+    );
 }
 
 /// Directions that are not finite or have no length, data that are not finite, knots that are not

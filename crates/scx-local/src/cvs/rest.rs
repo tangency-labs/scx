@@ -32,7 +32,6 @@ use scx_surface::Flaw;
 
 use super::NetRefusal;
 use crate::error::LocalError;
-use crate::events::edge_faces;
 use crate::loops::{draft_region_loops, loops_apart, plane_region_spans};
 use crate::replace::LOOP_BOX_PAD;
 
@@ -174,12 +173,12 @@ fn faces_at(body: &Brep, (first, second): (Entity, Option<Entity>)) -> BTreeSet<
     for at in [Some(first), second].into_iter().flatten() {
         match at {
             Entity::Face(f) => faces.extend([f]),
-            Entity::Edge(e) => faces.extend(edge_faces(body, e)),
+            Entity::Edge(e) => faces.extend(body.edge_faces(e)),
             Entity::Vertex(v) => faces.extend(
                 body.vertex(v)
                     .into_iter()
                     .flat_map(scx_brep::Vertex::edges)
-                    .flat_map(|e| edge_faces(body, e.id())),
+                    .flat_map(|e| body.edge_faces(e.id())),
             ),
             _ => {}
         }

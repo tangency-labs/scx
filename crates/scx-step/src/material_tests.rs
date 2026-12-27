@@ -718,7 +718,7 @@ fn a_name_past_the_limit_is_said_and_not_given() {
         let ex = part(&by_property("#12"));
         assert_eq!(read(&ex), vec![expected]);
         // The attribute reader lists the property, unless all of it is here.
-        assert_eq!(super::given(&ex).contains(&100), given);
+        assert_eq!(super::Given::new(&ex).whole(100), given);
         let ex = part(&(by_property("#73") + ASSEMBLY));
         let on = OnOccurrence {
             occurrence: 73,

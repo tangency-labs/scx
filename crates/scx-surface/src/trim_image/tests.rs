@@ -555,3 +555,71 @@ fn bad_stretch_asks_are_refused() {
         Err(ImageRefusal::RationalTrim)
     );
 }
+
+/// Row `PF5973`: on a rod of radius 10 as a net over its turn, with its period, a circle round it
+/// has the radius 10 on whatever turn its trim is written, and where it runs on over the seam: it
+/// clears 9.9 and not 10.1. With no period the net ends at the turn and nothing past it clears.
+#[test]
+fn a_trim_past_the_turn_of_a_net_that_repeats_clears_as_on_it() {
+    use scx_num::extent2d::Extent2d;
+    use scx_nurbs_surface::ParamAxis;
+
+    let turn = 20.0 * PI;
+    let rod = crate::Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap();
+    let open = rod
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, turn, 20.0).unwrap())
+        .unwrap();
+    let round = Surface::Nurbs(Arc::new(open.clone().with_period(ParamAxis::U).unwrap()));
+    let open = Surface::Nurbs(Arc::new(open));
+    for turns in [-2.0, -1.0, 0.0, 1.0, 3.0] {
+        // within a turn, and over the seam at its end
+        // (the last: over it by more than the knots' rounding, less than a parameter's step can part)
+        for (from, to) in [(3.0, 50.0), (50.0, turn + 9.0), (50.0, turn + 1e-11)] {
+            let at = |u: f64| [u + turns * turn, 7.0];
+            let trim = bezier(&[at(from), at(to)]);
+            let what = format!("{turns} turns, {from} to {to}");
+            assert!(radius(&trim, &round, 0.0, 1.0, 9.9), "{what}");
+            assert!(!radius(&trim, &round, 0.0, 1.0, 10.1), "{what}");
+            let on_it = turns == 0.0 && to < turn;
+            assert_eq!(radius(&trim, &open, 0.0, 1.0, 9.9), on_it, "{what}");
+        }
+    }
+}
+
+/// t2 1288T point 3: a trim along `u = 1/2` on a net of period 1/10 lies on the net's seam, where a
+/// reader takes it to the end of the turn or to its start by a rounding: both pieces are met, and
+/// the partials' bound holds the steeper one. Between seams one piece is, and within the net's own
+/// domain the domain's alone.
+#[test]
+fn a_trim_on_a_seam_told_by_a_rounding_meets_both_sides() {
+    use scx_num::interval::Ivl;
+    use scx_nurbs_surface::ParamAxis;
+
+    // a square walked in four legs, the last ten times as fast as the first
+    let knots = vec![0.0, 0.0, 0.04, 0.07, 0.096, 0.1, 0.1];
+    let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+    let points = corners
+        .iter()
+        .flat_map(|[x, y]| [0.0, 1.0].map(|z| [*x, *y, z]));
+    let net = NurbsSurface::new(
+        KnotVector::new(1, knots).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(5, 2, points.collect()).unwrap(),
+        None,
+    )
+    .unwrap()
+    .with_period(ParamAxis::U)
+    .unwrap();
+    let spans = |lo: f64, hi: f64| {
+        super::pieces_met(&net, ParamAxis::U, Ivl::new(lo, hi))
+            .map(|met| met.into_iter().map(|(k, _)| k).collect::<Vec<_>>())
+    };
+    assert_eq!(spans(0.5, 0.5), Some(vec![4, 1]));
+    assert_eq!(spans(-0.3, -0.3), Some(vec![4, 1]));
+    assert_eq!(spans(0.52, 0.52), Some(vec![1]));
+    assert_eq!(spans(0.0, 0.0), Some(vec![1]));
+    assert_eq!(spans(1e6, 1e6), None);
+    let speed = |u: f64| super::jacobian_over(&net, Ivl::from(u), Ivl::from(0.5)).unwrap();
+    assert!((speed(0.52) - scx_num::fmath::hypot(25.0, 1.0)).abs() < 1e-6);
+    assert!((speed(0.5) - scx_num::fmath::hypot(250.0, 1.0)).abs() < 1e-6);
+}

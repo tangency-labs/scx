@@ -46,8 +46,8 @@ use scx_surface::blend::Section;
 use crate::sc::{
     Where, arc, blended, blended_cut_under, blended_keeping, blended_past, block, chamfer,
     chamfer_cut_under, classify, common, cut, edge_at, ellipse_within, extrude_in, extrude_xy,
-    frame, kept_below, line, mm, polygon, rect, rel, round, round_cut_under, sound, union, vol,
-    with_cx,
+    frame, kept_below, kept_to, line, mm, polygon, rect, rel, round, round_cut_under, sound, union,
+    vol, with_cx,
 };
 
 /// Chamfers rolled past a foot, so stopped on the wall: kept, a foot leaves no cut in the wall's
@@ -1341,7 +1341,8 @@ fn an_edge_picked_on_both_sides_of_a_wall_is_blended_up_to_it() {
 /// on below its foot (row `PF6778`, Brett D113): at each depth its section, the foot's ellipse
 /// moved along the axis. Leaning back, chamfers 2 and 3 leave 0.725655 and 8.238269; its near side
 /// touches the round of 3 at depth 1.2 and parts from it again, so rounds just either side of 3
-/// are asked too. Leaning back, out over the edge and along it, at the
+/// are asked too: up to 3 what the sides hold below that is joined to the boss nowhere and goes, past
+/// it the boss stands in one piece down to the round's end (row `PF9565`). Leaning back, out over the edge and along it, at the
 /// edge's middle and off it, on a block square to the axes and turned in space. Cut under, a chamfer
 /// takes all.
 #[test]
@@ -1379,7 +1380,12 @@ fn a_blend_stops_under_a_leaning_cylinder() {
             for d in [2.0_f64, 2.9, 3.0, 3.1] {
                 let within = |t: f64, y: f64| ellipse_within(my - t * lean[1] / 0.8, [a, b], y);
                 let flat = kept_below(false, d, within);
-                let rolled = kept_below(true, d, within);
+                // the near side touches the round of 3 at 1.2 alone
+                let rolled = if (lean, d) == ([0.0, 0.6], 3.0) {
+                    kept_to(true, d, 1.2, within)
+                } else {
+                    kept_below(true, d, within)
+                };
                 if (lean, d) == ([0.0, 0.6], 3.0) {
                     assert!((flat - 8.238269).abs() < 1e-6, "{flat}");
                 }
@@ -1517,8 +1523,14 @@ fn a_leaning_lug_s_sides_go_on_below_its_foot() {
                     Err(why) => wrong.push(format!("{what}: {why:?}")),
                     Ok(got) => {
                         sound(&what, &got);
-                        let (takes, want) =
-                            (vol(&b) - vol(&got), whole - kept_below(rolled, d, within));
+                        // the lug's near side touches the round of 3 along a line, 1.2 down: what
+                        // it holds below is joined to the lug nowhere (row PF9565)
+                        let kept = if rolled && (lean[0], d) == (0.75, 3.0) {
+                            kept_to(true, d, 1.2, within)
+                        } else {
+                            kept_below(rolled, d, within)
+                        };
+                        let (takes, want) = (vol(&b) - vol(&got), whole - kept);
                         if (takes - want).abs() >= 1e-5 {
                             wrong.push(format!("{what}: {takes} against {want}"));
                         }

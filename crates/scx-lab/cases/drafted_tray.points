@@ -1,5 +1,5 @@
 points 1
-pin d917cbe37f
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point rim_chamfer
   note The bottom rim chamfered 3: 69225.7755; the pin builds 69236.6374, its corners' chamfer read at one station. Truth by an integral without a kernel (docs/12 equal-chamfer-distance-held-at-one-station, tests/tray_rim_after_chamfer.rs).
@@ -7,7 +7,7 @@ point rim_chamfer
   param nurbs off
   param r 1.0
   param rim chamfer
-  pin {"area":16893.0450785656,"edges":40,"faces":18,"outcome":"valid","rank":4,"vertices":24,"volume":69236.63742083106}
+  pin {"area":16893.045078565603,"edges":40,"faces":18,"outcome":"valid","rank":4,"vertices":24,"volume":69236.63742083106}
   expect truth 69225.7755 tol 0.002 bug equal-chamfer-distance-held-at-one-station
 
 point rim_chamfer_nurbs
@@ -18,6 +18,8 @@ point rim_chamfer_nurbs
   param rim chamfer
   pin {"area":16890.32459776559,"edges":40,"faces":18,"outcome":"valid","rank":4,"vertices":24,"volume":69225.86612944298}
   expect truth 69225.7755 tol 0.002 bug equal-chamfer-distance-held-at-one-station
+  twin pin equal-chamfer-distance-held-at-one-station volume,shape right=undecided
+  equivalence required the images are the same faces, so the chamfer is one solid: 69225.7755 by an integral without a kernel, which neither of the pin's two bodies is
 
 point rim_round_1
   note The chamfer's upper edge rounded 1 (PF8642): 69219.9857. The pin's own edge lies elsewhere at the corners, so the points miss it; picked on its own body it builds 69230.84890, on its one-station chamfer. Truth by an integral without a kernel (docs/12 equal-chamfer-distance-held-at-one-station, tests/tray_rim_after_chamfer.rs).
@@ -25,7 +27,7 @@ point rim_round_1
   param nurbs off
   param r 1.0
   param rim round
-  pin {"area":null,"kind":"pin","name":"lab_pick_missed","node":3,"outcome":"lab_pick_missed","rank":0,"volume":null}
+  pin {"area":null,"kind":"refused","name":"lab_pick_missed","node":3,"outcome":"lab_pick_missed","rank":0,"volume":null}
   expect truth 69219.9857 tol 0.002 bug equal-chamfer-distance-held-at-one-station
 
 point rim_round_1_nurbs
@@ -34,5 +36,5 @@ point rim_round_1_nurbs
   param nurbs on
   param r 1.0
   param rim round
-  pin {"area":null,"kind":"pin","name":"lab_pick_missed","node":3,"outcome":"lab_pick_missed","rank":0,"volume":null}
+  pin {"area":null,"kind":"refused","name":"lab_pick_missed","node":3,"outcome":"lab_pick_missed","rank":0,"volume":null}
   expect truth 69219.9857 tol 0.002 bug equal-chamfer-distance-held-at-one-station

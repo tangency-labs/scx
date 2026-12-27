@@ -3,6 +3,7 @@
 
 use core::fmt;
 
+use scx_bodyq::{BodyqDefect, BodyqError, ContactError};
 use scx_boolean::BooleanError;
 use scx_brep::{EdgeId, FaceId, Locus};
 use scx_curve::CurveError;
@@ -11,6 +12,7 @@ use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
+use scx_surface::Short;
 
 /// Why [`crate::blend_between`] gives no body. A face or edge is the asked body's.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,7 +34,8 @@ pub enum BetweenError {
         /// The face.
         face: FaceId,
     },
-    /// The two sides share an edge: [`crate::blend`] rounds it.
+    /// The two sides cross in an edge they share: [`crate::blend`] rounds it. An edge where they
+    /// only touch is no such edge.
     SharedEdge {
         /// The edge.
         edge: EdgeId,
@@ -53,9 +56,10 @@ pub enum BetweenError {
     /// The point near the wanted round is not finite.
     Near,
     /// The point near the wanted round does not tell which side of the gap to round: it lies
-    /// within the body's zone of the plane through both walls' axes, or so far out that the
-    /// stored numbers do not tell its side, or that the plane passes over it between the
-    /// walls' ends where the axes lean by the little that passes for parallel.
+    /// within the body's zone of the plane through both walls' axes, or through the one axis and
+    /// square to the flat wall, or so far out that the stored numbers do not tell its side, or
+    /// that the plane passes over it between the walls' ends where the axes lean by the little
+    /// that passes for parallel.
     NearBoth {
         /// The point.
         at: Point3,
@@ -72,7 +76,7 @@ pub enum BetweenError {
         ask: usize,
     },
     /// No ball touches both sides from outside, whatever its size: one wall stands within the
-    /// other's outline.
+    /// other's outline, or behind the flat one.
     NoBall,
     /// The walls stand over no common height.
     Apart,
@@ -135,15 +139,17 @@ pub enum BetweenError {
         /// The later ask.
         ask: usize,
     },
-    /// A side that is no straight boss wall: another surface than a cylinder, or a cylinder
-    /// with the material outside (a bore).
+    /// A side that is neither a straight boss wall nor a flat wall that goes with one: another
+    /// surface than a cylinder or a plane, a cylinder with the material outside (a bore), a
+    /// plane that does not run along the other side's axis, or a flat wall beside a flat one,
+    /// as in a groove.
     Wall {
         /// The face.
         face: FaceId,
     },
-    /// The faces of one side do not lie on one cylinder.
+    /// The faces of one side do not lie on one cylinder or plane.
     SeveralWalls {
-        /// The first face off the cylinder of the side's first.
+        /// The first face off the surface of the side's first.
         face: FaceId,
     },
     /// The two walls' axes are not parallel.
@@ -151,9 +157,12 @@ pub enum BetweenError {
         /// The angle between them, radians.
         angle: f64,
     },
-    /// The walls cross or touch, to the body's resolution, and share no edge there.
+    /// The walls cross and share no edge there; or they touch, and part from each other so slowly
+    /// that at the body's resolution they are one as far as this ball's contacts.
     WallsCross,
-    /// A wall ends, across the gap, on a face that is not a plane square to its axis.
+    /// A wall ends, across the gap, on a face whose surface does not close the gap: it spreads
+    /// from the wall, covers one wall alone, or crosses in the gap the one the other wall ends
+    /// on.
     EndNotSquare {
         /// The wall's edge there.
         edge: EdgeId,
@@ -176,6 +185,8 @@ pub enum BetweenError {
     Make(MakeError),
     /// The filling was not united with the body.
     Union(Box<BooleanError>),
+    /// Where the walls touch, how near another face lies behind one of them is not read.
+    Clearance(BodyqError),
     /// A round's definition was not made.
     Definition,
     /// The union did not leave each round as one face, or left a wall of the filling.
@@ -224,6 +235,7 @@ impl BetweenError {
             Self::Curve(e) => e.kind(),
             Self::Make(e) => e.kind(),
             Self::Union(e) => e.kind(),
+            Self::Clearance(e) => e.kind(),
             Self::Definition | Self::NotPlaced => ErrorKind::Defect,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -246,6 +258,19 @@ impl BetweenError {
             Self::Stopped
         } else {
             Self::Make(e)
+        }
+    }
+
+    /// Why the search from the wall `face` is of to what lies behind it told no distance.
+    pub(super) fn clearance(e: ContactError, face: FaceId) -> Self {
+        match e {
+            ContactError::Short { why, .. } => match why {
+                Short::Exhausted(x) => Self::Exhausted(x),
+                Short::Stopped => Self::Stopped,
+                _ => Self::Clearance(BodyqError::Defect(BodyqDefect::Surface { face })),
+            },
+            ContactError::Query(e) if e.kind() == ErrorKind::Cancelled => Self::Stopped,
+            ContactError::Query(e) => Self::Clearance(e),
         }
     }
 
@@ -274,7 +299,7 @@ impl fmt::Display for BetweenError {
             Self::BothSides { .. } => write!(f, "one face is on both sides of the round"),
             Self::SharedEdge { .. } => write!(
                 f,
-                "the two sides share an edge: round that edge instead of the space between them"
+                "the two sides cross in an edge: round that edge instead of the space between them"
             ),
             Self::NotSolid { .. } => {
                 write!(f, "a face of the round's sides does not bound one solid")
@@ -338,19 +363,29 @@ impl fmt::Display for BetweenError {
             Self::FillsMeet { .. } => {
                 write!(f, "the filling reaches into the one of an earlier ask")
             }
-            Self::Wall { .. } => write!(f, "a side is not the straight round wall of a boss"),
+            Self::Wall { .. } => write!(
+                f,
+                "a side is neither the straight round wall of a boss nor a flat wall along the \
+                 axis of one"
+            ),
             Self::SeveralWalls { .. } => {
-                write!(f, "the faces of one side do not lie on one cylinder")
+                write!(
+                    f,
+                    "the faces of one side do not lie on one cylinder or plane"
+                )
             }
             Self::AxesLean { angle } => write!(
                 f,
                 "the axes of the two sides lean {} degrees to each other",
                 angle.to_degrees()
             ),
-            Self::WallsCross => write!(f, "the two sides cross or touch"),
+            Self::WallsCross => write!(
+                f,
+                "the two sides cross, or lie on each other as far as the ball reaches"
+            ),
             Self::EndNotSquare { .. } => write!(
                 f,
-                "a side ends, across the gap, on a face that is not flat and square to it"
+                "a side ends, across the gap, on a face whose surface does not close the gap"
             ),
             Self::SizeKind { .. } => {
                 write!(f, "a round between faces is built at one constant radius")
@@ -361,6 +396,10 @@ impl fmt::Display for BetweenError {
             Self::Curve(e) => write!(f, "an edge's extent is not read: {e}"),
             Self::Make(e) => write!(f, "the filling is not made: {e}"),
             Self::Union(e) => write!(f, "the filling is not united with the body: {e}"),
+            Self::Clearance(e) => write!(
+                f,
+                "how thick a side is where the two touch is not read: {e}"
+            ),
             Self::Definition => write!(f, "a round's definition is not made"),
             Self::NotPlaced => write!(f, "the union does not leave each round as one face"),
             Self::Exhausted(e) => write!(f, "{e}"),
@@ -388,6 +427,7 @@ impl scx_brep::Located for BetweenError {
             Self::NearBoth { at } => at.loci(),
             Self::Make(e) => e.loci(),
             Self::Union(e) => e.loci(),
+            Self::Clearance(e) => e.loci(),
             Self::OtherDocument
             | Self::NoAsks
             | Self::NoFaces

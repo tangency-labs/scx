@@ -26,8 +26,7 @@ point ends_disc_nurbs
   equivalence required the NURBS twin is the same solid as the analytic input
 
 point ends_flat
-  note The groove's ends on the tip's flat side. A failure: refused; solidcore builds 17449.920619.
-  row PF9632
+  note The groove's ends on the tip's flat side.
   mode sample
   param edges ends_flat
   param lean 5.0
@@ -35,8 +34,7 @@ point ends_flat
   param r 2.0
   param ramp 60.0
   pin {"area":4580.108558245604,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":17,"volume":17449.920618508564}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":5,"outcome":"blend_via_setback","rank":0,"volume":null}
+  expect match
 
 point foot
   note The half disc's foot alone, between two corners of four edges with a crease. A failure: refused; without the crease (lean 0) it builds.

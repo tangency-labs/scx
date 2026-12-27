@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point face_mid
   note The default: box square to x, the seam crossing the middle of its +x face (the old cross = face_mid). The pin's 13 faces are one more than its own clear (12) at the same volume: the seam's vertex parts the +x round (a pin bug in the face count, docs/12 pin-sphere-seam-adds-a-blend-face, PF6153; truth 10 faces).
@@ -18,7 +18,7 @@ point face_mid
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6980603709628,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297908}
+  pin {"area":1320.6980592149446,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297905}
   expect match
 
 point face_mid_nurbs
@@ -98,7 +98,7 @@ point corner
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6980506254185,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297908}
+  pin {"area":1320.6980494259305,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297906}
   expect truth 4268.3279692979 tol 0.000001 bug sphere-seam-near-box-corner-round-refused
 
 point corner_nurbs
@@ -140,7 +140,7 @@ point clear
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6981189600606,"edges":33,"faces":12,"outcome":"valid","rank":4,"vertices":24,"volume":4268.327969297908}
+  pin {"area":1320.6981183707032,"edges":33,"faces":12,"outcome":"valid","rank":4,"vertices":24,"volume":4268.327969297908}
   expect match
 
 point clear_nurbs
@@ -180,7 +180,7 @@ point union_only
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1324.626779597456,"edges":16,"faces":6,"outcome":"valid","rank":4,"vertices":12,"volume":4266.075681594872}
+  pin {"area":1324.6267795974566,"edges":16,"faces":6,"outcome":"valid","rank":4,"vertices":12,"volume":4266.075681594872}
   expect match
 
 point union_only_nurbs
@@ -220,7 +220,7 @@ point small_square_corner
   param sink 1.0
   param top_fillet 0.5
   param w 4.0
-  pin {"area":1306.8508755326839,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":4239.461283779273}
+  pin {"area":1306.8508754818195,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":4239.461283779271}
   expect truth 4239.4612837793 tol 0.000001 bug sphere-seam-at-box-corner-round-volume
 
 point small_square_corner_nurbs
@@ -304,7 +304,7 @@ point face_mid_prove
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6980562880838,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297904}
+  pin {"area":1320.6980562880844,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297903}
   expect match
 
 point face_mid_prove_nurbs
@@ -344,7 +344,7 @@ point edges_junction
   param sink 2.0
   param top_fillet 0.5
   param w 10.0
-  pin {"area":1511.872755690806,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":4793.775608071412}
+  pin {"area":1511.8727556908063,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":4793.7756080714125}
   expect match
 
 point edges_junction_nurbs
@@ -385,7 +385,7 @@ point edges_vertical
   param sink 2.0
   param top_fillet 0.5
   param w 10.0
-  pin {"area":1478.8041151560863,"edges":28,"faces":10,"outcome":"valid","rank":4,"vertices":20,"volume":4722.675551082461}
+  pin {"area":1478.8041151560856,"edges":28,"faces":10,"outcome":"valid","rank":4,"vertices":20,"volume":4722.6755510824605}
   expect match
 
 point edges_vertical_nurbs
@@ -426,7 +426,7 @@ point edges_both
   param sink 2.0
   param top_fillet 0.5
   param w 10.0
-  pin {"area":1472.2941574405306,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4742.171148230707}
+  pin {"area":1472.294157827483,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4742.171151704716}
   expect truth 4734.264041871 tol 0.000005 bug pin-sphere-box-mixed-corner-not-rolled
 
 point edges_both_nurbs
@@ -468,7 +468,7 @@ point edges_all
   param sink 2.0
   param top_fillet 0.5
   param w 10.0
-  pin {"area":1423.418047243129,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4682.9941498607595}
+  pin {"area":1423.4180476300799,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4682.994153334763}
   expect truth 4675.087043517724 tol 0.000005 bug pin-sphere-box-mixed-corner-not-rolled
 
 point edges_all_nurbs
@@ -510,7 +510,7 @@ point edges_both_small
   param sink 2.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1376.3840733223424,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4376.933583196024}
+  pin {"area":1376.3841051565907,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4376.933569158126}
   expect truth 4376.818077141 tol 0.000005 bug pin-sphere-box-mixed-corner-not-rolled
 
 point edges_both_small_nurbs
@@ -532,7 +532,6 @@ point edges_both_small_nurbs
   param w 6.0
   pin {"area":1376.3840370382495,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4376.933567905189}
   expect truth 4376.818077141 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
-  twin pin pin-sphere-box-mixed-corner-not-rolled shape right=undecided
   equivalence required the shape exists on either input: the pin builds the same body both ways, and so does scx, the truth
 
 point chamfer_vertical
@@ -552,7 +551,7 @@ point chamfer_vertical
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1315.7532441159003,"edges":28,"faces":10,"outcome":"valid","rank":4,"vertices":20,"volume":4259.04900848661}
+  pin {"area":1315.7532441159,"edges":28,"faces":10,"outcome":"valid","rank":4,"vertices":20,"volume":4259.0490084866115}
   expect match
 
 point chamfer_vertical_nurbs
@@ -592,7 +591,7 @@ point chamfer_junction
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1319.0069175777035,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4276.816053852446}
+  pin {"area":1319.0069175776891,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4276.816053852447}
   expect match
 
 point chamfer_junction_nurbs
@@ -654,7 +653,7 @@ point edges_vertical_chamfer_nurbs
   param sink 2.0
   param top_fillet 0.5
   param w 10.0
-  pin {"area":1461.6837803374885,"edges":28,"faces":10,"outcome":"valid","rank":4,"vertices":20,"volume":4655.035041363494}
+  pin {"area":1461.6837803374883,"edges":28,"faces":10,"outcome":"valid","rank":4,"vertices":20,"volume":4655.035041363493}
   expect match
   equivalence required the same chamfer of the same solid, closed form 4655.0350413645: both kernels build it from either input
 
@@ -716,7 +715,7 @@ point seam_band_short
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.698050625418,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297905}
+  pin {"area":1320.698050059104,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297906}
   expect match
 
 point seam_band_short_nurbs
@@ -759,7 +758,7 @@ point seam_band_past
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6980570959051,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297906}
+  pin {"area":1320.698056485018,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297905}
   expect match
 
 point seam_band_past_nurbs
@@ -802,7 +801,7 @@ point seam_turned_short
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6980567913345,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297908}
+  pin {"area":1320.6980555918678,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297909}
   expect match
 
 point seam_turned_short_nurbs
@@ -846,7 +845,7 @@ point seam_turned_past
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6980500368172,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297907}
+  pin {"area":1320.6980494259305,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297908}
   expect match
 
 point seam_turned_past_nurbs
@@ -890,7 +889,7 @@ point seam_turned2_short
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.698050625419,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297906}
+  pin {"area":1320.6980494259305,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297905}
   expect match
 
 point seam_turned2_short_nurbs
@@ -934,7 +933,7 @@ point seam_turned2_past
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.698050625418,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297906}
+  pin {"area":1320.6980500145312,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297906}
   expect match
 
 point seam_turned2_past_nurbs
@@ -978,7 +977,7 @@ point seam_turned_w3
   param sink 1.0
   param top_fillet 0.5
   param w 3.0
-  pin {"area":1298.2769146613725,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4227.965485498886}
+  pin {"area":1298.2769147005145,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4227.965485498888}
   expect match
 
 point seam_turned_w3_nurbs
@@ -1022,7 +1021,7 @@ point seam_turned_w12
   param sink 1.0
   param top_fillet 0.5
   param w 12.0
-  pin {"area":1379.7317096226632,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4370.149879210269}
+  pin {"area":1379.7317096226707,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4370.149879210268}
   expect match
 
 point seam_turned_w12_nurbs
@@ -1066,7 +1065,7 @@ point seam_turned_d2
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1304.8421543172508,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4229.11998645672}
+  pin {"area":1304.842153771316,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4229.119986456721}
   expect match
 
 point seam_turned_d2_nurbs
@@ -1110,7 +1109,7 @@ point seam_turned_d8
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1358.1173123896763,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4355.801083154658}
+  pin {"area":1358.117312389676,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4355.801083154658}
   expect match
 
 point seam_turned_d8_nurbs
@@ -1154,7 +1153,7 @@ point seam_turned_fillet05
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1322.444906787304,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4266.659125783121}
+  pin {"area":1322.4449067873043,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4266.65912578312}
   expect match
 
 point seam_turned_fillet05_nurbs
@@ -1198,7 +1197,7 @@ point seam_turned_fillet2
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1318.306158027405,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4274.480472276863}
+  pin {"area":1318.3061594829774,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4274.4804722768695}
   expect match
 
 point seam_turned_fillet2_nurbs
@@ -1242,7 +1241,7 @@ point edges_all_seam_corner
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1321.8088828883717,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4302.169557357756}
+  pin {"area":1321.8088512396992,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4302.16957091726}
   expect truth 4302.054064896564 tol 0.000005 bug pin-sphere-box-mixed-corner-not-rolled
 
 point edges_all_seam_corner_nurbs
@@ -1265,7 +1264,7 @@ point edges_all_seam_corner_nurbs
   param w 6.0
   pin {"area":1321.8237653145661,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4302.304984656824}
   expect truth 4302.054064896564 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
-  twin pin pin-sphere-box-mixed-corner-not-rolled volume,shape right=undecided
+  twin pin pin-sphere-box-mixed-corner-not-rolled faces:29/28,volume,shape right=undecided
   equivalence required the solid is the same whatever the faces are made of: the truth (4302.054064896564) both ways; the pin is over it both ways (4302.304985 here, 4302.169557 on the analytic input); scx builds the truth both ways (PF6609)
 
 point edges_all_seam_short_link
@@ -1568,7 +1567,7 @@ point edges_all_285_nurbs
   param sink 2.0
   param top_fillet 0.5
   param w 10.0
-  pin {"area":1424.3467620683534,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4684.2901337911535}
+  pin {"area":1424.34676225024,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4684.2901337911535}
   expect truth 4675.087043517724 tol 0.001 bug pin-sphere-box-all-edges-volume-moves-with-seam
   twin pin pin-sphere-box-all-edges-volume-moves-with-seam verdict right=undecided
   equivalence required the solid is the same whatever the faces are made of: the truth (4675.087043517724) both ways; scx builds it on both; the pin refuses the analytic input and builds the NURBS images 9.2 over
@@ -1590,7 +1589,7 @@ point later_upright
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.0842824893218,"edges":44,"faces":16,"outcome":"valid","rank":4,"vertices":30,"volume":4268.1751268386415}
+  pin {"area":1320.0842813333034,"edges":44,"faces":16,"outcome":"valid","rank":4,"vertices":30,"volume":4268.175126838639}
   expect match
 
 point later_upright_nurbs

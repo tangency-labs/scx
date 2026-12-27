@@ -54,7 +54,8 @@ For z = xy, x and y in [1, 2], z in [0, 5], in millimetres, the run produced
 1,089 vertices, 2,048 triangles and 16 by 16 spline spans. At allowances of
 0.16 and 0.8 mm the respective upper bounds rounded up were 0.124207 and
 0.476685 mm. The largest of 4,225 sampled absolute vertical residuals was
-under 0.000192 mm. The two construction stages consumed 176,800 work units.
+under 0.000192 mm. The two construction stages consumed 177,089 work units
+with the source blocks described below.
 The test also checks the Euler characteristic, boundary count, directed
 incidences and evaluations from both sides of internal knots.
 
@@ -169,12 +170,20 @@ unit-weight biquadratics with simple internal knots at consecutive integers.
 Thus corresponding spans project to identical rectangles, even if the
 spacing across the footprint varies.
 
-Keep the combined source and fitted height interval from each span's
-error calculation. Subtract the downward sheet's interval from the upward
-sheet's interval with outward rounding on each common span. Their hull
-encloses the axial gap for both the source and fitted caps everywhere.
-Even overlapping global height ranges can yield a strictly positive lower
-bound this way. This does not measure shortest distance between the caps.
+Two independent enclosures cover the axial gap. For the sources, partition
+the footprint at the transverse control coordinates. Each rectangle between
+successive controls consists of one or two sampling intervals on each axis.
+The hull of the root brackets in that block bounds the source by the cell
+proof. Corresponding blocks on the two sheets cover identical rectangles,
+even if raw samples inside them differ. Subtract their intervals with
+outward rounding. The four blocks per spline span also cover the full
+rectangle needed by the single-sheet error calculation above.
+
+For the fitted graphs, the same parameters give the same transverse point.
+The difference is therefore a convex combination of corresponding control
+height differences. Take the hull of these outward-rounded differences and
+the source gap intervals. There is no need to compare a fitted cap against
+the opposite source cap. This bounds the gap along the height axis only.
 
 `panels_between` requires that positive lower bound. As in the plane
 case, interpolation along each height fibre gives a homeomorphism with
@@ -187,7 +196,7 @@ between the graphs and makes no assertion about either field beyond its box.
 
 **Measured.** The example uses z = xy and z = xy − 0.75 on the unit
 footprint, then repeats with each axis and reflection. The local enclosure
-was inside [0.27328, 1.22666] mm in all six cases. In the STEP files,
+was inside [0.50765, 0.99228] mm in all six cases. In the STEP files,
 corresponding height coefficients differ by 0.75 mm to within 0.000366 mm.
 The same error bound holds everywhere for the fitted gap by partition of
 unity. Rational integration gave 0.750026193757852 and 0.74998969419135 mm³
@@ -200,6 +209,72 @@ It separately checks the side wall witness. A competing trimmed spline
 can leave the latter's signed query undecided on the base distance path.
 No sign is assigned to an uncertain minimum. Changing sample grids,
 touching or crossing graphs and insufficient separation are refusal cases.
+
+## Refining two different graphs together
+
+Independent fits need not give matching transverse grids.
+`height_sheet_pair` makes a single pass over both graphs before it
+changes any row or column. A split requested by either graph applies
+to both. The proof on a cell is still carried out for each field. In
+particular a pass cannot reuse the other field's signs, root brackets
+or regularity. Only a complete pass that accepts every cell on both
+graphs returns sheets. This gives identical transverse coordinates
+before fitting, hence identical transverse controls and knots after
+fitting. It implies nothing about relative heights. Two crossing sheets
+can pass this step and fail closure.
+
+The cell limit is shared. Each pass of c cells needs 2c remaining visits.
+Each output mesh reports only its own count. All field calls use the same
+budget. A stop observed when a provider returns inconclusive regularity
+now takes precedence over that inconclusive answer, as for signs.
+
+**Measured.** On [1, 2]² with heights from −10 to 10 and tolerance 0.4,
+x³ and y³ − 10 independently requested grids of 27 × 33 and 33 × 27.
+They could not close directly. Separate sampling took 2,344 cell visits
+and 361,834 work units. Joint sampling took 2,728 visits and 416,636 units
+on a 33 × 33 grid and the two fitted surfaces closed with paired seams.
+Reversing field order gave the same brackets, vertices and triangles
+per graph. The original single saddle used 176,800 work units for
+sampling and fitting before the block refinement below.
+
+**Tapered STEP example.** The two graphs z = xy and z = xy/2 give an
+axial gap xy/2 and ideal volume 1.125 mm³. The original 0.16 mm sampling
+allowance put the lower cap coefficient bound above 0.0003 mm. With
+0.125 mm the lower cap bound fell below 0.000153 mm. The positive Z run
+took 448,804 sampling units on 2,728 cell visits. Across all six
+orientations the interval for the gap was inside [0.46524, 2.06208] mm.
+The tighter reference check on the exported control nets bounds fitted
+gap error everywhere by 5/16384 mm. Rational integration of the STEP
+coefficients gave 1.12506644593345 and 1.12493362691667 mm³, rounded.
+Gmsh 5.0.0 read one volume per file. All tetrahedron Jacobians were
+positive and 122,412 cap probes had maximum residual under 0.000135 mm.
+
+These are measurements of this example. The pair promises only the
+`bound` of each sheet, at most the tolerance asked for. The error of a
+fit and the gap between two fits have to be asked for each new pair.
+
+## Thinner layers
+
+**Measured.** For xy and xy − 0.25 with sampling allowance 0.16 mm,
+subtracting full span enclosures gave a lower endpoint below −0.226 mm.
+The block and coefficient checks give a lower endpoint above 0.00762 mm
+on exactly the same samples. Sampling and fitting both caps now cost
+408,392 work units instead of 407,814. The gap check takes 614 instead of
+581. Each 18 × 18 net keeps 289 source intervals instead of 256 span
+intervals. The single-sheet fit charges once per added block.
+
+Neither check suffices alone. At gap 0.1 mm the fit coefficients have
+positive differences but the source bounds overlap, so the operation
+refuses. In the other direction a coarse fit of the graph
+0.99 − 0.4(2.1 − x)⁴ goes above z = 1 near x = 1.8. The source stays
+strictly below the plane. The coefficient check rejects this crossing.
+
+The STEP example accepts `--layer 0.25` and uses the tighter 0.125 mm
+sampling allowance. Across the six directions the exported coefficients
+bound fitted gap error by 0.000228 mm. Rational integration gave
+0.250014267447922 or 0.249977730628517 mm³, rounded. Gmsh 5.0.0 read
+one volume per file, with 1,024 positive-Jacobian tetrahedra each. The
+largest residual across 122,412 cap samples was below 0.000135 mm.
 
 ## Limits
 

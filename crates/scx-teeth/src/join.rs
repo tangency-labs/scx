@@ -100,12 +100,6 @@ fn meet(a: Box2, b: Box2) -> Option<Box2> {
     Some(out)
 }
 
-/// `a ∩ b`, `None` where empty.
-fn meet1(a: Ivl, b: Ivl) -> Option<Ivl> {
-    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    (lo <= hi).then(|| Ivl::new(lo, hi))
-}
-
 fn width(x: Ivl) -> f64 {
     x.hi - x.lo
 }
@@ -155,7 +149,7 @@ impl Search<'_> {
         if d.hi < 0.0 {
             return Ok(None);
         }
-        let Some(v) = meet1(b[1], height) else {
+        let Some(v) = b[1].meet(height) else {
             return Ok(None);
         };
         let (_, flank_angle) = self.flank.polar(v);

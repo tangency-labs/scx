@@ -24,13 +24,14 @@
 
 use std::sync::Arc;
 
-use scx_curve::{Circle, Curve, Ellipse, Hyperbola, Parabola};
+use scx_curve::{Circle, Curve, CurveError, Ellipse, Hyperbola, Parabola};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::arc_length::{AtLength, point_rounding};
-use scx_nurbs::length::MAX_PIECES;
+use scx_nurbs::length::{LengthError, MAX_PIECES};
 use scx_nurbs::{KnotVector, NurbsCurve};
 
 /// A frame away from the origin and turned, so a form's control points round at its size.
@@ -340,4 +341,54 @@ fn the_parameter_at_a_length_holds_the_exact_parameter() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An ellipse so far from 0 that a quarter turn's number and the next one's are the same `f64`: its
+/// length is refused by name, where the cut into quarters went on for ever; so is one where they are
+/// told apart but not located. A stop comes first, and the allowance next.
+#[test]
+fn an_ellipse_too_far_from_0_for_its_quarters_is_refused_and_a_stop_is_asked_first() {
+    let world = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let e = Curve::Ellipse(Ellipse::new(world, mm(3.0), mm(1.0), Sense::Forward).unwrap());
+    let quarter = core::f64::consts::FRAC_PI_2;
+    let (go, stop) = (Stop::new(), Stop::new());
+    stop.set();
+    let ask = |lo: f64, allowed: u64, stop: &Stop| {
+        let mut budget = Budget::new(allowed);
+        let range = Extent1d::new(lo, lo + 2.0).unwrap();
+        (
+            e.length_up_to(range, 100.0, 1e-6, &mut budget, stop),
+            budget.used(),
+        )
+    };
+    let refused = |e: &CurveError| matches!(e, CurveError::Length(LengthError::Quarters { .. }));
+    for turns in [(1_u64 << 53) as f64, (1_u64 << 50) as f64] {
+        for lo in [turns * quarter, -turns * quarter] {
+            assert_eq!(ask(lo, 0, &stop), (Err(CurveError::Stopped), 0), "{lo}");
+            let spent = ask(lo, 0, &go).0;
+            assert!(matches!(spent, Err(CurveError::Exhausted(_))), "{spent:?}");
+            let got = ask(lo, u64::MAX, &go).0;
+            assert!(got.as_ref().is_err_and(refused), "{lo}: {got:?}");
+            let range = Extent1d::new(lo, lo + 2.0).unwrap();
+            let got = e.length_at_most(range, 100.0, 64);
+            assert!(got.as_ref().is_err_and(refused), "{lo}: {got:?}");
+            // by its series where that is within its cost, else refused: the speed is 1 to 3
+            match e.length_bracket(range, 1e-6) {
+                Ok(b) => assert!(b.lower <= 6.0 && b.upper >= 2.0, "{lo}: {b:?}"),
+                Err(e) => assert!(refused(&e), "{lo}: {e:?}"),
+            }
+        }
+    }
+    // near 0 each is answered, for its pieces alone
+    let near = Extent1d::new(0.0, 2.0).unwrap();
+    let truth = e.length_bracket(near, 1e-9).unwrap();
+    let (got, used) = ask(0.0, u64::MAX, &go);
+    let got = got.unwrap().unwrap();
+    assert!(got.lower <= truth.upper && got.upper >= truth.lower);
+    assert_eq!(used, got.pieces as u64);
+    assert!(used > 2);
+    assert_eq!(ask(0.0, used, &go).0, Ok(Some(got)));
+    let spent = ask(0.0, used - 1, &go).0;
+    assert!(matches!(spent, Err(CurveError::Exhausted(_))), "{spent:?}");
+    assert_eq!(ask(0.0, used, &stop), (Err(CurveError::Stopped), 0));
 }

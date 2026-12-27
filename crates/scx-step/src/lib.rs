@@ -74,12 +74,13 @@
 //! - **Alternative shapes** of a part ([`PartShape`]), such as a coarser `LOD_1`, are kept
 //!   apart from its main shape: [`ProductTree::placed`] has the main shape's bodies only.
 //!
-//! `scx-step` never heals. The raises the build makes to enclosed gaps are recorded
+//! The build records accuracy raises separately from the edge changes made by
+//! gap closing and accepted heals ([`Built::edge_repairs`]). Raises to enclosed gaps are recorded
 //! ([`ImportReport::raised`]); gap closing is `scx-stitch`'s and is requested with
 //! [`ReadOptions::closing_gaps`] ([`build_closing_gaps`]): a body the file's topology leaves
-//! open is built a sheet per face and sewn within the file's allowance, and what stays open
-//! past it is a typed [`BuildError::Stitch`]. A body that closes without it is built exactly
-//! as without the option.
+//! open is built a sheet per face and sewn within the file's allowance. A solid left open
+//! gives [`BuildError::Stitch`]. A sheet may retain open edges. A body that closes without
+//! stitching is built exactly as without the option.
 //!
 //! - **Proof accuracy** ([`ProvedTo`], [`ReadOptions::proving_to`]): how tight the build
 //!   proves each edge's gap to its faces. [`ProvedTo::Document`] (the default) proves every
@@ -113,9 +114,11 @@ pub mod pmi;
 pub mod presentation;
 mod products;
 mod read;
+mod repair;
 mod report;
 mod shapes;
 mod skeleton;
+mod solids;
 pub mod tessellated;
 mod turned;
 pub mod units;
@@ -131,14 +134,15 @@ pub use curves::{
 };
 pub use error::StepError;
 pub use import::{
-    Apart, AsSurfaces, BuildError, Built, Curveless, GeomCause, Import, Note, Recognition, Unbuilt,
-    Waits,
+    Apart, AreaFault, AsSurfaces, Blocked, BuildError, Built, Curveless, GeomCause, Import, Note,
+    Recognition, Unbuilt, Waits,
 };
 pub use products::{
     BodiesCut, DanglingItem, Instance, LackingShape, LackingUses, LeftOutUse, MAX_PLACED,
     OldPlaces, Part, PlacedBody, ProductTree, Unplaced, Use, UseFault, World,
 };
 pub use read::{ClosedModels, Imported, ImportedBody, ProvedTo, ReadOptions, SolidOrSheet, read};
+pub use repair::{EdgeReference, EdgeRepair, RepairStage, edge_deviation};
 pub use report::{
     AssumedUnits, GapKind, ImportReport, ImportWarning, MappedFault, Raise, SkipReason, Skipped,
 };

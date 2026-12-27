@@ -79,9 +79,8 @@ const FIELD_SAMPLES: u32 = 8;
 /// triangulation held to the chord, named unshaped).
 const ROUNDS: usize = 32;
 
-/// How many more rounds a torus bounded apart gets whose failing triangles all just face away at
-/// a corner ([`refine`]): each round mends the cells it found and may turn the next one round
-/// the hole, so they are counted by a ring's cells, not by [`ROUNDS`].
+/// Extra rounds for folds alone on a torus bounded apart or a varying round ([`refine`]).
+/// Mending one cell may turn the next one around the hole or along the small end.
 const TURNS: usize = 8 * ROUNDS;
 
 /// The relative room a triangle's bound has over the chord: the rounding of the bound's own
@@ -1338,6 +1337,26 @@ pub(crate) fn middle(uv: [Point2; 3], pole: [bool; 3]) -> Point2 {
     if n > 0.0 { Point2::new(u / n, g.y) } else { g }
 }
 
+/// A circular cross section with a varying radius and strictly positive Bernstein values.
+pub(crate) fn positive_round(surface: &Surface) -> bool {
+    use scx_surface::blend::{LawRound, Measure, Section, Size};
+    let Surface::Procedural(p) = surface else {
+        return false;
+    };
+    let scx_surface::Definition::Blend(b) = p.definition() else {
+        return false;
+    };
+    let blend = b.base().blend();
+    let Size::Law(law) = blend.size() else {
+        return false;
+    };
+    blend.section() == Section::Circle
+        && law.measure() == Measure::Radius
+        && law.round() == LawRound::CrossSection
+        && law.varies()
+        && law.values().iter().all(|&v| v > 0.0)
+}
+
 /// Whether the triangle `c` faces away from its surface at its [`middle`] (the bound's
 /// first test, [`crate::grid::OnFace::bound`]).
 fn faces_away(c: &Corners, surface: &Surface) -> bool {
@@ -1382,16 +1401,6 @@ enum AtPole {
     None,
 }
 
-/// The net whose points are `surface`'s exactly: a NURBS surface's own, a blend's placed net.
-fn net_of(surface: &Surface) -> Option<&NurbsSurface<3>> {
-    match surface {
-        Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => p.exact_net(),
-        // The analytic kinds (and any later one) have no net of their own here.
-        _ => None,
-    }
-}
-
 /// The surface's limit normal at the pole corner `uv`, along the way a triangle whose corners
 /// off the pole average `off` comes in (the pin's `PoleRule::Limit`), `reach` how near a pole
 /// a side is taken as one (the face's zone).
@@ -1406,7 +1415,7 @@ fn net_of(surface: &Surface) -> Option<&NurbsSurface<3>> {
 /// `s_u × s_v = (v - v0) (s_uv × s_v + ...)`: the limit is `s_uv × s_v` at the foot, the
 /// pole's point at the triangle's `u`, its sign that of the normal at the middle `g`.
 fn pole_normal(surface: &Surface, uv: Point2, off: Point2, g: Point2, reach: f64) -> AtPole {
-    if let Some(net) = net_of(surface) {
+    if let Some(net) = surface.exact_net() {
         return match net_limit(net, uv, off, reach) {
             Ok((normal, foot, order)) => AtPole::Limit {
                 normal,
@@ -3570,6 +3579,7 @@ pub(crate) fn refine(
     let surface = face.surface();
     // A torus bounded apart ([`Rules::is_apart`]).
     let narrow = matches!(surface, Surface::Torus(t) if tighter_round_axis(t));
+    let taper = !rims && cap.is_none() && positive_round(surface);
     let mut tris;
     let mut worst: f64;
     let mut round = 0;
@@ -3726,8 +3736,10 @@ pub(crate) fn refine(
                 pass = None;
             }
             let mut added = Vec::new();
-            // Whether each failing triangle faces away at a corner ([`faces_at_corners`]).
+            // Whether every failure is a fold to mend by inner bisection.
             let mut only_away = true;
+            // Whether a fold's inner side was halved.
+            let mut halved = false;
             let mut crease_sides = None;
             worst = 0.0;
             leaning.clear();
@@ -3821,7 +3833,13 @@ pub(crate) fn refine(
                         // When a failing triangle already has an interior
                         // corner closer than the boundary side's sag,
                         // bisect that side on both incident faces.
-                        if round > 0 && cap.is_none() && s.cut_folds && s.unresolved.is_empty() {
+                        // The wire shares unresolved segments across faces.
+                        // Check the candidate segment in shape::cuttable,
+                        // since another strip may be on a different face.
+                        // perf: a face that stays refused beside such a strip runs the cut
+                        // rounds before it is (up to 0.5% more instructions on three NURBS
+                        // walls at a minimum angle); a mesh that was whole costs the same.
+                        if round > 0 && cap.is_none() && s.cut_folds {
                             let on = l.boundary.get_or_insert_with(|| boundary_sides(s));
                             chords_past(s, surface, on, *t, zone, &mut cuts).ok_or_else(lost)?;
                         }
@@ -3859,11 +3877,16 @@ pub(crate) fn refine(
                             // edge on to the surface, and its centroid makes another. Its
                             // longest side inside the face is halved instead (PF8585: a foot of
                             // hole 0.0001 of its tube was refused past the rounds).
-                            let away = narrow && {
-                                let [p, q, r] = c.at;
-                                !faces_at_corners(surface, &c, (q - p).cross(r - p))
-                            };
+                            // At the small end of a varying round a fold can walk along the
+                            // rim one cell per centroid. Bisect its long inner side too, only
+                            // on a fold at the middle where the grid checks it (#701).
+                            let away = (taper && faces_away(&c, surface))
+                                || (narrow && {
+                                    let [p, q, r] = c.at;
+                                    !faces_at_corners(surface, &c, (q - p).cross(r - p))
+                                });
                             only_away &= away;
+                            halved |= away;
                             if away {
                                 let on = l.boundary.get_or_insert_with(|| boundary_sides(s));
                                 c.rim = [(t0, t1), (t1, t2), (t2, t0)]
@@ -3890,7 +3913,7 @@ pub(crate) fn refine(
                 s.interior.checks = record;
             }
             // Two failing triangles on one side both put its middle: once.
-            if cap.is_some() || narrow {
+            if cap.is_some() || narrow || halved {
                 added.sort_unstable_by_key(|g| (g.x.to_bits(), g.y.to_bits()));
                 added.dedup();
             }
@@ -4027,12 +4050,7 @@ pub(crate) fn refine(
                 )?;
                 // As in the rounds above: a chord of an edge that sags past the corner of a
                 // triangle left failing on it is halved, for both faces.
-                if in_place
-                    && room.is_none()
-                    && !done.failing.is_empty()
-                    && s.cut_folds
-                    && s.unresolved.is_empty()
-                {
+                if in_place && room.is_none() && !done.failing.is_empty() && s.cut_folds {
                     let on = boundary_sides(s);
                     for &t in &done.failing {
                         chords_past(s, surface, &on, t, zone, &mut cuts).ok_or_else(lost)?;
@@ -4060,8 +4078,8 @@ pub(crate) fn refine(
             if let Some(room) = room {
                 added.truncate(room);
             }
-            // A round that only turned triangles goes on along the hole, a cell or two at a time.
-            if narrow && only_away && turning < TURNS {
+            // Folds can advance along the rim a cell or two at a time.
+            if (narrow || taper) && only_away && turning < TURNS {
                 turning += 1;
             } else {
                 round += 1;

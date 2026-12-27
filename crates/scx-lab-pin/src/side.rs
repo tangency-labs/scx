@@ -12,7 +12,7 @@
 //! | `torus(frame, R, r)` | `make_torus([0; 3], R, r)` then the frame |
 //! | `box(frame, size)` | `make_box([0; 3], size)` then the frame |
 //! | `loft(frame_a, profile_a, frame_b, profile_b, #{ leave, strength })` | `crate::loft::make`: the sections matched by `sweep::match_loft_section_runs`, lofted by `sweep::loft_leaving` (or `sweep::loft` with both ends free), degree 1, capped |
-//! | `union` / `subtract` / `intersect` | `boolean::boolean` (an empty result is not made, `Empty`) |
+//! | `union` / `subtract` / `intersect` | [`crate::booleans::boolean`]: `boolean::boolean` inside the application's wrapper (`session::settling_contacts_held`, `settling_latitudes`), because the bare call can give a body SolidCraft refuses or builds otherwise (an empty result is not made, `Empty`; a wrong one the wrapper refuses is `RefutedAtDip` or `UnionLostMaterial`) |
 //! | `revolved(frame, profile)` | `crate::revolved::make`: `sweep::join_profile_arcs`, then `sweep::revolve` by a full turn |
 //! | `extruded(frame, profile, height)` / `raised(shape, point, normal, height)` | `crate::extruded::make`: each spline's spans one curve by `sweep::join_profile_pieces`, `sweep::extrude`, capped |
 //! | `chord_round` / `curvature_round` | `blend_ordered` with `Blend::Chord` / `Blend::Curvature` |
@@ -44,6 +44,12 @@
 //!
 //! `in_plane` picks the record edges of the record's plane faces (`Plane`, `PlaneThrough`)
 //! descended from its shape that lie in its plane ([`scx_lab::case::same_plane`], as on scx).
+//!
+//! **Every operand is read back** from the record of the body before (`as_read`), its origins
+//! kept, as SolidCraft imports the input of each operation from its record. **A NURBS twin is
+//! not on that route**: none of its bodies is read back, first operation to last. The import
+//! takes a NURBS cylinder for a cylinder again, so a net read back is no net; and it gives a line
+//! no ends, so what is built from a body read back gets nets kilometres long, trimmed to its edges.
 //!
 //! **The NURBS switch** converts with the pin's own `turn_to_nurbs`, which rewrites surfaces
 //! and edge curves in place (face and edge numbers, and so the origins, kept). What it does to
@@ -81,6 +87,7 @@ use solidcore_ops::{Body, make_box, make_cylinder, make_sphere, make_torus};
 use solidcore_record::brep::{Brep as Record, Curve, Loop, Surface};
 use solidcore_record::native::{Runtime, Saved, encode};
 
+use crate::booleans::Refusal;
 use crate::view::{Asks, OpenedIds, PinFace, PinLine, PinMesh, pin_lines, pin_mesh};
 
 /// The relative accuracy the pin's volume and area are integrated to (the lab's scx ones').
@@ -226,6 +233,21 @@ fn pin_error(node: usize, e: &ops::Error) -> NotMade {
         kind: "pin".to_string(),
         name: variant_name(&format!("{e:?}")),
         // the pin's error names no scx entity
+        entities: Vec::new(),
+    }
+}
+
+/// The application's refusal of a boolean, the pin's own error where it has one.
+fn boolean_refusal(node: usize, e: &Refusal) -> NotMade {
+    let name = match e {
+        Refusal::Pin(e) => return pin_error(node, e),
+        Refusal::Refuted => "RefutedAtDip",
+        Refusal::LostMaterial => "UnionLostMaterial",
+    };
+    NotMade {
+        node,
+        kind: "pin".to_string(),
+        name: name.to_string(),
         entities: Vec::new(),
     }
 }
@@ -760,12 +782,13 @@ type Built = Vec<Option<Result<Body, NotMade>>>;
 
 /// Node `i` built; with the NURBS switch on and `i` the final operation, its inputs (copies)
 /// converted first and the conversion written to `conversion` (a failed one: the node is not
-/// made, `lab_nurbs_unconverted`).
+/// made, `lab_nurbs_unconverted`). `handed` sees each converted input as the operation gets it.
 fn build(
     case: &Case,
     i: usize,
     built: &Built,
     conversion: &mut Option<Conversion>,
+    handed: &mut dyn FnMut(&Body),
 ) -> Result<Body, NotMade> {
     let convert = case.nurbs() && case.final_operation().is_some_and(|(n, _)| n == i);
     if convert {
@@ -776,27 +799,33 @@ fn build(
             ..Conversion::default()
         });
     }
-    // each use takes a copy, so a shape used twice is the same shape both times
+    // each use reads its own body back, so a shape used twice is the same shape both times
     let mut get = |j: usize| -> Result<Body, NotMade> {
         let b = match built.get(j) {
-            Some(Some(Ok(b))) => b.copy().map_err(|e| pin_error(i, &e))?,
+            Some(Some(Ok(b))) => b,
             Some(Some(Err(e))) => return Err(e.clone()),
             _ => return Err(lab_refusal(i, "lab_operand_unbuilt")),
         };
-        if convert {
-            let Some(c) = conversion.as_mut() else {
+        if !case.nurbs() {
+            return as_read(b).map_err(|e| pin_error(i, &e));
+        }
+        let b = b.copy().map_err(|e| pin_error(i, &e))?;
+        if !convert {
+            return Ok(b);
+        }
+        let Some(c) = conversion.as_mut() else {
+            return Err(lab_refusal(i, "lab_nurbs_unconverted"));
+        };
+        match to_nurbs(&b, j) {
+            // one report per input, however many times it is used
+            Ok(r) if !c.inputs.iter().any(|x| x.node == j) => c.inputs.push(r),
+            Ok(_) => {}
+            Err(e) => {
+                c.error = Some(format!("node {j}: {e}"));
                 return Err(lab_refusal(i, "lab_nurbs_unconverted"));
-            };
-            match to_nurbs(&b, j) {
-                // one report per input, however many times it is used
-                Ok(r) if !c.inputs.iter().any(|x| x.node == j) => c.inputs.push(r),
-                Ok(_) => {}
-                Err(e) => {
-                    c.error = Some(format!("node {j}: {e}"));
-                    return Err(lab_refusal(i, "lab_nurbs_unconverted"));
-                }
             }
         }
+        handed(&b);
         Ok(b)
     };
     match case.nodes.get(i) {
@@ -894,8 +923,8 @@ fn build(
                 Op::Subtract => BooleanOp::Subtract,
                 Op::Intersect | Op::Imprint => BooleanOp::Intersect,
             };
-            ops::boolean::boolean(a, b, op)
-                .map_err(|e| pin_error(i, &e))?
+            crate::booleans::boolean(&a, &b, op)
+                .map_err(|e| boolean_refusal(i, &e))?
                 .ok_or_else(|| pin_error(i, &ops::Error::Empty))
         }
         Some(Node::Blend {
@@ -1153,6 +1182,23 @@ fn neighbours(record: &Record) -> Vec<BTreeSet<usize>> {
     out
 }
 
+/// `body` read back from its record, its faces' origins kept: what SolidCraft gives every
+/// operation. It keeps a body as its record and imports it from that (its kernel's
+/// `Body::smlib`), and the native body can give another answer (`tests/booleans.rs`).
+fn as_read(body: &Body) -> ops::Result<Body> {
+    let (record, order) = body.to_record()?;
+    let carried = body.carried::<Origins>(&order)?;
+    let (read, order) = Body::from_record_unchecked(&record, true, &body.unchecked_faces()?)?;
+    let tags = carried
+        .faces
+        .into_iter()
+        .enumerate()
+        .filter_map(|(f, o)| Some((Carrier::Face(f), o?)))
+        .collect();
+    read.attach(&order, tags)?;
+    Ok(read)
+}
+
 /// The origins of the two faces of each of the record edges `edges` of `body` (`record` and
 /// `order` its record now), where both carry some: what a blend of those edges joins.
 fn blended_pairs(
@@ -1397,18 +1443,28 @@ pub fn run_asked(case: &Case, asks: Asks, certify: bool, clock: &dyn Fn() -> f64
     out
 }
 
-fn run_certifying(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
-    let start = clock();
-    fixes();
+/// The nodes the shown shape needs, built in order ([`build`]).
+fn build_all(
+    case: &Case,
+    conversion: &mut Option<Conversion>,
+    handed: &mut dyn FnMut(&Body),
+) -> Built {
     let need = needed(case);
     let mut built: Built = Vec::new();
-    let mut nurbs = None;
     for i in 0..case.nodes.len() {
         let r = need
             .contains(&i)
-            .then(|| build(case, i, &built, &mut nurbs));
+            .then(|| build(case, i, &built, conversion, handed));
         built.push(r);
     }
+    built
+}
+
+fn run_certifying(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
+    let start = clock();
+    fixes();
+    let mut nurbs = None;
+    let built = build_all(case, &mut nurbs, &mut |_| {});
     let mut out = PinRun {
         outcome: Outcome {
             rank: 4,
@@ -1577,4 +1633,92 @@ fn run_certifying(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
         };
     }
     out
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+mod tests {
+    use super::*;
+    use scx_lab::case::Value;
+
+    /// What a twin's last operation is given: every face and edge a spline, and no straight
+    /// edge's net longer than the edge by more than twice its tolerance. A boolean last (its
+    /// cylinders came back analytic when they were read back after the switch), a round on a box, and a
+    /// round on what an earlier boolean left.
+    #[test]
+    fn a_twins_operands_are_nets_no_longer_than_their_edges() {
+        let made = "describe(\"t\", \"t\");
+            let z = [0.0, 0.0, 1.0];
+            let x = [1.0, 0.0, 0.0];
+            let b = box(frame([0.0, 0.0, 0.0], z, x), 40.0, 20.0, 10.0);
+            let c = cylinder(frame([10.0, 10.0, -1.0], z, x), 4.0, 12.0);
+            let d = cylinder(frame([28.0, 10.0, -1.0], z, x), 4.0, 12.0);";
+        fixes();
+        let mut wrong = Vec::new();
+        for (what, last, operands) in [
+            ("boolean", "show(subtract(b, c));", 2),
+            (
+                "round",
+                "show(round(b, between(face(b, \"+z\"), face(b, \"-y\")), 1.0));",
+                1,
+            ),
+            (
+                "boolean on a boolean",
+                "show(subtract(subtract(b, c), d));",
+                2,
+            ),
+            (
+                "round on a boolean",
+                "show(round(subtract(b, c), between(face(b, \"+z\"), face(b, \"-y\")), 1.0));",
+                1,
+            ),
+        ] {
+            let on = Value::Text("on".to_string());
+            let point = [(scx_lab::case::NURBS.to_string(), on)]
+                .into_iter()
+                .collect();
+            let case = scx_lab::load(&format!("{made}{last}"), &point).unwrap();
+            let mut handed = Vec::new();
+            let built = build_all(&case, &mut None, &mut |b| {
+                handed.push(b.to_record().unwrap().0);
+            });
+            let last = built[case.shown().unwrap()].as_ref().unwrap();
+            assert!(last.is_ok(), "{what}: {:?}", last.as_ref().err());
+            assert_eq!(handed.len(), operands, "{what}");
+            for record in handed {
+                let net = |s: &Surface| {
+                    matches!(s, Surface::Spline { .. } | Surface::RationalSpline { .. })
+                };
+                assert!(
+                    record.faces.iter().all(|f| net(&f.surface)),
+                    "{what}: a face is no net"
+                );
+                for e in &record.edges {
+                    let points = match &e.curve {
+                        Curve::Spline { points, .. } => points,
+                        Curve::RationalSpline { .. } => continue,
+                        c => panic!("{what}: an edge is no spline: {c:?}"),
+                    };
+                    let far = |a: [f64; 3], b: [f64; 3]| {
+                        a.iter()
+                            .zip(b)
+                            .map(|(a, b)| (a - b) * (a - b))
+                            .sum::<f64>()
+                            .sqrt()
+                    };
+                    if let [a, b] = points[..] {
+                        let [u, v] = e.vertices.map(|v| record.vertices[v as usize].point);
+                        if far(a, b) > far(u, v) + 2.0 * e.tolerance {
+                            wrong.push(format!(
+                                "{what}: a net {} long on an edge {} long",
+                                far(a, b),
+                                far(u, v)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
 }

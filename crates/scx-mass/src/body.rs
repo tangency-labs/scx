@@ -9,7 +9,7 @@ use scx_num::cert::{Basis, Owed};
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{MassError, MassRefusal, MassUnsupported};
-use crate::face::{debt, reference};
+use crate::face::{debt, meets, reference, rim};
 use crate::guard::Shells;
 use crate::integrand::{FIRST_MONOMIAL, Set, monomial, shift};
 use crate::kronrod::{MAX_COMPONENTS, Meter};
@@ -96,7 +96,7 @@ pub fn volume(
     let about = body_reference(body, None)?;
     let mut meter = Meter::new(budget, stop);
     let (mut value, mut error, mut owed) = (Sum::default(), 0.0, None);
-    let mut gaps_proved = true;
+    let (mut gaps_proved, mut rounding_estimated) = (true, false);
     let mut shells = Shells::default();
     for f in body.faces() {
         let sign = volume_sign(f);
@@ -110,6 +110,7 @@ pub fn volume(
         error += r.error[1];
         owed = debt(owed, r.owed.or_else(|| f.surface().rests_on()));
         gaps_proved &= r.gaps_proved;
+        rounding_estimated |= meets(f);
         shells.add(f, r.value[1], r.error[1]);
     }
     shells.check(body, scratch, budget, stop)?;
@@ -118,6 +119,7 @@ pub fn volume(
         error: error + value.bound(),
         edges: 0.0,
         gaps_proved,
+        rounding_estimated,
         area_owed: None,
         owed,
     })
@@ -185,6 +187,7 @@ pub fn area(
         error: error + value.bound(),
         edges,
         gaps_proved,
+        rounding_estimated: false,
         area_owed,
         owed,
     })
@@ -209,6 +212,7 @@ pub fn face_area(
         error: r.error[0],
         edges: r.edges,
         gaps_proved: r.gaps_proved,
+        rounding_estimated: false,
         area_owed: r.area_owed,
         owed: r.owed.or_else(|| face.surface().rests_on()),
     })
@@ -240,6 +244,7 @@ pub fn face_area_moment(
         error: r.error[0],
         edges: r.edges,
         gaps_proved: r.gaps_proved,
+        rounding_estimated: false,
         area_owed: r.area_owed,
         owed: r.owed,
     };
@@ -250,7 +255,30 @@ pub fn face_area_moment(
     })
 }
 
+/// `(size + away)^p - size^p`, as a sum of terms at least zero: the difference of the powers
+/// themselves would lose an `away` far below `size`.
+fn farther(size: f64, away: f64, p: u32) -> f64 {
+    let far = size + away;
+    let (mut more, mut power) = (0.0, 1.0);
+    for _ in 0..p {
+        more = more * far + power * away;
+        power *= size;
+    }
+    more
+}
+
 /// The body's mass properties ([`Mass`]) as `spec` asks.
+///
+/// The body's own middle, the default, is the accurate point. A volume is a flux, and about a
+/// point given ([`MassSpec::with_about`]) `h` outside the body's box it moves by what the faces
+/// fail to meet by, times the edges' length, times `h`; the moments by further powers of `h`.
+/// The value is left to show that, and what `h` adds is in the stated errors.
+///
+/// The stated error covers the integration, the evaluation's rounding, each face's stored place
+/// and the recorded gaps. Of what the stored faces fail to meet by from rounding alone it holds
+/// an estimate of the part `h` adds and nothing of the part that is there about any point, the
+/// box's included: [`Mass::rounding_estimated`]. So a volume that moves with the point by more
+/// than is stated does not show by itself that a gap is unrecorded.
 ///
 /// # Errors
 ///
@@ -270,12 +298,17 @@ pub fn mass(
         }));
     }
     let about = body_reference(body, spec.about)?;
+    // About a point outside the body, what is open between the faces counts by its distance.
+    let lever = match (spec.about, body.bounding_box()) {
+        (Some(p), Some(b)) => Some((b.min_distance_to_point(p), b.max_length())),
+        _ => None,
+    };
     let mut meter = Meter::new(budget, stop);
     let mut sums = [Sum::default(); MAX_COMPONENTS];
     let mut sum_err = [0.0; MAX_COMPONENTS];
     let mut shells = Shells::default();
     let (mut owed, mut area_edges, mut gaps_proved) = (None, 0.0, true);
-    let mut area_owed = None;
+    let (mut area_owed, mut rounding_estimated) = (None, false);
     let vi = monomial([0, 0, 1]);
     for f in body.faces() {
         let sign = volume_sign(f);
@@ -288,6 +321,15 @@ pub fn mass(
         }
         let mut r = memo::integrate(f, Set::Full, spec.accuracy.get(), scratch, &mut meter)?;
         shift(Set::Full, r.reference - about, &mut r.value, &mut r.error);
+        rounding_estimated |= sign != 0.0 && meets(f);
+        if let Some((away, size)) = lever.filter(|&(away, _)| sign != 0.0 && away > 0.0) {
+            // On a memo hit as well: the entry holds the integral alone.
+            let open = rim(f, &mut meter)?;
+            let powers = Set::Full.powers();
+            for (e, &p) in r.error.iter_mut().zip(&powers).skip(FIRST_MONOMIAL) {
+                *e += open * farther(size, away, p);
+            }
+        }
         owed = debt(owed, r.owed.or_else(|| f.surface().rests_on()));
         gaps_proved &= r.gaps_proved;
         if in_area {
@@ -353,6 +395,7 @@ pub fn mass(
         area: sum[0],
         area_edges,
         gaps_proved,
+        rounding_estimated,
         area_owed,
         area_first: Vec3::new(sum[1], sum[2], sum[3]),
         error: MassErrors {
@@ -399,4 +442,58 @@ fn removed_bound(body: &Brep) -> f64 {
         sum.add(r.bound);
     }
     sum.value() + sum.bound()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]
+
+    use super::farther;
+    use crate::error::MassError;
+    use crate::face::rim;
+    use crate::kronrod::Meter;
+    use scx_brep::Document;
+    use scx_num::budget::{Budget, Stop};
+    use scx_testkit::bodies::{Kind, generate};
+
+    /// A point a hair outside the box adds its hair (PF10375): the powers' difference loses one
+    /// below half a last place of the size, and all of it.
+    #[test]
+    fn a_hair_outside_the_box_is_not_lost() {
+        let (size, hair) = (4096.0_f64, 1.0 / 4_398_046_511_104.0);
+        assert_eq!((size + hair) * (size + hair) - size * size, 0.0);
+        let square = size * size;
+        for (p, want) in [
+            (0, 0.0),
+            (1, hair),
+            (2, 2.0 * size * hair),
+            (3, 3.0 * square * hair),
+        ] {
+            assert_eq!(farther(size, hair, p), want, "power {p}");
+        }
+        // far out it is the plain difference
+        assert_eq!(farther(2.0, 6.0, 3), 512.0 - 8.0);
+    }
+
+    /// What a far point costs is charged before it is spent, and asks the stop flag.
+    #[test]
+    fn the_rim_is_charged_and_stops() {
+        let made = generate(Kind::Block, 0, 1).unwrap().draft;
+        let (body, _) = made
+            .finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap();
+        let face = body.faces().next().unwrap();
+        let stop = Stop::new();
+        // four edges, 17 points each
+        let mut enough = Budget::new(68);
+        assert!(rim(face, &mut Meter::new(&mut enough, &stop)).unwrap() > 0.0);
+        assert_eq!(enough.used(), 68);
+        let mut short = Budget::new(67);
+        let e = rim(face, &mut Meter::new(&mut short, &stop));
+        assert!(matches!(e, Err(MassError::Exhausted { .. })), "{e:?}");
+        stop.set();
+        let e = rim(face, &mut Meter::new(&mut Budget::new(68), &stop));
+        assert!(matches!(e, Err(MassError::Cancelled)), "{e:?}");
+    }
 }

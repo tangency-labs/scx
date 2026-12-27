@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point unblended
   note The disc with its flat, no round: 2348.919228459, the segment's closed form.
@@ -27,7 +27,7 @@ point set_back
   param nurbs off
   param r 1.0
   param s 3.0
-  pin {"area":1019.2986031947624,"edges":48,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":2334.002768519818}
+  pin {"area":1019.2986031947627,"edges":48,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":2334.0027685198183}
   expect free tol 0.5
 
 point drawn_100_below
@@ -42,7 +42,7 @@ point drawn_100_below
   param nurbs off
   param r 1.0
   param s 3.0
-  pin {"area":1019.488106975852,"edges":48,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":2334.1661796114163}
+  pin {"area":1019.4881069758521,"edges":48,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":2334.1661796114167}
   expect free tol 0.5
   wrong pin
 
@@ -73,5 +73,5 @@ point round_2_set_back_4
   param nurbs off
   param r 2.0
   param s 4.0
-  pin {"area":988.1356423314187,"edges":48,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":2292.2593539048366}
+  pin {"area":988.1356423314189,"edges":48,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":2292.2593539048366}
   expect free tol 1

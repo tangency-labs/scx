@@ -16,8 +16,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scx_surface::Surface;
-
 use crate::changes::{Changes, Origin};
 use crate::id::FaceId;
 use crate::record::{FaceRecord, MadeOver};
@@ -27,7 +25,8 @@ use crate::tables::Tables;
 /// as they were of the faces the draft started with and wrote, `changes` the draft's splits.
 pub(crate) fn carry(t: &mut Tables, written: &[(FaceId, Arc<FaceRecord>)], changes: &Changes) {
     for (id, old) in written {
-        if !analytic(&old.surface) {
+        // the analytic kinds' extension grows from a box
+        if !old.surface.is_analytic() {
             continue;
         }
         // The box, found once for the face and its pieces.
@@ -62,7 +61,7 @@ pub(crate) fn carry(t: &mut Tables, written: &[(FaceId, Arc<FaceRecord>)], chang
         let Some(&old) = old.get(from) else {
             continue;
         };
-        if !analytic(&old.surface) {
+        if !old.surface.is_analytic() {
             continue;
         }
         let Some(rec) = t.faces.get_mut(*f) else {
@@ -77,16 +76,4 @@ pub(crate) fn carry(t: &mut Tables, written: &[(FaceId, Arc<FaceRecord>)], chang
         let surface = rec.surface.clone();
         Arc::make_mut(rec).made_over = Some(Arc::new(MadeOver::new(surface, uv)));
     }
-}
-
-/// A plane, cylinder, cone, sphere or torus: the kinds whose extension grows from a box.
-const fn analytic(s: &Surface) -> bool {
-    matches!(
-        s,
-        Surface::Plane(_)
-            | Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::Sphere(_)
-            | Surface::Torus(_)
-    )
 }

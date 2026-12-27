@@ -580,6 +580,31 @@ fn the_square_and_along_axis_tests_scale_with_the_reach() {
     );
 }
 
+/// The faces at an edge, one for each fin: on a cylinder the wall twice at its seam and two
+/// different faces at a rim; none for an edge the body does not have.
+#[test]
+fn an_edges_faces_are_its_fins_in_order() {
+    let body = cylinder(&Frame::WORLD, mm(2.0), mm(5.0), &doc())
+        .unwrap()
+        .body;
+    let (mut seams, mut rims) = (0, 0);
+    for e in body.edges() {
+        let faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        assert_eq!(body.edge_faces(e.id()), faces);
+        let [a, b] = body.edge_face_pair(e.id()).unwrap();
+        assert_eq!(faces, [a, b]);
+        if a == b {
+            seams += 1;
+        } else {
+            rims += 1;
+        }
+    }
+    assert_eq!((seams, rims), (1, 2));
+    let none = EdgeId::from_raw(9_999);
+    assert!(body.edge_faces(none).is_empty());
+    assert_eq!(body.edge_face_pair(none), None);
+}
+
 /// A plate 20 by 10, 2 thick, with a hole of radius 2 about (6, 5): with the hole's loop left
 /// out, a point over the hole is on the top face, as is one on the hole's rim; points on the
 /// face away from it, and off the face past its outer loop, read as without leaving anything
@@ -639,6 +664,105 @@ fn closest_to_points_answers_each_point_as_its_own_query() {
         let alone = closest_to_point(&m.body, &faces, &[], p, &mut b(), &stop).unwrap();
         assert_eq!(Some(found), alone);
     }
+}
+
+/// A plate 4 n by 10, 2 thick, with n holes of radius 1 in a row.
+fn holed(n: u32) -> Brep {
+    use scx_testkit::bodies::made::{Hole, plate};
+    let holes: Vec<Hole> = (0..n)
+        .map(|i| Hole {
+            centre: [4.0 * f64::from(i) + 2.0, 5.0],
+            radius: 1.0,
+        })
+        .collect();
+    let size = [4.0 * f64::from(n), 10.0];
+    plate(&Frame::WORLD, size, mm(2.0), &holes, &doc())
+        .unwrap()
+        .body
+}
+
+/// Leaving out the faces whose boxes are too far changes no answer: over a lattice in, on and
+/// round a plate with holes, the nearest of all its faces is the nearest of each face measured
+/// alone, the lowest id where several are as near, and it is the least of them all where every
+/// face that gives an upper bound only has its box farther.
+#[test]
+fn the_nearest_of_all_faces_is_the_nearest_of_each_alone() {
+    let body = holed(4);
+    let stop = Stop::new();
+    let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+    let mut points = Vec::new();
+    for x in [-3.0, 0.0, 1.0, 2.0, 2.4, 4.0, 9.9, 16.0, 40.0] {
+        for y in [-1.0, 0.0, 4.0, 5.0, 5.3, 10.0, 12.0] {
+            for z in [-2.0, 0.0, 0.7, 1.0, 2.0, 9.0] {
+                points.push(pt(x, y, z));
+            }
+        }
+    }
+    let all = closest_to_points(&body, &faces, &points, &mut b(), &stop).unwrap();
+    let (mut exact, mut bound, mut ties) = (0, 0, 0);
+    for (&p, got) in points.iter().zip(all) {
+        let got = got.unwrap().unwrap();
+        let alone: Vec<_> = faces
+            .iter()
+            .map(|&f| {
+                let one = closest_to_point(&body, &[f], &[], p, &mut b(), &stop);
+                (f, one.unwrap().unwrap())
+            })
+            .collect();
+        let mut want = alone[0].1;
+        for (_, one) in &alone {
+            if one.distance.mm() < want.distance.mm() {
+                want = *one;
+            }
+        }
+        ties += usize::from(
+            alone
+                .iter()
+                .filter(|(_, o)| o.distance == want.distance)
+                .count()
+                > 1,
+        );
+        want.exact &= alone.iter().all(|(f, one)| {
+            let gap = body.face(*f).unwrap().bounding_box().unwrap();
+            one.exact || gap.min_distance_to_point(p) > want.distance.mm()
+        });
+        assert_eq!(got, want, "{p:?}");
+        if got.exact {
+            exact += 1;
+        } else {
+            bound += 1;
+        }
+    }
+    assert!(
+        exact > 50 && bound > 20 && ties > 50,
+        "{exact} {bound} {ties}"
+    );
+}
+
+/// A point costs the faces near it and the way down the tree to them, not every face of the
+/// body: beside a plate's end, a plate twice as long costs a few box tests more. Each face's box
+/// is one unit more, once for all the points.
+#[test]
+fn a_points_work_does_not_grow_with_the_faces_far_from_it() {
+    let work = |n: u32, points: usize| {
+        let body = holed(n);
+        let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        let mut budget = b();
+        let at = vec![pt(-1.0, 5.0, 1.0); points];
+        let got = closest_to_points(&body, &faces, &at, &mut budget, &Stop::new()).unwrap();
+        for one in got {
+            let one = one.unwrap().unwrap();
+            assert!(near(one.distance.mm(), 1.0) && one.exact, "{one:?}");
+        }
+        budget.used() - faces.len() as u64
+    };
+    let one = work(4, 1);
+    // 12 units more a doubling as built; measured face by face, 32 times the holes cost 32 times
+    for (n, doublings) in [(32, 3), (128, 5)] {
+        let more = work(n, 1);
+        assert!(more <= one + 16 * doublings, "{n}: {one} {more}");
+    }
+    assert_eq!(work(32, 3), 3 * work(32, 1));
 }
 
 /// The pin's `closest_to_points_stopped_at_a_point_is_the_calls_error` (#32523), in scx's
@@ -901,6 +1025,155 @@ fn long_conic_edges_at_a_large_placement() {
                     Err(BodyqError::Exhausted { .. })
                 ));
             }
+        }
+    }
+}
+
+/// An edge nearer than every face's box leaves the faces unmeasured: the work is the edge's and
+/// the boxes'.
+#[test]
+fn a_face_farther_than_an_edge_is_not_measured() {
+    let body = holed(4);
+    let p = pt(-1.0, 5.0, 1.0);
+    let near = |faces: &[FaceId], edges: &[EdgeId]| {
+        let mut budget = b();
+        let got = closest_to_point(&body, faces, edges, p, &mut budget, &Stop::new()).unwrap();
+        (got.unwrap(), budget.used())
+    };
+    let gap = |e: EdgeId| near(&[], &[e]).0.distance.mm();
+    let edge = body
+        .edges()
+        .map(scx_brep::Edge::id)
+        .min_by(|a, b| gap(*a).total_cmp(&gap(*b)))
+        .unwrap();
+    // The faces whose box is farther from the point than the edge.
+    let far: Vec<FaceId> = body
+        .faces()
+        .filter(|f| f.bounding_box().unwrap().min().x - p.x > gap(edge) + 1e-6)
+        .map(scx_brep::Face::id)
+        .collect();
+    assert!(!far.is_empty());
+    // One unit for each face's box and each box test of the walk (5 to the nearest box, then 1
+    // that rules out the whole tree), and no face measured.
+    let (got, work) = near(&far, &[edge]);
+    let (alone, least) = near(&[], &[edge]);
+    assert_eq!((got, work), (alone, least + far.len() as u64 + 6));
+}
+
+/// A query stopped before it starts is cancelled with nothing charged, for one point and for
+/// many, and one with no budget ends at the first face's box.
+#[test]
+fn a_nearest_query_stopped_or_without_budget_charges_nothing() {
+    let body = holed(4);
+    let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+    let p = pt(0.0, 0.0, 5.0);
+    let stopped = Stop::new();
+    stopped.set();
+    let mut budget = b();
+    let one = closest_to_point(&body, &faces, &[], p, &mut budget, &stopped);
+    assert!(matches!(one, Err(BodyqError::Cancelled)), "{one:?}");
+    let many = closest_to_points(&body, &faces, &[p], &mut budget, &stopped);
+    assert!(matches!(many, Err(BodyqError::Cancelled)), "{many:?}");
+    assert_eq!(budget.used(), 0);
+    // No point to measure, so only the boxes can end it.
+    let none = closest_to_points(&body, &faces, &[], &mut Budget::new(0), &Stop::new());
+    assert!(
+        matches!(none, Err(BodyqError::Exhausted { .. })),
+        "{none:?}"
+    );
+}
+
+/// A cube of side 2 whose corner (0, 2, 2) stands 0.0075 out along x, on edges 9e-6 out, each
+/// recorded to 0.005: a finished body, and the corner is past the boxes of its faces, which are
+/// grown by 0.005 alone. From (10, 2, 2) the corner is 9.9925 away and those boxes 9.995; the
+/// near side of a second cube, on the other side of the point, is 9.99497 away.
+fn a_loose_corner_and_a_wall(corner_first: bool) -> Brep {
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::Accuracy;
+    let cube = |x: f64, y: f64, z: f64| {
+        let frame = Frame::new(pt(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        block(&frame, [mm(2.0); 3], &doc()).unwrap().body
+    };
+    let first = cube(-2.0, 0.0, 0.0);
+    let record = Some(std::sync::Arc::new(Recorded {
+        acc: Accuracy::new(mm(0.005)).unwrap(),
+        basis: Basis::Measured,
+    }));
+    let at = pt(0.0, 2.0, 2.0);
+    let corner = first.vertices().find(|v| v.point() == at).unwrap().id();
+    let mut draft = first.edit();
+    for e in first.edges().filter(|e| e.ends().contains(&corner)) {
+        let edge = draft.edge_mut(e.id()).unwrap();
+        if let EdgeShape::Curve {
+            curve: scx_curve::Curve::Line(line),
+            ..
+        } = &mut edge.shape
+        {
+            let o = line.origin();
+            *line = scx_curve::Line::new(pt(o.x + 9e-6, o.y, o.z), line.direction()).unwrap();
+        }
+        edge.accuracy.clone_from(&record);
+    }
+    let vertex = draft.vertex_mut(corner).unwrap();
+    vertex.point = pt(0.0075, 2.0, 2.0);
+    vertex.accuracy = record;
+    let (first, _) = draft.finish(&doc()).unwrap();
+    let second = cube(20.0 - 0.00503, 1.0, 1.0);
+    let both = if corner_first {
+        [&first, &second]
+    } else {
+        [&second, &first]
+    };
+    scx_brep::compound(&both, &doc()).unwrap().0
+}
+
+/// The nearest of all the faces is no farther than the nearest of any one of them, whichever body
+/// the corner is on, and with every face a NURBS surface.
+#[test]
+fn a_corner_outside_its_faces_boxes_is_not_left_out() {
+    for corner_first in [true, false] {
+        let body = a_loose_corner_and_a_wall(corner_first);
+        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap();
+        assert_eq!(twin.rewritten.len(), 12, "{:?}", twin.kept);
+        for (body, plain) in [(&body, true), (&twin.body, false)] {
+            let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+            let (p, stop) = (pt(10.0, 2.0, 2.0), Stop::new());
+            let all = closest_to_point(body, &faces, &[], p, &mut b(), &stop);
+            let all = all.unwrap().unwrap();
+            for &f in &faces {
+                let one = closest_to_point(body, &[f], &[], p, &mut b(), &stop);
+                let one = one.unwrap().unwrap();
+                assert!(one.distance >= all.distance, "{f:?}: {one:?}, all: {all:?}");
+            }
+            assert!(near(all.distance.mm(), 10.0 - 0.0075), "{all:?}");
+            assert!(all.exact || !plain, "{all:?}");
+            let many = closest_to_points(body, &faces, &[p], &mut b(), &stop).unwrap();
+            assert_eq!(many, [Ok(Some(all))]);
+        }
+    }
+}
+
+/// The search in the tree is charged and stops: one unit short of its work it is exhausted,
+/// also where the last of the work is the tree's own, and with that work it answers.
+#[test]
+fn a_nearest_query_ends_where_its_budget_does() {
+    let body = holed(32);
+    let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+    for p in [pt(-1.0, 5.0, 1.0), pt(64.0, 5.0, 40.0)] {
+        let ask = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let got = closest_to_point(&body, &faces, &[], p, &mut budget, &Stop::new());
+            (got, budget.used())
+        };
+        let (want, used) = ask(u64::MAX);
+        assert_eq!(ask(used).0, want);
+        assert!(want.is_ok());
+        for limit in 0..used {
+            let got = ask(limit).0;
+            assert!(
+                matches!(got, Err(BodyqError::Exhausted { .. })),
+                "{limit}: {got:?}"
+            );
         }
     }
 }

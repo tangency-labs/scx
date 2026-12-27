@@ -409,7 +409,7 @@ fn the_answer_is_the_same_bits_every_run_and_under_any_budget_that_suffices() {
 }
 
 /// The kept cells give the bits, the work and the cut of the cells worked out again (row
-/// PF3428): each marched pair, also moved far off (into a local frame), asked with one store
+/// PF3428), and so do the kept planes: each marched pair, also moved far off (into a local frame), asked with one store
 /// in both orders, against [`intersect`] each time.
 #[test]
 fn kept_cells_give_the_same_answer_work_and_cut() {
@@ -427,9 +427,9 @@ fn kept_cells_give_the_same_answer_work_and_cut() {
             .flat_map(|p| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
             .collect::<Vec<_>>()
     };
-    for pair in marched_pairs()
-        .into_iter()
-        .flat_map(|p| [p.clone(), moved(p)])
+    // The two pipes, neither side flat, then the sphere and its flat net.
+    for (flat, pair) in (marched_pairs().into_iter().enumerate())
+        .flat_map(|(flat, p)| [(flat, p.clone()), (flat, moved(p))])
     {
         let [(a, ae), (b, be)] = &pair;
         let mut kept = super::KeptCells::new();
@@ -475,6 +475,8 @@ fn kept_cells_give_the_same_answer_work_and_cut() {
         }
         // One entry a surface: each is asked over one extent, in one frame.
         assert_eq!(kept.len(), 2);
+        // Likewise whether each is flat (row PF7284), asked once for every order and cut.
+        assert_eq!(kept.store.planes(), (2, flat));
     }
 }
 
@@ -996,6 +998,7 @@ mod knot_line_graze;
 mod knot_saddle;
 mod leave_found;
 mod node_join;
+mod over_cut;
 mod own_crossing;
 mod plane;
 mod pole_floor;

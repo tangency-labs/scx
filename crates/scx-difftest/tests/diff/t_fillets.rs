@@ -134,7 +134,8 @@ const HANGS: [(&str, &str); 0] = [];
 /// The pin's own known failure #33656 (a 3 mm chamfer along an open S-shaped edge whose wedge runs
 /// from 58 to 140 degrees) was listed here while both kernels held the 3 mm at one station and
 /// removed 442.6 mm³ where the truth is 492 to 556. A chamfer held at every station (row PF1992)
-/// is refused there: its rail finds no end (row PF8076).
+/// is refused there under Prove: its rail finds no end (row PF8076). Under Sample it is built and
+/// within that truth (row PF10048).
 const KNOWN: [(&str, &str); 0] = [];
 
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
@@ -150,7 +151,12 @@ const KNOWN: [(&str, &str); 0] = [];
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 58] = [
+const DIFFERS: [(&str, &str); 60] = [
+    // the rim is kept (Brett D134, a round wider than the side beside it): its truth is in [`TRUTHS`]
+    (
+        "1080-fillet-sloped-basin-1-mm-rim-r4#3",
+        "bug:keep-edges-narrowing-plate-rolls-past",
+    ),
     // 5e-6 past the rim, less than the resolution: scx keeps the rim, 7139.876979156 (closed form)
     (
         "5158-fillet-round-just-past-a-10mm-face#3",
@@ -319,6 +325,12 @@ const DIFFERS: [(&str, &str); 58] = [
     ),
     (
         "14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#6",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    // built under Sample only (row PF10048): V 696016.752, in the case's own bound for a setback of 3
+    // held all along, 695995.5 to 696059.5 (529.3 taken off by its 400 sections); the pin takes 442.6
+    (
+        "t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1",
         "bug:equal-chamfer-distance-held-at-one-station",
     ),
 ];
@@ -598,9 +610,23 @@ const DIFFERS: [(&str, &str); 58] = [
 ///   1282.194671058, less what the rolling ball takes off by `rollover.rs`'s integral, 1.100133998
 ///   (the pin refuses it, bug:roll-over-across-end-face-refused).
 ///
+/// `1080-fillet-sloped-basin-1-mm-rim-r4` #3 (row `PF9311`, Brett D134: a round wider than the side beside
+/// it keeps that side's far edge): the ball of 4 is tangent
+/// to the front wall and passes through the rim's front edge `y = 0`, `z = 30`, its centre at `(-0.792591582, 26.079311466)`,
+/// and what lies over its section between the end walls, `30 + z` long at `z`, is 16.939741210 of the
+/// 144533.333333333. The case's own figure, 144511.514675570, is
+/// the round rolled past the rim, the pin's (docs/12 `keep-edges-narrowing-plate-rolls-past`); scx-blend
+/// `basin_walls::a_lone_round_wider_than_the_rim_keeps_it_unless_asked_to_roll_past` holds both.
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 135] = [
+const TRUTHS: [(&str, usize, f64, f64); 136] = [
+    (
+        "1080-fillet-sloped-basin-1-mm-rim-r4",
+        3,
+        144_516.393_592_123,
+        1e-10,
+    ),
     ("pt-68829d71fe5d5c98", 0, 52.707112691, 1e-7),
     ("pt-e2e8f591029a1450", 0, 48.745648277, 1e-7),
     ("pt-6d530d9364573fab", 0, 1281.094537061, ACCURACY),

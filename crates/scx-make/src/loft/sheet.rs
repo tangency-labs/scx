@@ -1245,6 +1245,7 @@ fn written(
     let zone = cx.doc.resolution().zone().mm();
     // every loop's skin first: a refused one costs no assembly
     let mut skins = Vec::with_capacity(loops.len());
+    let mut budget = cx.budget();
     for &(rows, round) in loops {
         let FreeSheet {
             wires,
@@ -1306,6 +1307,7 @@ fn written(
             stations: &v,
             points: points.rows.map(|p| p.is_some()),
         };
+        let before = budget.used();
         let necks = if caps.is_some() {
             // A place inside one loop of an end is on its face only where no other loop is.
             let end = |r: Option<&Row>| r.and_then(|r| r.plane).map(|(_, n)| n);
@@ -1315,10 +1317,12 @@ fn written(
                 [None, None]
             };
             let level = rows.iter().find_map(|r| end(Some(r)));
-            crossing(&walls, &wires, faces, level, zone, cx.stop)?
+            crossing(&walls, &wires, faces, level, zone, &mut budget, cx.stop)
         } else {
-            crossing_alone(&walls, round, zone)?
+            crossing_alone(&walls, round, zone, &mut budget, cx.stop)
         };
+        cx.scratch.note_charged(budget.used() - before);
+        let necks = necks?;
         if let Some(owed) = necks.owed {
             cx.scratch.owe(owed, None);
         }

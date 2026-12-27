@@ -29,7 +29,9 @@
 //! used where the PMI read takes a part's dimensioning standard from it, or where it
 //! is a part's file, or the managed document that gave it, in
 //! [`Part::external_files`](crate::Part). A number format or a type qualifier is used where it
-//! qualifies a value of a dimension; that of a tolerance's value is not read. A laminate table
+//! qualifies a value of a dimension; that of a tolerance's value is not read. A shape aspect on a
+//! component of an assembly is used, with the way it gives, where a dimension that is read ends on
+//! it. A laminate table
 //! that is read, its layers, and what they
 //! are given by are used ([`composite::read`](crate::composite::read()) takes it or says so); a
 //! table only listed there is not.
@@ -45,9 +47,10 @@
 //! reader goes by the associations, and lists itself what it leaves out of those. An identifier
 //! given to documents alone is not reported ([`IDENTIFIERS`]): it goes with them.
 //!
-//! What is not told: a property without a `GENERAL_PROPERTY` (its values may be read as
-//! validation or material, by name), a point a shape representation lists (a centroid for
-//! validation is given so), a placement among construction geometry (every such list has its
+//! What is not told: a property without a `GENERAL_PROPERTY` that [`crate::attributes`] takes for
+//! none (it has no name or no value, or its name is another reader's; one that is on nothing an
+//! attribute is on is in what that reader left out), a point a shape representation lists (a
+//! centroid for validation is given so), a placement among construction geometry (every such list has its
 //! origin's), a plain `PRODUCT_DEFINITION_RELATIONSHIP` (a usage of several types names it too),
 //! and the links whose two ends are told or read by themselves.
 pub(crate) mod editions;
@@ -62,7 +65,9 @@ use scx_p21::{Exchange, Instance, Param, Record};
 
 use crate::attributes;
 use crate::external;
-use crate::pmi::{NOTE_PROPERTY, dimension_qualifiers, is_note, plane_lines, standard_documents};
+use crate::pmi::{
+    NOTE_PROPERTY, dimension_qualifiers, is_note, placed_ends, plane_lines, standard_documents,
+};
 use crate::report::ImportWarning;
 use crate::tessellated;
 use kinds::{ABOUT, GROUPS, HELPERS, KNOWN, POINTERS};
@@ -153,13 +158,15 @@ pub(crate) const SURFACES: [&str; 31] = [
 const WIREFRAME_2D: &str = "GEOMETRICALLY_BOUNDED_2D_WIREFRAME_REPRESENTATION";
 
 /// The other kinds of [`KNOWN`] that geometry and topology are made of (ISO 10303-42) and that
-/// refer to more of it, those that place it, and the frames of views and symbols: what holds
+/// refer to more of it, those that place it, the solids by construction, which stand in the trees
+/// of others too, and the frames of views and symbols: what holds
 /// one holds what stands in it, as with [`CURVES`] and [`SURFACES`]. None leads out of the
 /// geometry. A point and a direction refer to nothing.
-const THROUGH: [&str; 34] = [
+pub(crate) const THROUGH: [&str; 44] = [
     "AXIS1_PLACEMENT",
     "AXIS2_PLACEMENT_2D",
     "AXIS2_PLACEMENT_3D",
+    "BLOCK",
     "CARTESIAN_TRANSFORMATION_OPERATOR",
     "CARTESIAN_TRANSFORMATION_OPERATOR_2D",
     "CARTESIAN_TRANSFORMATION_OPERATOR_3D",
@@ -170,6 +177,8 @@ const THROUGH: [&str; 34] = [
     "DEFINITIONAL_REPRESENTATION",
     "DEGENERATE_PCURVE",
     "EVALUATED_DEGENERATE_PCURVE",
+    "EXTRUDED_AREA_SOLID",
+    "EXTRUDED_FACE_SOLID",
     "FACE_BOUND",
     "FACE_OUTER_BOUND",
     "LOOP",
@@ -182,9 +191,16 @@ const THROUGH: [&str; 34] = [
     "POLY_LOOP",
     "REPARAMETRISED_COMPOSITE_CURVE_SEGMENT",
     "REPRESENTATION_MAP",
+    "REVOLVED_AREA_SOLID",
+    "REVOLVED_FACE_SOLID",
+    "RIGHT_ANGULAR_WEDGE",
+    "RIGHT_CIRCULAR_CONE",
+    "RIGHT_CIRCULAR_CYLINDER",
+    "SPHERE",
     "SURFACE_PATCH",
     "SYMBOL_REPRESENTATION_MAP",
     "SYMBOL_TARGET",
+    "TORUS",
     "VECTOR",
     "VERTEX",
     "VERTEX_LOOP",
@@ -242,6 +258,8 @@ pub(crate) struct Taken {
     /// The mapped items that construction geometry comes by. What else they place is not used by
     /// that.
     pub mapped: BTreeSet<u64>,
+    /// Placement records delivered to the caller in the full import's presentation.
+    pub looks: BTreeSet<u64>,
 }
 
 /// The warnings of what `ex` holds unused beside `taken`: the named groups in the tables' order,
@@ -298,12 +316,19 @@ struct Traits {
     document: bool,
 }
 
+/// The index in [`GROUPS`] of the group `name`.
+fn named(name: &str) -> Option<usize> {
+    GROUPS.iter().position(|(group, _)| *group == name)
+}
+
 /// What tells whether a record of a file is used.
 pub(crate) struct Kinds<'a> {
     ex: &'a Exchange,
     taken: &'a Taken,
     /// Every kind the tables name: `None` a known one.
     table: HashMap<&'static str, Option<usize>, FixedState>,
+    /// The group of [`GROUPS`] of the solids by construction that no reader takes, by index.
+    constructed: Option<usize>,
     /// The groups of [`GROUPS`] that are [`POINTERS`], by index.
     pointers: BTreeSet<usize>,
     /// [`ABOUT`].
@@ -316,7 +341,8 @@ pub(crate) struct Kinds<'a> {
     /// to place: what holds the mapped item holds what they list.
     mapped: BTreeSet<u64>,
     /// The documents that are read, for a standard by the PMI read or as a part's external file,
-    /// the qualifiers of a dimension's values, the general properties that the attribute reader
+    /// the qualifiers of a dimension's values, its ends on components of an assembly with the ways
+    /// to them, the general properties that the attribute reader
     /// takes ([`attributes::taken`]), and the identifiers of documents ([`IDENTIFIERS`]).
     read: BTreeSet<u64>,
     /// The general properties of notes.
@@ -351,6 +377,7 @@ impl<'a> Kinds<'a> {
             ex,
             taken,
             table,
+            constructed: named("constructed solids"),
             pointers,
             about,
             geometry,
@@ -365,7 +392,9 @@ impl<'a> Kinds<'a> {
             scanned: 0,
         };
         kinds.read.extend(standard_documents(ex));
+        kinds.read.extend(placed_ends(ex));
         kinds.read.extend(&taken.files);
+        kinds.read.extend(&taken.looks);
         kinds.place();
         for line in plane_lines(ex) {
             kinds.placed.remove(&line);
@@ -376,7 +405,6 @@ impl<'a> Kinds<'a> {
     /// Fills [`Self::placed`], [`Self::mapped`], [`Self::of_notes`] and [`Self::read`], in one pass
     /// over the file and, where it has general properties, another over their links.
     fn place(&mut self) {
-        let named = |group: &str| GROUPS.iter().position(|(name, _)| *name == group);
         let (curves, surfaces) = (named("curves"), named("surfaces"));
         // The representations a product's shape or another representation has as well.
         let mut own = BTreeSet::new();
@@ -483,8 +511,12 @@ impl<'a> Kinds<'a> {
     /// The group `#id` is unused in, by itself: `None` where a reader takes it, or it only
     /// serves others.
     fn group(&self, id: u64, e: &'a Instance) -> Option<Group<'a>> {
-        if e.records().iter().any(|r| body_kind(&r.name).is_some()) {
-            return (!self.taken.bodies.contains(&id)).then_some(Group::Bodies);
+        if let Some(kind) = e.records().iter().find_map(|r| body_kind(&r.name)) {
+            // A solid by construction that is no part's is an operand of one no reader takes, or
+            // stands as those do.
+            let constructed = self.constructed.filter(|_| kind.is_constructed());
+            let group = constructed.map_or(Group::Bodies, Group::Table);
+            return (!self.taken.bodies.contains(&id)).then_some(group);
         }
         if self.taken.layers.contains(&id) {
             return None;
@@ -723,7 +755,6 @@ mod tests {
         let ex = scx_p21::parse(&text).unwrap().exchange;
         let taken = Taken::default();
         let kinds = Kinds::new(&ex, &taken);
-        let named = |group: &str| GROUPS.iter().position(|(name, _)| *name == group);
         let table = |group: &str| Group::Table(named(group).unwrap());
         let placed: Vec<_> = kinds.placed.iter().map(|(id, g)| (*id, *g)).collect();
         let construction = [1, 2, 3].map(|id| (id, Group::Construction));

@@ -34,34 +34,45 @@
 //! top is one face, as the pin's; the chamfer stays cut at the rim's vertices, three faces
 //! where the pin has three too. A chord past the band is put back outside it.
 //!
+//! **A floor in pieces** (row `PF9587`). A flat face beside a whole asked circle, square to its
+//! axis, cut into pieces by lines drawn on it, where the blend's band crosses a split
+//! ([`floor_splits`]): a boss's foot rounded over the sides of a square drawn round it. The rail
+//! leaves the piece it starts on and comes back to it at each line, and the solid has no edge
+//! there. Every split the band crosses is merged out, and every edge that went is put back at
+//! once, so lines that end on each other still do. The blend may leave the floor in several pieces: each takes the curves that
+//! cut it.
+//!
 //! **Nothing to put back.** Where the split's curve cuts nothing of that face (the imprint's
 //! certified [`CutRefusal::Misses`]: the whole split lay in what the blend took, or along its
 //! rail), the blend stands as built, with no split, as [`crate::split_support`] leaves none.
 //!
-//! **Refused.** Where what the merged face became is not one face, or the imprint refuses
+//! **Refused.** Where nothing is left of the merged face of a corner's split or a lens, or the imprint refuses
 //! otherwise, as [`InsertError::SplitBack`] with the cause. Nothing falls back to the split
 //! body.
 
-use scx_boolean::{BooleanError, BooleanRefusal, Cut, CutRefusal, imprint_curves};
-use scx_brep::op::{Cx, Done};
+use scx_boolean::{BooleanError, BooleanRefusal, Cut, CutRefusal, NoItems, imprint_curves};
+use scx_brep::op::{Cx, Done, Warning, carried, marked};
 use scx_brep::seam::seam_frame;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_curve::Curve;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Exhausted};
 use scx_num::error::ErrorKind;
-use scx_num::extent1d::Extent1d;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 
 use crate::corner::BlendOptions;
 use crate::insert::{blend_placed, reported};
 use crate::plan::BlendAsk;
-use crate::split_support::{Crossed, Merged, merged, splits_at};
+use crate::split_support::{Crossed, Merged, finished, merged, splits_at};
+use crate::swath::{Rim, Swath};
 use crate::{Blended, InsertError};
 
 /// The body with a split taken out, and the split's curve to put back.
 pub(crate) struct PutBack {
     on: Merged,
-    curve: Curve,
-    interval: Extent1d,
+    cuts: Vec<Cut>,
+    /// Whether the blend may take the whole of the face ([`floor_splits`]).
+    may_go: bool,
 }
 
 /// Why a split taken out for the blend was not put back ([`InsertError::SplitBack`]).
@@ -143,7 +154,7 @@ pub(crate) fn on_seam_of(body: &Brep, s: Edge<'_>, f: FaceId) -> bool {
     let within =
         |acc: Option<&scx_num::cert::Recorded>| acc.map_or(zone, |a| a.acc.length().mm().max(zone));
     let (ruling, across) = (frame.x().as_vec(), frame.y().as_vec());
-    let on = |p: scx_num::vector3d::Point3, w: f64| {
+    let on = |p: Point3, w: f64| {
         let d = p - frame.origin();
         d.dot(ruling) >= -w && d.dot(across).abs() <= w
     };
@@ -224,8 +235,8 @@ pub(crate) fn ahead(
                     if let Some(on) = merged(body, asks, &crossed, asked, cx) {
                         return Some(PutBack {
                             on,
-                            curve: curve.clone(),
-                            interval: *interval,
+                            cuts: vec![Cut::over(curve.clone(), *interval)],
+                            may_go: false,
                         });
                     }
                 }
@@ -252,13 +263,235 @@ pub(crate) fn ahead(
             if let Some(on) = merged(body, asks, &crossed, asked, cx) {
                 return Some(PutBack {
                     on,
-                    curve: curve.clone(),
-                    interval: *interval,
+                    cuts: vec![Cut::over(curve.clone(), *interval)],
+                    may_go: false,
                 });
             }
         }
     }
     None
+}
+
+/// [`ahead`] for a floor in pieces (module docs, row `PF9587`): the splits a constant blend's band
+/// crosses on the flat floor square to the axis of a circle asked whole ([`whole_circle`]). The band is the ring from the edge to its contact
+/// ([`Swath`]), read in closed form in one section through the axis, the same all round
+/// ([`crate::crease::turned_contact`]). `None` where none is crossed, an edge to merge out is asked for,
+/// or the merge is not made.
+///
+/// # Errors
+///
+/// A spent budget and a stop: each edge of a floor read is charged, and the section.
+// perf: PF9587: each asked circular edge's flat faces' edges read once; only where one of them is a
+// split, one section read; where it applies, the merges and an imprint
+pub(crate) fn floor_splits(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<PutBack>, InsertError> {
+    let asked = |e: EdgeId| {
+        asks.iter().any(|a| a.edges.contains(&e)) || opts.setbacks.iter().any(|s| s.edge == e)
+    };
+    for (i, ask) in asks.iter().enumerate() {
+        if matches!(ask.size, crate::Size::Law(_)) {
+            continue;
+        }
+        for &a in &ask.edges {
+            for floor in flat_floors(body, a) {
+                cx.stop.check()?;
+                budget.charge(uses_of(body, floor))?;
+                if splits_of(body, floor).next().is_none() {
+                    continue;
+                }
+                budget.charge(ask.edges.len() as u64)?;
+                if !whole_circle(body, a, &ask.edges) {
+                    continue;
+                }
+                let Some(band) =
+                    crate::crease::turned_contact(body, (i, ask), a, floor, budget, cx)?
+                        .and_then(|foot| band_to(body, a, foot))
+                else {
+                    continue;
+                };
+                let mut crossed = Vec::new();
+                let mut pieces = vec![floor];
+                let mut at = 0;
+                while let Some(&f) = pieces.get(at) {
+                    at += 1;
+                    cx.stop.check()?;
+                    budget.charge(uses_of(body, f))?;
+                    for s in splits_of(body, f) {
+                        if crossed.contains(&s.id()) || !met(&band, s) {
+                            continue;
+                        }
+                        crossed.push(s.id());
+                        for g in s.fins().map(|x| x.face) {
+                            if !pieces.contains(&g) {
+                                pieces.push(g);
+                            }
+                        }
+                    }
+                }
+                if !crossed.is_empty()
+                    && let Some(value) = floor_merged(body, asks, &crossed, asked, cx)
+                {
+                    return Ok(Some(value));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The flat faces beside the circular edge `a` square to its axis.
+fn flat_floors(body: &Brep, a: EdgeId) -> Vec<FaceId> {
+    let Some(edge) = body.edge(a) else {
+        return Vec::new();
+    };
+    let EdgeShape::Curve {
+        curve: Curve::Circle(c),
+        ..
+    } = edge.shape()
+    else {
+        return Vec::new();
+    };
+    let axis = Vec3::from(c.frame().z());
+    edge.fins()
+        .map(|x| x.face)
+        .filter(|&f| {
+            body.face(f).is_some_and(|f| match f.surface() {
+                Surface::Plane(p) => {
+                    Vec3::from(p.frame().z()).cross(axis).length() <= crate::fill_past_rim::SQUARE
+                }
+                _ => false,
+            })
+        })
+        .collect()
+}
+
+/// Whether the asked `edges` on the circle of the edge `a` make the whole of it.
+fn whole_circle(body: &Brep, a: EdgeId, edges: &[EdgeId]) -> bool {
+    let circle = |e: EdgeId| match body.edge(e)?.shape() {
+        EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval,
+        } => Some((*c, *interval)),
+        _ => None,
+    };
+    let Some((of, _)) = circle(a) else {
+        return false;
+    };
+    let zone = body.resolution().zone().mm();
+    let axis = Vec3::from(of.frame().z());
+    let turned: f64 = edges
+        .iter()
+        .filter_map(|&e| circle(e))
+        .filter(|(c, _)| {
+            (c.frame().origin() - of.frame().origin()).length() <= zone
+                && (c.radius().mm() - of.radius().mm()).abs() <= zone
+                && Vec3::from(c.frame().z()).cross(axis).length() <= crate::fill_past_rim::SQUARE
+        })
+        .map(|(_, i)| i.max() - i.min())
+        .sum();
+    (turned - core::f64::consts::TAU).abs() * of.radius().mm() <= zone
+}
+
+/// How many edges the loops of `f` run along, each once a use: the work of reading them.
+fn uses_of(body: &Brep, f: FaceId) -> u64 {
+    body.face(f).map_or(0, |f| f.uses().count() as u64)
+}
+
+/// The splits of `f`'s surface among its edges ([`splits_at`]), each once a use.
+fn splits_of(body: &Brep, f: FaceId) -> impl Iterator<Item = Edge<'_>> {
+    body.face(f)
+        .into_iter()
+        .flat_map(scx_brep::Face::uses)
+        .filter_map(move |u| {
+            let e = body.edge(u.record().edge)?;
+            let v = *e.ends().first()?;
+            splits_at(body, v).find(|s| s.id() == e.id())
+        })
+}
+
+/// The ring between the circular edge `a` and the circle about its axis through `foot`, in the
+/// edge's plane.
+fn band_to(body: &Brep, a: EdgeId, foot: Point3) -> Option<Swath> {
+    let edge = body.edge(a)?;
+    let EdgeShape::Curve {
+        curve: Curve::Circle(c),
+        ..
+    } = edge.shape()
+    else {
+        return None;
+    };
+    let tol = body.resolution().zone().mm();
+    let (centre, axis) = (c.frame().origin(), Vec3::from(c.frame().z()));
+    let foot = foot - axis * (foot - centre).dot(axis);
+    Swath::new(centre, axis, (edge.start().point(), foot), None, tol)
+}
+
+/// Whether the split `s`, a line or a circle in the band's plane, enters `band`; so taken where
+/// it is another curve.
+fn met(band: &Swath, s: Edge<'_>) -> bool {
+    let EdgeShape::Curve { curve, interval } = s.shape() else {
+        return false;
+    };
+    let [a, m, b] = [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
+    let trace = match curve {
+        Curve::Line(_) => match band.line(a, b) {
+            Some(t) => t,
+            None => return false,
+        },
+        Curve::Circle(c) => {
+            let closed = s.start().id() == s.end().id();
+            band.circle((c.frame().origin(), c.radius().mm()), [a, m, b], closed)
+        }
+        _ => return true,
+    };
+    !matches!(band.met(&trace), Rim::Clear)
+}
+
+/// The copy of `body` with the pieces across each of `crossed` merged into one face, and the curves
+/// of every edge that went; `None` where one of them is asked for or is not a split, the
+/// pieces do not become one face, or a merge is not made.
+fn floor_merged(
+    body: &Brep,
+    asks: &[BlendAsk],
+    crossed: &[EdgeId],
+    asked: impl Fn(EdgeId) -> bool,
+    cx: &Cx<'_>,
+) -> Option<PutBack> {
+    let mut draft = body.edit();
+    let mut took: Vec<(FaceId, FaceId)> = Vec::new();
+    let mut gone: Vec<EdgeId> = Vec::new();
+    for &s in crossed {
+        // two pieces that meet along several splits merge across them all at once
+        if gone.contains(&s) {
+            continue;
+        }
+        let made = draft
+            .merge_faces_across(s, &std::collections::BTreeSet::new(), cx.doc)
+            .ok()?;
+        gone.extend(&made.removed);
+        took.push((made.absorbed, made.survivor));
+    }
+    let mut cuts = Vec::with_capacity(gone.len());
+    for &e in &gone {
+        let edge = body.edge(e)?;
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return None;
+        };
+        if asked(e) {
+            return None;
+        }
+        cuts.push(Cut::over(curve.clone(), *interval));
+    }
+    Some(PutBack {
+        on: finished(draft, &took, asks, cx)?,
+        cuts,
+        may_go: true,
+    })
 }
 
 /// Row `PF2357`: the split that, with asked edge `a`, bounds a face beside `a` (one loop of
@@ -308,50 +541,154 @@ pub(crate) fn blend_put_back(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let PutBack {
-        on,
-        curve,
-        interval,
-    } = back;
-    let face = on.face;
+    let before = cx.scratch.charged();
+    let built = put_back(back, opts, budget, cx);
+    // the blend's work is in the scratch already; the reads before it and the imprints are not
+    let blend = cx.scratch.charged().saturating_sub(before);
+    let own = budget.used().saturating_sub(blend);
+    match built {
+        Ok(_) => cx.scratch.note_charged(own),
+        Err(_) => cx.scratch.note_unreported(own),
+    }
+    built
+}
+
+/// [`blend_put_back`], all of it on `budget`.
+fn put_back(
+    back: PutBack,
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let PutBack { on, cuts, may_go } = back;
+    let blended = cx.metered(budget, |cx| blend_placed(&on.body, &on.asks, opts, cx))?;
     let Blended {
         done,
         made,
         corners,
-    } = cx.metered(budget, |cx| blend_placed(&on.body, &on.asks, opts, cx))?;
-    // what the merged face became: itself, or its pieces
+    } = drawn_back(blended, on.face, (&cuts, may_go), budget, cx)?;
+    let corners = crate::made_corner::traced(corners, &on.changes);
+    let changes = on.changes.then(done.changes, &done.body, |o| o);
+    Ok(Blended::new(
+        Done::new(done.body, changes, done.report),
+        made,
+        corners,
+    ))
+}
+
+/// `blended` with those of `cuts` that cut what its face `face` became drawn on it again, all it
+/// said kept. The face may be gone where `may_go`.
+///
+/// # Errors
+///
+/// [`InsertError::SplitBack`], a spent `budget` and a stop.
+fn drawn_back(
+    blended: Blended,
+    face: FaceId,
+    (cuts, may_go): (&[Cut], bool),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let Blended {
+        done,
+        made,
+        corners,
+    } = blended;
     let became: Vec<FaceId> = match done.changes.faces.split_of(face) {
         Some(s) => s.pieces.clone(),
         None if done.body.face(face).is_some() => vec![face],
         None => Vec::new(),
     };
-    let refused = |cause| InsertError::SplitBack { face, cause };
-    let &[onto] = became.as_slice() else {
-        return Err(refused(BackError::Pieces(became.len())));
-    };
-    let cut = Cut::over(curve, interval);
-    let corners = crate::made_corner::traced(corners, &on.changes);
-    let changes = on.changes.then(done.changes, &done.body, |o| o);
-    // the split's curve, certified against the face's boundary, cuts nothing of it: the
-    // whole split lay in what the blend took (or along its rail), and nothing is put back,
-    // as `crate::split_support` leaves none (not a second try: the blend is the one built)
-    let (body, changes) =
-        match cx.metered(budget, |cx| imprint_curves(&done.body, onto, &[cut], cx)) {
-            Ok(imprinted) => {
-                let changes = changes.then(imprinted.done.changes, &imprinted.done.body, |o| o);
-                (imprinted.done.body, changes)
-            }
-            Err(BooleanError::Refused(BooleanRefusal::Cut(CutRefusal::Misses(_)))) => {
-                (done.body, changes)
-            }
-            Err(e) => return Err(refused(BackError::Imprint(e))),
-        };
-    let report = reported(&body, budget.used());
+    if became.is_empty() && !may_go {
+        let cause = BackError::Pieces(0);
+        return Err(InsertError::SplitBack { face, cause });
+    }
+    let mut changes = done.changes;
+    let mut body = done.body;
+    // what the blend says of an entity it used up (a pick) stands; the rest goes on to what the
+    // imprints make of it
+    let (mut said, mut of_body): (Vec<Warning>, Vec<Warning>) = done
+        .report
+        .warnings
+        .into_iter()
+        .partition(|w| gone(&body, w.entity));
+    for onto in became {
+        let imprinted =
+            imprint_met(&body, onto, cuts.to_vec(), budget, cx).map_err(|e| match e {
+                BooleanError::Exhausted { limit } => InsertError::Exhausted(Exhausted { limit }),
+                BooleanError::Cancelled => InsertError::Stopped,
+                e => InsertError::SplitBack {
+                    face,
+                    cause: BackError::Imprint(e),
+                },
+            })?;
+        let Some(next) = imprinted else { continue };
+        of_body = carried(&of_body, None, &next.changes, &next.body);
+        of_body.extend(next.report.warnings);
+        changes = changes.then(next.changes, &next.body, |o| o);
+        body = next.body;
+    }
+    let mut report = reported(&body, budget.used());
+    said.append(&mut of_body);
+    said.append(&mut report.warnings);
+    said.sort();
+    report.warnings = marked(said, &body);
+    report.warnings.dedup();
     Ok(Blended::new(
         Done::new(body, changes, report),
         made,
         corners,
     ))
+}
+
+/// Whether `body` no longer has the face, edge or vertex `entity`.
+fn gone(body: &Brep, entity: Entity) -> bool {
+    match entity {
+        Entity::Face(f) => body.face(f).is_none(),
+        Entity::Edge(e) => body.edge(e).is_none(),
+        Entity::Vertex(v) => body.vertex(v).is_none(),
+        Entity::Region(_) | Entity::Shell(_) => false,
+    }
+}
+
+/// Those of `cuts` that cut the face `onto` of `body`, imprinted on it at once; `None` where none
+/// does. One the imprint certifies cuts nothing of the face ([`CutRefusal::Misses`]) is left out: the
+/// whole split lay in what the blend took (or along its rail) or on another piece, and nothing is
+/// put back, as `crate::split_support` leaves none (not a second try: the blend is the one built).
+/// Every reading comes off `budget`, one that ends at such a curve too.
+///
+/// # Errors
+///
+/// The imprint's other refusals, a spent `budget` and a stop.
+// perf: PF9587: each curve left out costs the reading of the curves again
+fn imprint_met(
+    body: &Brep,
+    onto: FaceId,
+    mut cuts: Vec<Cut>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<NoItems>>, BooleanError> {
+    while !cuts.is_empty() {
+        let since = cx.scratch.unreported();
+        let made = cx.metered(budget, |cx| imprint_curves(body, onto, &cuts, cx));
+        let work = match &made {
+            Ok(i) => i.done.report.work,
+            Err(_) => cx.scratch.take_unreported(since),
+        };
+        budget
+            .charge(work)
+            .map_err(|e| BooleanError::Exhausted { limit: e.limit })?;
+        match made {
+            Ok(i) => return Ok(Some(i.done)),
+            Err(BooleanError::Refused(BooleanRefusal::Cut(CutRefusal::Misses(i))))
+                if i < cuts.len() =>
+            {
+                cuts.remove(i);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
 }
 
 impl scx_brep::Located for BackError {
@@ -362,3 +699,6 @@ impl scx_brep::Located for BackError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

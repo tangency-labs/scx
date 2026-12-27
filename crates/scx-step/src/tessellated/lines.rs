@@ -121,6 +121,9 @@ impl<'a> Lines<'a> {
                     within,
                     link,
                     points: places,
+                    normals: Vec::new(),
+                    colours: Vec::new(),
+                    intensities: Vec::new(),
                 });
             }
         }

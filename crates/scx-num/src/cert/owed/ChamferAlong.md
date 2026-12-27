@@ -8,6 +8,9 @@ bending face is traced as a sampled run in every mode (`scx_blend` trace, its `s
 its faces owing this kind. The pin has no such law (its held chamfer measures setbacks in the
 tangent planes at its feet, #30528, whose feet land off the distance asked on a bending face:
 docs/12 `chamfer-held-at-feet-short-on-a-round`), so the pin method is `none`.
+A chamfer of a distance and an angle (row `PF9077`) reads both at that iterate: the section's
+length to the foot its distance is held at, and the section's direction there, to which the chord
+stands at the angle asked. Neither is enclosed, so its run is sampled alike and owes this kind.
 Row `PF5703` (Brett's ruling D75, 12-19): the held distances are limited by the wedge, the chord
 never cutting back into a face (`station`'s `taper_bind`): where a foot's tangent plane would
 leave the other foot behind it the station holds the feet's section lengths at one fraction of
@@ -25,6 +28,7 @@ says what is measured and that a bend narrower than its stations is missed. A fa
 kind, the lesser of its debts, so such a face names this one and owes both.
 Arms: pending (Prove runs the sampled arm too, with the sampled warning).
 Owed: an enclosure of the section's length over a box of feet and spine parameters (the
-section's arc as a certified integral, or a closed form per surface class), and of the sign of
+section's arc as a certified integral, or a closed form per surface class), of its direction at
+the foot an angle is held at, and of the sign of
 `min(d - L, g_1, g_2)` that picks the wedge's limit over it;
 with it, the rail's distance from a far edge bounded over each span, tier L.

@@ -2620,8 +2620,7 @@ fn closed_cell(
 /// The intersection of two enclosures of the same value (the second when they miss, which
 /// only rounding past both could cause).
 fn intersect(a: Ivl, b: Ivl) -> Ivl {
-    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    if lo <= hi { Ivl::new(lo, hi) } else { b }
+    a.meet(b).unwrap_or(b)
 }
 
 /// Sets up the enclosure of the weighted faces.

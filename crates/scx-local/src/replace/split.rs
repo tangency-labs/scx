@@ -89,11 +89,12 @@ use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::Contact;
-use scx_surface::{Aim, GapError, Short, Surface, curve_surface_gap};
+use scx_surface::{Aim, Bracket, GapError, Short, Surface, curve_curve_gap, curve_surface_gap};
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
 
 use super::{NewCurve, Taken, Work, absent, nearest_piece};
 use crate::error::{LocalDefect, LocalError};
@@ -129,8 +130,8 @@ pub(super) struct Split {
 
 /// What [`Work::ridge_curve`] found.
 pub(super) struct Ridge {
-    curve: (Curve, Extent1d),
-    taken: Option<Taken>,
+    pub(super) curve: (Curve, Extent1d),
+    pub(super) taken: Option<Taken>,
     /// An arc of a closed section ([`Work::loop_arc`]).
     looped: bool,
 }
@@ -513,7 +514,7 @@ impl Work<'_, '_> {
         (ra.length() - r).abs() <= self.tol
             && rb.length() < r - self.tol
             && rb.dot(ra - rb) > self.tol * r
-            && (a - b).dot(z) * cone.slope() > self.tol
+            && (a - b).dot(z) * cone.slope_along_z() > self.tol
     }
 
     /// Whether the solid lies behind face `f`, against its natural normal. `None` for a face
@@ -586,7 +587,7 @@ impl Work<'_, '_> {
                 {
                     continue;
                 }
-                if let Held::One(link, run) = self.held_between(e.id(), [f, g], [a, p])? {
+                if let Held::One(link, run, _) = self.held_between(e.id(), [f, g], [a, p])? {
                     found = Some((p, link, run));
                     break 'cuts;
                 }
@@ -621,29 +622,50 @@ impl Work<'_, '_> {
         carried_on(c, &run, s, self.res.zone().mm(), self.budget, self.stop)
     }
 
+    /// Whether surface `s` holds the edge curve `c` over `over`, a line too, proved within the
+    /// tolerance by the certified gap ([`curve_surface_gap`]); `false` where it is not proved.
+    pub(crate) fn holds(
+        &mut self,
+        c: &Curve,
+        over: Extent1d,
+        s: &Surface,
+    ) -> Result<bool, LocalError> {
+        proved_on(c, &over, s, self.tol, self.budget, self.stop)
+    }
+
+    /// Whether curve `a` over `part` lies on curve `b` over `over`, proved within the tolerance
+    /// by the certified gap ([`curve_curve_gap`]); `false` where it is not proved.
+    pub(crate) fn lies_along(
+        &mut self,
+        a: &Curve,
+        part: Extent1d,
+        b: &Curve,
+        over: Extent1d,
+    ) -> Result<bool, LocalError> {
+        let aim = Aim::near(self.tol);
+        shown(
+            curve_curve_gap(a, &part, b, &over, aim, self.budget, self.stop),
+            self.tol,
+        )
+    }
+
     /// The new edge's curve where a ridge face is curved: the piece of the two faces'
     /// section (replace's own, [`Work::section`], over the corners' box) through both corners within the
-    /// tolerance, run from `a` to `b` between them, and what the section's pieces taken by
-    /// samples record, if any; `None` where no piece holds both.
+    /// tolerance, run from `a` to `b` between them, and its record where a sampled trace made
+    /// it; `None` where no piece holds both.
     pub(super) fn ridge_curve(
         &mut self,
         e: EdgeId,
         faces: [FaceId; 2],
         ends: [Point3; 2],
     ) -> Result<Option<Ridge>, LocalError> {
-        let before = self.sampled.as_ref().map_or(0, |s| s.curves.len());
         let mut held = self.held_between(e, faces, ends)?;
         let looped = matches!(held, Held::None);
         if looped {
             held = self.loop_arc(e, faces, ends)?;
         }
-        let taken = self
-            .sampled
-            .as_ref()
-            .and_then(|s| s.curves.get(before..))
-            .and_then(|new| new.iter().map(|&(_, t)| t).reduce(Taken::join));
         Ok(match held {
-            Held::One(c, i) => Some(Ridge {
+            Held::One(c, i, taken) => Some(Ridge {
                 curve: (c, i),
                 taken,
                 looped,
@@ -665,6 +687,7 @@ impl Work<'_, '_> {
         };
         looped_piece(
             &ps,
+            self.sampled.as_ref().map_or(&[], |s| s.curves.as_slice()),
             [a, b],
             self.tol,
             &mut self.feet,
@@ -702,6 +725,7 @@ impl Work<'_, '_> {
         };
         held_piece(
             &ps,
+            self.sampled.as_ref().map_or(&[], |s| s.curves.as_slice()),
             [a, b],
             self.tol,
             &mut self.feet,
@@ -1252,7 +1276,8 @@ pub(super) enum Held {
     /// No open piece holds both corners.
     None,
     /// The one piece holding both, run from the first corner to the second over the interval.
-    One(Curve, Extent1d),
+    /// The run, and the piece's record where a sampled trace made it.
+    One(Curve, Extent1d, Option<Taken>),
     /// Two pieces or more hold both: the new edge is ambiguous.
     Two,
 }
@@ -1288,13 +1313,14 @@ fn box_corners((lo, hi): (Point3, Point3)) -> [Point3; 8] {
 /// the two faces' own section, on both surfaces by its construction.
 fn held_piece(
     ps: &[IntersectionCurve],
+    taken: &[(Arc<NurbsCurve<3>>, Taken)],
     [a, b]: [Point3; 2],
     tol: f64,
     feet: &mut Feet,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Held, LocalError> {
-    let mut found: Option<(Curve, Extent1d)> = None;
+    let mut found: Option<(Curve, Extent1d, Option<Taken>)> = None;
     for pc in ps {
         let c = &pc.curve;
         if c.point(pc.span.min()).distance(c.point(pc.span.max())) <= tol {
@@ -1320,9 +1346,17 @@ fn held_piece(
         if found.is_some() {
             return Ok(Held::Two);
         }
-        found = Some(piece);
+        found = Some((piece.0, piece.1, record_of(c, taken)));
     }
-    Ok(found.map_or(Held::None, |(c, i)| Held::One(c, i)))
+    Ok(found.map_or(Held::None, |(c, i, t)| Held::One(c, i, t)))
+}
+
+/// The record of the section's piece `c` where a sampled trace made it, by the curve itself.
+fn record_of(c: &Curve, taken: &[(Arc<NurbsCurve<3>>, Taken)]) -> Option<Taken> {
+    match c {
+        Curve::Nurbs(n) => taken.iter().find(|(t, _)| Arc::ptr_eq(t, n)).map(|t| t.1),
+        _ => None,
+    }
 }
 
 /// The arc from `a` to `b` of the one closed piece of the section `ps` through both: the one that
@@ -1333,6 +1367,7 @@ fn held_piece(
 /// it, as where it runs through the loop's own start.
 fn looped_piece(
     ps: &[IntersectionCurve],
+    taken: &[(Arc<NurbsCurve<3>>, Taken)],
     [a, b]: [Point3; 2],
     tol: f64,
     feet: &mut Feet,
@@ -1391,7 +1426,9 @@ fn looped_piece(
     } else {
         Extent1d::new(-to, -from).map(|i| (c.reversed(), i))
     };
-    Ok(piece.map_or(Held::None, |(c, i)| Held::One(c, i)))
+    Ok(piece.map_or(Held::None, |(run, i)| {
+        Held::One(run, i, record_of(c, taken))
+    }))
 }
 
 /// The bounds of [`LOOP_CELLS`] cells that cover `[from, to]` whole: each cell ends on the number
@@ -1537,7 +1574,28 @@ fn carried_on(
     if c.as_line().is_some() {
         return Ok(false);
     }
-    match curve_surface_gap(c, run, s, Aim::near(zone), budget, stop) {
+    proved_on(c, run, s, zone, budget, stop)
+}
+
+/// Whether curve `c` lies on surface `s` within `zone` over `run`, proved by the certified gap;
+/// `false` where the gap does not prove it.
+fn proved_on(
+    c: &Curve,
+    run: &Extent1d,
+    s: &Surface,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    shown(
+        curve_surface_gap(c, run, s, Aim::near(zone), budget, stop),
+        zone,
+    )
+}
+
+/// Whether the gap found is proved within `zone`; a spent budget or a stop as itself.
+fn shown(gap: Result<Bracket, GapError>, zone: f64) -> Result<bool, LocalError> {
+    match gap {
         Ok(gap) => Ok(gap.exceeds(zone) == Some(false)),
         Err(GapError::Undecided {
             why: Short::Exhausted(x),
@@ -1643,6 +1701,7 @@ mod tests {
     fn held(ps: &[IntersectionCurve], ends: [Point3; 2]) -> Held {
         held_piece(
             ps,
+            &[],
             ends,
             TOL,
             &mut Feet::default(),
@@ -1660,7 +1719,7 @@ mod tests {
         let a = Point3::new(2.0, 0.0, 98.0);
         let b = Point3::new(0.0, 2.0, 98.0);
         for (ends, from, to) in [([a, b], a, b), ([b, a], b, a)] {
-            let Held::One(c, i) = held(&[arc(-half, 2.0 * half)], ends) else {
+            let Held::One(c, i, _) = held(&[arc(-half, 2.0 * half)], ends) else {
                 panic!("one piece");
             };
             assert!(c.point(i.min()).distance(from) < 1e-9);
@@ -1699,6 +1758,7 @@ mod tests {
     fn looped(ps: &[IntersectionCurve], ends: [Point3; 2]) -> Held {
         looped_piece(
             ps,
+            &[],
             ends,
             TOL,
             &mut Feet::default(),
@@ -1718,7 +1778,7 @@ mod tests {
         let (a, b) = (at(1.0), at(1.5));
         let (good, between) = (arc(0.0, whole), arc(1.25, 1.25 + whole));
         for (ends, from, to) in [([a, b], a, b), ([b, a], b, a)] {
-            let Held::One(c, i) = looped(core::slice::from_ref(&good), ends) else {
+            let Held::One(c, i, _) = looped(core::slice::from_ref(&good), ends) else {
                 panic!("one arc");
             };
             assert!(c.point(i.min()).distance(from) < 1e-9);
@@ -1865,7 +1925,7 @@ mod tests {
             NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap(),
         );
         let spline = |lift: f64| {
-            Curve::Nurbs(std::sync::Arc::new(
+            Curve::Nurbs(Arc::new(
                 NurbsCurve::new(
                     KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
                     vec![[0.0, 0.0, lift], [0.5, 0.5, lift], [1.0, 1.0, 1.0 + lift]],

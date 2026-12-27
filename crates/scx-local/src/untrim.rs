@@ -31,7 +31,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeUse, Face, FaceId, LoopRecord, VertexId, Voids};
-use scx_make::{Bound, MakeError, face};
+use scx_make::{Bound, face};
+use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_surface::Surface;
 
@@ -267,10 +268,12 @@ fn face_on(
 ) -> Result<(Brep, FaceId), LocalError> {
     match face(surface, &Bound::Box(natural), cx) {
         Ok(made) => Ok((made.body, made.faces)),
-        Err(e @ (MakeError::Refused(_) | MakeError::Unsupported(_))) => {
-            Err(LocalError::Unsupported(LocalCause::Boundary(e)))
-        }
-        Err(e) => Err(LocalError::Defect(LocalDefect::Make(e))),
+        Err(e) => match e.kind() {
+            ErrorKind::Refused | ErrorKind::Unsupported => {
+                Err(LocalError::Unsupported(LocalCause::Boundary(e)))
+            }
+            _ => Err(LocalError::Defect(LocalDefect::Make(e))),
+        },
     }
 }
 

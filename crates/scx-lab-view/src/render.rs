@@ -8,11 +8,16 @@ use std::sync::Arc;
 use eframe::egui_wgpu::{self, CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
 use wgpu::util::DeviceExt as _;
 
+use crate::scene::sub;
+
 /// The depth buffer's bits the app asks eframe for.
 pub const DEPTH_BITS: u8 = 24;
 
 /// Bytes per vertex: position, normal, colour, three `f32` each.
 const STRIDE: u64 = 9 * 4;
+
+/// Bytes of the shader's `View`.
+const UNIFORM: u64 = 28 * 4;
 
 /// The shader: a head light, lit from both sides (a face's normal may point either way), and
 /// unlit lines pulled slightly toward the eye so an edge shows over its faces.
@@ -23,6 +28,9 @@ struct View {
     // x: 1 when the target encodes sRGB itself, else 0
     // y: how faces are drawn: 0 head-lit, 1 zebra stripes, 2 the colour nearly as given (PF5922)
     flags: vec4<f32>,
+    // the section's plane: what has dot(cut.xyz, p) >= cut.w is cut away, as
+    // section::Cut::removes has it (PF10127)
+    cut: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> view: View;
 
@@ -66,8 +74,7 @@ fn encode(c: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(pow(c, vec3<f32>(1.0 / 2.2)), 1.0);
 }
 
-@fragment
-fn fs_face(i: Out) -> @location(0) vec4<f32> {
+fn shaded(i: Out) -> vec4<f32> {
     let n = normalize(i.normal);
     let l = normalize(view.eye.xyz - i.world);
     if view.flags.y > 1.5 {
@@ -87,8 +94,50 @@ fn fs_face(i: Out) -> @location(0) vec4<f32> {
 }
 
 @fragment
+fn fs_face(i: Out) -> @location(0) vec4<f32> {
+    return shaded(i);
+}
+
+@fragment
 fn fs_line(i: Out) -> @location(0) vec4<f32> {
     return encode(i.colour);
+}
+
+// faces and lines of a body cut open: only these can discard, so a whole one costs nothing more
+@fragment
+fn fs_face_cut(i: Out) -> @location(0) vec4<f32> {
+    let c = shaded(i);
+    if dot(view.cut.xyz, i.world) >= view.cut.w {
+        discard;
+    }
+    return c;
+}
+
+@fragment
+fn fs_line_cut(i: Out) -> @location(0) vec4<f32> {
+    if dot(view.cut.xyz, i.world) >= view.cut.w {
+        discard;
+    }
+    return encode(i.colour);
+}
+
+// the section's fill: unlit, hatched at 45 degrees on the screen; a hair toward the eye, so it
+// covers what lies in the plane, and less than a line, so its outline shows on it
+@vertex
+fn vs_fill(v: In) -> Out {
+    var o: Out;
+    let c = view.view_proj * vec4<f32>(v.pos, 1.0);
+    o.clip = vec4<f32>(c.x, c.y, c.z - 0.0002 * c.w, c.w);
+    o.world = v.pos;
+    o.normal = v.normal;
+    o.colour = v.colour;
+    return o;
+}
+
+@fragment
+fn fs_fill(i: Out) -> @location(0) vec4<f32> {
+    let stripe = fract((i.clip.x + i.clip.y) / 9.0);
+    return encode(i.colour * select(1.0, 0.45, stripe < 0.2));
 }
 ";
 
@@ -100,12 +149,26 @@ pub struct Frame {
     pub slot: usize,
     /// How the faces are drawn ([`crate::display::DisplayMode::shade`]).
     pub shade: f32,
-    /// The view-projection matrix, column by column.
+    /// The view-projection matrix, column by column, from the geometry's origin.
     pub view_proj: [f32; 16],
-    /// The eye's position.
+    /// The eye's position, from there.
     pub eye: [f32; 3],
     /// The geometry and its generation (a new generation is uploaded once).
     pub geometry: Arc<Geometry>,
+    /// The plane the body is cut by and the section's fill and outline; `None` for a whole body.
+    pub section: Option<Arc<Drawn>>,
+}
+
+/// A section ready to draw.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Drawn {
+    /// The plane: the direction cut away and how far along it from the origin that begins.
+    pub plane: [f32; 4],
+    /// The fill (as faces) and the outline (as lines).
+    pub geometry: Geometry,
+    /// The sides of the fill's triangles, two vertices each, drawn as the fill: where one's
+    /// corner lies along another's side, single precision can leave a dot open between them.
+    pub seams: Geometry,
 }
 
 /// Vertex data ready to upload: triangles and lines, [`STRIDE`] bytes per vertex.
@@ -113,6 +176,9 @@ pub struct Frame {
 pub struct Geometry {
     /// Which geometry this is; a change uploads it.
     pub generation: u64,
+    /// The place the vertices are measured from: the middle of the body, so single precision
+    /// serves its size and not its place.
+    pub origin: [f64; 3],
     /// The triangles' vertices, three per triangle.
     pub faces: Vec<u8>,
     /// The lines' vertices, two per segment.
@@ -120,35 +186,75 @@ pub struct Geometry {
 }
 
 impl Geometry {
-    /// Appends a vertex to `to`.
-    pub fn push(to: &mut Vec<u8>, pos: [f64; 3], normal: [f64; 3], colour: [f32; 3]) {
-        for x in pos
-            .into_iter()
-            .chain(normal)
-            .map(|x| x as f32)
-            .chain(colour)
-        {
-            to.extend_from_slice(&x.to_ne_bytes());
+    /// No vertices yet, to be measured from `origin`.
+    #[must_use]
+    pub fn at(origin: [f64; 3]) -> Self {
+        Self {
+            origin,
+            ..Self::default()
         }
+    }
+
+    /// Appends a triangle's corner.
+    pub fn face(&mut self, pos: [f64; 3], normal: [f64; 3], colour: [f32; 3]) {
+        push(&mut self.faces, sub(pos, self.origin), normal, colour);
+    }
+
+    /// Appends a line's end.
+    pub fn line(&mut self, pos: [f64; 3], colour: [f32; 3]) {
+        push(&mut self.lines, sub(pos, self.origin), [0.0; 3], colour);
+    }
+}
+
+fn push(to: &mut Vec<u8>, pos: [f64; 3], normal: [f64; 3], colour: [f32; 3]) {
+    let place = pos.into_iter().chain(normal).map(|x| x as f32);
+    for x in place.chain(colour) {
+        to.extend_from_slice(&x.to_ne_bytes());
     }
 }
 
 /// How many views can be drawn in one frame (scx's body and the pin's).
 pub const VIEWS: usize = 2;
 
+/// A geometry's vertex buffers.
+#[derive(Default)]
+struct Buffers {
+    generation: Option<u64>,
+    faces: Option<(wgpu::Buffer, u32)>,
+    lines: Option<(wgpu::Buffer, u32)>,
+}
+
+impl Buffers {
+    /// Uploads `g`, unless it is the one uploaded; whether it did.
+    fn hold(&mut self, device: &wgpu::Device, g: &Geometry) -> bool {
+        let new = self.generation != Some(g.generation);
+        if new {
+            self.faces = buffer(device, &g.faces);
+            self.lines = buffer(device, &g.lines);
+            self.generation = Some(g.generation);
+        }
+        new
+    }
+}
+
 /// One view's uniform and vertex buffers.
 struct Slot {
     uniform: wgpu::Buffer,
     bind: wgpu::BindGroup,
-    generation: Option<u64>,
-    face_buffer: Option<(wgpu::Buffer, u32)>,
-    line_buffer: Option<(wgpu::Buffer, u32)>,
+    body: Buffers,
+    section: Buffers,
+    seams: Option<(wgpu::Buffer, u32)>,
 }
 
 /// The pipelines and buffers, kept in egui's callback resources.
 struct Gpu {
     faces: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
+    /// The same, cut by the section's plane, and the section's fill.
+    cut_faces: wgpu::RenderPipeline,
+    cut_lines: wgpu::RenderPipeline,
+    fill: wgpu::RenderPipeline,
+    seams: wgpu::RenderPipeline,
     srgb: bool,
     slots: Vec<Slot>,
 }
@@ -177,7 +283,7 @@ pub fn install(rs: &RenderState) {
         .map(|_| {
             let uniform = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("lab_view_uniform"),
-                size: 96,
+                size: UNIFORM,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -192,9 +298,9 @@ pub fn install(rs: &RenderState) {
             Slot {
                 uniform,
                 bind,
-                generation: None,
-                face_buffer: None,
-                line_buffer: None,
+                body: Buffers::default(),
+                section: Buffers::default(),
+                seams: None,
             }
         })
         .collect();
@@ -245,9 +351,17 @@ pub fn install(rs: &RenderState) {
             cache: None,
         })
     };
+    let (triangles, segments) = (
+        wgpu::PrimitiveTopology::TriangleList,
+        wgpu::PrimitiveTopology::LineList,
+    );
     let gpu = Gpu {
-        faces: pipeline(wgpu::PrimitiveTopology::TriangleList, "vs_face", "fs_face"),
-        lines: pipeline(wgpu::PrimitiveTopology::LineList, "vs_line", "fs_line"),
+        faces: pipeline(triangles, "vs_face", "fs_face"),
+        lines: pipeline(segments, "vs_line", "fs_line"),
+        cut_faces: pipeline(triangles, "vs_face", "fs_face_cut"),
+        cut_lines: pipeline(segments, "vs_line", "fs_line_cut"),
+        fill: pipeline(triangles, "vs_fill", "fs_fill"),
+        seams: pipeline(segments, "vs_fill", "fs_fill"),
         srgb: rs.target_format.is_srgb(),
         slots,
     };
@@ -282,18 +396,20 @@ impl CallbackTrait for Frame {
         let Some(slot) = gpu.slots.get_mut(self.slot) else {
             return Vec::new();
         };
-        if slot.generation != Some(self.geometry.generation) {
-            slot.face_buffer = buffer(device, &self.geometry.faces);
-            slot.line_buffer = buffer(device, &self.geometry.lines);
-            slot.generation = Some(self.geometry.generation);
+        slot.body.hold(device, &self.geometry);
+        if let Some(s) = &self.section
+            && slot.section.hold(device, &s.geometry)
+        {
+            slot.seams = buffer(device, &s.seams.lines);
         }
-        let mut u = Vec::with_capacity(96);
+        let mut u = Vec::with_capacity(UNIFORM as usize);
         for x in self
             .view_proj
             .iter()
             .copied()
             .chain(self.eye)
             .chain([0.0, srgb, self.shade, 0.0, 0.0])
+            .chain(self.section.as_ref().map_or([0.0; 4], |s| s.plane))
         {
             u.extend_from_slice(&x.to_ne_bytes());
         }
@@ -314,15 +430,22 @@ impl CallbackTrait for Frame {
             return;
         };
         pass.set_bind_group(0, &slot.bind, &[]);
-        if let Some((b, n)) = &slot.face_buffer {
-            pass.set_pipeline(&gpu.faces);
-            pass.set_vertex_buffer(0, b.slice(..));
-            pass.draw(0..*n, 0..1);
-        }
-        if let Some((b, n)) = &slot.line_buffer {
-            pass.set_pipeline(&gpu.lines);
-            pass.set_vertex_buffer(0, b.slice(..));
-            pass.draw(0..*n, 0..1);
+        let mut draw = |pipeline, buffer: &Option<(wgpu::Buffer, u32)>| {
+            if let Some((b, n)) = buffer {
+                pass.set_pipeline(pipeline);
+                pass.set_vertex_buffer(0, b.slice(..));
+                pass.draw(0..*n, 0..1);
+            }
+        };
+        if self.section.is_some() {
+            draw(&gpu.cut_faces, &slot.body.faces);
+            draw(&gpu.fill, &slot.section.faces);
+            draw(&gpu.seams, &slot.seams);
+            draw(&gpu.cut_lines, &slot.body.lines);
+            draw(&gpu.lines, &slot.section.lines);
+        } else {
+            draw(&gpu.faces, &slot.body.faces);
+            draw(&gpu.lines, &slot.body.lines);
         }
     }
 }

@@ -1,5 +1,5 @@
 points 1
-pin d917cbe37f
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point r_2
   note Round 2: 36554.028660, the solid's opening (Steiner's formula on the balls' centres).
@@ -10,7 +10,7 @@ point r_2
   param nurbs off
   param r 2.0
   param seam 0.0
-  pin {"area":7502.8731085176005,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":36554.02865961717}
+  pin {"area":7502.8731085176,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":36554.028659617165}
   expect match
 
 point r_2_nurbs
@@ -21,7 +21,7 @@ point r_2_nurbs
   param nurbs on
   param r 2.0
   param seam 0.0
-  pin {"area":7502.8731090698475,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":36554.02865961717}
+  pin {"area":7502.8731090698475,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":36554.02865961716}
   expect match
 
 point r_6
@@ -33,7 +33,7 @@ point r_6
   param nurbs off
   param r 6.0
   param seam 0.0
-  pin {"area":5608.555366213904,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":29812.247814785725}
+  pin {"area":5608.555366213903,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":29812.247814785722}
   expect match
 
 point r_6_nurbs
@@ -58,7 +58,7 @@ point r_6_5
   param nurbs off
   param r 6.5
   param seam 0.0
-  pin {"area":5337.753856270267,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":28411.181048496703}
+  pin {"area":5337.753856270267,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":28411.18104849664}
   expect match
 
 point r_6_5_nurbs
@@ -83,7 +83,7 @@ point r_8
   param nurbs off
   param r 8.0
   param seam 0.0
-  pin {"area":4377.117515921492,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":22902.959113980236}
+  pin {"area":4377.117515921476,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":22902.95911398027}
   expect match
 
 point r_8_nurbs
@@ -154,7 +154,7 @@ point r_6_seam_135
   param nurbs off
   param r 6.0
   param seam 135.0
-  pin {"area":5608.555371096721,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":29812.24781478567}
+  pin {"area":5608.5553710967215,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":29812.247814785725}
   expect match
 
 point r_6_seam_135_nurbs
@@ -179,7 +179,7 @@ point r_7_seam_135
   param nurbs off
   param r 7.0
   param seam 135.0
-  pin {"area":5047.077282146328,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":26822.169709974805}
+  pin {"area":5047.0772821463015,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":26822.169709974834}
   expect match
 
 point r_7_seam_135_nurbs
@@ -204,7 +204,7 @@ point r_5_seam_120
   param nurbs off
   param r 5.0
   param seam 120.0
-  pin {"area":6108.750896788598,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":32157.708486728465}
+  pin {"area":6108.750896788606,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":32157.70848672848}
   expect match
 
 point r_5_seam_120_nurbs

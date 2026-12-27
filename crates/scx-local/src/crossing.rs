@@ -225,22 +225,39 @@ pub(crate) fn draft_loop_crosses_itself(
     if matches!(face.surface(), Surface::Plane(_)) {
         return Ok(false);
     }
-    draft_loop_crosses(face, res, budget, stop)
+    draft_loop_crosses(face, 0, res, budget, stop)
 }
 
-/// [`draft_loop_crosses_itself`], a plane face read as a curved one is: for a corner that is not
-/// built where it leaves one crossed (`replace::cap`, a step beside a tangent edge).
+/// The loops of `face`, by their places, that run through a vertex of `ends`.
+pub(crate) fn draft_loops_at(face: Face<'_, Drafting<'_>>, ends: [VertexId; 2]) -> Vec<usize> {
+    let at = |e: scx_brep::Edge<'_, Drafting<'_>>| {
+        let on = |v: Option<scx_brep::Vertex<'_, Drafting<'_>>>| {
+            v.is_some_and(|v| ends.contains(&v.id()))
+        };
+        on(e.start()) || on(e.end())
+    };
+    let loops = face.loops().enumerate();
+    loops
+        .filter(|(_, lp)| lp.uses().any(|u| u.edge().is_some_and(at)))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// [`draft_loop_crosses_itself`] of the loop at place `at`, a plane face read as a curved one
+/// is: for a corner that is not built where it leaves one crossed (`replace::cap`, a step beside
+/// a tangent edge).
 ///
 /// # Errors
 ///
 /// As [`draft_loop_crosses_itself`].
 pub(crate) fn draft_loop_crosses(
     face: Face<'_, Drafting<'_>>,
+    at: usize,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, LocalError> {
-    Ok(!self_crossings(face, res, budget, stop, true)?.is_empty())
+    Ok(!self_crossings(face, at, res, budget, stop, true)?.is_empty())
 }
 
 /// How many times two edges of curved face `face`'s first loop cross, as
@@ -258,14 +275,14 @@ pub(crate) fn draft_loop_crossings(
     if matches!(face.surface(), Surface::Plane(_)) {
         return Ok(0);
     }
-    Ok(self_crossings(face, res, budget, stop, false)?.len())
+    Ok(self_crossings(face, 0, res, budget, stop, false)?.len())
 }
 
 /// An edge of the loop: its curve over its interval, its ends each with the recorded
 /// accuracy of its vertex, and its own recorded accuracy.
 type Held<'c> = (EdgeId, &'c Curve, Extent1d, [(Point3, f64); 2], f64);
 
-/// Where two edges of face `face`'s first loop cross, as
+/// Where two edges of face `face`'s loop at place `at` cross, as
 /// [`draft_loop_crosses_itself`] finds them: each crossing's point (on the first edge's curve)
 /// and both edges with their parameters there; only the first found when `first`. Empty for
 /// one with an edge whose curve is not yet written.
@@ -275,13 +292,14 @@ type Held<'c> = (EdgeId, &'c Curve, Extent1d, [(Point3, f64); 2], f64);
 /// As [`draft_loop_crosses_itself`].
 fn self_crossings(
     face: Face<'_, Drafting<'_>>,
+    at: usize,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
     first: bool,
 ) -> Result<Vec<Crossing>, LocalError> {
     let mut out = Vec::new();
-    let Some(lp) = face.loops().next() else {
+    let Some(lp) = face.loops().nth(at) else {
         return Ok(out);
     };
     let tol = res.approx().mm();

@@ -12,7 +12,7 @@
 
 use core::f64::consts::{FRAC_PI_2, TAU};
 
-use scx_algo::bernstein::{RootLimits, bernstein_roots};
+use scx_algo::bernstein::{RootLimits, bernstein_roots, binomial};
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::Segment;
@@ -200,11 +200,6 @@ fn ellipse_stationary(d: Vec2, major: Vec2, ratio: f64, from: f64, sweep: f64) -
         k += 1.0;
     }
     Some(out)
-}
-
-/// `n` choose `k`.
-fn binomial(n: usize, k: usize) -> f64 {
-    (0..k).fold(1.0, |acc, i| acc * (n - i) as f64 / (i + 1) as f64)
 }
 
 /// The product of two polynomials in Bernstein form (degree the sum of theirs).

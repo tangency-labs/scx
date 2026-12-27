@@ -314,7 +314,7 @@ fn keeps_nearest(
     else {
         return Ok(None);
     };
-    let held = matches!(blend.size(), DefSize::Chords(_));
+    let held = blend.size().from_edge();
     let ball = |n: &FeetNear| Ball::read(faces, n, held, at);
     let mut judged = ball(&first);
     *near = Some(first.uv);

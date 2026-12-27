@@ -114,7 +114,7 @@ pub const MAX_PIECES: usize = 4096;
 /// quarter's number and the next one's are exact, and a parameter is known to a sixteenth of a
 /// radian, so that the cuts rise and no piece between two is longer than 1.75. Past `2^53` a
 /// number and the next one are the same `f64`.
-const MAX_QUARTER: f64 = (1_u64 << 48) as f64;
+pub(crate) const MAX_QUARTER: f64 = (1_u64 << 48) as f64;
 
 /// How many roundings long a curve's end piece is made before its directions are read
 /// ([`Curve::tangent_cone`]): a cubic's neighbouring control points, a third of it apart, then

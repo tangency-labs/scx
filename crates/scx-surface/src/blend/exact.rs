@@ -536,17 +536,19 @@ impl Meridian {
         Point2::new((d - self.a * h).length(), h)
     }
 
-    /// The meridian components of the direction `v` at `p`.
+    /// The meridian components of `v`, a normal at `p` of a surface about the axis: `v` lies in
+    /// the half-plane of `p`, so its part square to the axis is all radial, and `p` tells only
+    /// which way that part points. The way from the axis to `p` is no direction to measure along
+    /// where `p` is on the axis to rounding, as the foot of a ball as wide as the post it rounds
+    /// is: there it is the rounding of `p`, and leans along the axis by as much as `p`'s own
+    /// rounding is of it. 1e5 from the origin that leant a plane's normal by 1.4e-4, and moved the
+    /// ball's centre 5e-8 (row `PF9844`).
     fn dir2(&self, p: Point3, v: Vec3) -> Vec2 {
         let d = p - self.o;
-        let radial = d - self.a * d.dot(self.a);
         let along = v.dot(self.a);
-        match radial.normalized() {
-            Some(u) => Vec2::new(v.dot(*u), along),
-            // On the axis the radial direction is any square to it: the part of `v` square
-            // to the axis, which the line-type supports there do not have.
-            None => Vec2::new((v - self.a * along).length(), along),
-        }
+        let out = v - self.a * along;
+        let radial = d - self.a * d.dot(self.a);
+        Vec2::new(out.length().copysign(out.dot(radial)), along)
     }
 
     fn at(&self, h: f64) -> Point3 {
@@ -1184,7 +1186,8 @@ fn radii(size: &Size, traces: [Trace; 2], sides: [Side; 2], held: Held) -> Optio
         // setbacks are built on their net, no class here. Chords stay built as the class.
         Size::Setbacks(d) if held == Held::Kept => held_on_lines(d, traces, sides),
         Size::Chords(d) => held_on_lines(d, traces, sides),
-        Size::Law(_) | Size::Setbacks(_) => None,
+        // held where its sections vary: a link of one section all along takes constant offsets
+        Size::Law(_) | Size::Setbacks(_) | Size::Angled { .. } => None,
         Size::ChordWidth(w) => {
             let [Trace::Line { n, .. }, Trace::Line { n: m, .. }] = traces else {
                 return None;

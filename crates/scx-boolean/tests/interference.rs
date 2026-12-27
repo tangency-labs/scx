@@ -35,7 +35,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Bracket, Surface};
 use scx_testkit::bodies::made::{
-    Region, Segment, Span, block, cone, countersink, cylinder, extrude, sphere, wire,
+    Region, Segment, Span, block, cone, countersink, cylinder, extrude, sphere, torus, wire,
 };
 
 fn mm(v: f64) -> Length {
@@ -1365,5 +1365,73 @@ fn a_box_on_the_floor_under_a_leaning_net_touches_the_floor_alone() {
             }
         }
         depth(&run(&wall, &stand(6.5)));
+    }
+}
+
+/// A ring of radii 10 and 3 about `z` at `o`, and what lies `gap` from its tube along `(0.6, 0, 0.8)` or `x`: a
+/// ball, a ring in the same plane, and one across it. Each pair comes that near at one point alone.
+fn beside_a_ring(o: [f64; 3], gap: f64) -> Vec<(Brep, Brep)> {
+    let doc = Document::default();
+    let ring = |c: [f64; 3], z: Vec3, x: Vec3, major: f64, minor: f64| {
+        let f = Frame::new(Point3::from(c), z, x).unwrap();
+        torus(&f, mm(major), mm(minor), &doc).unwrap().body
+    };
+    let from = |d: f64, n: [f64; 3]| [o[0] + 10.0 + n[0] * d, o[1] + n[1] * d, o[2] + n[2] * d];
+    let (out, up) = ([1.0, 0.0, 0.0], [0.6, 0.0, 0.8]);
+    let a = || ring(o, Vec3::Z, Vec3::X, 10.0, 3.0);
+    vec![
+        (a(), ball(from(5.0 + gap, up), 2.0)),
+        (a(), ring(from(12.0 + gap, out), Vec3::Z, Vec3::X, 7.0, 2.0)),
+        (a(), ring(from(12.0 + gap, out), Vec3::Y, Vec3::X, 7.0, 2.0)),
+        (
+            a(),
+            ring(
+                from(12.0 + gap, up),
+                Vec3::new(0.8, 0.0, -0.6),
+                Vec3::Y,
+                7.0,
+                2.0,
+            ),
+        ),
+    ]
+}
+
+/// A gap under the coincidence is touching, however good the search's lower bound is: a bracket of a tenth to
+/// just over the whole of the coincidence says nothing yet.
+#[test]
+fn a_gap_well_under_the_coincidence_is_touching() {
+    for gap in [1e-7, 1e-6, 3e-6, 7e-6] {
+        for (i, (a, b)) in beside_a_ring([0.0; 3], gap).iter().enumerate() {
+            for (x, y) in [(a, b), (b, a)] {
+                let got = run_in(x, y, Document::default());
+                assert!(
+                    matches!(got, Ok(Interference::Touch { .. })),
+                    "gap {gap}, pair {i}: {got:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A gap at the coincidence is still refused as such, and soon: near the origin and 1e6 mm from it.
+#[test]
+fn a_gap_at_the_coincidence_is_refused_within_the_budget() {
+    let (doc, stop) = (Document::default(), Stop::new());
+    let settings = Settings::new().with_budget(200_000);
+    for o in [[0.0; 3], [1e6, -1e6, 1e6]] {
+        for (i, (a, b)) in beside_a_ring(o, 1e-5).iter().enumerate() {
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = interference(a, b, &mut cx);
+            assert!(
+                matches!(
+                    got,
+                    Err(BooleanError::Unsupported(BooleanUnsupported::Interference(
+                        InterferenceUnsupported::AtCoincidence { .. }
+                    )))
+                ),
+                "pair {i} at {o:?}: {got:?}"
+            );
+        }
     }
 }

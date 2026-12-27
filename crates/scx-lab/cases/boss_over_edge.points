@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point foot_2
   note The foot of a boss over the block's front edge rounded 2: 10 faces, the closed form 16420.338489209. The boss's own seam ends where the round does (PF6562).
@@ -31,7 +31,7 @@ point foot_0_5
   param inset 0.0
   param nurbs off
   param r 0.5
-  pin {"area":5418.647854733354,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":16392.606278672913}
+  pin {"area":5418.647854733354,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":16392.606278672916}
   expect match
 
 point foot_0_5_nurbs
@@ -68,18 +68,18 @@ point foot_4_nurbs
   expect match
 
 point front_2
-  note The block's front edge either side of the boss rounded 2, those edges alone: each round ends square where the foot's round begins (PF8645). Volume by integration 16687.937316.
+  note The block's front edge either side of the boss rounded 2, those edges alone: each round ends square where the foot's round begins (PF8645). Volume by integration 16687.937316. The pin refuses it on the body read back from its record (ContinuesInto; docs/12 square-ended-round-refused-on-a-body-read-back).
   mode sample
   param blend round
   param front 2.0
   param inset 6.0
   param nurbs off
   param r 2.0
-  pin {"area":5150.854759507229,"edges":42,"faces":17,"outcome":"valid","rank":4,"vertices":27,"volume":16687.937315653693}
-  expect match
+  pin {"area":null,"kind":"pin","name":"ContinuesInto","node":4,"outcome":"ContinuesInto","rank":0,"volume":null}
+  expect ahead
 
 point front_2_nurbs
-  note NURBS twin of front_2: The block's front edge either side of the boss rounded 2, those edges alone: each round ends square where the foot's round begins (PF8645). Volume by integration 16687.937316.
+  note NURBS twin of front_2: The block's front edge either side of the boss rounded 2, those edges alone: each round ends square where the foot's round begins (PF8645). Volume by integration 16687.937316, which the pin builds here.
   mode sample
   param blend round
   param front 2.0
@@ -88,3 +88,5 @@ point front_2_nurbs
   param r 2.0
   pin {"area":5150.854663188291,"edges":42,"faces":17,"outcome":"valid","rank":4,"vertices":27,"volume":16687.937315653697}
   expect match
+  twin pin square-ended-round-refused-on-a-body-read-back verdict right=nurbs
+  equivalence required the images are the same faces, so the round is one solid, 16687.937316 by integration

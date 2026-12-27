@@ -2027,3 +2027,82 @@ fn a_last_stroke_under_the_resolution_records_what_it_leaves() {
         }
     });
 }
+
+/// Resize the wall about one end. The flat through y=9 on the opposite
+/// end loses that chord when the new radius reaches 9. Restore both
+/// original surfaces from the resulting topology, including at contact.
+#[test]
+fn resize_across_one_chord_and_back() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let post = scx_make::cylinder(&frame(0., 0., -10.), mm(10.), mm(20.), cx)
+        .unwrap()
+        .body;
+    let plane = |p, n| Surface::Plane(scx_surface::Plane::new(Frame::new(p, n, Vec3::X).unwrap()));
+    let side = plane(Point3::new(0., 9., 0.), Vec3::Y);
+    let split = scx_boolean::split(&post, &scx_boolean::Tool::Surface(&side), cx).unwrap();
+    let b = split.done.body.part(&split.back, &doc).unwrap().0;
+    let original = valid(&b, cx);
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let flat = b
+        .faces()
+        .find(|f| matches!(f.surface(),Surface::Plane(p) if p.frame().z().as_vec().y.abs()>0.9))
+        .unwrap();
+    for sign in [-1., 1.] {
+        for k in [0.91, 0.9, 0.89] {
+            let scale = Affine::from_axes(
+                Vec3::X * k,
+                Vec3::Y * k,
+                Vec3::Z * k,
+                Point3::new(0., 0., 10. * sign * (1. - k)),
+            );
+            let target = plane(
+                Point3::new(0., 9., -10. * sign),
+                Vec3::Y + Vec3::Z * (sign * 9. * (1. - k) / 20.),
+            );
+            let mut ask = [
+                (wall.id(), wall.surface().transformed(&scale).unwrap().0),
+                (flat.id(), target),
+            ];
+            if sign < 0. {
+                ask.reverse();
+            }
+            let out = direct::replace_faces(&b, &ask, cx).unwrap();
+            no_tool(&out.changes);
+            let r = 10. * k;
+            // Integral of the removed circular segment, zero past tangency.
+            let primitive = |x: f64| {
+                let t = x.min(r);
+                let h = ((r - t) * (r + t)).sqrt();
+                r * r * (t * scx_num::fmath::atan2(h, t) - h) + h * h * h / 3.
+            };
+            let removed = (primitive(9.) - primitive(9. * k)) / (9. * (1. - k));
+            let expected = 20. * (std::f64::consts::PI * r * r - removed);
+            assert!((valid(&out.body, cx) - expected).abs() < 1e-6);
+            let bytes = scx_record::encode(&out.body).unwrap();
+            let saved = scx_record::decode(&bytes, &doc, scx_record::Limits::default()).unwrap();
+            let mut back = Vec::new();
+            for (id, target) in &ask {
+                let kept = out.changes.faces.kept(*id);
+                assert!(!kept.is_empty());
+                for key in kept {
+                    let i = out.body.faces().position(|f| f.id() == key).unwrap();
+                    let f = saved.faces().nth(i).unwrap();
+                    assert!(scx_surface::same_surface(
+                        f.surface(),
+                        target,
+                        &f.bounding_box().unwrap(),
+                        saved.resolution()
+                    ));
+                    back.push((f.id(), b.face(*id).unwrap().surface().clone()));
+                }
+            }
+            let restored = direct::replace_faces(&saved, &back, cx).unwrap();
+            assert!((valid(&restored.body, cx) - original).abs() < 1e-6);
+        }
+    }
+}

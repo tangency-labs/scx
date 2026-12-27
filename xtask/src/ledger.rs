@@ -55,7 +55,8 @@ use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 
 use crate::pin_ledger::{child_dir, is_test, mod_file, path_attr};
-use crate::{Role, layer_roles, read};
+use crate::read;
+use crate::syntax::{libraries, parse};
 
 const BEGIN: &str = "<!-- sampled-ledger:begin -->";
 const END: &str = "<!-- sampled-ledger:end -->";
@@ -200,7 +201,36 @@ fn app_fn(pin: &str) -> bool {
 }
 
 /// The sites of one library crate.
-struct Scan {
+#[derive(Clone, Default)]
+pub(super) struct Found {
+    sites: BTreeMap<String, Vec<String>>,
+    deferred: BTreeMap<String, Vec<String>>,
+    errors: Vec<String>,
+}
+
+/// Completed subtrees of one crate, keyed by the exact module file spelling.
+#[derive(Default)]
+pub(super) struct Modules(BTreeMap<std::ffi::OsString, Found>);
+
+impl Modules {
+    pub(super) fn record(&mut self, crates: &Path, file: &Path, ast: &syn::File) {
+        let mut s = Scan::new(crates, self);
+        s.recording = true;
+        s.visit_module(file.to_owned(), ast);
+        if !s.missing {
+            let found = s.found;
+            self.0.insert(file.as_os_str().to_owned(), found);
+        }
+    }
+}
+
+struct Scan<'a> {
+    modules: &'a Modules,
+    /// When recording from the site walk, only use already completed children.
+    recording: bool,
+    /// A child needs the ordinary recursive walk. Do not publish a partial subtree.
+    missing: bool,
+    found: Found,
     /// The `crates` directory.
     crates: PathBuf,
     /// The file being read and the directory its module's children live in.
@@ -208,15 +238,25 @@ struct Scan {
     dir: PathBuf,
     /// The functions and constants around the node, outermost first.
     within: Vec<String>,
-    sites: BTreeMap<String, Vec<String>>,
-    /// Sites inside a `Basis::Deferred { .. }` or a `defer(..)` call.
-    deferred: BTreeMap<String, Vec<String>>,
-    /// How many such nodes the visit is inside.
+    /// Nesting depth of `Basis::Deferred { .. }` and `defer(..)`.
     deferring: usize,
-    errors: Vec<String>,
 }
 
-impl Scan {
+impl<'a> Scan<'a> {
+    fn new(crates: &Path, modules: &'a Modules) -> Self {
+        Self {
+            modules,
+            recording: false,
+            missing: false,
+            found: Found::default(),
+            crates: crates.to_path_buf(),
+            file: PathBuf::new(),
+            dir: PathBuf::new(),
+            within: Vec::new(),
+            deferring: 0,
+        }
+    }
+
     fn rel(&self) -> String {
         self.file
             .strip_prefix(&self.crates)
@@ -226,26 +266,43 @@ impl Scan {
     }
 
     fn module(&mut self, file: PathBuf) -> Result<(), String> {
-        let text = read(&file)?;
-        let ast = syn::parse_file(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-        if ast.attrs.iter().any(|a| is_test(std::slice::from_ref(a))) {
+        // A declaration inside a function or deferred expression needs its enclosing
+        // context. A module the site walk missed may also take a different path. In
+        // either case leave this subtree to the ordinary recursive scan from lib.rs.
+        if self.within.is_empty()
+            && self.deferring == 0
+            && let Some(found) = self.modules.0.get(file.as_os_str())
+        {
+            self.found.extend(found.clone());
             return Ok(());
+        }
+        if self.recording {
+            self.missing = true;
+            return Ok(());
+        }
+        let ast = parse(&file)?;
+        self.visit_module(file, &ast);
+        Ok(())
+    }
+
+    fn visit_module(&mut self, file: PathBuf, ast: &syn::File) {
+        if ast.attrs.iter().any(|a| is_test(std::slice::from_ref(a))) {
+            return;
         }
         let dir = child_dir(&file);
         let file = std::mem::replace(&mut self.file, file);
         let dir = std::mem::replace(&mut self.dir, dir);
         if !NOT_SITES.contains(&self.rel().as_str()) {
-            self.visit_file(&ast);
+            self.visit_file(ast);
         }
         self.file = file;
         self.dir = dir;
-        Ok(())
     }
 
     fn named(&mut self, line: usize, name: &str) {
         let at = format!("{}:{line}", self.rel());
         if name == "ALL" || name == "from_name" {
-            self.errors.push(format!(
+            self.found.errors.push(format!(
                 "{at}: Owed::{name} in library code hides which kind is given; name the kind"
             ));
         } else if name.starts_with(char::is_uppercase) {
@@ -253,9 +310,9 @@ impl Scan {
             // No line: the block changes only when a site does, not when code above it moves.
             let site = format!("{} ({within})", self.rel());
             let to = if self.deferring > 0 {
-                &mut self.deferred
+                &mut self.found.deferred
             } else {
-                &mut self.sites
+                &mut self.found.sites
             };
             to.entry(name.to_string()).or_default().push(site);
         }
@@ -301,7 +358,8 @@ impl Scan {
             _ => return,
         };
         let at = format!("{}:{line}", self.rel());
-        self.errors
+        self.found
+            .errors
             .push(format!("{at}: {what}, so its kinds' sites are not found"));
     }
 
@@ -315,7 +373,7 @@ impl Scan {
     /// tested by variant (module docs).
     fn bare_defer(&mut self, lines: Vec<usize>) {
         for line in lines {
-            self.errors.push(format!(
+            self.found.errors.push(format!(
                 "{}:{line}: `Proofs::Defer` tested by variant misses `Proofs::Sample`; ask \
                  `proofs.defers()` or `cx.defers()` (PF3300)",
                 self.rel()
@@ -344,7 +402,7 @@ fn item_attrs(i: &syn::Item) -> &[syn::Attribute] {
     }
 }
 
-impl<'a> Visit<'a> for Scan {
+impl<'a> Visit<'a> for Scan<'_> {
     fn visit_item(&mut self, i: &'a syn::Item) {
         if !is_test(item_attrs(i)) {
             visit::visit_item(self, i);
@@ -365,7 +423,7 @@ impl<'a> Visit<'a> for Scan {
         }
         let target = mod_file(&self.file, &self.dir, m);
         if let Err(e) = self.module(target) {
-            self.errors.push(e);
+            self.found.errors.push(e);
         }
     }
 
@@ -423,7 +481,7 @@ impl<'a> Visit<'a> for Scan {
                 .segments
                 .last()
                 .map_or(0, |k| k.ident.span().start().line);
-            self.errors.push(format!(
+            self.found.errors.push(format!(
                 "{}:{line}: a kind bound to a name reaches no result; note it with \
                  `cx.scratch.owe(..)`, record it, or return it to a caller that does",
                 self.rel()
@@ -462,7 +520,7 @@ impl<'a> Visit<'a> for Scan {
         });
         if !named && !in_defer {
             let line = e.path.span().start().line;
-            self.errors.push(format!(
+            self.found.errors.push(format!(
                 "{}:{line}: Basis::Deferred names no kind; write `owed: Owed::X` at the site",
                 self.rel()
             ));
@@ -578,51 +636,21 @@ fn defer_tokens(ts: TokenStream) -> Vec<usize> {
 
 /// Every site in the crate whose sources are `crates/<krate>/src`, by kind, and every use
 /// that hides one.
-fn scan(crates: &Path, krate: &str) -> Result<Scan, String> {
-    let mut s = Scan {
-        crates: crates.to_path_buf(),
-        file: PathBuf::new(),
-        dir: PathBuf::new(),
-        within: Vec::new(),
-        sites: BTreeMap::new(),
-        deferred: BTreeMap::new(),
-        deferring: 0,
-        errors: Vec::new(),
-    };
+pub(super) fn scan(crates: &Path, krate: &str, modules: &Modules) -> Result<Found, String> {
+    let mut s = Scan::new(crates, modules);
     s.module(crates.join(krate).join("src/lib.rs"))?;
-    Ok(s)
+    Ok(s.found)
 }
 
-/// Every site of every library crate, by kind: the Sampled ones and the deferred ones.
-type Sites = (BTreeMap<String, Vec<String>>, BTreeMap<String, Vec<String>>);
-
-/// Every site of every library crate, by kind: `crate/src/path.rs (function)`, one entry
-/// an expression (a function giving a kind twice is listed twice); Sampled, then deferred.
-fn sites(root: &Path) -> Result<Sites, String> {
-    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut deferred: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut errors = Vec::new();
-    let mut libs: Vec<String> = layer_roles(root)?
-        .roles
-        .into_iter()
-        .filter(|(_, r)| matches!(r, Role::Library(_)))
-        .map(|(c, _)| c)
-        .collect();
-    libs.sort();
-    for krate in libs {
-        let s = scan(&root.join("crates"), &krate)?;
-        for (k, v) in s.sites {
-            out.entry(k).or_default().extend(v);
+impl Found {
+    fn extend(&mut self, other: Self) {
+        for (k, v) in other.sites {
+            self.sites.entry(k).or_default().extend(v);
         }
-        for (k, v) in s.deferred {
-            deferred.entry(k).or_default().extend(v);
+        for (k, v) in other.deferred {
+            self.deferred.entry(k).or_default().extend(v);
         }
-        errors.extend(s.errors);
-    }
-    if errors.is_empty() {
-        Ok((out, deferred))
-    } else {
-        Err(format!("sampled-ledger:\n  {}", errors.join("\n  ")))
+        self.errors.extend(other.errors);
     }
 }
 
@@ -675,8 +703,20 @@ struct Ledger {
 }
 
 impl Ledger {
-    fn of(root: &Path) -> Result<Self, String> {
-        let (sites, deferred) = sites(root)?;
+    fn of(
+        root: &Path,
+        scans: impl IntoIterator<Item = Result<Found, String>>,
+    ) -> Result<Self, String> {
+        let mut all = Found::default();
+        for s in scans {
+            all.extend(s?);
+        }
+        if !all.errors.is_empty() {
+            return Err(format!("sampled-ledger:\n  {}", all.errors.join("\n  ")));
+        }
+        let Found {
+            sites, deferred, ..
+        } = all;
         Ok(Self {
             kinds: kinds(&read(&root.join(TABLE))?, |name| {
                 read(&root.join(DOCS).join(format!("{name}.md")))
@@ -853,8 +893,8 @@ fn splice(text: &str, block: &str) -> Option<String> {
 
 /// The part of `cargo xtask lint`: the code's record of the tier is complete. It does not
 /// read `docs/05-status.md`.
-pub(crate) fn check(root: &Path) -> Result<String, String> {
-    let l = Ledger::of(root)?.sound()?;
+pub(super) fn check(root: &Path, scans: Vec<Found>) -> Result<String, String> {
+    let l = Ledger::of(root, scans.into_iter().map(Ok))?.sound()?;
     Ok(format!("sampled-ledger: {}", l.counts()))
 }
 
@@ -864,7 +904,11 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<String, String> {
         [a] if a == "--check" => true,
         _ => return Err("usage: cargo xtask sampled-ledger [--check]".to_string()),
     };
-    let l = Ledger::of(root)?.sound()?;
+    let crates = root.join("crates");
+    let scans = libraries(root)?
+        .into_iter()
+        .map(|name| scan(&crates, &name, &Modules::default()));
+    let l = Ledger::of(root, scans)?.sound()?;
     let path = root.join("docs/05-status.md");
     let text = read(&path)?;
     let new = splice(&text, &l.render()).ok_or("05-status.md: no sampled-ledger markers")?;
@@ -897,19 +941,54 @@ mod tests {
         }
     }
 
-    fn scanned(text: &str) -> Scan {
-        let mut s = Scan {
-            crates: PathBuf::new(),
-            file: PathBuf::from("x/src/lib.rs"),
-            dir: PathBuf::new(),
-            within: Vec::new(),
-            sites: BTreeMap::new(),
-            deferred: BTreeMap::new(),
-            deferring: 0,
-            errors: Vec::new(),
-        };
+    fn scanned(text: &str) -> Found {
+        let modules = Modules::default();
+        let mut s = Scan::new(Path::new(""), &modules);
+        s.file = PathBuf::from("x/src/lib.rs");
         s.visit_file(&syn::parse_file(text).expect("parses"));
-        s
+        s.found
+    }
+
+    #[test]
+    fn shared_modules_keep_declaration_order_and_fall_back_for_a_different_path() {
+        let crates = std::env::temp_dir().join(format!("xtask-ledger-{}", std::process::id()));
+        let src = crates.join("x/src");
+        fs::create_dir_all(src.join("inline")).unwrap();
+        fs::create_dir_all(src.join("other")).unwrap();
+        fs::write(src.join("leaf.rs"), "fn leaf() { give(Owed::A); }").unwrap();
+        fs::write(src.join("inline/m.rs"), "fn f() { give(Owed::B); }").unwrap();
+        fs::write(src.join("other/m.rs"), "fn f() { give(Owed::C); }").unwrap();
+        let lib = src.join("lib.rs");
+        for extra in ["", "#[path = \"other\"] mod inline { mod m; }"] {
+            fs::write(
+                &lib,
+                format!(
+                    r#"
+                fn before() {{ give(Owed::A); }}
+                #[path = "leaf.rs"] mod first;
+                #[cfg(test)] mod absent;
+                {extra}
+                #[path = "leaf.rs"] mod second;
+                fn after() {{ give(Owed::A); }}
+            "#
+                ),
+            )
+            .unwrap();
+            let mut modules = Modules::default();
+            crate::site_lint::scan(&crates, "x", &mut |file, ast| {
+                modules.record(&crates, file, ast);
+            })
+            .unwrap();
+            assert_eq!(modules.0.contains_key(lib.as_os_str()), extra.is_empty());
+            let shared = scan(&crates, "x", &modules).unwrap();
+            let plain = scan(&crates, "x", &Modules::default()).unwrap();
+            assert_eq!(shared.sites, plain.sites);
+            assert_eq!(shared.errors, plain.errors);
+            assert_eq!(shared.sites["A"].len(), 4);
+            assert_eq!(shared.sites.contains_key("C"), !extra.is_empty());
+            assert!(!shared.sites.contains_key("B"));
+        }
+        fs::remove_dir_all(crates).unwrap();
     }
 
     #[test]

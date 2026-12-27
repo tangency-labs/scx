@@ -144,12 +144,6 @@ impl Fits {
     }
 }
 
-/// The faces edge `e` lies between.
-fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
-    body.edge(e)
-        .map_or_else(Vec::new, |e| e.fins().map(|f| f.face).collect())
-}
-
 /// Whether `corner` is one the flat face is asked at: a filling and a cutting chamfer and one
 /// sharp edge.
 fn asked(
@@ -253,7 +247,7 @@ fn read(
     };
     let side_faces = [off(0)?, off(1)?];
     let sharp = body.edge(*eu).ok_or(shape)?;
-    let beside = faces_of(body, *eu);
+    let beside = body.edge_faces(*eu);
     if side_faces[0] == side_faces[1] || !side_faces.iter().all(|f| beside.contains(f)) {
         return Err(shape.into());
     }
@@ -884,8 +878,8 @@ pub(crate) fn faces_at(
             }
         }
         if matches!(bends.as_slice(), [p, q] if p != q) {
-            out.extend(faces_of(body, a));
-            out.extend(faces_of(body, b));
+            out.extend(body.edge_faces(a));
+            out.extend(body.edge_faces(b));
         }
     }
     Ok(out.into_iter().collect())
@@ -915,7 +909,7 @@ pub(crate) fn on_planes(
         let mut here = Vec::new();
         let mut planes = true;
         for &e in corner.blended().iter().chain(corner.others()) {
-            for f in faces_of(body, e) {
+            for f in body.edge_faces(e) {
                 if !matches!(surface(body, f), Some(Surface::Nurbs(_)))
                     || here.iter().any(|(x, _)| *x == f)
                 {

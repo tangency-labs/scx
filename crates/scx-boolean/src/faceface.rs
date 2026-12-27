@@ -3979,6 +3979,25 @@ fn settled(
     Ok(Some(Verdict::Keep))
 }
 
+/// Whether `p` lies outside one of `faces`. Every face is asked: a boundary of one, as a cone's
+/// seam near its apex, says nothing of the others, so the answer does not hang on their order.
+fn outside_one(
+    ops: Operands<'_>,
+    ix: &Index,
+    faces: &[Of<'_>],
+    p: Point3,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    for of in faces {
+        if let Place::Outside = place(ops, ix, *of, p, acc, Want::First, budget, stop)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The verdict on a piece from one boundary edge to another, so short that every sample is
 /// within coincidence of one of them: two walls crossing in a sliver from a rim of one to a
 /// rim of the other. A piece runs along an edge only with both ends on it
@@ -8499,6 +8518,7 @@ fn pairs<'o>(
     };
     for (at, &(fa, fb)) in found.pairs.iter().enumerate() {
         stop.check()?;
+        let earlier = out.sections.len();
         // A pair standing for one operand's own two faces meets only where stage 2 found
         // (`TwinFaces`, row PF4180).
         if twins.stand_in(fa, fb) {
@@ -8793,6 +8813,17 @@ fn pairs<'o>(
                 crate::weld::clipped_torus_lens(ops, [face_a, face_b], [pa_acc, pb_acc])?
         {
             out.clipped.push(([fa, fb], at));
+        }
+        // A slim cone's tip past the plane by more than the coincidence, its section too narrow for
+        // an edge: nothing of this resolution can cut the tip off, and with no cut the tip was
+        // left on the cone and nothing said. Only where both faces have the section.
+        if let Closed::Solved(Intersection::Pieces { points, .. }) = &closed {
+            let acc = if pa_acc > pb_acc { pa_acc } else { pb_acc };
+            for p in points.iter().filter(|p| p.narrow) {
+                if !outside_one(ops, &ix, &of, p.point, acc, budget, stop)? {
+                    return Err(BooleanError::Refused(BooleanRefusal::ShorterThanResolution));
+                }
+            }
         }
         // Two parts of spindle tori (rows PF7135, PF7136): one method for them all, chosen here
         // from the two definitions where no closed form answers. Whether they are one surface is
@@ -9376,6 +9407,7 @@ fn pairs<'o>(
             [&found.points, added],
             &near,
             &of,
+            out.sections.get(earlier..).unwrap_or_default(),
             &found.spans,
             worst,
             budget,
@@ -12236,9 +12268,9 @@ fn window_leaves(
 }
 
 /// The stretches beside a small-angle crossing (`PF1074`): where a merged point `near` lists
-/// is an edge of one face of `of` crossing the other face at under about 7 degrees (the
-/// sine of the angle at most `2 / OBLIQUE`, the angle an oblique cut reads), and the edge
-/// stays within the
+/// is an edge of one face of `of` crossing the other face, inside it or on an edge of its
+/// boundary, at under about 7 degrees (the sine of the angle at most `2 / OBLIQUE`, the angle
+/// an oblique cut reads), and the edge stays within the
 /// coincidence of that face's surface from the crossing to the next point on the edge, either
 /// way, the window between the two lies on the face as a span does.
 ///
@@ -12259,6 +12291,7 @@ fn crossing_runs(
     points: [&[Point]; 2],
     near: &[usize],
     of: &[Of<'_>; 2],
+    own: &[Section],
     spans: &[Span],
     acc: Option<Accuracy>,
     budget: &mut Budget,
@@ -12272,17 +12305,31 @@ fn crossing_runs(
         let [oa, ob] = *of;
         for (mine, other) in [(oa, ob), (ob, oa)] {
             let side = mine.side;
-            let crossing =
-                q.on.get(usize::from(other.side == Side::B))
-                    .into_iter()
-                    .flatten()
-                    .find_map(|o| match *o {
-                        On::Face { face, uv } if face == other.face.id() => Some(uv),
-                        _ => None,
-                    });
-            let Some(uv) = crossing else {
-                continue;
+            // Inside the other face, or on an edge of its boundary (PF9899: a crease crosses a
+            // round within the coincidence of the round's own tangent edge, and ends 2.6e-5 on,
+            // 5e-10 off the round). There only a window with a middle of its own ([`held_by_ends`])
+            // that a kept section of the two faces follows ([`section_follows`]) is asked: the edge
+            // and the section are one place between the same two points, and the edge stands for it.
+            // The window runs to a touch: an edge that goes on from the crossing without coming
+            // back leaves the surface there, and the section leaves the edge (PF4202).
+            // The crossing is the window's end: where the edge crosses the surface between the two
+            // points it parts from the section there, and the place is where it meets the rim.
+            // Any other window on the boundary is what the boundary's own edge is read to.
+            let theirs = q.on.get(usize::from(other.side == Side::B));
+            let uv = theirs.into_iter().flatten().find_map(|o| match *o {
+                On::Face { face, uv } if face == other.face.id() => Some(uv),
+                _ => None,
+            });
+            let on_rim = || {
+                let mut rim = other.face.loops().flat_map(scx_brep::Loop::uses);
+                rim.any(|u| {
+                    let of = |o: &On| matches!(*o, On::Edge { edge, .. } if edge == u.edge().id());
+                    theirs.into_iter().flatten().any(of)
+                })
             };
+            if uv.is_none() && !on_rim() {
+                continue;
+            }
             let edges = q.on.get(usize::from(side == Side::B)).into_iter().flatten();
             for &on in edges {
                 let On::Edge { edge: e, t: tq } = on else {
@@ -12310,9 +12357,26 @@ fn crossing_runs(
                 let Some(at) = cuts.iter().position(|&(_, j)| j == i) else {
                     continue;
                 };
+                let before = at.checked_sub(1).and_then(|b| cuts.get(b));
+                let next = || before.into_iter().chain(cuts.get(at + 1));
+                let on_other = |j: usize| {
+                    let doubled = || own.iter().any(|s| between(s, [i, j]));
+                    let n = merged(points, j);
+                    let n = n.filter(|n| uv.is_some() || (n.tangent && doubled()));
+                    n.filter(|n| touches(other, &n.on))
+                };
+                // perf: a crossing on the face's rim takes a foot only beside such a section
+                if !next().any(|&(_, j)| on_other(j).is_some()) {
+                    continue;
+                }
                 // A small angle only, as an oblique cut reads one ([`OBLIQUE`]: about 7
                 // degrees); at a steeper crossing a window within reach is a speck by the
                 // crossing, which the touch rules read.
+                let rimmed = uv.is_none();
+                let uv = match uv {
+                    Some(uv) => uv,
+                    None => face_foot(other.face, other.side, q.at, budget, stop)?.uv,
+                };
                 let (Some(dir), Some(normal)) = (
                     curve.tangent_dir(tq, Approach::Above),
                     other.face.surface().normal(uv, [Approach::Above; 2]),
@@ -12322,14 +12386,10 @@ fn crossing_runs(
                 if dir.as_vec().dot(normal.as_vec()).abs() * OBLIQUE > 2.0 {
                     continue;
                 }
-                let before = at.checked_sub(1).and_then(|b| cuts.get(b));
-                for &(tn, j) in before.into_iter().chain(cuts.get(at + 1)) {
-                    let Some(n) = merged(points, j) else {
+                for &(tn, j) in next() {
+                    let Some(n) = on_other(j) else {
                         continue;
                     };
-                    if !touches(other, &n.on) {
-                        continue;
-                    }
                     // The ends' slack is the gap each end's vertex will record ([`held_gap`]):
                     // a point at an operand vertex keeps that vertex's own record, not its
                     // gap (PF2749: a bore's seam vertex 6e-6 off its hole stretched a window
@@ -12339,6 +12399,27 @@ fn crossing_runs(
                     let Some(over) = Extent1d::new(tq.min(tn), tq.max(tn)) else {
                         continue;
                     };
+                    // perf: for a window on the rim beside such a section, one curve-curve gap
+                    // search and one more reading of the edge against the face's surface
+                    if rimmed
+                        && (held_by_ends(curve, over, reach)
+                            || !section_follows(own, [i, j], curve, over, reach, budget, stop)?
+                            || crosses_between(
+                                &surface_crossings(
+                                    ops,
+                                    ix,
+                                    (side, ed),
+                                    other.face,
+                                    false,
+                                    budget,
+                                    stop,
+                                )?,
+                                [curve.point(tq), curve.point(tn)],
+                                ops,
+                            ))
+                    {
+                        continue;
+                    }
                     let (gq, gn) = (held_gap(ops, q), held_gap(ops, n));
                     let ends = if tq <= tn { [gq, gn] } else { [gn, gq] };
                     // the window's middle first: one foot turns away an edge that leaves the
@@ -12406,6 +12487,62 @@ fn crossing_runs(
         }
     }
     Ok(())
+}
+
+/// Whether the section runs between the two merged points `ends`, either way round.
+fn between(s: &Section, [i, j]: [usize; 2]) -> bool {
+    s.ends.is_some_and(|x| x == [i, j] || x == [j, i])
+}
+
+/// Whether each half of `curve` over `over` is proved within `reach` of its own end of the window: the
+/// two ends' neighbourhoods cover it, and nothing between them is a place of its own. Two ends near each
+/// other prove nothing of an arc between them: each half's length is bounded ([`end_stretch`]).
+pub(crate) fn held_by_ends(curve: &Curve, over: Extent1d, reach: f64) -> bool {
+    [(over.min(), over.mid()), (over.mid(), over.max())]
+        .into_iter()
+        .all(|(a, b)| {
+            Extent1d::new(a, b).is_some_and(|h| end_stretch(curve, h, reach) >= h.length())
+        })
+}
+
+/// Whether one of an edge's `crossings` with a surface ([`surface_crossings`]) stands between two points
+/// `p` and `q` of the edge, nearer to each than they are to each other and farther from both than the
+/// resolution it is read at ([`FINE`]).
+fn crosses_between(crossings: &[Point3], [p, q]: [Point3; 2], ops: Operands<'_>) -> bool {
+    let (long, fine) = (p.distance(q), ops.a.resolution().zone().mm() * FINE);
+    crossings.iter().any(|x| {
+        let (a, b) = (p.distance(*x), q.distance(*x));
+        a.max(b) < long && a.min(b) > fine
+    })
+}
+
+/// Whether a section of `own`, the pair's, that runs between the two merged points `ends` is proved
+/// within `reach` of the edge `curve` over `over` all the way: two curves between the same points may
+/// part between them.
+///
+/// # Errors
+///
+/// As [`unproved`](crate::returning::unproved).
+// perf: one curve-curve gap search per such section, only for a window on the face's boundary
+pub(crate) fn section_follows(
+    own: &[Section],
+    ends: [usize; 2],
+    curve: &Curve,
+    over: Extent1d,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    for s in own.iter().filter(|s| between(s, ends)) {
+        let aim = Aim::near(reach);
+        match scx_surface::curve_curve_gap(&s.curve, &s.t, curve, &over, aim, budget, stop) {
+            Ok(gap) if gap.exceeds(reach) == Some(false) => return Ok(true),
+            // not proved to follow it: the section stands as it was traced
+            Ok(_) => {}
+            Err(e) => crate::returning::unproved(&e)?,
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `curve` over the window `over` is proved within `reach` of `surface`, each end's
@@ -12482,7 +12619,7 @@ fn window_within(
 /// # Errors
 ///
 /// [`GapError::Undecided`] at an end that comparison leaves open, and as the search.
-fn stays_within(
+pub(crate) fn stays_within(
     curve: &Curve,
     piece: &Extent1d,
     surface: &Surface,
@@ -12530,9 +12667,7 @@ fn end_stretch(curve: &Curve, over: Extent1d, gap: f64) -> f64 {
     if gap <= 0.0 || over.length() <= 0.0 {
         return 0.0;
     }
-    let d = curve.enclose_jet_over(over.min(), over.max()).d[0];
-    let (x, y, z) = (d.x.mag(), d.y.mag(), d.z.mag());
-    let speed = (x * x + y * y + z * z).sqrt() * (1.0 + gamma(4));
+    let speed = top_speed(curve, over);
     if speed == 0.0 {
         return over.length();
     }
@@ -12542,6 +12677,13 @@ fn end_stretch(curve: &Curve, over: Extent1d, gap: f64) -> f64 {
     } else {
         0.0
     }
+}
+
+/// The largest speed `curve`'s first derivative enclosure over `over` allows, rounded up.
+pub(crate) fn top_speed(curve: &Curve, over: Extent1d) -> f64 {
+    let d = curve.enclose_jet_over(over.min(), over.max()).d[0];
+    let (x, y, z) = (d.x.mag(), d.y.mag(), d.z.mag());
+    (x * x + y * y + z * z).sqrt() * (1.0 + gamma(4))
 }
 
 /// The gap the vertex made at merged point `p` records: an operand vertex's own record where
@@ -14633,19 +14775,23 @@ struct EdgeEnd {
 /// again.
 type Dips = BTreeMap<(Side, EdgeId, FaceId), Vec<Point3>>;
 
+/// The share of the resolution [`surface_crossings`] reads at.
+const FINE: f64 = 1.0 / 1024.0;
+
 /// Where the edge `ed` of `side` crosses the surface of the face `other` at the rounding's
-/// resolution, for [`dip_crossings`].
+/// resolution: where its `dips` are, for [`dip_crossings`], or every place, for [`crossing_runs`].
 fn surface_crossings(
     ops: Operands<'_>,
     ix: &Index,
     (side, ed): (Side, Edge<'_>),
     other: Face<'_>,
+    dips: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Point3>, BooleanError> {
     let edge = ed.id();
     // The rounding's resolution: a dip deeper than it has two crossings apart.
-    let Some(fine) = Resolution::new(ops.a.resolution().zone() * (1.0 / 1024.0)) else {
+    let Some(fine) = Resolution::new(ops.a.resolution().zone() * FINE) else {
         return Ok(Vec::new());
     };
     let zone = ops.a.resolution().zone().mm();
@@ -14675,6 +14821,13 @@ fn surface_crossings(
     };
     let hits = scx_surface::intersect_curve(e, interval, &surface, &uv, res, budget, stop)
         .map_err(|x| crate::given::of_edge_face(x, side, edge, e, other.id()))?;
+    // A run from a touch at the edge's end that is no deeper than this resolution is no dip: stage 2 has
+    // placed what of it is a place of its own (PF9899).
+    let hits = if dips {
+        crate::returning::past_touch(e, interval, &surface, hits, res, budget, stop)?
+    } else {
+        hits
+    };
     Ok(turns
         .hits(hits, res, |_| 0)
         .map_err(|x| crate::given::of_edge_face(x, side, edge, e, other.id()))?
@@ -14860,6 +15013,7 @@ fn dip_crossings(
                         ix,
                         (side, ed),
                         other.face,
+                        true,
                         budget,
                         stop,
                     )?),

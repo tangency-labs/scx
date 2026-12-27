@@ -134,7 +134,7 @@ pub(crate) fn certify(
                 let half = 0.5 * p;
                 let band = dk + rate * Ivl::new(0.0, width.hi);
                 if band.lo > -half * (1.0 - MARGIN) && band.hi < half * (1.0 - MARGIN) {
-                    *n = meet(dk + rate * width, direct(k, b));
+                    *n = (dk + rate * width).narrowed(direct(k, b));
                     continue;
                 }
                 clear = false;
@@ -172,7 +172,7 @@ fn off_axis(curve: &Curve, axes: &Axes, t: Ivl, m: f64, tol2: f64) -> bool {
     for e in [axes.x, axes.y] {
         let plain = local(jet.point, axes.o, e);
         let centred = local(at_m, axes.o, e) + along(d, e) * dt;
-        r2 = r2 + meet(plain, centred).sqr();
+        r2 = r2 + plain.narrowed(centred).sqr();
     }
     r2.lo > tol2
 }
@@ -187,13 +187,6 @@ fn local(p: Point3<Ivl>, o: Point3, e: Vec3) -> Ivl {
 /// `d . e` enclosed.
 fn along(d: Vec3<Ivl>, e: Vec3) -> Ivl {
     d.x * Ivl::from(e.x) + d.y * Ivl::from(e.y) + d.z * Ivl::from(e.z)
-}
-
-/// The common part of two enclosures of one value; the first where they miss (which
-/// rounding cannot cause, but a NaN can).
-fn meet(a: Ivl, b: Ivl) -> Ivl {
-    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    if lo <= hi { Ivl::new(lo, hi) } else { a }
 }
 
 /// The distance of the curve's point at `t` from the axis, in `f64`.

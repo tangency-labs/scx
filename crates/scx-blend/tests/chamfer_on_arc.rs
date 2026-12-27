@@ -33,7 +33,7 @@ use core::f64::consts::{PI, SQRT_2};
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, PlanError, Size, TraceError, blend};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Contacts, Scope};
+use scx_check::{Class, Contacts, Scope, Undecided};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -586,6 +586,228 @@ fn a_rail_just_past_the_resolution_is_an_arc_at_any_distance_from_the_origin() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A block of 21 x 23.75 x 18 with a toroidal groove (7 and 2, tilted by 0.02 about `y`) in its
+/// top, half the groove's outer lip (`x < 1`) rounded by 0.4; and the lip's next arc.
+fn half_rounded_lip(cx: &mut Cx<'_>) -> (Brep, EdgeId) {
+    let plate = scx_make::block(
+        &Frame::new(Point3::new(-10.5, -11.875, -9.), Vec3::Z, Vec3::X).unwrap(),
+        [mm(21.), mm(23.75), mm(18.)],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let s = fmath::sin(0.02);
+    let c = fmath::cos(0.02);
+    let frame = Frame::new(
+        Point3::new(1., 0., 9.),
+        Vec3::new(-s, 0., c),
+        Vec3::new(c, 0., s),
+    )
+    .unwrap();
+    let groove = scx_make::torus(&frame, mm(7.), mm(2.), cx).unwrap().body;
+    let b = scx_boolean::boolean(&plate, &groove, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+
+    let edge = b
+        .edges()
+        .find(|e| {
+            let [p, q] = [e.start().point(), e.end().point()];
+            p.z > 8.9 && q.z > 8.9 && p.x.abs() < 2. && q.x.abs() < 2. && (p.y - q.y).abs() > 15.
+        })
+        .unwrap();
+    let ask = BlendAsk {
+        edges: vec![edge.id()],
+        size: Size::Radius(mm(0.4)),
+        section: Section::Circle,
+    };
+    let r = blend(&b, &[ask], cx).unwrap().done.body;
+    let edge = r
+        .edges()
+        .find(|e| {
+            let [p, q] = [e.start().point(), e.end().point()];
+            p.z > 8.9
+                && q.z > 8.9
+                && p.x.max(q.x) > 9.
+                && p.x.min(q.x).abs() < 2.
+                && p.y.max(q.y) > 8.
+        })
+        .unwrap();
+    let next = edge.id();
+    (r, next)
+}
+
+/// On a tilted toroidal groove, round half the outer lip, then bevel the next arc.
+/// Each end of the bevel crosses the round twice at 0.25. The small planar step
+/// reverses between the two crossings. Short of contact it stays in one piece.
+#[test]
+fn crossing_sections_turn_the_middle_of_the_end_step() {
+    with_cx(|cx| {
+        let (r, edge) = half_rounded_lip(cx);
+        let mut previous = vol(&r);
+        for (w, count) in [(0.20, 0), (0.25, 2)] {
+            let ask = BlendAsk {
+                edges: vec![edge],
+                size: Size::Chamfer(Chamfer::Equal(mm(w))),
+                section: Section::Chord,
+            };
+
+            let h = blend(&r, &[ask], cx).unwrap().done.body;
+            let check = scx_check::check(&h, cx, Scope::Full).unwrap();
+            assert_eq!(check.class, Class::Solid);
+            assert!(check.is_clean(), "{w}: {check:?}");
+            scx_check::contract(&h, cx, Contacts::Refused).unwrap();
+            let middles = h
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Plane(_)) && f.uses().count() == 2)
+                .count();
+            assert_eq!(middles, count, "{w}");
+            let v = vol(&h);
+            assert!(v < previous, "{w}: {v} vs {previous}");
+            previous = v;
+        }
+    });
+}
+
+/// What the chamfer takes from the rounded body, over the sizes at which its section crosses the
+/// round's twice on the step (from 0.20682 to 0.3349, where the chamfer's foot comes to the
+/// round's).
+///
+/// The truth is an integral of the bevel alone, on its own side of the plane `x = 1`: twice the
+/// lip less the bevel over a quarter of it, the bevel's feet `w` out on the top and `w` of arc
+/// down the groove in the plane square to the lip. It knows nothing of the round, so a middle
+/// region facing the wrong way, or a strip cut short, shows here.
+///
+/// At 0.20686, where the sections part by 2.6e-5 between their crossings, the step was left whole
+/// with loops that cross; at the rest the chamfer was refused (row `PF9790`). At 0.23 an
+/// intersector asked for the two strips stalls just past the plane, which says nothing of the
+/// body.
+#[test]
+fn a_chamfer_crossing_the_round_twice_takes_its_own_volume() {
+    let doc = Document::default();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (r, edge) = half_rounded_lip(cx);
+        let before = vol(&r);
+        for (w, taken) in [
+            (0.20686, 0.595_283_912),
+            (0.23, 0.734_508_516),
+            (0.32, 1.410_494_928),
+        ] {
+            let ask = BlendAsk {
+                edges: vec![edge],
+                size: Size::Chamfer(Chamfer::Equal(mm(w))),
+                section: Section::Chord,
+            };
+            let h = blend(&r, &[ask], cx).unwrap().done.body;
+            let check = scx_check::check(&h, cx, Scope::Full).unwrap();
+            assert_eq!(check.class, Class::Solid);
+            assert!(check.list.is_empty(), "{proofs:?} {w}: {check:?}");
+            // Only the two strips may be left undecided, and only under Prove at 0.23, where an
+            // intersector stalls beside their common plane (row `PF9967`).
+            let strips: Vec<_> = h
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+                .map(scx_brep::Face::id)
+                .collect();
+            let open = matches!(
+                (&check.undecided[..], &strips[..]),
+                ([Undecided::SsiRefused { a, b, .. }], [x, y]) if [a, b] == [x, y]
+            );
+            let may = proofs == Proofs::Prove && w == 0.23;
+            assert!(
+                check.undecided.is_empty() || may && open,
+                "{proofs:?} {w}: {check:?}"
+            );
+            // under Sample the strips are traced to the pin's spans, 3e-5 of volume here
+            let within = if proofs == Proofs::Prove { 1e-6 } else { 5e-5 };
+            let got = before - vol(&h);
+            assert!((got - taken).abs() < within, "{proofs:?} {w}: {got}");
+        }
+    }
+}
+
+/// The same two crossings where the earlier round is a hollow one BEHIND the end, in the
+/// material: half a ring cut from the foot of a tilted boss (radius 5, foot rounded 1) by the
+/// plane `z = 0.2` and a bore of 5.15 along the boss, so that each end is a triangle whose long
+/// side is the hollow round's section. At the end on `x > 0` the lean puts the round's centre at
+/// `(5.981, 1)` and the picked edge at `(5.146, 0.2)`, so the hollow is 0.156 from the edge, and
+/// a chamfer of 0.23, `0.23 / sqrt(2) = 0.163` deep, goes through it (0.179 at the other end).
+/// There is no step to split: the chamfer is refused as breaking through, and 0.2, 0.141 deep,
+/// builds (row `PF9790`).
+#[test]
+fn a_chamfer_through_a_hollow_round_behind_its_end_still_breaks_through() {
+    with_cx(|cx| {
+        let (s, c) = (fmath::sin(0.02), fmath::cos(0.02));
+        let axis = Vec3::new(-s, 0., c);
+        let along = |z: f64| {
+            Frame::new(
+                Point3::new(axis.x * z, 0., axis.z * z),
+                axis,
+                Vec3::new(c, 0., s),
+            )
+            .unwrap()
+        };
+        let slab = |at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>| {
+            let at = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&at, size.map(mm), cx).unwrap().body
+        };
+        let join = |a: &Brep, b: &Brep, op, cx: &mut Cx<'_>| {
+            scx_boolean::boolean(a, b, op, cx).unwrap().body
+        };
+        let middle = |e: &scx_brep::Edge<'_>| match e.shape() {
+            EdgeShape::Curve { curve, interval } => curve.point(interval.mid()),
+            EdgeShape::Collapsed => panic!("no collapsed edge here"),
+        };
+        let plate = slab([-10., -10., -2.], [20., 20., 2.], cx);
+        let boss = scx_make::cylinder(&along(-1.), mm(5.), mm(6.), cx)
+            .unwrap()
+            .body;
+        let b = join(&plate, &boss, scx_boolean::BooleanOp::Union, cx);
+        let foot = b
+            .edges()
+            .filter(|e| {
+                let p = middle(e);
+                p.z.abs() < 1e-6 && fmath::hypot(p.x, p.y) < 5.5
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        let foot = BlendAsk {
+            edges: foot,
+            size: Size::Radius(mm(1.)),
+            section: Section::Circle,
+        };
+        let mut b = blend(&b, &[foot], cx).unwrap().done.body;
+        let bore = scx_make::cylinder(&along(-3.), mm(5.15), mm(12.), cx)
+            .unwrap()
+            .body;
+        let below = slab([-20., -20., -5.], [40., 40., 5.2], cx);
+        let half = slab([-20., -20., -5.], [40., 20., 20.], cx);
+        for tool in [&below, &bore, &half] {
+            b = join(&b, tool, scx_boolean::BooleanOp::Subtract, cx);
+        }
+        let edge = b
+            .edges()
+            .find(|e| {
+                let p = middle(e);
+                (p.z - 0.2).abs() < 1e-6 && p.y > 5. && p.y < 5.25
+            })
+            .unwrap()
+            .id();
+        let chamfer = |w: f64| BlendAsk {
+            edges: vec![edge],
+            size: Size::Chamfer(Chamfer::Equal(mm(w))),
+            section: Section::Chord,
+        };
+        let h = blend(&b, &[chamfer(0.2)], cx).unwrap().done.body;
+        assert!(scx_check::check(&h, cx, Scope::Full).unwrap().is_clean());
+        let e = blend(&b, &[chamfer(0.23)], cx).unwrap_err();
+        assert!(matches!(e, InsertError::BreaksThrough(_)), "{e:?}");
+    });
+}
+
 /// A round ends on a slightly skew plane. A chamfer across the end
 /// of the arc meets the tangent boundary of the cylinder and floor.
 /// A square cut can double back along that ruling or start a second
@@ -768,4 +990,91 @@ fn a_small_rail_has_no_span_shorter_than_an_inner_pole() {
             assert!((vol(&r) - vol(&h) - want).abs() < 1e-7);
         }
     }
+}
+
+/// The end of an inside round where a boss meets the floor. In the
+/// end plane one straight side runs on from the arc and one doubles
+/// back. The wall rail passes the arc's middle as the setback grows.
+/// A previously cut piece of the boss must not reappear at that point.
+#[test]
+fn a_chamfer_on_a_sloping_end_keeps_cutting_as_its_rail_passes_the_middle() {
+    use scx_bodyq::{PointClass, classify_point};
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::RegionId;
+
+    with_cx(|cx| {
+        let p = Point3::new;
+        let origin = Frame::new(p(0., -10., -10.), Vec3::Z, Vec3::X).unwrap();
+        let base = scx_make::block(&origin, [10., 10., 20.].map(mm), cx)
+            .unwrap()
+            .body;
+        let r = 0.35;
+        for slope in [0., -0.0015, 0.0015] {
+            let corners = [0., 12.]
+                .into_iter()
+                .flat_map(|z| {
+                    let x = 2. + slope * z;
+                    [p(x, -5., z), p(12., -5., z), p(12., 5., z), p(x, 5., z)]
+                })
+                .collect::<Vec<_>>();
+            let faces = [
+                vec![3, 2, 1, 0],
+                vec![4, 5, 6, 7],
+                vec![0, 1, 5, 4],
+                vec![1, 2, 6, 5],
+                vec![2, 3, 7, 6],
+                vec![3, 0, 4, 7],
+            ];
+            let boss = scx_make::polyhedron(&corners, &faces, cx).unwrap().body;
+            let stock = boolean(&base, &boss, BooleanOp::Union, cx).unwrap().body;
+            let root = edges_where(&stock, |q| q.distance(p(6., 0., 0.)) < 1e-7);
+            assert_eq!(root.len(), 1);
+            let round = BlendAsk {
+                edges: root,
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            let part = blend(&stock, &[round], cx).unwrap().done.body.compact().0;
+            let arc = edges_where(&part, |q| {
+                (q.x - 2. - slope * q.z).abs() < 1e-7 && q.y > 0. && q.y < r && q.z > -r && q.z < 0.
+            });
+            assert_eq!(arc.len(), 1);
+            let before = vol(&part);
+            let mut previous = 0.;
+            // Inside the boss near the upright end, beyond the corner
+            // of the round. The end cut reaches here before the switch.
+            let probe = p(2.03 + slope * 0.03, 0.45, 0.03);
+            let locate = |b: &Brep| {
+                classify_point(b, probe, &mut Budget::unlimited(), &Stop::new()).unwrap()
+            };
+            assert!(matches!(locate(&part), PointClass::In(i) if i != RegionId::OUTSIDE));
+            for d in [0.14, 0.145, 0.2, 0.6] {
+                let bevel = BlendAsk {
+                    edges: arc.clone(),
+                    size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                    section: Section::Chord,
+                };
+                let out = blend(&part, &[bevel], cx).unwrap().done.body;
+                let check = scx_check::check(&out, cx, Scope::Full).unwrap();
+                assert!(check.is_clean() && check.class == Class::Solid);
+                scx_check::contract(&out, cx, Contacts::Manifold).unwrap();
+                assert_eq!(locate(&out), PointClass::In(RegionId::OUTSIDE));
+                let cut = before - vol(&out);
+                assert!(cut > previous, "{slope} {d}: {cut} after {previous}");
+                // A quarter annulus with radius growing from r to r+d. At one end
+                // the base keeps as much of it as the cone takes past the other. Leaning
+                // the end is a shear, which keeps volumes; the setbacks change by the
+                // square of the slope, and the traced cone is within the resolution.
+                let exact = PI * 0.25 * d * d * (r + d / 3.);
+                let cone = PI * 0.5 * SQRT_2 * d * (r + 0.5 * d);
+                let off = if slope == 0. {
+                    1e-8
+                } else {
+                    exact * slope * slope + 1e-5 * cone
+                };
+                assert!((cut - exact).abs() < off, "{slope} {d}: {cut} for {exact}");
+                previous = cut;
+            }
+        }
+    });
 }

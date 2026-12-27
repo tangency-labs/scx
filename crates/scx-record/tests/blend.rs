@@ -399,6 +399,45 @@ fn a_held_chamfer_keeps_the_ends_it_narrows_to() {
     }
 }
 
+/// A chamfer's distance and angle held at every station (row `PF9077`) round-trips, on either
+/// support.
+#[test]
+fn a_held_angle_round_trips() {
+    for on in [0, 1] {
+        let size = Size::Angled {
+            distance: mm(1.25),
+            angle: 0.6,
+            on,
+        };
+        round_trip(&square(size, Section::Chord));
+    }
+}
+
+/// Only two held distances narrow (row `PF5703`): a held angle asked to narrow at either end or
+/// both names no end, so its record, which has no field for them, loses nothing in either form.
+#[test]
+fn a_held_angle_names_no_end_it_narrows_to() {
+    for on in [0, 1] {
+        let size = Size::Angled {
+            distance: mm(1.25),
+            angle: 0.6,
+            on,
+        };
+        let plain = square(size, Section::Chord);
+        for ends in [[true, false], [false, true], [true, true]] {
+            let b = plain.clone().narrowing_to(ends);
+            assert_eq!(b.narrows(), [false; 2], "on {on} {ends:?}");
+            assert_eq!(b, plain, "on {on} {ends:?}");
+            let binary = from_bin::<Blend>(&round_trip(&b)).unwrap();
+            let text = from_txt::<Blend>(&txt(&b)).unwrap();
+            for back in [binary, text] {
+                assert_eq!(back.narrows(), b.narrows(), "on {on} {ends:?}");
+                assert_eq!(back, b, "on {on} {ends:?}");
+            }
+        }
+    }
+}
+
 /// The square's chamfer held from the edge (`Size::Chords`) of 1 on each face, its first
 /// support led by a face rolled off where `lead` is given: a plane through the edge, tilted, its seam the
 /// edge's line, rolled off past spine parameter 5 where `past`. A record's case: whether the

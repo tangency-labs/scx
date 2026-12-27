@@ -387,7 +387,7 @@ fn a_flank_continued_before_it_is_offset_is_within_its_bound_past_both_ends() {
                 let (base, rest) = continued_along_profile(
                     s,
                     fb,
-                    margins,
+                    (margins, [false; 2]),
                     d,
                     &mut Budget::unlimited(),
                     &Stop::new(),
@@ -426,10 +426,16 @@ fn a_flank_is_continued_only_as_far_as_its_offset_is_regular() {
     let fb = Extent2d::from_bounds(0.0, 0.0, 2.0 * PI, 1.0).unwrap();
     let run = |d: f64| {
         let budget = &mut Budget::unlimited();
-        let (base, _) =
-            continued_along_profile(&s, fb, SideMargins::all(0.4), d, budget, &Stop::new())
-                .unwrap()
-                .unwrap();
+        let (base, _) = continued_along_profile(
+            &s,
+            fb,
+            (SideMargins::all(0.4), [false; 2]),
+            d,
+            budget,
+            &Stop::new(),
+        )
+        .unwrap()
+        .unwrap();
         let made = offset_screwed(&base, d, 5e-6, Proofs::Prove, budget, &Stop::new());
         let (off, v) = flank.off(&made.as_ref().unwrap().as_ref().unwrap().surface, d);
         assert!(off <= 5e-6 + 1e-9, "{d}: {off}");
@@ -459,7 +465,14 @@ fn a_flanks_continuation_cut_short_is_refused() {
     let s = Surface::Procedural(Arc::new(Parabola { z: [0.6, 1.0, 1.2] }.surface()));
     let fb = Extent2d::from_bounds(0.0, 0.0, 2.0 * PI, 1.0).unwrap();
     let budget = &mut Budget::new(1);
-    let e = continued_along_profile(&s, fb, SideMargins::all(0.4), 0.1, budget, &Stop::new());
+    let e = continued_along_profile(
+        &s,
+        fb,
+        (SideMargins::all(0.4), [false; 2]),
+        0.1,
+        budget,
+        &Stop::new(),
+    );
     assert_eq!(e.unwrap_err(), ScrewedError::Exhausted);
 }
 
@@ -521,7 +534,7 @@ impl Oval {
         let (base, _) = continued_along_profile(
             &Self::surface(),
             fb.unwrap(),
-            SideMargins::all(0.4),
+            (SideMargins::all(0.4), [false; 2]),
             d,
             budget,
             &Stop::new(),
@@ -581,4 +594,66 @@ fn a_flank_of_a_part_conic_is_continued_across_its_quarter_and_not_past_a_fold()
         "{v:?} {}",
         Oval::angle(v.max())
     );
+}
+
+/// Row PF9013: past an end asked for straight the flank's profile goes on along its end tangent,
+/// by the margin in length, and its offset there is the exact offset of the flank that tangent
+/// line sweeps; past the other end it goes on as the parabola. On its own range it is itself.
+#[test]
+fn a_flanks_profile_goes_on_straight_past_the_ends_asked_for() {
+    let z = [0.6, 1.0, 1.2];
+    let flank = Parabola { z };
+    let s = Surface::Procedural(Arc::new(flank.surface()));
+    let fb = Extent2d::from_bounds(0.0, 0.0, 2.0 * PI, 1.0).unwrap();
+    // the tangent line at each end, as a flank on the same parameter, and its speed there
+    let low = Parabola {
+        z: [z[0], z[1], 2.0 * z[1] - z[0]],
+    };
+    let high = Parabola {
+        z: [2.0 * z[1] - z[2], z[1], z[2]],
+    };
+    let m = 0.4;
+    let runs = |k: f64| m / scx_num::fmath::hypot(1.0, 2.0 * k);
+    let (first, last) = (-runs(z[1] - z[0]), 1.0 + runs(z[2] - z[1]));
+    for ruled in [[true, true], [true, false], [false, true]] {
+        for d in [-0.3, 0.3] {
+            let budget = &mut Budget::unlimited();
+            let (base, _) = continued_along_profile(
+                &s,
+                fb,
+                (SideMargins::all(m), ruled),
+                d,
+                budget,
+                &Stop::new(),
+            )
+            .unwrap()
+            .unwrap();
+            let made = offset_screwed(&base, d, 5e-6, Proofs::Prove, budget, &Stop::new())
+                .unwrap()
+                .unwrap();
+            let scx_num::domain::ParamDomain::Bounded(v) = made.surface.domain().v else {
+                panic!("an open profile");
+            };
+            if ruled[0] {
+                assert!((v.min() - first).abs() < 1e-12, "{ruled:?} {d}: {v:?}");
+            }
+            if ruled[1] {
+                assert!((v.max() - last).abs() < 1e-12, "{ruled:?} {d}: {v:?}");
+            }
+            assert!(v.min() < -0.2 && v.max() > 1.2, "{ruled:?} {d}: {v:?}");
+            for i in 0..=200 {
+                let t = v.min() + v.length() * f64::from(i) / 200.0;
+                let want = if t < 0.0 && ruled[0] {
+                    &low
+                } else if t > 1.0 && ruled[1] {
+                    &high
+                } else {
+                    &flank
+                };
+                let off =
+                    (made.surface.point(Point2::new(0.0, t)) - want.moved(0.0, t, d)).length();
+                assert!(off <= made.bound + 1e-9, "{ruled:?} {d} at {t}: {off}");
+            }
+        }
+    }
 }

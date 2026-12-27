@@ -41,6 +41,9 @@ pub struct SheetFaces {
 ///   resolution than `doc`'s.
 /// - [`Unsupported::RegionsMeet`](crate::Unsupported::RegionsMeet) when two regions overlap,
 ///   touch or cross.
+/// - [`Unsupported::Profile`](crate::Unsupported::Profile) of a
+///   [`PlanarError::Pinched`](scx_planar::PlanarError::Pinched) for a region with a pinch
+///   (`Region::with_pinches`), not held here yet.
 /// - [`Unsupported::Segment`](crate::Unsupported::Segment) for a segment other than a line,
 ///   an arc, a circle, an ellipse arc or a cubic.
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
@@ -71,6 +74,10 @@ pub fn sheet_joined(
     let doc = cx.doc;
     cx.stop.check()?;
     check(regions, doc.resolution())?;
+    // a pinch (`Region::with_pinches`) would be a vertex of each loop there: refused by name
+    for region in regions {
+        region.unpinched()?;
+    }
     let place = Place::of(frame);
     let zone = doc.resolution().zone().mm();
     let plane = Frame::new(place.at(Point2::new(0.0, 0.0), 0.0), *frame.z(), *frame.x())

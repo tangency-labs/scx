@@ -1355,7 +1355,9 @@ fn a_refused_solid_comes_in_as_a_surface_body_of_the_faces_that_read() {
     assert!(plain.built.is_empty());
     let why = plain.unbuilt[0].why.clone();
     match why {
-        BuildError::GapPastBody { entity, gap, size } => {
+        BuildError::GapPastBody {
+            entity, gap, size, ..
+        } => {
             assert_eq!(entity, 35);
             assert!((gap - 1.5).abs() <= 1e-9, "{gap}");
             assert!(gap * scx_num::consts::MAX_ACCURACY_RATIO > size, "{size}");

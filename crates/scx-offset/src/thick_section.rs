@@ -24,12 +24,16 @@
 //! axis's side, is turned a whole turn ([`scx_make::revolve`]); anything else keeps the
 //! layered thicken's refusal (`None`).
 //!
+//! A cone turned the whole way round to its tip is read here too, whatever its thickness (row
+//! `PF9352`): the tip has no one normal, and is capped by a ball or moves along the axis.
+//!
 //! **Lineage** by the plane: a face on a sheet face's own carrier is a piece of it
 //! ([`Origin::Face`]), one on the carrier moved by `lo` or `hi` its offset
 //! ([`Origin::Offset`]), a wall through a rim circle made along that rim edge
 //! ([`Origin::Edge`]).
 //!
-//! **Cost.** Read only after the layered thicken refuses a collapsing face: one pass over
+//! **Cost.** Read only after the layered thicken refuses a collapsing face, or in its place for
+//! such a cone: one pass over
 //! the faces turns a sheet not of revolution down; else a strip per face, one planar
 //! union, one revolve and the copy of its records.
 
@@ -152,8 +156,18 @@ fn meridian_solid(
         pieces.push((f.id(), p));
     }
     let mut strips: Vec<Region> = Vec::new();
-    for (_, p) in &pieces {
-        let Some(s) = strip(*p, lo, hi, res) else {
+    for (f, p) in &pieces {
+        let cone = body
+            .face(*f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Cone(_)));
+        let made = match *p {
+            Piece::Line { a, b, n } if cone && a[0].min(b[0]) <= tol => {
+                let (tip, end) = if a[0] <= tol { (a, b) } else { (b, a) };
+                pointed(tip, end, n, [lo, hi], res)
+            }
+            p => strip(p, lo, hi, res),
+        };
+        let Some(s) = made else {
             return Ok(None);
         };
         strips.extend(s);
@@ -488,6 +502,63 @@ fn strip(p: Piece, lo: f64, hi: f64, res: Resolution) -> Option<Vec<Region>> {
     }
 }
 
+/// The regions covered by a cone's ruling from its `tip` on the axis to `end`, moved along `n` by
+/// every `s` in `[lo, hi]` (row `PF9352`). Moved out from the axis, the tip's own normals sweep a
+/// cap of a ball about it, as the pin closes it. Moved in, the ruling runs from where the moved
+/// one crosses the axis; `None` where all of it is past.
+fn pointed(
+    tip: [f64; 2],
+    end: [f64; 2],
+    n: [f64; 2],
+    [lo, hi]: [f64; 2],
+    res: Resolution,
+) -> Option<Vec<Region>> {
+    let tol = res.zone().mm();
+    let pt = |q: [f64; 2]| Point2::new(q[0], q[1]);
+    let mut out = Vec::new();
+    for s in [lo, hi] {
+        // no layer that way; a thin one is made or refused, not left out
+        if s == 0.0 {
+            continue;
+        }
+        let at = |q: [f64; 2]| [q[0] + n[0] * s, q[1] + n[1] * s];
+        let (far, near) = (at(end), at(tip));
+        if n[0] * s > 0.0 {
+            out.extend(strip(
+                Piece::Line { a: tip, b: end, n },
+                s.min(0.0),
+                s.max(0.0),
+                res,
+            )?);
+            // from the axis to the moved ruling's end, the angles the material is not in
+            let down = if near[1] < tip[1] { -1.0 } else { 1.0 };
+            let (axis, ruling) = (
+                down * core::f64::consts::FRAC_PI_2,
+                atan2(near[1] - tip[1], near[0] - tip[0]),
+            );
+            out.push(sector(
+                tip,
+                0.0,
+                s.abs(),
+                axis.min(ruling),
+                axis.max(ruling),
+                res,
+            )?);
+        } else {
+            if far[0] <= tol {
+                return None;
+            }
+            let part = near[0] / (near[0] - far[0]);
+            let cross = [0.0, near[1] + (far[1] - near[1]) * part];
+            let c = [tip, end, far, cross].map(pt);
+            let line = |i: usize, j: usize| Some(Segment::line(*c.get(i)?, *c.get(j)?));
+            let ring = vec![line(0, 1)?, line(1, 2)?, line(2, 3)?, line(3, 0)?];
+            out.push(Region::new(ring, Vec::new(), res).ok()?);
+        }
+    }
+    Some(out)
+}
+
 /// The annular sector about `c` between radii `r0 < r1` (a sector when `r0` is 0),
 /// counter-clockwise from angle `from` to `to`.
 fn sector(c: [f64; 2], r0: f64, r1: f64, from: f64, to: f64, res: Resolution) -> Option<Region> {
@@ -573,6 +644,17 @@ fn lineage(
                     at(q, s) || at(q, e)
                 })
                 .map(|ed| Origin::Edge(ed.id())),
+        );
+    }
+    if let (true, Segment::Arc { centre, .. }) = (out.is_empty(), *seg) {
+        // The cap about a cone's tip.
+        out.extend(
+            body.vertices()
+                .filter(|v| {
+                    let q = flat(v.point());
+                    hypot(q[0] - centre.x, q[1] - centre.y) <= tol
+                })
+                .map(|v| Origin::Offset(Entity::Vertex(v.id()))),
         );
     }
     out

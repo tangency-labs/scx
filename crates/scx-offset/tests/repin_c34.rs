@@ -2,6 +2,8 @@
 //! Shapes the pin builds from d3f0f86edc on and this kernel built before, held to their closed
 //! forms: solidcore #38199, #40371 (shells), #40852, #39042, #40919 (Booleans) and #39689 (a
 //! round along the foot of a drilled wall).
+//!
+//! The pin took #39042 out again at e1f9a0303d. Its cone tips stay: the forms are the truth.
 
 #![allow(
     clippy::unwrap_used,

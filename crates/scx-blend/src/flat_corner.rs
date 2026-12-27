@@ -185,11 +185,7 @@ pub(crate) fn line(body: &Brep, e: EdgeId, tol: f64) -> Option<(Point3, Vec3, f6
 
 /// The two faces of `e`, `None` unless it has exactly two distinct ones.
 pub(crate) fn two_faces(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
-    let fins: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
-    match fins.as_slice() {
-        [a, b] if a != b => Some([*a, *b]),
-        _ => None,
-    }
+    body.edge_face_pair(e).filter(|[a, b]| a != b)
 }
 
 /// What `e` is asked as, where its ask is a circular round of one radius or a chord chamfer
@@ -905,7 +901,22 @@ pub(crate) fn nets(
         let wide = as_wide_as_its_face(body, asks, (e, on_e, t), &mut flats, budget, cx)?;
         let Some(wide) = wide else { continue };
         let else_refused = wide.untold.then_some(wide.undecided);
-        let mut planes = flats.round_edges(body, &all(), budget, cx)?;
+        let edges_of = |f: FaceId| {
+            body.face(f)
+                .into_iter()
+                .flat_map(|f| f.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+        };
+        // where both faces are used up, the faces past the far edges the rails come to rest on, too
+        let far = on_e.into_iter().filter(|_| wide.both).flat_map(edges_of);
+        let all = asks
+            .iter()
+            .flat_map(|a| a.edges.iter().copied())
+            .chain(far)
+            .collect();
+        let mut planes = flats.round_edges(body, &all, budget, cx)?;
+        if wide.loose {
+            planes = Vec::new();
+        }
         let mut unset = Vec::new();
         for (f, s) in &mut planes {
             let (Surface::Plane(p), Some(n)) = (&*s, flats.outward(body, *f, budget, cx)?) else {
@@ -918,7 +929,8 @@ pub(crate) fn nets(
         }
         // one that cannot be set there leaves the closed form nothing to read a width by that is not told
         // from the face's. A width that is told is read off the edge's own two faces alone (row
-        // PF9280): with those set, any other that cannot be stays the net it is
+        // PF9280): with those set, any other that cannot be stays the net it is, one past the far edges of
+        // a blend as wide as both (row PF9125) among them
         let own = on_e.iter().any(|f| unset.contains(f));
         if own || (else_refused.is_some() && !unset.is_empty()) {
             planes.clear();
@@ -1122,9 +1134,17 @@ pub(crate) struct OnNets {
 }
 
 /// A blend as wide as its face, near enough ([`as_wide_as_its_face`]).
+#[allow(clippy::struct_excessive_bools)] // independent readings of one blend
 struct Wide {
     /// The stored numbers do not tell its width from the face's.
     untold: bool,
+    /// It is as wide as both its faces at once (row `PF9125`).
+    both: bool,
+    /// One face's end is near its foot where its end face runs on ([`crate::runout::far_ends`]).
+    short: bool,
+    /// An edge made there could be loose by the whole zone (row `PF9207`): no planes then, so the blend is
+    /// refused.
+    loose: bool,
     /// The refusal of a blend whose rail is not told from the face's far end.
     undecided: InsertError,
 }
@@ -1204,7 +1224,14 @@ fn plane_of_vertices(body: &Brep, f: FaceId, n: Vec3) -> Option<(Point3, Vec3)> 
 /// The width is read twice, by the faces' normals at the edge and by the planes of their vertices: a net
 /// within the tolerance of its plane may lean along the edge by some 1e-6, and a round reads its width by
 /// that angle, though both faces are proved planes and the round is exactly as wide as one.
-// perf: the faces' normals at the edge's middle; they are proved flat only where the band is that wide
+///
+/// So too where the band is as wide as both its faces at once, by either reading (row `PF9125`: a chamfer or
+/// round of 10 on a part 10 high and 10 wide); the flag says so. Traced on nets each rail lies on its face's
+/// far edge, and rounding alone said at which boundary it left: the blend was refused, kept strips the check
+/// does not settle or ended on a shelf. The planes' rule takes both whole ([`crate::trace`]'s `rests`). A
+/// foot past the end by more than rounding is refused too where the nets cannot be put on planes.
+// perf: the faces' normals at the edge's middle and their vertices; they are proved flat only where the
+// band is that wide
 fn as_wide_as_its_face(
     body: &Brep,
     asks: &[BlendAsk],
@@ -1249,14 +1276,52 @@ fn as_wide_as_its_face(
         };
         [foot(n, m), foot(m, n)]
     };
-    let (mut near, mut untold, mut owed) = (None, None, None);
-    for feet in [feet(n, m), feet(by_vertices(a, n), by_vertices(b, m))] {
+    // row PF9125: a foot short of the end by up to twice what the planes' rule takes for the far end, so
+    // this holds wherever that does. A foot past the end counts as far as a trace takes it for one on the
+    // edge there: up to its tolerance, that itself included ([`crate::trace`]'s `foot_on_boundary`), and by
+    // the rounding of the depth more, read here and there from other numbers. A round of 10 + 4.996e-6 on
+    // a column's nets, left to the trace, ended on the shelf with nothing said
+    let zone = cx.doc.resolution().zone().mm();
+    let size = [a, b]
+        .into_iter()
+        .filter_map(|f| body.face(f))
+        .flat_map(|f| f.uses().map(|u| u.start().point()).collect::<Vec<_>>())
+        .fold(0.0_f64, |m, q| m.max(q.to_vec().length()));
+    let rounding = crate::runout::depth_rounding(size);
+    let reach = [2.0 * tol.max(zone), tol + rounding];
+    let (mut near, mut both, mut untold, mut owed) = (None, None, None, None);
+    let mut loose = false;
+    let on_vertices = feet(by_vertices(a, n), by_vertices(b, m));
+    // a net 7e-6 off that leans at the edge reads a foot up to 3e-5 short: one its face's vertices show
+    // past all a trace takes is past it, and the blend is the trace's
+    let past = on
+        .into_iter()
+        .zip(on_vertices)
+        .any(|(f, foot)| ends_at(body, f, at, foot, [f64::INFINITY, reach[1]]).is_none());
+    for feet in [feet(n, m), on_vertices] {
         let ends =
             crate::runout::far_ends(body, &e.into(), on, (at, feet), true, tol, budget, cx.stop)
                 .map_err(|x| match x {
                     crate::TraceError::Exhausted(x) => InsertError::Exhausted(x),
                     _ => InsertError::Stopped,
                 })?;
+        let ended = on
+            .into_iter()
+            .zip(feet)
+            .map(|(f, foot)| ends_at(body, f, at, foot, reach))
+            .collect::<Option<Vec<_>>>();
+        for (short, far) in ended.into_iter().flatten().filter(|_| !past) {
+            both = both.or(Some(far));
+            // past the end on nets that cannot be set on planes, the blend could end on a shelf there.
+            // How far past an edge may be made is another matter: on planes too it is loose by as much
+            // as the foot is past, and the check holds an edge to the zone. The two part only where the
+            // rounding is a good part of the zone, some 1e8 out
+            let too_loose = loose_by_the_zone(short, rounding, zone);
+            if too_loose || short < -rounding {
+                untold = untold.or(Some(far));
+            }
+            loose |= too_loose;
+        }
         for far in ends.owing(&mut owed) {
             near = near.or(Some(far.side));
             if feet.get(far.rail).is_none_or(|&p| far.untold(p)) {
@@ -1269,12 +1334,16 @@ fn as_wide_as_its_face(
     if let Some(owed) = owed {
         cx.scratch.owe(owed, None);
     }
-    let flat = near.is_some()
+    let flat = (near.is_some() || both.is_some())
         && flats.outward(body, a, budget, cx)?.is_some()
         && flats.outward(body, b, budget, cx)?.is_some();
     let ask = asks.iter().position(|a| a.edges.contains(&e));
-    Ok(near.zip(ask).filter(|_| flat).map(|(side, ask)| Wide {
+    let side = near.or(both);
+    Ok(side.zip(ask).filter(|_| flat).map(|(side, ask)| Wide {
         untold: untold.is_some(),
+        both: both.is_some(),
+        short: near.is_some(),
+        loose,
         undecided: InsertError::Plan(crate::PlanError::Trace {
             ask,
             cause: crate::TraceError::Undecided {
@@ -1325,11 +1394,46 @@ pub(crate) fn off_untold(
             continue;
         }
         let at = (edge, on, t);
-        if let Some(wide) = as_wide_as_its_face(body, asks, at, &mut flats, budget, cx)? {
+        // a band as wide as both its faces, its width told, is the trace's: nothing contradicts it
+        let wide = as_wide_as_its_face(body, asks, at, &mut flats, budget, cx)?;
+        if let Some(wide) = wide.filter(|w| w.short || w.untold) {
             return Ok(Some(wide.undecided));
         }
     }
     Ok(None)
+}
+
+/// Whether an edge made at a foot `short` of the far end (negative past it), read to `rounding`, could be
+/// loose by the whole `zone` (row `PF9207`).
+fn loose_by_the_zone(short: f64, rounding: f64, zone: f64) -> bool {
+    rounding - short >= zone
+}
+
+/// Where `foot`, the place of a band's foot straight across `face` from `at` on the edge, lies at the
+/// face's far end, short of it by at most `short` or past it by at most `past` (row `PF9125`): how far it
+/// is short, and the edge there. Read at the face's vertices.
+/// Only which faces are looked at rests on it: the planes' own rules decide the body.
+fn ends_at(
+    body: &Brep,
+    face: FaceId,
+    at: Point3,
+    foot: Point3,
+    [short, past]: [f64; 2],
+) -> Option<(f64, EdgeId)> {
+    let over = foot - at;
+    let width = over.length();
+    let depth = |p: Point3| (p - at).dot(over) / width;
+    let (mut most, mut far) = (0.0_f64, None);
+    for u in body.face(face)?.uses() {
+        let [a, b] = [u.start().point(), u.end().point()].map(depth);
+        most = most.max(a).max(b);
+        if far.is_none_or(|(d, _)| a.min(b) > d) {
+            far = Some((a.min(b), u.edge().id()));
+        }
+    }
+    let left = most - width;
+    let (_, far) = far?;
+    (-past..=short).contains(&left).then_some((left, far))
 }
 
 /// The flats in a row on each of which the bands of two asked edges overlap, each flat beside
@@ -2118,6 +2222,23 @@ mod tests {
     use scx_num::frame::Sense;
     use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_planar::{Region, Segment};
+
+    /// Some 5e8 out the rounding of a depth is a good part of the zone: a foot 6.5e-6 past the end is in the
+    /// window and could be loose by the zone, one 6e-6 past is in it and could not; at equality it could.
+    #[test]
+    fn a_foot_far_out_is_loose_by_the_zone_before_it_leaves_the_window() {
+        let (tol, zone) = (5e-6, 1e-5);
+        let rounding = crate::runout::depth_rounding(f64::from(1 << 29));
+        assert!((rounding - 3.815e-6).abs() < 1e-9, "{rounding}");
+        for (past, loose) in [(6.5e-6, true), (6e-6, false)] {
+            assert!(past <= tol + rounding);
+            assert_eq!(loose_by_the_zone(-past, rounding, zone), loose, "{past}");
+        }
+        let equal = rounding + 6.5e-6;
+        assert!(loose_by_the_zone(-6.5e-6, rounding, equal));
+        assert!(!loose_by_the_zone(-6.5e-6, rounding, equal.next_up()));
+        assert!(loose_by_the_zone(-6.5e-6, rounding, equal.next_down()));
+    }
 
     /// A 30 x 12 x 5 plate on nets with `hole` right through it, turned by `turn` about z, the
     /// top's edge along y = 0 asked round 1: how many faces go to their planes.

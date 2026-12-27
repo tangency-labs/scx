@@ -73,23 +73,18 @@ struct Gate<'a> {
     stop: &'a Stop,
 }
 
-fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
-    body.edge(e)
-        .map_or_else(Vec::new, |e| e.fins().map(|f| f.face).collect())
-}
-
 /// The curve edges of `body` that `keep` takes by their faces.
 fn edges_between(body: &Brep, keep: impl Fn(&[FaceId]) -> bool) -> Vec<EdgeId> {
     body.edges()
         .filter(|e| matches!(e.shape(), EdgeShape::Curve { .. }))
         .map(Edge::id)
-        .filter(|&e| keep(&faces_of(body, e)))
+        .filter(|&e| keep(&body.edge_faces(e)))
         .collect()
 }
 
 /// The faces of the result that carry on each of the two faces of the input's edge `e`.
 fn sides(input: &Made, made: &Made, e: EdgeId) -> Option<[BTreeSet<FaceId>; 2]> {
-    let faces = faces_of(&input.body, e);
+    let faces = input.body.edge_faces(e);
     let [a, b] = faces.as_slice() else {
         return None;
     };
@@ -110,7 +105,7 @@ fn sides(input: &Made, made: &Made, e: EdgeId) -> Option<[BTreeSet<FaceId>; 2]> 
 /// among them. The rounds of all of them meet the same two sides, so each one's faces hold the
 /// others' too (a disc's two uprights beside one flat).
 fn ends_of_pair(input: &Brep, asked: &[EdgeId], e: EdgeId) -> BTreeMap<VertexId, Point3> {
-    let pair = |e: EdgeId| faces_of(input, e).into_iter().collect::<BTreeSet<_>>();
+    let pair = |e: EdgeId| input.edge_faces(e).into_iter().collect::<BTreeSet<_>>();
     let own = pair(e);
     (asked.iter().filter(|&&a| pair(a) == own))
         .filter_map(|&a| input.edge(a))
@@ -272,7 +267,7 @@ impl Gate<'_> {
         for f in unread {
             let edges = edges_between(self.body, |on| on.contains(&f));
             let beside = edges.iter().any(|&x| {
-                let on = faces_of(self.body, x);
+                let on = self.body.edge_faces(x);
                 on.iter().any(|g| read.contains(g))
             });
             let patch = set_back.iter().any(|(at, faces)| {

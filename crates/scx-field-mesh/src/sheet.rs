@@ -69,6 +69,15 @@ fn middle(a: f64, b: f64) -> Result<f64, Error> {
     }
 }
 
+// A provider may observe the stop as it returns inconclusive evidence.
+// Keep hard provider errors, but never retry after cancellation.
+fn checked<T>(r: Result<T, Error>, budget: &mut Budget, stop: &Stop) -> Result<T, Error> {
+    if matches!(r, Ok(_) | Err(Error::Unknown | Error::Unsupported)) {
+        charge(budget, stop, 0)?;
+    }
+    r
+}
+
 fn sign(
     field: &dyn Field,
     p: [f64; 3],
@@ -76,10 +85,7 @@ fn sign(
     stop: &Stop,
 ) -> Result<Option<bool>, Error> {
     let r = field.bounds_with(Aabb { min: p, max: p }, budget, stop);
-    if matches!(r, Ok(_) | Err(Error::Unknown | Error::Unsupported)) {
-        charge(budget, stop, 0)?;
-    }
-    let v = match r {
+    let v = match checked(r, budget, stop) {
         Ok(v) => v,
         Err(Error::Unknown) => return Ok(None),
         Err(e) => return Err(e),
@@ -209,6 +215,45 @@ pub fn height_sheet_along(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Sheet, Error> {
+    let [sheet] = solve([field], domain, axis, tolerance, max_cells, budget, stop)?;
+    Ok(sheet)
+}
+
+/// Certify two height graphs on the same transverse grid, in input order.
+/// A failed cell on either graph requests the same row and column splits
+/// for both. Each graph retains its own sign, brackets and error bound.
+/// The graphs can intersect. Check their separation before closing a solid.
+///
+/// The cell limit counts both fields on every pass, up to 262144 combined.
+/// Both visit the same grid, so a limit of `n` leaves `n / 2` cells per field.
+/// Each mesh records only its own visits. Both fields draw from one budget.
+///
+/// # Errors
+///
+/// Same as [`height_sheet_along`]. A failure on either field discards both.
+/// The first field is sampled first in each pass. If both would fail, the
+/// order decides which error is returned.
+pub fn height_sheet_pair(
+    fields: [&dyn Field; 2],
+    domain: Aabb,
+    axis: Axis,
+    tolerance: f64,
+    max_cells: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Sheet; 2], Error> {
+    solve(fields, domain, axis, tolerance, max_cells, budget, stop)
+}
+
+fn solve<const N: usize>(
+    fields: [&dyn Field; N],
+    domain: Aabb,
+    axis: Axis,
+    tolerance: f64,
+    max_cells: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Sheet; N], Error> {
     domain.validate()?;
     if !(tolerance.is_finite() && tolerance > 0.)
         || domain.min.iter().zip(domain.max).any(|(l, h)| *l >= h)
@@ -221,7 +266,8 @@ pub fn height_sheet_along(
     let mut xs = vec![x0, x1];
     let mut ys = vec![y0, y1];
     let mut visited = 0usize;
-    let limit = max_cells.min(262_144);
+    // Only instantiated for one or two fields. Each pass visits every field.
+    let limit = max_cells.min(262_144) / N;
     for _ in 0..20 {
         charge(budget, stop, 0)?;
         let cells = (xs.len() - 1)
@@ -234,23 +280,71 @@ pub fn height_sheet_along(
         visited += cells;
         let grid_x = refine(&xs, &vec![true; xs.len() - 1], budget, stop)?;
         let grid_y = refine(&ys, &vec![true; ys.len() - 1], budget, stop)?;
-        let ny = grid_y.len();
-        let mut mesh = Mesh {
-            visited_cells: visited,
-            ..Mesh::default()
+        let mut pass = Pass {
+            x: grid_x,
+            y: grid_y,
+            height: Ivl::new(z0, z1),
+            tolerance,
+            split_x: vec![false; xs.len() - 1],
+            split_y: vec![false; ys.len() - 1],
         };
-        let mut roots = Vec::new();
+        let mut sheets = fields.map(|_| Sheet {
+            axis,
+            mesh: Mesh {
+                visited_cells: visited,
+                ..Mesh::default()
+            },
+            columns: pass.y.len(),
+            roots: Vec::new(),
+            bound: 0.,
+            upward: false,
+        });
+        for (field, sheet) in fields.into_iter().zip(&mut sheets) {
+            pass.sample(field, sheet, budget, stop)?;
+        }
+        if sheets.iter().all(|s| s.mesh.triangles.len() == cells * 2) {
+            charge(budget, stop, 0)?;
+            return Ok(sheets);
+        }
+        xs = refine(&xs, &pass.split_x, budget, stop)?;
+        ys = refine(&ys, &pass.split_y, budget, stop)?;
+    }
+    Err(Error::Unknown)
+}
+
+struct Pass {
+    x: Vec<f64>,
+    y: Vec<f64>,
+    height: Ivl,
+    tolerance: f64,
+    split_x: Vec<bool>,
+    split_y: Vec<bool>,
+}
+
+impl Pass {
+    // Only set flags here. The complete pass decides whether to refine.
+    fn sample(
+        &mut self,
+        field: &dyn Field,
+        sheet: &mut Sheet,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), Error> {
+        let axis = sheet.axis;
+        let ny = sheet.columns;
+        let mesh = &mut sheet.mesh;
+        let roots = &mut sheet.roots;
         let mut direction = None;
-        for &x in &grid_x {
-            for &y in &grid_y {
+        for &x in &self.x {
+            for &y in &self.y {
                 let (z, up) = bracket(
                     field,
                     axis,
                     [x, y],
-                    Ivl::new(z0, z1),
+                    self.height,
                     // Keep sampling noise well below the mesh allowance.
                     // The same brackets can also drive a spline fit.
-                    tolerance / 1024.,
+                    self.tolerance / 1024.,
                     budget,
                     stop,
                 )?;
@@ -263,21 +357,19 @@ pub fn height_sheet_along(
             }
         }
         let upward = direction.ok_or(Error::Defect)?;
-        let mut split_x = vec![false; xs.len() - 1];
-        let mut split_y = vec![false; ys.len() - 1];
         let mut bound = 0_f64;
-        for (i, x) in grid_x.windows(2).enumerate() {
+        for (i, x) in self.x.windows(2).enumerate() {
             let &[l, r] = x else {
                 return Err(Error::Defect);
             };
-            for (j, y) in grid_y.windows(2).enumerate() {
+            for (j, y) in self.y.windows(2).enumerate() {
                 charge(budget, stop, 1)?;
                 let &[s, t] = y else {
                     return Err(Error::Defect);
                 };
                 let cell = Aabb {
-                    min: axis.cyclic_from_last([l, s, z0]),
-                    max: axis.cyclic_from_last([r, t, z1]),
+                    min: axis.cyclic_from_last([l, s, self.height.lo]),
+                    max: axis.cyclic_from_last([r, t, self.height.hi]),
                 };
                 let a = i * ny + j;
                 let [a, b, c, d] = [a, a + ny, a + ny + 1, a + 1];
@@ -287,12 +379,9 @@ pub fn height_sheet_along(
                 }
                 let width = (h.hi - h.lo).next_up();
                 let regular = field.axis_regular_with(cell, budget, stop);
-                if matches!(regular, Ok(_) | Err(Error::Unknown | Error::Unsupported)) {
-                    charge(budget, stop, 0)?;
-                }
-                if !regular? || width > tolerance {
-                    *split_x.get_mut(i / 2).ok_or(Error::Defect)? = true;
-                    *split_y.get_mut(j / 2).ok_or(Error::Defect)? = true;
+                if !checked(regular, budget, stop)? || width > self.tolerance {
+                    *self.split_x.get_mut(i / 2).ok_or(Error::Defect)? = true;
+                    *self.split_y.get_mut(j / 2).ok_or(Error::Defect)? = true;
                     continue;
                 }
                 bound = bound.max(width);
@@ -304,19 +393,8 @@ pub fn height_sheet_along(
                 }
             }
         }
-        if mesh.triangles.len() == cells * 2 {
-            charge(budget, stop, 0)?;
-            return Ok(Sheet {
-                axis,
-                mesh,
-                columns: ny,
-                roots,
-                bound,
-                upward,
-            });
-        }
-        xs = refine(&xs, &split_x, budget, stop)?;
-        ys = refine(&ys, &split_y, budget, stop)?;
+        sheet.upward = upward;
+        sheet.bound = bound;
+        Ok(())
     }
-    Err(Error::Unknown)
 }

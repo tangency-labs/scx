@@ -182,8 +182,9 @@ fn a_bevel_passes_the_round_wherever_the_part_and_its_chart_stand() {
     }
 }
 
-/// A post clear of the bevel stays whole. One the bevel would run into is refused, going in
-/// and coming back: the piece cut off would take the post's top with it.
+/// A post clear of the bevel stays whole. One the bevel would run into is refused going in: the
+/// piece cut off would take the post's top with it. One that stands in the bevel already comes
+/// out of it as far as the bevel comes back.
 #[test]
 fn a_bevel_passes_a_post_only_where_it_stands_clear() {
     let doc = Document::default();
@@ -240,9 +241,12 @@ fn a_bevel_passes_a_post_only_where_it_stands_clear() {
     assert!(
         direct::move_faces(&there, &[id], Motion::Offset(mm(stroke(2., 2.5, 1.))), cx).is_err()
     );
-    // One that stands in the bevel already leaves nothing to heal the bevel over.
+    // One that stands in the bevel, which comes back to x = 1.5 at the top, stands in it still by
+    // its first 0.25: with that prism under it, the union of the two (PF9058, refused before).
     let near = post(1.25, 2.5, cx);
-    refused(&near, stroke(2.5, 1.5, 1.), cx);
+    let (there, _) = go(&near, bevel(&near, out(1.)), stroke(2.5, 1.5, 1.), cx);
+    let under = 0.5 * 0.25 * 0.25 * 4.;
+    assert!((valid(&there, cx) - left(1.5, 1.) - over - under).abs() < 1e-6);
 }
 
 /// A tab on the round stands outside it, yet behind the planes of the block's faces. Past the

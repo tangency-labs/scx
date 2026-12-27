@@ -12,7 +12,7 @@ use super::cover::Graph;
 use super::{
     ABOVE, GAUSS8, Work, alone, heading, held_lengths, lead_on, seam_met, walk_section, wedge_read,
 };
-use crate::blend::{Blend, ChordCrossing, ChordError, RolledOff, Size, StationError};
+use crate::blend::{Blend, ChordCrossing, ChordError, RolledOff, StationError};
 use crate::{Surface, SurfaceError};
 
 /// How often a cubic is halved to settle its sign: past 2^-20 of a node's interval it touches
@@ -38,7 +38,7 @@ struct Path<'a> {
 impl Blend {
     /// The first section the chord is not clear of short of its foot, of the station at `t` with
     /// its feet at `uv`, by its support and which side of the seam it is on; `None` where the
-    /// chord stays inside both, and for every size but [`Size::Chords`]. `tol` is how far apart
+    /// chord stays inside both, and for every size but a chamfer held from the edge. `tol` is how far apart
     /// two points are one. A section that only touches the chord, that runs along it at the foot,
     /// or that comes too near it to be told apart by halving is not clear of it either.
     ///
@@ -73,7 +73,7 @@ impl Blend {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<ChordCrossing>, ChordError> {
-        if !matches!(self.size(), Size::Chords(_)) {
+        if !self.size().from_edge() {
             return Ok(None);
         }
         budget.charge(1)?;
@@ -765,7 +765,7 @@ mod tests {
 
     use super::*;
     use crate::Plane;
-    use crate::blend::{RolledOff, Section, Side, Support};
+    use crate::blend::{RolledOff, Section, Side, Size, Support};
 
     /// The sheet over `x` in `[-5, 5]` of the cubic through `z` at `y = from, from + 1, ..`:
     /// `y` is `from + 3 v`.

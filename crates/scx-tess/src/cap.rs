@@ -281,14 +281,7 @@ fn in_or_on(poly: &[Point2], q: Point2) -> bool {
 
 /// The distance from `p` to the segment from `a` to `b`.
 pub(crate) fn to_segment(p: Point3, a: Point3, b: Point3) -> f64 {
-    let ab = b - a;
-    let l2 = ab.length_squared();
-    let t = if l2 > 0.0 {
-        ((p - a).dot(ab) / l2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (p - (a + ab * t)).length()
+    p.distance(scx_num::line::nearest_on_segment(p, a, b).0)
 }
 
 /// The inner points of a ring, `uv` and place (the pin's `cap_ring`): the line in `uv` from

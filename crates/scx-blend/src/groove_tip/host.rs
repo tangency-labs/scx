@@ -146,33 +146,10 @@ pub(super) fn option_f(
     let [Some(t0), Some(t1)] = tips else {
         return Ok(None);
     };
-    let [(w0, rim0), (w1, rim1)] = &g.walls;
-    let (Some(&e0), Some(&e1)) = (rim0.first(), rim1.first()) else {
+    let Some(planes) = wall_planes(body, g, zone) else {
         return Ok(None);
     };
-    let (Some(m0), Some(m1)) = (middle(body, e0), middle(body, e1)) else {
-        return Ok(None);
-    };
-    // each wall a plane, its normal into its material, the other wall's rim on its outer
-    // side (the root is concave)
-    let mut planes = [(Point3::ORIGIN, Vec3::ZERO); 2];
-    for (k, (w, other)) in [(*w0, m1), (*w1, m0)].into_iter().enumerate() {
-        let Some(p) = body
-            .face(w)
-            .and_then(|f| wall_plane(f.surface(), f.net_reach(), zone))
-        else {
-            return Ok(None);
-        };
-        let Some(out) = crate::chain::outward(body, w, Vec3::from(p.frame().z())) else {
-            return Ok(None);
-        };
-        if (other - p.frame().origin()).dot(-out) >= -zone {
-            return Ok(None);
-        }
-        if let Some(a) = planes.get_mut(k) {
-            *a = (p.frame().origin(), -out);
-        }
-    }
+    let [(w0, _), (w1, _)] = &g.walls;
     let [(_, a0), (_, a1)] = planes;
     // the bisector through the root, its normal towards wall 0's side
     let Some(n) = (a0 - a1)
@@ -338,6 +315,32 @@ pub(super) fn option_f(
         made,
         Vec::new(),
     )))
+}
+
+/// The groove's two walls as planes, each by a point and its normal into its material; `None` where
+/// one is not flat, or the root is not concave: the other wall's rim is then on its outer side.
+pub(super) fn wall_planes(body: &Brep, g: &Groove, zone: f64) -> Option<[(Point3, Vec3); 2]> {
+    let [(w0, rim0), (w1, rim1)] = &g.walls;
+    let (Some(&e0), Some(&e1)) = (rim0.first(), rim1.first()) else {
+        return None;
+    };
+    let (Some(m0), Some(m1)) = (middle(body, e0), middle(body, e1)) else {
+        return None;
+    };
+    // each wall a plane, its normal into its material, the other wall's rim on its outer
+    // side (the root is concave)
+    let mut planes = [(Point3::ORIGIN, Vec3::ZERO); 2];
+    for (k, (w, other)) in [(*w0, m1), (*w1, m0)].into_iter().enumerate() {
+        let p = (body.face(w)).and_then(|f| wall_plane(f.surface(), f.net_reach(), zone))?;
+        let out = crate::chain::outward(body, w, Vec3::from(p.frame().z()))?;
+        if (other - p.frame().origin()).dot(-out) >= -zone {
+            return None;
+        }
+        if let Some(a) = planes.get_mut(k) {
+            *a = (p.frame().origin(), -out);
+        }
+    }
+    Some(planes)
 }
 
 /// The slit option F is cut on.
@@ -1387,8 +1390,7 @@ struct Straight {
 }
 
 impl Straight {
-    /// `s` as one: it closes exactly one way round and not the other, records no period (row
-    /// `PF6703`), and its rows of control points across are the first moved along one line, each
+    /// `s` as one: it closes one way round and not the other ([`closes`]), and its rows of control points across are the first moved along one line, each
     /// point to within the `zone` and with the weight it has there, all weights positive. The surface is then within the
     /// zone of its end curve moved along that line. `None` for anything else.
     fn read(s: &Surface, zone: f64) -> Option<Self> {
@@ -1396,12 +1398,9 @@ impl Straight {
             return None;
         };
         let axes = [ParamAxis::U, ParamAxis::V];
-        if axes.iter().any(|&a| net.period(a).is_some()) {
-            return None;
-        }
         let poles = net.points();
         // the index of the `i`th point round the `j`th row across
-        let (round, rows, round_u) = match axes.map(|a| closed_exactly(net, a).is_some()) {
+        let (round, rows, round_u) = match axes.map(|a| closes(net, a)) {
             [true, false] => (poles.nrows(), poles.ncols(), true),
             [false, true] => (poles.ncols(), poles.nrows(), false),
             _ => return None,
@@ -1540,15 +1539,20 @@ fn most_crossings(sides: &[Option<bool>]) -> Option<usize> {
     most.get(first).copied().flatten()
 }
 
+/// Whether `n` closes along `axis`: exactly, or by the period it records, which was proved when it
+/// was recorded. The solid is the same whether or not its net says that it repeats (row `PF5973`).
+fn closes(n: &scx_nurbs_surface::NurbsSurface<3>, axis: ParamAxis) -> bool {
+    n.period(axis).is_some() || closed_exactly(n, axis).is_some()
+}
+
 /// Whether a groove's host on `s` is a ring that option F takes: an analytic torus, or a net that
-/// closes exactly both ways, as a torus's image does and a rod's or a ball's does not. A net that
-/// records a period is the blend's (row `PF6703`).
-fn rings(s: &Surface) -> bool {
+/// closes both ways ([`closes`]), as a torus's image does and a rod's or a ball's does not.
+pub(super) fn rings(s: &Surface) -> bool {
     match s {
         Surface::Torus(_) => true,
         Surface::Nurbs(n) => [ParamAxis::U, ParamAxis::V]
             .into_iter()
-            .all(|axis| n.period(axis).is_none() && closed_exactly(n, axis).is_some()),
+            .all(|axis| closes(n, axis)),
         _ => false,
     }
 }
@@ -1770,7 +1774,7 @@ fn held(made: &MadeFace) -> bool {
     use scx_surface::blend::Size;
     made.blend
         .rolled()
-        .is_some_and(|b| matches!(b.size(), Size::Setbacks(_) | Size::Chords(_)))
+        .is_some_and(|b| matches!(b.size(), Size::Setbacks(_)) || b.size().from_edge())
 }
 
 /// The solid of `body` that `host` bounds, by itself, its ids and its voids kept; `None` where it is
@@ -2686,6 +2690,13 @@ mod tests {
         ] {
             assert_eq!(mirrors(&host, n, p, 60.0, 1e-5), mirror, "{n:?} {p:?}");
         }
+        // and the same ring where its net says that it repeats, one way or both
+        let net = torus.to_nurbs(&whole).unwrap();
+        let one = net.with_period(ParamAxis::V).unwrap();
+        assert!(rings(&Surface::from(one.clone())));
+        assert!(rings(&Surface::from(
+            one.with_period(ParamAxis::U).unwrap()
+        )));
         let half = Extent1d::new(0.0, 0.5).unwrap();
         let part = Extent2d::from_intervals(half, turn);
         let arc = torus.to_nurbs(&part).unwrap();
@@ -2770,6 +2781,10 @@ mod tests {
         let net = rod.to_nurbs(&over(Extent1d::new(0.0, round).unwrap()));
         let net = net.unwrap();
         let read = Straight::read(&on(net.clone()), 1e-5).unwrap();
+        // the same where the net says that it repeats
+        let repeats = net.clone().with_period(ParamAxis::U).unwrap();
+        let same = Straight::read(&on(repeats), 1e-5).unwrap();
+        assert_eq!((same.at, same.z, same.r), (read.at, read.z, read.r));
         assert!(read.z.cross(axis).length() < 1e-12, "{:?}", read.z);
         assert!((read.at - at).cross(axis).length() < 1e-9, "{:?}", read.at);
         // its control points are the square's about the circle

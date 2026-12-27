@@ -1271,6 +1271,116 @@ fn a_blend_as_wide_as_its_face_is_refused_where_a_net_bulges_off_its_vertices() 
     }
 }
 
+/// Rows `PF9125`, `PF9207`: a blend a millionth wider than both its faces was read as at neither end on nets: a round
+/// on the column on a slope of 6 stopped on the shelf, 235.7 mm3 off, with nothing said. It is the planes'
+/// where the nets can be put on them, and refused by name where the top's stands too far off its vertices.
+#[test]
+fn a_blend_a_hair_wider_than_both_its_faces_is_the_planes_on_raised_nets() {
+    let b = column_on_slope(6.0);
+    let (nets, e) = (on_nets(&b), edges_at(&b, &[[10.0, 10.0, 35.0]]));
+    for (height, built) in [(0.0, true), (-2.5e-6, true), (-7e-6, false)] {
+        let over = bulged(&nets, Point3::new(5.0, 5.0, 45.0), 2, height);
+        let (wrong, refused) = against_planes(&b, &over, &e, &[10.0 + 1e-6]);
+        assert!(wrong.is_empty(), "{height}: {wrong:?}");
+        assert_eq!(
+            refused.iter().filter(|x| x.contains("Undecided")).count(),
+            if built { 0 } else { 4 },
+            "{height}: {refused:?}"
+        );
+        assert!(!built || refused.is_empty(), "{height}: {refused:?}");
+    }
+}
+
+/// Row `PF9207`: so on both sides of where a trace stops taking a foot past the face's end for one on its
+/// edge, 5e-6, and of 4.995e-6, from where such a round was once left to the trace: 235.7 mm3 of it stayed
+/// on the shelf, clean, on flat nets too. Up to 5e-6 the blend is the planes'; from there it is that or
+/// refused, as planes refuse. A net 7e-6 off the plane is refused by name. Moved by 2^27 along z, where
+/// a net is no longer proved on its vertices' plane, it may be refused at any size, never be the shelf.
+#[test]
+fn a_blend_on_nets_past_both_faces_ends_by_the_traces_tolerance_is_no_shelf() {
+    let b = column_on_slope(6.0);
+    let (nets, e) = (on_nets(&b), edges_at(&b, &[[10.0, 10.0, 35.0]]));
+    let far = Map {
+        name: "2^27 up",
+        affine: Affine::translation(Vec3::new(0.0, 0.0, 134_217_728.0)),
+        scale: 1.0,
+    };
+    let mut wrong = Vec::new();
+    for height in [0.0, -2.5e-6, -7e-6] {
+        let over = bulged(&nets, Point3::new(5.0, 5.0, 45.0), 2, height);
+        for (place, planes, over) in [
+            ("drawn", b.clone(), over.clone()),
+            (
+                far.name,
+                moved(&b, &far).unwrap(),
+                moved(&over, &far).unwrap(),
+            ),
+        ] {
+            let home = place == "drawn";
+            // how far a volume is read there: the coordinates' last place over the faces
+            let read = if home { 1e-6 } else { 1e-3 };
+            for past in [1e-6, 4.994e-6, 4.996e-6, 4.999e-6, 5e-6, 5.001e-6, 5.1e-6] {
+                for (round, proofs) in [
+                    (true, Proofs::Sample),
+                    (true, Proofs::Prove),
+                    (false, Proofs::Sample),
+                    (false, Proofs::Prove),
+                ] {
+                    let blend = |b: &Brep, d: f64| {
+                        if round {
+                            round_in(b, &e, d, proofs)
+                        } else {
+                            chamfer_in(b, &e, d, proofs).map(|m| m.done.body)
+                        }
+                    };
+                    let case = format!("{place}, {height}, past {past}, round {round}, {proofs:?}");
+                    // where planes refuse, their body a hair smaller (at 10 the round takes the top whole and
+                    // is another): the size moves it by less than 0.01
+                    let (want, near) = match blend(&planes, 10.0 + past) {
+                        Ok(want) => (vol(&want), read),
+                        Err(_) => (vol(&blend(&planes, 10.0 + 4.99e-6).unwrap()), 1e-2),
+                    };
+                    match blend(&over, 10.0 + past) {
+                        Ok(got) => {
+                            let clean =
+                                with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+                            let off = vol(&got) - want;
+                            if off.abs() > near || !clean.is_clean() {
+                                wrong.push(format!("{case}: {off} off, {}", clean.is_clean()));
+                            } else if height == -7e-6 && past < 5e-6 {
+                                wrong.push(format!("{case}: built"));
+                            }
+                        }
+                        Err(x) => {
+                            let named = format!("{x:?}").contains("Undecided");
+                            let owed = if height == -7e-6 { !named } else { home };
+                            if owed && past < 5e-6 {
+                                let x = format!("{x:?}").chars().take(200).collect::<String>();
+                                wrong.push(format!("{case}: {x}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF9207`: a round 3e-5 wider than both faces on a net raised 7e-6 is built as on planes. The net's
+/// lean at the edge reads its foot 2.8e-5 nearer than it is, which had it refused as too close to tell.
+#[test]
+fn a_round_well_past_both_faces_ends_on_a_leaning_net_is_built() {
+    let b = column_on_slope(-0.5);
+    let (nets, e) = (on_nets(&b), edges_at(&b, &[[10.0, 10.0, 35.0]]));
+    let over = bulged(&nets, Point3::new(5.0, 10.0, 35.0), 2, 7e-6);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let [want, got] = [&b, &over].map(|b| round_in(b, &e, 10.0 + 3e-5, proofs).unwrap());
+        assert!((vol(&got) - vol(&want)).abs() < 1e-3, "{proofs:?}");
+        assert!(with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap()).is_clean());
+    }
+}
+
 /// What edge `e` rounded and chamfered at each of `sizes` on `nets` comes out as, against the same on
 /// `planes`: a line for each that is a body of another volume or not clean, and one for each refused.
 fn against_planes(

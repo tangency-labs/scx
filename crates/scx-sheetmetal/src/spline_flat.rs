@@ -43,6 +43,7 @@
 
 use core::fmt;
 
+use scx_algo::bernstein::binomial;
 use scx_num::certified::gamma;
 use scx_num::interval::Ivl;
 use scx_nurbs_surface::{EnclosureCause, NurbsSurface, NurbsSurfaceError, ParamAxis};
@@ -478,9 +479,54 @@ fn positive_on_line(p: &Poly, axis: ParamAxis) -> bool {
     true
 }
 
-/// `C(n, k)` as an f64: exact for the degrees here (below 2^53).
-fn binomial(n: usize, k: usize) -> f64 {
-    (0..k).fold(1.0, |c, i| c * as_f64(n - i) / as_f64(i + 1))
+/// The last row of Pascal's triangle whose every entry [`binomial`] gives exactly.
+const EXACT_ROW: usize = 56;
+
+/// The binomials to one degree, enclosed: the numbers themselves to row [`EXACT_ROW`], past it
+/// Pascal's sums rounded outward. A line of a sheet of degree 10 along it reaches row 58.
+struct Binomials {
+    /// The rows from `EXACT_ROW + 1` on.
+    past: Vec<Vec<Ivl>>,
+}
+
+impl Binomials {
+    /// The rows to `n`.
+    fn to(n: usize) -> Self {
+        let mut past: Vec<Vec<Ivl>> = Vec::new();
+        for _ in EXACT_ROW..n {
+            let next = {
+                let first: Vec<Ivl>;
+                let row = if let Some(row) = past.last() {
+                    row
+                } else {
+                    first = (0..=EXACT_ROW)
+                        .map(|k| Ivl::from(binomial(EXACT_ROW, k)))
+                        .collect();
+                    &first
+                };
+                let sums = row.iter().zip(row.iter().skip(1));
+                core::iter::once(Ivl::from(1.0))
+                    .chain(sums.map(|(&a, &b)| a.add_ulp(b)))
+                    .chain(core::iter::once(Ivl::from(1.0)))
+                    .collect()
+            };
+            past.push(next);
+        }
+        Self { past }
+    }
+
+    /// `C(n, k)`; the whole line for a row that was not made.
+    fn at(&self, n: usize, k: usize) -> Ivl {
+        match n.checked_sub(EXACT_ROW + 1) {
+            None => Ivl::from(binomial(n, k)),
+            Some(row) => {
+                let row = self.past.get(row);
+                row.and_then(|r| r.get(k))
+                    .copied()
+                    .unwrap_or_else(Ivl::whole)
+            }
+        }
+    }
 }
 
 /// The Bernstein coefficients over `x ∈ [0, 1]` of `Σ a_k τ^k`, `τ = 2x − 1`: first the power
@@ -488,12 +534,16 @@ fn binomial(n: usize, k: usize) -> f64 {
 /// `β_i = Σ_{m ≤ i} C(i, m) / C(n, m) b_m` (Farin §5.2), each in interval arithmetic.
 fn bernstein_on_unit(a: &[Ivl]) -> Vec<Ivl> {
     let n = a.len().saturating_sub(1);
+    let choose = Binomials::to(n);
     let b: Vec<Ivl> = (0..=n)
         .map(|m| {
             a.iter().enumerate().skip(m).fold(zero(), |acc, (k, &ak)| {
                 let sign = if (k - m) % 2 == 0 { 1.0 } else { -1.0 };
                 let two_m = (0..m).fold(1.0, |t, _| t * 2.0);
-                acc + ak * Ivl::from(sign * binomial(k, m) * two_m)
+                // (a power of two and a sign: no rounding)
+                let (c, by) = (choose.at(k, m), sign * two_m);
+                let (x, y) = (c.lo * by, c.hi * by);
+                acc + ak * Ivl::new(x.min(y), x.max(y))
             })
         })
         .collect();
@@ -503,7 +553,7 @@ fn bernstein_on_unit(a: &[Ivl]) -> Vec<Ivl> {
                 .enumerate()
                 .take(i + 1)
                 .fold(zero(), |acc, (m, &bm)| {
-                    acc + bm * Ivl::from(binomial(i, m)) / Ivl::from(binomial(n, m))
+                    acc + bm * choose.at(i, m) / choose.at(n, m)
                 })
         })
         .collect()
@@ -710,6 +760,48 @@ mod tests {
             &line(vec![1e-18, 0.0, 1.0]),
             ParamAxis::U
         ));
+    }
+
+    /// Each enclosed binomial holds the whole number, against integer arithmetic: a point to row
+    /// 56, narrow past it. `C(58, 25)` is a double that Pascal's rounded sums miss by one place.
+    #[test]
+    fn every_binomial_is_held_by_its_interval() {
+        let whole = |n: u128, k: u128| (0..k).fold(1_u128, |c, i| c * (n - i) / (i + 1));
+        let all = Binomials::to(100);
+        for n in 0..=100_u8 {
+            for k in 0..=n {
+                let (c, x) = (all.at(n.into(), k.into()), whole(n.into(), k.into()));
+                let held = c.lo.ceil() as u128 <= x && x <= c.hi.floor() as u128;
+                assert!(held, "C({n}, {k}) = {x}, not in {c:?}");
+                let wide = c.hi - c.lo;
+                assert!(
+                    if n <= 56 {
+                        wide == 0.0
+                    } else {
+                        wide <= 1e-13 * c.hi
+                    },
+                    "{n} {k} {c:?}"
+                );
+            }
+        }
+        let (c, x) = (Binomials::to(58).at(58, 25), 17_451_799_771_031_262.0);
+        assert_eq!(whole(58, 25), 17_451_799_771_031_262);
+        assert!(c.lo <= x && x <= c.hi, "{c:?}");
+        assert_ne!(binomial(58, 25), x);
+    }
+
+    /// `(2x - 1)^n = (x - (1 - x))^n` has the Bernstein coefficients `(-1)^(n - i)`, held by
+    /// their intervals either side of the last exact row.
+    #[test]
+    fn the_bernstein_form_of_a_high_power_holds_its_signs() {
+        for n in [2, 9, 56, 57, 58, 60] {
+            let mut a = vec![zero(); n];
+            a.push(Ivl::from(1.0));
+            for (i, c) in bernstein_on_unit(&a).iter().enumerate() {
+                let want = if (n - i) % 2 == 0 { 1.0 } else { -1.0 };
+                assert!(c.lo <= want && want <= c.hi, "{n} {i}: {c:?}");
+            }
+        }
     }
 
     #[test]

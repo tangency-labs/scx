@@ -162,7 +162,10 @@ use crate::tag::{SlotKind, Tag};
 ///   side nothing, the point, or that it is one to rounding in a net first saved earlier. Earlier versions
 ///   wrote none, so their layout is the same; their nets keep every number, and such sides are read as
 ///   the kernel of that time read them, as an estimate.
-pub const FORMAT_VERSION: u16 = 36;
+/// - 37: adds the blend size tag 11, `angled` (row PF9077: a chamfer's distance and angle held at
+///   every station, `Size::Angled`): the distance, the angle and which support they are held at.
+///   Earlier versions wrote none, so their layout is the same.
+pub const FORMAT_VERSION: u16 = 37;
 
 /// Versions below [`FORMAT_VERSION`] this reader does not know, none of them ever written: 29 (set
 /// aside for row PF1992, whose format is 34) and 32 (row PF7730) stay unused, and 30 is reserved for

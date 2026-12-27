@@ -108,3 +108,47 @@ fn a_finger_in_the_corner_a_round_left_is_in_the_way() {
     assert!(scx_local::stands_in_reach(&b, &rounds(&b)));
     assert!(scx_local::delete_faces(&b, &rounds(&b), cx).is_err());
 }
+
+/// Two mitred rounds of 1, the side of the one moved in by 0.3 with it, to the middle of a ball
+/// pocket of 0.08 that stood clear of both (row PF9820): the run is made again over the pocket.
+/// The volume is that of the block drawn there, rounded first and the ball taken out after.
+#[test]
+fn a_side_moves_with_its_round_to_the_middle_of_a_ball_pocket() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let block = boxed([-10.; 3], [20.; 3], cx);
+    let on = |p: P, n: V| (p.to_vec().dot(n) - 10.).abs() < 1e-9;
+    let edge = |n: V| {
+        let ends = |e: &scx_brep::Edge<'_>| [e.start().point(), e.end().point()];
+        let mut all = block.edges();
+        let found = all.find(|e| ends(e).iter().all(|&p| on(p, V::Z) && on(p, n)));
+        found.unwrap().id()
+    };
+    let ask = BlendAsk {
+        edges: vec![edge(-V::X), edge(-V::Y)],
+        size: Size::Radius(Length::from_mm(1.)),
+        section: Section::Circle,
+    };
+    let made = scx_blend::blend(&block, &[ask], cx).unwrap().done.body;
+    let at = Frame::new(P::new(0., -9.7, 9.2), V::Z, V::X).unwrap();
+    let ball = scx_make::sphere(&at, Length::from_mm(0.08), cx).unwrap();
+    let b = joined(&made, &ball.body, BooleanOp::Subtract, cx);
+    let side = |f: &scx_brep::Face<'_>| match f.surface() {
+        Surface::Plane(_) => f.uses().all(|u| on(u.start().point(), -V::Y)),
+        Surface::Cylinder(c) => c.frame().z().as_vec().x.abs() > 0.9,
+        _ => false,
+    };
+    let to = scx_num::math::Affine::translation(V::Y * 0.3);
+    let with: Vec<_> = b
+        .faces()
+        .filter(side)
+        .map(|f| (f.id(), f.surface().transformed(&to).unwrap().0))
+        .collect();
+    assert_eq!(with.len(), 2);
+    let out = scx_offset::direct::replace_faces(&b, &with, cx).unwrap();
+    let full = scx_check::check(&out.body, cx, scx_check::Scope::Full).unwrap();
+    assert!(full.is_clean(), "{full:?}");
+    let v = volume(&out.body);
+    assert!((v - 7_871.575_509).abs() < 2e-6, "{v}");
+}

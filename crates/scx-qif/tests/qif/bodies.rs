@@ -41,10 +41,11 @@ pub fn tilted() -> Frame {
 }
 
 pub fn block(lo: V, size: V) -> Brep {
-    let f = frame(lo, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-    run(|cx| scx_make::block(&f, size.map(mm), cx))
-        .unwrap()
-        .body
+    block_at(&frame(lo, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), size)
+}
+
+pub fn block_at(f: &Frame, size: V) -> Brep {
+    run(|cx| scx_make::block(f, size.map(mm), cx)).unwrap().body
 }
 
 pub fn cylinder(f: &Frame, r: f64, h: f64) -> Brep {

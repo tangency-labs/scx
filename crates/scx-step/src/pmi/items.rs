@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 use super::losses::Room;
 use super::{COMPOSITES, FileItem, Reader, Skip, Why};
+use crate::callouts::COMPONENT_PATH;
 
 /// What a walk over the aspects of one feature has found.
 struct Found<'l> {
@@ -23,6 +24,10 @@ struct Found<'l> {
     in_part: bool,
     /// How many aspects and items more are looked at.
     left: &'l mut usize,
+    /// The definition of the part every item has to be of; none where that is not asked.
+    part: Option<u64>,
+    /// The representations found to be of that part.
+    shown: BTreeSet<u64>,
 }
 
 impl<'l> Found<'l> {
@@ -35,6 +40,16 @@ impl<'l> Found<'l> {
             missing: false,
             in_part: false,
             left,
+            part: None,
+            shown: BTreeSet::new(),
+        }
+    }
+
+    /// The same for items that are all of the definition `part`, where there is one.
+    fn of(part: Option<u64>, left: &'l mut usize) -> Self {
+        Self {
+            part,
+            ..Self::new(left)
         }
     }
 
@@ -64,12 +79,28 @@ impl Reader<'_> {
     /// name or, for a composite aspect with none (RP 4.1 §6.4, §6.5.2: a feature of several
     /// geometric elements, a group, all around, between), those of its component aspects.
     pub(super) fn items(&self, aspect: u64, room: &mut Room) -> Why<Vec<FileItem>> {
+        self.items_on_part(None, aspect, room)
+    }
+
+    /// [`Reader::items`], each of which has to be of the definition `part` itself, where there is
+    /// one: [`Skip::PlacementChain`] where the file says that one, by any usage it is found by, is
+    /// of another part, such as one placed in `part`.
+    pub(super) fn items_on_part(
+        &self,
+        part: Option<u64>,
+        aspect: u64,
+        room: &mut Room,
+    ) -> Why<Vec<FileItem>> {
         let most = room.items.min(self.most_items);
         let mut left = most;
-        let mut found = Found::new(&mut left);
+        let mut found = Found::of(part, &mut left);
         let walked = self.walk(aspect, &mut found, false);
         let (items, missing) = (found.items, found.missing);
         room.items -= most - left;
+        // Whatever else is missing, and in whichever order they are found.
+        if matches!(walked, Err(Skip::PlacementChain)) {
+            return Err(Skip::PlacementChain);
+        }
         if missing || (walked.is_ok() && items.is_empty()) {
             return Err(Skip::NoItems);
         }
@@ -112,6 +143,9 @@ impl Reader<'_> {
                 continue;
             }
             let e = self.get(aspect)?;
+            if found.part.is_some() && e.has(COMPONENT_PATH) {
+                return Err(Skip::PlacementChain);
+            }
             if e.has("CENTRE_OF_SYMMETRY") {
                 if in_centre {
                     return Err(Skip::CentreNotOfOneFace);
@@ -120,6 +154,7 @@ impl Reader<'_> {
                 continue;
             }
             if let Some(ids) = self.usages.get(&aspect) {
+                self.own(aspect, found)?;
                 found.take(self, ids)?;
                 found.missing |= ids.is_empty();
                 continue;
@@ -142,12 +177,35 @@ impl Reader<'_> {
                     if self.get(*d)?.has("DATUM")
                         && let Some(ids) = self.usages.get(d)
                     {
+                        self.own(*d, found)?;
                         found.take(self, ids)?;
                         named |= !ids.is_empty();
                     }
                 }
             }
             found.missing |= !named;
+        }
+        Ok(())
+    }
+
+    /// Asks that what the usages of `aspect` name is of the part `found` is for: the aspect does not
+    /// say it is of another, nor by a way of its own, and no usage names a representation the file
+    /// gives to others alone.
+    fn own(&self, aspect: u64, found: &mut Found<'_>) -> Why<()> {
+        let Some(part) = found.part else {
+            return Ok(());
+        };
+        let placed = self.find(aspect).is_some_and(|e| e.has(COMPONENT_PATH));
+        if placed || self.part_of(aspect).is_some_and(|of| of != part) {
+            return Err(Skip::PlacementChain);
+        }
+        let named = self.representations.get(&aspect);
+        let named = named.map_or(&[][..], Vec::as_slice);
+        found.visits(named.len())?;
+        for &rep in named {
+            if found.shown.insert(rep) && !self.shown_of(rep, part, found.left)? {
+                return Err(Skip::PlacementChain);
+            }
         }
         Ok(())
     }
@@ -161,10 +219,11 @@ impl Reader<'_> {
             .get(&aspect)
             .map_or(&[][..], Vec::as_slice);
         found.visits(sources.len())?;
-        let mut own = Found::new(found.left);
+        let mut own = Found::of(found.part, found.left);
         for source in sources {
             match self.usages.get(source) {
                 Some(ids) => {
+                    self.own(*source, &mut own)?;
                     own.missing |= ids.is_empty();
                     own.take(self, ids)?;
                 }

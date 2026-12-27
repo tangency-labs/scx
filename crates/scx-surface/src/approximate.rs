@@ -714,11 +714,28 @@ pub fn approximate_deferred<const D: usize>(
     search(&mut Stated(source), aim, Limits::DEFAULT, budget, stop)
 }
 
-/// [`approximate`] (`deferred`: [`approximate_deferred`]) with a knot budget: `None` where
-/// the search would insert more knots in a direction than [`KNOTS_PER_FIRST_SPAN`] for each of
-/// the source's first spans there, never under [`LEAST_KNOT_BUDGET`] (a runaway fit, an aim
-/// far finer than the surface asks for: the pin's `offset_net` with `budgeted`, #33805). A
-/// fit within its budget is the unbudgeted one, bit for bit.
+/// When a search with a coarser aim to fall back on ([`approximate_budgeted`]) gives up at its aim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GiveUp {
+    /// Past [`KNOTS_PER_FIRST_SPAN`] knots in a direction for each of the source's first spans
+    /// there, never under [`LEAST_KNOT_BUDGET`]: the pin's `offset_net` with `budgeted` (#33805).
+    AtKnots,
+    /// Past that budget, and only where the next net would pass [`MAX_CAPPED_POINTS`] or the
+    /// search's own cap: never where [`GiveUp::AtKnots`] does not.
+    AtCap,
+}
+
+/// The most control points a search under [`GiveUp::AtCap`] takes past the knot budget, whatever
+/// joints its source has: twice [`MAX_CONTROL_POINTS`]. A choice between two measurements, not
+/// derived: the offset wall of a pipe through sixteen circles needs 89,000 within half the default
+/// resolution and is kept; a net of 265,000 was fitted and the body on it then refused, the search
+/// for crossings between its faces at its ceiling (PF10044).
+pub const MAX_CAPPED_POINTS: usize = 2 * MAX_CONTROL_POINTS;
+
+/// [`approximate`] (`deferred`: [`approximate_deferred`]) for a caller with a coarser aim to fall
+/// back on: `None` where the search gives up as `give_up` says. A fit that is had is the plain
+/// search's, bit for bit.
 ///
 /// # Errors
 ///
@@ -726,17 +743,17 @@ pub fn approximate_deferred<const D: usize>(
 pub fn approximate_budgeted<const D: usize>(
     source: &impl SurfaceFn<D>,
     aim: &SurfaceAim,
-    deferred: bool,
+    (deferred, give_up): (bool, GiveUp),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Approximation<D>>, ApproximateError> {
-    let spans = Some(spans_of(source));
+    let give_up = Some((give_up, spans_of(source)));
     if deferred {
         search_budgeted(
             &mut Stated(source),
             aim,
             Limits::DEFAULT,
-            spans,
+            give_up,
             budget,
             stop,
         )
@@ -745,7 +762,7 @@ pub fn approximate_budgeted<const D: usize>(
             &mut Certified::new(source),
             aim,
             Limits::DEFAULT,
-            spans,
+            give_up,
             budget,
             stop,
         )
@@ -810,7 +827,7 @@ pub(crate) fn approximate_by_pieces(
     )
 }
 
-/// [`approximate_by_pieces`] with [`approximate_budgeted`]'s knot budget (a piece bound is a
+/// [`approximate_by_pieces`] that gives up as [`approximate_budgeted`] does (a piece bound is a
 /// [`SurfaceFn`]: its breaks are its spans').
 ///
 /// # Errors
@@ -819,6 +836,7 @@ pub(crate) fn approximate_by_pieces(
 pub(crate) fn approximate_by_pieces_budgeted(
     source: &impl PieceBound,
     aim: &SurfaceAim,
+    give_up: GiveUp,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Approximation<3>>, ApproximateError> {
@@ -826,7 +844,7 @@ pub(crate) fn approximate_by_pieces_budgeted(
         &mut by_pieces::ByPieces::new(source),
         aim,
         Limits::DEFAULT,
-        Some(spans_of(source)),
+        Some((give_up, spans_of(source))),
         budget,
         stop,
     )
@@ -1440,16 +1458,18 @@ pub const KNOTS_PER_FIRST_SPAN: usize = 8;
 /// `RELAX_AFTER_MIN` (#33805).
 pub const LEAST_KNOT_BUDGET: usize = 256;
 
-/// [`search`]; with `budgeted`, the source's spans each way, `None` where the knots it has
-/// inserted in a direction (past the first fit's breaks, the ends and joints) pass that
-/// direction's budget at the start of a round: [`KNOTS_PER_FIRST_SPAN`] for each span, never
-/// under [`LEAST_KNOT_BUDGET`], as the pin's `offset_net` with `budgeted` gives up (#33805). A
-/// fit within its budget is the unbudgeted one, bit for bit.
+/// [`search`]; with `budgeted`, when to give up and the source's spans each way: `None` where it
+/// does. [`GiveUp::AtKnots`] counts, at the start of a round, the knots inserted in a direction
+/// (past the first fit's breaks, the ends and joints) against [`KNOTS_PER_FIRST_SPAN`] for each
+/// span, never under [`LEAST_KNOT_BUDGET`], as the pin's `offset_net` with `budgeted` (#33805).
+/// [`GiveUp::AtCap`] goes on past that budget, to a net of [`MAX_CAPPED_POINTS`] and as long as
+/// every span past the aim can be halved within the cap. A search not given up halves only the
+/// worst spans where the next round would pass the cap, and ends with its last fit.
 fn search_budgeted<const D: usize>(
     source: &mut impl Measure<D>,
     aim: &SurfaceAim,
     limits: Limits,
-    budgeted: Option<[usize; 2]>,
+    budgeted: Option<(GiveUp, [usize; 2])>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Approximation<D>>, ApproximateError> {
@@ -1500,18 +1520,22 @@ fn search_budgeted<const D: usize>(
     let each_past = source.splits_each_past();
     // the knots each direction may take past its first breaks before a budgeted search gives
     // up at the aim (the pin's `allowed`)
-    let allowed = budgeted.map(|spans| {
+    let allowed = budgeted.map(|(_, spans)| {
         spans.map(|n| {
             n.saturating_mul(KNOTS_PER_FIRST_SPAN)
                 .max(LEAST_KNOT_BUDGET)
         })
     });
+    let to_cap = matches!(budgeted, Some((GiveUp::AtCap, _)));
     let (first_u, first_v) = (bu.len(), bv.len());
+    let past_knots = |bu: &[f64], bv: &[f64]| {
+        allowed.is_some_and(|[au, av]| {
+            bu.len().saturating_sub(first_u) > au || bv.len().saturating_sub(first_v) > av
+        })
+    };
     loop {
         stop.check()?;
-        if allowed.is_some_and(|[au, av]| {
-            bu.len().saturating_sub(first_u) > au || bv.len().saturating_sub(first_v) > av
-        }) {
+        if !to_cap && past_knots(&bu, &bv) {
             return Ok(None);
         }
         let ku = KnotVector::new(p, knots_of(&bu, p, &ju, &xu))?;
@@ -1645,6 +1669,7 @@ fn search_budgeted<const D: usize>(
         } else {
             limits.split * top
         };
+        let mut cut_moved = false;
         let (nbu, nbv) = loop {
             let (Some(nbu), Some(nbv)) = (halved(&ju, &bu, &ru, cut), halved(&jv, &bv, &rv, cut))
             else {
@@ -1653,19 +1678,25 @@ fn search_budgeted<const D: usize>(
             let points = |b: &[f64], p, joints: &[f64], kinks: &[f64]| {
                 knots_of(b, p, joints, kinks).len() - p - 1
             };
-            if within_cap(
-                points(&nbu, p, &ju, &xu),
-                points(&nbv, q, &jv, &xv),
-                nbu.len() - 1,
-                nbv.len() - 1,
-            ) {
+            let (pu, pv) = (points(&nbu, p, &ju, &xu), points(&nbv, q, &jv, &xv));
+            if within_cap(pu, pv, nbu.len() - 1, nbv.len() - 1) {
+                if to_cap
+                    && past_knots(&nbu, &nbv)
+                    && (cut_moved || pu.saturating_mul(pv) > MAX_CAPPED_POINTS)
+                {
+                    return Ok(None);
+                }
                 break (nbu, nbv);
             }
             let next = 0.5 * cut + 0.5 * top;
             if cut >= top {
+                if to_cap && past_knots(&bu, &bv) {
+                    return Ok(None);
+                }
                 return done(Ended::Cap, &mut measured, budget).map(Some);
             }
             cut = if next > cut { next.min(top) } else { top };
+            cut_moved = true;
         };
         if nbu.len() == bu.len() && nbv.len() == bv.len() {
             return Err(ApproximateError::Defect {
@@ -1768,13 +1799,6 @@ fn greville(k: &KnotVector) -> Option<Vec<f64>> {
         out.push(g);
     }
     Some(out)
-}
-
-/// The intersection of two enclosures of one value; the first where they miss (only NaN can
-/// make them).
-fn meet(a: Ivl, b: Ivl) -> Ivl {
-    let m = Ivl::new(a.lo.max(b.lo), a.hi.min(b.hi));
-    if m.lo <= m.hi { m } else { a }
 }
 
 // ---------------------------------------------------------------- certified
@@ -1995,7 +2019,7 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
                     else {
                         continue;
                     };
-                    *o = meet(*o, m + x * du + y * dv);
+                    *o = o.narrowed(m + x * du + y * dv);
                 }
                 out
             };
@@ -2046,7 +2070,7 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
                     ];
                     for o in others {
                         for (m, y) in m.iter_mut().zip(o) {
-                            *m = meet(*m, y);
+                            *m = m.narrowed(y);
                         }
                     }
                     m

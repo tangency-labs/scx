@@ -31,6 +31,7 @@ use scx_nurbs_surface::{NurbsSurface, coincide};
 use scx_surface::{Plane, Surface};
 
 use super::Overlap;
+use super::polygon::{clip, dedup, half};
 
 /// The overlap of two coincident planes' rectangles, `None` when they are apart by more
 /// than `tol` (module docs).
@@ -73,10 +74,10 @@ pub(super) fn on_both(
     be: &Extent2d,
     poly: &[Point2],
 ) -> Overlap {
-    let on_a: Vec<Point2> = dedup(poly.iter().map(|&p| clamp(p, ae)).collect());
+    let on_a: Vec<Point2> = dedup(poly.iter().map(|&p| ae.clamp_point(p)).collect());
     let on_b = on_a
         .iter()
-        .map(|&p| clamp(uv_on(b, a.point(p)), be))
+        .map(|&p| be.clamp_point(uv_on(b, a.point(p))))
         .collect();
     Overlap { on_a, on_b }
 }
@@ -99,26 +100,45 @@ fn carried(a: &Plane, b: &Plane, be: &Extent2d) -> Vec<Point2> {
     corners(be).iter().map(|&p| uv_on(a, b.point(p))).collect()
 }
 
+/// The most turns two patches of one net are met at, both ends counted: more is no face's box.
+const MOST_SHIFTS: i32 = 20;
+
+/// The most turns one patch may lie off the other: a shift by so many is exact to about 1e-13 of
+/// the period, so any two of them are told apart.
+const FARTHEST: f64 = 1024.0;
+
+/// The whole turns of `p` that may take the range `b` onto a part of the range `a`, one more than
+/// needed where a quotient is rounded; `None` where they are more than [`MOST_SHIFTS`] or any is
+/// farther than [`FARTHEST`].
+fn shifts(p: Option<f64>, a: [f64; 2], b: [f64; 2]) -> Option<Vec<f64>> {
+    let Some(p) = p else {
+        return Some(vec![0.0]);
+    };
+    let (first, last) = (((a[0] - b[1]) / p).floor(), ((a[1] - b[0]) / p).ceil());
+    // (written to accept: a NaN fails)
+    if !(p > 0.0 && first >= -FARTHEST && last <= FARTHEST && first <= last) {
+        return None;
+    }
+    // whole numbers within `FARTHEST`
+    let (first, last) = (first as i32, last as i32);
+    (last - first < MOST_SHIFTS).then(|| (first..=last).map(|k| f64::from(k) * p).collect())
+}
+
 /// The overlap of two patches of one NURBS net, over `ae` and `be` (row PF935): the rectangles
-/// both extents share, the same uv on both surfaces but for whole turns of a `period` (an
-/// extent no wider than its turn meets the other within one turn either way). `None` where no
-/// rectangle has width either way: patches that only touch, along a line of uv or at a corner,
-/// are left to the general method, as is an extent wider than its turn.
+/// both extents share, the same uv on both surfaces but for whole turns of a `period`. An extent
+/// wider than its turn, as the box of a face that runs round past the net's seam is, meets the
+/// other at every turn they share (row `PF5973`), told by [`shifts`] or `None`. `None` too where no
+/// rectangle has width either way:
+/// patches that only touch, along a line of uv or at a corner, are left to the general method.
 pub(super) fn one_net(
     ae: &Extent2d,
     be: &Extent2d,
     period: [Option<f64>; 2],
 ) -> Option<Vec<Overlap>> {
-    let turns = |p: Option<f64>, wa: f64, wb: f64| -> Option<Vec<f64>> {
-        match p {
-            None => Some(vec![0.0]),
-            Some(p) if wa <= p && wb <= p => Some(vec![-p, 0.0, p]),
-            Some(_) => None,
-        }
-    };
-    let (sa, sb) = (ae.size(), be.size());
+    let ([a0, a1], [b0, b1]) = ([ae.min(), ae.max()], [be.min(), be.max()]);
     let [pu, pv] = period;
-    let (us, vs) = (turns(pu, sa.x, sb.x)?, turns(pv, sa.y, sb.y)?);
+    let us = shifts(pu, [a0.x, a1.x], [b0.x, b1.x])?;
+    let vs = shifts(pv, [a0.y, a1.y], [b0.y, b1.y])?;
     let mut out = Vec::new();
     for &du in &us {
         for &dv in &vs {
@@ -137,7 +157,7 @@ pub(super) fn one_net(
                 continue;
             }
             let on_a = corners(&shared).to_vec();
-            let on_b = on_a.iter().map(|&p| clamp(p - shift, be)).collect();
+            let on_b = on_a.iter().map(|&p| be.clamp_point(p - shift)).collect();
             out.push(Overlap { on_a, on_b });
         }
     }
@@ -198,65 +218,16 @@ pub(super) fn region(
         .iter()
         .map(|p| {
             let (s, t) = map.apply(p.x, p.y);
-            clamp(Point2::new(s, t), be)
+            be.clamp_point(Point2::new(s, t))
         })
         .collect();
     Some(vec![Overlap { on_a, on_b }])
-}
-
-/// The convex polygon `poly` cut to the rectangle `e` grown by `slack`.
-fn clip(poly: &[Point2], e: &Extent2d, slack: f64) -> Vec<Point2> {
-    let (lo, hi) = (e.min(), e.max());
-    let mut poly = poly.to_vec();
-    for (on_y, bound, sign) in [
-        (false, lo.x - slack, -1.0),
-        (false, hi.x + slack, 1.0),
-        (true, lo.y - slack, -1.0),
-        (true, hi.y + slack, 1.0),
-    ] {
-        let side = |p: Point2| sign * (if on_y { p.y } else { p.x } - bound);
-        poly = half(&poly, side);
-        if poly.is_empty() {
-            break;
-        }
-    }
-    poly
 }
 
 /// A rectangle's corners in turn (counter-clockwise).
 fn corners(e: &Extent2d) -> [Point2; 4] {
     let (lo, hi) = (e.min(), e.max());
     [lo, Point2::new(hi.x, lo.y), hi, Point2::new(lo.x, hi.y)]
-}
-
-/// The convex polygon `poly` cut to `side(p) <= 0` (Sutherland and Hodgman's step).
-fn half(poly: &[Point2], side: impl Fn(Point2) -> f64) -> Vec<Point2> {
-    let mut out = Vec::with_capacity(poly.len() + 1);
-    for (&p, &q) in poly.iter().zip(poly.iter().cycle().skip(1)) {
-        let (fp, fq) = (side(p), side(q));
-        if fp <= 0.0 {
-            out.push(p);
-        }
-        if (fp < 0.0 && fq > 0.0) || (fp > 0.0 && fq < 0.0) {
-            let t = fp / (fp - fq);
-            out.push(p + (q - p) * t);
-        }
-    }
-    out
-}
-
-fn clamp(p: Point2, e: &Extent2d) -> Point2 {
-    let (lo, hi) = (e.min(), e.max());
-    Point2::new(p.x.clamp(lo.x, hi.x), p.y.clamp(lo.y, hi.y))
-}
-
-/// `poly` without a vertex equal to the one before it (round the turn).
-fn dedup(mut poly: Vec<Point2>) -> Vec<Point2> {
-    poly.dedup();
-    while poly.len() > 1 && poly.first() == poly.last() {
-        poly.pop();
-    }
-    poly
 }
 
 /// One coordinate of a coincidence of two surfaces of revolution: the second's value at

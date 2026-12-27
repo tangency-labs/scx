@@ -1176,7 +1176,9 @@ impl Mass {
     }
 
     /// [`Mass::placed`] for a reader of [`Mass::inertia`]: `None` as well where what is added
-    /// may move an entry of the tensor by over `accuracy` of its trace. A slender body's moments
+    /// may move an entry of the tensor by over `accuracy` of its trace, the volume and the first
+    /// moment being as far off as they state, which is an estimate
+    /// ([`Mass::rounding_estimated`]). A slender body's moments
     /// are far below its reach's square times its volume, so the volume's share does not settle
     /// it. The trace is the scale: nothing is said of a needle's least principal moment.
     #[must_use]
@@ -1227,6 +1229,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
     use super::*;
+    use scx_num::cert::Owed;
     use scx_num::units::Length;
     use scx_nurbs::{Approach, KnotVector};
     use scx_nurbs_surface::Net;
@@ -1533,6 +1536,7 @@ mod tests {
             area_first: Vec3::new(0.0, 0.0, 0.0),
             area_edges: 0.0,
             gaps_proved: true,
+            rounding_estimated: true,
             area_owed: None,
             error: MassErrors::default(),
             reach: 0.75_f64.sqrt(),
@@ -1605,6 +1609,24 @@ mod tests {
         let a = Affine::rotation(Point3::new(1.0, 0.0, 0.0), Vec3::Z, 0.7).unwrap();
         let m = own.placed(&exact(Motion::from(a)), RelAccuracy::new(1e-9).unwrap());
         assert_eq!(m.unwrap().area_edges.to_bits(), 0.25_f64.to_bits());
+    }
+
+    /// A copy's stated errors hold its source's, so what is estimated there is here (PF10375),
+    /// and an earlier debt stays beside it.
+    #[test]
+    fn a_move_keeps_that_the_rounding_is_estimated() {
+        for estimated in [false, true] {
+            let own = Mass {
+                rounding_estimated: estimated,
+                owed: Some(Owed::ScxRetry),
+                removed_owed: Some(Owed::LensBound),
+                ..cube()
+            };
+            let at = exact(Motion::from(Affine::translation(Vec3::new(3.0, 0.0, 0.0))));
+            let m = own.placed(&at, RelAccuracy::new(1e-9).unwrap()).unwrap();
+            assert_eq!(m.rounding_estimated, estimated);
+            assert_eq!((m.owed, m.removed_owed), (own.owed, own.removed_owed));
+        }
     }
 
     /// The inertia's bound holds the shift of the first moment squared: a volume that may be all

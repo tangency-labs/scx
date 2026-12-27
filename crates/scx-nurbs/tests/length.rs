@@ -16,7 +16,7 @@
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI};
 
 use scx_num::extent1d::Extent1d;
-use scx_nurbs::length::{LengthError, MAX_PIECES, Short};
+use scx_nurbs::length::{LengthBracket, LengthError, MAX_PIECES, Short};
 use scx_nurbs::{KnotVector, NurbsCurve};
 
 fn ext(a: f64, b: f64) -> Extent1d {
@@ -562,4 +562,137 @@ fn a_part_one_rounding_long_before_a_knot_is_measured() {
             assert!(got.upper <= 1e-9, "{got:?}");
         }
     }
+}
+
+/// A length asked up to a limit is the bracket's where it is within it and none where it is not; each
+/// piece is paid for before it is made, and what refuses to pay ends the search with its own error.
+#[test]
+fn a_length_up_to_a_limit_pays_for_each_piece_before_it_is_made() {
+    #[derive(Debug, PartialEq)]
+    enum Why {
+        Spent,
+        Length(LengthError),
+    }
+    impl From<LengthError> for Why {
+        fn from(e: LengthError) -> Self {
+            Self::Length(e)
+        }
+    }
+    let ask = |c: &NurbsCurve<3>, limit: f64, width: f64, allowed: u64| {
+        let mut used = 0;
+        let got: Result<Option<LengthBracket>, Why> =
+            c.length_up_to(c.domain(), limit, width, &mut |pieces| {
+                if used + pieces > allowed {
+                    return Err(Why::Spent);
+                }
+                used += pieces;
+                Ok(())
+            });
+        (got, used)
+    };
+    let arc = quarter(1.0, 0.0, 0.0);
+    let whole = arc.length_bracket(arc.domain(), 1e-9).unwrap();
+    let (got, used) = ask(&arc, 2.0, 1e-9, u64::MAX);
+    assert_eq!(got, Ok(Some(whole)));
+    assert_eq!(used, whole.pieces as u64);
+    assert!(used > 2);
+    assert_eq!(ask(&arc, 2.0, 1e-9, used).0, Ok(Some(whole)));
+    for allowed in [0, 1, used / 2, used - 1] {
+        assert_eq!(ask(&arc, 2.0, 1e-9, allowed), (Err(Why::Spent), allowed));
+    }
+    // proved longer: told by the first pieces, however narrow the bracket asked
+    assert_eq!(ask(&arc, 1.0, 0.0, 1), (Ok(None), 1));
+    let bad = ask(&arc, f64::NAN, 1e-9, u64::MAX).0;
+    assert!(matches!(bad, Err(Why::Length(LengthError::Width { .. }))));
+    // the spans are paid for all at once, before the first is made
+    let n = 1000_u32;
+    let at = |k: u32| f64::from(k) / f64::from(n);
+    let knots: Vec<_> = std::iter::once(0.0)
+        .chain((0..=n).map(at))
+        .chain([1.0])
+        .collect();
+    let points: Vec<_> = (0..=n).map(|k| [at(k), 0.0, 0.0]).collect();
+    let net = spline(&points, 1, &knots);
+    assert_eq!(ask(&net, 2.0, 1e-9, 999), (Err(Why::Spent), 0));
+    let (got, used) = ask(&net, 2.0, 1e-9, 1000);
+    assert!(
+        got.unwrap()
+            .is_some_and(|b| b.lower <= 1.0 && b.upper >= 1.0)
+    );
+    assert_eq!(used, 1000);
+}
+
+/// A stop set at any moment of the walk is answered by a stop: the walk asks in both passes over the
+/// spans, at least once in 64 of them, and once more before its answer, also where the first pieces
+/// are all there are. The flag is set at a chosen call, and seen by the next.
+#[test]
+fn a_stop_set_during_a_long_walk_ends_it() {
+    #[derive(Debug, PartialEq)]
+    enum Why {
+        Stopped,
+        Length(LengthError),
+    }
+    impl From<LengthError> for Why {
+        fn from(e: LengthError) -> Self {
+            Self::Length(e)
+        }
+    }
+    let net = |n: u32| {
+        let at = |k: u32| f64::from(k) / f64::from(n);
+        let knots: Vec<_> = std::iter::once(0.0)
+            .chain((0..=n).map(at))
+            .chain([1.0])
+            .collect();
+        let points: Vec<_> = (0..=n).map(|k| [1e-5 * at(k), 0.0, 0.0]).collect();
+        spline(&points, 1, &knots)
+    };
+    // the answer, the calls made and what each asked for, the flag set in call `set`
+    let ask = |c: &NurbsCurve<3>, set: usize| {
+        let (mut calls, mut flag) = (Vec::new(), false);
+        let got: Result<Option<LengthBracket>, Why> =
+            c.length_up_to(c.domain(), 2e-5, 2e-8, &mut |pieces| {
+                if flag {
+                    return Err(Why::Stopped);
+                }
+                flag = calls.len() == set;
+                calls.push(pieces);
+                Ok(())
+            });
+        (got, calls)
+    };
+    let c = net(1000);
+    let (got, calls) = ask(&c, usize::MAX);
+    assert!(got.unwrap().is_some());
+    // the reservation, a poll at every 64th span in each pass, and one before the answer
+    assert_eq!(calls.len(), 1 + 2 * 1000_usize.div_ceil(64) + 1);
+    assert_eq!((calls[0], calls[1..].iter().sum::<u64>()), (1000, 0));
+    for set in 0..calls.len() - 1 {
+        let (got, made) = ask(&c, set);
+        assert_eq!((got, made.len()), (Err(Why::Stopped), set + 1), "{set}");
+    }
+    // as many spans as there are pieces at most: no halving asks
+    let c = net(u32::try_from(MAX_PIECES).unwrap());
+    let (got, calls) = ask(&c, usize::MAX);
+    assert!(got.unwrap().is_some());
+    assert_eq!(calls.len(), 1 + 2 * MAX_PIECES.div_ceil(64) + 1);
+    let last = calls.len() - 2;
+    assert_eq!(ask(&c, last).0, Err(Why::Stopped));
+}
+
+/// A range outside the domain is refused as the bracket refuses it, one of no length too.
+#[test]
+fn a_length_up_to_a_limit_checks_its_range_as_the_bracket_does() {
+    let c = quarter(1.0, 0.0, 0.0);
+    for range in [ext(2.0, 2.0), ext(0.5, 1.5), ext(-1.0, -1.0), ext(0.5, 0.5)] {
+        let mut free = |_: u64| Ok::<_, LengthError>(());
+        assert_eq!(
+            c.length_up_to(range, 10.0, 1e-6, &mut free),
+            c.length_bracket(range, 1e-6).map(Some),
+            "{range:?}"
+        );
+    }
+    assert!(matches!(
+        c.length_up_to(ext(2.0, 2.0), 10.0, 1e-6, &mut |_| Ok::<_, LengthError>(())),
+        Err(LengthError::Range { .. })
+    ));
 }

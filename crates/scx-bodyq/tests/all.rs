@@ -17,6 +17,7 @@ mod contact_off_edges;
 mod contact_overlap;
 mod contact_pin;
 mod contact_tangent;
+mod contact_tube;
 mod continuity;
 mod convex_along;
 mod curvature;

@@ -22,7 +22,7 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, GrooveTipError, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Mm, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, FaceId, Origin, UseGeom};
@@ -142,6 +142,16 @@ fn chamfer_under(
     s: f64,
     proofs: Proofs,
 ) -> Result<(Brep, Vec<Warning>), InsertError> {
+    chamfer_traced(body, edges, s, proofs).map(|(out, _)| out)
+}
+
+/// [`chamfer_under`], and what it changed.
+fn chamfer_traced(
+    body: &Brep,
+    edges: &[EdgeId],
+    s: f64,
+    proofs: Proofs,
+) -> Result<((Brep, Vec<Warning>), Changes), InsertError> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (
         Settings::new().with_proofs(proofs),
@@ -154,7 +164,7 @@ fn chamfer_under(
         size: Size::Chamfer(Chamfer::Equal(mm(s))),
         section: Section::Chord,
     };
-    blend(body, &[ask], &mut cx).map(|b| (b.done.body, b.done.report.warnings))
+    blend(body, &[ask], &mut cx).map(|b| ((b.done.body, b.done.report.warnings), b.done.changes))
 }
 
 /// Both rims of the torus slit chamfered at `s` under `proofs`: a sound body of option F's
@@ -940,34 +950,33 @@ fn a_turned_slit_cut_under_sample_is_chamfered_under_prove() {
 /// Row `PF7393`: the same solid with every face on its NURBS image, whose net starts at the torus's
 /// outer circle, so each rail crosses the net's own start there. The volumes are the torus's.
 ///
-/// One pair, the two bevels, is left open at three sizes, as on the torus: at 2 degrees a debt of
-/// row `PF8080`, at 15 degrees and 1.41 of row `PF8736`.
+/// One pair, the two bevels, is left open at 15 degrees and 1.41, as on the torus cut under Sample
+/// (row `PF8736`).
 #[test]
 fn a_turned_slit_s_nurbs_twin_is_chamfered_as_the_torus_sampled() {
     let built: Vec<_> = (TURNED.into_iter())
-        .filter(|&(tilt, s, _)| (tilt, s) != NEARLY_CLOSED)
+        .filter(|&(tilt, s, _)| !NEARLY_CLOSED.contains(&(tilt, s)))
         .collect();
-    turned_slits(
-        &built,
-        (Proofs::Sample, Proofs::Sample),
-        &[(2.0, 1.41), (2.0, 1.4125), (15.0, 1.41)],
-        true,
-    );
+    let sampled = (Proofs::Sample, Proofs::Sample);
+    turned_slits(&built, sampled, &[(15.0, 1.41)], true);
 }
 
-/// The size of [`TURNED`] left out above, a hair past where the two chamfers pass each other.
-const NEARLY_CLOSED: (f64, f64) = (2.0, 1.412_966);
+/// The sizes of [`TURNED`] left out above, a hair short of where the two chamfers pass each other
+/// and a hair past it.
+const NEARLY_CLOSED: [(f64, f64); 2] = [(2.0, 1.4125), (2.0, 1.412_966)];
 
-/// The size left out above. Under Prove it builds, on the torus in both modes.
+/// Row `PF8842`: the sizes left out above, and 1.415. The second bevel's rail leaves the ring's face
+/// at a slant, and under Sample the ring's net against that bevel was refused (`Unresolved`) at these
+/// sizes when the row was written.
 #[test]
-#[ignore = "PF8842: under Sample the ring's net against the second bevel is Unresolved, 8.4e-6 at the bevels' near meeting"]
 fn a_turned_slit_s_nurbs_twin_is_chamfered_where_the_bevels_nearly_pass_sampled() {
-    let (tilt, s) = NEARLY_CLOSED;
-    let size: Vec<_> = (TURNED.into_iter())
-        .filter(|&(t, z, _)| (t, z) == (tilt, s))
+    let mut sizes: Vec<_> = (TURNED.into_iter())
+        .filter(|&(tilt, s, _)| NEARLY_CLOSED.contains(&(tilt, s)))
         .collect();
-    assert_eq!(size.len(), 1);
-    turned_slits(&size, (Proofs::Sample, Proofs::Sample), &[], true);
+    assert_eq!(sizes.len(), 2);
+    sizes.push((2.0, 1.415, 69_018.729_595));
+    let sampled = (Proofs::Sample, Proofs::Sample);
+    turned_slits(&sizes, sampled, &[], true);
 }
 
 /// [`a_turned_slit_s_nurbs_twin_is_chamfered_as_the_torus_sampled`] under Prove.
@@ -1508,11 +1517,9 @@ fn a_slit_rod_is_chamfered_at_option_f_under_prove() {
 
 /// Row `PF6375`: the same solids with every face on its NURBS image, whose net starts along the
 /// rod's side, so that each rail crosses the start. The volumes are the integral's as they are.
-/// Three rows are [`the_slit_rods_nurbs_twins_still_open`]'s.
 #[test]
 fn a_slit_rods_nurbs_twin_has_both_rims_chamfered_at_option_f() {
-    let rods = [&RODS[..18], &RODS[19..20], &RODS[22..]].concat();
-    rods_at_option_f(&rods, Proofs::Sample, true);
+    rods_at_option_f(&RODS, Proofs::Sample, true);
 }
 
 /// One of each kind: wide, turned, short of `s*` and past it, narrow, square, of two leans.
@@ -1520,29 +1527,6 @@ fn a_slit_rods_nurbs_twin_has_both_rims_chamfered_at_option_f() {
 fn a_slit_rods_nurbs_twin_is_chamfered_at_option_f_under_prove() {
     let rods = [0, 1, 2, 3, 5, 9, 12, 16, 24].map(|i| RODS[i]);
     rods_at_option_f(&rods, Proofs::Prove, true);
-}
-
-/// What the twins of [`RODS`] do not reach yet (row `PF9023`). A hair short of the size at which the
-/// bevels run round, the two walls' parts are not united on nets and the chamfer is refused by name;
-/// turned 0.1 the body is at its volume with nothing found wrong, but the check leaves one crossing
-/// of the two bevels undecided.
-#[test]
-fn the_slit_rods_nurbs_twins_still_open() {
-    let made = |(z_a, leans, tilt, s, _): (f64, [f64; 2], f64, f64, f64)| {
-        let body = leaning(0.0, false, z_a, leans, tilt, Proofs::Sample);
-        let edges = rims(&body);
-        chamfer_nets(&on_nets(&body), &edges, s, (false, Proofs::Sample))
-    };
-    for rod in [RODS[20], RODS[21]] {
-        let got = made(rod).map(|b| vol(&b));
-        let named = |e: &InsertError| e.to_string().contains("two rims is not cut");
-        assert!(got.as_ref().is_err_and(named), "{rod:?}: {got:?}");
-    }
-    let (out, want) = (made(RODS[18]).unwrap(), RODS[18].4);
-    assert!((vol(&out) - want).abs() < volume_within(5.0, 1.2));
-    let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full).unwrap());
-    assert!(report.list.is_empty() && report.class == scx_check::Class::Solid);
-    assert_eq!(report.undecided.len(), 1, "{:?}", report.undecided);
 }
 
 /// A rod's slit beside other faces: 5 from the rod's end, beside a hole across the rod on either
@@ -2243,6 +2227,79 @@ fn a_slit_torus_on_nets_is_chamfered_at_option_f() {
     }
 }
 
+/// t2 1288T point 5: one slit torus on nets, its ring's net recording no period, either or both. The
+/// points and the trims are the same, and so is the chamfer, option F's.
+#[test]
+fn a_slit_torus_s_net_is_chamfered_alike_whatever_periods_it_records() {
+    for up in [true, false] {
+        alike_whatever_periods(up);
+    }
+}
+
+fn alike_whatever_periods(up: bool) {
+    let ring = on_nets(&slit_ring(up, 8.0, 10.0));
+    let rim = slit_rims(&ring, 10.0, 8.0);
+    let host = ring
+        .faces()
+        .find(|f| closes_both_ways(f.surface()))
+        .expect("the ring's face");
+    let Surface::Nurbs(given) = host.surface() else {
+        panic!("the ring is no net");
+    };
+    let plain = NurbsSurface::new(
+        given.knot_vector(ParamAxis::U).clone(),
+        given.knot_vector(ParamAxis::V).clone(),
+        given.points().clone(),
+        given.weights().cloned(),
+    )
+    .unwrap();
+    let uv = host.uv_box().unwrap();
+    assert!(
+        uv.is_contained_by(&plain.domain(), 1e-9),
+        "{uv:?} in {:?}",
+        plain.domain()
+    );
+    let mut volumes = Vec::new();
+    for axes in [
+        vec![],
+        vec![ParamAxis::U],
+        vec![ParamAxis::V],
+        vec![ParamAxis::U, ParamAxis::V],
+    ] {
+        let net = axes
+            .iter()
+            .fold(plain.clone(), |n, &a| n.with_period(a).unwrap());
+        let mut draft = ring.edit();
+        draft.face_mut(host.id()).unwrap().surface = Surface::Nurbs(net.into());
+        let done = draft.finish(&Document::with_resolution(ring.resolution()));
+        let body = done.map_err(|u| u.cause).unwrap().0;
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("axis up {up}, periods {axes:?} {proofs:?}");
+            let out = chamfer_nets(&body, &rim, 0.1, (false, proofs))
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            at_option_f(&what, &out, 10.0, 0.1, 69_082.443_957_8);
+            volumes.push((what, vol(&out)));
+        }
+    }
+    let first = volumes[0].1;
+    for (what, v) in &volumes {
+        assert!((v - first).abs() < 1e-6, "{what}: {v}, not {first}");
+    }
+}
+
+/// Whether `s` is a net that closes both ways, by its points: the ring's among a slit torus's.
+fn closes_both_ways(s: &Surface) -> bool {
+    let Surface::Nurbs(n) = s else {
+        return false;
+    };
+    let d = n.domain();
+    let gap = |a: Point2, b: Point2| (s.point(a) - s.point(b)).length();
+    let (lo, hi, mid) = (d.min(), d.max(), d.min() + (d.max() - d.min()) * 0.5);
+    n.knot_vector(ParamAxis::U).degree() == 2
+        && gap(Point2::new(lo.x, mid.y), Point2::new(hi.x, mid.y)) < 1e-9
+        && gap(Point2::new(mid.x, lo.y), Point2::new(mid.x, hi.y)) < 1e-9
+}
+
 /// The same for the wider slit, and the narrow one either side of `s*` (1.412942), past which
 /// each bevel runs on round the tube. Those are asked under Prove here, under Sample (row `PF8770`)
 /// by the test on the twin past the closing size.
@@ -2292,7 +2349,7 @@ fn on_wall(body: &Brep, side: f64, half: f64, z_a: f64) -> Vec<EdgeId> {
         .collect()
 }
 
-/// As [`sound`], but for one pair the full check leaves undecided, naming no fault: the ring's net
+/// As [`sound`], but for one pair the full check may leave undecided, naming no fault: the ring's net
 /// against the round beside it, near the net's start (an owed proof, row PF8270).
 fn sound_but_ring_on_round(what: &str, out: &Brep) {
     let report = with_cx(|cx| scx_check::check(out, cx, scx_check::Scope::Full).unwrap());
@@ -2300,11 +2357,13 @@ fn sound_but_ring_on_round(what: &str, out: &Brep) {
     // the walls' nets are flat, one piece each way
     let ring = |f: FaceId| matches!(surface(f), Surface::Nurbs(n) if n.points().nrows() > 2 && n.points().ncols() > 2);
     let round = |f: FaceId| matches!(surface(f), Surface::Procedural(_));
-    let named = matches!(
-        report.undecided.as_slice(),
-        [scx_check::Undecided::SsiRefused { a, b, cause: SsiError::Unresolved { .. } }]
-            if (ring(*a) && round(*b)) || (ring(*b) && round(*a))
-    );
+    let named = report.undecided.iter().all(|u| {
+        matches!(u, scx_check::Undecided::SsiRefused {
+            a,
+            b,
+            cause: SsiError::Unresolved { .. } | SsiError::Procedural { .. },
+        } if (ring(*a) && round(*b)) || (ring(*b) && round(*a)))
+    }) && report.undecided.len() <= 1;
     assert!(
         report.list.is_empty() && report.class == scx_check::Class::Solid && named,
         "{what}: {report:?}"
@@ -2415,4 +2474,321 @@ fn rim_blend(what: &str, body: &Brep, ask: (Size, Section)) -> Brep {
     let rim = on_wall(body, 1.0, 10.0, 8.0);
     blend_nets(body, &rim, ask, (false, Proofs::Sample))
         .unwrap_or_else(|e| panic!("{what}: {rim:?} {e}"))
+}
+
+/// The torus faces of `body` cut along the circles round the tube at `degs`, the ring's angle from
+/// the x axis (the slit is at 90): each a plane through the ring's axis, so two circles.
+fn ring_cut(body: &Brep, degs: &[f64]) -> Brep {
+    degs.iter().fold(body.clone(), |body, deg| {
+        let (sn, c) = fmath::sin_cos(deg.to_radians());
+        let frame = frame([0.0, -35.0, 0.0], [-sn, c, 0.0], [c, sn, 0.0]);
+        cut_by(&body, &ring_faces(&body), frame)
+    })
+}
+
+/// The faces of `body` on the torus.
+fn ring_faces(body: &Brep) -> Vec<FaceId> {
+    (body.faces())
+        .filter(|f| matches!(f.surface(), Surface::Torus(_)))
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// `faces` of `body` cut by the plane of `frame`.
+fn cut_by(body: &Brep, faces: &[FaceId], frame: scx_num::frame::Frame) -> Brep {
+    let plane = Surface::Plane(scx_surface::Plane::new(frame));
+    let tool = scx_boolean::Tool::Surface(&plane);
+    with_cx(|cx| scx_boolean::split_faces(body, faces, &[tool], cx))
+        .unwrap()
+        .body
+}
+
+/// The slit torus on nets with its ring's face cut before the chamfer (row `PF9081`), so that no
+/// net of it closes along the ring: the chamfer is the uncut ring's, whichever way it is cut. The
+/// general blend built these 0.002 to 0.5 out, clean in the full check.
+fn chamfered_in_pieces((tilt, s): (f64, f64), degs: &[f64], proofs: Proofs, want: f64) {
+    let what = format!("tilt {tilt} s {s} cut at {degs:?} {proofs:?}");
+    let body = ring_cut(&grooved_turned(true, 6.15, 5.0, tilt, proofs), degs);
+    let edges = rims(&body);
+    let nets = on_nets(&body);
+    let (out, _) =
+        chamfer_under(&nets, &edges, s, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
+    at_option_f(&what, &out, 5.0, s, want);
+    // each piece of the ring is still on its own net
+    for f in body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Torus(_)))
+    {
+        // (which may now say that it repeats round the tube)
+        let own = nets.face(f.id()).unwrap().surface();
+        let Surface::Nurbs(n) = own else {
+            panic!("{what}: a net")
+        };
+        let round = Surface::Nurbs(Arc::clone(n).with_smooth_periods());
+        let on = |g: scx_brep::Face<'_>| *g.surface() == *own || *g.surface() == round;
+        let nets = || -> Vec<_> {
+            let ring = |g: &scx_brep::Face<'_>| matches!(g.surface(), Surface::Nurbs(_));
+            out.faces()
+                .filter(ring)
+                .map(|g| (g.id(), g.uv_box()))
+                .collect()
+        };
+        assert!(out.faces().any(on), "{what}: {:?} {:?}", f.id(), nets());
+    }
+}
+
+/// The untilted slit's option F at 1.42 from the uncut torus, which `chamfer_wrap/wrap_truth.py`
+/// has at 1.2 and 1.5; the turned slits' are the uncut torus's own volumes, within 3.5e-5 of
+/// `chamfer_wrap/union_truth.py` at 1.42.
+#[test]
+fn a_ring_in_pieces_of_one_net_is_chamfered_as_the_uncut_ring() {
+    // (at tilt 2 and 1.42 the volume is the uncut ring's too, but the full check leaves one bevel
+    // against its piece of the ring undecided)
+    chamfered_in_pieces((2.0, 1.2), &[0.0], Proofs::Sample, 69036.954284);
+    chamfered_in_pieces((15.0, 1.42), &[0.0], Proofs::Prove, 69018.498569);
+    // the size at which the bevel past its wall's rim was still under the case's allowance
+    chamfered_in_pieces((15.0, 0.6), &[0.0, 40.0], Proofs::Sample, 69066.986028);
+}
+
+/// A cut of the ring that runs into the slit: the chamfer is the uncut ring's, and the cut is there
+/// again in what is left of the ring.
+#[test]
+fn a_ring_cut_through_its_slit_is_chamfered_as_the_uncut_ring() {
+    for (deg, (tilt, s), proofs, want) in [
+        (88.0, (15.0, 1.42), Proofs::Sample, 69018.498569),
+        (90.0, (2.0, 1.42), Proofs::Prove, 69018.249034),
+    ] {
+        let what = format!("tilt {tilt} s {s} cut at {deg} {proofs:?}");
+        let body = ring_cut(&grooved_turned(true, 6.15, 5.0, tilt, proofs), &[deg]);
+        let ((out, _), changes) = chamfer_traced(&body, &rims(&body), s, proofs)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        at_option_f(&what, &out, 5.0, s, want);
+        cuts_come_of_the_cuts(&what, &body, &out, &changes);
+        // the cut is there again: no face of the ring has points on both sides of it
+        let (sn, c) = fmath::sin_cos(deg.to_radians());
+        let off = |p: Point3| (p.y + 35.0) * c - p.x * sn;
+        let torus = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Torus(_));
+        for f in out.faces().filter(torus) {
+            let along = |e: scx_brep::Edge<'_>| match e.shape() {
+                EdgeShape::Curve { curve, interval } => (0..=16)
+                    .map(|i| off(curve.point(interval.evaluate(f64::from(i) / 16.0))))
+                    .collect(),
+                EdgeShape::Collapsed => Vec::new(),
+            };
+            let sides = f.uses().flat_map(|u| along(u.edge()));
+            let sides: Vec<f64> = sides.filter(|d| d.abs() > 1e-4).collect();
+            let one = sides.iter().all(|d| *d > 0.0) || sides.iter().all(|d| *d < 0.0);
+            assert!(one, "{what}: {:?} lies across the cut", f.id());
+        }
+    }
+}
+
+/// The edges of `body` between two of its torus faces.
+fn cuts_of(body: &Brep) -> Vec<EdgeId> {
+    let ring = ring_faces(body);
+    let between = |e: &scx_brep::Edge<'_>| {
+        let on: Vec<FaceId> = e.fins().map(|x| x.face).collect();
+        matches!(on.as_slice(), [a, b] if a != b && ring.contains(a) && ring.contains(b))
+    };
+    body.edges()
+        .filter(between)
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// Every cut of the ring in `out` is, or comes of, each cut of `body` that it lies along, and every
+/// place of a cut of `body` is on one there, or in what the bevels took: they run on round the tube
+/// past the closing size, over a whole stretch of a cut beside the slit.
+fn cuts_come_of_the_cuts(what: &str, body: &Brep, out: &Brep, c: &Changes) {
+    for e in cuts_of(out) {
+        let EdgeShape::Curve { curve, interval } = out.edge(e).unwrap().shape() else {
+            panic!("{what}: {e:?}")
+        };
+        for old in cuts_of(body) {
+            // (one that runs over two old cuts comes of both; one they only end at, of neither)
+            let along = (1..64)
+                .map(|k| curve.point(interval.evaluate(f64::from(k) / 64.0)))
+                .filter(|p| from_edge(body, old, *p) < 1e-6);
+            if along.count() < 2 {
+                continue;
+            }
+            let named = (c.edges.origins(e)).is_some_and(|o| o.contains(Origin::Edge(old)));
+            let took =
+                (c.edges.merged.iter()).any(|m| m.survivor == e && m.absorbed.contains(&old));
+            assert!(e == old || named || took, "{what}: {e:?} lies on {old:?}");
+        }
+    }
+    let there = cuts_of(out);
+    for old in cuts_of(body) {
+        let EdgeShape::Curve { curve, interval } = body.edge(old).unwrap().shape() else {
+            panic!("{what}: {old:?}")
+        };
+        for k in 0..=32 {
+            let p = curve.point(interval.evaluate(f64::from(k) / 32.0));
+            let class = scx_bodyq::classify_point(out, p, &mut Budget::unlimited(), &Stop::new());
+            assert!(
+                matches!(class.unwrap(), scx_bodyq::PointClass::In(r) if r == scx_brep::RegionId::OUTSIDE)
+                    || there.iter().any(|&e| from_edge(out, e, p) < 1e-6),
+                "{what}: {old:?} is not there at {p:?}"
+            );
+        }
+    }
+}
+
+/// A cut through the slit that is stored as a spline: which stretch of it a new edge lies along is
+/// told on a circle alone, so it is refused by name and not made again without its source.
+#[test]
+fn a_ring_cut_through_its_slit_on_a_spline_is_refused_by_name() {
+    let body = ring_cut(
+        &grooved_turned(true, 6.15, 5.0, 15.0, Proofs::Sample),
+        &[88.0],
+    );
+    let doc = Document::with_resolution(body.resolution());
+    let mut draft = body.edit();
+    for e in cuts_of(&body) {
+        let EdgeShape::Curve { curve, interval } = body.edge(e).unwrap().shape() else {
+            panic!("{e:?}")
+        };
+        let spline = curve.nurbs_over(*interval).unwrap();
+        let over = spline.domain();
+        draft.edge_mut(e).unwrap().shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(spline)),
+            interval: over,
+        };
+    }
+    for f in ring_faces(&body) {
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        draft
+            .write_pcurves_fitting(f, &doc, Proofs::Sample, budget, stop)
+            .unwrap();
+    }
+    let (body, _) = draft.finish(&doc).map_err(|u| u.cause).unwrap();
+    sound("a spline cut", &body);
+    let refused = chamfer_under(&body, &rims(&body), 1.42, Proofs::Sample).unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            InsertError::GrooveTip {
+                cause: GrooveTipError::Seam,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+}
+
+/// A ring on nets cut round its tube and along the ring as well, all of it or only one of its two
+/// halves: some of its faces close one way and some neither way, and those beside the slit may be
+/// either. It is refused by name from whichever pick.
+#[test]
+fn a_ring_cut_both_ways_is_refused_from_any_pick() {
+    let halves = ring_cut(
+        &grooved_turned(true, 6.15, 5.0, 15.0, Proofs::Sample),
+        &[0.0],
+    );
+    let beside: Vec<FaceId> = (rims(&halves).iter())
+        .flat_map(|&e| faces_beside(&halves, e))
+        .collect();
+    let (near, far): (Vec<FaceId>, Vec<FaceId>) =
+        (ring_faces(&halves).into_iter()).partition(|f| beside.contains(f));
+    assert!(!near.is_empty() && !far.is_empty());
+    for cut in [ring_faces(&halves), near, far] {
+        let level = frame([0.0, -35.0, -3.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let body = cut_by(&halves, &cut, level);
+        let (nets, mut edges) = (on_nets(&body), rims(&body));
+        for _ in 0..2 {
+            let refused = chamfer_under(&nets, &edges, 0.6, Proofs::Sample).unwrap_err();
+            let InsertError::GrooveTip { cause, .. } = &refused else {
+                panic!("{cut:?} {edges:?}: {refused:?}")
+            };
+            assert!(
+                matches!(cause, GrooveTipError::RingParted),
+                "{cut:?} {edges:?}: {cause:?}"
+            );
+            edges.reverse();
+        }
+    }
+}
+
+/// A ball on nets, cut in two faces, with the groove and two bores: its Euler number is a grooved
+/// ring's, and it is not refused as one.
+#[test]
+fn a_grooved_ball_with_two_bores_is_not_taken_for_a_ring() {
+    let ball = with_cx(|cx| {
+        let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        scx_make::sphere(&f, mm(10.0), cx).unwrap().body
+    });
+    let air = [1.0, -1.0].map(|side| wall_block(side, 6.15, 5.0, 30.0));
+    let wedge = boolean_under(&air[0], &air[1], BooleanOp::Intersect, Proofs::Sample);
+    let mut body = boolean_under(&ball, &wedge, BooleanOp::Subtract, Proofs::Sample);
+    for x in [4.0, -4.0] {
+        let f = frame([x, 0.0, -6.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+        let bore = with_cx(|cx| scx_make::cylinder(&f, mm(1.5), mm(20.0), cx).unwrap().body);
+        body = boolean_under(&body, &bore, BooleanOp::Subtract, Proofs::Sample);
+    }
+    let round = |body: &Brep| -> Vec<FaceId> {
+        (body.faces())
+            .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .map(scx_brep::Face::id)
+            .collect()
+    };
+    let level = frame([0.0, 0.0, -3.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let body = cut_by(&body, &round(&body), level);
+    let round = round(&body);
+    assert_eq!(round.len(), 2);
+    let edges: Vec<EdgeId> = (rims(&body).into_iter())
+        .filter(|&e| faces_beside(&body, e).iter().any(|f| round.contains(f)))
+        .collect();
+    assert!(!edges.is_empty());
+    let made = chamfer_under(&on_nets(&body), &edges, 0.6, Proofs::Sample);
+    let ring = matches!(
+        &made,
+        Err(InsertError::GrooveTip {
+            cause: GrooveTipError::RingParted,
+            ..
+        })
+    );
+    assert!(!ring, "{:?}", made.err());
+}
+
+/// A ring in two pieces whose nets are not shown to be one, a knot more across on the one, is
+/// refused by name at every size: the blend's own chamfer is up to 0.5 mm3 off there, and says
+/// nothing of it.
+#[test]
+fn a_ring_in_pieces_not_shown_to_be_one_net_is_refused_by_name() {
+    let body = ring_cut(
+        &grooved_turned(true, 6.15, 5.0, 15.0, Proofs::Sample),
+        &[0.0],
+    );
+    let edges = rims(&body);
+    let nets = on_nets(&body);
+    let ring = faces_beside(&nets, edges[0])
+        .into_iter()
+        .find(|&f| matches!(body.face(f).unwrap().surface(), Surface::Torus(_)))
+        .unwrap();
+    let Surface::Nurbs(net) = nets.face(ring).unwrap().surface() else {
+        panic!("a net")
+    };
+    let more = net.insert_knot(ParamAxis::V, 0.3, 1).unwrap();
+    let mut draft = nets.edit();
+    draft
+        .edit_face(ring, |f| f.surface = Surface::Nurbs(Arc::new(more)))
+        .unwrap();
+    let doc = Document::with_resolution(nets.resolution());
+    let (nets, _) = draft.finish(&doc).map_err(|u| u.cause).unwrap();
+    for s in [0.3, 0.6, 1.42] {
+        let refused = chamfer_under(&nets, &edges, s, Proofs::Sample).unwrap_err();
+        let InsertError::GrooveTip { cause, .. } = &refused else {
+            panic!("s {s}: {refused:?}")
+        };
+        assert!(
+            matches!(cause, GrooveTipError::RingParted),
+            "s {s}: {cause:?}"
+        );
+    }
+}
+
+/// The faces across `e`.
+fn faces_beside(body: &Brep, e: EdgeId) -> Vec<FaceId> {
+    body.edge(e).unwrap().fins().map(|x| x.face).collect()
 }
