@@ -172,6 +172,7 @@ mod mirrored;
 mod nodal;
 mod oblique;
 mod overlap;
+mod polygon;
 mod quadric;
 mod sampled;
 mod screw;

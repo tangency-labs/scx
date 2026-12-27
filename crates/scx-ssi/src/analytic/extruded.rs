@@ -66,6 +66,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Extrusion, Generator, Plane, Surface};
 
+use super::polygon::{clip, dedup};
 use super::section::Order;
 use super::{Contact, Intersection, IntersectionCurve, Overlap};
 
@@ -114,7 +115,7 @@ pub(super) fn in_plane(
     // The plane uv of `G(u)` (the surface at `v = 0`, `E` added per `v` below).
     let base = |u: f64| uv(s.point(Point2::new(u, 0.0)));
     let cuts = joints(&e.generator(), u0, u1);
-    let to_uv = |u: f64, v: f64| clamp(Point2::new(u, v), se);
+    let to_uv = |u: f64, v: f64| se.clamp_point(Point2::new(u, v));
     let out = region(&base, &cuts, [u0, u1], (ev, [v0, v1]), &to_uv, pe, tol)?;
     Some(if out.is_empty() {
         Intersection::Empty
@@ -179,7 +180,7 @@ fn region(
             if !keep {
                 continue;
             }
-            let on_b: Vec<Point2> = dedup(clipped.iter().map(|&q| clamp(q, pe)).collect());
+            let on_b: Vec<Point2> = dedup(clipped.iter().map(|&q| pe.clamp_point(q)).collect());
             let on_a = on_b
                 .iter()
                 .map(|&q| {
@@ -868,41 +869,6 @@ fn pieces(
     Some(out)
 }
 
-/// The convex polygon `poly` cut to the rectangle `e` grown by `slack`.
-fn clip(poly: &[Point2], e: &Extent2d, slack: f64) -> Vec<Point2> {
-    let (lo, hi) = (e.min(), e.max());
-    let mut poly = poly.to_vec();
-    for (on_y, bound, sign) in [
-        (false, lo.x - slack, -1.0),
-        (false, hi.x + slack, 1.0),
-        (true, lo.y - slack, -1.0),
-        (true, hi.y + slack, 1.0),
-    ] {
-        let side = |p: Point2| sign * (if on_y { p.y } else { p.x } - bound);
-        poly = half(&poly, side);
-        if poly.is_empty() {
-            break;
-        }
-    }
-    poly
-}
-
-/// The convex polygon `poly` cut to `side(p) <= 0`.
-fn half(poly: &[Point2], side: impl Fn(Point2) -> f64) -> Vec<Point2> {
-    let mut out = Vec::with_capacity(poly.len() + 1);
-    for (&p, &q) in poly.iter().zip(poly.iter().cycle().skip(1)) {
-        let (fp, fq) = (side(p), side(q));
-        if fp <= 0.0 {
-            out.push(p);
-        }
-        if (fp < 0.0 && fq > 0.0) || (fp > 0.0 && fq < 0.0) {
-            let t = fp / (fp - fq);
-            out.push(p + (q - p) * t);
-        }
-    }
-    out
-}
-
 /// The signed area of a polygon (shoelace).
 fn polygon_area(poly: &[Point2]) -> f64 {
     0.5 * poly
@@ -910,20 +876,6 @@ fn polygon_area(poly: &[Point2]) -> f64 {
         .zip(poly.iter().cycle().skip(1))
         .map(|(p, q)| p.x * q.y - p.y * q.x)
         .sum::<f64>()
-}
-
-fn clamp(p: Point2, e: &Extent2d) -> Point2 {
-    let (lo, hi) = (e.min(), e.max());
-    Point2::new(p.x.clamp(lo.x, hi.x), p.y.clamp(lo.y, hi.y))
-}
-
-/// `poly` without a vertex equal to the one before it (round the turn).
-fn dedup(mut poly: Vec<Point2>) -> Vec<Point2> {
-    poly.dedup();
-    while poly.len() > 1 && poly.first() == poly.last() {
-        poly.pop();
-    }
-    poly
 }
 
 pub(super) mod near;

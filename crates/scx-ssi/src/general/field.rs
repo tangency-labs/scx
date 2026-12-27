@@ -2244,7 +2244,7 @@ impl FieldRules<'_> {
                         let clipped = clip_rect(&moved(du, dv), &grown);
                         if clipped.len() >= 3 {
                             let flat: Vec<Point2> =
-                                clipped.iter().map(|q| clamp_to(*q, fe)).collect();
+                                clipped.iter().map(|q| fe.clamp_point(*q)).collect();
                             out.push(piece(&flat, du, dv));
                         }
                     }
@@ -2691,7 +2691,7 @@ impl Out<'_> {
             return Ok(None);
         }
         let inside = self.fe.contains_point(at, 0.0);
-        Ok((inside || !near(clamp_to(at, self.fe), self.bar)).then_some((at, inside)))
+        Ok((inside || !near(self.fe.clamp_point(at), self.bar)).then_some((at, inside)))
     }
 
     fn place(
@@ -2786,7 +2786,7 @@ impl Out<'_> {
             }
         } && !past_apex(self.fs, p, self.bar);
         let foot = inv.into_foot();
-        let q = clamp_to(foot.at, self.fe);
+        let q = self.fe.clamp_point(foot.at);
         let node = self
             .nodes
             .iter()
@@ -3184,13 +3184,6 @@ fn past_end(fs: &Surface, p: Point3, q: Point2, foot: Point3) -> u8 {
         }
     }
     past
-}
-
-fn clamp_to(q: Point2, e: &Extent2d) -> Point2 {
-    Point2::new(
-        q.x.clamp(e.x_min(), e.x_max()),
-        q.y.clamp(e.y_min(), e.y_max()),
-    )
 }
 
 /// The sides of `fe` that `q` lies on, as bits: `u` low, `u` high, `v` low, `v` high.
@@ -4418,7 +4411,7 @@ fn seam_cut(
             let v = pole_v(&pole, q.y, pv, out.fe).unwrap_or_else(|| {
                 pv.map_or(pole.v, |p| pole.v + p * ((q.y - pole.v) / p).round())
             });
-            clamp_to(Point2::new(q.x, v), out.fe)
+            out.fe.clamp_point(Point2::new(q.x, v))
         };
         let (qa, qb) = (foot(a.q), foot(b.q));
         let off = foot_off(out.fs, qa, p).max(foot_off(out.fs, qb, p));
@@ -4481,7 +4474,7 @@ fn seam_cut(
     let end = Placed {
         uv,
         p,
-        q: clamp_to(q, fe),
+        q: fe.clamp_point(q),
         inside: true,
         past: 0,
         err,
@@ -4489,7 +4482,7 @@ fn seam_cut(
         apart: a.apart_at(p).max(b.apart_at(p)),
     };
     let start = Placed {
-        q: clamp_to(q_after, fe),
+        q: fe.clamp_point(q_after),
         ..end
     };
     Ok((end, start, NodeKind::Seam))

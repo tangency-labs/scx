@@ -31,6 +31,7 @@ use scx_nurbs_surface::{NurbsSurface, coincide};
 use scx_surface::{Plane, Surface};
 
 use super::Overlap;
+use super::polygon::{clip, dedup, half};
 
 /// The overlap of two coincident planes' rectangles, `None` when they are apart by more
 /// than `tol` (module docs).
@@ -73,10 +74,10 @@ pub(super) fn on_both(
     be: &Extent2d,
     poly: &[Point2],
 ) -> Overlap {
-    let on_a: Vec<Point2> = dedup(poly.iter().map(|&p| clamp(p, ae)).collect());
+    let on_a: Vec<Point2> = dedup(poly.iter().map(|&p| ae.clamp_point(p)).collect());
     let on_b = on_a
         .iter()
-        .map(|&p| clamp(uv_on(b, a.point(p)), be))
+        .map(|&p| be.clamp_point(uv_on(b, a.point(p))))
         .collect();
     Overlap { on_a, on_b }
 }
@@ -137,7 +138,7 @@ pub(super) fn one_net(
                 continue;
             }
             let on_a = corners(&shared).to_vec();
-            let on_b = on_a.iter().map(|&p| clamp(p - shift, be)).collect();
+            let on_b = on_a.iter().map(|&p| be.clamp_point(p - shift)).collect();
             out.push(Overlap { on_a, on_b });
         }
     }
@@ -198,65 +199,16 @@ pub(super) fn region(
         .iter()
         .map(|p| {
             let (s, t) = map.apply(p.x, p.y);
-            clamp(Point2::new(s, t), be)
+            be.clamp_point(Point2::new(s, t))
         })
         .collect();
     Some(vec![Overlap { on_a, on_b }])
-}
-
-/// The convex polygon `poly` cut to the rectangle `e` grown by `slack`.
-fn clip(poly: &[Point2], e: &Extent2d, slack: f64) -> Vec<Point2> {
-    let (lo, hi) = (e.min(), e.max());
-    let mut poly = poly.to_vec();
-    for (on_y, bound, sign) in [
-        (false, lo.x - slack, -1.0),
-        (false, hi.x + slack, 1.0),
-        (true, lo.y - slack, -1.0),
-        (true, hi.y + slack, 1.0),
-    ] {
-        let side = |p: Point2| sign * (if on_y { p.y } else { p.x } - bound);
-        poly = half(&poly, side);
-        if poly.is_empty() {
-            break;
-        }
-    }
-    poly
 }
 
 /// A rectangle's corners in turn (counter-clockwise).
 fn corners(e: &Extent2d) -> [Point2; 4] {
     let (lo, hi) = (e.min(), e.max());
     [lo, Point2::new(hi.x, lo.y), hi, Point2::new(lo.x, hi.y)]
-}
-
-/// The convex polygon `poly` cut to `side(p) <= 0` (Sutherland and Hodgman's step).
-fn half(poly: &[Point2], side: impl Fn(Point2) -> f64) -> Vec<Point2> {
-    let mut out = Vec::with_capacity(poly.len() + 1);
-    for (&p, &q) in poly.iter().zip(poly.iter().cycle().skip(1)) {
-        let (fp, fq) = (side(p), side(q));
-        if fp <= 0.0 {
-            out.push(p);
-        }
-        if (fp < 0.0 && fq > 0.0) || (fp > 0.0 && fq < 0.0) {
-            let t = fp / (fp - fq);
-            out.push(p + (q - p) * t);
-        }
-    }
-    out
-}
-
-fn clamp(p: Point2, e: &Extent2d) -> Point2 {
-    let (lo, hi) = (e.min(), e.max());
-    Point2::new(p.x.clamp(lo.x, hi.x), p.y.clamp(lo.y, hi.y))
-}
-
-/// `poly` without a vertex equal to the one before it (round the turn).
-fn dedup(mut poly: Vec<Point2>) -> Vec<Point2> {
-    poly.dedup();
-    while poly.len() > 1 && poly.first() == poly.last() {
-        poly.pop();
-    }
-    poly
 }
 
 /// One coordinate of a coincidence of two surfaces of revolution: the second's value at
