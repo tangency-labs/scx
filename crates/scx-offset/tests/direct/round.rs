@@ -464,25 +464,38 @@ fn a_ball_with_a_chamfered_mouth_moves_whichever_way_its_seams_lie() {
     });
 }
 
-/// The box over the groove reaches the removed round. The groove itself
-/// stays behind the plane through the rails, including when tilted.
+/// At x = 0.7 the groove stays behind the rails even where its box
+/// reaches past. At 0.95 it interrupts one rail: the outer rim must
+/// close again, with its seam, when the round is removed.
 #[test]
-fn heal_a_straight_round_beside_a_ring_groove() {
+fn heal_a_straight_round_beside_or_across_a_recess() {
     let d = Document::default();
     let mut plain = PlainCx::new();
     let cx = &mut plain.cx(&d);
     let block = scx_make::block(&frame(-10., -11., -10.25), [mm(20.), mm(22.), mm(20.5)], cx)
         .unwrap()
         .body;
-    for angle in [0.0_f64, 0.02] {
-        let (s, c) = scx_num::fmath::sin_cos(angle);
-        let at = Frame::new(
-            Point3::new(0.7, 0., 9.),
-            Vec3::new(-s, 0., c),
-            Vec3::new(c, 0., s),
-        )
-        .unwrap();
-        let ring = scx_make::torus(&at, mm(7.), mm(2.), cx).unwrap().body;
+    for (x, angle, ball) in [
+        (0.7, 0., false),
+        (0.7, 0.02, false),
+        (0.95, 0., false),
+        (0.95, 0.02, false),
+        (0.95, 0., true),
+    ] {
+        let ring = if ball {
+            scx_make::sphere(&frame(x + 7., 0., 9.), mm(2.), cx)
+                .unwrap()
+                .body
+        } else {
+            let (s, c) = scx_num::fmath::sin_cos(angle);
+            let at = Frame::new(
+                Point3::new(x, 0., 9.),
+                Vec3::new(-s, 0., c),
+                Vec3::new(c, 0., s),
+            )
+            .unwrap();
+            scx_make::torus(&at, mm(7.), mm(2.), cx).unwrap().body
+        };
         let stock = scx_boolean::boolean(&block, &ring, scx_boolean::BooleanOp::Subtract, cx)
             .unwrap()
             .body;
@@ -501,14 +514,23 @@ fn heal_a_straight_round_beside_a_ring_groove() {
         let rounded = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
         let groove = rounded
             .faces()
-            .find(|f| matches!(f.surface(), Surface::Torus(_)))
+            .find(|f| matches!(f.surface(), Surface::Torus(_) | Surface::Sphere(_)))
             .unwrap()
             .id();
         let pick = wall(&rounded);
-        let healed = direct::delete_faces(&rounded, &[pick], cx).unwrap();
-        assert_eq!(healed.changes.faces.kept(groove), vec![groove]);
-        assert!(healed.changes.faces.kept(pick).is_empty());
-        assert_eq!(healed.body.faces().len(), stock.faces().len());
-        assert!((valid(&healed.body, cx) - valid(&stock, cx)).abs() < 1e-6);
+        let reference = valid(&stock, cx);
+        for turn in [0., 0.41] {
+            let mut draft = rounded.edit();
+            let map = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), turn).unwrap();
+            draft.transform(&map, &d).unwrap();
+            let placed = draft.finish(&d).unwrap().0;
+            let healed = direct::delete_faces(&placed, &[pick], cx).unwrap();
+            assert_eq!(healed.changes.faces.kept(groove), vec![groove]);
+            assert!(healed.changes.faces.kept(pick).is_empty());
+            assert_eq!(healed.body.faces().len(), stock.faces().len());
+            assert_eq!(healed.body.edges().len(), stock.edges().len());
+            assert_eq!(healed.body.vertices().len(), stock.vertices().len());
+            assert!((valid(&healed.body, cx) - reference).abs() < 1e-6);
+        }
     }
 }

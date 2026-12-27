@@ -142,6 +142,7 @@ mod frustum;
 mod held;
 mod lens;
 mod mouths;
+mod notch;
 mod pierced;
 mod prism;
 mod rebuild;
@@ -7029,6 +7030,11 @@ fn collapse(
             count: k,
         }
         .into());
+    }
+    if k == 6
+        && let Some(patch) = notch::close(work, faces, &runs, given, plan)?
+    {
+        return Ok(patch);
     }
     // A stack of faces each met twice round the cycle, between two caps (a shaft's flat
     // whose wall is split across it, PF3200): read from the faces alone ([`stack_at`]). Its
