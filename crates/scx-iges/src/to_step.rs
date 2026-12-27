@@ -37,6 +37,7 @@ use std::sync::Arc;
 
 use scx_brep::op::Cx;
 use scx_num::fmath;
+use scx_num::union_find;
 use scx_p21::exchange::{Exchange, FileDescription, FileName, Header, Instance, Param, Record};
 use scx_p21::part42::geom::{
     Axis1, BSplineCurve, BSplineSurface, Curve, CurveForm, KnotSpec, Logical, Placement, Surface,
@@ -1731,19 +1732,6 @@ fn boundary_141(t: &mut Tr<'_>, seq: i64, xf: &Xf) -> R<Vec<Seg>> {
 /// vertex goes where most of the piece ends meeting there agree, and a piece that misses it is
 /// made to end there ([`Tr::closed`]).
 fn sew(t: &mut Tr<'_>, sw: &mut Sewer, faces: Vec<Draft>) -> Vec<FaceB> {
-    fn root(same: &mut [usize], mut i: usize) -> usize {
-        while let Some(&p) = same.get(i) {
-            if p == i {
-                break;
-            }
-            let up = same.get(p).copied().unwrap_or(p);
-            if let Some(slot) = same.get_mut(i) {
-                *slot = up;
-            }
-            i = p;
-        }
-        i
-    }
     let ends: Vec<Vec<Vec<[usize; 2]>>> = faces
         .iter()
         .map(|f| {
@@ -1767,10 +1755,7 @@ fn sew(t: &mut Tr<'_>, sw: &mut Sewer, faces: Vec<Draft>) -> Vec<FaceB> {
                 {
                     continue;
                 }
-                let (a, b) = (root(&mut same, e[1]), root(&mut same, next_ends[0]));
-                if let Some(slot) = same.get_mut(a.max(b)) {
-                    *slot = a.min(b);
-                }
+                union_find::join(&mut same, e[1], next_ends[0]);
             }
         }
     }
@@ -1779,8 +1764,12 @@ fn sew(t: &mut Tr<'_>, sw: &mut Sewer, faces: Vec<Draft>) -> Vec<FaceB> {
     for (f, fe) in faces.iter().zip(&ends) {
         for (l, le) in f.loops.iter().zip(fe) {
             for (s, [a, b]) in l.iter().zip(le) {
-                at.entry(root(&mut same, *a)).or_default().push(s.a);
-                at.entry(root(&mut same, *b)).or_default().push(s.b);
+                at.entry(union_find::root(&mut same, *a))
+                    .or_default()
+                    .push(s.a);
+                at.entry(union_find::root(&mut same, *b))
+                    .or_default()
+                    .push(s.b);
             }
         }
     }
@@ -1812,7 +1801,10 @@ fn sew(t: &mut Tr<'_>, sw: &mut Sewer, faces: Vec<Draft>) -> Vec<FaceB> {
                     l.iter()
                         .zip(e)
                         .map(|(s, [a, b])| {
-                            let (a, b) = (root(&mut same, a), root(&mut same, b));
+                            let (a, b) = (
+                                union_find::root(&mut same, a),
+                                union_find::root(&mut same, b),
+                            );
                             let pa = sw.verts.get(a).copied().unwrap_or(s.a);
                             let pb = sw.verts.get(b).copied().unwrap_or(s.b);
                             let s = t.closed(s, pa, pb);
@@ -1834,23 +1826,22 @@ fn sew(t: &mut Tr<'_>, sw: &mut Sewer, faces: Vec<Draft>) -> Vec<FaceB> {
 /// The faces in groups that share edges, in file order.
 fn connected(faces: Vec<FaceB>) -> Vec<Vec<FaceB>> {
     let mut parent: Vec<usize> = (0..faces.len()).collect();
-    let root = |parent: &[usize], mut i: usize| {
-        while let Some(&p) = parent.get(i).filter(|p| **p != i) {
-            i = p;
-        }
-        i
-    };
     let mut first: BTreeMap<usize, usize> = BTreeMap::new();
     for (fi, f) in faces.iter().enumerate() {
         for &(e, _) in f.loops.iter().flatten() {
             let other = *first.entry(e).or_insert(fi);
-            let (a, b) = (root(&parent, fi), root(&parent, other));
+            let (a, b) = (
+                union_find::root(&mut parent, fi),
+                union_find::root(&mut parent, other),
+            );
             if let Some(x) = parent.get_mut(a) {
                 *x = b;
             }
         }
     }
-    let roots: Vec<usize> = (0..faces.len()).map(|i| root(&parent, i)).collect();
+    let roots: Vec<usize> = (0..faces.len())
+        .map(|i| union_find::root(&mut parent, i))
+        .collect();
     let mut slot: BTreeMap<usize, usize> = BTreeMap::new();
     let mut out: Vec<Vec<FaceB>> = Vec::new();
     for (f, r) in faces.into_iter().zip(roots) {

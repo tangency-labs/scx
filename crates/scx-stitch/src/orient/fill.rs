@@ -49,13 +49,13 @@ use scx_mass::{Sign, solid_sign};
 use scx_num::budget::Budget;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
+use scx_num::union_find;
 
 use super::loose::Loose;
 use super::skin::Skins;
 use super::{Plan, Unit, finish_defect, lost, not_solid, past, unit_alone};
 use crate::error::{NestingPending, SolidFault, StitchError, StitchUnsupported, too_large};
 use crate::report::Left;
-use crate::single::find;
 use crate::stitch::Build;
 
 /// What the pass gives.
@@ -118,13 +118,6 @@ const fn slot((f, side): Side) -> usize {
     f.index() * 2 + side as usize
 }
 
-fn join(parent: &mut [usize], a: usize, b: usize) {
-    let (a, b) = (find(parent, a), find(parent, b));
-    if let Some(up) = parent.get_mut(a.max(b)) {
-        *up = a.min(b);
-    }
-}
-
 /// Each face side's class: sides that meet across a sector of an edge are one.
 fn sectors(d: &Draft) -> Vec<usize> {
     let slots = d.faces().map(|f| f.id().index() + 1).max().unwrap_or(0) * 2;
@@ -136,7 +129,7 @@ fn sectors(d: &Draft) -> Vec<usize> {
         }
         let fins: Vec<Fin> = e.fins().collect();
         for (fin, next) in fins.iter().zip(fins.iter().cycle().skip(1)) {
-            join(
+            union_find::join(
                 &mut parent,
                 slot((fin.face, after(fin.sense))),
                 slot((next.face, after(next.sense).other())),
@@ -154,7 +147,7 @@ fn connected(d: &Draft) -> Vec<usize> {
         let mut fins = e.fins();
         let Some(first) = fins.next() else { continue };
         for fin in fins {
-            join(&mut parent, first.face.index(), fin.face.index());
+            union_find::join(&mut parent, first.face.index(), fin.face.index());
         }
     }
     parent
@@ -237,7 +230,7 @@ impl Build<'_> {
         let mut set = connected(d);
         let mut sets: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
         for f in d.faces() {
-            sets.entry(find(&mut set, f.id().index()))
+            sets.entry(union_find::root(&mut set, f.id().index()))
                 .or_default()
                 .push(f.id());
         }
@@ -261,7 +254,7 @@ impl Build<'_> {
                 for side in FaceSide::BOTH {
                     if region_of(d, (f, side))? == RegionId::OUTSIDE {
                         classes
-                            .entry(find(class, slot((f, side))))
+                            .entry(union_find::root(class, slot((f, side))))
                             .or_default()
                             .push((f, side));
                     }
@@ -394,7 +387,7 @@ impl Build<'_> {
         let mut sets: BTreeMap<usize, Unit> = BTreeMap::new();
         for f in d.faces() {
             let f = f.id();
-            sets.entry(find(&mut set, f.index()))
+            sets.entry(union_find::root(&mut set, f.index()))
                 .or_insert_with(|| Unit {
                     shell: ShellId::from_raw(0),
                     faces: Vec::new(),
@@ -411,7 +404,7 @@ impl Build<'_> {
         let (roots, mut units): (Vec<usize>, Vec<Unit>) = sets.into_iter().unzip();
         let mut own = Vec::with_capacity(closed.len());
         for s in closed {
-            own.push(find(&mut set, s.set.index()));
+            own.push(union_find::root(&mut set, s.set.index()));
             units.push(s.unit);
         }
         let skins = units

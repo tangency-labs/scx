@@ -63,6 +63,7 @@ use scx_brep::{
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
 use scx_num::tol::coincidence_reach_3d;
+use scx_num::union_find;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 use scx_surface::{Aim, GapError, Short, curve_curve_gap};
@@ -168,17 +169,11 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
     // step 2 runs over classes of one vertex each (PF2119).
     let mut parent: Vec<usize> = (0..verts.len()).collect();
     for &(i, j) in &pairs {
-        let (ri, rj) = (
-            crate::single::find(&mut parent, i),
-            crate::single::find(&mut parent, j),
-        );
-        if let Some(slot) = parent.get_mut(ri.max(rj)) {
-            *slot = ri.min(rj);
-        }
+        union_find::join(&mut parent, i, j);
     }
     let mut classes: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for i in (0..verts.len()).filter(|_| !pairs.is_empty()) {
-        let r = crate::single::find(&mut parent, i);
+        let r = union_find::root(&mut parent, i);
         classes.entry(r).or_default().push(i);
     }
     for members in classes.values().filter(|m| m.len() > 1) {
@@ -207,7 +202,7 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
             .get(v.index())
             .copied()
             .flatten()
-            .map(|i| crate::single::find(parent, i))
+            .map(|i| union_find::root(parent, i))
     };
     // 2. Copies: edges grouped by their (unordered) end classes (the pin's buckets by vertex
     // pair, `glue_copies_sharing_ends`, after the vertex joins).

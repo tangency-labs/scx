@@ -21,37 +21,13 @@ use std::collections::BTreeMap;
 
 use scx_brep::VertexId;
 use scx_num::tol::coincidence_reach_3d;
+use scx_num::union_find;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::Point3;
 
 use super::Assembler;
 use crate::ShellRole;
 use crate::import::Note;
-
-/// The root of `i`'s set, halving the path to it.
-fn root(parent: &mut [usize], mut i: usize) -> usize {
-    loop {
-        let Some(&p) = parent.get(i) else { return i };
-        if p == i {
-            return i;
-        }
-        let up = parent.get(p).copied().unwrap_or(p);
-        if let Some(slot) = parent.get_mut(i) {
-            *slot = up;
-        }
-        i = up;
-    }
-}
-
-/// `a`'s and `b`'s sets made one.
-fn union(parent: &mut [usize], a: usize, b: usize) {
-    let (ra, rb) = (root(parent, a), root(parent, b));
-    if ra != rb
-        && let Some(slot) = parent.get_mut(ra.max(rb))
-    {
-        *slot = ra.min(rb);
-    }
-}
 
 impl Assembler<'_> {
     /// Each vertex of face `fi` (its loops' edges' ends and its vertex loops), some more
@@ -154,17 +130,17 @@ impl Assembler<'_> {
                     if *slot == usize::MAX {
                         *slot = i;
                     } else {
-                        union(&mut parent, i, *slot);
+                        union_find::join(&mut parent, i, *slot);
                     }
                 }
             });
         }
-        if (0..faces.len()).all(|i| root(&mut parent, i) == 0) {
+        if (0..faces.len()).all(|i| union_find::root(&mut parent, i) == 0) {
             return vec![faces];
         }
         let mut by_root: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (i, &fi) in faces.iter().enumerate() {
-            let r = root(&mut parent, i);
+            let r = union_find::root(&mut parent, i);
             by_root.entry(r).or_default().push(fi);
         }
         // Roots are each set's least index, so the pieces come in order of their first faces.
@@ -216,10 +192,10 @@ impl Assembler<'_> {
                 }
                 let reach = fixed.unwrap_or_else(|| coincidence_reach_3d(res, a, b, size).mm());
                 if pa != pb && (q - p).length() <= reach {
-                    union(&mut parent, pa, pb);
+                    union_find::join(&mut parent, pa, pb);
                 }
             }
         }
-        (0..parts.len()).all(|p| root(&mut parent, p) == 0)
+        (0..parts.len()).all(|p| union_find::root(&mut parent, p) == 0)
     }
 }

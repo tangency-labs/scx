@@ -36,6 +36,7 @@ use std::collections::BTreeSet;
 
 use scx_brep::{Brep, FaceId};
 use scx_num::extent3d::Extent3d;
+use scx_num::union_find;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
@@ -152,15 +153,6 @@ fn level(p: Point3, d: Vec3) -> f64 {
 /// Each neighbour's group (its least member's index): two non-caps share one unless proved
 /// apart in the ball (module docs). Caps meet no section and keep their own.
 fn groups(kinds: &[Kind], caps: &[bool], ball: (Point3, f64), tol: f64) -> Vec<usize> {
-    fn root(g: &[usize], mut i: usize) -> usize {
-        while let Some(&p) = g.get(i) {
-            if p == i {
-                break;
-            }
-            i = p;
-        }
-        i
-    }
     let mut g: Vec<usize> = (0..kinds.len()).collect();
     let free = |i: usize| caps.get(i) == Some(&false);
     for (i, a) in kinds.iter().enumerate() {
@@ -168,13 +160,12 @@ fn groups(kinds: &[Kind], caps: &[bool], ball: (Point3, f64), tol: f64) -> Vec<u
             if !free(i) || !free(j) || apart(a, b, ball, tol) {
                 continue;
             }
-            let (ri, rj) = (root(&g, i), root(&g, j));
-            if let Some(x) = g.get_mut(ri.max(rj)) {
-                *x = ri.min(rj);
-            }
+            union_find::join(&mut g, i, j);
         }
     }
-    (0..kinds.len()).map(|i| root(&g, i)).collect()
+    (0..kinds.len())
+        .map(|i| union_find::root(&mut g, i))
+        .collect()
 }
 
 /// The part of the line through `at` along `axis` within `r` of the ball: its two ends.

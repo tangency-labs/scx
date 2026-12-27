@@ -37,6 +37,7 @@ use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::{Ivl, cmax, cmin};
+use scx_num::union_find;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
@@ -1210,31 +1211,14 @@ fn grouped(
         active.retain(|&(_, end)| end >= lo);
         for &(j, _) in &active {
             if connected(i, j) {
-                let (p, q) = (lowest(&mut root, i), lowest(&mut root, j));
-                if let Some(slot) = root.get_mut(p.max(q)) {
-                    *slot = p.min(q);
-                }
+                union_find::join(&mut root, i, j);
             }
         }
         active.push((i, hi));
     }
-    Ok((0..boxes.len()).map(|i| lowest(&mut root, i)).collect())
-}
-
-/// The lowest box of the group of box `i` in `root`, each box naming a lower one of its group
-/// or itself; the way there is shortened.
-fn lowest(root: &mut [usize], mut i: usize) -> usize {
-    while let Some(&r) = root.get(i) {
-        if r == i {
-            break;
-        }
-        let up = root.get(r).copied().unwrap_or(r);
-        if let Some(slot) = root.get_mut(i) {
-            *slot = up;
-        }
-        i = r;
-    }
-    i
+    Ok((0..boxes.len())
+        .map(|i| union_find::root(&mut root, i))
+        .collect())
 }
 
 /// The small pairs of ranges joined where they touch, each group one unproved answer at the

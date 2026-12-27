@@ -677,21 +677,18 @@ fn groups_by_every_pair(boxes: &[Extent3d], tol: f64) -> Vec<Vec<usize>> {
     for (i, a) in boxes.iter().enumerate() {
         for (j, b) in boxes.iter().enumerate().skip(i + 1) {
             if !a.are_disjoint(b, tol) {
-                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
-                if let Some(p) = parent.get_mut(ri.max(rj)) {
-                    *p = ri.min(rj);
-                }
+                union_find::join(&mut parent, i, j);
             }
         }
     }
     let mut out = Vec::new();
     for g in 0..boxes.len() {
-        if root(&mut parent, g) != g {
+        if union_find::root(&mut parent, g) != g {
             continue;
         }
         out.push(
             (0..boxes.len())
-                .filter(|&k| root(&mut parent, k) == g)
+                .filter(|&k| union_find::root(&mut parent, k) == g)
                 .collect(),
         );
     }

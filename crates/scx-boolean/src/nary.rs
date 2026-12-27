@@ -10,6 +10,7 @@ use scx_brep::{
     Brep, Changes, CrossProof, Draft, EdgeId, Fin, Operand, RegionId, ShellId, VertexId,
 };
 use scx_num::extent3d::Extent3d;
+use scx_num::union_find;
 
 use crate::boolean::{BooleanOp, NoItems, boolean};
 use crate::error::{BooleanError, BooleanRefusal};
@@ -243,7 +244,7 @@ impl<'a> Split<'a> {
                             *m = true;
                         }
                     }
-                    link(&mut parent, i, j);
+                    union_find::join(&mut parent, i, j);
                 }
             }
         }
@@ -254,7 +255,10 @@ impl<'a> Split<'a> {
         let mut groups: BTreeMap<usize, Vec<(Extent3d, &'a Brep)>> = BTreeMap::new();
         for (i, (item, m)) in boxed.into_iter().zip(meets).enumerate() {
             if m {
-                groups.entry(root(&mut parent, i)).or_default().push(item);
+                groups
+                    .entry(union_find::root(&mut parent, i))
+                    .or_default()
+                    .push(item);
             } else {
                 apart.push(item.1);
             }
@@ -263,29 +267,6 @@ impl<'a> Split<'a> {
             apart,
             groups: groups.into_values().collect(),
         })
-    }
-}
-
-/// The root of `x`'s set: the least place in it, the path halved on the way.
-fn root(parent: &mut [usize], mut x: usize) -> usize {
-    while let Some(&p) = parent.get(x) {
-        if p == x {
-            break;
-        }
-        let up = parent.get(p).copied().unwrap_or(p);
-        if let Some(slot) = parent.get_mut(x) {
-            *slot = up;
-        }
-        x = p;
-    }
-    x
-}
-
-/// `i`'s and `j`'s sets made one, under the lesser root.
-fn link(parent: &mut [usize], i: usize, j: usize) {
-    let (a, b) = (root(parent, i), root(parent, j));
-    if let Some(slot) = parent.get_mut(a.max(b)) {
-        *slot = a.min(b);
     }
 }
 

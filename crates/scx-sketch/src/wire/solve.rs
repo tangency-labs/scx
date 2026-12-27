@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_num::budget::{Budget, Stop, Stopped};
+use scx_num::union_find;
 use scx_num::vector3d::Point3;
 
 use super::kind::{WireKind, xyz};
@@ -130,22 +131,8 @@ enum Lm {
     OutOfTime,
 }
 
-fn find(parent: &mut [usize], mut x: usize) -> usize {
-    while let Some(&p) = parent.get(x) {
-        if p == x {
-            break;
-        }
-        let gp = parent.get(p).copied().unwrap_or(p);
-        if let Some(s) = parent.get_mut(x) {
-            *s = gp;
-        }
-        x = gp;
-    }
-    x
-}
-
 fn union(parent: &mut [usize], a: usize, b: usize) {
-    let (ra, rb) = (find(parent, a), find(parent, b));
+    let (ra, rb) = (union_find::root(parent, a), union_find::root(parent, b));
     if ra != rb
         && let Some(s) = parent.get_mut(rb)
     {
@@ -248,7 +235,9 @@ fn solve_in(
             union(&mut parent, *a, *b);
         }
     }
-    let class: Vec<usize> = (0..n_pts).map(|s| find(&mut parent, s)).collect();
+    let class: Vec<usize> = (0..n_pts)
+        .map(|s| union_find::root(&mut parent, s))
+        .collect();
     let held = hold.and_then(slot);
     let held_class = held.and_then(|h| class.get(h).copied());
     // Where each class starts: where it is fixed, else where the held point was put, else
@@ -330,7 +319,10 @@ fn solve_in(
             .filter_map(class_of)
             .find(|c| !fixed.contains_key(c))
         {
-            groups.entry(find(&mut gparent, c)).or_default().push(*i);
+            groups
+                .entry(union_find::root(&mut gparent, c))
+                .or_default()
+                .push(*i);
         } else {
             // Every point fixed: it holds or it doesn't.
             let at: Vec<Point3> = pts

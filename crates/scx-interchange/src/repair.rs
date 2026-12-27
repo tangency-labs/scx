@@ -78,6 +78,7 @@ use crate::mesh::{Mesh, weld_mapped};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Owed;
 use scx_num::fmath as det;
+use scx_num::union_find;
 use scx_num::vector3d::{Point3, Vec3};
 
 type V3 = Point3;
@@ -1824,22 +1825,6 @@ fn by_ears(
     Ok(fill)
 }
 
-/// The group `i` is in: the index its chain of parents ends at (union–find).
-fn root(group: &mut [usize], mut i: usize) -> usize {
-    loop {
-        let up = group.get(i).copied().unwrap_or(i);
-        if up == i {
-            return i;
-        }
-        // Point past the parent, halving the path.
-        let above = group.get(up).copied().unwrap_or(up);
-        if let Some(slot) = group.get_mut(i) {
-            *slot = above;
-        }
-        i = up;
-    }
-}
-
 /// The edge-connected piece of each triangle, as the index of one triangle of it.
 fn pieces(tris: &[Tri]) -> Vec<usize> {
     let mut group: Vec<usize> = (0..tris.len()).collect();
@@ -1847,7 +1832,10 @@ fn pieces(tris: &[Tri]) -> Vec<usize> {
     for (index, t) in tris.iter().enumerate() {
         for (a, b) in sides(*t) {
             if let Some(&other) = first.get(&key(a, b)) {
-                let (x, y) = (root(&mut group, index), root(&mut group, other));
+                let (x, y) = (
+                    union_find::root(&mut group, index),
+                    union_find::root(&mut group, other),
+                );
                 if let Some(slot) = group.get_mut(x) {
                     *slot = y;
                 }
@@ -1856,7 +1844,9 @@ fn pieces(tris: &[Tri]) -> Vec<usize> {
             }
         }
     }
-    (0..tris.len()).map(|i| root(&mut group, i)).collect()
+    (0..tris.len())
+        .map(|i| union_find::root(&mut group, i))
+        .collect()
 }
 
 /// Why the repair refuses when the weld does: a limit stays a limit (the weld could not reserve

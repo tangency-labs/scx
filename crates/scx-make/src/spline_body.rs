@@ -51,6 +51,7 @@ use scx_num::budget::Budget;
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::union_find;
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::NurbsSurface;
 use scx_surface::Surface;
@@ -393,16 +394,6 @@ const fn refuse(fault: SplineBodyFault) -> MakeError {
 /// The connected pieces of `body`'s faces (faces sharing an edge are one piece), as the
 /// piece index of each face.
 fn pieces(body: &SplineBody) -> Vec<usize> {
-    fn root(up: &mut [usize], mut i: usize) -> usize {
-        while let Some(&p) = up.get(i).filter(|&&p| p != i) {
-            let gp = up.get(p).copied().unwrap_or(p);
-            if let Some(s) = up.get_mut(i) {
-                *s = gp;
-            }
-            i = p;
-        }
-        i
-    }
     let n = body.faces.len();
     let mut up: Vec<usize> = (0..n).collect();
     let mut first: Vec<Option<usize>> = vec![None; body.edges.len()];
@@ -411,10 +402,7 @@ fn pieces(body: &SplineBody) -> Vec<usize> {
             match first.get_mut(e) {
                 Some(slot @ None) => *slot = Some(f),
                 Some(Some(g)) => {
-                    let (a, b) = (root(&mut up, f), root(&mut up, *g));
-                    if let Some(s) = up.get_mut(a.max(b)) {
-                        *s = a.min(b);
-                    }
+                    union_find::join(&mut up, f, *g);
                 }
                 None => {}
             }
@@ -424,7 +412,7 @@ fn pieces(body: &SplineBody) -> Vec<usize> {
     let mut next = 0;
     (0..n)
         .map(|f| {
-            let r = root(&mut up, f);
+            let r = union_find::root(&mut up, f);
             if index.get(r) == Some(&usize::MAX) {
                 if let Some(s) = index.get_mut(r) {
                     *s = next;

@@ -27,6 +27,7 @@
 
 use scx_brep::Document;
 use scx_num::budget::{Budget, Stop};
+use scx_num::union_find;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -199,21 +200,6 @@ pub struct LitMesh {
     pub triangles: Vec<[u32; 3]>,
 }
 
-/// The representative of `x`'s set in the union-find `parent`, halving the path as it goes.
-fn root(parent: &mut [usize], mut x: usize) -> usize {
-    while let Some(&p) = parent.get(x) {
-        if p == x {
-            break;
-        }
-        let up = parent.get(p).copied().unwrap_or(p);
-        if let Some(slot) = parent.get_mut(x) {
-            *slot = up;
-        }
-        x = up;
-    }
-    x
-}
-
 impl Level {
     /// This level with a normal at each corner, for a level of a smooth mesh. At each vertex
     /// the triangles are split into smoothing fans: triangles that share an edge there and
@@ -273,10 +259,7 @@ impl Level {
             }
             for end in [a, b] {
                 if let (Some(p), Some(q)) = (corner(i, end), corner(j, end)) {
-                    let (rp, rq) = (root(&mut parent, p), root(&mut parent, q));
-                    if let Some(slot) = parent.get_mut(rp.max(rq)) {
-                        *slot = rp.min(rq);
-                    }
+                    union_find::join(&mut parent, p, q);
                 }
             }
         }
@@ -285,7 +268,7 @@ impl Level {
         for (i, tri) in tris.iter().enumerate() {
             let Some((_, n, _)) = tri else { continue };
             for k in 0..3 {
-                let r = root(&mut parent, 3 * i + k);
+                let r = union_find::root(&mut parent, 3 * i + k);
                 if let Some(sum) = sums.get_mut(r) {
                     *sum += *n;
                 }
@@ -299,7 +282,7 @@ impl Level {
             };
             let base = u32::try_from(out.positions.len()).unwrap_or(u32::MAX);
             for (k, point) in points.iter().enumerate() {
-                let r = root(&mut parent, 3 * i + k);
+                let r = union_find::root(&mut parent, 3 * i + k);
                 out.positions.push(*point);
                 let normal = sums.get(r).and_then(|s| unit(*s)).unwrap_or(*own);
                 out.normals.push(clean(normal));

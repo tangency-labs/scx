@@ -85,6 +85,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
+use scx_num::union_find;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -286,36 +287,20 @@ fn clusters(body: &Brep) -> Vec<Cluster> {
         if within != Some(false) {
             continue;
         }
-        let (ra, rb) = (root(&mut parent, ia), root(&mut parent, ib));
-        // The lower index becomes the root, so a group's root is its lowest vertex.
-        if let Some(slot) = parent.get_mut(ra.max(rb)) {
-            *slot = ra.min(rb);
-        }
+        union_find::join(&mut parent, ia, ib);
     }
     let mut groups: BTreeMap<usize, Vec<VertexId>> = BTreeMap::new();
     for (i, &v) in ids.iter().enumerate() {
-        groups.entry(root(&mut parent, i)).or_default().push(v);
+        groups
+            .entry(union_find::root(&mut parent, i))
+            .or_default()
+            .push(v);
     }
     groups
         .into_values()
         .filter(|g| g.len() >= 2)
         .filter_map(|g| cluster(body, g, res))
         .collect()
-}
-
-/// The root of `i`'s set, halving the path on the way.
-fn root(parent: &mut [usize], mut i: usize) -> usize {
-    loop {
-        let Some(&p) = parent.get(i) else { return i };
-        if p == i {
-            return i;
-        }
-        let up = parent.get(p).copied().unwrap_or(p);
-        if let Some(slot) = parent.get_mut(i) {
-            *slot = up;
-        }
-        i = up;
-    }
 }
 
 /// The cluster of `vertices` (in id order).

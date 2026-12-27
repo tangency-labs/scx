@@ -18,6 +18,7 @@
 
 use std::collections::VecDeque;
 
+use scx_num::union_find;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 /// A curve's end: the point, and the curve's direction there.
@@ -180,28 +181,18 @@ pub fn tangent_chain_order(
 /// stop at a gap and start again past it.
 #[must_use]
 pub fn stretch_count(ends: &[[Point3; 2]], reach: f64) -> usize {
-    fn root(up: &[usize], mut i: usize) -> usize {
-        while let Some(&next) = up.get(i) {
-            if next == i {
-                break;
-            }
-            i = next;
-        }
-        i
-    }
     // Each curve's stretch: the lowest curve it is joined to, end to end.
     let mut up: Vec<usize> = (0..ends.len()).collect();
     for (i, a) in ends.iter().enumerate() {
         for (j, b) in ends.iter().enumerate().skip(i + 1) {
             if a.iter().any(|&p| b.iter().any(|&q| meet(p, q, reach))) {
-                let (ri, rj) = (root(&up, i), root(&up, j));
-                if let Some(slot) = up.get_mut(ri.max(rj)) {
-                    *slot = ri.min(rj);
-                }
+                union_find::join(&mut up, i, j);
             }
         }
     }
-    (0..ends.len()).filter(|&i| root(&up, i) == i).count()
+    (0..ends.len())
+        .filter(|&i| union_find::root(&mut up, i) == i)
+        .count()
 }
 
 /// Whether two ends meet within `reach`: the squares compared as they round.

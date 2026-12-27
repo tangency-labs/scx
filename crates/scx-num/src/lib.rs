@@ -73,6 +73,7 @@ pub mod taylor_model;
 pub mod tol;
 pub mod transform;
 pub mod trig;
+pub mod union_find;
 pub mod units;
 pub mod vector2d;
 pub mod vector3d;

@@ -36,6 +36,7 @@ use std::collections::BTreeMap;
 
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
+use scx_num::union_find;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::difference;
@@ -272,13 +273,13 @@ fn flat_faces(
         if let (Some(Some(n)), Some(Some(m))) = (normals.get(first), normals.get(second))
             && n.dot(*m) > 1.0 - 1e-9
         {
-            unite(&mut group, first, second);
+            union_find::join(&mut group, first, second);
         }
     }
     let mut faces: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for index in (0..triangles.len()).filter(kept) {
         faces
-            .entry(root(&mut group, index))
+            .entry(union_find::root(&mut group, index))
             .or_default()
             .push(index);
     }
@@ -478,11 +479,11 @@ fn sheets(triangles: &[[u32; 3]], at_edge: &[FacesAt]) -> Vec<usize> {
     let mut sheet: Vec<usize> = (0..triangles.len()).collect();
     for (_, faces) in at_edge {
         if let &[(first, _), (second, _)] = faces.as_slice() {
-            unite(&mut sheet, first, second);
+            union_find::join(&mut sheet, first, second);
         }
     }
     (0..triangles.len())
-        .map(|index| root(&mut sheet, index))
+        .map(|index| union_find::root(&mut sheet, index))
         .collect()
 }
 
@@ -552,7 +553,7 @@ fn apart(points: &[Point3], triangles: &[[u32; 3]], of: impl Fn(usize) -> u32) -
     let mut group: Vec<usize> = (0..triangles.len() * 3).collect();
     let tie = |group: &mut [usize], first: usize, second: usize, (a, b): (u32, u32)| {
         for corner in [a, b] {
-            unite(group, slot(first, corner), slot(second, corner));
+            union_find::join(group, slot(first, corner), slot(second, corner));
         }
     };
     for (edge, faces) in &at_edge {
@@ -585,7 +586,7 @@ fn apart(points: &[Point3], triangles: &[[u32; 3]], of: impl Fn(usize) -> u32) -
                 continue 'triangles;
             };
             *slot = *new
-                .entry(root(&mut group, index * 3 + at))
+                .entry(union_find::root(&mut group, index * 3 + at))
                 .or_insert_with(|| {
                     while !taken.insert(bits(p)) {
                         p.x = p.x.next_up();
@@ -597,30 +598,6 @@ fn apart(points: &[Point3], triangles: &[[u32; 3]], of: impl Fn(usize) -> u32) -
         out.push(corners);
     }
     Mesh::new(positions, out)
-}
-
-fn root(group: &mut [usize], mut i: usize) -> usize {
-    loop {
-        let Some(&parent) = group.get(i) else {
-            return i;
-        };
-        if parent == i {
-            return i;
-        }
-        let grand = group.get(parent).copied().unwrap_or(parent);
-        if let Some(slot) = group.get_mut(i) {
-            *slot = grand;
-        }
-        i = grand;
-    }
-}
-
-/// The groups of `a` and `b` made one, named by the lesser of their roots.
-fn unite(group: &mut [usize], a: usize, b: usize) {
-    let (a, b) = (root(group, a), root(group, b));
-    if let Some(slot) = group.get_mut(a.max(b)) {
-        *slot = a.min(b);
-    }
 }
 
 /// Close the holes one triangle would fill: three edges that only one face each has, running
@@ -1104,13 +1081,13 @@ fn flatten(points: &[Point3], sheet: &Sheet) -> Option<(Vec<Point3>, Sheet)> {
             .get(&(*facing, level.saturating_add(1)))
             .and_then(|above| above.first());
         for other in members.iter().skip(1).chain(next) {
-            unite(&mut group, head, *other);
+            union_find::join(&mut group, head, *other);
         }
     }
     let mut in_plane: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for index in buckets.values().flatten() {
         in_plane
-            .entry(root(&mut group, *index))
+            .entry(union_find::root(&mut group, *index))
             .or_default()
             .push(*index);
     }
@@ -1439,13 +1416,13 @@ fn shells(mesh: &Mesh) -> Vec<Mesh> {
     let within = |t: &&[u32; 3]| t.iter().all(|c| (*c as usize) < positions.len());
     for &[a, b, c] in mesh.triangles().iter().filter(within) {
         for (from, to) in [(a, b), (b, c)] {
-            unite(&mut group, from as usize, to as usize);
+            union_find::join(&mut group, from as usize, to as usize);
         }
     }
     let mut pieces: BTreeMap<usize, Vec<[u32; 3]>> = BTreeMap::new();
     for t in mesh.triangles().iter().filter(within) {
         pieces
-            .entry(root(&mut group, t[0] as usize))
+            .entry(union_find::root(&mut group, t[0] as usize))
             .or_default()
             .push(*t);
     }
@@ -1538,7 +1515,7 @@ pub fn join(parts: &[Mesh]) -> Mesh {
         });
         for (a, b) in met {
             if let (Some(&a), Some(&b)) = (sheet.part.get(a), sheet.part.get(b)) {
-                unite(&mut one, a as usize, b as usize);
+                union_find::join(&mut one, a as usize, b as usize);
             }
         }
         if kept.len() < sheet.triangles.len() {
@@ -1550,7 +1527,7 @@ pub fn join(parts: &[Mesh]) -> Mesh {
     let of: Vec<u32> = (0..tidied.len() as u32)
         .map(|part| {
             if solid(part) {
-                root(&mut one, part as usize) as u32
+                union_find::root(&mut one, part as usize) as u32
             } else {
                 u32::MAX
             }
@@ -1642,7 +1619,7 @@ pub fn islands(mesh: &Mesh) -> Vec<Mesh> {
     let of = |i: u32| corner.get(i as usize).copied().unwrap_or(0);
     for &[a, b, c] in mesh.triangles() {
         for (from, to) in [(a, b), (b, c)] {
-            unite(&mut group, of(from), of(to));
+            union_find::join(&mut group, of(from), of(to));
         }
     }
     // Each piece's corners and triangles, its corners welded where exactly equal.
@@ -1652,7 +1629,9 @@ pub fn islands(mesh: &Mesh) -> Vec<Mesh> {
         let Some(points) = mesh.corners(*t) else {
             continue;
         };
-        let (ids, positions, triangles) = pieces.entry(root(&mut group, of(t[0]))).or_default();
+        let (ids, positions, triangles) = pieces
+            .entry(union_find::root(&mut group, of(t[0])))
+            .or_default();
         let t = points.map(|p| {
             *ids.entry(bits(p)).or_insert_with(|| {
                 positions.push(p);
@@ -1830,17 +1809,17 @@ pub fn solids(mesh: &Mesh) -> Result<Vec<Mesh>, MeshRefusal> {
                 _ => false,
             };
             if near
-                && root(&mut group, first) != root(&mut group, second)
+                && union_find::root(&mut group, first) != union_find::root(&mut group, second)
                 && lie_against(first_faces, second_faces)
             {
-                unite(&mut group, first, second);
+                union_find::join(&mut group, first, second);
             }
         }
     }
     let mut solids: BTreeMap<usize, Mesh> = BTreeMap::new();
     for (at, piece) in pieces.iter().enumerate() {
         solids
-            .entry(root(&mut group, at))
+            .entry(union_find::root(&mut group, at))
             .or_default()
             .append(piece)?;
     }

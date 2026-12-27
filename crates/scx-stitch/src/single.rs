@@ -21,6 +21,7 @@ use scx_brep::{
     Origins, RegionId, ShellId, ShellRecord, VertexId,
 };
 use scx_num::budget::{Budget, Stop};
+use scx_num::union_find;
 use scx_num::units::Length;
 
 use crate::error::{StitchDefect, StitchError, StitchUnsupported, too_large};
@@ -229,20 +230,6 @@ fn sewn(body: &Brep, want: Want, gap: Option<f64>, cx: &mut Cx<'_>) -> Result<Se
     })
 }
 
-pub(crate) fn find(parent: &mut [usize], mut i: usize) -> usize {
-    while let Some(&p) = parent.get(i) {
-        if p == i {
-            break;
-        }
-        let up = parent.get(p).copied().unwrap_or(p);
-        if let Some(slot) = parent.get_mut(i) {
-            *slot = up;
-        }
-        i = up;
-    }
-    i
-}
-
 /// The body's faces in connected sets: two faces are connected when an edge with two or
 /// more fins has both. Each set in id order, the sets by their lowest face.
 fn pieces(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Vec<FaceId>>, StitchError> {
@@ -252,21 +239,13 @@ fn pieces(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Vec<FaceI
         let mut fins = e.fins();
         let Some(first) = fins.next() else { continue };
         for fin in fins {
-            let (a, b) = (
-                find(&mut parent, first.face.index()),
-                find(&mut parent, fin.face.index()),
-            );
-            if a != b
-                && let Some(slot) = parent.get_mut(a.max(b))
-            {
-                *slot = a.min(b);
-            }
+            union_find::join(&mut parent, first.face.index(), fin.face.index());
         }
     }
     stop.check()?;
     let mut sets: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
     for f in body.faces() {
-        sets.entry(find(&mut parent, f.id().index()))
+        sets.entry(union_find::root(&mut parent, f.id().index()))
             .or_default()
             .push(f.id());
     }

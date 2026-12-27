@@ -57,6 +57,7 @@ use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
+use scx_num::union_find;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
@@ -432,19 +433,6 @@ pub(crate) fn pinch_vertices(
     from: &mut Vec<usize>,
     zone: f64,
 ) -> Vec<Point2> {
-    fn root(parent: &mut [usize], mut k: usize) -> usize {
-        while let Some(&p) = parent.get(k) {
-            if p == k {
-                break;
-            }
-            let up = parent.get(p).copied().unwrap_or(p);
-            if let Some(slot) = parent.get_mut(k) {
-                *slot = up;
-            }
-            k = p;
-        }
-        k
-    }
     let mut ends: Vec<End> = Vec::with_capacity(2 * segments.len());
     for (i, s) in segments.iter().enumerate() {
         if matches!(s, Segment::Circle { .. }) {
@@ -480,17 +468,17 @@ pub(crate) fn pinch_vertices(
                 continue;
             };
             if near(ea, eb) {
-                let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
-                if let Some(slot) = parent.get_mut(ra.max(rb)) {
-                    *slot = ra.min(rb);
-                }
+                union_find::join(&mut parent, a, b);
             }
         }
     }
     let mut groups: std::collections::BTreeMap<usize, Vec<End>> =
         std::collections::BTreeMap::default();
     for (k, e) in ends.iter().enumerate() {
-        groups.entry(root(&mut parent, k)).or_default().push(*e);
+        groups
+            .entry(union_find::root(&mut parent, k))
+            .or_default()
+            .push(*e);
     }
     let mut made = Vec::new();
     let mut to: Vec<[Point2; 2]> = segments.iter().map(|s| [s.start(), s.end()]).collect();

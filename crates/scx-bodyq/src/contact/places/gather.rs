@@ -12,6 +12,7 @@ use scx_algo::box_tree::BoxTree;
 use scx_brep::Entity;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
+use scx_num::union_find;
 use scx_num::vector3d::Point3;
 use scx_surface::Bracket;
 
@@ -39,7 +40,10 @@ pub(super) fn gather(
     let mut group: Vec<usize> = (0..finds.len()).collect();
     let boxes: Vec<Extent3d> = finds.iter().map(first_box).collect();
     for (i, j) in BoxTree::new(&boxes).self_pairs_until(near + off, &mut go_on)? {
-        let (a, b) = (root(&mut group, i), root(&mut group, j));
+        let (a, b) = (
+            union_find::root(&mut group, i),
+            union_find::root(&mut group, j),
+        );
         if a != b
             && let (Some(f), Some(g)) = (finds.get(i), finds.get(j))
             && touch(f, g, closures, near)
@@ -50,7 +54,10 @@ pub(super) fn gather(
     }
     let mut members: BTreeMap<usize, Vec<Find>> = BTreeMap::new();
     for (i, f) in finds.into_iter().enumerate() {
-        members.entry(root(&mut group, i)).or_default().push(f);
+        members
+            .entry(union_find::root(&mut group, i))
+            .or_default()
+            .push(f);
     }
     let mut places = Vec::new();
     for m in members.into_values() {
@@ -100,21 +107,6 @@ fn in_order(places: &mut [Place]) {
             .total_cmp(&q.gap.upper())
             .then_with(|| p.on.cmp(&q.on))
     });
-}
-
-/// The first member of the group of `i`, the way there cut short.
-fn root(group: &mut [usize], mut i: usize) -> usize {
-    while let Some(&up) = group.get(i) {
-        if up == i {
-            break;
-        }
-        let next = group.get(up).copied().unwrap_or(up);
-        if let Some(x) = group.get_mut(i) {
-            *x = next;
-        }
-        i = next;
-    }
-    i
 }
 
 /// Whether two finds have a pair of points in common, or, for areas, an edge they join at.

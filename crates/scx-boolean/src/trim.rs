@@ -40,6 +40,7 @@ use scx_brep::{Changes, VertexId};
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
+use scx_num::union_find;
 use scx_num::units::{Length, coincident};
 use scx_num::vector3d::Point3;
 
@@ -526,15 +527,12 @@ pub(crate) fn regions(body: &Brep, lines: &BTreeSet<EdgeId>) -> BTreeMap<FaceId,
         let mut fins = e.fins().filter_map(|f| at.get(&f.face).copied());
         let Some(first) = fins.next() else { continue };
         for other in fins {
-            let (a, b) = (find(&mut root, first), find(&mut root, other));
-            if let Some(slot) = root.get_mut(a.max(b)) {
-                *slot = a.min(b);
-            }
+            union_find::join(&mut root, first, other);
         }
     }
     ids.iter()
         .enumerate()
-        .map(|(i, &f)| (f, find(&mut root, i)))
+        .map(|(i, &f)| (f, union_find::root(&mut root, i)))
         .collect()
 }
 
@@ -548,29 +546,12 @@ impl Joined {
 
     /// The set of `i`.
     pub(crate) fn of(&mut self, i: usize) -> usize {
-        find(&mut self.0, i)
+        union_find::root(&mut self.0, i)
     }
 
     pub(crate) fn join(&mut self, i: usize, j: usize) {
-        let (a, b) = (self.of(i), self.of(j));
-        if let Some(slot) = self.0.get_mut(a.max(b)) {
-            *slot = a.min(b);
-        }
+        union_find::join(&mut self.0, i, j);
     }
-}
-
-fn find(root: &mut [usize], mut i: usize) -> usize {
-    while let Some(&p) = root.get(i) {
-        if p == i {
-            break;
-        }
-        let up = root.get(p).copied().unwrap_or(p);
-        if let Some(slot) = root.get_mut(i) {
-            *slot = up;
-        }
-        i = up;
-    }
-    i
 }
 
 /// The regions on `face`'s front and back.
@@ -660,10 +641,7 @@ pub(crate) fn without(
             };
             for v in edge.ends() {
                 if let Some(&j) = first.get(&v) {
-                    let (a, b) = (find(&mut root, i), find(&mut root, j));
-                    if let Some(slot) = root.get_mut(a.max(b)) {
-                        *slot = a.min(b);
-                    }
+                    union_find::join(&mut root, i, j);
                 } else {
                     first.insert(v, i);
                 }
@@ -693,7 +671,7 @@ pub(crate) fn without(
     }
     let mut shells: BTreeMap<(usize, RegionId), scx_brep::ShellId> = BTreeMap::new();
     for (i, &f) in left.iter().enumerate() {
-        let r = find(&mut root, i);
+        let r = union_find::root(&mut root, i);
         let mut sides = [scx_brep::ShellId::from_raw(0); 2];
         let at = body.face(f).map(sides_of).ok_or_else(defect)?;
         for (side, region) in sides.iter_mut().zip(at) {

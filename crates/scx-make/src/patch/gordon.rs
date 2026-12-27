@@ -117,6 +117,7 @@ use crate::Made;
 use crate::blend::EndOrder;
 use crate::face::{Bound, face};
 use scx_num::cert::{Basis, Owed};
+use scx_num::union_find;
 
 /// The fewest curves of a Gordon family.
 pub const MIN_CURVES: usize = 2;
@@ -1671,19 +1672,16 @@ fn crossings(
                     continue;
                 };
                 if joined(a, b, x, y, zone) {
-                    let (ri, rj) = (root(&group, i), root(&group, j));
-                    if let Some(g) = group.get_mut(ri.max(rj)) {
-                        *g = ri.min(rj);
-                    }
+                    union_find::join(&mut group, i, j);
                 }
             }
         }
         for i in 0..found.len() {
-            if root(&group, i) != i {
+            if union_find::root(&mut group, i) != i {
                 continue;
             }
             let best = (0..found.len())
-                .filter(|&j| root(&group, j) == i)
+                .filter(|&j| union_find::root(&mut group, j) == i)
                 .filter_map(|j| found.get(j).copied())
                 .min_by(|x, y| x.2.total_cmp(&y.2));
             if let Some((s, t, _)) = best {
@@ -1819,33 +1817,19 @@ fn runs(leaves: &[Leaf]) -> Vec<Vec<Leaf>> {
                 continue;
             };
             if touch(x.a, y.a) && touch(x.b, y.b) {
-                let (ri, rj) = (root(&group, i), root(&group, j));
-                if let Some(g) = group.get_mut(ri.max(rj)) {
-                    *g = ri.min(rj);
-                }
+                union_find::join(&mut group, i, j);
             }
         }
     }
     let mut runs: Vec<(usize, Vec<Leaf>)> = Vec::new();
     for (i, &leaf) in leaves.iter().enumerate() {
-        let r = root(&group, i);
+        let r = union_find::root(&mut group, i);
         match runs.iter_mut().find(|(g, _)| *g == r) {
             Some((_, v)) => v.push(leaf),
             None => runs.push((r, vec![leaf])),
         }
     }
     runs.into_iter().map(|(_, v)| v).collect()
-}
-
-/// The root of `i`'s group.
-fn root(group: &[usize], mut i: usize) -> usize {
-    while let Some(&g) = group.get(i) {
-        if g == i {
-            break;
-        }
-        i = g;
-    }
-    i
 }
 
 /// The closest pair of points of `a` and `b` over a run of leaves: Gauss-Newton from the

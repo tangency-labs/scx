@@ -82,6 +82,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::Verdict;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_num::union_find;
 use scx_num::units::{Accuracy, coincident};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::{RecognizeKinds, Surface};
@@ -278,7 +279,10 @@ fn joined<'w, 'a>(
                 let (Some(a), Some(b)) = (walls.get(i), walls.get(j)) else {
                     continue;
                 };
-                let (ri, rj) = (find(&root, i), find(&root, j));
+                let (ri, rj) = (
+                    union_find::root(&mut root, i),
+                    union_find::root(&mut root, j),
+                );
                 if ri != rj
                     && one_cylinder(body, a, b)?
                     && let Some(r) = root.get_mut(ri.max(rj))
@@ -290,19 +294,11 @@ fn joined<'w, 'a>(
     }
     let mut sets: BTreeMap<usize, Vec<&Wall<'a>>> = BTreeMap::new();
     for (i, w) in walls.iter().enumerate() {
-        sets.entry(find(&root, i)).or_default().push(w);
+        sets.entry(union_find::root(&mut root, i))
+            .or_default()
+            .push(w);
     }
     Ok(sets.into_values().collect())
-}
-
-/// The root of `i`.
-fn find(root: &[usize], mut i: usize) -> usize {
-    while let Some(&up) = root.get(i)
-        && up != i
-    {
-        i = up;
-    }
-    i
 }
 
 /// Whether walls `a` and `b` lie on one cylinder, whichever is asked first: they face the same

@@ -43,6 +43,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath::{atan2, hypot, sin_cos};
 use scx_num::frame::Sense;
 use scx_num::hash::FixedState;
+use scx_num::union_find;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Alignment, Point3, Vec3};
@@ -472,21 +473,6 @@ fn centroid(region: &Region) -> Point2 {
     }
 }
 
-/// Union-find root with path halving; an index outside `parent` is its own root.
-fn find_root(parent: &mut [usize], mut i: usize) -> usize {
-    while let Some(&p) = parent.get(i) {
-        if p == i {
-            break;
-        }
-        let gp = parent.get(p).copied().unwrap_or(p);
-        if let Some(slot) = parent.get_mut(i) {
-            *slot = gp;
-        }
-        i = gp;
-    }
-    i
-}
-
 /// Adds the plane through three points if it is new and there is room.
 fn push_plane(a: Point3, b: Point3, c: Point3, candidates: &mut Vec<Candidate>) {
     if candidates.len() >= MAX_PLANES {
@@ -575,7 +561,10 @@ fn add_cycle_planes(edges: &[Edge3], pts: &[Point3], candidates: &mut Vec<Candid
         if let Some(l) = near.get_mut(e.b) {
             l.push(e.a);
         }
-        let (ra, rb) = (find_root(&mut parent, e.a), find_root(&mut parent, e.b));
+        let (ra, rb) = (
+            union_find::root(&mut parent, e.a),
+            union_find::root(&mut parent, e.b),
+        );
         if let Some(slot) = parent.get_mut(ra) {
             *slot = rb;
         }
@@ -583,7 +572,10 @@ fn add_cycle_planes(edges: &[Edge3], pts: &[Point3], candidates: &mut Vec<Candid
     let mut pieces: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for v in 0..n {
         if near.get(v).is_some_and(|l| !l.is_empty()) {
-            pieces.entry(find_root(&mut parent, v)).or_default().push(v);
+            pieces
+                .entry(union_find::root(&mut parent, v))
+                .or_default()
+                .push(v);
         }
     }
     for ids in pieces.values() {

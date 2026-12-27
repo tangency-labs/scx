@@ -42,6 +42,7 @@ use scx_num::cert::Basis;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::union_find;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -700,15 +701,6 @@ fn segment_key(s: &Segment) -> Option<Vec<u64>> {
 /// For each built region, the least index of the regions it is joined to through shared
 /// segments (one shell each).
 fn components(built: &[Built]) -> Vec<usize> {
-    fn root(parent: &[usize], mut i: usize) -> usize {
-        while let Some(&p) = parent.get(i) {
-            if p == i {
-                break;
-            }
-            i = p;
-        }
-        i
-    }
     let mut parent: Vec<usize> = (0..built.len()).collect();
     let mut first: BTreeMap<Vec<u64>, usize> = BTreeMap::new();
     for (i, b) in built.iter().enumerate() {
@@ -717,11 +709,7 @@ fn components(built: &[Built]) -> Vec<usize> {
             let Some(k) = segment_key(s) else { continue };
             match first.get(&k) {
                 Some(&j) => {
-                    let (ri, rj) = (root(&parent, i), root(&parent, j));
-                    let (lo, hi) = (ri.min(rj), ri.max(rj));
-                    if let Some(p) = parent.get_mut(hi) {
-                        *p = lo;
-                    }
+                    union_find::join(&mut parent, i, j);
                 }
                 None => {
                     first.insert(k, i);
@@ -729,7 +717,9 @@ fn components(built: &[Built]) -> Vec<usize> {
             }
         }
     }
-    (0..built.len()).map(|i| root(&parent, i)).collect()
+    (0..built.len())
+        .map(|i| union_find::root(&mut parent, i))
+        .collect()
 }
 
 /// An operand's free-form edge read as a cubic: its curve, its interval, and the cubic's

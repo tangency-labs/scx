@@ -47,6 +47,7 @@ use scx_brep::{
 use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::union_find;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Region;
 use scx_ssi::analytic::Contact;
@@ -511,10 +512,7 @@ fn keep_faces(
                 .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
             for v in edge.ends() {
                 if let Some(&j) = owner.get(&v) {
-                    let (ri, rj) = (root(&mut parent, k), root(&mut parent, j));
-                    if let Some(slot) = parent.get_mut(ri.max(rj)) {
-                        *slot = ri.min(rj);
-                    }
+                    union_find::join(&mut parent, k, j);
                 } else {
                     owner.insert(v, k);
                 }
@@ -523,7 +521,7 @@ fn keep_faces(
     }
     let mut shells: BTreeMap<usize, scx_brep::ShellId> = BTreeMap::new();
     for (k, &f) in keep.iter().enumerate() {
-        let r = root(&mut parent, k);
+        let r = union_find::root(&mut parent, k);
         let s = if let Some(&s) = shells.get(&r) {
             s
         } else {
@@ -542,17 +540,6 @@ fn keep_faces(
         .finish(&doc)
         .map_err(|_| BooleanError::Defect(BooleanDefect::Build))?;
     Ok(Done::new(out, changes, report))
-}
-
-/// The root of `i` in a union-find over indices; the root of a set is its lowest index.
-fn root(parent: &mut [usize], mut i: usize) -> usize {
-    while let Some(&p) = parent.get(i) {
-        if p == i {
-            break;
-        }
-        i = p;
-    }
-    i
 }
 
 /// The block behind `plane` whose face on it reaches past `body`'s box on every side and

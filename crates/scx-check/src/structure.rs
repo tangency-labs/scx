@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide, Fin, ShellId, Use, VertexId};
 use scx_num::frame::Sense;
+use scx_num::union_find;
 
 pub use scx_brep::{Pinch, pinched};
 
@@ -68,21 +69,6 @@ const fn ends_at(sense: Sense, end_of_use: bool) -> u8 {
 /// Whether the use is of a collapsed edge (a point).
 fn collapsed(u: Use<'_>) -> bool {
     matches!(u.edge().shape(), EdgeShape::Collapsed)
-}
-
-/// The union-find root of `i`, flattening the path.
-fn find(root: &mut [usize], mut i: usize) -> usize {
-    while let Some(&p) = root.get(i) {
-        if p == i {
-            break;
-        }
-        let up = root.get(p).copied().unwrap_or(p);
-        if let Some(slot) = root.get_mut(i) {
-            *slot = up;
-        }
-        i = up;
-    }
-    i
 }
 
 /// The body's [`Class`], and each shell of a solid region that has a face with a solid on its
@@ -212,10 +198,7 @@ pub(crate) fn odd_surfaces(body: &Brep) -> Vec<OddSurface> {
     }
     for at in copies.values() {
         if let [a, b] = at[..] {
-            let (ra, rb) = (find(&mut root, a), find(&mut root, b));
-            if let Some(slot) = root.get_mut(ra.max(rb)) {
-                *slot = ra.min(rb);
-            }
+            union_find::join(&mut root, a, b);
         }
     }
     let copy_of = |u: Use<'_>| {
@@ -231,7 +214,7 @@ pub(crate) fn odd_surfaces(body: &Brep) -> Vec<OddSurface> {
     );
     let mut arcs: BTreeMap<VertexId, Vec<(CopyEnd, CopyEnd)>> = BTreeMap::new();
     for (i, face) in body.faces().enumerate() {
-        let r = find(&mut root, i);
+        let r = union_find::root(&mut root, i);
         let add = |c: &mut Vec<usize>, k: usize| {
             if let Some(x) = c.get_mut(r) {
                 *x += k;
@@ -269,7 +252,7 @@ pub(crate) fn odd_surfaces(body: &Brep) -> Vec<OddSurface> {
         copies
             .get(&key)
             .and_then(|at| at.first())
-            .map(|&i| find(root, i))
+            .map(|&i| union_find::root(root, i))
     };
     for &key in copies.keys() {
         if let Some(r) = surface_of(key, &mut root)
@@ -285,13 +268,10 @@ pub(crate) fn odd_surfaces(body: &Brep) -> Vec<OddSurface> {
         let at = |n| nodes.binary_search(&n).unwrap_or(0);
         let mut link: Vec<usize> = (0..nodes.len()).collect();
         for &(a, b) in arcs {
-            let (ra, rb) = (find(&mut link, at(a)), find(&mut link, at(b)));
-            if let Some(slot) = link.get_mut(ra.max(rb)) {
-                *slot = ra.min(rb);
-            }
+            union_find::join(&mut link, at(a), at(b));
         }
         for (k, &(edge, c, _)) in nodes.iter().enumerate() {
-            if find(&mut link, k) == k
+            if union_find::root(&mut link, k) == k
                 && let Some(r) = surface_of((edge, c), &mut root)
                 && let Some(x) = v.get_mut(r)
             {
@@ -300,7 +280,7 @@ pub(crate) fn odd_surfaces(body: &Brep) -> Vec<OddSurface> {
         }
     }
     (0..n)
-        .filter(|&i| find(&mut root, i) == i && !bad.get(i).copied().unwrap_or(true))
+        .filter(|&i| union_find::root(&mut root, i) == i && !bad.get(i).copied().unwrap_or(true))
         .filter_map(|i| {
             let [vi, ei, fi, li] = [&v, &e, &f, &l].map(|c| c.get(i).copied().unwrap_or(0));
             let face = *faces.get(i)?;

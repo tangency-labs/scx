@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use scx_brep::FaceId;
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
+use scx_num::union_find;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
 
@@ -161,22 +162,6 @@ const fn refuse(fault: PolyhedronFault) -> MakeError {
     MakeError::Refused(Refusal::Polyhedron(fault))
 }
 
-/// The class of `i` in the union-find `rep`.
-fn find(rep: &mut [usize], mut i: usize) -> usize {
-    while let Some(&up) = rep.get(i) {
-        if up == i {
-            break;
-        }
-        // Halve the path as it climbs.
-        let grand = rep.get(up).copied().unwrap_or(up);
-        if let Some(slot) = rep.get_mut(i) {
-            *slot = grand;
-        }
-        i = grand;
-    }
-    i
-}
-
 /// The polyhedron with `corners` as its vertices and `rings` as its faces: each ring the
 /// indices of its corners in order, counter-clockwise seen from outside, so that its normal
 /// by the right-hand rule is outward.
@@ -264,14 +249,17 @@ pub(crate) fn polyhedron_edged<R: AsRef<[usize]>>(
         let Some(&other) = run.get(&(to, from)) else {
             return Err(refuse(PolyhedronFault::Open { from, to }));
         };
-        let (a, b) = (find(&mut parts, face), find(&mut parts, other));
+        let (a, b) = (
+            union_find::root(&mut parts, face),
+            union_find::root(&mut parts, other),
+        );
         if let Some(slot) = parts.get_mut(a) {
             *slot = b;
         }
     }
-    let first = find(&mut parts, 0);
+    let first = union_find::root(&mut parts, 0);
     for face in 1..rings.len() {
-        if find(&mut parts, face) != first {
+        if union_find::root(&mut parts, face) != first {
             return Err(refuse(PolyhedronFault::Disconnected));
         }
     }

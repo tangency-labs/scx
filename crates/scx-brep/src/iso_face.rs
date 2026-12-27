@@ -25,6 +25,7 @@ use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::union_find;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, NurbsCurve};
@@ -463,17 +464,6 @@ fn within_domain(n: &NurbsSurface<3>, loops: Loops) -> Result<Loops, IsoFaceErro
         .collect())
 }
 
-/// The class of `i` in the union-find `rep`.
-fn find(rep: &[usize], mut i: usize) -> usize {
-    while let Some(&up) = rep.get(i) {
-        if up == i {
-            break;
-        }
-        i = up;
-    }
-    i
-}
-
 /// Whether the boundary segment `a` to `b` is collapsed: the iso-line it lies on, over the
 /// segment's own range, lies within `zone` of one point (a pole, as a sphere's or a cone's
 /// apex has), certified on the control points ([`NurbsSurface::collapsed`]).
@@ -520,7 +510,10 @@ fn build(
             .collect::<Result<Vec<bool>, IsoFaceError>>()?;
         let mut rep: Vec<usize> = (0..segs.len()).collect();
         for (i, _) in poles.iter().enumerate().filter(|&(_, &p)| p) {
-            let (a, b) = (find(&rep, i), find(&rep, (i + 1) % segs.len()));
+            let (a, b) = (
+                union_find::root(&mut rep, i),
+                union_find::root(&mut rep, (i + 1) % segs.len()),
+            );
             if let Some(slot) = rep.get_mut(a) {
                 *slot = b;
             }
@@ -528,7 +521,7 @@ fn build(
         let mut made: Vec<(usize, VertexId)> = Vec::new();
         let mut ids = Vec::with_capacity(segs.len());
         for (i, [start, _]) in segs.iter().enumerate() {
-            let r = find(&rep, i);
+            let r = union_find::root(&mut rep, i);
             if let Some(&(_, v)) = made.iter().find(|&&(k, _)| k == r) {
                 ids.push(v);
                 continue;
