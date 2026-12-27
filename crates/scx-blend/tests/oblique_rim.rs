@@ -19,6 +19,15 @@ use scx_surface::{Surface, blend::Section};
 
 #[test]
 fn the_crest_on_an_oblique_rim_has_the_rolling_balls_section() {
+    check(Vec3::Y, &[(-0.0001, 0.4), (0.01, 0.5)]);
+}
+
+#[test]
+fn a_cap_follows_the_tangent_of_the_other_cut() {
+    check(Vec3::new(1., 1.5, 0.12), &[(-0.008, 0.28), (-0.008, 0.49)]);
+}
+
+fn check(axis: Vec3, cases: &[(f64, f64)]) {
     let d = Document::default();
     let alpha = 0.04;
     let (s, c) = scx_num::fmath::sin_cos(alpha);
@@ -50,10 +59,10 @@ fn the_crest_on_an_oblique_rim_has_the_rolling_balls_section() {
                 && f.uses().any(|u| above(u.edge().start().point()))
         })
         .unwrap();
-    for (angle, r) in [(-0.0001, 0.4), (0.01, 0.5)] {
+    for &(angle, r) in cases {
         let by = Motion::Rotate {
             point: Point3::ORIGIN,
-            axis: Vec3::Y.length_and_unit().unwrap().1,
+            axis: axis.length_and_unit().unwrap().1,
             angle,
         };
         let moved = scx_local::move_faces(&stock, &[wall.id()], by, cx)
@@ -78,6 +87,46 @@ fn the_crest_on_an_oblique_rim_has_the_rolling_balls_section() {
             check.is_clean() && check.class == scx_check::Class::Solid,
             "{check:?}"
         );
+        let tol = out.resolution().approx().mm();
+        for v in moved.vertices().filter(|v| !arc.ends().contains(&v.id())) {
+            assert!(out.vertices().any(|w| v.point().distance(w.point()) < tol));
+        }
+        if axis != Vec3::Y {
+            // At the other end the stop is y = 11.875. The tangent of
+            // its cut on the cylinder is perpendicular to both normals.
+            let p = [arc.start(), arc.end()]
+                .into_iter()
+                .find(|v| (v.point().y - 11.875).abs() < tol)
+                .unwrap()
+                .point();
+            let Surface::Cylinder(w) = moved.face(wall.id()).unwrap().surface() else {
+                unreachable!()
+            };
+            let u = w.frame().z().as_vec();
+            let v = p - w.frame().origin();
+            let tangent = Vec3::Y.cross(v - u * v.dot(u)).normalized().unwrap();
+            let cap = out
+                .faces()
+                .find(|f| {
+                    f.uses().count() == 3
+                        && matches!(f.surface(), Surface::Plane(_))
+                        && f.uses().any(|e| {
+                            e.edge().start().point().distance(p) < tol
+                                || e.edge().end().point().distance(p) < tol
+                        })
+                })
+                .unwrap();
+            let Surface::Plane(flat) = cap.surface() else {
+                unreachable!()
+            };
+            assert!(flat.frame().z().as_vec().dot(*tangent).abs() < 1e-10);
+            assert!(cap.uses().all(|e| {
+                [e.edge().start(), e.edge().end()]
+                    .into_iter()
+                    .all(|v| v.point().y <= 11.875 + tol)
+            }));
+            continue;
+        }
         // In the symmetry section the ball centre lies r above the
         // base and 11-r from the tilted cylinder axis. Intersect the
         // two offset lines, then intersect the circle with the stop.
@@ -93,7 +142,6 @@ fn the_crest_on_an_oblique_rim_has_the_rolling_balls_section() {
         let dx = 10. - centre.x;
         let cut = Point3::new(10., 1., centre.z - (r * r - dx * dx).sqrt());
         let corner = frame.origin() + along * ((10. - frame.origin().x) / c);
-        let tol = out.resolution().approx().mm();
         let on_cap = |p: Point3| [foot, cut, corner].into_iter().any(|q| q.distance(p) < tol);
         assert!(out.faces().any(|f| {
             matches!(f.surface(), Surface::Plane(_))
@@ -101,8 +149,5 @@ fn the_crest_on_an_oblique_rim_has_the_rolling_balls_section() {
                 && f.uses()
                     .all(|u| on_cap(u.edge().start().point()) && on_cap(u.edge().end().point()))
         }));
-        for v in moved.vertices().filter(|v| !arc.ends().contains(&v.id())) {
-            assert!(out.vertices().any(|w| v.point().distance(w.point()) < tol));
-        }
     }
 }

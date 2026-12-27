@@ -868,6 +868,8 @@ pub struct Crest {
     pub(crate) pieces: Vec<EdgeId>,
     /// The vertex the last of `pieces` ends at: where a crest end facing this one is.
     pub(crate) far: VertexId,
+    /// The crossing D of the section and the end face.
+    pub(crate) foot: Point3,
     pub(crate) point: Point3,
     pub(crate) plane: Surface,
     pub(crate) sides: [ShellId; 2],
@@ -9411,6 +9413,7 @@ impl Ctx<'_> {
                 edge: ek,
                 pieces,
                 far,
+                foot: d,
                 point: q,
                 plane,
                 sides,

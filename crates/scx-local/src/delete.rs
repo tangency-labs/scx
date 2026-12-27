@@ -10236,18 +10236,35 @@ fn kept_corner(
     if matches!(sa, Surface::Nurbs(_)) && work.carries(&spoke.1, &sa, jn, corners)? {
         return Ok(None);
     }
-    // Both free junctions collapse to T. A line through a cylinder
-    // can start halfway between its two crossings, so roundoff at
-    // the first junction alone can pick the far end of a spoke.
-    // Break only ties within the working tolerance by the other
-    // junction. The same section and both spoke trims must still fit.
+    // Both free junctions collapse to T. The nearer crossing on a
+    // straight spoke can be its own far end, leaving no spoke to
+    // trim. Exclude that point before ranking the crossings. Keep
+    // the other junction as the tie-break inside the working tolerance.
     let other = body
         .vertex(nth(runs, (q + 2) % 3)?.junction)
         .ok_or(LocalDefect::Boundary)?
         .point();
-    let Some(t) = work.hit_toward(&spoke.1, &sa, jn, Some(other), corners)? else {
+    let mut hits = work.hits(&spoke.1, &sa, jn, corners)?;
+    if hits.len() > 1 && matches!(spoke.1, Curve::Line(_)) {
+        let edge = body.edge(spoke.0).ok_or(LocalDefect::Boundary)?;
+        let far = if edge.start().id() == rb.junction {
+            edge.end()
+        } else {
+            edge.start()
+        };
+        let fixed = prior.get(&far.id()).copied().unwrap_or_else(|| far.point());
+        hits.retain(|p| p.distance(fixed) > tol);
+    }
+    let Some(nearest) = hits.first() else {
         return Ok(None);
     };
+    let near = nearest.distance(jn);
+    let t = hits
+        .iter()
+        .take_while(|p| p.distance(jn) <= near + tol)
+        .min_by(|a, b| a.distance(other).total_cmp(&b.distance(other)))
+        .copied()
+        .ok_or(LocalDefect::Boundary)?;
     for r in runs {
         let s = work.surface_of(r.face)?.clone();
         if work.foot(&s, t)?.1 > tol {

@@ -112,11 +112,16 @@ fn turning_the_wall_then_rounding_the_same_arc_agrees() {
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&doc);
     let stock = blank(0.04, cx);
-    for (r, angle, both) in [
-        (0.4, -0.01, false),
-        (0.25, 0.0001, false),
-        (0.4, 0.0001, true),
-        (0.5, -0.01, true),
+    // A turn out of the symmetry plane puts the end flat closer
+    // to the wrong intersection than to the one it has to restore.
+    let skew = Vec3::new(1., 1.5, 0.12);
+    for (r, angle, both, axis) in [
+        (0.4, -0.01, false, Vec3::Y),
+        (0.25, 0.0001, false, Vec3::Y),
+        (0.4, 0.0001, true, Vec3::Y),
+        (0.5, -0.01, true, Vec3::Y),
+        (0.49, 0.008, true, skew),
+        (0.49, -0.008, true, skew),
     ] {
         let b = round(&stock, r, cx);
         let pick = rim(&b);
@@ -147,7 +152,7 @@ fn turning_the_wall_then_rounding_the_same_arc_agrees() {
                 &[wall],
                 Motion::Rotate {
                     point: Point3::ORIGIN,
-                    axis: Vec3::Y.normalized().unwrap(),
+                    axis: axis.normalized().unwrap(),
                     angle,
                 },
                 cx,

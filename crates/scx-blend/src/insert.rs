@@ -22569,6 +22569,12 @@ impl Insert<'_> {
                             crest,
                         } => {
                             let [cut, section] = &**two;
+                            // Fix D at the section's crossing of the end face before a
+                            // traced cut can claim it with its fitted endpoint. Both
+                            // the section and the cap side end at this crossing.
+                            if cut.sampled.is_some() {
+                                self.vertex_or_new(*vertex, crest.foot, *face)?;
+                            }
                             let id = self.cut_rib(*vertex, cut, &[*face])?;
                             let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
                             self.ran_on(c, *face, id, cut)?;
