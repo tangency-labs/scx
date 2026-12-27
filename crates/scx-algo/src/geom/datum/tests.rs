@@ -1060,3 +1060,97 @@ fn plane_nearest_points_resolves_tied_eigenvalues_rigidly() {
         }
     }
 }
+
+#[test]
+fn plane_nearest_points_handles_extreme_scales_without_overflow_or_underflow() {
+    let tol = tight();
+    let big = [
+        p(1e155, 0.0, 0.0),
+        p(-1e155, 0.0, 0.0),
+        p(0.0, 1e155, 0.0),
+        p(0.0, -1e155, 0.0),
+    ];
+    let fitted_big = plane_nearest_points(&big, &tol).expect("1e155 coplanar points");
+    assert_close(*fitted_big.frame.z(), -Z, 1e-12);
+    assert_eq!(fitted_big.rms, 0.0);
+    assert_eq!(fitted_big.largest, 0.0);
+
+    let zero_tol = Tolerances {
+        linear: Length::from_mm(0.0),
+        reach: tol.reach,
+    };
+    let tiny = [
+        p(1e-170, 0.0, 0.0),
+        p(-1e-170, 0.0, 0.0),
+        p(0.0, 1e-170, 0.0),
+        p(0.0, -1e-170, 0.0),
+    ];
+    let fitted_tiny = plane_nearest_points(&tiny, &zero_tol).expect("1e-170 coplanar points");
+    assert_close(*fitted_tiny.frame.z(), -Z, 1e-12);
+    assert_eq!(fitted_tiny.rms, 0.0);
+    assert_eq!(fitted_tiny.largest, 0.0);
+}
+
+#[test]
+fn plane_nearest_points_preserves_unique_minor_normal_on_slender_clouds() {
+    use scx_num::math::Affine;
+
+    let tol = tight();
+    let slender = [
+        p(1000.0, 0.01, 0.005),
+        p(-1000.0, 0.01, -0.005),
+        p(1000.0, -0.01, -0.005),
+        p(-1000.0, -0.01, 0.005),
+    ];
+    let base = plane_nearest_points(&slender, &tol).expect("slender cloud");
+    assert_close(*base.frame.z(), Z, 1e-12);
+    assert!((base.rms - 0.005).abs() < 1e-12, "rms={}", base.rms);
+    assert!(
+        (base.largest - 0.005).abs() < 1e-12,
+        "largest={}",
+        base.largest
+    );
+
+    // Check rotated slender clouds keep the same unique least-squares normal and RMS.
+    for step in 0..12 {
+        let angle = core::f64::consts::TAU * f64::from(step) / 12.0;
+        let rx = Affine::rotation(ORIGIN, X, angle).expect("rx");
+        let rz = Affine::rotation(ORIGIN, Z, 0.6 * angle + 0.2).expect("rz");
+        let motion = rz * rx;
+        let moved = slender.map(|q| motion.apply(q));
+        let got = plane_nearest_points(&moved, &tol).expect("rotated slender cloud");
+        assert_close(*got.frame.z(), motion.apply_vec(*base.frame.z()), 1e-5);
+        assert!(
+            (got.rms - 0.005).abs() < 1e-9,
+            "step={step} rms={}",
+            got.rms
+        );
+    }
+}
+
+#[test]
+fn plane_nearest_points_collinearity_is_equivariant_for_isotropic_clouds() {
+    use scx_num::math::Affine;
+
+    let tol = Tolerances {
+        linear: Length::from_mm(2.9),
+        reach: Length::from_mm(100.0),
+    };
+    let octa = [
+        p(3.0, 0.0, 0.0),
+        p(-3.0, 0.0, 0.0),
+        p(0.0, 3.0, 0.0),
+        p(0.0, -3.0, 0.0),
+        p(0.0, 0.0, 3.0),
+        p(0.0, 0.0, -3.0),
+        ORIGIN,
+        ORIGIN,
+    ];
+    let base = plane_nearest_points(&octa, &tol).expect("isotropic octahedron");
+    let diag = Vec3::new(1.0, 1.0, 1.0).normalized().expect("unit");
+    let half_turn = Affine::rotation(ORIGIN, *diag, core::f64::consts::PI).expect("half turn");
+    let turned = octa.map(|q| half_turn.apply(q));
+    let got = plane_nearest_points(&turned, &tol).expect("rotated isotropic octahedron");
+    assert_close(*got.frame.z(), half_turn.apply_vec(*base.frame.z()), 1e-12);
+    assert_close(*got.frame.x(), half_turn.apply_vec(*base.frame.x()), 1e-12);
+}
