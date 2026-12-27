@@ -601,8 +601,11 @@ fn blocked_by(wedge: f64, kappa: [f64; 2], asked: Asked) -> Option<usize> {
             }
         }
         Asked::DistanceAngle { distance, angle } => {
-            let meets = |fa| ray_meets(b, a.point(fa), a.leaving(fa, angle)).is_some();
-            if a.arc_at(distance).is_some_and(meets) {
+            let Some(fa) = a.arc_at(distance) else {
+                // no foot on the first face, so no line that the other one could be in the way of
+                return bends_away(a).then_some(0);
+            };
+            if ray_meets(b, a.point(fa), a.leaving(fa, angle)).is_some() {
                 None
             } else if bends_away(b) {
                 Some(1)
@@ -2468,6 +2471,23 @@ mod tests {
             landing(wedge, kappa, Asked::Distances([2.0, 2.0]), [2.0, 2.0]),
             None
         );
+    }
+
+    /// A distance past half the first face's circle has no foot on that face, so no line leaves
+    /// it: the first face is what is in the way where it bends away, and never the other one.
+    #[test]
+    fn a_distance_too_long_for_its_own_face_is_not_the_other_face_s_fault() {
+        let asked = |distance| Asked::DistanceAngle {
+            distance,
+            angle: 0.25 * PI,
+        };
+        for other in [-0.01, 0.0, 0.01] {
+            let blocked = |own, d| blocked_by(0.5 * PI, [own, other], asked(d));
+            assert_eq!(blocked(-1.0, 4.0), Some(0), "{other}");
+            assert_eq!(blocked(1.0, 4.0), None, "{other}");
+        }
+        // with a foot, a line that misses a face bending away is that face's
+        assert_eq!(blocked_by(0.5 * PI, [0.0, -1.0], asked(4.0)), Some(1));
     }
 
     /// Row `PF3040`: SolidCraft's sphere-ended pin (a cylinder of radius 2 meeting a sphere of
