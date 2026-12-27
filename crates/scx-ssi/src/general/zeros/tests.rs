@@ -1220,7 +1220,7 @@ fn a_graph_that_crosses_a_side_beside_both_its_corners_is_two_arcs() {
             if flip { [row[1], row[0]] } else { row }
         });
         let g = field(rows, 1e-15);
-        let g = if swap { transpose(&g).unwrap() } else { g };
+        let g = if swap { g.transpose_uv() } else { g };
         let got = trace_zeros(
             &s,
             &over,
@@ -1984,7 +1984,7 @@ fn a_near_miss_along_the_rim_is_not_a_crossing() {
         let d = crossing_past(&real, Some(&one), 0, 1e-12).unwrap();
         assert!(d > 4e-12, "{d:e}");
         // The same edge as `t = 0`.
-        let d = crossing_past(&transpose(&real).unwrap(), Some(&one), 2, 0.0).unwrap();
+        let d = crossing_past(&real.transpose_uv(), Some(&one), 2, 0.0).unwrap();
         assert!((6e-14..6.1e-14).contains(&d), "{d:e}");
     }
     // The far edge, `s = 1`: `(1 - s) + (1 - s)^2` is `2 - 3 s + s^2`.
