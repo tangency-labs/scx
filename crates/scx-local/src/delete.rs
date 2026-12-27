@@ -7385,6 +7385,11 @@ fn collapse_runs(
             Err(e) => return Err(e),
         }
     } else {
+        // Each opposite pair proposes its own ridge. A periodic spoke
+        // running past its far end rules out that ridge, not the other
+        // pair. Never build the crossed arc, or fuse in place of it
+        // when neither pair closes.
+        let mut crossed = None;
         for t in 0..2 {
             if matches!(end, Some(PlanarEnd::Ridge(pick)) if t != pick) {
                 continue;
@@ -7403,8 +7408,25 @@ fn collapse_runs(
                     failed = Some(e);
                     break;
                 }
+                Err(
+                    e @ LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::EndsPassed {
+                        ..
+                    })),
+                ) if k == 4
+                    && end.is_none()
+                    && riders.is_empty()
+                    && carried.is_empty()
+                    && slides.is_empty() =>
+                {
+                    crossed.get_or_insert(e);
+                }
                 Err(e) => return Err(e),
             }
+        }
+        if found.is_empty()
+            && let Some(e) = crossed
+        {
+            return Err(e);
         }
     }
     if !slides.is_empty() {

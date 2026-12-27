@@ -36,6 +36,7 @@ mod crossing_lenses;
 mod crossing_loops;
 mod curved_corners;
 mod cut_on_body_edge;
+mod delete_round;
 mod direct;
 mod draft_comb_tips;
 mod draft_edge_flip;
