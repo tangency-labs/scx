@@ -1948,7 +1948,7 @@ fn plan(
                 let f = *nth(rest, at)?;
                 let Some(rests) = clears(body, f, cycles, gone, (held, &hull), work.tol)? else {
                     if matches!(r, DeleteRefusal::PatchIntersectsFace { .. })
-                        && cylinder_apart(work, f, held, &hull)?
+                        && split_wall_apart(work, f, held, &hull)?
                     {
                         clear.insert(f);
                         rest = rest.get(at + 1..).unwrap_or_default();
@@ -1987,7 +1987,7 @@ fn plan(
                 || apart_on_ball(body, &faces, f, work.tol).is_some()
                 || rim_apart(body, f, held, &hull, zone, work.tol).unwrap_or(false)
                 || outside_trim(work, f, held, &hull)?
-                || cylinder_apart(work, f, held, &hull)?
+                || split_wall_apart(work, f, held, &hull)?
             {
                 clear.insert(f);
             }
@@ -3912,7 +3912,7 @@ fn rim_apart(
     Some(rim.expanded(grow)?.are_disjoint(&extent, tol))
 }
 
-// A wide cylindrical wall can curl around the entire heal without
+// A wide cylinder or cone can curl around the entire heal without
 // touching it. Its one box combines extrema from opposite ends of
 // the arc. Enclose overlapping parts more tightly in the heal's
 // frame, first along the arc, then across the height. The face's
@@ -3922,14 +3922,14 @@ fn rim_apart(
 // wall's rim accuracy. Stop at contact, missing bounds or the search
 // limit with no proof. The two limits bound stack depth and total
 // work separately, even for long, almost touching walls.
-fn cylinder_apart(
+fn split_wall_apart(
     work: &mut Work<'_, '_>,
     f: FaceId,
     held: Held,
     hull: &Extent3d,
 ) -> Result<bool, LocalError> {
     let face = work.body.face(f).ok_or_else(|| absent(f.into()))?;
-    let Surface::Cylinder(_) = face.surface() else {
+    let (Surface::Cylinder(_) | Surface::Cone(_)) = face.surface() else {
         return Ok(false);
     };
     let Some(uv) = face.uv_box() else {
