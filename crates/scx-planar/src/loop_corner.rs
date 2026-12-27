@@ -276,19 +276,23 @@ pub fn arc_between(arc: ArcOf, a: Point2, b: Point2) -> Option<ArcOf> {
             end + beyond - TAU * (beyond / TAU).round()
         }
     };
-    // On a whole circle the start and the end are one place, which a rounding puts on either side.
-    let (mut first, mut last) = (ahead(start), ahead(end));
-    if whole >= TAU - 1e-14 {
-        if first >= TAU - rounding {
-            first -= TAU;
-        }
-        if last <= rounding {
-            last += TAU;
-        }
-    }
-    // Points that passed each other run the other way: their sweep is the rest of the circle.
-    let along = past(last, whole) - past(first, 0.0);
-    let kept = (along - sweep.abs()).abs() <= LEAST_SWEEP;
+    // Where the arc closes but for the rounding, a place by its start is by its end too: `a` may
+    // lie a turn earlier, and `b` a turn later.
+    let (first, last) = (ahead(start), ahead(end));
+    let firsts = [
+        Some(past(first, 0.0)),
+        (first >= TAU - rounding).then_some(first - TAU),
+    ];
+    let lasts = [
+        Some(past(last, whole)),
+        (last + TAU <= whole + rounding).then_some(last + TAU),
+    ];
+    // Points that passed each other run the other way: their sweep is the rest of the circle. The
+    // two places are taken together, since only some pairs of them are the cut's sweep apart.
+    let kept = firsts.iter().flatten().any(|from| {
+        let mut to = lasts.iter().flatten();
+        to.any(|to| (to - from - sweep.abs()).abs() <= LEAST_SWEEP)
+    });
     (sweep.abs() > LEAST_SWEEP && sweep.abs() < TAU && kept).then_some(ArcOf {
         start,
         sweep,

@@ -416,3 +416,42 @@ fn an_arc_just_short_of_a_circle_is_not_a_circle() {
     assert_eq!(arc_between(arc(2e-10), p(1.0, -8e-10), top), None);
     assert_eq!(arc_between(arc(8e-10), top, p(1.0, 8e-10)), None);
 }
+
+/// A start moved out past the arc's own start runs on to it, though a large start angle rounds by
+/// more than the arc lacks of a whole circle.
+#[test]
+fn an_arc_all_but_closed_runs_on_past_its_start() {
+    let cut = |start: f64, short: f64| {
+        let arc = ArcOf {
+            circle: circle(O, 1.0),
+            start,
+            sweep: TAU - short,
+        };
+        arc_between(arc, p(1.0, 0.0), p(0.0, -1.0))
+    };
+    for short in [1e-8, 5e-8] {
+        let cut = cut(10_000_000.0 * TAU, short).unwrap_or_else(|| panic!("short {short}"));
+        assert!((cut.sweep - 1.5 * PI).abs() < 1e-12, "{cut:?}");
+    }
+}
+
+/// A piece shorter than a large start angle's rounding, at a whole circle's start, is that piece.
+#[test]
+fn a_short_piece_at_a_whole_circles_start_is_that_piece() {
+    let start = 33_554_432.0;
+    // the start's own angle, its turns taken off exactly
+    let from = fmath::atan2(fmath::sin(start), fmath::cos(start));
+    let at = |t: f64| p(fmath::cos(from + t), fmath::sin(from + t));
+    for way in [1.0, -1.0] {
+        let arc = ArcOf {
+            circle: circle(O, 1.0),
+            start,
+            sweep: way * TAU,
+        };
+        for (a, b) in [(1e-9, 5e-9), (0.0, 4e-9), (3e-9, 9e-9)] {
+            let cut = arc_between(arc, at(way * a), at(way * b))
+                .unwrap_or_else(|| panic!("way {way}, {a} to {b}"));
+            assert!((cut.sweep - way * (b - a)).abs() < 1e-14, "{cut:?}");
+        }
+    }
+}
