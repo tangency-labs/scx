@@ -428,18 +428,6 @@ fn open_nurbs(c: &Curve, range: Extent1d) -> Result<Curve, SweptError> {
     }
 }
 
-/// The eight corners of `bx`.
-fn corners_of(bx: &Extent3d) -> [Point3; 8] {
-    let (lo, hi) = (bx.min(), bx.max());
-    core::array::from_fn(|i| {
-        Point3::new(
-            if i & 1 == 0 { lo.x } else { hi.x },
-            if i & 2 == 0 { lo.y } else { hi.y },
-            if i & 4 == 0 { lo.z } else { hi.z },
-        )
-    })
-}
-
 /// The range an open conic generator `g` is swept over: the file's trimmed piece where it
 /// trims it (the pin's `trimmed_range`), else the parameters `t0..t1` the face can need.
 fn open_range(g: &SweptCurve, t0: f64, t1: f64) -> Result<Extent1d, SweptError> {
@@ -468,7 +456,7 @@ fn open_extruded(
     }
     let y = f.y().as_vec();
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    for p in corners_of(bx) {
+    for p in bx.corners() {
         let w = p - f.origin();
         let at = (w - a * (w.dot(n) / an)).dot(y);
         (lo, hi) = (lo.min(at), hi.max(at));
@@ -505,7 +493,8 @@ fn open_revolved(
         let (x, y) = o.terms(t);
         fo + fx * x + fy * y
     };
-    let far = corners_of(bx)
+    let far = bx
+        .corners()
         .iter()
         .map(|&p| (p - c).length())
         .fold(0.0, f64::max);

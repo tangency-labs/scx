@@ -138,7 +138,7 @@ impl FaceSet {
     ) -> Result<(f64, Option<Point3>), OffsetError> {
         let (mut best, mut at) = (f64::INFINITY, None);
         for (&f, bx) in self.faces.iter().zip(&self.boxes) {
-            if box_distance(bx, p) >= best {
+            if bx.min_distance_to_point(p) >= best {
                 continue;
             }
             let Some(Some(c)) = solved(closest_to_point(body, &[f], &[], p, budget, stop))? else {
@@ -170,7 +170,7 @@ impl FaceSet {
             .boxes
             .iter()
             .enumerate()
-            .map(|(i, bx)| (box_distance(bx, p), i))
+            .map(|(i, bx)| (bx.min_distance_to_point(p), i))
             .filter(|&(d, _)| d < h)
             .collect();
         near.sort_by(|a, b| {
@@ -201,20 +201,6 @@ impl FaceSet {
         let (r, _) = self.nearest(body, p, budget, stop)?;
         Ok(r.is_finite() && r >= h)
     }
-}
-
-/// The distance from `p` to the box: 0 inside it.
-fn box_distance(bx: &Extent3d, p: Point3) -> f64 {
-    let (lo, hi) = (bx.min(), bx.max());
-    let mut sum = 0.0;
-    for (l, (h, x)) in [lo.x, lo.y, lo.z]
-        .into_iter()
-        .zip([hi.x, hi.y, hi.z].into_iter().zip([p.x, p.y, p.z]))
-    {
-        let out = (l - x).max((x - h).max(0.0));
-        sum += out * out;
-    }
-    sum.sqrt()
 }
 
 /// What the search asks of a witness beyond the wall (the pin's `Margin`): a cavity at least

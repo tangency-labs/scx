@@ -449,7 +449,9 @@ fn clearance(
         let d = match closest_to_point(body, &[face.id()], &[], p, budget, stop).map_err(query)? {
             Some(n) if n.exact => n.distance.mm(),
             _ => {
-                let boxed = face.bounding_box().map_or(0.0, |bx| box_distance(bx, p));
+                let boxed = face
+                    .bounding_box()
+                    .map_or(0.0, |bx| bx.min_distance_to_point(p));
                 surface_gap(face.surface(), p).map_or(boxed, |g| g.max(boxed))
             }
         };
@@ -465,7 +467,7 @@ fn clearance(
     }
     for (id, off) in loose {
         let bx = body.edge(id).and_then(Edge::bounding_box);
-        let boxed = bx.map_or(0.0, |bx| box_distance(bx, p));
+        let boxed = bx.map_or(0.0, |bx| bx.min_distance_to_point(p));
         if boxed - off >= least {
             continue;
         }
@@ -513,18 +515,6 @@ fn surface_gap(s: &Surface, p: Point3) -> Option<f64> {
         | Closest::AlongV { distance, .. }
         | Closest::Every { distance } => distance,
     })
-}
-
-/// The distance from `p` to the box `bx` (0 inside it).
-fn box_distance(bx: Extent3d, p: Point3) -> f64 {
-    let (lo, hi) = (bx.min(), bx.max());
-    let out = |v: f64, a: f64, b: f64| (a - v).max(v - b).max(0.0);
-    Vec3::new(
-        out(p.x, lo.x, hi.x),
-        out(p.y, lo.y, hi.y),
-        out(p.z, lo.z, hi.z),
-    )
-    .length()
 }
 
 /// The least push of `b` along a candidate direction that leaves the operands' certified

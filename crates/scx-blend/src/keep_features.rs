@@ -1213,11 +1213,11 @@ fn clear_station(
                     (axis.cross(p - centre), Some((centre, p - centre)))
                 }
             };
-            let at = corners(*b).map(|c| (c - p).dot(normal));
+            let at = b.corners().map(|c| (c - p).dot(normal));
             at.iter().all(|h| *h > 0.0)
                 || at.iter().all(|h| *h < 0.0)
                 || out.is_some_and(|(centre, out)| {
-                    corners(*b).iter().all(|c| (*c - centre).dot(out) < 0.0)
+                    b.corners().iter().all(|c| (*c - centre).dot(out) < 0.0)
                 })
         })
     };
@@ -1446,7 +1446,8 @@ fn widest(
                 whole
             } else {
                 let dir = d / length;
-                let (lo, hi) = corners(footbox)
+                let (lo, hi) = footbox
+                    .corners()
                     .into_iter()
                     .map(|c| ((c - a).dot(dir) / length).clamp(0.0, 1.0))
                     .fold((1.0_f64, 0.0_f64), |(lo, hi), s| (lo.min(s), hi.max(s)));
@@ -1458,7 +1459,7 @@ fn widest(
             let (o, x, y): (Point3, Vec3, Vec3) = (f.origin(), f.x().into(), f.y().into());
             let sign = c.sense().sign();
             let mut angles = Vec::with_capacity(8);
-            for p in corners(footbox) {
+            for p in footbox.corners() {
                 let w = p - o;
                 let (u, v) = (w.dot(x), sign * w.dot(y));
                 if fmath::hypot(u, v) <= 0.0 {
@@ -2564,7 +2565,8 @@ fn feature(
     let Some(whole) = body.bounding_box() else {
         return Ok(None);
     };
-    let reach = corners(whole)
+    let reach = whole
+        .corners()
         .into_iter()
         .map(|c| (c - o).dot(up).abs())
         .fold(footbox.max_length(), f64::max);
@@ -2609,7 +2611,7 @@ fn feature(
             let Some(b) = body.face(f).and_then(scx_brep::Face::bounding_box) else {
                 return Ok(None);
             };
-            for c in corners(b) {
+            for c in b.corners() {
                 let w = c - o;
                 let (px, py) = (w.dot(x), w.dot(y));
                 rect = [
@@ -3012,7 +3014,7 @@ fn opposite(
         })
         .map(|f| [Vec3::from(f.x()), Vec3::from(f.y())]);
     let place = |b: Extent3d, d: Vec3| {
-        corners(b)
+        b.corners()
             .into_iter()
             .map(|c| (c - Point3::ORIGIN).dot(d))
             .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], x| {
@@ -4267,7 +4269,8 @@ fn steps_inside(
             continue;
         };
         // along the normal to within the zone, from the mouth to the face's far end
-        let depth = corners(b)
+        let depth = b
+            .corners()
             .into_iter()
             .map(|p| (p - frame.origin()).dot(up).abs())
             .fold(b.max_length(), f64::max);
@@ -4321,7 +4324,7 @@ fn cut_inside(
     };
     let reach = boxes
         .into_iter()
-        .flat_map(corners)
+        .flat_map(|b| b.corners())
         .map(|c| (c - o).dot(up).abs())
         .fold(footbox.max_length(), f64::max);
     let own = |e: &scx_brep::Edge<'_>| {
@@ -5432,7 +5435,7 @@ pub(crate) fn blend_kept(
         let up: Vec3 = frame.z().into();
         let o = frame.origin();
         let depth_of = |b: Extent3d| {
-            corners(b)
+            b.corners()
                 .into_iter()
                 .map(|c| (o - c).dot(up))
                 .fold(0.0, f64::max)
@@ -5448,7 +5451,8 @@ pub(crate) fn blend_kept(
         };
         let depth = depth_of(sheet) + sheet.max_length();
         let whole = body.bounding_box().unwrap_or(sheet);
-        let height = corners(whole)
+        let height = whole
+            .corners()
             .into_iter()
             .map(|c| (c - o).dot(up))
             .fold(0.0, f64::max)
@@ -5478,12 +5482,14 @@ pub(crate) fn blend_kept(
         let column_box = match over {
             _ if sloped.is_some() => sloped.as_ref().and_then(|c| c.body.bounding_box()),
             None => Extent3d::hull(
-                corners(*footbox)
+                footbox
+                    .corners()
                     .into_iter()
                     .flat_map(|c| [c - up * depth, c + up * height]),
             ),
             Some(r) => Extent3d::hull(
-                corners(*footbox)
+                footbox
+                    .corners()
                     .into_iter()
                     .map(|c| c - up * depth)
                     .chain(rect_at(*r, 0.0))
@@ -5704,7 +5710,8 @@ pub(crate) fn blend_kept(
         else {
             continue;
         };
-        let reach = corners(whole)
+        let reach = whole
+            .corners()
             .into_iter()
             .map(|c| (c - o).dot(up).abs())
             .fold(0.0, f64::max)
@@ -5965,7 +5972,7 @@ fn boss_and_under(
     // as little of the part beside the boss as its box leaves
     let spare = held.max_length() / 8.0;
     let mut span = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
-    for c in corners(held) {
+    for c in held.corners() {
         let w = c - frame.origin();
         for (s, axis) in span.iter_mut().zip([frame.x(), frame.y(), frame.z()]) {
             let at = w.dot(axis.into());
@@ -6972,18 +6979,6 @@ fn fill_heights(
     };
     let inward = (exit + clear) / 2.0;
     Ok(Some(Heights { fill, inward, sign }))
-}
-
-/// The eight corners of a box.
-fn corners(b: Extent3d) -> [Point3; 8] {
-    let (lo, hi) = (b.min(), b.max());
-    core::array::from_fn(|i| {
-        Point3::new(
-            if i & 1 == 0 { lo.x } else { hi.x },
-            if i & 2 == 0 { lo.y } else { hi.y },
-            if i & 4 == 0 { lo.z } else { hi.z },
-        )
-    })
 }
 
 /// A Boolean's changes with each origin naming its tool (operand 1) replaced by what `of`

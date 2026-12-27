@@ -899,7 +899,7 @@ fn back_to_back(a: &Tool, b: &Tool, tol: f64) -> bool {
         b.turns.iter().any(|n| {
             let reach = [&a.held, &b.held]
                 .into_iter()
-                .flat_map(corners)
+                .flat_map(Extent3d::corners)
                 .map(|q| (q - m.cut.at).length())
                 .fold(0.0, f64::max);
             m.vertex == n.vertex
@@ -1515,7 +1515,8 @@ fn cut_back(
         let ahead = (*foot - inside).dot(*along);
         let out = *along * ahead.signum();
         // no point of `W` is farther from the edge's line than its box's corners are
-        let radius = corners(&size)
+        let radius = size
+            .corners()
             .into_iter()
             .map(|q| (q - *foot).cross(*along).length() / along.length())
             .fold(0.0, f64::max);
@@ -1543,7 +1544,8 @@ fn cut_back(
             } else {
                 -1.0
             };
-            corners(&body_box)
+            body_box
+                .corners()
                 .into_iter()
                 .any(|q| (q - *at).dot(*along) * sign >= -tol)
         })
@@ -1563,21 +1565,6 @@ fn cut_back(
         .map(scx_brep::Face::id)
         .collect();
     Ok((!rounds.is_empty()).then_some((kept, rounds, most)))
-}
-
-/// The corners of `b`.
-fn corners(b: &Extent3d) -> [Point3; 8] {
-    let (l, h) = (b.min(), b.max());
-    [
-        Point3::new(l.x, l.y, l.z),
-        Point3::new(h.x, l.y, l.z),
-        Point3::new(l.x, h.y, l.z),
-        Point3::new(h.x, h.y, l.z),
-        Point3::new(l.x, l.y, h.z),
-        Point3::new(h.x, l.y, h.z),
-        Point3::new(l.x, h.y, h.z),
-        Point3::new(h.x, h.y, h.z),
-    ]
 }
 
 /// What `W` is written from ([`write`]).

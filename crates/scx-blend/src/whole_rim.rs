@@ -91,7 +91,6 @@ use scx_curve::Curve;
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
-use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
@@ -324,7 +323,7 @@ fn sheets(body: &Brep) -> impl Iterator<Item = Option<[Point3; 8]>> + '_ {
     };
     body.faces()
         .filter(move |f| !solid(f))
-        .map(|f| f.bounding_box().map(corners))
+        .map(|f| f.bounding_box().map(|b| b.corners()))
 }
 
 /// The corners of the boxes of the body's wires and lone vertices in space, `None` for one with
@@ -337,7 +336,7 @@ fn lines(body: &Brep) -> impl Iterator<Item = Option<[Point3; 8]>> + '_ {
     let points = space()
         .flat_map(scx_brep::Shell::lone_vertices)
         .map(scx_brep::Vertex::bounding_box);
-    wires.chain(points).map(|b| b.map(corners))
+    wires.chain(points).map(|b| b.map(|b| b.corners()))
 }
 
 /// Whether the body has a sheet, a wire or a vertex in space.
@@ -350,17 +349,6 @@ fn loop_edges(body: &Brep, f: FaceId) -> Option<Vec<EdgeId>> {
     let mut loops = body.face(f)?.loops();
     let edges = loops.next()?.uses().map(|u| u.edge().id()).collect();
     loops.next().is_none().then_some(edges)
-}
-
-fn corners(b: Extent3d) -> [Point3; 8] {
-    let (lo, hi) = (b.min(), b.max());
-    core::array::from_fn(|i| {
-        Point3::new(
-            if i & 1 == 0 { lo.x } else { hi.x },
-            if i & 2 == 0 { lo.y } else { hi.y },
-            if i & 4 == 0 { lo.z } else { hi.z },
-        )
-    })
 }
 
 /// `p` from the origin.
@@ -821,7 +809,7 @@ impl WholeRim {
                         .iter()
                         .any(|&s| stock.contains(&f.shell(s).region().id()))
             })
-            .map(|f| (f.id(), f.bounding_box().map(corners)))
+            .map(|f| (f.id(), f.bounding_box().map(|b| b.corners())))
     }
 
     /// Whether no other face of the solid reaches into the prism.
@@ -863,7 +851,7 @@ impl WholeRim {
                 let on = FaceSide::BOTH.map(|s| f.shell(s).region());
                 on.iter().any(|r| r.is_solid()) && !on.iter().any(|r| stock.contains(&r.id()))
             })
-            .map(|f| f.bounding_box().map(corners))
+            .map(|f| f.bounding_box().map(|b| b.corners()))
     }
 
     /// The section of what the band of `F`'s own rim takes, of the chamfer `d`, in `x` from the

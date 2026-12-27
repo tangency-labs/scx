@@ -748,14 +748,16 @@ impl Boxed {
         let mut best: Option<(f64, usize)> = None;
         let walked = self.tree.visit_pruned(
             &mut best,
-            |l, r| box_gap(*r, p) < box_gap(*l, p),
+            |l, r| r.min_distance_to_point(p) < l.min_distance_to_point(p),
             |best, bx| {
                 box_test(budget, stop)?;
-                ControlFlow::Continue(best.is_none_or(|(least, _)| box_gap(*bx, p) < least))
+                ControlFlow::Continue(
+                    best.is_none_or(|(least, _)| bx.min_distance_to_point(p) < least),
+                )
             },
             |best, i| {
                 if let Some(bx) = self.boxes.get(i) {
-                    *best = Some((box_gap(*bx, p), i));
+                    *best = Some((bx.min_distance_to_point(p), i));
                 }
                 ControlFlow::Continue(())
             },
@@ -805,7 +807,7 @@ impl Search {
     /// Whether what lies in `bx` is farther from `p` than the best so far (the box holds a face;
     /// its distance is rounded, so by a margin).
     fn past(&self, bx: Extent3d, p: Point3) -> bool {
-        let gap = box_gap(bx, p) * (1.0 - scx_num::certified::gamma(8));
+        let gap = bx.min_distance_to_point(p) * (1.0 - scx_num::certified::gamma(8));
         self.best.is_some_and(|b| gap > b.distance.mm())
     }
 
@@ -814,7 +816,7 @@ impl Search {
     fn leaves_out(&self, bx: Extent3d, p: Point3) -> bool {
         let ends = [bx.min(), bx.max(), p].map(Point3::to_array);
         let most = ends.iter().flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
-        let gap = box_gap(bx, p) * (1.0 - scx_num::certified::gamma(8));
+        let gap = bx.min_distance_to_point(p) * (1.0 - scx_num::certified::gamma(8));
         let least = gap - most * scx_num::certified::gamma(64);
         self.best.is_some_and(|b| least > b.distance.mm())
     }
@@ -898,7 +900,7 @@ fn nearest_of(
     }
     let walked = faces.tree.visit_pruned(
         &mut (&mut search, budget),
-        |l, r| box_gap(*r, p) < box_gap(*l, p),
+        |l, r| r.min_distance_to_point(p) < l.min_distance_to_point(p),
         |(search, budget), bx| {
             box_test(budget, stop)?;
             ControlFlow::Continue(!search.leaves_out(*bx, p))
@@ -975,18 +977,6 @@ fn measure_face(
         });
     }
     Ok(())
-}
-
-/// The distance from `p` to box `bx`; none inside it.
-fn box_gap(bx: Extent3d, p: Point3) -> f64 {
-    let (lo, hi) = (bx.min(), bx.max());
-    let out = |v: f64, a: f64, b: f64| (a - v).max(v - b).max(0.0);
-    Vec3::new(
-        out(p.x, lo.x, hi.x),
-        out(p.y, lo.y, hi.y),
-        out(p.z, lo.z, hi.z),
-    )
-    .length()
 }
 
 /// [`closest_to_point`] of each of `points` against the faces `faces`, in order (the pin's
