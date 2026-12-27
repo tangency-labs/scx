@@ -1544,3 +1544,28 @@ fn a_straight_edge_is_left_on_the_side_barely_given() {
         }
     }
 }
+
+/// A direction along a straight edge gives neither side, whatever its rounding says: the blend
+/// goes out of the face.
+#[test]
+fn a_straight_edge_is_left_outward_along_itself() {
+    for (z, along) in [
+        (v(-1.0, -2.0, 3.0), v(1.0, 1.0, 1.0)),
+        (v(3.0, -1.0, 0.7), v(0.1, 1.0, 1.0)),
+        (v(0.3, 0.1, -0.4), v(1.0, 1.0, 1.0)),
+    ] {
+        let at = p(1000.1, -300.7, 70.3);
+        let a = flat(at, z, along, [0.0, 10.0], [0.0, 10.0]);
+        let x = along * (1.0 / along.length());
+        let across = z.cross(along);
+        let across = across * (1.0 / across.length());
+        for (w, out) in [(0.0, -across), (10.0, across)] {
+            let edge = edge_at(&a, at + x * 5.0 + across * w);
+            for toward in [along, -along] {
+                for f in section_frames_across(&a, &[edge], toward, 5, 0.5).unwrap() {
+                    close(f.leave.dot(out), 1.0, 1e-9);
+                }
+            }
+        }
+    }
+}
