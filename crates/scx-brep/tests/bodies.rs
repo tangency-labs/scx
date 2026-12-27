@@ -689,3 +689,58 @@ fn a_block_less_two_faces_is_a_sheet_of_the_other_four() {
     assert_eq!(ends.shells().len(), 2);
     assert!(ends.regions().all(|r| !r.is_solid()));
 }
+
+#[test]
+fn shared_edges_and_share_an_edge_agree_across_block_and_cylinder() {
+    let (body, _) = check_body(block());
+    let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(faces.len(), 6);
+    for &a in &faces {
+        assert!(body.shared_edges(a, a).is_empty());
+        assert!(!body.share_an_edge(a, a));
+        let mut adjacent = 0usize;
+        for &b in &faces {
+            let ab = body.shared_edges(a, b);
+            let ba = body.shared_edges(b, a);
+            assert_eq!(ab, ba);
+            assert_eq!(body.share_an_edge(a, b), !ab.is_empty());
+            assert!(ab.windows(2).all(|w| w[0] < w[1]));
+            if !ab.is_empty() {
+                assert_eq!(ab.len(), 1);
+                adjacent += 1;
+            }
+        }
+        assert_eq!(adjacent, 4);
+    }
+
+    // Missing face id returns empty / false.
+    let dropped = faces[0];
+    let kept = faces[1];
+    let sheet = body
+        .without_faces(&[dropped], &Document::default())
+        .unwrap();
+    assert!(sheet.shared_edges(dropped, kept).is_empty());
+    assert!(sheet.shared_edges(kept, dropped).is_empty());
+    assert!(!sheet.share_an_edge(dropped, kept));
+    assert!(!sheet.share_an_edge(kept, dropped));
+
+    // Cylinder: wall with a seam edge does not count as sharing an edge with itself,
+    // shares one edge with each cap, and the two caps share none.
+    let (cyl, _) = check_body(cylinder());
+    let cfaces: Vec<FaceId> = cyl.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(cfaces.len(), 3);
+    let mut pairs = 0usize;
+    for &a in &cfaces {
+        assert!(cyl.shared_edges(a, a).is_empty());
+        assert!(!cyl.share_an_edge(a, a));
+        for &b in &cfaces {
+            let shared = cyl.shared_edges(a, b);
+            assert_eq!(cyl.share_an_edge(a, b), !shared.is_empty());
+            if a < b && !shared.is_empty() {
+                assert_eq!(shared.len(), 1);
+                pairs += 1;
+            }
+        }
+    }
+    assert_eq!(pairs, 2);
+}
