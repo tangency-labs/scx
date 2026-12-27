@@ -715,20 +715,25 @@ fn the_nearest_of_all_faces_is_the_nearest_of_each_alone() {
 }
 
 /// A point costs the faces near it, not every face of the body: beside a plate's end, the same
-/// work with 4 holes along the plate as with 32.
+/// work with 4 holes along the plate as with 32. Each face's box is one unit more, once for all
+/// the points.
 #[test]
 fn a_points_work_does_not_grow_with_the_faces_far_from_it() {
-    let work = |n: u32| {
+    let work = |n: u32, points: usize| {
         let body = holed(n);
         let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
         let mut budget = b();
-        let at = [pt(-1.0, 5.0, 1.0)];
+        let at = vec![pt(-1.0, 5.0, 1.0); points];
         let got = closest_to_points(&body, &faces, &at, &mut budget, &Stop::new()).unwrap();
-        let got = got[0].as_ref().unwrap().unwrap();
-        assert!(near(got.distance.mm(), 1.0) && got.exact, "{got:?}");
-        budget.used()
+        for one in got {
+            let one = one.unwrap().unwrap();
+            assert!(near(one.distance.mm(), 1.0) && one.exact, "{one:?}");
+        }
+        budget.used() - faces.len() as u64
     };
-    assert_eq!(work(4), work(32));
+    let one = work(4, 1);
+    assert_eq!(work(32, 1), one);
+    assert_eq!(work(32, 3), 3 * one);
 }
 
 /// The pin's `closest_to_points_stopped_at_a_point_is_the_calls_error` (#32523), in scx's
@@ -1018,18 +1023,31 @@ fn a_face_farther_than_an_edge_is_not_measured() {
         .map(scx_brep::Face::id)
         .collect();
     assert!(!far.is_empty());
-    assert_eq!(near(&far, &[edge]), near(&[], &[edge]));
+    // One unit for each face's box, and none measured.
+    let (got, work) = near(&far, &[edge]);
+    let (alone, least) = near(&[], &[edge]);
+    assert_eq!((got, work), (alone, least + far.len() as u64));
 }
 
-/// A query stopped before it starts ends as cancelled, for one point and for many.
+/// A query stopped before it starts, or with no budget, ends before the first face's box, for
+/// one point and for many.
 #[test]
-fn a_stopped_nearest_query_is_cancelled() {
+fn a_nearest_query_stopped_or_without_budget_does_no_work() {
     let body = holed(4);
     let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
-    let (p, stop) = (pt(0.0, 0.0, 5.0), Stop::new());
-    stop.set();
-    let one = closest_to_point(&body, &faces, &[], p, &mut b(), &stop);
+    let p = pt(0.0, 0.0, 5.0);
+    let stopped = Stop::new();
+    stopped.set();
+    let mut budget = b();
+    let one = closest_to_point(&body, &faces, &[], p, &mut budget, &stopped);
     assert!(matches!(one, Err(BodyqError::Cancelled)), "{one:?}");
-    let many = closest_to_points(&body, &faces, &[p], &mut b(), &stop);
+    let many = closest_to_points(&body, &faces, &[p], &mut budget, &stopped);
     assert!(matches!(many, Err(BodyqError::Cancelled)), "{many:?}");
+    assert_eq!(budget.used(), 0);
+    // No point to measure, so only the boxes can end it.
+    let none = closest_to_points(&body, &faces, &[], &mut Budget::new(0), &Stop::new());
+    assert!(
+        matches!(none, Err(BodyqError::Exhausted { .. })),
+        "{none:?}"
+    );
 }

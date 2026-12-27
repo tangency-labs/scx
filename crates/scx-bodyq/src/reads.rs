@@ -671,7 +671,7 @@ pub fn closest_to_point(
     let edges: BTreeSet<EdgeId> = edges.iter().copied().collect();
     nearest_of(
         body,
-        &Boxed::new(body, faces, stop)?,
+        &Boxed::new(body, faces, budget, stop)?,
         &edges,
         p,
         budget,
@@ -691,12 +691,19 @@ struct Boxed {
 }
 
 impl Boxed {
-    /// Refused for a face the body does not have; Cancelled.
-    fn new(body: &Brep, faces: &[FaceId], stop: &Stop) -> Result<Self, BodyqError> {
+    /// Each face's box costs one unit. Refused for a face the body does not have; Exhausted or
+    /// Cancelled.
+    fn new(
+        body: &Brep,
+        faces: &[FaceId],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, BodyqError> {
         let ids: BTreeSet<FaceId> = faces.iter().copied().collect();
         let (mut boxed, mut boxes, mut unboxed) = (Vec::new(), Vec::new(), Vec::new());
         for id in ids {
             stop.check()?;
+            budget.charge(1).map_err(BodyqError::of_budget)?;
             if let Some(b) = face_of(body, id)?.bounding_box() {
                 boxed.push(id);
                 boxes.push(b);
@@ -901,7 +908,7 @@ pub fn closest_to_points(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Result<Option<Nearest>, BodyqError>>, BodyqError> {
-    let (faces, edges) = (Boxed::new(body, faces, stop)?, BTreeSet::new());
+    let (faces, edges) = (Boxed::new(body, faces, budget, stop)?, BTreeSet::new());
     let mut found = Vec::with_capacity(points.len());
     for &p in points {
         let one = finite_point(p).and_then(|_| nearest_of(body, &faces, &edges, p, budget, stop));
