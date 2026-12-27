@@ -211,6 +211,9 @@ fn patch_sides(hole: &SetbackHole) -> Vec<core::ops::Range<usize>> {
 pub enum FillError {
     /// The corner leaves no hole ([`setback_hole`]).
     Hole(HoleError),
+    /// Whether one ball touches the corner's faces was not read: the query's own cause (row
+    /// `PF9898`).
+    BallUnread(scx_bodyq::BodyqError),
     /// A spring's face is not a plane (the hole is built only between plane faces, so the
     /// constructor's own fault).
     NotPlane {
@@ -335,6 +338,7 @@ impl FillError {
             Self::NotPlane { .. } => ErrorKind::Defect,
             Self::Patch(e) => e.kind(),
             Self::Net { cause, .. } => cause.kind(),
+            Self::BallUnread(cause) => cause.kind(),
             Self::Planar(_)
             | Self::Curved(_)
             | Self::SetbackTooShort { .. }
@@ -362,6 +366,7 @@ impl FillError {
             Self::UnlikeSections { .. } => "setback_fill_unlike_sections",
             Self::TangentOnly { .. } => "setback_fill_tangent_only",
             Self::Planar(why) => why.name(),
+            Self::BallUnread(cause) => cause.name(),
             Self::Curved(why) => why.name(),
             Self::SetbackTooShort { .. } => "setback_fill_setback_too_short",
             Self::SetbackUncertifiedWithinRails { .. } => {
@@ -399,6 +404,10 @@ impl core::fmt::Display for FillError {
                  keeps their order of contact"
             ),
             Self::Planar(why) => write!(f, "setback fill: {why}"),
+            Self::BallUnread(cause) => write!(
+                f,
+                "whether one ball touches the corner's faces could not be read: {cause}"
+            ),
             Self::Curved(why) => write!(f, "setback fill beside a curved face: {why}"),
             Self::SetbackTooShort { builds, why } => {
                 let stay = match why {
@@ -2043,6 +2052,7 @@ impl scx_brep::Located for FillError {
                 edge.loci()
             }
             Self::Curved(c0) => c0.loci(),
+            Self::BallUnread(c0) => c0.loci(),
             Self::LawNotG1 { vertex }
             | Self::ConvexNxNNotG1 { vertex }
             | Self::ConvexNxNNotOneToOne { vertex }

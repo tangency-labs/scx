@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Refuses to build the benchmarks against anything but the pin: the solidcore
 //! checkout this crate links (`../../.scx-pin`, its path dependency) must be at commit
-//! e5dbdcde309ddb6089e0bb2cc84c11d274b94a33 (or have the same `solidcore/` tree) with no change to a tracked or untracked file.
+//! d3f0f86edc71a31de23a30cc926052db829b0a53 (or have the same `solidcore/` tree) with no change to a tracked or untracked file.
 //! Reruns when the checkout's HEAD or index changes or a file under solidcore's crate
 //! directory does (cargo scans a directory named by `rerun-if-changed` recursively).
 //! Also writes the pin's `geom/krawczyk.rs` items, made public, for the Krawczyk benchmarks
@@ -12,10 +12,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PIN: &str = "e5dbdcde309ddb6089e0bb2cc84c11d274b94a33";
+const PIN: &str = "d3f0f86edc71a31de23a30cc926052db829b0a53";
 /// The tree of `solidcore/` at [`PIN`]. A checkout rebuilt from the public mirror (CI) has a
 /// different commit hash and this same tree, which is the same content.
-const PIN_TREE: &str = "6e9963a9ed5f0917ac450799ff2ca0c729ab1b0a";
+const PIN_TREE: &str = "1683ab5e42a0476e8f279d0b02e52d0c237cf4bf";
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")

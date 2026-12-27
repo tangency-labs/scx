@@ -17,24 +17,47 @@
 //!   part, and the two faces at its ends (`sides`, one more at each end, which joins exactly
 //!   three edges) meet instead, along their planes' line from where it meets the wall's plane
 //!   (`p`) to where it meets the other's (`q`). The end vertices become `p` (with the wall's
-//!   edges) and `q` (with the other face's). Only between four planes, no end shared by two
-//!   flips, as in the pin; anything else leaves the gap refused as before.
+//!   edges) and `q` (with the other face's). No end is shared by two flips, as in the pin;
+//!   anything else leaves the gap refused as before.
 //!
-//! Each is decided from the vertices' closed-form places, before any edge is built.
+//! The pin flips between four planes alone. Here a changed edge flips between curved faces too
+//! (row PF9058): the end of a coil or of a bent bar, chamfered all round, has at each corner an
+//! edge a micron or so long, where the two bands reach the walls' long edge at heights that
+//! differ by the walls' bend, and any wall thickness passes its ends. `p` and `q` are then
+//! where the faces' sections cross the third surface ([`Work::triple`], as a split curved
+//! corner's), and the new edge is the piece of the two sides' section between them
+//! ([`Work::held_between`]), with what its trace owes. Which way the old edge ran is read by its
+//! chord, so only an edge that runs along its chord at both ends is asked.
+//!
+//! At a wall cutting a ring fillet opposite a conical bevel the two ridges are
+//! curved. Only a run proved monotone on its own axis can close. Past the
+//! stop, the same two triple intersections as for a split give the other
+//! ridge, with its own section and an independent monotonicity check. Such a place is told by
+//! its faces ([`Work::at_ring`]) before anything is proved of them, and an edge there closes or
+//! flips by that rule or not at all: the chord of an arc on a ring does not order its ends.
+//! Not proved, it stays, and where its own loop then winds the move is refused by its name
+//! ([`ReplaceRefusal::EndsPassed`](super::ReplaceRefusal::EndsPassed), row PF10226).
+//!
+//! Each is decided from the vertices' new places, before any edge is built.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{Meeting, Near, OutwardPlane, planes_meeting};
-use scx_brep::{Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, Fin, UseGeom, VertexId};
+use scx_brep::{
+    Brep, Draft, Drafting, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, Fin, UseGeom, VertexId,
+};
 use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_nurbs::Approach;
+use scx_surface::{Cone, Plane, Surface, Torus};
 
-use super::{Work, absent};
+use super::split::Held;
+use super::{NewCurve, Taken, Work, absent};
 use crate::error::{LocalDefect, LocalError};
 
 /// An edge whose new ends cross, flipped (module docs).
@@ -51,6 +74,19 @@ pub(super) struct Flip {
     /// Where the sides' line meets the wall's plane and the other face's.
     pub(super) p: Point3,
     pub(super) q: Point3,
+    /// The new edge's curve from `p` to `q` where one of the four faces is curved, with its
+    /// record where a sampled trace made it. `None`: the planes' line.
+    pub(super) curve: Option<(Curve, Extent1d, Option<Taken>)>,
+}
+
+/// The faces and edges at the ends of an edge that may flip, the edge between `wall` and
+/// `across`.
+struct Around {
+    /// At each end, the edge on `wall` and the edge on `across`.
+    wall_edges: [EdgeId; 2],
+    across_edges: [EdgeId; 2],
+    /// The one more face at each end.
+    sides: [FaceId; 2],
 }
 
 /// What the new ends of the changed edges reshape.
@@ -61,15 +97,52 @@ pub(super) struct Reshape {
     /// merged its ends).
     pub(super) squeezed: Vec<(EdgeId, VertexId, VertexId)>,
     pub(super) flips: Vec<Flip>,
+    /// Edges at a ring's end whose new ends stand the other way round by the chord, not proved
+    /// to flip ([`Work::at_ring`]). They are built as they were, and are what a loop that no
+    /// longer winds is refused by ([`Self::passed`]).
+    unproved: Vec<EdgeId>,
 }
 
 impl Reshape {
+    /// The one edge of loop `lp` of `face`, as drafted, whose ends passed each other with no
+    /// proof of a flip: why that loop winds (row PF10226). `None` where it has none or several.
+    pub(super) fn passed(
+        &self,
+        face: scx_brep::Face<'_, Drafting<'_>>,
+        lp: usize,
+    ) -> Option<EdgeId> {
+        let lp = face.loops().nth(lp)?;
+        let edges = lp.uses().filter_map(|u| u.edge().map(scx_brep::Edge::id));
+        let on: BTreeSet<EdgeId> = edges.filter(|e| self.unproved.contains(e)).collect();
+        let mut on = on.into_iter();
+        match (on.next(), on.next()) {
+            (Some(e), None) => Some(e),
+            _ => None,
+        }
+    }
+
     /// The edges that go.
     pub(super) fn gone(&self) -> impl Iterator<Item = EdgeId> + '_ {
         self.squeezed
             .iter()
             .map(|s| s.0)
             .chain(self.flips.iter().map(|f| f.edge))
+    }
+
+    /// Both old ends of each flip whose new edge is no line of planes, a flip's together: the
+    /// planes that meet it stand at one or the other.
+    pub(super) fn curved_ends(&self) -> impl Iterator<Item = [VertexId; 2]> + '_ {
+        self.flips
+            .iter()
+            .filter(|f| f.curve.is_some())
+            .map(|f| f.ends)
+    }
+
+    /// Whether face `f` takes a flip's new edge on a curve with no closed form.
+    pub(super) fn bends(&self, f: FaceId) -> bool {
+        self.flips
+            .iter()
+            .any(|x| x.sides.contains(&f) && matches!(x.curve, Some((Curve::Nurbs(_), ..))))
     }
 
     /// The ends edge `e` has after the reshape, its old ones `ends`.
@@ -162,20 +235,308 @@ fn corner(
     Ok(Some((s, x, y)))
 }
 
+/// The entire run advances in one direction, including between knots, by more than `zone`.
+/// A fold, a complete turn or an undecided bound gives no permission.
+fn advances(c: &Curve, span: Extent1d, axis: Vec3, zone: f64) -> bool {
+    let run = (c.point(span.max()) - c.point(span.min())).dot(axis);
+    if run.abs() <= zone {
+        return false;
+    }
+    let d = (axis * run.signum()).map(Ivl::from);
+    c.enclose_derivs_over::<1>(Ivl::new(span.min(), span.max()))
+        .d[0]
+        .dot(d)
+        .lo
+        > 0.
+}
+
+/// A plane by both readings of its frame: the normal it stores (Z), and that of the sheet its
+/// points follow (`O + u X + v Y`, normal X x Y). `Frame::from_axes` keeps an X a hair off square
+/// to Z, and far from the origin the two part by the distance times that lean. What a plane
+/// permits here, it has to permit by both.
+#[derive(Clone, Copy, Debug)]
+struct Sheet {
+    at: Point3,
+    /// Z as stored, or turned round: for the orientation and the test for parallel planes.
+    z: Vec3,
+    /// Z and X x Y, enclosed, the same way.
+    normals: [Vec3<Ivl>; 2],
+}
+
+impl Sheet {
+    fn of(plane: &Plane) -> Self {
+        let f = plane.frame();
+        let [x, y, z] = [f.x(), f.y(), f.z()].map(|a| a.map(Ivl::from));
+        Self {
+            at: f.origin(),
+            z: f.z().as_vec(),
+            normals: [z, x.cross(y)],
+        }
+    }
+
+    /// The same plane seen from its other side.
+    fn turned(self) -> Self {
+        let back = |n: Vec3<Ivl>| n.map(|c| Ivl::new(-c.hi, -c.lo));
+        Self {
+            at: self.at,
+            z: -self.z,
+            normals: self.normals.map(back),
+        }
+    }
+
+    /// The signed distance of `x` along each normal, enclosed: an origin far out in the plane
+    /// widens it, and never moves it.
+    fn stands(&self, x: Point3) -> [Ivl; 2] {
+        let d = apart(x, self.at);
+        self.normals.map(|n| d.dot(n) / n.norm())
+    }
+
+    /// The most `x` stands off by either reading.
+    fn off(&self, x: Point3) -> f64 {
+        let [z, sheet] = self.stands(x);
+        z.mag().max(sheet.mag())
+    }
+}
+
+/// `x - o`, enclosed.
+fn apart(x: Point3, o: Point3) -> Vec3<Ivl> {
+    Vec3::new(
+        Ivl::difference(x.x, o.x),
+        Ivl::difference(x.y, o.y),
+        Ivl::difference(x.z, o.z),
+    )
+}
+
+/// The ring's axes as its points are evaluated (`O + w (cos u X + sin u Y) + s Z`): X and Z as
+/// stored, which may be a hair off square (`Frame::from_axes`), and Y as the frame makes it.
+fn axes(ring: &Torus) -> [Vec3<Ivl>; 3] {
+    let f = ring.frame();
+    [f.x(), f.y(), f.z()].map(|a| a.map(Ivl::from))
+}
+
+/// The wall cuts the ring in two disjoint ovals, one on either side of the plane [`beside`]
+/// measures from.
+///
+/// For each minor angle the wall cuts the corresponding parallel circle twice: with `n` the
+/// wall's unit normal the circle at the tube's centre reaches `R |(X . n, Y . n)|` along it, and
+/// the minor angle moves either extreme by at most `r |(X . n, Y . n, Z . n)|`. An enclosure that
+/// leaves this open says no.
+fn two_ovals(ring: &Torus, wall: &Sheet, tol: f64) -> bool {
+    let off = wall.stands(ring.frame().origin());
+    wall.normals.iter().zip(off).all(|(n, off)| {
+        let Some(n) = n.unit() else {
+            return false;
+        };
+        let [a, b, c] = axes(ring).map(|x| x.dot(n));
+        let tube = Ivl::from(ring.minor().mm()) * Vec3::new(a, b, c).norm();
+        let reach = Ivl::from(ring.major().mm()) * Vec3::new(a, b, Ivl::from(0.0)).norm();
+        (Ivl::from(off.mag()) + tube + Ivl::from(tol)).hi < reach.lo
+    })
+}
+
+/// The lid, square to the ring's axis, touches the ring along a circle: the whole upper or the
+/// whole lower circle `O +- r Z + R (cos u X + sin u Y)` of the ring lies within `tol` of it.
+///
+/// Along the lid's unit normal `m` a point of that circle stands off by the circle's centre's
+/// own distance and `R (cos u (X . m) + sin u (Y . m))`, which over the turn reaches
+/// `R |(X . m, Y . m)|`: a lean too small to see at the centre counts by the ring's radius, the
+/// lid's or that of the ring's own X.
+fn rests(ring: &Torus, lid: &Sheet, tol: f64) -> bool {
+    let centre = lid.stands(ring.frame().origin());
+    // One circle by both readings: the upper, or the lower.
+    [1.0, -1.0].iter().any(|&side| {
+        lid.normals.iter().zip(centre).all(|(m, h)| {
+            let Some(m) = m.unit() else {
+                return false;
+            };
+            let [a, b, c] = axes(ring).map(|x| x.dot(m));
+            let lean = Ivl::from(ring.major().mm()) * Vec3::new(a, b, Ivl::from(0.0)).norm();
+            let rise = Ivl::from(side * ring.minor().mm()) * c;
+            (Ivl::from((h + rise).mag()) + lean).hi <= tol
+        })
+    })
+}
+
+/// How far `x` lies to one side of the plane that parts the two ovals of [`two_ovals`].
+///
+/// With `(a, b) = (X . n, Y . n)` the wall meets a parallel circle of radius `w` at two angles
+/// alike on either side of `(a, b)`'s own. The measure is `w` times the sine of the angle from
+/// there: `w (a sin u - b cos u) / |(a, b)|`, the parts of `x` along X and Y read with the axes'
+/// dual, as they need not be square. It holds what either reading of the wall gives.
+fn beside(x: Point3, ring: &Torus, wall: &Sheet) -> Ivl {
+    let [ex, ey, ez] = axes(ring);
+    let (yz, zx) = (ey.cross(ez), ez.cross(ex));
+    let d = apart(x, ring.frame().origin());
+    let [z, sheet] = wall.normals.map(|n| {
+        let (a, b) = (ex.dot(n), ey.dot(n));
+        let reach = Vec3::new(a, b, Ivl::from(0.0)).norm();
+        (d.dot(zx) * a - d.dot(yz) * b) / (reach * ex.dot(yz))
+    });
+    z.hull(sheet)
+}
+
+/// The wall went from one side of `x` to the other, by more than `off` on either: `old` and
+/// `new` its planes, their normals the same way.
+fn swept(x: Point3, [old, new]: &[Sheet; 2], off: f64) -> bool {
+    let (before, after) = (old.stands(x), new.stands(x));
+    let over = |h: &[Ivl; 2]| h.iter().all(|h| h.lo > off);
+    let under = |h: &[Ivl; 2]| h.iter().all(|h| h.hi < -off);
+    (over(&before) && under(&after)) || (under(&before) && over(&after))
+}
+
+/// A direction an arc at a stop runs one way along, for one place of the wall.
+#[derive(Clone, Copy)]
+struct Way {
+    dir: Vec3,
+    /// By either reading of the wall.
+    read: [Vec3<Ivl>; 2],
+}
+
+impl Way {
+    /// How far `b` lies along it from `a`, holding what either reading gives.
+    fn run(&self, a: Point3, b: Point3) -> Ivl {
+        let [z, sheet] = self.read.map(|w| apart(b, a).dot(w));
+        z.hull(sheet)
+    }
+}
+
+/// How far, by the sine, the axes of a place at a ring may lean and it is still one
+/// ([`Work::at_ring`]): about 6 degrees. No proof rests on it. What is proved there asks for
+/// far less, and a place that leans less than this and is not proved stays refused.
+const LEANS: f64 = 0.1;
+
+/// The faces round an edge where a moved wall passes a ring's end ([`Work::at_ring`]).
+struct AtRing<'a> {
+    ring: &'a Torus,
+    cone: &'a Cone,
+    lid: &'a Plane,
+    /// The edge is the wall's with the ring, not the lid's with the cone.
+    along_wall: bool,
+}
+
 impl Work<'_, '_> {
+    /// Whether the edge between `pair`, its ends at `ends`, stands where one moved plane wall
+    /// passes the end of a ring on a lid against a cone about the wall's old normal: by the four
+    /// faces' kinds and places, and by their axes only so far as to tell it from another corner
+    /// ([`LEANS`]). It gives no leave to close or flip the edge ([`Self::round_stop`] and
+    /// [`Self::round_flip`] prove that), and takes the edge from every other rule.
+    fn at_ring(&self, pair: [FaceId; 2], ends: [FaceId; 2]) -> Option<AtRing<'_>> {
+        let mut moved = self.new.iter();
+        // How far the new wall leans is for the proof ([`Self::moved_wall`]): a wall turned
+        // farther still passes the same ring's end (review 1333D).
+        let (Some((&wall, Surface::Plane(_))), None) = (moved.next(), moved.next()) else {
+            return None;
+        };
+        let Surface::Plane(old) = self.body.face(wall)?.surface() else {
+            return None;
+        };
+        let along_wall = pair.contains(&wall);
+        let (across, along) = if along_wall {
+            (pair, ends)
+        } else {
+            (ends, pair)
+        };
+        if !across.contains(&wall) {
+            return None;
+        }
+        let Surface::Torus(ring) = self.surface(across.into_iter().find(|&f| f != wall)?)? else {
+            return None;
+        };
+        let ((Surface::Cone(cone), Surface::Plane(lid))
+        | (Surface::Plane(lid), Surface::Cone(cone))) =
+            (self.surface(along[0])?, self.surface(along[1])?)
+        else {
+            return None;
+        };
+        let z = old.frame().z().as_vec();
+        let near = |a: Vec3, b: Vec3| a.cross(b).length() <= LEANS;
+        (near(z, cone.frame().z().as_vec())
+            && near(ring.frame().z().as_vec(), lid.frame().z().as_vec()))
+        .then_some(AtRing {
+            ring,
+            cone,
+            lid,
+            along_wall,
+        })
+    }
+
+    /// The one moved wall, a plane moved along itself: its planes before and after, each with
+    /// its own normal, the new one turned to the old one's side where its chart is reversed.
+    fn moved_wall(&self) -> Option<(FaceId, [Sheet; 2])> {
+        if self.new.len() != 1 {
+            return None;
+        }
+        let (&wall, now) = self.new.iter().next()?;
+        let (Surface::Plane(old), Surface::Plane(now)) = (self.body.face(wall)?.surface(), now)
+        else {
+            return None;
+        };
+        let (old, now) = (Sheet::of(old), Sheet::of(now));
+        let new = if now.z.dot(old.z) < 0. {
+            now.turned()
+        } else {
+            now
+        };
+        (old.z.cross(new.z).length() <= 128. * f64::EPSILON).then_some((wall, [old, new]))
+    }
+
+    /// Whether the edge between `pair`, its ends at `ends`, is such a stop: the direction it can
+    /// run one way along, on the wall before and on the wall after.
+    // The wall cuts the ring in two disjoint ovals ([`two_ovals`]).
+    // The cap touches the
+    // ring along a circle. From that contact to the bevel, only the
+    // arc on one side of the tube can run monotonically along the
+    // cap/wall line. The rest of the oval goes past a turning point.
+    fn round_stop(&self, pair: [FaceId; 2], ends: [FaceId; 2]) -> Option<[Way; 2]> {
+        let AtRing {
+            ring,
+            cone,
+            lid,
+            along_wall,
+        } = self.at_ring(pair, ends)?;
+        let (_, walls) = self.moved_wall()?;
+        let z = ring.frame().z().as_vec();
+        let lid = Sheet::of(lid);
+        let eps = 128. * f64::EPSILON;
+        if walls[0].z.cross(cone.frame().z().as_vec()).length() > eps
+            || z.cross(lid.z).length() > eps
+            || !rests(ring, &lid, self.tol)
+            || !walls.iter().all(|w| two_ovals(ring, w, self.tol))
+        {
+            return None;
+        }
+        let axis = z.map(Ivl::from);
+        Some(walls.map(|w| {
+            if along_wall {
+                Way {
+                    dir: z.cross(w.z),
+                    read: w.normals.map(|n| axis.cross(n)),
+                }
+            } else {
+                Way {
+                    dir: w.z,
+                    read: w.normals,
+                }
+            }
+        }))
+    }
+
     /// The squeezes and flips of the touched edges, or of the changed ones alone
     /// ([`Work::passing`]), `vertices` their ends' new places
-    /// (module docs). A flip's ends are moved to `p` and `q` in `vertices`.
+    /// (module docs). A flip's ends are moved to `p` and `q` in `vertices`. `curves` are the
+    /// changed edges' new curves and `corners` the box they were sought over.
     pub(super) fn reshape(
-        &self,
+        &mut self,
         touched: &BTreeSet<EdgeId>,
         changed: &BTreeSet<EdgeId>,
         vertices: &mut BTreeMap<VertexId, Point3>,
         fixed: &BTreeSet<VertexId>,
+        (curves, corners): (&BTreeMap<EdgeId, NewCurve>, Option<&[Point3; 8]>),
     ) -> Result<Reshape, LocalError> {
         let body = self.body;
         let mut out = Reshape::default();
         let mut flips: Vec<Flip> = Vec::new();
+        let zone = self.res.zone().mm();
         for &e in if self.passing { touched } else { changed } {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
             let [v0, v1] = edge.geometry().ends;
@@ -186,16 +547,30 @@ impl Work<'_, '_> {
             let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
                 continue;
             };
-            // The ridge left by a bevel stop is a single nonperiodic
-            // branch. It can close back onto the fixed barrel corner,
-            // but crossing that corner is a different change.
+            // A fixed cap/cone branch can close back onto the round
+            // and reopen on the wall. The barrel stop below only closes.
             if matches!(curve, Curve::Hyperbola(_)) && !changed.contains(&e) {
                 let (held, moving, p) = match (vertices.get(&v0), vertices.get(&v1)) {
                     (Some(&p), None) => (edge.end(), edge.start(), p),
                     (None, Some(&p)) => (edge.start(), edge.end(), p),
                     _ => continue,
                 };
-                if p.distance(held.point()) > self.tol || edge.fins().len() != 2 {
+                if edge.fins().len() != 2 {
+                    continue;
+                }
+                let gap = p.distance(held.point());
+                if gap > zone {
+                    let places = if v0 == held.id() {
+                        [held.point(), p]
+                    } else {
+                        [p, held.point()]
+                    };
+                    if let Some(f) = self.round_flip(e, places, curves, corners)? {
+                        flips.push(f);
+                        continue;
+                    }
+                }
+                if gap > self.tol {
                     continue;
                 }
                 let mut fins = edge.fins();
@@ -203,6 +578,16 @@ impl Work<'_, '_> {
                     continue;
                 };
                 let sides = [l.face, r.face];
+                if gap <= zone
+                    && let Some((round, _, _)) = corner(body, e, held.id(), sides)?
+                    && let Some((wall, _, _)) = corner(body, e, moving.id(), sides)?
+                    && self.new.contains_key(&wall)
+                    && let Some([dir, _]) = self.round_stop(sides, [round, wall])
+                    && advances(curve, *interval, dir.dir, zone)
+                {
+                    out.squeezed.push((e, held.id(), moving.id()));
+                    continue;
+                }
                 if let Some((barrel, _, _)) = corner(body, e, held.id(), sides)?
                     && let Some((stop, _, _)) = corner(body, e, moving.id(), sides)?
                     && self.bevel_stop(
@@ -232,11 +617,19 @@ impl Work<'_, '_> {
             // Only collisions need the incidence and support checks.
             let run = curve.point(interval.max()) - curve.point(interval.min());
             let length = run.length();
-            if length <= self.tol {
+            // An arc on a ring is an edge as long as it is longer than the zone, and the ring's
+            // own cases below ask for no more.
+            let ring = far.is_none()
+                && changed.contains(&e)
+                && edge
+                    .fins()
+                    .any(|u| matches!(self.surface(u.face), Some(Surface::Torus(_))));
+            let least = if ring { zone } else { self.tol };
+            if length <= least {
                 continue;
             }
-            let closed = p0.distance(p1) <= self.tol;
-            let crossed = (p1 - p0).dot(run) / length < -self.tol;
+            let closed = p0.distance(p1) <= least;
+            let crossed = (p1 - p0).dot(run) / length < -least;
             if !closed && !crossed {
                 continue;
             }
@@ -270,19 +663,67 @@ impl Work<'_, '_> {
             if w == a {
                 continue;
             }
-            let (Some(pw), Some(pa)) = (plane(self.surface_of(w)?), plane(self.surface_of(a)?))
-            else {
+            let around = around(body, e, [v0, v1], [w, a])?;
+            // A ring's place is its own rule's alone, proved or not.
+            if let Some(near) = &around
+                && self.at_ring([w, a], near.sides).is_some()
+            {
+                if !changed.contains(&e) || far.is_some() {
+                    continue;
+                }
+                if closed {
+                    if let Some([dir, _]) = self.round_stop([w, a], near.sides)
+                        && advances(curve, *interval, dir.dir, zone)
+                    {
+                        out.squeezed.push((e, v0, v1));
+                    }
+                } else {
+                    let flip = match curve {
+                        Curve::Nurbs(_) => self.round_flip(e, [p0, p1], curves, corners)?,
+                        _ => None,
+                    };
+                    if flip.is_none() {
+                        out.unproved.push(e);
+                    }
+                    flips.extend(flip);
+                }
                 continue;
-            };
+            }
+            let flat = plane(self.surface_of(w)?).is_some() && plane(self.surface_of(a)?).is_some();
             // A stationary section may wrap through a seam. Only
             // a straight run is ordered by its chord.
             if !changed.contains(&e) && !matches!(curve, Curve::Line(_)) {
                 continue;
             }
             if closed {
-                out.squeezed.push((e, v0, v1));
-            } else if let Some(flip) = self.flip(body, e, [v0, v1], [w, a], [pw, pa], [p0, p1])? {
-                flips.push(flip);
+                if flat {
+                    out.squeezed.push((e, v0, v1));
+                }
+                continue;
+            }
+            let Some(around) = around else {
+                continue;
+            };
+            let planes =
+                [w, a, around.sides[0], around.sides[1]].map(|f| self.surface_of(f).map(plane));
+            let [pw, pa, s0, s1] = planes;
+            if let (Some(pw), Some(pa), Some(s0), Some(s1)) = (pw?, pa?, s0?, s1?) {
+                flips.extend(self.flip(e, [v0, v1], &around, [pw, pa, s0, s1], [p0, p1]));
+                continue;
+            }
+            // The chord orders the ends only of an edge that runs along it at both.
+            let along = |t, side| curve.jet::<1>(t, side).d[0].dot(run) > 0.0;
+            // Beside a ring the limits above are finer than what is asked of an end here.
+            if let Some(corners) = corners
+                && changed.contains(&e)
+                && length > self.tol
+                && (p1 - p0).dot(run) / length < -self.tol
+                && along(interval.min(), Approach::Above)
+                && along(interval.max(), Approach::Below)
+            {
+                let mid = p0 + (p1 - p0) * 0.5;
+                let found = self.curved_flip(e, [v0, v1], [w, a], &around, mid, curves, corners)?;
+                flips.extend(found);
             }
         }
         // An unchanged edge is judged above by where its ends would go of themselves. Where a
@@ -448,48 +889,187 @@ impl Work<'_, '_> {
         Ok(out)
     }
 
-    /// The flip of edge `e` between the planes of `faces`, or `None` where its ends are not
-    /// each a vertex of three edges with one more plane face, two different ones, whose line
-    /// meets both planes.
-    fn flip(
-        &self,
-        body: &Brep,
+    /// A translated wall crosses the point shared by the bevel, round
+    /// and cap. Each end of the old ridge has a rail on either side.
+    /// Pair those rails the other way, exactly as for a four-face split.
+    fn round_flip(
+        &mut self,
         e: EdgeId,
-        ends: [VertexId; 2],
-        faces: [FaceId; 2],
-        planes: [(Point3, Vec3); 2],
-        at_ends: [Point3; 2],
+        places: [Point3; 2],
+        curves: &BTreeMap<EdgeId, NewCurve>,
+        bounds: Option<&[Point3; 8]>,
     ) -> Result<Option<Flip>, LocalError> {
+        let body = self.body;
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let ends = edge.geometry().ends;
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(None);
+        };
+        let faces = self.fins(e)?;
+        let [w, a] = faces;
         let Some((s0, w0, a0)) = corner(body, e, ends[0], faces)? else {
             return Ok(None);
         };
         let Some((s1, w1, a1)) = corner(body, e, ends[1], faces)? else {
             return Ok(None);
         };
-        if s0 == s1 {
+        let sides = [s0, s1];
+        let Some([axis, new_axis]) = self.round_stop(faces, sides) else {
+            return Ok(None);
+        };
+        // The other ridge runs between the other two faces.
+        let Some([_, link_axis]) = self.round_stop(sides, faces) else {
+            return Ok(None);
+        };
+        let zone = self.res.zone().mm();
+        let from = edge.start().point();
+        let to = edge.end().point();
+        // The new ends stand the other way round than the old ones did.
+        let (was, now) = (axis.run(from, to), new_axis.run(places[0], places[1]));
+        let crossed = (was.lo > 0. && now.hi < -zone) || (was.hi < 0. && now.lo > zone);
+        if !crossed || !advances(curve, *interval, axis.dir, zone) {
             return Ok(None);
         }
-        let (Some(q0), Some(q1)) = (plane(self.surface_of(s0)?), plane(self.surface_of(s1)?))
-        else {
+        let Some(bounds) = bounds else {
             return Ok(None);
         };
-        let Some(line) = self.planes_line(q0, q1, at_ends) else {
+        let near = from + (to - from) * 0.5;
+        let Some(p) = self.triple(&[(w0, s1), (w1, s0)], [w, s0, s1], near, curves, bounds)? else {
             return Ok(None);
         };
-        let (Some(p), Some(q)) = (
-            meet(line, planes[0], self.tol),
-            meet(line, planes[1], self.tol),
-        ) else {
+        let Some(q) = self.triple(&[(a0, s1), (a1, s0)], [a, s0, s1], near, curves, bounds)? else {
             return Ok(None);
         };
+        // The stationary triple point must actually have been swept
+        // by the wall. Both ridges stay on its side of the ring.
+        let Some((wall, walls)) = self.moved_wall() else {
+            return Ok(None);
+        };
+        let fixed = if w == wall {
+            q
+        } else if a == wall {
+            p
+        } else if s0 == wall {
+            to
+        } else {
+            from
+        };
+        // How far the point found stands off its three surfaces, the faces of the ridge that
+        // are not the wall and the one across. That is a residual at this point and no bound on
+        // where a nearly tangent corner lies: a wall nearer to it than that is not decided.
+        let mut off = 0.0_f64;
+        for f in [w, a, s0, s1].into_iter().filter(|&f| f != wall) {
+            let s = self.surface_of(f)?.clone();
+            off = off.max(match &s {
+                Surface::Plane(p) => Sheet::of(p).off(fixed),
+                _ => self.foot(&s, fixed)?.1,
+            });
+        }
+        if !swept(fixed, &walls, off) {
+            return Ok(None);
+        }
+        let support = if faces.contains(&wall) { faces } else { sides };
+        let Some(round) = support.into_iter().find(|&f| f != wall) else {
+            return Ok(None);
+        };
+        let Surface::Torus(ring) = self.surface_of(round)? else {
+            return Ok(None);
+        };
+        // Every end on one oval's side, the old ends by the old wall and the new by the new.
+        let [old, new] = walls;
+        let at = [
+            (from, old),
+            (to, old),
+            (p, new),
+            (q, new),
+            (places[0], new),
+            (places[1], new),
+        ]
+        .map(|(x, wall)| beside(x, ring, &wall));
+        if !(at.iter().all(|s| s.lo > self.tol) || at.iter().all(|s| s.hi < -self.tol)) {
+            return Ok(None);
+        }
+        let Some(section) = self.ridge_curve(e, sides, [p, q])? else {
+            return Ok(None);
+        };
+        let (link, span) = section.curve;
+        if !advances(&link, span, link_axis.dir, zone) {
+            return Ok(None);
+        }
         Ok(Some(Flip {
             edge: e,
             ends,
             wall_edges: [w0, w1],
             across_edges: [a0, a1],
-            sides: [s0, s1],
+            sides,
             p,
             q,
+            curve: Some((link, span, section.taken)),
+        }))
+    }
+
+    /// The flip of edge `e` between four planes (`planes`: its own two faces', then the two at
+    /// its ends), or `None` where the line of the ends' planes does not meet both of its own.
+    fn flip(
+        &self,
+        e: EdgeId,
+        ends: [VertexId; 2],
+        around: &Around,
+        [w, a, s0, s1]: [(Point3, Vec3); 4],
+        at_ends: [Point3; 2],
+    ) -> Option<Flip> {
+        let line = self.planes_line(s0, s1, at_ends)?;
+        Some(Flip {
+            edge: e,
+            ends,
+            wall_edges: around.wall_edges,
+            across_edges: around.across_edges,
+            sides: around.sides,
+            p: meet(line, w, self.tol)?,
+            q: meet(line, a, self.tol)?,
+            curve: None,
+        })
+    }
+
+    /// The flip of edge `e` between `faces`, one of the four faces round it curved (module
+    /// docs), its corners sought from `near`, the middle of its ends' new places; `None` where
+    /// a corner or the one piece of the sides' section between the two is not found.
+    #[allow(clippy::too_many_arguments)]
+    fn curved_flip(
+        &mut self,
+        e: EdgeId,
+        ends: [VertexId; 2],
+        [w, a]: [FaceId; 2],
+        around: &Around,
+        near: Point3,
+        curves: &BTreeMap<EdgeId, NewCurve>,
+        corners: &[Point3; 8],
+    ) -> Result<Option<Flip>, LocalError> {
+        let [s0, s1] = around.sides;
+        let mut corner = |[x, y]: [EdgeId; 2], f: FaceId| {
+            self.triple(&[(x, s1), (y, s0)], [f, s0, s1], near, curves, corners)
+        };
+        let (Some(p), Some(q)) = (
+            corner(around.wall_edges, w)?,
+            corner(around.across_edges, a)?,
+        ) else {
+            return Ok(None);
+        };
+        if p.distance(q) <= self.tol {
+            return Ok(None);
+        }
+        let Held::One(curve, run, taken) = self.held_between(e, [s0, s1], [p, q])? else {
+            return Ok(None);
+        };
+        Ok(Some(Flip {
+            edge: e,
+            ends,
+            wall_edges: around.wall_edges,
+            across_edges: around.across_edges,
+            sides: around.sides,
+            p,
+            q,
+            curve: Some((curve, run, taken)),
         }))
     }
 
@@ -513,6 +1093,31 @@ impl Work<'_, '_> {
             _ => None,
         }
     }
+}
+
+/// The faces and edges round edge `e`, or `None` where its ends are not each a vertex of three
+/// edges with one more face, two different ones.
+fn around(
+    body: &Brep,
+    e: EdgeId,
+    ends: [VertexId; 2],
+    faces: [FaceId; 2],
+) -> Result<Option<Around>, LocalError> {
+    // At each end: the one more face, the edge on the wall and the edge on the other.
+    let Some((s0, w0, a0)) = corner(body, e, ends[0], faces)? else {
+        return Ok(None);
+    };
+    let Some((s1, w1, a1)) = corner(body, e, ends[1], faces)? else {
+        return Ok(None);
+    };
+    if s0 == s1 {
+        return Ok(None);
+    }
+    Ok(Some(Around {
+        wall_edges: [w0, w1],
+        across_edges: [a0, a1],
+        sides: [s0, s1],
+    }))
 }
 
 /// Where the line `(point, unit direction)` meets the plane, `None` where it runs along it or
@@ -544,15 +1149,16 @@ pub(super) fn build(draft: &mut Draft, reshape: &Reshape) -> Result<(), LocalErr
         let [v0, v1] = f.ends;
         rewire(draft, v1, v0, Some(f.wall_edges[1]))?;
         rewire(draft, v0, v1, Some(f.across_edges[0]))?;
-        let line = Line::new(f.p, f.q - f.p).map_err(LocalDefect::Curve)?;
-        let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| absent(f.edge.into()))?;
-        let e = draft.add_edge(EdgeGeom::new(
-            EdgeShape::Curve {
-                curve: Curve::Line(line),
-                interval: unit,
-            },
-            [v0, v1],
-        ))?;
+        let (curve, interval, taken) = if let Some(c) = &f.curve {
+            c.clone()
+        } else {
+            let line = Line::new(f.p, f.q - f.p).map_err(LocalDefect::Curve)?;
+            let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| absent(f.edge.into()))?;
+            (Curve::Line(line), unit, None)
+        };
+        let mut geom = EdgeGeom::new(EdgeShape::Curve { curve, interval }, [v0, v1]);
+        geom.accuracy = taken.map(Taken::record);
+        let e = draft.add_edge(geom)?;
         for (side, pair) in [
             (f.sides[0], [f.wall_edges[0], f.across_edges[0]]),
             (f.sides[1], [f.wall_edges[1], f.across_edges[1]]),
@@ -637,4 +1243,456 @@ pub(super) fn place(
         EdgeUse::new(e, sense, UseGeom::Point(Point2::new(0.0, 0.0))),
     );
     Ok(sense)
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_num::frame::Frame;
+
+    use super::*;
+
+    /// A plane whose two readings are one.
+    fn flat(at: Point3, z: Vec3) -> Sheet {
+        let normals = [z.map(Ivl::from); 2];
+        Sheet { at, z, normals }
+    }
+
+    /// A plane by its axes just as given.
+    fn given(at: Point3, x: Vec3, z: Vec3) -> Sheet {
+        Sheet::of(&Plane::new(Frame::from_axes(at, x, z).unwrap()))
+    }
+
+    /// 2^-13 and 2^34.
+    const SMALL: f64 = 1.0 / 8192.0;
+    const FAR: f64 = 17_179_869_184.0;
+
+    /// A wall turned by 2^-46 with its origin 2^34 down in it passes the origin on the side it
+    /// came from, 2^-13 away: read along the old wall's normal it had gone past.
+    #[test]
+    fn a_wall_with_a_far_origin_is_read_along_its_own_normal() {
+        let tilt = Vec3::new(1.0, 1.0 / 70_368_744_177_664.0, 0.0);
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let old = flat(Point3::new(-0.1, 0.0, 0.0), Vec3::X);
+        // Short of the point, and past it: the same two planes by a far origin and by a near one.
+        for (x, passed) in [(-SMALL, false), (SMALL, true)] {
+            let far = flat(Point3::new(x + 2.0 * SMALL, -FAR, 0.0), tilt);
+            let near = flat(Point3::new(x, 0.0, 0.0), tilt);
+            for new in [far, near] {
+                assert_eq!(swept(o, &[old, new], 0.0), passed, "{new:?}");
+            }
+            assert!((far.stands(o)[0].mid() + x).abs() < 1e-15);
+        }
+    }
+
+    /// A wall 9.00005 from the centre of a ring of 10 with a tube of 1 misses the ring's inner
+    /// circle. Rounded from an origin 5e12 out it stood 8.9995 away.
+    #[test]
+    fn a_wall_with_a_far_origin_does_not_cut_the_ring_twice_by_rounding() {
+        let ring = |x: f64| {
+            let f = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            Torus::new(
+                f,
+                Length::from_mm(10.0),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap()
+        };
+        let n = Vec3::new(0.6, 0.8, 0.0);
+        let far = flat(
+            Point3::new(4_398_046_511_104.0, -3_298_534_883_316.751_5, 0.0),
+            n,
+        );
+        let c = ring(-0.002_44);
+        let [off, _] = far.stands(c.frame().origin());
+        assert!(
+            off.lo <= -9.000_047_984_375 && -9.000_047_984_375 <= off.hi,
+            "{off:?}"
+        );
+        let near = flat(c.frame().origin() + n * 9.000_047_984_375, n);
+        assert!(!two_ovals(&c, &far, 2e-5) && !two_ovals(&c, &near, 2e-5));
+        // The ring 0.1 mm nearer to the wall: cut twice, by either origin.
+        let c = ring(0.164_226_666);
+        let near = flat(c.frame().origin() + n * 8.900_047_984, n);
+        assert!(two_ovals(&c, &far, 2e-5) && two_ovals(&c, &near, 2e-5));
+    }
+
+    /// A lid turned by 2^-46 with its origin 2^34 out lies 2^-12 from where its height along the
+    /// ring's axis puts it; an origin too far out to decide says no.
+    #[test]
+    fn a_lid_with_a_far_origin_is_read_along_its_own_normal() {
+        let ring = Torus::new(
+            Frame::WORLD,
+            Length::from_mm(10.0),
+            Length::from_mm(1.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let tilt = Vec3::new(0.0, 1.0 / 70_368_744_177_664.0, 1.0);
+        let lid = |z: f64, y: f64| flat(Point3::new(0.0, y, z), tilt);
+        assert!(rests(&ring, &lid(1.0 + 2.0 * SMALL, -FAR), 2e-5));
+        assert!(rests(&ring, &lid(1.0, 0.0), 2e-5));
+        assert!(!rests(&ring, &lid(1.0, -FAR), 2e-5));
+        assert!(!rests(&ring, &lid(1.0 + 2.0 * SMALL, 0.0), 2e-5));
+        let n = Vec3::new(0.0, 0.6, 0.8);
+        let far = flat(Point3::new(0.0, -4e15, 3e15), n);
+        assert!(!rests(&ring, &far, 2e-5));
+    }
+
+    /// A lid through the top of a ring of 2^31 that leans by 2^-46 stands 3.05e-5 off the circle
+    /// where it should rest, on one side out and on the other in: seen from the ring's centre it
+    /// is right. The parallel lid rests, on the upper circle and on the lower one.
+    #[test]
+    fn a_lean_of_the_lid_counts_by_the_rings_radius() {
+        let major = 2_147_483_648.0;
+        let ring = |major: f64| {
+            let (r, t) = (Length::from_mm(major), Length::from_mm(1.0));
+            Torus::new(Frame::WORLD, r, t, Sense::Forward).unwrap()
+        };
+        let lean = 1.0 / 70_368_744_177_664.0;
+        for top in [1.0, -1.0] {
+            let at = Point3::new(0.0, 0.0, top);
+            for y in [lean, -lean] {
+                let lid = flat(at, Vec3::new(0.0, y, 1.0));
+                let [off, _] = lid.stands(Point3::new(0.0, major, top));
+                assert!(off.mig() > 3.0e-5 && off.mag() < 3.1e-5, "{off:?}");
+                assert!(!rests(&ring(major), &lid, 2e-5));
+                // The same lean across a ring of 10 is nothing.
+                assert!(rests(&ring(10.0), &lid, 2e-5));
+            }
+            for z in [Vec3::Z, -Vec3::Z] {
+                assert!(rests(&ring(major), &flat(at, z), 2e-5));
+            }
+        }
+        // Through the ring's centre plane it rests on neither.
+        assert!(!rests(
+            &ring(10.0),
+            &flat(Point3::new(0.0, 0.0, 0.0), Vec3::Z),
+            2e-5
+        ));
+    }
+
+    /// `Frame::from_axes` keeps an X a hair off square to Z, and the ring's points follow it. On
+    /// a ring of 2^31 an X that leans by 2^-49 and a lid that leans the other way by 9 * 2^-50
+    /// part by 2.1e-5 where the lid should rest. Square, or leaning the same way, they stay
+    /// within 2e-5.
+    #[test]
+    fn a_ring_whose_x_leans_is_read_by_its_own_axes() {
+        let unit = 1.0 / 1_125_899_906_842_624.0; // 2^-50
+        let (r, t) = (Length::from_mm(2_147_483_648.0), Length::from_mm(1.0));
+        let ring = |lean: f64| {
+            let x = Vec3::new(1.0, 0.0, lean * unit);
+            let f = Frame::from_axes(Point3::new(0.0, 0.0, 0.0), x, Vec3::Z).unwrap();
+            Torus::new(f, r, t, Sense::Forward).unwrap()
+        };
+        let lid = |lean: f64| {
+            let n = Vec3::new(lean * unit, 0.0, 1.0);
+            let f = Frame::new(Point3::new(0.0, 0.0, 1.0), n, Vec3::Y).unwrap();
+            Sheet::of(&Plane::new(f))
+        };
+        for side in [1.0, -1.0] {
+            for (x, z, off, holds) in [
+                (2.0, 9.0, 2.098_08e-5, false),
+                (0.0, 9.0, 1.716_61e-5, true),
+                (2.0, -9.0, 1.335_14e-5, true),
+            ] {
+                let (ring, lid) = (ring(side * x), lid(side * z));
+                // The ring's own points, on opposite sides of the lid.
+                let at = |u: f64| lid.stands(ring.point(Point2::new(u, 0.25)))[0].mid();
+                assert!((at(0.0).abs() - off).abs() < 1e-9, "{}", at(0.0));
+                assert!((at(0.0) + at(0.5)).abs() < 1e-9);
+                assert_eq!(rests(&ring, &lid, 2e-5), holds, "{side} {x} {z}");
+            }
+        }
+    }
+
+    /// The reach of the ring along a wall leaning over it takes the ring's own X too. On a ring
+    /// of 2^40 along a normal (2^-10, 0, -1) it is 2^30 with a square frame, and 2^-9 less with
+    /// an X that leans by 2^-49: a wall 1e-3 inside the first misses the inner circle.
+    #[test]
+    fn a_ring_whose_x_leans_reaches_no_further_than_its_points() {
+        let two_ovals_at = |lean: f64, inside: f64| {
+            let x = Vec3::new(1.0, 0.0, lean / 562_949_953_421_312.0);
+            let f = Frame::from_axes(Point3::new(0.0, 0.0, 0.0), x, Vec3::Z).unwrap();
+            let (r, t) = (1_099_511_627_776.0, 1.0);
+            let (r, t) = (Length::from_mm(r), Length::from_mm(t));
+            let ring = Torus::new(f, r, t, Sense::Forward).unwrap();
+            let at = (1_073_741_824.0 - 1.0 - inside) * 1024.0;
+            let n = Vec3::new(1.0 / 1024.0, 0.0, -1.0);
+            two_ovals(&ring, &flat(Point3::new(at, 0.0, 0.0), n), 2e-5)
+        };
+        assert!(two_ovals_at(0.0, 1e-3));
+        assert!(two_ovals_at(-1.0, 1e-3));
+        assert!(!two_ovals_at(1.0, 1e-3));
+        assert!(two_ovals_at(1.0, 1e-2));
+    }
+
+    /// The side of a point of the ring is the sine of its angle from the wall's normal, times
+    /// its distance from the axis, a leaning wall and a leaning X alike.
+    #[test]
+    fn the_side_of_a_point_is_its_sine_from_the_walls_normal() {
+        let x = Vec3::new(1.0, 0.0, 1.0 / 562_949_953_421_312.0);
+        let o = Point3::new(3.0, -2.0, 5.0);
+        let f = Frame::from_axes(o, x, Vec3::Z).unwrap();
+        let (r, t) = (Length::from_mm(10.0), Length::from_mm(1.0));
+        let ring = Torus::new(f, r, t, Sense::Forward).unwrap();
+        let wall = flat(o, Vec3::new(0.6, 0.0, 0.8));
+        for (u, side) in [(0.0, 0.0), (0.25, 10.0), (0.5, 0.0), (0.75, -10.0)] {
+            let s = beside(ring.point(Point2::new(u, 0.25)), &ring, &wall);
+            assert!(
+                (s.mid() - side).abs() < 1e-12 && s.hi - s.lo < 1e-12,
+                "{u}: {s:?}"
+            );
+        }
+    }
+
+    /// 2^-50, and 2^-49, all that `Frame::from_axes` allows of X . Z.
+    const UNIT: f64 = 1.0 / 1_125_899_906_842_624.0;
+    const LEAN: f64 = 2.0 * UNIT;
+
+    fn ring(major: f64) -> Torus {
+        let (r, t) = (Length::from_mm(major), Length::from_mm(1.0));
+        Torus::new(Frame::WORLD, r, t, Sense::Forward).unwrap()
+    }
+
+    /// The points of a lid follow its X and Y. On a ring of 2^31 a lid whose Z leans by 9 * 2^-50
+    /// and whose X by 11 * 2^-50 lies 2.098e-5 off the circle where its Z alone says 1.717e-5.
+    /// With X square to Z it is that by both.
+    #[test]
+    fn a_lid_whose_x_leans_is_read_by_its_points_too() {
+        let ring = ring(2_147_483_648.0);
+        for side in [1.0, -1.0] {
+            for (x, off, holds) in [(11.0, 2.098_083e-5, false), (9.0, 1.716_614e-5, true)] {
+                let f = Frame::from_axes(
+                    Point3::new(0.0, 0.0, 1.0),
+                    Vec3::new(1.0, 0.0, -side * x * UNIT),
+                    Vec3::new(side * 9.0 * UNIT, 0.0, 1.0),
+                )
+                .unwrap();
+                let plane = Plane::new(f);
+                let lid = Sheet::of(&plane);
+                let at = Point3::new(ring.major().mm(), 0.0, 1.0);
+                // The plane's own point over there.
+                let under = plane.point(Point2::new(at.x, 0.0));
+                assert!(((under.z - at.z).abs() - off).abs() < 1e-9, "{under:?}");
+                let [by_z, by_points] = lid.stands(at).map(Ivl::mag);
+                assert!((by_z - 1.716_614e-5).abs() < 1e-10, "{by_z}");
+                assert!((by_points - off).abs() < 1e-10, "{by_points}");
+                assert_eq!(rests(&ring, &lid, 2e-5), holds, "{side} {x}");
+                assert_eq!(rests(&ring, &lid.turned(), 2e-5), holds);
+            }
+        }
+    }
+
+    /// A wall whose origin lies 2^34 down in it and whose X leans by 2^-49 stands 3.05e-5 to one
+    /// side of where its Z puts it. It passed a point only if it did by both.
+    #[test]
+    fn a_wall_whose_x_leans_passes_a_point_by_both_readings() {
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let old = flat(Point3::new(-0.1, 0.0, 0.0), Vec3::X);
+        for (lean, by, passed) in [
+            (LEAN, 1e-5, true),
+            (-LEAN, 1e-5, false),
+            (0.0, 1e-5, true),
+            (-LEAN, 1e-4, true),
+            (LEAN, -1e-5, false),
+            (0.0, -1e-5, false),
+        ] {
+            let new = given(
+                Point3::new(by, -FAR, 0.0),
+                Vec3::new(lean, 1.0, 0.0),
+                Vec3::X,
+            );
+            assert_eq!(swept(o, &[old, new], 0.0), passed, "{lean} {by}");
+        }
+    }
+
+    /// The same wall 1e-5 inside the reach of a ring of 10 misses it by its points if it leans
+    /// away, and cuts it twice if it is square, leans the other way or lies further in.
+    #[test]
+    fn a_wall_whose_x_leans_cuts_a_ring_twice_by_both_readings() {
+        let ring = ring(10.0);
+        let wall = |lean: f64, inside: f64| {
+            let at = Point3::new(9.0 - 2e-5 - inside, -FAR, 0.0);
+            given(at, Vec3::new(lean, 1.0, 0.0), Vec3::X)
+        };
+        assert!(two_ovals(&ring, &wall(0.0, 1e-5), 2e-5));
+        assert!(two_ovals(&ring, &wall(-LEAN, 1e-5), 2e-5));
+        assert!(!two_ovals(&ring, &wall(LEAN, 1e-5), 2e-5));
+        assert!(two_ovals(&ring, &wall(LEAN, 1e-4), 2e-5));
+    }
+
+    /// On a ring of 2^40 the plane between the ovals turns with the wall's X by 2^-9 mm: the side
+    /// of a point holds both readings, and so does the way an arc runs along the wall.
+    #[test]
+    fn the_side_of_a_point_holds_both_readings_of_the_wall() {
+        let major = 1_099_511_627_776.0;
+        let ring = ring(major);
+        let x = Point3::new(major, 0.0, 1.0);
+        let turn: f64 = 1.0 / 512.0;
+        for lean in [LEAN, -LEAN] {
+            let wall = given(
+                Point3::new(0.0, 0.0, 0.0),
+                Vec3::new(lean, 1.0, 0.0),
+                Vec3::X,
+            );
+            let s = beside(x, &ring, &wall);
+            let by_points = turn.copysign(lean);
+            let (lo, hi) = (by_points.min(0.0), by_points.max(0.0));
+            assert!(
+                (s.lo - lo).abs() < 1e-9 && (s.hi - hi).abs() < 1e-9,
+                "{s:?}"
+            );
+            let way = Way {
+                dir: Vec3::Y,
+                read: wall.normals.map(|n| Vec3::Z.map(Ivl::from).cross(n)),
+            };
+            let run = way.run(Point3::new(0.0, 0.0, 1.0), x);
+            assert!(
+                (run.lo - lo).abs() < 1e-9 && (run.hi - hi).abs() < 1e-9,
+                "{run:?}"
+            );
+        }
+    }
+
+    /// Review 1329Y's control of the dispatch: a ring of 10 and 1, a lid at its top and a cone
+    /// about X; the wall goes from 8.999 past the ring's inner circle, so it does not cut the ring
+    /// in two ovals. The edge between the wall and the ring, 5.07e-4 long, turns round by its
+    /// chord. The place is the ring's, nothing is proved, and no other rule is asked. With the
+    /// cone turned a right angle away it is another corner, and the chord rule is.
+    #[test]
+    fn a_ring_not_proved_takes_its_edge_from_the_chord_rule() {
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let [x, now, a] = [8.999_f64, 9.00001, 8.9995];
+        // The cone meets the lid at x = a on the ring's top circle.
+        let radius = |x: f64| (101.0 - a * a).sqrt() - 3.0 * (x - a);
+        // The arc's end on the cone: the ring's `rho = 10 + s`, `z = cos t` there.
+        let s = (radius(x) * radius(x) + x * x - 101.0) / 20.0;
+        let [y0, y1] = [10.0, 10.0 + s].map(|rho| (rho * rho - x * x).sqrt());
+        assert!((y1 - y0 - 5.07e-4).abs() < 1e-7);
+        // A block with an edge along the arc's chord and faces in the four places.
+        let at = Frame::new(Point3::new(0.0, y0, 0.0), Vec3::Y, Vec3::X).unwrap();
+        let sides = [mm(x), mm(1.0), mm(y1 - y0)];
+        let body = scx_make::block(&at, sides, &mut scx_brep::op::PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        // The face whose corners stand farthest along `n`.
+        let face = |n: Vec3| {
+            let far = |f: &scx_brep::Face<'_>| {
+                let along = f.uses().map(|u| u.edge().start().point().to_vec().dot(n));
+                along.fold(f64::INFINITY, f64::min)
+            };
+            let faces = body.faces();
+            let last = faces.max_by(|f, g| far(f).total_cmp(&far(g)));
+            last.unwrap().id()
+        };
+        let [wall, round, lid, bevel] = [Vec3::X, Vec3::Z, -Vec3::Y, Vec3::Y].map(face);
+        let edge = body.edges().find(|e| {
+            let on: BTreeSet<_> = e.fins().map(|u| u.face).collect();
+            on == BTreeSet::from([wall, round])
+        });
+        let edge = edge.unwrap();
+        let ring = Torus::new(Frame::WORLD, mm(10.0), mm(1.0), Sense::Forward).unwrap();
+        let top = Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap();
+        let top = Plane::new(top);
+        let cone = |axis: Vec3, up: Vec3| {
+            let f = Frame::new(Point3::new(a, 0.0, 0.0), axis, up).unwrap();
+            let half = scx_num::fmath::atan2(3.0, 1.0);
+            Surface::Cone(Cone::new(f, mm(radius(a)), half, Sense::Forward).unwrap())
+        };
+        // The new wall is `x = now + turn (1 - z)`. However far it turns the ring is the same.
+        let rows = [
+            (-Vec3::X, 0.0, true),
+            (-Vec3::X, 0.1, true),
+            (-Vec3::X, 0.101, true),
+            (Vec3::Y, 0.0, false),
+        ];
+        for (axis, turn, rings) in rows {
+            let to = Vec3::new(1.0, 0.0, turn);
+            let moved = Frame::new(Point3::new(now, 0.0, 1.0), to, Vec3::Y).unwrap();
+            let new = BTreeMap::from([(wall, Surface::Plane(Plane::new(moved)))]);
+            let (mut budget, stop) = (
+                scx_num::budget::Budget::unlimited(),
+                scx_num::budget::Stop::new(),
+            );
+            let mut work = super::super::reach_extent_tests::beside_open(
+                &body,
+                new,
+                bevel,
+                &mut budget,
+                &stop,
+            );
+            work.wide = BTreeMap::from([
+                (round, Surface::Torus(ring)),
+                (bevel, cone(axis, Vec3::Z)),
+                (lid, Surface::Plane(top)),
+            ]);
+            let ends = around(&body, edge.id(), edge.ends(), [wall, round]).unwrap();
+            let sides = ends.unwrap().sides;
+            assert_eq!(BTreeSet::from(sides), BTreeSet::from([lid, bevel]));
+            assert_eq!(work.at_ring([wall, round], sides).is_some(), rings);
+            assert!(work.round_stop([wall, round], sides).is_none());
+            // The ends change places, and a little more.
+            let [p, q] = [edge.start().point(), edge.end().point()];
+            let on = (q - p) * 0.02;
+            let mut places =
+                BTreeMap::from([(edge.start().id(), q + on), (edge.end().id(), p - on)]);
+            let changed = BTreeSet::from([edge.id()]);
+            let corners = work.work_box(&BTreeSet::new()).unwrap();
+            let before = work.calls;
+            let found = (&BTreeMap::new(), Some(&corners));
+            let out = work.reshape(&changed, &changed, &mut places, &BTreeSet::new(), found);
+            let asked = work.calls > before;
+            assert_eq!(asked, !rings, "turn {turn}");
+            // The edge the proof left is the one a winding loop is refused by.
+            let left = out.is_ok_and(|r| r.unproved.contains(&edge.id()));
+            assert_eq!(left, rings);
+        }
+    }
+
+    /// A winding loop is refused by its own edge, whichever loop's edge was left first; by none
+    /// where the edge left is another loop's, or two of its own were (review 1333D).
+    #[test]
+    fn a_winding_loop_is_named_by_its_own_edge() {
+        use scx_planar::{Region, Segment};
+        let doc = scx_brep::Document::default();
+        let square = |lo: f64, hi: f64, turned: bool| {
+            let mut at = [[lo, lo], [hi, lo], [hi, hi], [lo, hi]].map(|[x, y]| Point2::new(x, y));
+            if turned {
+                at.reverse();
+            }
+            (0..4)
+                .map(|i| Segment::line(at[i], at[(i + 1) % 4]))
+                .collect::<Vec<_>>()
+        };
+        let holes = vec![square(2.0, 4.0, true), square(6.0, 8.0, true)];
+        let region = Region::new(square(0.0, 10.0, false), holes, doc.resolution()).unwrap();
+        let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let mut cx = scx_brep::op::PlainCx::new();
+        let body = scx_make::extrude(&region, &Frame::WORLD, span, &mut cx.cx(&doc));
+        let body = body.unwrap().body;
+        let cap = body.faces().find(|f| f.loops().count() == 3).unwrap();
+        let loops: Vec<Vec<EdgeId>> = cap
+            .loops()
+            .map(|l| l.uses().map(|u| u.edge().id()).collect())
+            .collect();
+        let draft = body.edit();
+        let named = |unproved: Vec<EdgeId>, lp: usize| {
+            let left = Reshape {
+                unproved,
+                ..Reshape::default()
+            };
+            left.passed(draft.face(cap.id()).unwrap(), lp)
+        };
+        let [outer, one, two] = [0, 1, 2].map(|i| loops[i][1]);
+        for left in [vec![one, two], vec![two, one]] {
+            assert_eq!(named(left.clone(), 1), Some(one));
+            assert_eq!(named(left.clone(), 2), Some(two));
+            assert_eq!(named(left, 0), None);
+        }
+        assert_eq!(named(vec![outer], 1), None);
+        assert_eq!(named(vec![loops[1][0], one], 1), None);
+        assert_eq!(named(vec![one], 3), None);
+    }
 }

@@ -1,0 +1,57 @@
+points 1
+pin 0b976da3bc
+
+point tip
+  note The upright edge has the one wall on both sides. A corner of 81.8 degrees; solidcore refuses it. Truth 1038.4523676595: the outline with its corner rounded, an integral outside both kernels (PF9583).
+  mode sample
+  param edges tip
+  param nurbs off
+  param outline teardrop
+  param r 0.5
+  param split off
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect truth 1038.4523676595 tol 0.000001 bug pin-corner-of-one-closed-wall-refused
+
+point top
+  note One cap's rim, one edge that closes at the sharp corner. The integral, 1037.1980136192 (PF9605).
+  mode sample
+  param edges top
+  param nurbs off
+  param outline teardrop
+  param r 0.5
+  param split off
+  pin {"area":585.955513599718,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":1037.1980136191667}
+  expect match
+
+point all
+  note The tip and both rims. Solidcore refuses it and builds the same solid with its wall in two halves (all_split). Truth 1034.4132265903: the outline moved in at each depth, an integral outside both kernels (PF9583, PF9605).
+  mode sample
+  param edges all
+  param nurbs off
+  param outline teardrop
+  param r 0.5
+  param split off
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":1,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect truth 1034.4132265903 tol 0.000001 bug pin-corner-of-one-closed-wall-refused
+
+point all_split
+  note The same solid with its wall in two halves: tip and both rims. The integral, 1034.4132265903.
+  mode sample
+  param edges all
+  param nurbs off
+  param outline teardrop
+  param r 0.5
+  param split on
+  pin {"area":574.4587932840031,"edges":19,"faces":11,"outcome":"valid","rank":4,"vertices":10,"volume":1034.4132265903497}
+  expect match
+
+point all_split_nurbs
+  note NURBS twin of all_split: The same solid with its wall in two halves: tip and both rims. The integral, 1034.4132265903.
+  mode sample
+  param edges all
+  param nurbs on
+  param outline teardrop
+  param r 0.5
+  param split on
+  pin {"area":574.4587836454241,"edges":19,"faces":11,"outcome":"valid","rank":4,"vertices":10,"volume":1034.4132265903497}
+  expect match

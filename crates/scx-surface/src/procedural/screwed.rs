@@ -418,6 +418,11 @@ pub fn as_screw(surface: &Surface) -> Option<(Surface, Option<f64>)> {
 /// meridian is ([`super::continued_along_meridian`]). A net read as a screw is continued as the
 /// screw it is read as.
 ///
+/// Past the profile's ends `ruled` holds (low, high) the profile goes on straight along its end
+/// tangent ([`NurbsCurve::extended_linearly`]), past the others by its own form (row PF9013). A
+/// line is its own tangent. A wall's meridian section ([`Generator::Meridian`]) is a profile
+/// carried back by the screw, not a curve that can be continued straight: it goes on as itself.
+///
 /// Past an end the continuation runs only as far as the offset is proved regular ([`regular`]'s
 /// test, interval by interval), walked outwards in steps halved where the enclosure does not
 /// prove them, a conic's quarter by quarter ([`OffsetGenerator::pieces`]): past a fold the offset is no surface to continue onto. An edge that needs more
@@ -432,7 +437,7 @@ pub fn as_screw(surface: &Surface) -> Option<(Surface, Option<f64>)> {
 pub fn continued_along_profile(
     surface: &Surface,
     fb: Extent2d,
-    margins: SideMargins,
+    (margins, ruled): (SideMargins, [bool; 2]),
     d: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -440,21 +445,32 @@ pub fn continued_along_profile(
     let Some((base, _)) = as_screw(surface) else {
         return Ok(None);
     };
-    let along_v = SideMargins {
-        u_min: 0.0,
-        u_max: 0.0,
-        ..margins
-    };
     let turn = SideMargins {
         v_min: 0.0,
         v_max: 0.0,
         ..margins
     };
-    let (grown, to) = extend_by_side_margins(&base, fb, along_v);
-    let (Some((have, _)), Some((sweep, screw))) = (screw_of(&base), screw_of(&grown)) else {
+    let Some((source, _)) = screw_of(&base) else {
         return Ok(None);
     };
-    let have = have.range();
+    let have = source.range();
+    let (straight, done) = straight_past(&base, fb, margins, ruled)?;
+    let along_v = SideMargins {
+        u_min: 0.0,
+        u_max: 0.0,
+        v_min: if done[0] { 0.0 } else { margins.v_min },
+        v_max: if done[1] { 0.0 } else { margins.v_max },
+    };
+    let from = screw_of(&straight).map_or(have, |(s, _)| s.range());
+    let from = Extent1d::new(
+        if done[0] { from.min() } else { fb.y_min() },
+        if done[1] { from.max() } else { fb.y_max() },
+    )
+    .map_or(fb, |v| Extent2d::from_intervals(fb.x_interval(), v));
+    let (grown, to) = extend_by_side_margins(&straight, from, along_v);
+    let Some((sweep, screw)) = screw_of(&grown) else {
+        return Ok(None);
+    };
     let range = sweep.range();
     let g = OffsetGenerator::new(sweep, screw, d);
     let clear = |a: f64, b: f64| g.proved(a, b);
@@ -495,6 +511,63 @@ pub fn continued_along_profile(
         .and_then(|s| Procedural::new(Definition::Sweep(s)))
         .map_err(ScrewedError::Built)?;
     Ok(Some((Surface::Procedural(Arc::new(made)), turn)))
+}
+
+/// `base`, a screw sweep, with its profile grown straight past each end `ruled` asks for that the
+/// face's box `fb` reaches, by that side's margin in length, and which ends were grown
+/// ([`continued_along_profile`]). The profile on its own range keeps its parameter: a conic is
+/// taken as its exact rational form there.
+fn straight_past(
+    base: &Surface,
+    fb: Extent2d,
+    margins: SideMargins,
+    ruled: [bool; 2],
+) -> Result<(Surface, [bool; 2]), ScrewedError> {
+    let kept = || (base.clone(), [false; 2]);
+    let Some((sweep, screw)) = screw_of(base) else {
+        return Ok(kept());
+    };
+    let have = sweep.range();
+    let at_end = [fb.y_min() <= have.min(), fb.y_max() >= have.max()];
+    let profile = match sweep.generator() {
+        Generator::Nurbs(n) => Some((*n).clone()),
+        Generator::Conic { .. } => sweep.generator_nurbs(),
+        Generator::Line { .. } | Generator::Meridian { .. } => None,
+    };
+    let Some(profile) = profile.filter(|_| ruled != [false; 2]) else {
+        return Ok(kept());
+    };
+    // how far the parameter runs for `margin` of length at the end's speed
+    let step = |t: f64, side: Approach, margin: f64| {
+        let [_, d] = profile.derivs::<2>(t, side).ok()?;
+        let s = margin / Vec3::from_array(d).length();
+        (s.is_finite() && s > 0.0).then_some(s)
+    };
+    let low = (ruled[0] && at_end[0])
+        .then(|| step(have.min(), Approach::Above, margins.v_min))
+        .flatten();
+    let high = (ruled[1] && at_end[1])
+        .then(|| step(have.max(), Approach::Below, margins.v_max))
+        .flatten();
+    let done = [low.is_some(), high.is_some()];
+    let to = Extent1d::new(
+        have.min() - low.unwrap_or(0.0),
+        have.max() + high.unwrap_or(0.0),
+    );
+    let Some((to, long)) = to
+        .filter(|t| *t != have)
+        .and_then(|t| Some((t, profile.extended_linearly(t).ok()?)))
+    else {
+        return Ok(kept());
+    };
+    let made = Sweep::from_generator(
+        &Generator::Nurbs(Arc::new(long)),
+        to,
+        Motion::Screw(screw.clone()),
+    )
+    .and_then(|s| Procedural::new(Definition::Sweep(s)))
+    .map_err(ScrewedError::Built)?;
+    Ok((Surface::Procedural(Arc::new(made)), done))
 }
 
 /// The sweep and the screw of a procedural screw sweep; `None` for any other surface.

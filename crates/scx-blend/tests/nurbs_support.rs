@@ -311,6 +311,30 @@ fn nurbs_drum(h: f64) -> (Brep, EdgeId, FaceId) {
     (body, rim, side)
 }
 
+/// [`nurbs_drum`] with its side's image read without its period (row `PF5973`): the same net,
+/// which closes across its seam, with `u` bounded by its knots. Since PF5973 the twin of a
+/// face over one whole turn records the period, and a side with its period is proved the
+/// cylinder it is, so its rim round is the exact torus
+/// ([`a_rim_round_on_a_side_with_its_period_is_the_exact_torus`]); without it the side is a
+/// net that only closes, its rail is traced on it and unrolled across the seam (research 80,
+/// `BL45f`), as the twin was before PF5973 read a box a few ulps past one turn as open.
+fn open_drum(h: f64) -> (Brep, EdgeId, FaceId) {
+    let (body, rim, side) = nurbs_drum(h);
+    let Surface::Nurbs(n) = body.face(side).unwrap().surface().clone() else {
+        panic!("not NURBS");
+    };
+    let open = NurbsSurface::clone(&n).opened([true, true]);
+    assert!(open.period(ParamAxis::U).is_none() && open.period(ParamAxis::V).is_none());
+    let mut draft = body.into_draft();
+    draft.face_mut(side).unwrap().surface = Surface::Nurbs(Arc::new(open));
+    let body = draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    (body, rim, side)
+}
+
 /// A round on the rim of a cylinder whose side is a NURBS image: the rim is a closed edge
 /// whose rail crosses the side's own seam. The side closes exactly, so its support is
 /// unrolled across the seam and the rail runs on across it (research 80, `BL45f`), its face
@@ -321,7 +345,7 @@ fn nurbs_drum(h: f64) -> (Brep, EdgeId, FaceId) {
 #[test]
 fn a_rim_round_on_a_closed_nurbs_side_runs_on_across_its_seam() {
     let (rr, h) = (5.0, 4.0);
-    let (body, rim, _) = nurbs_drum(h);
+    let (body, rim, _) = open_drum(h);
     for r in [1.0, 0.5] {
         let got = run(&body, rim, r).unwrap();
         let out = &got.done.body;
@@ -372,6 +396,59 @@ fn a_rim_round_on_a_side_with_its_period_is_the_exact_torus() {
         out.face(m.face()).map(|f| f.surface().clone()),
         Some(Surface::Torus(_))
     )));
+}
+
+/// Row `PF5973`: the twin of a drum's side over one whole turn records its period, so the side
+/// is proved the cylinder it is and its rim round is the analytic drum's: the exact torus, its
+/// rail on the side a circle. The round removes the corner section `(1 - pi/4) r^2` turned
+/// about the axis at its centroid's radius `R - r (5/6 - pi/4) / (1 - pi/4)` (Pappus), on the
+/// image as on the cylinder.
+#[test]
+fn a_periodic_drum_s_rim_round_is_the_analytic_drum_s_torus() {
+    let (rr, h, r) = (5.0, 4.0, 1.0);
+    let (twin, rim, side) = nurbs_drum(h);
+    let Surface::Nurbs(n) = twin.face(side).unwrap().surface() else {
+        panic!("not NURBS");
+    };
+    assert!(n.period(ParamAxis::U).is_some() || n.period(ParamAxis::V).is_some());
+    let plain = made::cylinder(&Frame::WORLD, mm(rr), mm(h), &Document::default())
+        .unwrap()
+        .body;
+    let plain_rim = plain
+        .edges()
+        .find(|e| {
+            e.start().id() == e.end().id()
+                && matches!(e.shape(), EdgeShape::Curve { curve, interval }
+                    if (curve.point(interval.mid()).z - h).abs() < 1e-9)
+        })
+        .unwrap()
+        .id();
+    let area = (1.0 - FRAC_PI_4) * r * r;
+    let at = rr - r * (5.0 / 6.0 - FRAC_PI_4) / (1.0 - FRAC_PI_4);
+    let want = PI * rr * rr * h - 2.0 * PI * at * area;
+    for (body, edge) in [(&plain, plain_rim), (&twin, rim)] {
+        let got = run(body, edge, r).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        close(vol(out), want, 1e-9);
+        assert_eq!(out.faces().len(), body.faces().len() + 1);
+        let round = got.made.first().unwrap().face();
+        let face = out.face(round).unwrap();
+        assert!(matches!(face.surface(), Surface::Torus(_)));
+        // the round's rail on the side: a circle of radius R about the axis at z = h - r
+        let rail = face
+            .uses()
+            .filter_map(|u| out.edge(u.record().edge))
+            .find_map(|e| match e.shape() {
+                EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(c),
+                    interval,
+                } if (c.point(interval.mid()).z - (h - r)).abs() < 1e-9 => Some(*c),
+                _ => None,
+            });
+        let rail = rail.expect("a circle rail at z = h - r");
+        close(rail.radius().mm(), rr, 1e-12);
+    }
 }
 
 /// A side that does not close exactly (its last control row moved by one ulp) is not
@@ -504,10 +581,16 @@ fn row_gap_at_net_knots(out: &Brep, support: FaceId, before: &Brep) -> Option<f6
 /// trace share, so at each of the net's knots it lifts onto the very point the net's row
 /// passes through (the exact feet), where the traced rail alone, its knots elsewhere, lies
 /// off it by its trace's accuracy: the rim of a NURBS drum, its rail across the side's knot
-/// lines and seam.
+/// lines and seam. The side is the drum's image without its period ([`open_drum`]): with it,
+/// since row `PF5973`, the side is proved its cylinder and the round is the exact torus, with
+/// no net and no row (`a_periodic_drum_s_rim_round_is_the_analytic_drum_s_torus`). Read as a
+/// net that only closes, the side keeps its knot lines (each quarter turn's, `5 pi / 2` apart
+/// along `u`, and the seam), the round is the net fitted to its stations, and each of the
+/// rail's stations stands on the net's row at a knot both share: the gap there is the row's
+/// own rounding, `1e-12` on a drum of radius 5.
 #[test]
 fn a_rails_pcurve_on_a_nurbs_support_meets_the_nets_row_at_the_nets_knots() {
-    let (body, rim, side) = nurbs_drum(4.0);
+    let (body, rim, side) = open_drum(4.0);
     let got = run(&body, rim, 1.0).unwrap();
     let gap = row_gap_at_net_knots(&got.done.body, side, &body).unwrap();
     assert!(gap <= 1e-12, "drum: {gap:e}");

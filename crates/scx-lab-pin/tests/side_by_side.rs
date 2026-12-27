@@ -544,3 +544,34 @@ fn the_holed_cones_picks_cover_its_whole_top_outline_on_both_kernels() {
         }
     }
 }
+
+/// A twin's operands are nets when the pin's operation gets them: the conversion is the last
+/// step before it, and its report is read from the very bodies handed over. One twin each of a
+/// round on a drafted or upright cylinder, of a bore's rim and of a chamfered cap: their
+/// operands hold cylinders, which SolidCraft's import of a record would make cylinders again.
+#[test]
+fn a_twins_operands_reach_the_pins_operation_as_nets() {
+    for (name, point) in [
+        ("cylinder_out_of_nowhere", "design_nurbs"),
+        ("cylinder_out_of_nowhere", "drafted_f2_9_nurbs"),
+        ("post_cross_cut_seam", "ring_seam_83_nurbs"),
+        ("angled_corner_block", "rim_chamfer_0_5_nurbs"),
+    ] {
+        let cases = format!("{}/../scx-lab/cases", env!("CARGO_MANIFEST_DIR"));
+        let source = std::fs::read_to_string(format!("{cases}/{name}.rhai")).unwrap();
+        let file = std::fs::read_to_string(format!("{cases}/{name}.points")).unwrap();
+        let file = scx_lab::points::PointFile::parse(&file).unwrap();
+        let p = file.get(point).unwrap();
+        let case = scx_lab::load(&source, &p.values).unwrap();
+        let run = scx_lab_pin::side::run(&case, &|| 0.0);
+        let nurbs = run.nurbs.unwrap();
+        assert!(nurbs.error.is_none() && !nurbs.inputs.is_empty(), "{point}");
+        for input in &nurbs.inputs {
+            let left = input
+                .inexact
+                .iter()
+                .filter(|(_, why)| why == "left in its own form");
+            assert_eq!(left.count(), 0, "{point}: {input:?}");
+        }
+    }
+}

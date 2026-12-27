@@ -15,9 +15,10 @@
     missing_docs
 )]
 
+use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, Edge, EdgeShape, Face, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::{Orientation, Path, PathFrame, Piece, Shape, Turn, revolve, sweep};
 use scx_mass::{RelAccuracy, volume};
@@ -30,6 +31,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, shell};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 fn vol(b: &Brep) -> f64 {
     volume(
@@ -167,4 +169,95 @@ fn a_shell_of_two_sweeps_from_one_circle_meets_past_their_tangent_point() {
         (got - pin).abs() < 1e-6 * pin,
         "{got} against the pin's {pin}"
     );
+}
+
+/// A 16 x 12 bar with one side an arc 2 deep, carried parallel to itself 20 along a line and on
+/// round an arc of 60, one edge beside the arc side rounded by 2, hollowed 1 inward open at the
+/// far end (row PF9485). The two walls beside the round share the sharp edge as a border. With
+/// the round taken off, their section was looked for along it in boxes of the resolution, each
+/// one a root by itself: millions of them, unfinished after 12 minutes. The shell is refused where
+/// the walls' section is not decided. Solidcore builds it: volume 3060.624.
+#[test]
+fn a_shell_whose_walls_meet_along_their_border_ends() {
+    let doc = Document::default();
+    let p = Point2::new;
+    let radius = 17.0; // 16 wide, 2 deep
+    let outline = vec![
+        Segment::line(p(-8.0, -6.0), p(8.0, -6.0)),
+        Segment::line(p(8.0, -6.0), p(8.0, 6.0)),
+        Segment::arc(
+            p(0.0, 8.0 - radius),
+            p(8.0, 6.0),
+            p(-8.0, 6.0),
+            Sense::Forward,
+        ),
+        Segment::line(p(-8.0, 6.0), p(-8.0, -6.0)),
+    ];
+    let region = Region::new(outline, Vec::new(), doc.resolution()).unwrap();
+    let foot = Point3::new(0.0, 0.0, -20.0);
+    let plane = Frame::new(foot, Vec3::Z, Vec3::X).unwrap();
+    let pieces = [
+        Piece::Line {
+            from: foot,
+            to: Point3::ORIGIN,
+        },
+        Piece::Arc {
+            centre: Point3::new(0.0, -60.0, 0.0),
+            axis: Vec3::X.normalized().unwrap(),
+            start: Point3::ORIGIN,
+            angle: 0.6,
+        },
+    ];
+    let path = Path::new(&pieces, doc.resolution()).unwrap();
+    let frame = PathFrame::Shaped(Shape {
+        orientation: Orientation::Parallel {
+            least_crossing: 0.1,
+        },
+        ..Shape::PLAIN
+    });
+    let sharp = sweep(&region, &plane, &path, &frame, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    // the edge's piece along the line and the one along the arc, which meet at the origin's height
+    let beside = |q: Point3| (q.x - 8.0).abs() < 1e-6 && (q.y - 6.0).abs() < 1e-6;
+    let edges: Vec<_> = sharp
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let ends = [interval.min(), interval.max()].map(|u| curve.point(u));
+                (ends[0].z - ends[1].z).abs() > 1.0 && ends.into_iter().any(beside)
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(Edge::id)
+        .collect();
+    assert_eq!(edges.len(), 2);
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(2.0)),
+        section: Section::Circle,
+    };
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let part = blend(&sharp, &[ask], &mut cx).unwrap().done.body;
+    let height = |f: FaceId| match part.face(f).unwrap().surface() {
+        Surface::Plane(s) => s.frame().origin().z,
+        _ => f64::NEG_INFINITY,
+    };
+    let end = part
+        .faces()
+        .map(Face::id)
+        .max_by(|&a, &b| height(a).total_cmp(&height(b)))
+        .unwrap();
+    match shell(&part, &[end], Length::from_mm(-1.0), Join::Extend, &mut cx) {
+        Ok(made) => {
+            let got = vol(&made.body);
+            assert!((got - 3060.624).abs() < 0.05, "{got}");
+        }
+        Err(e) => {
+            let why = format!("{e:?}");
+            assert!(why.contains("Unsupported"), "{why}");
+        }
+    }
 }

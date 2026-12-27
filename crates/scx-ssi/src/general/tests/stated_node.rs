@@ -855,7 +855,8 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
             .map(|b| b.crosses(end.point, end.held))
             .collect();
         let rims = rims.unwrap_or_else(|| panic!("no crossings")).concat();
-        let one_each = by_each_arm(s, e, &end, &rims, RES, &mut budget, &stop);
+        let one_each = by_each_arm(s, e, &end, &rims, RES, &mut budget, &stop)
+            .unwrap_or_else(|e| panic!("{e:?}"));
         assert!(one_each && m.by_each == [end.point]);
         m.unmet(s, &end, &arms, RES, None, &mut budget, &stop)
             .unwrap_or_else(|e| panic!("{e:?}"))

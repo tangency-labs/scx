@@ -318,7 +318,8 @@ fn through(
             if open_bore(body, &rims, c.frame().z().as_vec()) {
                 // The old notch interrupts the very side that can
                 // become tangent on the way back. Test the healed side.
-                let base = scx_local::delete_faces(body, ids, cx).map_err(OffsetError::Local)?;
+                let base =
+                    scx_local::delete_picks_alone(body, ids, cx).map_err(OffsetError::Local)?;
                 if internal_contact(body, &base.body, ids, v) {
                     return Err(super::topology(ids));
                 }
@@ -462,7 +463,7 @@ fn closed_bore(
             {
                 return Ok(None);
             }
-            scx_local::delete_faces(body, ids, cx)
+            scx_local::delete_picks_alone(body, ids, cx)
                 .map_err(OffsetError::Local)?
                 .kind()
         }
@@ -473,9 +474,8 @@ fn closed_bore(
 
 pub(super) fn construction(e: &scx_make::MakeError) -> OffsetError {
     match e {
-        scx_make::MakeError::Stopped(_) => OffsetError::Stopped,
         scx_make::MakeError::Full(t) => OffsetError::Defect(OffsetDefect::Table(*t)),
-        _ => OffsetError::Defect(OffsetDefect::Geometry),
+        e => OffsetError::of_spent(e.kind()).unwrap_or(OffsetError::Defect(OffsetDefect::Geometry)),
     }
 }
 
@@ -547,7 +547,7 @@ fn heal(
     let mut healed = super::stage(
         cx,
         &mut budget,
-        |cx| scx_local::delete_faces(body, picked, cx).map_err(OffsetError::Local),
+        |cx| scx_local::delete_picks_alone(body, picked, cx).map_err(OffsetError::Local),
         |d| Some(&d.report),
     )?;
     cx.metered(&mut budget, |cx| {

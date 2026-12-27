@@ -341,6 +341,35 @@ impl Trace {
         found.into_iter().flatten()
     }
 
+    /// The least, along the rim, of its points' distance from the swath's centre measured along
+    /// the outward normal there of the cylinder whose circle it is, `inside` where the material
+    /// lies inside it: the circle's `rho + u . q` about `q`, `u` the direction from `q`. `None` on a
+    /// line.
+    pub(crate) fn outward(&self, inside: bool) -> Option<f64> {
+        let Self::Circle {
+            centre: q,
+            radius,
+            from,
+            turn,
+            len,
+        } = *self
+        else {
+            return None;
+        };
+        let sign = if inside { 1.0 } else { -1.0 };
+        let far = fmath::hypot(q.x, q.y);
+        let on = |s: f64| {
+            let a = from + turn * s;
+            sign * (radius + q.x * fmath::cos(a) + q.y * fmath::sin(a))
+        };
+        // the circle's own least, where the rim holds it
+        let turned = self
+            .angles(q.x, q.y, -sign * far)
+            .any(|s| s <= len)
+            .then_some(sign * (radius - sign * far));
+        Some(on(0.0).min(on(len)).min(turned.unwrap_or(f64::INFINITY)))
+    }
+
     fn at(&self, s: f64) -> Point2 {
         match *self {
             Self::Line { at, dx, dy, .. } => Point2::new(at.x + dx * s, at.y + dy * s),

@@ -10,7 +10,7 @@ use scx_brep::{
 use std::collections::BTreeSet;
 
 pub(super) mod corner;
-mod flat;
+pub(super) mod flat;
 mod reopen;
 pub(super) mod taper;
 
@@ -856,7 +856,7 @@ fn with_cap(
             cx,
             &mut budget,
             |cx| {
-                scx_local::delete_faces(b, &[remove], cx)
+                scx_local::delete_picks_alone(b, &[remove], cx)
                     .map(Done::kind)
                     .map_err(|e| match e {
                         scx_local::LocalError::Stopped => OffsetError::Stopped,

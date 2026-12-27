@@ -789,7 +789,7 @@ fn a_deferred_meridian_fit_is_marked_and_stays_on_the_exact_offset() {
         assert_eq!(
             fast.deferred,
             Some(Basis::Deferred {
-                owed: scx_num::cert::Owed::FitWithin
+                owed: Owed::FitWithin
             })
         );
         assert!(fast.bound <= AIM / 10.0, "d {d}: estimate {}", fast.bound);
@@ -1102,10 +1102,10 @@ fn a_meridian_is_continued_up_to_its_offsets_fold_whichever_way_the_net_runs() {
     let m = 2.0;
     let run = |n: NurbsSurface<3>, d: f64| {
         let n = Arc::new(n);
-        let (base, rest) = continued_along_meridian(
+        let (base, rest, _) = continued_along_meridian(
             &n,
             n.domain(),
-            SideMargins::all(m),
+            (SideMargins::all(m), [false; 4]),
             d,
             &mut Budget::unlimited(),
             &Stop::new(),

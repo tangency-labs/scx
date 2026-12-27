@@ -545,6 +545,65 @@ impl Surface {
         met?.step()
     }
 
+    /// At least the distance between the surface's points at `from` and `to`: the length of
+    /// `S_u du + S_v dv`, the partials enclosed over the box between them (the mean value form),
+    /// and a step ([`NurbsSurface::cut_gap`]) for each cut of a closed net the straight segment
+    /// between them meets, an end of it on the cut too, as the surface there is read from either
+    /// side ([`steps`]). The segment is taken as given: whole periods between the two are gone
+    /// round, not left out. On another copy of a closed net no less than [`apart_at_home`], as
+    /// taking the two into the net's own rounds. `None` where the partials have no enclosure or
+    /// a step no bound.
+    #[must_use]
+    pub fn displacement(&self, from: Point2, to: Point2) -> Option<f64> {
+        let jet = self.jet1_over(Extent2d::hull([from, to])?)?;
+        let du = Ivl::from(to.x) - Ivl::from(from.x);
+        let dv = Ivl::from(to.y) - Ivl::from(from.y);
+        let mut far = Ivl::from(moved(&jet, du, dv));
+        let Self::Nurbs(n) = self else {
+            return Some(far.hi);
+        };
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            far = far + Ivl::from(steps(n, axis, from, to)?);
+        }
+        let read = [from, to].map(|p| {
+            let home = |axis, t| n.home(axis, t, Approach::Above).0;
+            Point2::new(home(ParamAxis::U, p.x), home(ParamAxis::V, p.y))
+        });
+        if read == [from, to] {
+            return Some(far.hi);
+        }
+        Some(far.hi.max(self.apart_at_home(n, read)?))
+    }
+
+    /// At least the distance between the points of the closed net `n`, this surface, at two
+    /// parameters of its own domain, as it reads them ([`NurbsSurface::home`], from above), the
+    /// shorter way in each direction: inside the domain, or over its ends with a step. `None` as
+    /// [`Self::displacement`].
+    fn apart_at_home(&self, n: &NurbsSurface<3>, [from, to]: [Point2; 2]) -> Option<f64> {
+        let way = |axis: ParamAxis, a: f64, b: f64, across: [f64; 2]| {
+            let (lo, hi) = (a.min(b), a.max(b));
+            let direct = Ivl::from(b) - Ivl::from(a);
+            if n.period(axis).is_none_or(|p| hi - lo <= 0.5 * p) {
+                return Some((vec![(lo, hi)], direct, 0.0));
+            }
+            let (first, last) = n.knot_vector(axis).ends();
+            // on past the last knot and in from the first, or the other way
+            let round = (Ivl::from(last) - Ivl::from(hi)) + (Ivl::from(lo) - Ivl::from(first));
+            let round = if a > b { round } else { -round };
+            Some((vec![(first, lo), (hi, last)], round, step(n, axis, across)?))
+        };
+        let (us, du, over_u) = way(ParamAxis::U, from.x, to.x, [from.y, to.y])?;
+        let (vs, dv, over_v) = way(ParamAxis::V, from.y, to.y, [from.x, to.x])?;
+        let mut jet: Option<Jet1> = None;
+        for &(u0, u1) in &us {
+            for &(v0, v1) in &vs {
+                let own = self.jet1_over(Extent2d::from_bounds(u0, v0, u1, v1)?)?;
+                jet = Some(jet.map_or(own, |j| j.hull(&own)));
+            }
+        }
+        Some((Ivl::from(moved(&jet?, du, dv)) + Ivl::from(over_u) + Ivl::from(over_v)).hi)
+    }
+
     /// [`Surface::jet1_over`], unless `fails` holds of the hull of the parts read so far:
     /// then `None`, as where a part cannot be enclosed. For a test that holds of every
     /// enclosure wider than one it holds of (a bound worked out from the jet in outward
@@ -669,6 +728,58 @@ impl Surface {
 
 /// A part's ends in one parameter.
 type Span = (f64, f64);
+
+/// At least what the straight segment between `from` and `to` steps at the cuts of `n` across
+/// `axis`, which no partial counts: a cut's gap for each it passes or ends on, a rounding from one
+/// counted as on it, and twice that for a segment along a cut, which may be read from the other
+/// side at both its ends. Nothing for a net with no period there or with no gap. `None` where the
+/// gap has no bound, or is asked past the net's own end across, where the bound does not hold.
+fn steps(n: &NurbsSurface<3>, axis: ParamAxis, from: Point2, to: Point2) -> Option<f64> {
+    let Some(period) = n.period(axis) else {
+        return Some(0.0);
+    };
+    let ([a, b], ends) = match axis {
+        ParamAxis::U => ([from.x, to.x], [from.y, to.y]),
+        ParamAxis::V => ([from.y, to.y], [from.x, to.x]),
+    };
+    if from == to {
+        return Some(0.0);
+    }
+    let base = Ivl::from(n.knot_vector(axis).ends().0);
+    let turns = |x: f64| (Ivl::from(x) - base) / Ivl::from(period);
+    let met = turns(a.max(b)).hi.floor() - turns(a.min(b)).lo.ceil() + 1.0;
+    let count = if a == b { 2.0 * met } else { met };
+    if count <= 0.0 {
+        return Some(0.0);
+    }
+    let gap = step(n, axis, ends)?;
+    count
+        .is_finite()
+        .then(|| (Ivl::from(count) * Ivl::from(gap)).hi)
+}
+
+/// The gap at the cut of `n` across `axis` ([`NurbsSurface::cut_gap`]), between the parameters
+/// `ends` the other way. `None` where it has no bound: past the net's own end there too, unless
+/// it is nothing.
+fn step(n: &NurbsSurface<3>, axis: ParamAxis, ends: [f64; 2]) -> Option<f64> {
+    let across = match axis {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
+    };
+    n.cut_gap(axis)
+        .filter(|&gap| gap == 0.0 || ends.iter().all(|&x| n.param_domain(across).holds(x)))
+}
+
+/// The longest `S_u du + S_v dv` may be for partials in `jet`.
+fn moved(jet: &Jet1, du: Ivl, dv: Ivl) -> f64 {
+    let along = |a: Ivl, b: Ivl| a * du + b * dv;
+    let d = Vec3::new(
+        along(jet.su.x, jet.sv.x),
+        along(jet.su.y, jet.sv.y),
+        along(jet.su.z, jet.sv.z),
+    );
+    d.norm().hi
+}
 
 /// The stretches of `n`'s own domain that join its lines at `lo` and `hi` of `axis`, each taken
 /// into the domain as evaluation takes it, and how many times the way passes the cut or an end
@@ -2166,6 +2277,90 @@ mod tests {
 
     fn mm(x: f64) -> Length {
         Length::from_mm(x)
+    }
+
+    /// [`ring_from`] on the knots 0 to 4, 1 mm wide.
+    fn ring(gap: f64) -> Surface {
+        ring_from(0.0, 1.0, gap)
+    }
+
+    /// A net 1 mm high on the knots `a` to `a + 4`, whose section, `wide` along x, repeats, but
+    /// for a last point `gap` off the first along y.
+    fn ring_from(a: f64, wide: f64, gap: f64) -> Surface {
+        let u = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0].map(|k| a + k);
+        let u = KnotVector::new(1, u.to_vec()).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let at = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, gap]];
+        let points = at
+            .map(|[x, y]| [0.0, 1.0].map(|z| [wide * x, y, 1e6 + z]))
+            .concat();
+        let points = scx_nurbs_surface::Net::new(5, 2, points).unwrap();
+        let net = NurbsSurface::new(u, v, points, None).unwrap();
+        Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()))
+    }
+
+    /// Row PF9223, t2 1312E: the displacement counts the step at a closed net's cut, both ways,
+    /// on any copy, for a segment that ends on the cut or runs along it, and once a turn; it is
+    /// never less than the points are apart. A ring that meets itself has none.
+    #[test]
+    fn a_displacement_counts_the_step_at_a_cut() {
+        let (open, shut) = (ring(2e-5), ring(0.0));
+        let at = |u: f64| Point2::new(u, 0.5);
+        let far = |s: &Surface, a: Point2, b: Point2| {
+            let d = s.displacement(a, b).unwrap();
+            assert_eq!(Some(d), s.displacement(b, a));
+            // the points' own rounding aside
+            let apart = s.point(a).distance(s.point(b));
+            assert!(d >= apart - 1e-12, "{a:?} {b:?}: {d}, not {apart}");
+            d
+        };
+        for cut in [0.0, 4.0, -4.0, 8.0] {
+            let (before, after) = (at(cut - 1e-8), at(cut + 1e-8));
+            assert!((2e-5..3e-5).contains(&far(&open, before, after)));
+            assert!(far(&shut, before, after) < 3e-8);
+            for beside in [before, after] {
+                assert!((2e-5..3e-5).contains(&far(&open, beside, at(cut))));
+                assert!(far(&shut, beside, at(cut)) < 3e-8);
+            }
+            let up = Point2::new(cut, 0.5 + 1e-8);
+            assert!((4e-5..5e-5).contains(&far(&open, at(cut), up)));
+            assert!(far(&open, at(cut), at(cut)) < 1e-100);
+        }
+        // off the cut nothing is added, and a whole turn is gone round, not left out
+        assert!(far(&open, at(1.5 - 1e-8), at(1.5 + 1e-8)) < 3e-8);
+        assert!(far(&shut, at(0.5), at(4.5)) > 3.9);
+        assert!(far(&open, at(3.5), at(8.5)) > far(&shut, at(3.5), at(8.5)) + 3.9e-5);
+        // past the net's end across, the gap has no bound
+        let past = |u: f64| Point2::new(u, 1.0 + 1e-8);
+        assert_eq!(open.displacement(past(4.0 - 1e-8), past(4.0 + 1e-8)), None);
+        assert!(
+            shut.displacement(past(4.0 - 1e-8), past(4.0 + 1e-8))
+                .is_some()
+        );
+    }
+
+    /// Row PF9223, t2 1313M: far from 0 a parameter on the next copy rounds as it is taken into
+    /// the net's own: onto the cut, with both of the two short of it as given, or, on one
+    /// straight piece, twice as far from its neighbour.
+    #[test]
+    fn a_displacement_holds_for_the_parameters_the_net_reads() {
+        let apart = |s: &Surface, hi: f64| {
+            let (a, b) = (Point2::new(hi.next_down(), 0.5), Point2::new(hi, 0.5));
+            let far = s.point(a).distance(s.point(b));
+            for d in [s.displacement(a, b), s.displacement(b, a)] {
+                assert!(d.unwrap() >= far - 1e-12, "{hi}: {d:?}, not {far}");
+            }
+            far
+        };
+        for e in [20, 26, 30] {
+            let a = -f64::from(1_u32 << e) - 6.0;
+            let onto = apart(&ring_from(a, 1.0, 2e-5), (a + 8.0).next_down());
+            assert!(onto > 1.9e-5, "2^{e}: {onto}");
+        }
+        let a = -f64::from(1_u32 << 30) - 6.0;
+        let hi = (a + 8.5).next_down();
+        let twice = apart(&ring_from(a, 60.0, 0.0), hi);
+        assert!(twice > 1.9 * 60.0 * (hi - hi.next_down()), "{twice}");
     }
 
     /// Every sampled point (with a relative slack for the f64 evaluation's own rounding)

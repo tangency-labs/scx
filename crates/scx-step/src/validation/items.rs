@@ -25,7 +25,7 @@ use scx_p21::product::representation_params;
 use super::outcome::Why;
 use super::{NAME, Walk, properties};
 use crate::Built;
-use crate::tessellated::is_item;
+use crate::tessellated::{is_item, is_scan};
 
 /// The kinds of item that are a body of a part.
 const BODIES: [&str; 5] = [
@@ -201,7 +201,7 @@ impl<'e> Aspects<'e> {
                     faces.insert(id);
                 } else if any(&["EDGE_CURVE"]) {
                     edges.insert(id);
-                } else if is_item(e) {
+                } else if is_item(e) && !is_scan(e) {
                     meshes.insert(id);
                 } else if let Some(list) = self::faces(e, id) {
                     for item in list? {

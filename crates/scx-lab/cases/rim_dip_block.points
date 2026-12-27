@@ -1,5 +1,5 @@
 points 1
-pin 0711cd35e3
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point far_cut
   note The loft less the block past the plane: 692.019051924 by the integral (header).
@@ -11,7 +11,7 @@ point far_cut
   param op cut
   param side far
   param wide 13.0
-  pin {"area":1030.0273941547196,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":692.0190519239426}
+  pin {"area":1030.0273941547193,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":692.0190519239424}
   expect match
 
 point far_cut_nurbs
@@ -61,7 +61,7 @@ point far_common
   param op common
   param side far
   param wide 13.0
-  pin {"area":2790.311008450372,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":9918.647116887763}
+  pin {"area":2790.3110084503714,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":9918.64711688776}
   expect match
 
 point far_common_nurbs
@@ -73,7 +73,7 @@ point far_common_nurbs
   param op common
   param side far
   param wide 13.0
-  pin {"area":2790.311061771516,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":9918.647116887762}
+  pin {"area":2790.3110617715165,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":9918.647116887762}
   expect match
 
 point far_union
@@ -111,7 +111,7 @@ point near_cut
   param op cut
   param side near
   param wide 13.0
-  pin {"area":2790.311008450372,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":9918.647116887763}
+  pin {"area":2790.311008450372,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":9918.647116887762}
   expect match
 
 point near_cut_nurbs
@@ -123,7 +123,7 @@ point near_cut_nurbs
   param op cut
   param side near
   param wide 13.0
-  pin {"area":2790.3110617715165,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":9918.647116887763}
+  pin {"area":2790.311061771517,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":9918.647116887762}
   expect match
 
 point deep_cut
@@ -136,7 +136,7 @@ point deep_cut
   param op cut
   param side far
   param wide 13.0
-  pin {"area":821.0323543515755,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":521.0751107169815}
+  pin {"area":821.0323543515753,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":521.0751107169812}
   expect match
 
 point deep_cut_nurbs
@@ -161,7 +161,7 @@ point leaning_cut
   param op cut
   param side far
   param wide 13.0
-  pin {"area":1029.1458842235284,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":692.1137202109308}
+  pin {"area":1029.1458842235284,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":692.1137202109317}
   expect match
 
 point leaning_cut_nurbs
@@ -186,7 +186,7 @@ point narrow_common
   param op common
   param side far
   param wide 8.0
-  pin {"area":2100.2979098536716,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":6481.776924428202}
+  pin {"area":2100.2979098536716,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":6481.776924428201}
   expect match
 
 point narrow_common_nurbs
@@ -198,5 +198,5 @@ point narrow_common_nurbs
   param op common
   param side far
   param wide 8.0
-  pin {"area":2100.297963174816,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":6481.776924428203}
+  pin {"area":2100.297963174816,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":6481.776924428202}
   expect match

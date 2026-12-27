@@ -517,3 +517,41 @@ fn a_split_kept_at_one_end_of_two_picks_holds_the_other_end_too() {
     assert!(others(bv).contains(&false));
     assert!(plain(&b, &picks).is_none());
 }
+
+/// Row `PF9744`: the bends either side of a vertex are read on the caller's allowance: a spent one and a stop
+/// end the reading, never join the edges, and an edge that is not read keeps the vertex.
+#[test]
+fn a_bend_not_read_joins_nothing() {
+    let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let tube =
+        with_cx(|cx| scx_make::cylinder(&f, Length::from_mm(5.0), Length::from_mm(10.0), cx))
+            .unwrap()
+            .body;
+    let rims: Vec<_> = (tube.edges())
+        .filter(|e| {
+            e.fins()
+                .map(|x| x.face)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                == 2
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let both = [rims[0], rims[1]];
+    let ask = |edges, limit, stop: &Stop| {
+        super::turns_over(&tube, edges, 0.01, &mut Budget::new(limit), stop)
+    };
+    let go = Stop::new();
+    assert_eq!(ask(both, 1_000_000, &go), Ok(false));
+    assert_eq!(
+        ask([rims[0], EdgeId::from_raw(9999)], 1_000_000, &go),
+        Ok(true)
+    );
+    assert!(matches!(
+        ask(both, 0, &go),
+        Err(crate::InsertError::Exhausted(_))
+    ));
+    let set = Stop::new();
+    set.set();
+    assert_eq!(ask(both, 1_000_000, &set), Err(crate::InsertError::Stopped));
+}

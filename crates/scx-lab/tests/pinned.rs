@@ -72,7 +72,7 @@ fn a_pin_reads_back_and_its_rebuild_holds_exactly() {
         panic!("{back:?}");
     };
     // Every parameter is recorded, defaults too, the standard nurbs switch among them.
-    assert_eq!(back.point.len(), 5);
+    assert_eq!(back.point.len(), 7);
     assert_eq!(back.point.get("nurbs"), Some(&Value::Text("off".into())));
     assert_eq!(back.point.get("lean"), Some(&Value::Num(90.0)));
     // The record keeps every bit: written again, the same text.

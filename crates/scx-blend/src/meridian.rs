@@ -173,6 +173,25 @@ pub(crate) fn section(
             let (d1, d2) = (d1.mm(), d2.mm());
             [(d2 + d1 * q) / s, (d1 + d2 * q) / s]
         }
+        // a distance and angle, on lines one pair of distances: the other `d sin a / sin(w + a)`
+        // across the wedge `w`, `cos w = -q`
+        DefSize::Angled {
+            distance,
+            angle,
+            on,
+        } => {
+            let q = a.n[0] * b.n[0] + a.n[1] * b.n[1];
+            let s = (1.0 - q * q).max(0.0).sqrt();
+            let (sin, cos) = scx_num::fmath::sin_cos(*angle);
+            let room = s * cos - q * sin;
+            if !(s > LEAST_SINE && room > LEAST_SINE) {
+                return Ok(None);
+            }
+            let near = distance.mm();
+            let far = near * sin / room;
+            let (d1, d2) = if *on == 0 { (near, far) } else { (far, near) };
+            [(d2 + d1 * q) / s, (d1 + d2 * q) / s]
+        }
         _ => return Ok(None),
     };
     // the centre: n_j . x = n_j . p_j + r_j for both lines

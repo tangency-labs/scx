@@ -99,26 +99,45 @@ fn carried(a: &Plane, b: &Plane, be: &Extent2d) -> Vec<Point2> {
     corners(be).iter().map(|&p| uv_on(a, b.point(p))).collect()
 }
 
+/// The most turns two patches of one net are met at, both ends counted: more is no face's box.
+const MOST_SHIFTS: i32 = 20;
+
+/// The most turns one patch may lie off the other: a shift by so many is exact to about 1e-13 of
+/// the period, so any two of them are told apart.
+const FARTHEST: f64 = 1024.0;
+
+/// The whole turns of `p` that may take the range `b` onto a part of the range `a`, one more than
+/// needed where a quotient is rounded; `None` where they are more than [`MOST_SHIFTS`] or any is
+/// farther than [`FARTHEST`].
+fn shifts(p: Option<f64>, a: [f64; 2], b: [f64; 2]) -> Option<Vec<f64>> {
+    let Some(p) = p else {
+        return Some(vec![0.0]);
+    };
+    let (first, last) = (((a[0] - b[1]) / p).floor(), ((a[1] - b[0]) / p).ceil());
+    // (written to accept: a NaN fails)
+    if !(p > 0.0 && first >= -FARTHEST && last <= FARTHEST && first <= last) {
+        return None;
+    }
+    // whole numbers within `FARTHEST`
+    let (first, last) = (first as i32, last as i32);
+    (last - first < MOST_SHIFTS).then(|| (first..=last).map(|k| f64::from(k) * p).collect())
+}
+
 /// The overlap of two patches of one NURBS net, over `ae` and `be` (row PF935): the rectangles
-/// both extents share, the same uv on both surfaces but for whole turns of a `period` (an
-/// extent no wider than its turn meets the other within one turn either way). `None` where no
-/// rectangle has width either way: patches that only touch, along a line of uv or at a corner,
-/// are left to the general method, as is an extent wider than its turn.
+/// both extents share, the same uv on both surfaces but for whole turns of a `period`. An extent
+/// wider than its turn, as the box of a face that runs round past the net's seam is, meets the
+/// other at every turn they share (row `PF5973`), told by [`shifts`] or `None`. `None` too where no
+/// rectangle has width either way:
+/// patches that only touch, along a line of uv or at a corner, are left to the general method.
 pub(super) fn one_net(
     ae: &Extent2d,
     be: &Extent2d,
     period: [Option<f64>; 2],
 ) -> Option<Vec<Overlap>> {
-    let turns = |p: Option<f64>, wa: f64, wb: f64| -> Option<Vec<f64>> {
-        match p {
-            None => Some(vec![0.0]),
-            Some(p) if wa <= p && wb <= p => Some(vec![-p, 0.0, p]),
-            Some(_) => None,
-        }
-    };
-    let (sa, sb) = (ae.size(), be.size());
+    let ([a0, a1], [b0, b1]) = ([ae.min(), ae.max()], [be.min(), be.max()]);
     let [pu, pv] = period;
-    let (us, vs) = (turns(pu, sa.x, sb.x)?, turns(pv, sa.y, sb.y)?);
+    let us = shifts(pu, [a0.x, a1.x], [b0.x, b1.x])?;
+    let vs = shifts(pv, [a0.y, a1.y], [b0.y, b1.y])?;
     let mut out = Vec::new();
     for &du in &us {
         for &dv in &vs {

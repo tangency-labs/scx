@@ -6,7 +6,13 @@ use crate::Cylinder;
 use scx_field::{BoxField, Field, Sphere};
 use scx_num::{eft::two_sum, fmath::hypot};
 
-pub(super) enum Primitive {
+pub(super) struct Primitive {
+    shape: Shape,
+    vertices: Box<[Vec3]>,
+    zone: f64,
+}
+
+enum Shape {
     Block(BoxField),
     Ball(Sphere),
     Round(Cylinder, usize),
@@ -37,8 +43,8 @@ fn dimensions(low: f64, high: f64) -> Option<(f64, f64)> {
         .then_some((mid, half))
 }
 
-impl Primitive {
-    pub(super) fn recognize(body: &Brep) -> Option<Self> {
+impl Shape {
+    fn recognize(body: &Brep, vertices: &[Vec3]) -> Option<Self> {
         // A closed embedded boundary made of one exact spherical face
         // covers the whole sphere. A proper patch would have a boundary.
         // Require the maker's seam and two collapsed pole layout, with
@@ -51,7 +57,7 @@ impl Primitive {
             if body.regions().len() != 2
                 || body.shells().len() != 2
                 || body.edges().len() != 3
-                || body.vertices().len() != 2
+                || vertices.len() != 2
                 || face.loops().count() != 1
                 || face.uses().count() != 4
                 || face.rim_accuracy().is_some()
@@ -76,11 +82,7 @@ impl Primitive {
             || body.shells().len() != 2
             || body.edges().any(|edge| edge.fins().len() != 2)
             || !matches!(
-                (
-                    body.faces().len(),
-                    body.edges().len(),
-                    body.vertices().len()
-                ),
+                (body.faces().len(), body.edges().len(), vertices.len()),
                 (6, 12, 8) | (3, 3, 2)
             )
         {
@@ -133,8 +135,8 @@ impl Primitive {
             let mut center = swap(c.axis_point.to_array(), i);
             let [x, y, _] = center;
             let mut ends = [false; 2];
-            for vertex in body.vertices() {
-                let [u, v, z] = swap(vertex.point().to_array(), i);
+            for &vertex in vertices {
+                let [u, v, z] = swap(vertex, i);
                 if hypot(u - x, v - y) != c.radius.mm() {
                     return None;
                 }
@@ -157,9 +159,9 @@ impl Primitive {
         // A tolerant join can carry the right plane normals while its
         // corners differ. Verify all eight corners before using the box.
         let mut corners = 0_u8;
-        for vertex in body.vertices() {
+        for &vertex in vertices {
             let mut index = 0;
-            for ((v, l), h) in vertex.point().to_array().into_iter().zip(low).zip(high) {
+            for ((v, l), h) in vertex.into_iter().zip(low).zip(high) {
                 index <<= 1;
                 if v == h? {
                     index |= 1;
@@ -177,12 +179,29 @@ impl Primitive {
             half: [a, b, c],
         }))
     }
+}
+
+impl Primitive {
+    pub(super) fn recognize(body: &Brep) -> Option<Self> {
+        // Vertex IDs can be sparse. Walk the slot table only at registration
+        // and use the same live coordinates for recognition and queries.
+        let live = body.vertices();
+        if !matches!(live.len(), 2 | 8) {
+            return None;
+        }
+        let vertices: Box<[_]> = live.map(|v| v.point().to_array()).collect();
+        Some(Self {
+            shape: Shape::recognize(body, &vertices)?,
+            vertices,
+            zone: body.resolution().zone().mm(),
+        })
+    }
 
     pub(super) fn sample(&self, p: Vec3) -> Result<f64, Error> {
-        match self {
-            Self::Block(b) => b.sample(p),
-            Self::Ball(s) => s.sample(p),
-            Self::Round(c, i) => c.signed_distance(swap(p, *i)),
+        match &self.shape {
+            Shape::Block(b) => b.sample(p),
+            Shape::Ball(s) => s.sample(p),
+            Shape::Round(c, i) => c.signed_distance(swap(p, *i)),
         }
     }
 
@@ -201,21 +220,36 @@ impl Primitive {
     }
 
     pub(super) fn gradient(&self, p: Vec3) -> Result<Vec3, Error> {
-        match self {
-            Self::Block(b) => b.gradient(p),
-            Self::Ball(s) => s.gradient(p),
-            Self::Round(c, i) => Ok(swap(c.normal(swap(p, *i))?, *i)),
+        match &self.shape {
+            Shape::Block(b) => b.gradient(p),
+            Shape::Ball(s) => s.gradient(p),
+            Shape::Round(c, i) => Ok(swap(c.normal(swap(p, *i))?, *i)),
         }
     }
 
     pub(super) fn bounds(&self, b: Aabb) -> Result<Interval, Error> {
-        match self {
-            Self::Block(source) => source.bounds(b),
-            Self::Ball(s) => s.bounds(b),
-            Self::Round(c, i) => c.distance_range(Aabb {
+        let mut range = match &self.shape {
+            Shape::Block(source) => source.bounds(b),
+            Shape::Ball(s) => s.bounds(b),
+            Shape::Round(c, i) => c.distance_range(Aabb {
                 min: swap(b.min, *i),
                 max: swap(b.max, *i),
             }),
+        }?;
+        // The kernel tests vertex coincidence along each axis (docs/12,
+        // vertex-box-band). A diagonal gap can exceed one zone. Recognised
+        // primitives have at most eight vertices and no rim accuracy records.
+        let zone = self.zone;
+        if self.vertices.iter().any(|&v| {
+            b.min
+                .into_iter()
+                .zip(b.max)
+                .zip(v)
+                .all(|((lo, hi), x)| lo - x <= zone && x - hi <= zone)
+        }) {
+            range.lo = range.lo.min(0.);
+            range.hi = range.hi.max(0.);
         }
+        Ok(range)
     }
 }

@@ -254,6 +254,18 @@
 //! touch's), the root is decided at the bound: the seed is the box with that coordinate set
 //! to the bound. Wider, the refusal stands. No allowance is added: the reach is the edge's
 //! own.
+//!
+//! The same reach holds for the boxes together (row PF9485). Where the line runs beside the
+//! bound's own line (the border two swept walls share, each held on its net: the line weaves
+//! across the wall by the fit's error, at a slope of 1e-6), every floor box along it crosses
+//! the surface by that test and is within the reach alone, so each was one root: 150,000 to the
+//! millimetre, a wall's length of them. Boxes at a bound that touch are one run. Where the
+//! images of a run together are wider than the reach, its boxes isolate no root within the
+//! reach, and the box is undecided ([`Runs`]). That is all it says: the boxes' hull may join two
+//! across an empty corner, and its width is that of a cube about the images, so a wide run need
+//! not be one unbroken line of roots. The first box of a run asks up front whether the line is
+//! proved beside the bound's line, both within the pieces, for longer than the reach
+//! ([`Iso::beside_bound`]): within half the resolution, where no floor box tells them apart.
 
 use core::convert::Infallible;
 
@@ -2289,6 +2301,7 @@ impl<'s> Survey<'s> {
                     .collect();
                 let mut at_node: Vec<[Ivl; 3]> = Vec::new();
                 let mut parted: Vec<([Ivl; 3], Vec<[Ivl; 3]>)> = Vec::new();
+                let mut runs = Runs::default();
                 let touch = |x: &[Ivl; 3], budget: &mut Budget| {
                     // A box at the resolution whose line lies within `NEAR` coincidences of a
                     // node the critical solve proved on the edge (row PF3656: a saddle's node
@@ -2317,7 +2330,9 @@ impl<'s> Survey<'s> {
                             region: sys.node_region(n, x, *at, reach),
                         }));
                     }
-                    let decided = sys.floor_box(x, &start, floor, [tol, size], budget, stop)?;
+                    let sizes = [tol, size];
+                    let decided =
+                        sys.floor_box(x, &start, floor, sizes, &mut runs, budget, stop)?;
                     Ok(decided.map(|d| {
                         if !d.crossings.is_empty() {
                             parted.push((d.at.root, d.crossings));
@@ -2606,6 +2621,10 @@ const RULINGS: u64 = 1 << 10;
 /// Bézier pieces takes about 6000; a line of such contacts sweeps along the line to the
 /// resolution, which no box isolates, and would take the caller's whole budget.
 const CONFINE: u64 = 1 << 14;
+
+/// The most steps [`Iso::beside_bound`] takes, those halved among them. A wall bent at 60 needs
+/// some 20 over a reach of 0.25; past it the run itself is measured, box by box.
+const BESIDE: usize = 64;
 
 /// Steps in a row that may fail to halve the residual before [`descend`] stops.
 const PATIENCE: usize = 3;
@@ -3139,6 +3158,59 @@ enum Beside {
     Across([Ivl; 3]),
 }
 
+/// The floor boxes of one edge's solve decided at a bound ([`Iso::at_bound`]), those that touch
+/// taken together: each run's hull and the hull of its boxes' images (module docs, "Floor boxes
+/// at a bound").
+#[derive(Default)]
+struct Runs(Vec<([Ivl; 3], Vec3<Ivl>)>);
+
+/// What a floor box at a bound is to the runs before it ([`Runs::take`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Run {
+    /// It touches none of them.
+    Opened,
+    /// It is in one, still no wider than one root's reach.
+    Joined,
+    /// It is in one wider than that.
+    Long,
+}
+
+impl Runs {
+    /// Adds the box `x`, decided by `image`. The runs it touches are one from here on.
+    fn take(&mut self, x: &[Ivl; 3], image: Vec3<Ivl>, reach: f64) -> Run {
+        let (mut hull, mut all) = (*x, image);
+        let before = self.0.len();
+        self.0.retain(|(run, images)| {
+            let touches = meets(run, x);
+            if touches {
+                for (h, r) in hull.iter_mut().zip(run) {
+                    *h = h.hull(*r);
+                }
+                all = hull3(all, *images);
+            }
+            !touches
+        });
+        let opened = self.0.len() == before;
+        self.0.push((hull, all));
+        if !narrow(&all, reach) {
+            Run::Long
+        } else if opened {
+            Run::Opened
+        } else {
+            Run::Joined
+        }
+    }
+}
+
+/// Whether every two points of `b` are within `reach` of each other.
+fn narrow(b: &Vec3<Ivl>, reach: f64) -> bool {
+    let wide = [b.x, b.y, b.z]
+        .iter()
+        .map(|w| w.hi - w.lo)
+        .fold(0.0_f64, f64::max);
+    wide.is_finite() && round_up(wide * 3.0_f64.sqrt()) <= reach
+}
+
 /// A floor box of an edge's solve, decided ([`Iso::floor_box`]).
 #[derive(Debug, PartialEq)]
 struct Decided {
@@ -3196,24 +3268,35 @@ impl Iso<'_> {
     /// tangent is off the other's tangent plane over all of it), so the bound is read first
     /// and the touch solve is not run there (row SD189: an edge with triple contact at a
     /// turn mitre's side point left 294 floor boxes in a row, each a 4-D touch solve that
-    /// could not succeed). `size` is the longer of the pieces'.
+    /// could not succeed). `size` is the longer of the pieces'. A box at the bound in a run of
+    /// them longer than one root's reach is undecided (`runs`, those of this solve before it).
     ///
     /// # Errors
     ///
     /// As [`Iso::touch`].
+    #[allow(clippy::too_many_arguments)]
     fn floor_box(
         &self,
         x: &[Ivl; 3],
         start: &[Ivl; 3],
         floor: f64,
         [tol, size]: [f64; 2],
+        runs: &mut Runs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Decided>, SsiError> {
+        let reach = (tol * size).sqrt();
         if self.transversal(x)
-            && let Some(r) = self.at_bound(x, start, (tol * size).sqrt())
+            && let Some((r, image)) = self.at_bound(x, start, reach)
         {
-            return Ok(Some(r.into()));
+            // Where the run is too wide to isolate a root `x` stays undecided, and the edge's solve refuses it: a
+            // transversal box holds no touch to ask for.
+            let one = match runs.take(x, image, reach) {
+                Run::Opened => !self.beside_bound(&r.root, start, floor, reach, stop)?,
+                Run::Joined => true,
+                Run::Long => false,
+            };
+            return Ok(one.then(|| r.into()));
         }
         self.touch(x, start, floor, [tol, size], budget, stop)
     }
@@ -3308,7 +3391,7 @@ impl Iso<'_> {
                 // the edge's reach of the bound's (module docs, "Edge touches"; row PF2475,
                 // 12-09 ruling). Only this case: a decided bracket is never read so.
                 Beside::Undecided | Beside::Across(_) if inside.is_none() => {
-                    return Ok(self.at_bound(&root, start, reach).map(|at| {
+                    return Ok(self.at_bound(&root, start, reach).map(|(at, _)| {
                         let root = at.root;
                         ProvedRoot { root, region: near }.into()
                     }));
@@ -3363,7 +3446,13 @@ impl Iso<'_> {
     /// that reaches a bound set to that bound. `None` where the surfaces are not proved to
     /// cross over `x` (their normals apart), where `x` reaches no bound, the images
     /// cannot be enclosed, or the hull is wider.
-    fn at_bound(&self, x: &[Ivl; 3], start: &[Ivl; 3], reach: f64) -> Option<ProvedRoot<3>> {
+    /// With the root, the hull it was decided by.
+    fn at_bound(
+        &self,
+        x: &[Ivl; 3],
+        start: &[Ivl; 3],
+        reach: f64,
+    ) -> Option<(ProvedRoot<3>, Vec3<Ivl>)> {
         let mut root = *x;
         let mut any = false;
         for (r, (w, s)) in root.iter_mut().zip(x.iter().zip(start)) {
@@ -3400,12 +3489,104 @@ impl Iso<'_> {
             Some(hull3(c.p, o.p))
         };
         let all = hull3(hull3(c.p, o.p), image(&root)?);
-        let wide = [all.x, all.y, all.z]
-            .iter()
-            .map(|w| w.hi - w.lo)
-            .fold(0.0_f64, f64::max);
-        (wide.is_finite() && round_up(wide * 3.0_f64.sqrt()) <= reach)
-            .then_some(ProvedRoot { root, region: *x })
+        narrow(&all, reach).then_some((ProvedRoot { root, region: *x }, all))
+    }
+
+    /// Whether the line, from the root `at` that [`Iso::at_bound`] put on one side of the other
+    /// surface's piece, is proved to run beside that side for longer than `reach` within `start`:
+    /// every point of the stretch within half of `floor` of the side's own line (module docs,
+    /// "Floor boxes at a bound"). `false` proves nothing.
+    ///
+    /// The stretch is taken in steps. Over one, the side is followed at the speed that keeps
+    /// beside the line where the step starts, and the gap is enclosed by the mean value theorem
+    /// from there. A step that does not prove it is halved, down to `at`'s own width.
+    // perf: at most `BESIDE` steps for a run's first box, on the unit the solve charged for that
+    // box: one jet of the line, then up to three of the line and three of the side a step. A line
+    // that crosses the side is told in some fifteen steps, by the halving.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Stopped`], polled at each step.
+    fn beside_bound(
+        &self,
+        at: &[Ivl; 3],
+        start: &[Ivl; 3],
+        floor: f64,
+        reach: f64,
+        stop: &Stop,
+    ) -> Result<bool, SsiError> {
+        let point = |w: &Ivl| (w.lo.total_cmp(&w.hi).is_eq()).then_some(w.lo);
+        // The side and the unknown that runs along it; a corner has no line beside it.
+        let (fixed, u_runs) = match [point(&at[0]), point(&at[1]), point(&at[2])] {
+            [None, Some(s), None] => (s, false),
+            [None, None, Some(t)] => (t, true),
+            _ => return Ok(false),
+        };
+        let (run, held) = if u_runs {
+            (at[1], start[1])
+        } else {
+            (at[2], start[2])
+        };
+        // The side's point and its partial along the side.
+        let side = |w: Ivl| {
+            let f = Ivl::from(fixed);
+            let j = if u_runs {
+                self.other.jet1(w, f)?
+            } else {
+                self.other.jet1(f, w)?
+            };
+            Some((j.p, if u_runs { j.su } else { j.sv }))
+        };
+        let line = |w: Ivl| {
+            let j = self.curve_jet(w)?;
+            Some((j.p, if self.along_u { j.su } else { j.sv }))
+        };
+        let (mut tau, mut w) = (at[0].mid(), run.mid());
+        let Some((from, speed)) = line(Ivl::from(tau)) else {
+            return Ok(false);
+        };
+        let least = at[0].hi - at[0].lo;
+        let mut step = reach / speed.norm().hi;
+        for _ in 0..BESIDE {
+            stop.check()?;
+            if !(step.is_finite() && step > least) {
+                return Ok(false);
+            }
+            let next = tau + step;
+            let (Some((p, dp)), Some((q, dq))) = (line(Ivl::from(tau)), side(Ivl::from(w))) else {
+                return Ok(false);
+            };
+            let square = dot(dq, dq).mid();
+            let rate = dot(dp, dq).mid() / square;
+            // The side's point nearest the line's, to first order.
+            let near = w + dot(p - q, dq).mid() / square;
+            let over = Ivl::new(tau, next);
+            let gone =
+                Ivl::from(near).hull(Ivl::from(near) + Ivl::from(rate) * (over - Ivl::from(tau)));
+            // Past either piece its surface runs on, but the run of boxes ends there. The side is
+            // read over all of `gone`, so all of it must lie in the piece.
+            if !(next <= start[0].hi && held.lo <= gone.lo && gone.hi <= held.hi) {
+                return Ok(false);
+            }
+            let (Some((_, dp)), Some((q, _)), Some((_, dq))) =
+                (line(over), side(Ivl::from(near)), side(gone))
+            else {
+                return Ok(false);
+            };
+            let gap = (p - q) + (dp - dq * Ivl::from(rate)) * (over - Ivl::from(tau));
+            if gap.norm().hi.partial_cmp(&(0.5 * floor)) != Some(core::cmp::Ordering::Less) {
+                step *= 0.5;
+                continue;
+            }
+            let Some((to, _)) = line(Ivl::from(next)) else {
+                return Ok(false);
+            };
+            if (to - from).norm().lo > reach {
+                return Ok(true);
+            }
+            (tau, w) = (next, near + rate * (next - tau));
+        }
+        Ok(false)
     }
 
     /// The box about `x`'s middle whose sides reach `reach` in space on both surfaces
@@ -4098,14 +4279,23 @@ mod tests {
         assert!(sys.transversal(&x));
         let mut budget = Budget::new(4096);
         let r = sys
-            .floor_box(&x, &start, 1e-5, [1e-5, 2.0], &mut budget, &Stop::new())
+            .floor_box(
+                &x,
+                &start,
+                1e-5,
+                [1e-5, 2.0],
+                &mut Runs::default(),
+                &mut budget,
+                &Stop::new(),
+            )
             .unwrap()
             .unwrap()
             .at;
         assert_eq!(budget.used(), 0, "no touch solve");
         assert_eq!(r.root[1], Ivl::from(u - w), "{r:?}");
         assert_eq!(r.region, x);
-        assert_eq!(Some(r), sys.at_bound(&x, &start, (1e-5_f64 * 2.0).sqrt()));
+        let read = sys.at_bound(&x, &start, (1e-5_f64 * 2.0).sqrt());
+        assert_eq!(Some(r), read.map(|(r, _)| r));
     }
 
     #[test]
@@ -4135,7 +4325,15 @@ mod tests {
         assert!(!sys.transversal(&x));
         let mut budget = Budget::new(4096);
         let got = sys
-            .floor_box(&x, &start, 1e-5, [1e-5, 2.0], &mut budget, &Stop::new())
+            .floor_box(
+                &x,
+                &start,
+                1e-5,
+                [1e-5, 2.0],
+                &mut Runs::default(),
+                &mut budget,
+                &Stop::new(),
+            )
             .unwrap();
         let mut again = Budget::new(4096);
         let touch = sys
@@ -4210,7 +4408,7 @@ mod tests {
             Ivl::new(0.5 - w, 1.0),
             Ivl::new(0.0, 1.0),
         ];
-        let r = sys.at_bound(&x, &start, 1e-3).unwrap();
+        let (r, _) = sys.at_bound(&x, &start, 1e-3).unwrap();
         assert_eq!(r.root[1], Ivl::from(0.5 - w), "{r:?}");
         assert_eq!(r.root[0], x[0]);
         assert_eq!(r.region, x);
@@ -4219,6 +4417,139 @@ mod tests {
         // a box inside the pieces reaches no bound
         let inside = [Ivl::new(0.0, 1.0), Ivl::new(0.0, 1.0), Ivl::new(0.0, 1.0)];
         assert!(sys.at_bound(&x, &inside, 1e-3).is_none());
+    }
+
+    /// The bilinear sheet over `[0, 1]^2` with the corners `[(0, 0), (0, 1), (1, 0), (1, 1)]`.
+    fn bilinear(corners: [[f64; 3]; 4]) -> Surface {
+        let kv = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(2, 2, corners.to_vec()).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(kv(), kv(), net, None).unwrap()))
+    }
+
+    /// Whether the line from `(0, 0, z0)` to `(1, 0, z1)` is proved to run beside the low side
+    /// (`v = 0`, `z = 0`) of a wall in `y = 0`, 100 long, from `x = at` on for longer than 0.05,
+    /// at a floor of 1e-5. The wall's piece ends at `end` of its length.
+    fn beside([z0, z1]: [f64; 2], at: f64, end: f64) -> bool {
+        let level = bilinear([
+            [0.0, 0.0, z0],
+            [0.0, 1.0, z0],
+            [100.0, 0.0, z1],
+            [100.0, 1.0, z1],
+        ]);
+        let wall = bilinear([
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [100.0, 0.0, 0.0],
+            [100.0, 0.0, 1.0],
+        ]);
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let sys = Iso::new(
+            Patch::new(&level, &whole).unwrap(),
+            true,
+            0.0,
+            Patch::new(&wall, &whole).unwrap(),
+        );
+        let start = [1.0, end, 1.0].map(|hi| Ivl::new(0.0, hi));
+        let on = Ivl::new(at, at + 5e-8);
+        sys.beside_bound(&[on, on, Ivl::from(0.0)], &start, 1e-5, 0.05, &Stop::new())
+            .unwrap()
+    }
+
+    #[test]
+    fn a_line_beside_a_side_is_told_from_one_that_crosses_it() {
+        // PF9485: no floor box tells the line from the side while it is within half the floor.
+        assert!(beside([1e-6, 1e-6], 0.3, 1.0));
+        // crossing the side at a slope of 1e-6, it leaves it by 5e-8 over the reach
+        assert!(beside([-3e-5, 7e-5], 0.3, 1.0));
+        // at a slope of 1e-3 it leaves it by 5e-5, and at 1 at once: one crossing each
+        for ends in [[-0.03, 0.07], [-30.0, 70.0]] {
+            assert!(!beside(ends, 0.3, 1.0), "{ends:?}");
+        }
+        // as near as the floor but not half of it, a floor box may tell them apart
+        assert!(!beside([1e-5, 1e-5], 0.3, 1.0));
+        // the line's piece or the wall's ends before the reach does
+        assert!(!beside([1e-6, 1e-6], 0.9999, 1.0));
+        assert!(!beside([1e-6, 1e-6], 0.3, 0.3001));
+    }
+
+    /// Whether the line `(10 (u - a), 0, 4e-6)` is proved beside the side `(36 (u - a), 0, 0)` of
+    /// a wall whose piece ends at `u = end`, from `x = 0` on for longer than 0.05, both over `u`
+    /// in `[2^30, 2^30 + 1]` with `a` its middle: there an end of `u` is rounded by 1e-7, 4e-6 of
+    /// the side.
+    fn beside_far_from_zero(end: f64) -> bool {
+        let h = f64::from(1_u32 << 30);
+        let a = h + 0.5;
+        let sheet = |corners: [[f64; 3]; 4]| {
+            let u = KnotVector::new(1, vec![h, h, h + 1.0, h + 1.0]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = Net::new(2, 2, corners.to_vec()).unwrap();
+            Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()))
+        };
+        let level = sheet([
+            [-5.0, 0.0, 4e-6],
+            [-5.0, 1.0, 4e-6],
+            [5.0, 0.0, 4e-6],
+            [5.0, 1.0, 4e-6],
+        ]);
+        let wall = sheet([
+            [-18.0, 0.0, 0.0],
+            [-18.0, 0.0, 1.0],
+            [18.0, 0.0, 0.0],
+            [18.0, 0.0, 1.0],
+        ]);
+        let whole = Extent2d::from_bounds(h, 0.0, h + 1.0, 1.0).unwrap();
+        let sys = Iso::new(
+            Patch::new(&level, &whole).unwrap(),
+            true,
+            0.0,
+            Patch::new(&wall, &whole).unwrap(),
+        );
+        let on = Ivl::new(a, a.next_up());
+        let start = [Ivl::new(h, h + 1.0), Ivl::new(h, end), Ivl::new(0.0, 1.0)];
+        sys.beside_bound(&[on, on, Ivl::from(0.0)], &start, 1e-5, 0.05, &Stop::new())
+            .unwrap()
+    }
+
+    #[test]
+    fn a_side_that_ends_within_a_rounding_of_the_reach_is_not_read_past_its_end() {
+        let middle = f64::from(1_u32 << 30) + 0.5;
+        // The side ends at x = 0.049996; at 0.05 the line is 5.4e-6 from it, over half the floor,
+        // and 4e-6 from the surface run on.
+        assert!(!beside_far_from_zero(middle + 0.05 / 36.0));
+        // the same with the wall running on
+        assert!(beside_far_from_zero(middle + 0.5));
+    }
+
+    #[test]
+    fn a_stop_ends_the_proof_of_a_line_beside_a_side() {
+        let level = flat(1e-6);
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let patch = Patch::new(&level, &whole).unwrap();
+        let sys = Iso::new(patch, true, 0.5, patch);
+        let on = Ivl::new(0.3, 0.3 + 5e-8);
+        let stop = Stop::new();
+        stop.set();
+        let start = [Ivl::new(0.0, 1.0); 3];
+        let r = sys.beside_bound(&[on, on, Ivl::from(0.5)], &start, 1e-5, 0.05, &stop);
+        assert_eq!(r, Err(SsiError::Stopped));
+    }
+
+    #[test]
+    fn floor_boxes_at_a_bound_that_touch_are_one_run() {
+        let mut runs = Runs::default();
+        let mut take = |i: u32| {
+            let at = Ivl::new(f64::from(i), f64::from(i) + 1.0);
+            let zero = Ivl::from(0.0);
+            runs.take(&[at, at, zero], Vec3::new(at, zero, zero), 7.0)
+        };
+        assert_eq!(take(0), Run::Opened);
+        assert_eq!(take(1), Run::Joined);
+        // apart from the first run, then joined to it by the box between them
+        assert_eq!(take(3), Run::Opened);
+        assert_eq!(take(2), Run::Joined);
+        // five boxes are 5 long, 8.7 by the bound of a cube's diagonal; the reach is 7
+        assert_eq!(take(4), Run::Long);
+        assert_eq!(take(20), Run::Opened);
     }
 
     #[test]

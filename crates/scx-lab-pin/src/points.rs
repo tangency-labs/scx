@@ -32,7 +32,8 @@ use scx_lab::run::Mode;
 
 use crate::side::{self, PinRun};
 
-/// The pin's answer from its run: valid is rank 4, a check that failed or could not run 1,
+/// The pin's answer from its run: valid is rank 4, two shapes that do not stand
+/// as the script says 2, a check that failed or could not run 1,
 /// not made 0; the volume and area are the pin's own, the counts those of its own record.
 #[must_use]
 pub fn answer_of_pin(p: &PinRun) -> Answer {

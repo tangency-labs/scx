@@ -74,6 +74,10 @@
 //! patch made tangent to each round's cylinder and each face's plane, with the certificate
 //! of the normals' angle along every side and inside ([`SetbackFill::is_g1`]), and
 //! [`g1_scale`] is the scale search with that as its predicate, not proved monotone.
+//!
+//! Between faces (issue 610): [`blend_between`] rounds between two faces that share no edge.
+//! It takes the faces of each side ([`BetweenAsk`]) instead of an edge, fills the gap between
+//! two boss walls and gives a [`MadeBetween`] for each round, as [`blend`] gives a [`MadeFace`].
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
@@ -84,6 +88,7 @@ mod ball_ends;
 mod ball_filled;
 mod ball_seam;
 pub(crate) mod band_cut;
+mod between;
 mod blended_fans;
 mod capped_foot;
 mod carried;
@@ -95,6 +100,7 @@ mod chamfer_section;
 mod cliff;
 mod closed;
 mod closed_turn;
+mod common_foot;
 mod cone_flat;
 mod cone_join;
 mod cone_wall;
@@ -149,6 +155,7 @@ mod law_split;
 mod law_turn;
 mod leave;
 mod link_edge;
+mod low_corner;
 mod low_step;
 mod made_corner;
 mod made_merge;
@@ -161,6 +168,7 @@ mod narrowing;
 mod nested;
 mod off_judge;
 mod on_edge;
+mod one_face;
 mod open_corners;
 mod open_end;
 mod opening;
@@ -197,6 +205,7 @@ mod run_on;
 mod runout;
 mod saddle_mitre;
 mod seam_pieces;
+mod seam_through;
 mod set_aside;
 mod setback;
 mod short_box;
@@ -234,6 +243,7 @@ mod wedge;
 mod whole_rim;
 
 pub use band_cut::BAND_CUT_BASIS;
+pub use between::{BetweenAsk, BetweenError, BlendedBetween, MadeBetween, blend_between};
 pub use capped_foot::{CappedFootError, FootPart};
 pub use carried::{
     BehindOther, CarriedFace, CarryError, LEAN, OtherTurns, SQUARE, behind_other, carried_faces,
@@ -279,8 +289,10 @@ pub use mixed::{
     ConcaveNxNStep, ConvexNxNStep, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint,
     ThreeTwoStep, mixed_vertices,
 };
+pub use one_face::OneFaceError;
 pub use open_corners::{Hole, HoleEdge, OpenBlended, OpenError, blend_open};
 pub use overflow::{NoRoomWhy, OverflowPlan, Roll, RollWhy, SeamsHeld, WallCause, plan_overflow};
+pub use past_opening::lone_piece::BesideWhy;
 pub use past_voids::Voids;
 pub use patched_corners::{
     BlendPatched, CornerPatch, CornerPatchSpec, JumpBasis, PatchedError, ReportedJump, ShortCorner,

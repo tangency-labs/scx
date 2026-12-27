@@ -353,18 +353,33 @@ fn properties(ex: &Exchange) -> Vec<Stated> {
         .collect()
 }
 
-/// The `PROPERTY_DEFINITION`s (entity ids) of which [`read`] or [`occurrences`] gives every value:
-/// each is its target's name or density, or says the same again. One with another name than the
-/// target's or with one that is too long, a value that is neither, or a target that is none, or
-/// whose solids [`read`] does not come to, is not among them.
-pub(crate) fn given(ex: &Exchange) -> BTreeSet<u64> {
-    let of_parts = Gather::new(ex, Gather::part_or_solids).given;
-    let of_occurrences = Gather::new(ex, |found, of| occurrence(found.ex, of)).given;
-    of_parts
-        .into_iter()
-        .chain(of_occurrences)
-        .filter_map(|(property, all)| all.then_some(property))
-        .collect()
+/// What of a file's properties [`read`] and [`occurrences`] give.
+pub(crate) struct Given<'a> {
+    of_parts: Gather<'a, Target>,
+    of_occurrences: Gather<'a, u64>,
+}
+
+impl<'a> Given<'a> {
+    pub(crate) fn new(ex: &'a Exchange) -> Self {
+        Self {
+            of_parts: Gather::new(ex, Gather::part_or_solids),
+            of_occurrences: Gather::new(ex, |found, of| occurrence(found.ex, of)),
+        }
+    }
+
+    /// Whether they give every value of the `PROPERTY_DEFINITION` `#property`: each is its target's
+    /// name or density, or says the same again. Not so for one with another name than the target's
+    /// or with one that is too long, with a value that is neither, or of a target that is none, or
+    /// whose solids [`read`] does not come to.
+    pub(crate) fn whole(&self, property: u64) -> bool {
+        let all = |given: &BTreeMap<u64, bool>| given.get(&property) == Some(&true);
+        all(&self.of_parts.given) || all(&self.of_occurrences.given)
+    }
+
+    /// Whether they give the value that item `#item` of that property says, whatever else it has.
+    pub(crate) fn says(&self, property: u64, item: u64) -> bool {
+        self.of_parts.says(property, item) || self.of_occurrences.says(property, item)
+    }
 }
 
 /// What the file states of a target.
@@ -480,6 +495,19 @@ impl<'a, T: Ord> Gather<'a, T> {
             .collect();
         stated.sort_unstable_by_key(|(first, _)| *first);
         stated.into_iter().map(|(_, s)| s).collect()
+    }
+
+    /// Whether item `#item` of property `#property` says the name or the density that is kept of
+    /// what the property is of.
+    fn says(&self, property: u64, item: u64) -> bool {
+        let of = self.properties.get(&property).copied().flatten();
+        let place = of.and_then(|of| self.places.get(&of).copied().flatten());
+        let kept = place.and_then(|place| self.kept.get(place));
+        let (Some(kept), Some(&(name, density))) = (kept, self.values.get(&item)) else {
+            return false;
+        };
+        let named = name.is_some_and(|name| !self.too_long.contains(&name));
+        (named && name == kept.name) || (density.is_some() && density == kept.density)
     }
 
     /// What property `#id` is of, where it is a material's.

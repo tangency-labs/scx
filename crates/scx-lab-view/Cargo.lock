@@ -2332,6 +2332,7 @@ dependencies = [
  "scx-offset",
  "scx-paths",
  "scx-planar",
+ "scx-profile",
  "scx-record",
  "scx-surface",
  "scx-taper",

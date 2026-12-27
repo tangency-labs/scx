@@ -21,10 +21,7 @@
     clippy::panic
 )]
 
-use scx_blend::{
-    BlendAsk, Chamfer, InsertError, PlanError, Size, SizeError, TraceEnd, TraceError, blend, plan,
-    sides,
-};
+use scx_blend::{BlendAsk, Chamfer, InsertError, Size, TraceEnd, blend, plan, sides};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape};
@@ -237,10 +234,12 @@ fn chamfer_added(part: &Brep) -> (f64, f64) {
 
 /// [`chamfer_added`] under `proofs`.
 fn chamfer_added_under(part: &Brep, proofs: Proofs) -> (f64, f64) {
-    let out = under(proofs, |cx| blend(part, &floor_chamfer(part), cx))
-        .unwrap()
-        .done
-        .body;
+    added_by(part, &floor_chamfer(part), proofs)
+}
+
+/// What the chamfer `asks` adds to `part`, and the error it claims.
+fn added_by(part: &Brep, asks: &[BlendAsk], proofs: Proofs) -> (f64, f64) {
+    let out = under(proofs, |cx| blend(part, asks, cx)).unwrap().done.body;
     let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
     assert!(found.is_clean(), "{:?}", found.list);
     assert_eq!(found.class, Class::Solid);
@@ -410,14 +409,14 @@ fn a_creased_chamfer_mitre_is_traced_between_two_points_under_sample_only() {
     }
 }
 
-/// Review 1218zz51's control: a distance and angle round the creased island's floor loop,
-/// 0.3 mm along the rod's cylindrical floor at 0.65 rad, as chords under Sample. Its second
-/// setback follows the wedge, so it is never held at every station (the pin's
-/// `equal_chamfer` takes only two distances, `two_offsets.rs`, #34313): the loop keeps its
-/// one unfolded wedge, whose section bends on the floor, and the angle is refused where the
-/// bent section cannot hold it, on the floor edge 35, as before the two-distance gate.
+/// A distance and angle round the island's floor loop, 0.3 mm along the rod's cylindrical floor at
+/// 0.65 rad, whose wedge turns round it: held at every station (row `PF9077`; refused before,
+/// `AngleNotHeld`). The volume is integrated on its own as [`HELD_FROM_EDGE`]'s was, in the planes
+/// square to the loop: 0.3 of arc along the floor, the line at 0.65 rad to the floor's tangent
+/// there, where it meets the wall. With 0.3 of arc on both faces that integral gives
+/// [`HELD_FROM_EDGE`]'s value to 2e-7.
 #[test]
-fn a_distance_and_angle_round_the_creased_island_is_not_held_at_every_station() {
+fn a_distance_and_angle_round_the_island_is_held_at_every_station() {
     let part = part(0.0);
     let edges = floor_loop(&part);
     // the floor: the rod's face that every edge of the loop holds
@@ -441,19 +440,10 @@ fn a_distance_and_angle_round_the_creased_island_is_not_held_at_every_station() 
         }),
         section: Section::Chord,
     }];
-    let err = under(Proofs::Sample, |cx| blend(&part, &ask, cx)).unwrap_err();
-    let InsertError::Plan(PlanError::Trace {
-        cause:
-            TraceError::Size {
-                edge,
-                cause: SizeError::AngleNotHeld { edge: at },
-            },
-        ..
-    }) = err
-    else {
-        panic!("{err:?}");
-    };
-    assert_eq!(edge, at);
-    assert_eq!(edge, EdgeId::from_raw(35));
-    assert!(edges.contains(&edge));
+    let truth = 0.891_946_0;
+    let (added, e) = added_by(&part, &ask, Proofs::Sample);
+    assert!(
+        (added - truth).abs() <= e + 1e-6,
+        "{added} against the derived {truth}, within {e}"
+    );
 }

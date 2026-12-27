@@ -149,6 +149,7 @@ impl<I> Pmi<I> {
             match measured.and_then(|m| Ok((m, all(&d.path)?))) {
                 Ok((measured, path)) => out.dimensions.push(Dimension {
                     measured,
+                    placements: d.placements.clone(),
                     path,
                     value: d.value,
                     bound: d.bound,

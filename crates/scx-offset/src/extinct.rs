@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
-use scx_local::{GapCause, LocalError, delete_faces};
+use scx_local::{GapCause, LocalError, delete_picks_alone};
 use scx_num::expansion::Expansion as E;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
@@ -92,7 +92,7 @@ pub(crate) fn without_branches(
         return Ok(None);
     }
     let gone: Vec<FaceId> = gone.into_iter().collect();
-    let cut = delete_faces(body, &gone, cx).map_err(|e| match e {
+    let cut = delete_picks_alone(body, &gone, cx).map_err(|e| match e {
         LocalError::Refused(_) | LocalError::Unsupported(_) => {
             OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
                 faces: gone.clone(),

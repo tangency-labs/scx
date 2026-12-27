@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point design
   note Brett's design: half-round nose (Fillet1 full, r 10), Fillet2 9. scx ends the round on the flat ledge at z = h (t2 zzLT, PF6133). Truth, closed form: 140000 - 200 k r1^2 - 20 k r2^2 (k = 1 - pi/4). The pin caps it with the nose cylinder continued into the block, 135353.911907. Ledge area 17778.495257772.
@@ -16,7 +16,7 @@ point design
   param overflow keep_edges
   param surface tangent
   param t 10.0
-  pin {"area":17780.122629555244,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":135353.9119073631}
+  pin {"area":17780.122629631263,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":135353.9119073631}
   expect truth 135360.308292653 tol 0.000001 bug pin-round-end-follows-nose-cylinder
 
 point design_nurbs
@@ -54,7 +54,7 @@ point f2_10
   param overflow keep_edges
   param surface tangent
   param t 10.0
-  pin {"area":17772.379349145052,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":135268.80630725744}
+  pin {"area":17772.37934914539,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":135268.80630725744}
   expect truth 135278.759594744 tol 0.000001 bug pin-round-end-follows-nose-cylinder
 
 point f2_10_nurbs
@@ -488,7 +488,7 @@ point arc_f2_9
   param overflow keep_edges
   param surface tangent
   param t 10.0
-  pin {"area":17780.122667718875,"edges":19,"faces":8,"outcome":"valid","rank":4,"vertices":13,"volume":135353.91190736298}
+  pin {"area":17780.12266771731,"edges":19,"faces":8,"outcome":"valid","rank":4,"vertices":13,"volume":135353.91190736298}
   expect truth 135360.308293 tol 0.00001 bug pin-round-end-follows-nose-cylinder
 
 point arc_f2_9_nurbs
@@ -562,7 +562,7 @@ point f2_9_5
   param overflow keep_edges
   param surface tangent
   param t 10.0
-  pin {"area":17776.2096762913,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":135312.58927871974}
+  pin {"area":17776.20967629172,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":135312.5892787197}
   expect truth 135320.606952881 tol 0.000001 bug pin-round-end-follows-nose-cylinder
 
 point f2_9_5_nurbs
@@ -722,7 +722,7 @@ point union_f2_9_nurbs
   param overflow keep_edges
   param surface tangent
   param t 10.0
-  pin {"area":17780.122218012086,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":135353.9119073629}
+  pin {"area":17780.122214975076,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":135353.91190736293}
   expect truth 135360.308292653 tol 0.006 bug pin-round-end-follows-nose-cylinder
   equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge)
 
@@ -778,7 +778,7 @@ point f2_3
   param overflow keep_edges
   param surface tangent
   param t 10.0
-  pin {"area":17830.038329583156,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":135669.26055162694}
+  pin {"area":17830.038329582952,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":135669.26055162694}
   expect truth 135669.334937361 tol 0.000001 bug pin-round-end-follows-nose-cylinder
 
 point f2_3_nurbs
@@ -796,7 +796,7 @@ point f2_3_nurbs
   param overflow keep_edges
   param surface tangent
   param t 10.0
-  pin {"area":17830.03804125172,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":135669.2605516269}
+  pin {"area":17830.03804361556,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":135669.2605516269}
   expect truth 135669.334937361 tol 0.002 bug pin-round-end-follows-nose-cylinder
 
 point arc_f2_3
@@ -814,7 +814,7 @@ point arc_f2_3
   param overflow keep_edges
   param surface tangent
   param t 10.0
-  pin {"area":17830.038329583156,"edges":19,"faces":8,"outcome":"valid","rank":4,"vertices":13,"volume":135669.26055162694}
+  pin {"area":17830.038329582952,"edges":19,"faces":8,"outcome":"valid","rank":4,"vertices":13,"volume":135669.26055162694}
   expect truth 135669.334937361 tol 0.000001 bug pin-round-end-follows-nose-cylinder
 
 point arc_f2_3_nurbs
@@ -956,7 +956,7 @@ point spline_f2_3
   param overflow keep_edges
   param surface tangent
   param t 10.0
-  pin {"area":17830.014751857463,"edges":117,"faces":41,"outcome":"valid","rank":4,"vertices":78,"volume":135669.24545017577}
+  pin {"area":17830.01475235643,"edges":117,"faces":41,"outcome":"valid","rank":4,"vertices":78,"volume":135669.24545017577}
   expect truth 135669.292057 tol 0.00001 bug pin-round-end-follows-nose-cylinder
 
 point spline_f2_3_nurbs
@@ -974,7 +974,7 @@ point spline_f2_3_nurbs
   param overflow keep_edges
   param surface tangent
   param t 10.0
-  pin {"area":17830.014701748387,"edges":117,"faces":41,"outcome":"valid","rank":4,"vertices":78,"volume":135669.24545017577}
+  pin {"area":17830.01469643715,"edges":117,"faces":41,"outcome":"valid","rank":4,"vertices":78,"volume":135669.24545017577}
   expect truth 135669.292057 tol 0.002 bug pin-round-end-follows-nose-cylinder
 
 point spline_f2_9
@@ -992,7 +992,7 @@ point spline_f2_9
   param overflow keep_edges
   param surface tangent
   param t 10.0
-  pin {"area":17779.260118311013,"edges":117,"faces":41,"outcome":"valid","rank":4,"vertices":78,"volume":135356.49200248992}
+  pin {"area":17779.26011840051,"edges":117,"faces":41,"outcome":"valid","rank":4,"vertices":78,"volume":135356.49200248992}
   expect truth 135360.350562 tol 0.00001 bug pin-round-end-follows-nose-cylinder
 
 point spline_f2_9_nurbs
@@ -1010,7 +1010,7 @@ point spline_f2_9_nurbs
   param overflow keep_edges
   param surface tangent
   param t 10.0
-  pin {"area":17779.25995643003,"edges":117,"faces":41,"outcome":"valid","rank":4,"vertices":78,"volume":135356.49200248995}
+  pin {"area":17779.25996315964,"edges":117,"faces":41,"outcome":"valid","rank":4,"vertices":78,"volume":135356.49200248995}
   expect truth 135360.350562 tol 0.002 bug pin-round-end-follows-nose-cylinder
 
 point spline_f2_12
@@ -1100,7 +1100,7 @@ point drafted_f2_9
   param overflow keep_edges
   param surface tangent
   param t 10.0
-  pin {"area":17583.388344217485,"edges":19,"faces":8,"outcome":"valid","rank":4,"vertices":13,"volume":133723.2059928219}
+  pin {"area":17583.3883442129,"edges":19,"faces":8,"outcome":"valid","rank":4,"vertices":13,"volume":133723.2059928219}
   expect truth 133729.367626 tol 0.00001 bug pin-round-end-follows-nose-cylinder
 
 point drafted_f2_9_nurbs
@@ -1210,7 +1210,7 @@ point drafted_f2_3
   param overflow keep_edges
   param surface tangent
   param t 10.0
-  pin {"area":17634.09917310797,"edges":19,"faces":8,"outcome":"valid","rank":4,"vertices":13,"volume":134035.3762357208}
+  pin {"area":17634.0991731078,"edges":19,"faces":8,"outcome":"valid","rank":4,"vertices":13,"volume":134035.3762357208}
   expect truth 134035.450234 tol 0.00001 bug pin-round-end-follows-nose-cylinder
 
 point drafted_f2_3_nurbs
@@ -1248,7 +1248,7 @@ point f2_8
   param overflow keep_edges
   param surface tangent
   param t 10.0
-  pin {"area":17788.129377151396,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":135429.34373170123}
+  pin {"area":17788.129377125086,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":135429.34373170123}
   expect truth 135433.272917098 tol 0.000001 bug pin-round-end-follows-nose-cylinder
 
 point f2_8_nurbs
@@ -1286,7 +1286,7 @@ point follow_f2_3
   param overflow keep_edges
   param surface follow
   param t 10.0
-  pin {"area":17830.038329583156,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":135669.26055162694}
+  pin {"area":17830.038329582952,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":135669.26055162694}
   expect match
 
 point follow_f2_3_nurbs
@@ -1304,7 +1304,7 @@ point follow_f2_3_nurbs
   param overflow keep_edges
   param surface follow
   param t 10.0
-  pin {"area":17830.03804125172,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":135669.2605516269}
+  pin {"area":17830.03804361556,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":135669.2605516269}
   expect match
   equivalence required the exact NURBS inputs are the same solid as the analytic ones, so Fillet2 must give the same body on both
 
@@ -1323,7 +1323,7 @@ point follow_f2_9
   param overflow keep_edges
   param surface follow
   param t 10.0
-  pin {"area":17780.122629555244,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":135353.9119073631}
+  pin {"area":17780.122629631263,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":135353.9119073631}
   expect match
 
 point follow_f2_9_nurbs
@@ -1361,7 +1361,7 @@ point ext_0_01_f2_3
   param overflow keep_edges
   param surface tangent
   param t 10.0
-  pin {"area":17830.666650102412,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":135672.40214428052}
+  pin {"area":17830.66665010241,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":135672.40214428052}
   expect match
 
 point ext_0_01_f2_3_nurbs
@@ -1415,7 +1415,7 @@ point ext_0_01_f2_9_nurbs
   param overflow keep_edges
   param surface tangent
   param t 10.0
-  pin {"area":17780.750563997306,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":135357.05350001648}
+  pin {"area":17780.750563997306,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":135357.0535000165}
   expect match
 
 point ext_25_f2_3

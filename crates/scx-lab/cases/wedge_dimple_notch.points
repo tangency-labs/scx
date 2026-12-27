@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point wedge_only
   note The wedge, dimple and notch, no blend.
@@ -9,7 +9,7 @@ point wedge_only
   param edges all
   param nurbs off
   param r 1.0
-  pin {"area":1878.00378554716,"edges":25,"faces":10,"outcome":"valid","rank":4,"vertices":17,"volume":2815.788591268054}
+  pin {"area":1878.00378554716,"edges":25,"faces":10,"outcome":"valid","rank":4,"vertices":17,"volume":2815.788591268055}
   expect match
 
 point wedge_only_nurbs
@@ -33,7 +33,7 @@ point round_1
   param edges all
   param nurbs off
   param r 1.0
-  pin {"area":1854.9806343623973,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2803.706215233544}
+  pin {"area":1854.9806343623966,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2803.706215233544}
   expect match
 
 point round_1_nurbs
@@ -58,7 +58,7 @@ point chamfer_1
   param edges all
   param nurbs off
   param r 1.0
-  pin {"area":1858.4125478219737,"edges":33,"faces":14,"outcome":"valid","rank":4,"vertices":21,"volume":2802.727689328398}
+  pin {"area":1858.412547821973,"edges":33,"faces":14,"outcome":"valid","rank":4,"vertices":21,"volume":2802.727689328398}
   expect match
 
 point chamfer_1_nurbs
@@ -82,7 +82,7 @@ point round_0_5
   param edges all
   param nurbs off
   param r 0.5
-  pin {"area":1864.9702867358321,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2812.454585731445}
+  pin {"area":1864.9702867358333,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2812.454585731445}
   expect match
 
 point round_0_5_nurbs
@@ -94,7 +94,7 @@ point round_0_5_nurbs
   param edges all
   param nurbs on
   param r 0.5
-  pin {"area":1864.9703782663728,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2812.4545857314447}
+  pin {"area":1864.9703782663728,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2812.4545857314442}
   expect match
   twin pin PF6813 readback,undecided-patches,undecided-shape right=both
   equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
@@ -108,20 +108,20 @@ point curves_round
   param edges curves
   param nurbs off
   param r 1.0
-  pin {"area":1866.3506582842156,"edges":35,"faces":13,"outcome":"valid","rank":4,"vertices":24,"volume":2809.6010562799324}
+  pin {"area":1866.3506582842122,"edges":35,"faces":13,"outcome":"valid","rank":4,"vertices":24,"volume":2809.601056279932}
   expect match
 
 point curves_round_nurbs
-  note NURBS twin of curves_round: The design's three break curves only (by face name), rounded 1: both build 2809.601056 mm3, 13 faces, the truth (PF5936, scx-blend tests/dimple_notch.rs).
+  note NURBS twin of curves_round: The design's three break curves only (by face name), rounded 1: 2809.60105632 by quadrature, 13 faces (PF5936, scx-blend tests/dimple_notch.rs). From 0b976da3bc the pin cannot measure its body here.
   mode sample
   param R 10.0
   param blend round
   param edges curves
   param nurbs on
   param r 1.0
-  pin {"area":1866.350749815017,"edges":35,"faces":13,"outcome":"valid","rank":4,"vertices":24,"volume":2809.6010562799074}
-  expect match
-  twin pin PF6813 readback,undecided-patches,undecided-shape right=both
+  pin {"area":1866.350749815017,"edges":35,"faces":13,"outcome":"valid","rank":4,"vertices":24,"volume":null}
+  expect truth 2809.60105632 tol 0.0001 bug volume-of-a-rounded-dimple-on-nets-fails
+  twin pin volume-of-a-rounded-dimple-on-nets-fails readback,undecided-patches,undecided-volume,undecided-shape right=both
   equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
 
 point curves_chamfer
@@ -133,7 +133,7 @@ point curves_chamfer
   param edges curves
   param nurbs off
   param r 1.0
-  pin {"area":1868.7821831589495,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":2807.9324068621704}
+  pin {"area":1868.7821831589486,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":2807.932406862171}
   expect truth 2807.935693 tol 0.00001 bug chamfer-section-chord-setback
 
 point curves_chamfer_nurbs
@@ -158,7 +158,7 @@ point wide_round_1_5
   param edges all
   param nurbs off
   param r 1.5
-  pin {"area":1871.324934159112,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2880.1084275018884}
+  pin {"area":1871.3249343648965,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2880.1084275018875}
   expect match
 
 point wide_round_1_5_nurbs
@@ -183,7 +183,7 @@ point wide_round_2
   param edges all
   param nurbs off
   param r 2.0
-  pin {"area":1865.0992340841865,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2863.7350530194553}
+  pin {"area":1865.0992346102196,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2863.7350530194553}
   expect match
 
 point wide_round_2_nurbs
@@ -208,7 +208,7 @@ point wide_round_2_prove
   param edges all
   param nurbs off
   param r 2.0
-  pin {"area":1865.0992340841865,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2863.7350530194553}
+  pin {"area":1865.0992346102196,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2863.7350530194553}
   expect match
 
 point wide_round_2_prove_nurbs
@@ -235,7 +235,7 @@ point wide_chamfer_1_5
   param edges all
   param nurbs off
   param r 1.5
-  pin {"area":1876.2792820700204,"edges":39,"faces":15,"outcome":"valid","rank":4,"vertices":25,"volume":2879.636550085809}
+  pin {"area":1876.2793040231445,"edges":39,"faces":15,"outcome":"valid","rank":4,"vertices":25,"volume":2879.6365500858096}
   expect truth 2879.667013 tol 0.003 bug chamfer-section-chord-setback
 
 point wide_chamfer_1_5_nurbs
@@ -264,7 +264,7 @@ point wide_chamfer_2
   param edges all
   param nurbs off
   param r 2.0
-  pin {"area":1869.0094595245162,"edges":39,"faces":15,"outcome":"valid","rank":4,"vertices":25,"volume":2857.404669165269}
+  pin {"area":1869.0094602165852,"edges":39,"faces":15,"outcome":"valid","rank":4,"vertices":25,"volume":2857.40466916527}
   expect truth 2857.499337 tol 0.003 bug chamfer-section-chord-setback
 
 point wide_chamfer_2_nurbs

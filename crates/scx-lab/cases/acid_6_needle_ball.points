@@ -1,5 +1,14 @@
 points 1
-pin d917cbe37f
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
+
+point final
+  note The full acid test, all 6 stages, both bodies: the ball with its pin, rod and needle, and the hollow ring over it. Derived volume 523599634.233: 523599190.550 and 443.683.
+  mode sample
+  param body both
+  param nurbs off
+  param wall 0.06
+  pin {"area":3158669.3388992306,"edges":18,"faces":12,"outcome":"valid","rank":4,"vertices":12,"volume":523599634.2331363}
+  expect match
 
 point ball
   note The acid test's stages 1, 2, 5 and 6 in one body: a ball r 500, a pin r 0.06, a needle a metre long. Derived volume 523599190.550.
@@ -16,5 +25,5 @@ point ring
   param body ring
   param nurbs off
   param wall 0.06
-  pin {"area":14779.628404862124,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":443.6834139149506}
+  pin {"area":14779.62840486273,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":443.6834139146684}
   expect match

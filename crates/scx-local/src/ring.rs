@@ -788,4 +788,40 @@ mod tests {
         }
         assert!(slab.lean(&of(20.0, 1e-3)).hi < 1e-5);
     }
+
+    /// The ring of a block's through hole made smaller, asked with the stop set: the ring's own
+    /// maker sees it first, and its error is still a stop.
+    #[test]
+    fn a_stopped_ring_says_it_was_stopped() {
+        use scx_brep::Document;
+        use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings};
+        use scx_num::budget::Stop;
+        use scx_num::error::ErrorKind;
+        let doc = Document::default();
+        let at = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let post = scx_make::cylinder(&at(0.0), mm(5.0), mm(10.0), cx).unwrap();
+        let bore = scx_make::cylinder(&at(-1.0), mm(2.0), mm(12.0), cx).unwrap();
+        let pipe = scx_boolean::boolean(&post.body, &bore.body, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let wall = pipe
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() < 3.0))
+            .unwrap()
+            .id();
+        let ring = choose(&pipe, wall, mm(0.5)).unwrap().unwrap();
+        assert!(build(&pipe, &ring, cx).is_ok());
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        stop.set();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let e = build(&pipe, &ring, &mut cx).unwrap_err();
+        assert!(
+            matches!(e, LocalError::Defect(LocalDefect::Make(_))),
+            "{e:?}"
+        );
+        assert_eq!(e.kind(), ErrorKind::Cancelled);
+    }
 }

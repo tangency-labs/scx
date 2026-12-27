@@ -3,7 +3,7 @@
 //! modifier, zone, projection, unit, shift and limit written and read back equal, what
 //! contradicts itself refused both ways, centres of several faces, and the NIST files' own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::losses::{changed, changed_twice};
 use super::*;
@@ -74,7 +74,7 @@ fn refused(t: Tolerance<On>) -> PmiCause {
 }
 
 /// The `geometric_tolerance_modifier`s of edition 1's long form; those of editions 2 and 3 are the
-/// 34 of the table.
+/// 34 of RP 4.1's Table 14, those of edition 4 also [`NEW_IN_EDITION_4`].
 const IN_EDITION_1: [&str; 15] = [
     "ANY_CROSS_SECTION",
     "COMMON_ZONE",
@@ -93,6 +93,29 @@ const IN_EDITION_1: [&str; 15] = [
     "TANGENT_PLANE",
 ];
 
+/// The ten that edition 4's long form has beside the 34, each with its type and what it is drawn
+/// as.
+const NEW_IN_EDITION_4: [(&str, ToleranceModifier, &str); 10] = {
+    use ToleranceModifier as M;
+    const ANGULAR: &str = "UNSPECIFIED_ANGULAR_TOLERANCE_ZONE_OFFSET";
+    [
+        ("CONTINUOUS_FEATURES", M::ContinuousFeatures, "CF"),
+        ("DERIVED_FEATURE", M::DerivedFeature, "DERIVED_FEATURE"),
+        ("EACH_ELEMENT", M::EachElement, "EACH ELEMENT"),
+        ("INDIVIDUALLY", M::Individually, "INDIVIDUALLY"),
+        ("OFFSET_ZONE", M::OffsetZone, "OZ"),
+        ("SEPARATE_ZONES", M::SeparateZones, "SZ"),
+        ("STOCK", M::Stock, "STOCK"),
+        (ANGULAR, M::UnspecifiedAngularOffset, ANGULAR),
+        (
+            "UNSPECIFIED_LINEAR_TOLERANCE_ZONE_OFFSET",
+            M::UnspecifiedLinearOffset,
+            "OZ",
+        ),
+        ("VARIABLE_ANGLE", M::VariableAngle, "VARIABLE_ANGLE"),
+    ]
+};
+
 /// The edition of AP242 the file `ex` says it is in.
 fn edition(ex: &Exchange) -> Ap242Edition {
     match of_exchange(ex).protocol {
@@ -101,45 +124,44 @@ fn edition(ex: &Exchange) -> Ap242Edition {
     }
 }
 
-/// Each of RP 4.1 Table 14's 34 modifiers is written as its word and reads back, in the first edition of AP242 whose enumeration has it.
+/// A flatness of 0.1 mm with each of the 44 modifiers is written as its word and reads back, in the
+/// first edition of AP242 whose enumeration has it: 15 in edition 1, 19 in edition 2 and 10 in
+/// edition 4. The two of edition 4 that are of a group of elements are on two faces.
 #[test]
 fn every_tolerance_modifier_writes_and_reads_back() {
-    let all = ToleranceModifier::table().to_vec();
-    assert_eq!(all.len(), 34);
+    let (b, top) = plain();
+    let bottom = on(0, Item::Face(plane(&b, 2, 0.0)));
     let mut words = BTreeSet::new();
-    for m in all {
-        assert!(words.insert(m.word().to_owned()), "{m:?}");
-        assert_eq!(ToleranceModifier::of(m.word()), m);
+    let mut editions = BTreeMap::new();
+    for m in ToleranceModifier::table() {
+        let word = m.word().to_owned();
+        assert_eq!(ToleranceModifier::of(&word), m);
+        let mut items = vec![top.clone()];
+        if ["EACH_ELEMENT", "INDIVIDUALLY"].contains(&word.as_str()) {
+            items.push(bottom.clone());
+        }
         let ex = back(vec![Tolerance {
-            modifiers: vec![m.clone()],
-            ..position()
+            modifiers: vec![m],
+            ..Tolerance::new(ToleranceKind::Flatness, 0.1, items)
         }]);
-        let e = named(&ex, "POSITION_TOLERANCE")[0].1;
+        let e = named(&ex, "FLATNESS_TOLERANCE")[0].1;
         let written = &e.record("GEOMETRIC_TOLERANCE_WITH_MODIFIERS").unwrap()[0];
-        assert_eq!(written.as_list().unwrap(), [Param::Enum(m.word().into())]);
-        let first = match m.word() {
+        assert_eq!(written.as_list().unwrap(), [Param::Enum(word.clone())]);
+        let first = match word.as_str() {
             w if IN_EDITION_1.contains(&w) => Ap242Edition::First,
+            w if NEW_IN_EDITION_4.iter().any(|x| x.0 == w) => Ap242Edition::Fourth,
             _ => Ap242Edition::Second,
         };
-        assert_eq!(edition(&ex), first, "{m:?}");
+        assert_eq!(edition(&ex), first, "{word}");
+        *editions.entry(first).or_insert(0) += 1;
+        assert!(words.insert(word));
     }
-    // What edition 4 added, but for the two that are of a group of elements.
-    for word in [
-        "CONTINUOUS_FEATURES",
-        "DERIVED_FEATURE",
-        "OFFSET_ZONE",
-        "SEPARATE_ZONES",
-        "STOCK",
-        "UNSPECIFIED_ANGULAR_TOLERANCE_ZONE_OFFSET",
-        "UNSPECIFIED_LINEAR_TOLERANCE_ZONE_OFFSET",
-        "VARIABLE_ANGLE",
-    ] {
-        let ex = back(vec![Tolerance {
-            modifiers: vec![ToleranceModifier::Other(word.into())],
-            ..position()
-        }]);
-        assert_eq!(edition(&ex), Ap242Edition::Fourth, "{word}");
-    }
+    let counts = [
+        (Ap242Edition::First, 15),
+        (Ap242Edition::Second, 19),
+        (Ap242Edition::Fourth, 10),
+    ];
+    assert_eq!(editions, BTreeMap::from(counts));
     // The practice's own spelling of two of them.
     for (spelt, m) in [
         ("TOTAL_RANGE_DEVIATION", ToleranceModifier::TotalRange),
@@ -150,6 +172,90 @@ fn every_tolerance_modifier_writes_and_reads_back() {
     ] {
         assert_eq!(ToleranceModifier::of(spelt), m);
     }
+}
+
+/// A file's flatness of 0.1 mm with each of the 44 words has the modifier of that word and nothing
+/// lost; the ten of edition 4 have the types and symbols listed here. A word of no edition stays
+/// as it is.
+#[test]
+fn each_modifier_of_a_flatness_in_a_file_has_its_type() {
+    let read = |word: &str| {
+        let got = changed(
+            "FLATNESS_TOLERANCE('flat','',#40,#22);",
+            &format!(
+                "(FLATNESS_TOLERANCE()GEOMETRIC_TOLERANCE('flat','',#40,#22)\
+                 GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.{word}.)));"
+            ),
+            "",
+        );
+        assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]), "{word}");
+        let t = &got.parts[0].pmi.tolerances[1];
+        assert_eq!((t.kind, t.value_mm), (ToleranceKind::Flatness, 0.1));
+        let [m] = t.modifiers.as_slice() else {
+            panic!("{word}: {:?}", t.modifiers)
+        };
+        assert_eq!(m.word(), word);
+        m.clone()
+    };
+    for (word, m, symbol) in NEW_IN_EDITION_4 {
+        assert_eq!((read(word), m.symbol()), (m.clone(), symbol));
+    }
+    for word in IN_EDITION_1 {
+        assert!(!matches!(read(word), ToleranceModifier::Other(_)), "{word}");
+    }
+    let table = ToleranceModifier::table();
+    assert_eq!(table.len(), 44);
+    for m in table {
+        assert_eq!(read(m.word()), m);
+    }
+    let unknown = ToleranceModifier::Other("SEPARATE_ZONE".into());
+    assert_eq!(read("SEPARATE_ZONE"), unknown);
+}
+
+/// A tolerance with a word of edition 4 is left out of a file asked for in edition 3, with the
+/// edition it needs in the list, and is never written without the word. The one beside it is.
+#[test]
+fn a_word_of_edition_4_takes_its_tolerance_out_of_edition_3() {
+    let (b, top) = plain();
+    let flatness = |modifiers| Tolerance {
+        modifiers,
+        ..Tolerance::new(ToleranceKind::Flatness, 0.1, vec![top.clone()])
+    };
+    let part = Part {
+        name: "Part",
+        bodies: vec![Body::new("Body", &b)],
+        pmi: pmi_of(vec![
+            flatness(vec![ToleranceModifier::SeparateZones]),
+            flatness(vec![ToleranceModifier::CommonZone]),
+        ]),
+        ..Part::default()
+    };
+    let third = WriteOptions::default()
+        .without_validation()
+        .in_edition(Ap242Edition::Third);
+    let w = run(|cx| write(std::slice::from_ref(&part), 0, &third, cx)).unwrap();
+    assert_eq!(w.edition, Ap242Edition::Third);
+    let first = Ap242Edition::Fourth;
+    let left = Omitted::Pmi {
+        record: Record::Tolerance(0),
+        cause: PmiCause::Edition { first },
+    };
+    assert_eq!(w.omitted, [(0, left)]);
+    let ex = w.into_parts().0.exchange;
+    let read = read_pmi(&ex);
+    let [t] = read.parts[0].pmi.tolerances.as_slice() else {
+        panic!("{:?}", read.parts)
+    };
+    assert_eq!(t.modifiers, [ToleranceModifier::CommonZone]);
+    let strict = third.refusing_unwritable();
+    let refused = run(|cx| write(&[part], 0, &strict, cx));
+    assert!(matches!(
+        refused,
+        Err(WriteError::Pmi {
+            cause: PmiCause::Edition { .. },
+            ..
+        })
+    ));
 }
 
 /// Each of RP 4.1 Table 15's 22 modifiers of a datum reference, and one with a value of each kind; on a single datum and on a common datum's.
@@ -875,7 +981,8 @@ const TEN: [&str; 10] = [
     "unknown",
 ];
 
-/// Each zone form of RP 4.1 Table 13, and one of another name.
+/// Each zone form of RP 4.1 Table 13, and two of another name. `symmetrical to` is in no edition's
+/// list of forms: the schema has it as a kind of `DIRECTED_TOLERANCE_ZONE`.
 #[test]
 fn every_zone_form_writes_and_reads_back() {
     let table = Zone::table();
@@ -884,13 +991,15 @@ fn every_zone_form_writes_and_reads_back() {
     let diameters = table.iter().filter(|z| z.is_diameter()).count();
     let spheres = table.iter().filter(|z| z.is_spherical_diameter()).count();
     assert_eq!((diameters, spheres), (3, 2));
-    for zone in table.into_iter().chain([Zone::Named("some other".into())]) {
+    let others = ["some other", "symmetrical to"];
+    let named_so = others.map(|name| Zone::Named(name.into()));
+    for zone in table.into_iter().chain(named_so) {
         let name = zone.name().unwrap().to_owned();
         let ex = back(vec![Tolerance { zone, ..position() }]);
         let form = named(&ex, "TOLERANCE_ZONE_FORM")[0].1;
         assert_eq!(form.params()[0].as_str(), Some(name.as_str()));
         // Edition 1's rule of the names has ten of the table; no edition's has another name.
-        let first = if TEN.contains(&name.as_str()) || name == "some other" {
+        let first = if TEN.contains(&name.as_str()) || others.contains(&name.as_str()) {
             Ap242Edition::First
         } else {
             Ap242Edition::Second
@@ -1157,6 +1266,7 @@ fn a_tolerance_that_contradicts_itself_is_not_written() {
         (words(&[M::Other("no word".into())]), C::NotAWord),
         (words(&[M::Other(String::new())]), C::NotAWord),
         (words(&[M::Other("FREE_STATE".into())]), C::NotAWord),
+        (words(&[M::Other("SEPARATE_ZONES".into())]), C::NotAWord),
         (words(&[M::Other("A".repeat(201))]), C::NotAWord),
         (
             datum(vec![
@@ -1817,7 +1927,7 @@ fn what_edition_4_has_a_rule_against_is_left_out_of_it() {
         std::slice::from_ref(&derived),
         vec![on(0, Item::CentreOf(walls.clone()))],
     );
-    let word = ToleranceModifier::Other("CONTINUOUS_FEATURES".into());
+    let word = ToleranceModifier::ContinuousFeatures;
     let never = with(&[derived.clone(), word], face());
     let below = Tolerance {
         lower: vec![on_face()],

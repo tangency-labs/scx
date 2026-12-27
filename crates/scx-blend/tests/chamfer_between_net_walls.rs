@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, SizeError, TraceError, blend};
+use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_bodyq::nurbs_twin;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
@@ -400,39 +400,54 @@ fn a_net_wall_a_little_off_its_cylinder_leaves_the_other_foot_where_it_was_asked
     }
 }
 
-/// A distance and angle is held on an exact section alone (row `BL30`). The same net was taken
-/// for one, and the foot asked at 1 along the bulging wall stood at 0.999958: refused by name.
+/// What the chamfer takes at 1 along the bulging wall and 0.7 to its tangent there, both walls of
+/// radius 10 under a level top: the height over the plan between the walls and the chord, which
+/// leaves the foot at that angle and ends on the hollow wall's circle.
+const TAKEN_AT_AN_ANGLE: f64 = 3.810_251_088_666_508;
+
+/// A distance and angle beside a net 1e-7 off its cylinder. Refused before
+/// (`AngleNotHeld`, row `BL30`): read on one section the foot asked at 1 along the
+/// bulging wall stood at 0.999958. Held at every station (row `PF9077`) it stands where it was
+/// asked, on the net as on the cylinder.
 #[test]
-fn an_angle_beside_a_net_a_little_off_its_cylinder_is_refused() {
+fn an_angle_beside_a_net_a_little_off_its_cylinder_is_held() {
     let round = between_walls(10.0, 10.0, Top::Level);
     for by in [0.0, 1e-7] {
         let body = with_row_moved(&round, 10.0, by);
+        let before = volume_of(&body);
         let [along, _] = walls(&body, 10.0);
-        for promotes in [false, true] {
-            let ask = BlendAsk {
-                edges: vec![upright(&body)],
-                size: Size::Chamfer(Chamfer::DistanceAngle {
-                    distance: mm(1.0),
-                    angle: 0.7,
-                    along,
-                }),
-                section: Section::Chord,
-            };
-            match within(Proofs::Sample, promotes, |cx| blend(&body, &[ask], cx)) {
-                Ok(b) if by == 0.0 => {
-                    let feet = bulging_feet(&b.done.body, 10.0);
-                    assert_eq!(feet.len(), 2, "{feet:?}");
-                    assert!(feet.iter().all(|s| (s - 1.0).abs() < 1e-9), "{feet:?}");
-                }
-                Err(InsertError::Plan(PlanError::Trace {
-                    cause:
-                        TraceError::Size {
-                            cause: SizeError::AngleNotHeld { .. },
-                            ..
-                        },
-                    ..
-                })) if by > 0.0 => {}
-                other => panic!("{by} {promotes}: {other:?}"),
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            for promotes in [false, true] {
+                let name = format!("{by} {proofs:?} {promotes}");
+                let ask = BlendAsk {
+                    edges: vec![upright(&body)],
+                    size: Size::Chamfer(Chamfer::DistanceAngle {
+                        distance: mm(1.0),
+                        angle: 0.7,
+                        along,
+                    }),
+                    section: Section::Chord,
+                };
+                let done = within(proofs, promotes, |cx| blend(&body, &[ask], cx))
+                    .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+                    .done
+                    .body;
+                let report = within(proofs, promotes, |cx| {
+                    scx_check::check(&done, cx, Scope::Full)
+                })
+                .unwrap();
+                assert!(report.is_clean(), "{name}: {report:?}");
+                let feet = bulging_feet(&done, 10.0);
+                assert_eq!(feet.len(), 2, "{name}: {feet:?}");
+                assert!(
+                    feet.iter().all(|s| (s - 1.0).abs() < 1e-9),
+                    "{name}: {feet:?}"
+                );
+                let took = before - volume_of(&done);
+                assert!(
+                    (took - TAKEN_AT_AN_ANGLE).abs() < 1e-9,
+                    "{name}: took {took}, not {TAKEN_AT_AN_ANGLE}"
+                );
             }
         }
     }

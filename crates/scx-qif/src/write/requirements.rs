@@ -597,6 +597,7 @@ impl<'a> Work<'a, '_> {
     fn dimension(&mut self, d: &Dimension<On>) -> Made<Characteristic> {
         let Dimension {
             measured: _,
+            placements,
             path,
             value,
             bound,
@@ -610,6 +611,7 @@ impl<'a> Work<'a, '_> {
             datum: _,
         } = d;
         let more = [
+            (placements.is_some(), Unsaid::Placements),
             (!path.is_empty(), Unsaid::Path),
             (bound.is_some(), Unsaid::Bound),
             (range.is_some(), Unsaid::Range),

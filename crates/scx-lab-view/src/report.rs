@@ -78,6 +78,8 @@ pub struct Settings {
     pub faces_show: String,
     /// "normals".
     pub normals: bool,
+    /// "section": the plane the body is cut by, in words ([`crate::section::Setting::text`]).
+    pub section: String,
     /// "picked": what the details say of the pick on scx's view, where there is one.
     pub picked: Option<Vec<String>>,
     /// "picked on solidcore": the same on the solidcore view.
@@ -103,6 +105,7 @@ impl Default for Settings {
             edges: true,
             faces_show: crate::display::View::default().mode.label().to_string(),
             normals: false,
+            section: crate::section::Setting::default().text(),
             picked: None,
             pin_picked: None,
             camera: crate::camera::Camera::framing([0.0; 3], 10.0),
@@ -135,6 +138,7 @@ impl Settings {
             .with("edges", on_off(self.edges))
             .with("faces show", self.faces_show.as_str())
             .with("normals", on_off(self.normals))
+            .with("section", self.section.as_str())
             .with("picked", lines(&self.picked))
             .with("picked on solidcore", lines(&self.pin_picked))
             .with(
@@ -182,6 +186,7 @@ impl Settings {
             ),
             ("faces show", self.faces_show.clone()),
             ("normals", on_off(self.normals).to_string()),
+            ("section", self.section.clone()),
             ("picked", picked(&self.picked)),
             ("picked on solidcore", picked(&self.pin_picked)),
             (
@@ -762,6 +767,7 @@ mod tests {
             "edges",
             "faces show",
             "normals",
+            "section",
             "picked",
             "picked on solidcore",
             "camera",
@@ -832,6 +838,7 @@ mod tests {
             "edges = on",
             "faces show = zebra stripes",
             "normals = on",
+            "section = off",
             "picked = face f3; plane",
             "picked on solidcore = none",
             "drawing = cpu",

@@ -492,7 +492,10 @@ fn a_knot_beside_a_narrow_end_steps_into_the_run_and_stays_in_it() {
     let step = 1e-5;
     let of = |over: [f64; 2], narrows: [bool; 2]| {
         let line = Line::new(Point3::new(0.0, 1.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
-        let mut b = square(1.0, Section::Circle, Curve::Line(line)).narrowing_to(narrows);
+        let mut b = square(1.0, Section::Chord, Curve::Line(line));
+        // of all sizes only a chamfer's two distances narrow
+        b.size = Size::Chords([mm(1.0); 2]);
+        b = b.narrowing_to(narrows);
         b.opens.over = over;
         b
     };
@@ -2632,6 +2635,59 @@ fn a_walls_knot_line_is_not_a_fold() {
         (on_cylinder - on_twin).abs() <= 1e-9 * on_cylinder,
         "{on_cylinder} vs {on_twin}"
     );
+}
+
+/// Row `PF6060`: the image of a whole cylinder is closed, and its knot lines between two quarters
+/// are no more a fold where a round is read on another copy of it than on its own: the corrected
+/// wall is found on the net's own chart. A round over the place one copy meets the next is
+/// not cleared: the corrected wall says nothing of it.
+#[test]
+fn a_closed_walls_knot_line_is_not_a_fold_on_any_copy() {
+    use core::f64::consts::{FRAC_PI_2, TAU};
+    let turn = Cylinder::new(
+        frame(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)),
+        mm(10.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let over = Extent2d::from_bounds(0.0, 0.0, 10.0 * TAU, 10.0).unwrap();
+    let net = Surface::Cylinder(turn).to_nurbs(&over).unwrap();
+    let net = net.with_period(ParamAxis::U).unwrap();
+    let period = net.period(ParamAxis::U).unwrap();
+    let wall = Surface::Nurbs(Arc::new(net));
+    let stop = Stop::new();
+    for copy in [-2.0, -1.0, 0.0, 1.0, 2.0] {
+        let mut b = rim_law_round(wall.clone(), &[2.0, 3.0]);
+        let [cap, side] = b.supports.clone();
+        let on = Point2::new(copy * period, 8.0);
+        let rail = Line2::new(on, Vec2::new(10.0, 0.0)).unwrap();
+        b.supports = [cap, side.with_rail(Curve2::Line(rail))];
+        // over the lines at one and two quarters
+        for along in [run(0.3, 3.3), run(FRAC_PI_2, 3.3)] {
+            let got = b.balls_fold(along, AIM, [false; 2], &stop).unwrap();
+            assert_eq!(got, Folding::Clear, "copy {copy} over {along:?}");
+        }
+        let got = b
+            .balls_fold(run(-0.3, 0.3), AIM, [false; 2], &stop)
+            .unwrap();
+        assert!(!got.is_clear(), "copy {copy}, over the seam");
+        // how far the wall may stand from the stored one, read on the copy and at home
+        let off = |copy: f64| {
+            let at = Point2::new(copy * period + 0.25 * period, 8.0);
+            let on = |x: f64| Ivl::from(x);
+            let w = side.wall(at, [Approach::Below, Approach::Above]).unwrap();
+            let j = w.apart(on(at.x), on(at.y)).ok().unwrap();
+            j.map(|j| [j.p.x, j.p.y, j.p.z].map(Ivl::mag))
+        };
+        let (here, home) = (off(copy), off(0.0));
+        assert_eq!(here.is_some(), home.is_some(), "copy {copy}");
+        for (a, b) in here.iter().flatten().zip(home.iter().flatten()) {
+            assert!(
+                (a - b).abs() <= 1e-6 * b,
+                "copy {copy}: {a:e} at home {b:e}"
+            );
+        }
+    }
 }
 
 /// Truth row (PF6407): the touch circle at a station on the wall's knot line, read from either

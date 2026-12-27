@@ -80,6 +80,7 @@
 use core::convert::Infallible;
 
 use scx_algo::krawczyk::{Invert, krawczyk_region, newton};
+use scx_bodyq::BodyqError;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -105,20 +106,46 @@ use crate::{Bend, BlendAsk, Corner, CornerKind, Plan, Size};
 /// `EFF_ZERO_SQRT`).
 const INDEPENDENT: f64 = 1e-6;
 
-/// The most work finding the vertex's parameters on a free face may take.
-const FOOT_WORK: u64 = 100_000;
-
 /// Both directions' pieces from above, as the round's station reads a surface's jet.
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 /// Whether the corner is this module's (module docs).
-pub(super) fn takes(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
-    Faces::of(body, plan, asks, corner).is_some()
+///
+/// # Errors
+///
+/// A stop, the budget's exhaustion, or a query's own failure where a free face's foot of the vertex
+/// or a ball's foot on its face is read (row `PF9898`): the corner is then not known to be
+/// another's.
+pub(super) fn takes(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    Ok(Faces::of(body, plan, asks, corner, budget, stop)
+        .transpose()?
+        .is_some())
 }
 
 /// Whether the corner is this module's, a law among its rounds' sizes (module docs).
-pub(crate) fn takes_laws(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
-    !equal_sizes(plan, asks, corner.blended()) && takes(body, plan, asks, corner)
+///
+/// # Errors
+///
+/// As [`takes`].
+pub(crate) fn takes_laws(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    Ok(
+        !equal_sizes(plan, asks, corner.blended())
+            && takes(body, plan, asks, corner, budget, stop)?,
+    )
 }
 
 /// Whether every round at `corner` is along a line between planes.
@@ -570,8 +597,16 @@ fn moved<T: Trig>(j: &Jet<T>, sign: f64, at: Point3, by: f64) -> (Vec3<T>, Vec3<
 }
 
 impl Faces {
-    /// `None` where the corner is not this module's.
-    fn of(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<Self> {
+    /// `None` where the corner is not this module's, an error where that is not read
+    /// ([`takes`]).
+    fn of(
+        body: &Brep,
+        plan: &Plan,
+        asks: &[BlendAsk],
+        corner: &Corner,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<Result<Self, BodyqError>> {
         let edges = corner.blended();
         if equal_sizes(plan, asks, edges) {
             return Self::beside(
@@ -580,14 +615,23 @@ impl Faces {
                 asks,
                 corner,
                 size_of(plan, asks, *edges.first()?)?.mm(),
+                budget,
+                stop,
             );
         }
-        Self::on_laws(body, plan, asks, corner)
+        Self::on_laws(body, plan, asks, corner, budget, stop)
     }
 
     /// The corner of three rounds, a law among them, whose balls there are one ball (module
     /// docs); `None` where they are not, or a size or section is another kind.
-    fn on_laws(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<Self> {
+    fn on_laws(
+        body: &Brep,
+        plan: &Plan,
+        asks: &[BlendAsk],
+        corner: &Corner,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<Result<Self, BodyqError>> {
         let &[a, b, c] = corner.blended() else {
             return None;
         };
@@ -599,32 +643,44 @@ impl Faces {
         }
         let first = &legs[0];
         // the law less the ball's radius at the ball of radius `r`
-        let off = |r: f64| {
-            let at = Self::beside(body, plan, asks, corner, r)?;
+        let off = |r: f64, budget: &mut Budget| {
+            let at = match Self::beside(body, plan, asks, corner, r, budget, stop)? {
+                Ok(at) => at,
+                Err(e) => return Some(Err(e)),
+            };
             let (centre, _) = at.ball()?;
-            Some(first.size.at(first.station(centre, at.tol)?) - r)
+            Some(Ok(first.size.at(first.station(centre, at.tol)?) - r))
         };
         // a secant from the radius at the vertex: the law is all but linear in the radius. Where
         // it stops short, the test of all three rounds below decides
         let mut x = first.size.at(first.from);
-        let mut fx = off(x)?;
+        let mut fx = match off(x, budget)? {
+            Ok(fx) => fx,
+            Err(e) => return Some(Err(e)),
+        };
         let mut y = x + fx;
         for _ in 0..LAW_STEPS {
             if fx.abs() <= LAW_ROOT * x.abs() || x == y {
                 break;
             }
-            let fy = off(y)?;
+            let fy = match off(y, budget)? {
+                Ok(fy) => fy,
+                Err(e) => return Some(Err(e)),
+            };
             let next = y - fy * (y - x) / (fy - fx);
             (x, fx) = (y, fy);
             y = if next.is_finite() { next } else { y };
         }
-        let found = Self::beside(body, plan, asks, corner, x)?;
+        let found = match Self::beside(body, plan, asks, corner, x, budget, stop)? {
+            Ok(found) => found,
+            Err(e) => return Some(Err(e)),
+        };
         let (centre, _) = found.ball()?;
         let holds = |l: &Leg| {
             l.station(centre, found.tol)
                 .is_some_and(|t| (l.size.at(t) - x).abs() <= found.tol)
         };
-        legs.iter().all(holds).then_some(found)
+        legs.iter().all(holds).then_some(Ok(found))
     }
 
     /// The corner for a ball of radius `r`; `None` where it is not this module's.
@@ -634,7 +690,9 @@ impl Faces {
         asks: &[BlendAsk],
         corner: &Corner,
         r: f64,
-    ) -> Option<Self> {
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<Result<Self, BodyqError>> {
         let CornerKind::Meet { bend: Some(bend) } = corner.kind() else {
             return None;
         };
@@ -665,7 +723,7 @@ impl Faces {
             return None;
         }
         let at = body.vertex(corner.vertex())?.point();
-        let of = |f: FaceId| {
+        let mut of = |f: FaceId| {
             let f = body.face(f)?;
             let surface = plan.surface_of(f.id(), f.surface());
             let solid = |side: FaceSide| f.shell(side).region().is_solid();
@@ -676,15 +734,13 @@ impl Faces {
             };
             if let Some(kind) = Support::of(surface, at) {
                 let kind = if sign > 0.0 { kind } else { kind.turned() };
-                return Some((kind, None));
+                return Some(Ok((kind, None)));
             }
             // free faces (row `PF1933`), seen here by their tangent planes at the vertex
-            let (mut budget, stop) = (Budget::new(FOOT_WORK), Stop::new());
-            let start = surface
-                .invert(at, None, None, &mut budget, &stop)
-                .ok()?
-                .into_foot()
-                .at;
+            let start = match surface.invert(at, None, None, budget, stop) {
+                Ok(found) => found.into_foot().at,
+                Err(e) => return Some(Err(BodyqError::of_surface(e, f.id()))),
+            };
             let n = surface.normal(start, ABOVE)?.as_vec() * sign;
             let free = Free {
                 surface: surface.clone(),
@@ -696,11 +752,14 @@ impl Faces {
                 o: Vec3::new(0.0, 0.0, 0.0),
                 n,
             });
-            Some((kind, Some(free)))
+            Some(Ok((kind, Some(free))))
         };
         let mut seen: Vec<Further> = Vec::with_capacity(faces.len());
         for &face in &faces {
-            let (kind, free) = of(face)?;
+            let (kind, free) = match of(face)? {
+                Ok(read) => read,
+                Err(e) => return Some(Err(e)),
+            };
             seen.push(Further { face, kind, free });
         }
         // four or more (the pin's `classify_ball`, row `PF5326`): all spheres, or planes and
@@ -765,16 +824,16 @@ impl Faces {
             // each foot is where two rounds' rails end, so off its face's region they do not
             // reach it: the corner stays as it was. A foot is within `tol` of its surface.
             let near = Length::from_mm(2.0 * tol);
-            let on_its_face = |(f, p): (FaceId, &Vec3)| {
-                let (mut budget, stop) = (Budget::new(FOOT_WORK), Stop::new());
-                scx_bodyq::point_on_face(body, f, at + *p, near, &mut budget, &stop)
-                    .is_ok_and(|on| on.is_some())
-            };
-            if nets && !found.faces().zip(&feet).all(on_its_face) {
-                return None;
+            if nets {
+                for (f, p) in found.faces().zip(&feet) {
+                    match scx_bodyq::point_on_face(body, f, at + *p, near, budget, stop) {
+                        Ok(on) => on?,
+                        Err(e) => return Some(Err(e)),
+                    };
+                }
             }
         }
-        Some(found)
+        Some(Ok(found))
     }
 
     /// The faces, `on`'s and then `more`'s.
@@ -1372,7 +1431,8 @@ fn holds_root(of: &Quadric, root: [Ivl; 3], tol: f64) -> bool {
 /// # Errors
 ///
 /// [`CornerError::NoBall`] where no ball is found (module docs); [`CornerError::Apart`] where a
-/// rail's run passes a foot by more than `reach`; those of the trims and of the ribs.
+/// rail's run passes a foot by more than `reach`; those of the trims and of the ribs; as
+/// [`takes`].
 #[allow(clippy::too_many_arguments)]
 pub(super) fn solve(
     body: &Brep,
@@ -1386,7 +1446,8 @@ pub(super) fn solve(
     stop: &Stop,
 ) -> Result<Option<CornerFace>, CornerError> {
     let corner = plan.corners().iter().find(|c| c.vertex() == v);
-    let Some(found) = corner.and_then(|c| Faces::of(body, plan, asks, c)) else {
+    let found = corner.and_then(|c| Faces::of(body, plan, asks, c, budget, stop));
+    let Some(found) = found.transpose()? else {
         return Ok(None);
     };
     let at: Vec<At> = ends_at(all, v);

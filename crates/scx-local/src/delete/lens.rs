@@ -454,7 +454,7 @@ fn mated(
     else {
         return Ok(None);
     };
-    let Some(pc) = piece_through(work, &pieces, &[(from, tol), (to, tol)]) else {
+    let Some(pc) = piece_through(work, &pieces, &[(from, tol), (to, tol)])? else {
         return Ok(None);
     };
     if pc.contact == Contact::Tangent {

@@ -1261,6 +1261,17 @@ impl Trace for NoTrace {
     fn event(&self, _: Event) {}
 }
 
+/// Why a net keeps a fold past its face ([`WarningKind::MarginFolds`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum MarginFold {
+    /// The margin cannot be cut without a change to the net where the face reads it, or the net
+    /// closes and has no margin to cut.
+    NotCut,
+    /// Cut as near the face as leaves it unchanged, the net folds still.
+    StillFolds,
+}
+
 /// What a [`Warning`] says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
@@ -1344,6 +1355,13 @@ pub enum WarningKind {
     /// or the part or the section where its ends' planes meet could not be told. The blend is as asked;
     /// not known, never known to be lost.
     BlendContactsUnread,
+    /// The entity, a face an offset or a shell moved, lies on a net that folds past the face (row
+    /// `PF9058`), and the margin with the fold could not be cut off: the full check reads the whole net and
+    /// finds the fold there, and an offset of the face again may meet it. The face and its bounds are as made.
+    MarginFolds {
+        /// Why the fold is still there.
+        why: MarginFold,
+    },
     /// The entity's accuracy was raised (see the matching [`Raise`]).
     AccuracyRaised,
     /// The entity was identified with one of the other operand within coincidence.
@@ -1544,6 +1562,10 @@ pub enum WarningKind {
     /// [`EndedShort`](WarningKind::EndedShort) instead, never both. One warning for the faces
     /// that go at one distance and touch each other, naming the first by id; the changes
     /// list every one as removed.
+    ///
+    /// Also said by a deletion, of a face that was not picked and has nothing left of it once its
+    /// neighbours close the gap (a flat at an end of a bevel across a round's end arc, row
+    /// `PF9798`): one warning each, `after` `None`, as nothing moved.
     FaceUsedUp {
         /// Where the finished body closes over it, x, y and z.
         at: [Mm; 3],
@@ -1761,11 +1783,14 @@ pub enum NotHonoured {
     /// zero or less included: no round is left, the edge it rounded is left sharp (row
     /// `PF3512`, the owner's 12-12 sub-resolution ruling; the pin refuses it, `Collapses`).
     RoundCollapses,
-    /// The pick (a lone round asked to keep its face's far edge,
+    /// The pick (a blend asked to keep its face's far edge,
     /// `EdgeOverflow::KeepEdges`) is rolled past that edge instead: no ball through the edge
-    /// is taken by the outline there (none touches it, or the arc of the one that does would
-    /// reach the round's axis; a spindle torus whose arc stays clear is kept, row `PF6105`),
-    /// so the round rolls past it as under `RollPast` and the edge is gone (row `PF5959`).
+    /// is taken by the outline there (none touches it, the arc of the one that does would
+    /// reach the round's axis, or the ends of the edge are not ones it is built between; a spindle
+    /// torus whose arc stays clear is kept, row `PF6105`), so the round rolls past it as under
+    /// `RollPast` and the edge is gone (rows `PF5959`, `PF9129`, `PF9256`). Said whatever route built
+    /// the blend, along a straight edge between planes, or nets, and an arc or circle between a plane
+    /// square to its axis and a cylinder about it.
     /// Or a lone blend passes a wall's foot that runs along it at a slant, which no one section
     /// ends on, or a foot its typed angle does not end at, or one picked together with an edge
     /// that shares a corner with it, or in a request where one pick's cut reaches another's that

@@ -24,6 +24,15 @@ impl Size {
             Self::Offsets(l) => Self::Offsets(swap(*l)),
             Self::Setbacks(l) => Self::Setbacks(swap(*l)),
             Self::Chords(l) => Self::Chords(swap(*l)),
+            &Self::Angled {
+                distance,
+                angle,
+                on,
+            } => Self::Angled {
+                distance,
+                angle,
+                on: 1 - on,
+            },
             // one length, or one law, for both supports
             Self::Constant(_) | Self::ChordWidth(_) | Self::Law(_) => self.clone(),
         }

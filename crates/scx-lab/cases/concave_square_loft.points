@@ -1,8 +1,8 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point loft_unsplit
-  note The unsplit loft (4 walls), 6 faces 12 edges. V: the wall whose tangent plane is the free wall's turned by the asked angle at every point of both ends, cubic across, integrated apart from both kernels (Chebyshev along the sections, Gauss across, the same at 64 and 128 points). The pin turns its control points only, up to 7.5 deg off: 5278.116014.
+  note The unsplit loft (4 walls), 6 faces 12 edges. V: the wall whose tangent plane is the free wall's turned by the asked angle at every point of both ends, cubic across, integrated apart from both kernels (the same at 64 and 128 points). The pin turns its control points only, up to 7.9 deg off: 5602.154432 from 0b976da3bc, 5278.116014 before.
   row PF6127
   mode sample
   param a0 15.0
@@ -19,11 +19,11 @@ point loft_unsplit
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1783.4561506627178,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":5278.116014024603}
+  pin {"area":1816.5564211371761,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":5602.154431991187}
   expect truth 5177.184734411 tol 0.001 bug loft-leave-creases-circles
 
 point loft_unsplit_nurbs
-  note NURBS twin of loft_unsplit: The unsplit loft (4 walls), 6 faces 12 edges. V: the wall whose tangent plane is the free wall's turned by the asked angle at every point of both ends, cubic across, integrated apart from both kernels (Chebyshev along the sections, Gauss across, the same at 64 and 128 points). The pin turns its control points only, up to 7.5 deg off: 5278.116014.
+  note NURBS twin of loft_unsplit: The unsplit loft (4 walls), 6 faces 12 edges. V: the wall whose tangent plane is the free wall's turned by the asked angle at every point of both ends, cubic across, integrated apart from both kernels (the same at 64 and 128 points). The pin turns its control points only, up to 7.9 deg off: 5602.154432 from 0b976da3bc, 5278.116014 before.
   mode sample
   param a0 15.0
   param a1 30.0
@@ -39,11 +39,11 @@ point loft_unsplit_nurbs
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1783.4561506627178,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":5278.116014024603}
+  pin {"area":1816.5564211371761,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":5602.154431991187}
   expect truth 5177.184734411 tol 0.001 bug loft-leave-creases-circles
 
 point saved_rule
-  note The unsplit loft by the rule before PF8131, which a loft saved then keeps (D137): the angles are held at the control points only, and both kernels build one body, 5278.116014.
+  note The unsplit loft by the rule before PF8131, which a loft saved then keeps (D137): the angles are held at the control points only, 5278.116014 by an integral apart from both kernels. The pin has lost that rule: from 0b976da3bc it builds its new one here too, 5602.154432.
   mode sample
   param a0 15.0
   param a1 30.0
@@ -59,11 +59,11 @@ point saved_rule
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1783.4561506627178,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":5278.116014024603}
-  expect match
+  pin {"area":1816.5564211371761,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":5602.154431991187}
+  expect truth 5278.116014025 tol 0.00001 bug loft-leave-creases-circles
 
 point saved_rule_nurbs
-  note NURBS twin of saved_rule: The unsplit loft by the rule before PF8131, which a loft saved then keeps (D137): the angles are held at the control points only, and both kernels build one body, 5278.116014.
+  note NURBS twin of saved_rule: The unsplit loft by the rule before PF8131, which a loft saved then keeps (D137): the angles are held at the control points only, 5278.116014 by an integral apart from both kernels. The pin has lost that rule: from 0b976da3bc it builds its new one here too, 5602.154432.
   mode sample
   param a0 15.0
   param a1 30.0
@@ -79,8 +79,8 @@ point saved_rule_nurbs
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1783.4561506627178,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":5278.116014024603}
-  expect match
+  pin {"area":1816.5564211371761,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":5602.154431991187}
+  expect truth 5278.116014025 tol 0.00001 bug loft-leave-creases-circles
 
 point near_cusp
   note Sag 4, corner 2.8 deg: nothing to build at 15 deg. The two walls at a corner, held to it all along the bent sides, cross just above the square; the most they take there is 0.827 deg, read apart from the kernel, and the refusal suggests 0.82, which builds. Walls bent back sooner beside the corner could hold 15: another loft. The pin's body is up to 66 deg off the angle.
@@ -99,7 +99,7 @@ point near_cusp
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":5603.612502513578,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":21135.135311333932}
+  pin {"area":5532.101717124891,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":20938.155367293642}
   expect refused refused loft_walls_cross at 0 bug loft-swells-at-a-narrow-corner
 
 point near_cusp_nurbs
@@ -119,7 +119,7 @@ point near_cusp_nurbs
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":5603.612502513578,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":21135.135311333932}
+  pin {"area":5532.101717124891,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":20938.155367293642}
   expect refused refused loft_walls_cross at 0 bug loft-swells-at-a-narrow-corner
 
 point near_cusp_seams
@@ -164,7 +164,7 @@ point near_cusp_seams_nurbs
   expect match
 
 point seams_top
-  note Seams then the top rim r1: both refuse (scx trace_undecided, the pin NoRoom).
+  note Seams then the top rim r1: both refuse (scx trace_undecided, the pin CornerUnsupported).
   row PF6129
   mode sample
   param a0 15.0
@@ -181,11 +181,11 @@ point seams_top
   param split on
   param start 0.0
   param top 1.0
-  pin {"area":null,"kind":"pin","name":"NoRoom","node":2,"outcome":"NoRoom","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":2,"outcome":"CornerUnsupported","rank":0,"volume":null}
   expect match
 
 point seams_top_nurbs
-  note NURBS twin of seams_top: Seams then the top rim r1: both refuse (scx trace_undecided, the pin NoRoom).
+  note NURBS twin of seams_top: Seams then the top rim r1: both refuse (scx trace_undecided, the pin CornerUnsupported).
   mode sample
   param a0 15.0
   param a1 30.0
@@ -201,11 +201,11 @@ point seams_top_nurbs
   param split on
   param start 0.0
   param top 1.0
-  pin {"area":null,"kind":"pin","name":"NoRoom","node":2,"outcome":"NoRoom","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":2,"outcome":"CornerUnsupported","rank":0,"volume":null}
   expect match
 
 point rims
-  note Open question: no truth is derived for the top rim and base outline r1 on the unsplit loft, no seams. scx rounds the loft that holds the asked angles (5177.184734): 5162.768053, warned as it was before that loft changed. The pin rounds its own loft (5278.116014, off the angles, docs/12 loft-leave-creases-circles): 5265.867933.
+  note Open question: no truth is derived for the top rim and base outline r1 on the unsplit loft, no seams. scx rounds the loft that holds the asked angles (5177.184734): 5162.768053, warned as it was before that loft changed. The pin rounds its own loft (5602.154432, off the angles, docs/12 loft-leave-creases-circles): 5590.484347.
   row PF980
   mode sample
   param a0 15.0
@@ -222,14 +222,14 @@ point rims
   param split off
   param start 0.0
   param top 1.0
-  pin {"area":1757.1176961726414,"edges":28,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":5265.867932894565}
+  pin {"area":1791.268880698954,"edges":28,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":5590.4843468919225}
   expect known
   scx {"area":1753.9987650924395,"edges":28,"faces":14,"outcome":"warned","rank":3,"vertices":16,"volume":5162.768052607902}
   wrong pin
   undecided scx
 
 point rims_nurbs
-  note NURBS twin of rims: Open question: no truth is derived for the top rim and base outline r1 on the unsplit loft, no seams. scx rounds the loft that holds the asked angles (5177.184734): 5162.768053, warned as it was before that loft changed. The pin rounds its own loft (5278.116014, off the angles, docs/12 loft-leave-creases-circles): 5265.867933.
+  note NURBS twin of rims: Open question: no truth is derived for the top rim and base outline r1 on the unsplit loft, no seams. scx rounds the loft that holds the asked angles (5177.184734): 5162.768053, warned as it was before that loft changed. The pin rounds its own loft (5602.154432, off the angles, docs/12 loft-leave-creases-circles): 5590.484347.
   row PF980
   mode sample
   param a0 15.0
@@ -246,7 +246,7 @@ point rims_nurbs
   param split off
   param start 0.0
   param top 1.0
-  pin {"area":1757.1176897998948,"edges":28,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":5265.86792853746}
+  pin {"area":1791.26887512625,"edges":28,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":5590.484342387607}
   expect known
   scx {"area":1753.9987650924395,"edges":28,"faces":14,"outcome":"warned","rank":3,"vertices":16,"volume":5162.768052607901}
   wrong pin
@@ -270,7 +270,7 @@ point loft
   param split on
   param start 0.0
   param top 0.0
-  pin {"area":1782.8037081312784,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":5154.410269068563}
+  pin {"area":1785.2035529600955,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":5197.2622539630775}
   expect truth 5158.620948095 tol 0.001 bug loft-leave-creases-circles
 
 point loft_nurbs
@@ -291,7 +291,7 @@ point loft_nurbs
   param split on
   param start 0.0
   param top 0.0
-  pin {"area":1782.8037081312784,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":5154.410269068563}
+  pin {"area":1785.2035529600955,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":5197.2622539630775}
   expect truth 5158.620948095 tol 0.001 bug loft-leave-creases-circles
 
 point design
@@ -312,7 +312,7 @@ point design
   param split on
   param start 0.0
   param top 0.0
-  pin {"area":1638.3617856800784,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":5033.215147306429}
+  pin {"area":1646.3775823413644,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":5080.53653004709}
   pin_wrong loft-leave-creases-circles truth 5037.051179619
   expect known
   scx {"area":1636.9052207182044,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":5037.051168570169}
@@ -335,13 +335,13 @@ point design_nurbs
   param split on
   param start 0.0
   param top 0.0
-  pin {"area":1638.3616715159524,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":5033.21514730656}
+  pin {"area":1646.3774701174605,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":5080.5365300472395}
   pin_wrong loft-leave-creases-circles truth 5037.051179619
   expect known
   scx {"area":1636.9052207182044,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":5037.051168570169}
 
 point seams_unsplit
-  note Failure, of the count alone: the simplest gate, unsplit, seams r2, loop from -y; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.5 deg off the angles.
+  note Failure, of the count alone: the simplest gate, unsplit, seams r2, loop from -y; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.9 deg off the angles.
   row PF6126
   mode sample
   param a0 15.0
@@ -358,13 +358,13 @@ point seams_unsplit
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1650.4794971242488,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263702}
+  pin {"area":1697.7906024966035,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5504.916787218006}
   pin_wrong loft-leave-creases-circles truth 5056.041682571
   expect known
   scx {"area":1635.7733291366253,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5056.041672867805}
 
 point seams_unsplit_nurbs
-  note NURBS twin of seams_unsplit: Failure, of the count alone: the simplest gate, unsplit, seams r2, loop from -y; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.5 deg off the angles.
+  note NURBS twin of seams_unsplit: Failure, of the count alone: the simplest gate, unsplit, seams r2, loop from -y; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.9 deg off the angles.
   row PF6126
   mode sample
   param a0 15.0
@@ -381,13 +381,13 @@ point seams_unsplit_nurbs
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1650.4793896781252,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263864}
+  pin {"area":1697.7905024717268,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5504.916787218203}
   pin_wrong loft-leave-creases-circles truth 5056.041682571
   expect known
   scx {"area":1635.7733291366253,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5056.041672867805}
 
 point seams_from_x
-  note Failure, of the count alone: the loop from +x; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.5 deg off the angles.
+  note Failure, of the count alone: the loop from +x; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.9 deg off the angles.
   row PF6126
   mode sample
   param a0 15.0
@@ -404,13 +404,13 @@ point seams_from_x
   param split off
   param start 1.0
   param top 0.0
-  pin {"area":1650.4794971242497,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263702}
+  pin {"area":1697.7906024966042,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5504.9167872180105}
   pin_wrong loft-leave-creases-circles truth 5056.041682571
   expect known
   scx {"area":1635.7733291365657,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5056.041672867805}
 
 point seams_from_x_nurbs
-  note NURBS twin of seams_from_x: Failure, of the count alone: the loop from +x; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.5 deg off the angles.
+  note NURBS twin of seams_from_x: Failure, of the count alone: the loop from +x; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.9 deg off the angles.
   row PF6126
   mode sample
   param a0 15.0
@@ -427,13 +427,13 @@ point seams_from_x_nurbs
   param split off
   param start 1.0
   param top 0.0
-  pin {"area":1650.4793896781257,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263864}
+  pin {"area":1697.7905024717275,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5504.916787218204}
   pin_wrong loft-leave-creases-circles truth 5056.041682571
   expect known
   scx {"area":1635.7733291365657,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5056.041672867805}
 
 point seams_from_x_cw
-  note Failure, of the count alone: the loop from +x, clockwise; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.5 deg off the angles.
+  note Failure, of the count alone: the loop from +x, clockwise; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.9 deg off the angles.
   row PF6126
   mode sample
   param a0 15.0
@@ -450,13 +450,13 @@ point seams_from_x_cw
   param split off
   param start 1.0
   param top 0.0
-  pin {"area":1650.4794971242497,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263702}
+  pin {"area":1697.7906024966042,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5504.9167872180105}
   pin_wrong loft-leave-creases-circles truth 5056.041682571
   expect known
   scx {"area":1635.7733291365403,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5056.041672867805}
 
 point seams_from_x_cw_nurbs
-  note NURBS twin of seams_from_x_cw: Failure, of the count alone: the loop from +x, clockwise; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.5 deg off the angles.
+  note NURBS twin of seams_from_x_cw: Failure, of the count alone: the loop from +x, clockwise; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.9 deg off the angles.
   row PF6126
   mode sample
   param a0 15.0
@@ -473,13 +473,13 @@ point seams_from_x_cw_nurbs
   param split off
   param start 1.0
   param top 0.0
-  pin {"area":1650.4793896781257,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263864}
+  pin {"area":1697.7905024717275,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5504.916787218204}
   pin_wrong loft-leave-creases-circles truth 5056.041682571
   expect known
   scx {"area":1635.7733291365403,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5056.041672867805}
 
 point seams_from_y_cw
-  note Failure, of the count alone: the loop from +y, clockwise; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.5 deg off the angles.
+  note Failure, of the count alone: the loop from +y, clockwise; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.9 deg off the angles.
   row PF6126
   mode sample
   param a0 15.0
@@ -496,13 +496,13 @@ point seams_from_y_cw
   param split off
   param start 2.0
   param top 0.0
-  pin {"area":1650.4794971242488,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798562637045}
+  pin {"area":1697.790602496604,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5504.916787218011}
   pin_wrong loft-leave-creases-circles truth 5056.041682571
   expect known
   scx {"area":1635.7733291366867,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5056.041672867805}
 
 point seams_from_y_cw_nurbs
-  note NURBS twin of seams_from_y_cw: Failure, of the count alone: the loop from +y, clockwise; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.5 deg off the angles.
+  note NURBS twin of seams_from_y_cw: Failure, of the count alone: the loop from +y, clockwise; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.9 deg off the angles.
   row PF6126
   mode sample
   param a0 15.0
@@ -519,13 +519,13 @@ point seams_from_y_cw_nurbs
   param split off
   param start 2.0
   param top 0.0
-  pin {"area":1650.4793896781255,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798562638645}
+  pin {"area":1697.7905024717275,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5504.916787218206}
   pin_wrong loft-leave-creases-circles truth 5056.041682571
   expect known
   scx {"area":1635.7733291366867,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5056.041672867805}
 
 point seams_from_mx
-  note Failure, of the count alone: the loop from -x, clockwise; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.5 deg off the angles.
+  note Failure, of the count alone: the loop from -x, clockwise; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.9 deg off the angles.
   row PF6126
   mode sample
   param a0 15.0
@@ -542,13 +542,13 @@ point seams_from_mx
   param split off
   param start 3.0
   param top 0.0
-  pin {"area":1650.4794971242484,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798562637}
+  pin {"area":1697.7906024966026,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5504.916787218007}
   pin_wrong loft-leave-creases-circles truth 5056.041682571
   expect known
   scx {"area":1635.7733291366048,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5056.041672867805}
 
 point seams_from_mx_nurbs
-  note NURBS twin of seams_from_mx: Failure, of the count alone: the loop from -x, clockwise; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.5 deg off the angles.
+  note NURBS twin of seams_from_mx: Failure, of the count alone: the loop from -x, clockwise; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.9 deg off the angles.
   row PF6126
   mode sample
   param a0 15.0
@@ -565,7 +565,7 @@ point seams_from_mx_nurbs
   param split off
   param start 3.0
   param top 0.0
-  pin {"area":1650.4793896781255,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263861}
+  pin {"area":1697.790502471726,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5504.9167872182015}
   pin_wrong loft-leave-creases-circles truth 5056.041682571
   expect known
   scx {"area":1635.7733291366048,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5056.041672867805}
@@ -589,7 +589,7 @@ point leave_first
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1500.8151456099743,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":4212.091813370679}
+  pin {"area":1502.6952985910457,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":4226.1186547653715}
   pin_wrong loft-leave-creases-circles truth 4010.443399752
   expect known
   scx {"area":1473.3592923954973,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":4010.4433763900324}
@@ -613,7 +613,7 @@ point leave_first_nurbs
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1500.8150453925582,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":4212.091813370867}
+  pin {"area":1502.6951875027155,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":4226.118654765511}
   pin_wrong loft-leave-creases-circles truth 4010.443399752
   expect known
   scx {"area":1473.3592923954973,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":4010.4433763900324}
@@ -636,7 +636,7 @@ point seams_base
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1632.528413841226,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":5159.908940397211}
+  pin {"area":1680.5743356408746,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":5496.4559295591225}
   expect truth 5044.942292048 tol 0.001 bug loft-leave-creases-circles
 
 point seams_base_nurbs
@@ -657,7 +657,7 @@ point seams_base_nurbs
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1632.5283603046148,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":5159.90894039721}
+  pin {"area":1680.574282104263,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":5496.45592955912}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
   wrong pin
@@ -665,7 +665,7 @@ point seams_base_nurbs
   equivalence required the round exists on either input: the NURBS images are the same faces, so a refusal of them is no answer
 
 point design_base
-  note The design (split, seams r2) with the base outline r1. V: the design (as at design) less 11.097942, what the ball takes at the base: a flux integral over the walls and seam rounds of scx's own seamed body, reading no base round. scx is 1.1e-5 under V in Sample, 26 faces, 60 edges against 56 (PF6130); Prove refuses (trace_rail, PF8711).
+  note The design (split, seams r2) with the base outline r1. V: the design (as at design) less 11.097942, what the ball takes at the base: a flux integral over the walls and seam rounds of scx's own seamed body, reading no base round. scx is 1.1e-5 under V in Sample, 26 faces, 60 edges against 56 (PF6130); Prove refuses (trace_rail, PF8711). The pin: BlendFailed.
   row PF6129
   mode sample
   param a0 15.0
@@ -682,11 +682,11 @@ point design_base
   param split on
   param start 0.0
   param top 0.0
-  pin {"area":1616.7372940943392,"edges":56,"faces":26,"outcome":"valid","rank":4,"vertices":32,"volume":5022.586769686871}
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":2,"outcome":"BlendFailed","rank":0,"volume":null}
   expect truth 5025.953237474 tol 0.001 bug loft-leave-creases-circles
 
 point design_base_nurbs
-  note NURBS twin of design_base: Failure: scx refuses the twin (trace_rail) where it builds the analytic input's round in Sample. The pin rounds its own loft, off the angles (docs/12 loft-leave-creases-circles).
+  note NURBS twin of design_base: Failure: scx refuses the twin (trace_rail) where it builds the analytic input's round in Sample. The pin refuses too from 0b976da3bc (BlendFailed); before, it rounded its own loft, off the angles.
   row PF7249
   mode sample
   param a0 15.0
@@ -703,15 +703,14 @@ point design_base_nurbs
   param split on
   param start 0.0
   param top 0.0
-  pin {"area":1616.7372354945248,"edges":56,"faces":26,"outcome":"valid","rank":4,"vertices":32,"volume":5022.58676968687}
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":2,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
-  wrong pin
   twin scx PF7249 verdict right=analytic
   equivalence required the round exists on either input: the NURBS images are the same faces, so a refusal of them is no answer
 
 point limited_sag2
-  note The swell limited at sag 2: the limit asks nothing, so the loft is the default one. V as at loft_unsplit: the wall that holds the asked angles all along both ends, integrated apart from both kernels. The pin, which has no limit: 5278.116014.
+  note The swell limited at sag 2: the limit asks nothing, so the loft is the default one. V as at loft_unsplit: the wall that holds the asked angles all along both ends, integrated apart from both kernels. The pin, which has no limit: 5602.154432, off the angles.
   row PF6128
   mode sample
   param a0 15.0
@@ -728,11 +727,11 @@ point limited_sag2
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1783.4561506627178,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":5278.116014024603}
+  pin {"area":1816.5564211371761,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":5602.154431991187}
   expect truth 5177.184734411 tol 0.001 bug loft-leave-creases-circles
 
 point limited_sag2_nurbs
-  note NURBS twin of limited_sag2: The swell limited at sag 2: the limit asks nothing, so the loft is the default one. V as at loft_unsplit: the wall that holds the asked angles all along both ends, integrated apart from both kernels. The pin, which has no limit: 5278.116014.
+  note NURBS twin of limited_sag2: The swell limited at sag 2: the limit asks nothing, so the loft is the default one. V as at loft_unsplit: the wall that holds the asked angles all along both ends, integrated apart from both kernels. The pin, which has no limit: 5602.154432, off the angles.
   mode sample
   param a0 15.0
   param a1 30.0
@@ -748,7 +747,7 @@ point limited_sag2_nurbs
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1783.4561506627178,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":5278.116014024603}
+  pin {"area":1816.5564211371761,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":5602.154431991187}
   expect truth 5177.184734411 tol 0.001 bug loft-leave-creases-circles
 
 point limited_near_cusp
@@ -768,7 +767,7 @@ point limited_near_cusp
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":5603.612502513578,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":21135.135311333932}
+  pin {"area":5532.101717124891,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":20938.155367293642}
   expect refused refused loft_walls_cross at 0 bug loft-swells-at-a-narrow-corner
 
 point limited_near_cusp_nurbs
@@ -788,11 +787,11 @@ point limited_near_cusp_nurbs
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":5603.612502513578,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":21135.135311333932}
+  pin {"area":5532.101717124891,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":20938.155367293642}
   expect refused refused loft_walls_cross at 0 bug loft-swells-at-a-narrow-corner
 
 point saved_base
-  note The split loft at sag 4 by the rule a saved one keeps (hold points; a new one is refused, PF8131), base round 0.8: scx 6699.164169, its check clean. Lost to blend_unrolled until PF8657. The pin's 8177.309379 is another body: its loft takes the halves of a side as two curves (PF7098).
+  note The split loft at sag 4 by the rule a saved one keeps (hold points; a new one is refused, PF8131), base round 0.8: scx 6699.164169, its check clean. Lost to blend_unrolled until PF8657. The pin refuses it from 0b976da3bc (FaceClosesToPoint); its 8177.309379 before was another body (PF7098).
   row PF8657
   mode sample
   param a0 15.0
@@ -809,13 +808,12 @@ point saved_base
   param split on
   param start 0.0
   param top 0.0
-  pin {"area":4546.4894887403325,"edges":40,"faces":18,"outcome":"valid","rank":4,"vertices":24,"volume":8177.309379292548}
+  pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":1,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
   expect known
   scx {"area":4495.338339218467,"edges":40,"faces":18,"outcome":"warned","rank":3,"vertices":24,"volume":6699.164169352708}
-  undecided pin
 
 point saved_seams
-  note Failure, of the count alone: a seam round of 0.1 on the unsplit loft at sag 4 by the rule a saved one keeps (hold points; a new one is refused, PF8131). scx 21131.416918, the pin 21131.416981, its check clean, 24 edges against 20 (PF6130). Refused trace_folds until PF8634.
+  note Failure, of the count alone: a seam round of 0.1 on the unsplit loft at sag 4 by the rule a saved one keeps (hold points; a new one is refused, PF8131). scx 21131.416918, the pin 21131.416981 until it lost that rule (20935.269514 from 0b976da3bc), 24 edges against 20 (PF6130). Refused trace_folds until PF8634.
   row PF6130
   mode sample
   param a0 15.0
@@ -832,12 +830,13 @@ point saved_seams
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":5519.990764414807,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":21131.416980726768}
+  pin {"area":5467.387375909226,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":20935.269514163923}
   expect known
   scx {"area":5519.990189538007,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":21131.41691802301}
+  wrong pin
 
 point saved_base_nurbs
-  note NURBS twin of saved_base: The split loft at sag 4 by the rule a saved one keeps (hold points; a new one is refused, PF8131), base round 0.8: scx 6699.164169, its check clean. Lost to blend_unrolled until PF8657. The pin's 8177.309379 is another body: its loft takes the halves of a side as two curves (PF7098).
+  note NURBS twin of saved_base: The split loft at sag 4 by the rule a saved one keeps (hold points; a new one is refused, PF8131), base round 0.8: scx 6699.164169, its check clean. Lost to blend_unrolled until PF8657. The pin refuses it from 0b976da3bc (FaceClosesToPoint); its 8177.309379 before was another body (PF7098).
   row PF8657
   mode sample
   param a0 15.0
@@ -854,13 +853,12 @@ point saved_base_nurbs
   param split on
   param start 0.0
   param top 0.0
-  pin {"area":4546.489430758283,"edges":40,"faces":18,"outcome":"valid","rank":4,"vertices":24,"volume":8177.309379292543}
+  pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":1,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
   expect known
   scx {"area":4495.338339218467,"edges":40,"faces":18,"outcome":"warned","rank":3,"vertices":24,"volume":6699.164169352709}
-  undecided pin
 
 point saved_seams_nurbs
-  note NURBS twin of saved_seams: Failure, of the count alone: a seam round of 0.1 on the unsplit loft at sag 4 by the rule a saved one keeps (hold points; a new one is refused, PF8131). scx 21131.416918, the pin 21131.416981, its check clean, 24 edges against 20 (PF6130). Refused trace_folds until PF8634.
+  note NURBS twin of saved_seams: Failure, of the count alone: a seam round of 0.1 on the unsplit loft at sag 4 by the rule a saved one keeps (hold points; a new one is refused, PF8131). scx 21131.416918, the pin 21131.416981 until it lost that rule (20935.269514 from 0b976da3bc), 24 edges against 20 (PF6130). Refused trace_folds until PF8634.
   row PF6130
   mode sample
   param a0 15.0
@@ -877,6 +875,7 @@ point saved_seams_nurbs
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":5519.990948194479,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":21131.41698072722}
+  pin {"area":5467.387559838878,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":20935.26951416436}
   expect known
   scx {"area":5519.990189538007,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":21131.41691802301}
+  wrong pin

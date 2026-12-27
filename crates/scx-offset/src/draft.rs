@@ -409,7 +409,7 @@ fn past(
     let mark = cx.scratch.owed_mark();
     // Metered apart, so the redraft is given what the removal left.
     let removed = cx.metered(budget, |cx| {
-        scx_local::delete_faces(body, feature, cx).map_err(OffsetError::Local)
+        scx_local::delete_picks_alone(body, feature, cx).map_err(OffsetError::Local)
     });
     let tried = match within(budget, removed) {
         // It came off when it left fewer faces and every drafted face.

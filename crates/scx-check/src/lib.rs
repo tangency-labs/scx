@@ -157,6 +157,7 @@ pub use findings::{
 };
 pub use knee::{Knee, reads_knees, true_knee};
 pub use largest_gap::{Along, Gap, GapAt, largest_gap};
+pub use loops::loops_crossed;
 pub use nest::{Placed, shells_placed};
 pub use nest_loops::loops_unnested;
 /// What [`contract`] does with an edge of more than two fins (see the crate doc); defined

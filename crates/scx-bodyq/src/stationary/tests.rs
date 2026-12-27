@@ -62,6 +62,25 @@ fn a_trim_past_an_open_end_needs_more_than_the_natural_spans() {
     // then has an interior zero on the continuation of the last span.
     let uv = scx_num::vector2d::Point2::new(end.midpoint(1.), 0.5);
     assert_eq!(face.contains_uv(uv), Some(UvSide::Inside));
+    // This threshold includes the entire face. Only the slope can
+    // exclude the distant foot, including on the continued cell.
+    let mut work = Budget::unlimited();
+    let stop = Stop::new();
+    let excludes = |budget: &mut Budget| {
+        excludes_interior_minimum(
+            face,
+            Point3::new(2., 0.5, 0.),
+            Length::from_mm(4.),
+            budget,
+            &stop,
+        )
+    };
+    assert!(excludes(&mut work).unwrap());
+    assert!(excludes(&mut Budget::new(work.used())).unwrap());
+    assert!(matches!(
+        excludes(&mut Budget::new(work.used() - 1)),
+        Err(BodyqError::Exhausted { .. })
+    ));
     let p = face.surface().point(uv);
     assert_eq!(
         trimmed_spline_distance(
@@ -124,6 +143,10 @@ fn removal_of_the_stationary_point_changes_the_proof() {
 }
 
 fn trough(crease: bool) -> NurbsSurface<3> {
+    trough_to(crease, 1.)
+}
+
+fn trough_to(crease: bool, end: f64) -> NurbsSurface<3> {
     let (degree, knots, mid) = if crease {
         (1, vec![0., 0., 0.5, 1., 1.], 0.)
     } else {
@@ -131,15 +154,45 @@ fn trough(crease: bool) -> NurbsSurface<3> {
     };
     let points = [(0., 1.), (0.5, mid), (1., 1.)]
         .into_iter()
-        .flat_map(|(x, z)| [[x, 0., z], [x, 1., z]])
+        .flat_map(|(x, z)| [[x, 0., z], [x, end, z]])
         .collect();
     NurbsSurface::new(
         KnotVector::new(degree, knots).unwrap(),
-        KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap(),
+        KnotVector::new(1, vec![0., 0., end, end]).unwrap(),
         Net::new(3, 2, points).unwrap(),
         None,
     )
     .unwrap()
+}
+
+#[test]
+fn the_crease_continues_past_the_transverse_end() {
+    let body = sheet(&trough(true), None);
+    let id = body.faces().next().unwrap().id();
+    let mut draft = body.edit();
+    let end = 1. - 1e-6;
+    draft.face_mut(id).unwrap().surface = Surface::from(trough_to(true, end));
+    let body = draft
+        .finish(&Document::default())
+        .map_err(|e| e.cause)
+        .unwrap()
+        .0;
+    let face = body.face(id).unwrap();
+    assert!(face.net_reach().unwrap().y_max() >= 1.);
+    let excludes = |x| {
+        excludes_interior_minimum(
+            face,
+            Point3::new(x, end.midpoint(1.), -0.125),
+            Length::from_mm(8.),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    // Below the crease the minimum is on its continuation. Far to
+    // the right both sides descend, including the neighbouring strip.
+    assert!(!excludes(0.5));
+    assert!(excludes(4.));
 }
 
 #[test]
@@ -404,7 +457,7 @@ fn a_negative_cap_is_refused_and_zero_is_a_valid_bound() {
 }
 
 #[test]
-fn degree_and_period_are_distinct_unsupported_faces() {
+fn distance_rejects_high_degree_and_periodic_faces_separately() {
     let check = |s: &NurbsSurface<3>, reason| {
         let body = sheet(s, None);
         let face = body.faces().next().unwrap();
@@ -626,4 +679,155 @@ fn brackets_hold_the_distance_to_a_square_with_a_hole() {
         }
     }
     assert!((20..180).contains(&capped), "{capped}");
+}
+
+// The periodic cross-section follows the triangle OX, XY, YO. The
+// retained part YO, OX crosses the cut at O. Its own two-span net
+// writes the exact edges on parameters to either side of that cut.
+fn wrapped_corner(cut: f64) -> Brep {
+    let wall = |u: Vec<f64>, profile: &[(f64, f64)]| {
+        let u = KnotVector::new(1, u).unwrap();
+        let v = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let points = profile
+            .iter()
+            .flat_map(|&(x, y)| [0., 1.].map(|z| [x, y, z]))
+            .collect();
+        NurbsSurface::new(u, v, Net::new(profile.len(), 2, points).unwrap(), None).unwrap()
+    };
+    let o = (0., 0.);
+    let x = (1., 0.);
+    let y = (0., 1.);
+    let base = wall(vec![0., 0., 1., 2., 3., 3.], &[o, x, y, o])
+        .with_period(U)
+        .unwrap();
+    let (a, b) = (cut - 1., cut + 1.);
+    let piece = wall(vec![a, a, cut, b, b], &[y, o, x]);
+    iso_sheet(
+        &Surface::from(base),
+        &piece,
+        box_loops(&piece.domain()).unwrap(),
+        true,
+        &mut Budget::unlimited(),
+        Document::default(),
+    )
+    .unwrap()
+    .0
+}
+
+#[test]
+fn a_periodic_cut_cannot_hide_a_corner_or_a_wrapped_minimum() {
+    for cut in [0., 3.] {
+        let body = wrapped_corner(cut);
+        let face = body.faces().next().unwrap();
+        let excludes = |p, cap| {
+            excludes_interior_minimum(
+                face,
+                p,
+                Length::from_mm(cap),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        // Both smooth slopes point to the cut, a strict minimum.
+        assert!(!excludes(Point3::new(-1., -1., 0.5), 2.));
+        // The two retained spans each supply an interior zero.
+        assert!(!excludes(Point3::new(0., 0.5, 0.5), 0.25));
+        assert!(!excludes(Point3::new(0.5, 0., 0.5), 0.25));
+        // Only the omitted diagonal would pass through this point.
+        assert!(excludes(Point3::new(0.5, 0.5, 0.5), 0.25));
+        // Even on the cut the vertical derivative excludes an interior foot.
+        assert!(excludes(Point3::new(-1., -1., 2.), 3.));
+    }
+}
+
+#[test]
+fn wrapped_cells_use_the_callers_budget_and_stop() {
+    let body = wrapped_corner(3.);
+    let test = |work: &mut Budget, stop: &Stop| {
+        excludes_interior_minimum(
+            body.faces().next().unwrap(),
+            Point3::new(0.5, 0.5, 0.5),
+            Length::from_mm(0.25),
+            work,
+            stop,
+        )
+    };
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    assert!(test(&mut work, &stop).unwrap());
+    assert!(test(&mut Budget::new(work.used()), &stop).unwrap());
+    assert!(matches!(
+        test(&mut Budget::new(work.used() - 1), &stop),
+        Err(BodyqError::Exhausted { .. })
+    ));
+    stop.set();
+    assert_eq!(test(&mut work, &stop), Err(BodyqError::Cancelled));
+}
+
+#[test]
+fn the_original_and_adjacent_copies_do_not_cover_a_second_turn() {
+    for cut in [-3., 6.] {
+        let body = wrapped_corner(cut);
+        let face = body.faces().next().unwrap();
+        assert!(
+            !excludes_interior_minimum(
+                face,
+                Point3::new(-1., -1., 2.),
+                Length::from_mm(3.),
+                &mut Budget::unlimited(),
+                &Stop::new()
+            )
+            .unwrap()
+        );
+    }
+}
+
+// Both ways past the knots at once: a copy across the cut of `u`, and
+// the end polynomial past the open end of `v`.
+#[test]
+fn a_wrapped_trim_past_an_open_end_reads_the_copies_and_the_continuation() {
+    let end = 1. - 1e-6;
+    let short = |body: &Brep| {
+        let id = body.faces().next().unwrap().id();
+        let u = KnotVector::new(1, vec![0., 0., 1., 2., 3., 3.]).unwrap();
+        let v = KnotVector::new(1, vec![0., 0., end, end]).unwrap();
+        let points = [(0., 0.), (1., 0.), (0., 1.), (0., 0.)]
+            .into_iter()
+            .flat_map(|(x, y)| [0., end].map(|z| [x, y, z]))
+            .collect();
+        let net = NurbsSurface::new(u, v, Net::new(4, 2, points).unwrap(), None).unwrap();
+        let mut draft = body.edit();
+        draft.face_mut(id).unwrap().surface = Surface::from(net.with_period(U).unwrap());
+        draft
+            .finish(&Document::default())
+            .map_err(|e| e.cause)
+            .unwrap()
+            .0
+    };
+    for cut in [0., 3.] {
+        let body = short(&wrapped_corner(cut));
+        let face = body.faces().next().unwrap();
+        let reach = face.net_reach().unwrap();
+        assert!(reach.y_max() >= 1. && (reach.x_min() < 0. || reach.x_max() > 3.));
+        let excludes = |p, cap| {
+            excludes_interior_minimum(
+                face,
+                p,
+                Length::from_mm(cap),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        // a foot past the open end, on either side of the cut and on it
+        let z = end.midpoint(1.);
+        for (x, y) in [(0., 0.5), (0.5, 0.), (0., 0.)] {
+            assert!(!excludes(Point3::new(x, y, z), 1e-7), "cut {cut}: {x} {y}");
+        }
+        // the omitted diagonal, away from the end
+        assert!(excludes(Point3::new(0.5, 0.5, 0.5), 0.25));
+        // the vertical slope holds on the continued cells too
+        assert!(excludes(Point3::new(-1., -1., 2.), 3.));
+    }
 }

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_lab::case::{Case, Node};
+use scx_lab::extruded::Drawn;
 use scx_lab::taper::Profile;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Definition, Surface};
@@ -390,7 +391,11 @@ pub fn node_label(case: &Case, i: usize) -> String {
         Some(Node::Extruded(x)) => {
             format!(
                 "extruded {}, h {}",
-                profile_about(&x.profile),
+                match &x.profile {
+                    Drawn::Profile(p) => profile_about(p),
+                    Drawn::BezierLoop(b) =>
+                        format!("closed Bezier of {} points", b.control().len()),
+                },
                 num(x.height)
             )
         }
@@ -426,6 +431,21 @@ pub fn node_label(case: &Case, i: usize) -> String {
         ),
         Some(Node::Revolved(r)) => format!("revolved {}", profile_about(&r.profile)),
         Some(Node::Turned(t)) => format!("node {} turned {} deg", t.body, num(t.angle)),
+        Some(Node::Moved(m)) => {
+            use scx_lab::moved::How;
+            let how = match m.how {
+                How::Mirrored { .. } => "mirrored".to_string(),
+                How::Shifted { by } => {
+                    format!("moved by {}, {}, {}", num(by[0]), num(by[1]), num(by[2]))
+                }
+                How::Scaled { factor, .. } => format!("scaled by {}", num(factor)),
+            };
+            format!("node {} {how}", m.body)
+        }
+        Some(Node::Threaded(t)) => {
+            format!("thread, pitch {}, {} turns", num(t.pitch), num(t.turns))
+        }
+        Some(Node::Bodies(all)) => format!("{} bodies side by side", all.len()),
         Some(Node::Pushed(p)) => format!("{} {}", p.way.name(), num(p.by)),
         Some(Node::Sheet(s)) => {
             use scx_lab::swept::Path;

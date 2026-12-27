@@ -149,6 +149,7 @@ use crate::trim_image::KNOT_RANGE_SLACK;
 mod exact_gap;
 mod extruded;
 mod flat;
+mod leaves;
 mod rim;
 pub(crate) mod seeded;
 mod side_touch;
@@ -632,10 +633,7 @@ fn intersect_in(
     if let Some(hits) = flat::along_flat_patch(c, ce, n, &clip, tol, budget, stop)? {
         return Ok((hits, false));
     }
-    let mut work = rim::Work {
-        budget: &mut *budget,
-        stop,
-    };
+    let mut work = rim::Work::new(&mut *budget, stop);
     let sides = rim::along_straight_side(c, ce, n, &clip, tol, &mut work)?;
     let along: Vec<Extent1d> = sides.iter().map(|a| a.t).collect();
     if along.is_empty() {

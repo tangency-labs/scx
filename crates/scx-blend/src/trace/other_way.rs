@@ -184,10 +184,17 @@ impl Run {
                     periods: swap(periods),
                 },
             ),
-            held_at: held_at.map(|HeldAt { distances, scale }| HeldAt {
-                distances: swap(distances),
-                scale,
-            }),
+            held_at: held_at.map(
+                |HeldAt {
+                     distances,
+                     scale,
+                     law,
+                 }| HeldAt {
+                    distances: swap(distances),
+                    scale,
+                    law: law.other_way(),
+                },
+            ),
             tol: *tol,
             swapped: swap(*swapped),
             ruled: swap(*ruled),

@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point plate_arch
   note The rounded plate alone. Derived volume 10935.084632829.
@@ -12,7 +12,7 @@ point plate_arch
   param sides one
   param size 2.0
   param tool none
-  pin {"area":3424.465948855917,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":10935.084632828955}
+  pin {"area":3424.4659488559178,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":10935.084632828957}
   expect match
 
 point plate_arch_nurbs
@@ -26,7 +26,7 @@ point plate_arch_nurbs
   param sides one
   param size 2.0
   param tool none
-  pin {"area":3424.46593191804,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":10935.084632829085}
+  pin {"area":3424.465931918039,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":10935.084632829085}
   expect match
 
 point plate_s
@@ -40,7 +40,7 @@ point plate_s
   param sides one
   param size 2.0
   param tool none
-  pin {"area":2939.6252001988796,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":7949.080748619569}
+  pin {"area":2939.6252001988796,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":7949.080748619573}
   expect match
 
 point plate_s_nurbs
@@ -54,7 +54,7 @@ point plate_s_nurbs
   param sides one
   param size 2.0
   param tool none
-  pin {"area":2939.625210109141,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":7949.080748619516}
+  pin {"area":2939.625210109135,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":7949.080748619519}
   expect match
 
 point plate_s_both
@@ -68,7 +68,7 @@ point plate_s_both
   param sides both
   param size 2.0
   param tool none
-  pin {"area":3079.250400177303,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":7898.161497239137}
+  pin {"area":3079.2504001773027,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":7898.161497239142}
   expect match
 
 point plate_s_both_nurbs
@@ -82,7 +82,7 @@ point plate_s_both_nurbs
   param sides both
   param size 2.0
   param tool none
-  pin {"area":3079.250420218277,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":7898.161497239027}
+  pin {"area":3079.250420218285,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":7898.161497239036}
   expect match
 
 point plate_s_curvature
@@ -96,7 +96,7 @@ point plate_s_curvature
   param sides one
   param size 2.0
   param tool none
-  pin {"area":2939.8236035375135,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":7949.080767862774}
+  pin {"area":2939.823603732197,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":7949.080767862773}
   expect match
 
 point plate_s_curvature_nurbs
@@ -110,7 +110,7 @@ point plate_s_curvature_nurbs
   param sides one
   param size 2.0
   param tool none
-  pin {"area":2939.8236208720637,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":7949.080767862787}
+  pin {"area":2939.823620872064,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":7949.080767862785}
   expect match
 
 point arch_r1
@@ -124,7 +124,7 @@ point arch_r1
   param sides one
   param size 1.0
   param tool joined
-  pin {"area":4694.58777533874,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":21467.057844695406}
+  pin {"area":4694.587775338742,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":21467.057844695406}
   expect match
 
 point arch_r1_nurbs
@@ -153,7 +153,7 @@ point arch_r2
   param sides one
   param size 2.0
   param tool joined
-  pin {"area":4648.5490287820985,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":20957.75743136866}
+  pin {"area":4648.5490287821,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":20957.75743136866}
   expect match
 
 point arch_r2_nurbs
@@ -182,7 +182,7 @@ point s_r2
   param sides one
   param size 2.0
   param tool joined
-  pin {"area":4271.469044760632,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":14762.695064835414}
+  pin {"area":4271.4690449679565,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":14762.695064835412}
   expect match
 
 point s_r2_nurbs
@@ -211,7 +211,7 @@ point arch_r3
   param sides one
   param size 3.0
   param tool joined
-  pin {"area":4601.352092615489,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":20423.539274376988}
+  pin {"area":4601.352092615488,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":20423.539274376995}
   expect match
 
 point arch_r3_nurbs
@@ -240,7 +240,7 @@ point s_r3
   param sides one
   param size 3.0
   param tool joined
-  pin {"area":4212.2533934523335,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":14105.767344997741}
+  pin {"area":4212.2533934523335,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":14105.767344997754}
   expect match
 
 point s_r3_nurbs
@@ -255,7 +255,7 @@ point s_r3_nurbs
   param sides one
   param size 3.0
   param tool joined
-  pin {"area":4212.253397001542,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":14105.767356557402}
+  pin {"area":4212.253397001541,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":14105.767356557411}
   expect match
 
 point s_both
@@ -269,7 +269,7 @@ point s_both
   param sides both
   param size 2.0
   param tool joined
-  pin {"area":4542.938090012794,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":13525.390129706973}
+  pin {"area":4542.93809021991,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":13525.390129706971}
   expect match
 
 point s_both_nurbs
@@ -298,7 +298,7 @@ point s_chord
   param sides one
   param size 2.0
   param tool joined
-  pin {"area":4305.627036574795,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":15135.650193604797}
+  pin {"area":4305.627036574722,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":15135.650193605352}
   expect match
 
 point s_chord_nurbs
@@ -328,7 +328,7 @@ point arch_curvature
   param sides one
   param size 2.0
   param tool joined
-  pin {"area":4648.7097832762565,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":20957.75903099694}
+  pin {"area":4648.709783276257,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":20957.759030996942}
   expect match
 
 point arch_curvature_nurbs
@@ -343,9 +343,8 @@ point arch_curvature_nurbs
   param sides one
   param size 2.0
   param tool joined
-  pin {"area":null,"kind":"pin","name":"Refused","node":3,"outcome":"Refused","rank":0,"volume":null}
-  expect ahead
-  twin pin pin-raised-top-join-on-a-curvature-round-nets-refused verdict right=undecided
+  pin {"area":4648.70978863493,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":20957.759024880725}
+  expect match
   equivalence explained solidcore's round is a fitted net there, so its two inputs differ within the fit; the join exists on either
 
 point s_curvature
@@ -360,7 +359,7 @@ point s_curvature
   param sides one
   param size 2.0
   param tool joined
-  pin {"area":4271.667449265713,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":14762.695061718287}
+  pin {"area":4271.667449460399,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":14762.695061718281}
   expect match
 
 point s_curvature_nurbs
@@ -375,9 +374,8 @@ point s_curvature_nurbs
   param sides one
   param size 2.0
   param tool joined
-  pin {"area":null,"kind":"pin","name":"Refused","node":3,"outcome":"Refused","rank":0,"volume":null}
-  expect ahead
-  twin pin pin-raised-top-join-on-a-curvature-round-nets-refused verdict right=undecided
+  pin {"area":4271.667454134103,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":14762.695068816014}
+  expect match
   equivalence explained solidcore's round is a fitted net there, so its two inputs differ within the fit; the join exists on either
 
 point end_top
@@ -392,7 +390,7 @@ point end_top
   param sides one
   param size 2.0
   param tool none
-  pin {"area":3407.1408125208623,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":10918.6193717673}
+  pin {"area":3407.140812520862,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":10918.6193717673}
   expect match
 
 point end_top_nurbs
@@ -421,7 +419,7 @@ point end_chain
   param sides one
   param size 2.0
   param tool none
-  pin {"area":3406.212791907869,"edges":21,"faces":10,"outcome":"valid","rank":4,"vertices":13,"volume":10917.831527141507}
+  pin {"area":3406.21279190787,"edges":21,"faces":10,"outcome":"valid","rank":4,"vertices":13,"volume":10917.831527141505}
   expect match
 
 point end_chain_nurbs
@@ -451,7 +449,7 @@ point end_chain_narrower
   param sides one
   param size 2.0
   param tool none
-  pin {"area":3407.202663604775,"edges":22,"faces":10,"outcome":"valid","rank":4,"vertices":14,"volume":10919.541919355004}
+  pin {"area":3407.202663604775,"edges":22,"faces":10,"outcome":"valid","rank":4,"vertices":14,"volume":10919.54191935501}
   expect match
 
 point end_chain_narrower_nurbs
@@ -466,5 +464,5 @@ point end_chain_narrower_nurbs
   param sides one
   param size 2.0
   param tool none
-  pin {"area":3407.201936975057,"edges":22,"faces":10,"outcome":"valid","rank":4,"vertices":14,"volume":10919.541919243007}
+  pin {"area":3407.2019369750565,"edges":22,"faces":10,"outcome":"valid","rank":4,"vertices":14,"volume":10919.541919243007}
   expect match

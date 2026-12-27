@@ -28,7 +28,9 @@
 //! along an edge, where a face asked ends there (the pin's `by_shell::offset_faces_by_shell`,
 //! #39167, row `PF8954`): the two corners at the touch go two ways, and a move of the whole body
 //! keeps the one vertex they share. Every shell's solid is moved by itself there too, each face by its
-//! own distance. The pin moves the body whole again where that fails; here its refusal stands.
+//! own distance. The pin moves the body whole again where that fails; here its refusal stands. Where the
+//! cavity then runs along an edge of the other shell the move is refused by both edges
+//! ([`parts_from_lines`], row `PF9302`).
 //!
 //! **Lineage.** The outer solid and each cavity's solid are edits of the body, so they keep
 //! its ids. The outer solid's offset follows the body's ids through the edit. A cavity face
@@ -58,6 +60,7 @@ use scx_num::certified::gamma;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
+use crate::edges_meet;
 use crate::error::{OffsetDefect, OffsetError};
 use crate::faces::asked_faces;
 use crate::join::{Join, Offset, offset_faces_by};
@@ -379,17 +382,100 @@ pub(crate) fn offset_faces_by_shell(
             other => other?,
         };
         report = report.then(shrunk.report.kind());
-        let done = solid_boolean(&made, &shrunk.body, BooleanOp::Subtract, cx)
-            .map_err(OffsetError::Boolean)?;
+        let done =
+            boolean(&made, &shrunk.body, BooleanOp::Subtract, cx).map_err(OffsetError::Boolean)?;
         report = report.then(done.report.kind());
         let own = operands_as(done.changes, |x| offset_origins(&shrunk.changes, x));
         changes = changes.then(own, &done.body, |o| o);
         made = done.body;
+        parts_from_lines(body, &made, &changes, c)?;
         if made.faces().len() == 0 {
             return Err(OffsetError::NoSolid);
         }
     }
     Ok(Done::new(made, changes, report))
+}
+
+/// Refuses `made`, which `changes` lead to from `body`, where the last cavity taken out, `c`, touches
+/// another shell along a line (row `PF9302`). Where the material either side of the line is joined
+/// elsewhere the line would have to open into two edges, and it ends inside a wall, where nothing
+/// opens it (`PF9030`): the refusal is the one a cavity gets that stood clear before
+/// ([`edges_meet`], `PF9027`), by the input's two edges. Joined elsewhere is read on the cavity's own two
+/// walls at the line: each bounds one of the two sides, so they are joined where a way leads from one wall
+/// to the other over edges of two faces. A line that alone holds a part stays
+/// [`BooleanUnsupported::NonManifold`].
+fn parts_from_lines(
+    body: &Brep,
+    made: &Brep,
+    changes: &Changes,
+    c: &Cavity,
+) -> Result<(), OffsetError> {
+    let Some(line) = made.edges().find(|e| e.fins().len() > 2) else {
+        return Ok(());
+    };
+    let faces_from = |f: FaceId| -> Vec<FaceId> {
+        changes.faces.origins(f).map_or_else(
+            || vec![f],
+            |of| {
+                let face = |o: &Origin| match *o {
+                    Origin::Face(f) | Origin::Offset(Entity::Face(f)) => Some(f),
+                    _ => None,
+                };
+                of.iter().filter_map(face).collect()
+            },
+        )
+    };
+    let own: Vec<FaceId> = line
+        .fins()
+        .map(|f| f.face)
+        .filter(|&f| faces_from(f).iter().any(|o| c.faces.contains(o)))
+        .collect();
+    let joined = matches!(own[..], [one, other] if leads(made, one, other));
+    if !joined {
+        return Err(OffsetError::Boolean(BooleanError::Unsupported(
+            BooleanUnsupported::NonManifold {
+                at: Entity::Edge(line.id()),
+            },
+        )));
+    }
+    // each shell's own edge at the line is the one its two faces there share in the input
+    let others = line.fins().map(|f| f.face).filter(|f| !own.contains(f));
+    let others: Vec<FaceId> = others.flat_map(&faces_from).collect();
+    let shared = |faces: &[FaceId]| {
+        let mut on = body.edges().filter(|e| {
+            let fins: Vec<Fin> = e.fins().collect();
+            matches!(fins[..], [f, g] if f.face != g.face
+                && faces.contains(&f.face)
+                && faces.contains(&g.face))
+        });
+        let edge = on.next().map(scx_brep::Edge::id);
+        // more than one: none is told apart
+        edge.filter(|_| on.next().is_none())
+    };
+    let walls: Vec<FaceId> = own.iter().flat_map(|&f| faces_from(f)).collect();
+    let edges = [shared(&walls), shared(&others)];
+    let round = line.fins().flat_map(|f| faces_from(f.face)).collect();
+    Err(edges_meet::meet(body, edges, round))
+}
+
+/// Whether a way leads from the face `from` of `b` to `to` over edges of two faces.
+fn leads(b: &Brep, from: FaceId, to: FaceId) -> bool {
+    let mut beside: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+    for e in b.edges() {
+        if let [f, g] = e.fins().map(|f| f.face).collect::<Vec<_>>()[..] {
+            beside.entry(f).or_default().push(g);
+            beside.entry(g).or_default().push(f);
+        }
+    }
+    let (mut seen, mut next) = (BTreeSet::from([from]), vec![from]);
+    while let Some(f) = next.pop() {
+        for &g in beside.get(&f).into_iter().flatten() {
+            if seen.insert(g) {
+                next.push(g);
+            }
+        }
+    }
+    seen.contains(&to)
 }
 
 /// What the skin's entity `x` stands for in the body: the skin is the Boolean of a cavity's

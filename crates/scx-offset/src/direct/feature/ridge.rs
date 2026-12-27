@@ -232,14 +232,16 @@ fn gap(s: &Sphere, p: Point3, axis: Vec3, length: Option<f64>) -> f64 {
     (v - axis * h).length() - s.radius().mm()
 }
 
-/// The recess `ids` recut with its new ball, where that takes it across a
-/// ridge of the stock: one notch parts into two windows, or two windows
-/// join. The event is read from the two balls and the stock before
-/// anything is moved; every other edit is the local one's.
+mod shift;
+
+/// A hollow ball and the straight ridges of its stock. The ball can
+/// move across a ridge, or the selected planes can carry their ridges
+/// across a stationary ball. Discover the change before following any
+/// of the old intersections.
 ///
-/// perf: a body with a ball recess reads each face and edge once per edit
-/// of it, and is healed once where a ridge line, run on past its ends,
-/// changes sides.
+/// perf: scan the faces and test the lines of possible crossings.
+/// Restore the stock only for a candidate crossing. Check the finite
+/// ridges on the restored stock before making the new cut.
 pub(in crate::direct) fn recut(
     body: &Brep,
     ids: &[FaceId],
@@ -247,11 +249,12 @@ pub(in crate::direct) fn recut(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    let [id] = ids else { return Ok(None) };
-    let invalid = || topology(ids);
-    let face = body.face(*id).ok_or_else(invalid)?;
+    let [id] = ids else {
+        return shift::recut(body, ids, request, cx, budget);
+    };
+    let face = body.face(*id).ok_or_else(|| topology(ids))?;
     let Surface::Sphere(old) = face.surface() else {
-        return Ok(None);
+        return shift::recut(body, ids, request, cx, budget);
     };
     if face.shell(FaceSide::Front).region().is_solid() != (old.sense().sign() > 0.) {
         return Ok(None);
@@ -281,6 +284,17 @@ pub(in crate::direct) fn recut(
     if grazed || met || elsewhere(body, *id, &base.body, &new, cx, budget)? {
         return Err(topology(ids));
     }
+    carve(body, ids, (*id, new), base, cx, budget)
+}
+
+fn carve(
+    body: &Brep,
+    ids: &[FaceId],
+    (id, new): (FaceId, Sphere),
+    base: Done<Moved>,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Done<Moved>>, OffsetError> {
     let tool = cx
         .metered(budget, |cx| scx_make::sphere(new.frame(), new.radius(), cx))
         .map_err(|e| super::construction(&e))?;
@@ -295,7 +309,7 @@ pub(in crate::direct) fn recut(
     )?;
     let Some(mut made) = cx.metered(budget, |cx| {
         super::contact::accept(&base.body, &cut.body, &cut.changes, ids, cx)?;
-        super::finish_on(&[(*id, Surface::Sphere(new))], base.then(cut.kind()), cx)
+        super::finish_on(&[(id, Surface::Sphere(new))], base.then(cut.kind()), cx)
     })?
     else {
         return Ok(None);
@@ -303,7 +317,7 @@ pub(in crate::direct) fn recut(
     super::super::end::scan(cx, budget, |pay| {
         carry_walls(body, &mut made, pay)?;
         carry_ridges(body, &mut made, pay)?;
-        carry_windows(body, *id, &mut made, pay)
+        carry_windows(body, id, &mut made, pay)
     })?
     .ok_or_else(|| topology(ids))?;
     Ok(Some(own(made)))

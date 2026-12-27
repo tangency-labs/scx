@@ -175,6 +175,7 @@ mod tangent_field;
 mod to_nurbs;
 mod torus;
 pub mod trace_refit;
+mod trim_cut;
 mod trim_image;
 mod trough;
 mod turns;
@@ -209,8 +210,9 @@ pub use extend::{
     continuation_for, distance_is_uniform, extend, extend_as_itself, extend_by_distance,
     extend_by_distance_at, extend_by_margin, extend_by_side_margins, extend_offset_across,
     extend_offset_by_distance, extend_ruled_by_margin, extend_ruled_past, extend_ruling,
-    extend_short_of_itself, extend_sides, extend_sides_over, extend_sides_over_by, extend_to_hold,
-    extended_within, grown_by, grown_by_sides, grown_to_hold, short_of_poles, swept_along_net,
+    extend_ruling_within_over, extend_short_of_itself, extend_sides, extend_sides_over,
+    extend_sides_over_by, extend_to_hold, extended_within, grown_by, grown_by_sides, grown_to_hold,
+    short_of_poles, swept_along_net,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
@@ -281,11 +283,11 @@ pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as, read_stated};
 pub use recognize::{
     Candidate, NormalSide, RecognizeKinds, Recognized, RepairedPole, RepairedSide, RevolvedShape,
-    RuledShape, Rulings, SurfaceShape, Written, candidates, normals_oppose, recognize,
+    RuledShape, Rulings, SurfaceShape, Written, candidates, normals_oppose, on_own_copy, recognize,
     recognize_kinds, recognize_revolution, recognize_written, repaired_side, surface_shape,
 };
 pub use revolution::{Profile, Turned};
-pub use same::{same_surface, uv_twin_gap};
+pub use same::{one_sweep, same_surface, uv_twin_gap};
 pub use sector::Sector;
 pub use sheet_reach::{CoverError, SheetCover, sheet_reach};
 pub use sphere::Sphere;
@@ -301,6 +303,7 @@ pub use swept_quadric::{
 pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use to_nurbs::restricted_from;
 pub use torus::Torus;
+pub use trim_cut::{MarginCut, MarginKept, OtherSides, cut_margin};
 pub use trim_image::{ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_image, certify_stretch};
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
 pub use turns::{TurnedHit, Turns};

@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-// Acid test 5, stages 1 to 6. The shape is from the CAD acid tests of
+// Acid test 5, stages 1 to 6; the point `final` is the whole test. The shape is from the CAD acid tests of
 // github.com/theironchef/cad-acid-tests (Apache-2.0), made here again from its plain dimensions.
 //
 // The shape: a box 30 x 20 x 10, its corner at (1000, 1000, 1000), so its zones are 1e-5.
@@ -12,9 +12,9 @@
 //   rounds                          5951.225
 //   rounds, wall 0.4                 591.735   (the void's own rounds are 0.9 and 0.89)
 // The chamfer takes 5e-9 mm3 and the tiny round 3e-9: far under any volume's allowance, so the
-// face count has to show them.
+// face count has to show them: one face or more each.
 
-describe("acid_5_far_box", "Acid test 5: a small box far out, rounded 1.3 and 1.29, two bottom edges cut by 2e-5 and 2.5e-5, shelled 0.4. Fails today: chamfer 2e-5 (PF7695), tiny 2.5e-5 (PF7696)");
+describe("acid_5_far_box", "Acid test 5: a small box far out, rounded 1.3 and 1.29, two bottom edges cut by 2e-5 and 2.5e-5, shelled 0.4. Fails today: final, at the chamfer 2e-5 (PF7695); tiny 2.5e-5 (PF7696)");
 
 let chamfered = param("chamfer", 0.0, #{ min: 0.0, max: 1.0, unit: "mm" });   // the test's is 2e-5; 0: none
 let tiny      = param("tiny", 0.0, #{ min: 0.0, max: 1.0, unit: "mm" });      // the test's is 2.5e-5; 0: none
@@ -45,7 +45,7 @@ if tiny > 0.0 {
 }
 if wall > 0.0 {
     out = shell(out, [[O + 15.0, O + 10.0, O]], wall);
-    if wall == 0.4 && chamfered == 0.0 && tiny == 0.0 {
+    if wall == 0.4 && chamfered <= 0.00002 && tiny <= 0.000025 {
         expect(out, #{ check: "clean", solids: 1, volume: [591.735, 0.001] });
     } else {
         expect(out, #{ check: "clean", solids: 1 });
@@ -57,5 +57,6 @@ sweep("chamfer", #{ chamfer: [0.00002, 0.0001, 0.001] });
 sweep("tiny", #{ tiny: [0.000025, 0.0001, 0.001] });
 
 gate(#{ wall: 0.4 });
+gate(#{ chamfer: 0.00002, tiny: 0.000025, wall: 0.4 });
 gate(#{ chamfer: 0.00002 });
 gate(#{ tiny: 0.000025 });

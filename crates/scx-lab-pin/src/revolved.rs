@@ -6,6 +6,8 @@
 //! `solidcore_ops::sweep::revolve`, capped. Built in world coordinates.
 
 use scx_lab::revolved::{Revolved, Turned};
+use scx_num::math::Affine;
+use scx_num::vector3d::Vec3;
 use solidcore_ops as ops;
 use solidcore_ops::Body;
 
@@ -28,17 +30,20 @@ pub fn make(r: &Revolved) -> ops::Result<Body> {
     )
 }
 
-/// The turn `t` as the pin's matrix: its rows the images of the axes and of the origin.
+/// The turn `t` as the pin's matrix.
 /// `None` for an axis with no direction.
 #[must_use]
 pub fn matrix(t: &Turned) -> Option<[[f64; 4]; 4]> {
-    let m = t.map()?;
-    let row = |v: scx_num::vector3d::Vec3, w: f64| [v.x, v.y, v.z, w];
-    let o = m.translation_part();
-    Some([
+    t.map().map(|m| rows(&m))
+}
+
+/// `m` as the pin's matrix: its rows the images of the axes and of the origin.
+pub(crate) fn rows(m: &Affine) -> [[f64; 4]; 4] {
+    let row = |v: Vec3, w: f64| [v.x, v.y, v.z, w];
+    [
         row(m.x_axis(), 0.0),
         row(m.y_axis(), 0.0),
         row(m.z_axis(), 0.0),
-        [o.x, o.y, o.z, 1.0],
-    ])
+        row(m.translation_part(), 1.0),
+    ]
 }

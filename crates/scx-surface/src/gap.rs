@@ -80,7 +80,7 @@ use std::collections::BinaryHeap;
 
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, Curve, Curve2, CurveError};
-use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{BoundSite, Estimate, MarkSampled, Proofs};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
@@ -2086,6 +2086,18 @@ pub fn curve_surface_gap_then(
         let a = met(first)?;
         return Ok((a, if carry_on(a) { Some(met(then)?) } else { None }));
     }
+    let local = if matches!(kind, Kind::Torus { .. }) {
+        relative_trim(curve, axes.o, stop).map_err(|Stopped| GapError::Undecided {
+            reached: unknown,
+            why: Short::Stopped,
+        })?
+    } else {
+        None
+    };
+    let (curve, axes) = match &local {
+        Some((c, o)) => (c, Axes { o: *o, ..axes }),
+        None => (curve, axes),
+    };
     let about = About::new(kind, &axes);
     let src = Source::new(curve, kind, about);
     let alt = src
@@ -2093,6 +2105,62 @@ pub fn curve_surface_gap_then(
         .then_some(Source::Jet { curve, about });
     let field = ToSurface { src, alt, kind };
     staged(field, &cuts, (first, then, carry_on), 0.0, budget, stop)
+}
+
+/// A polynomial spline and the surface's origin `o`, both moved by the same vector: along each
+/// axis by `-o` where every pole's difference from `o` is exact there ([`exact_sub`]), else not
+/// at all. `None` where no axis moves, and for any other curve.
+///
+/// The basis of a polynomial spline sums to one at every parameter, on an unclamped knot vector
+/// and past the domain too, so moving every pole by a vector moves the curve by it and leaves the
+/// derivatives as they are. The gap is then the same number, read without the rounding of a
+/// distant placement. A rational curve holds its numerators `w P`, whose move rounds: it is left
+/// as it is.
+///
+/// perf: no budget is charged, as none is for the caller's pass over the knots; charged, a short
+/// range of a long spline, which the search settles in a few points, would run out here. The work
+/// goes with the poles: up to three passes over them for the exactness, one an axis, each ended at
+/// its first inexact pole and none made for an axis `o` stands at 0 on; then the poles are copied and
+/// the curve is made again from them.
+///
+/// # Errors
+///
+/// [`Stopped`], asked before the poles are copied.
+fn relative_trim(
+    curve: &Curve,
+    o: Point3,
+    stop: &Stop,
+) -> Result<Option<(Curve, Point3)>, Stopped> {
+    let Curve::Nurbs(net) = curve else {
+        return Ok(None);
+    };
+    if net.is_rational() {
+        return Ok(None);
+    }
+    let by = |along: fn([f64; 3]) -> f64, o: f64| {
+        let exact = |&p: &[f64; 3]| exact_sub(along(p), o).is_some();
+        if o != 0.0 && net.points().iter().all(exact) {
+            o
+        } else {
+            0.0
+        }
+    };
+    let (x, y, z) = (
+        by(|[x, _, _]| x, o.x),
+        by(|[_, y, _]| y, o.y),
+        by(|[_, _, z]| z, o.z),
+    );
+    if (x, y, z) == (0.0, 0.0, 0.0) {
+        return Ok(None);
+    }
+    stop.check()?;
+    let less = |&[a, b, c]: &[f64; 3]| [a - x, b - y, c - z];
+    let poles = net.points().iter().map(less).collect();
+    let Ok(moved) = NurbsCurve::new(net.knot_vector().clone(), poles, None) else {
+        return Ok(None);
+    };
+    let home = Point3::new(o.x - x, o.y - y, o.z - z);
+    Ok(Some((Curve::Nurbs(std::sync::Arc::new(moved)), home)))
 }
 
 /// The distances of `curve` from `surface` (the kind's whole surface) at the two ends of `over`, where
@@ -2355,15 +2423,30 @@ const fn line_closed_form_applies(curve: &Curve, kind: Kind) -> bool {
 }
 
 /// Whether [`square_circle_closed_form`] reads `curve`'s gap from `kind`: a circle whose
-/// plane is square to a cylinder's axis, its frame's z along the axis in floats (row PF6232).
+/// plane is square to a cylinder's axis, its frame's z along the axis in floats (row PF6232), or a
+/// circle about the axis of any kind with one: square to it to rounding, its centre nearer the axis
+/// than an eighth of its radius, so that no term of `rho^2` cancels (row PF8448). What it gives holds
+/// for any circle; these are the ones it reads closer than the search.
 fn square_circle_applies(curve: &Curve, kind: Kind, axes: &Axes) -> bool {
-    matches!(kind, Kind::Cylinder { .. })
-        && matches!(curve, Curve::Circle(c) if c.frame().z().as_vec().cross(axes.z) == Vec3::ZERO)
+    let Curve::Circle(c) = curve else {
+        return false;
+    };
+    let lean = c.frame().z().as_vec().cross(axes.z);
+    let about = || {
+        let off = (c.frame().origin() - axes.o).cross(axes.z).length();
+        lean.length() <= 8.0 * f64::EPSILON && off < c.radius().mm() / 8.0
+    };
+    match kind {
+        Kind::Plane => false,
+        Kind::Cylinder { .. } => lean == Vec3::ZERO || about(),
+        Kind::Sphere { .. } | Kind::Cone { .. } | Kind::Torus { .. } => about(),
+    }
 }
 
-/// A circle's gap over `[lo, hi]` from a cylinder whose axis it is square to, in closed form
-/// in intervals (row PF6232): no search; the caller charges [`CLOSED_FORM_POINTS`]. `None`
-/// for any other pair, or where an enclosure is not finite.
+/// A circle's gap over `[lo, hi]` from a cylinder, a sphere, a cone or a torus whose axis it is square
+/// to, in closed form in intervals (row PF6232): no search; the caller charges
+/// [`CLOSED_FORM_POINTS`]. `None` for any other pair, where an enclosure is not finite, or where a
+/// foot on the cone is not proved to be past its apex.
 ///
 /// Two cylinders overlapping by the zone (acid-4 stage 4) leave the arcs of one's rims
 /// inside the lens `1.0000000003e-5` off the other's wall, under an allowance `1.4e-13`
@@ -2382,18 +2465,25 @@ fn square_circle_applies(curve: &Curve, kind: Kind, axes: &Axes) -> bool {
 /// whether an extreme lies in the arc it is taken: it bounds `rho^2` everywhere, so the
 /// upper end is sound, and only a point certainly inside raises the lower end. Each
 /// `rho - r` is `(rho^2 - r^2) / (rho + r)`; the gap is the largest `|rho - r|`.
+///
+/// Off the other kinds the circle's height `z` along the axis counts too, all but the same all round
+/// ([`off_kind`]). There the signed distance grows with `rho`, so its size is largest at the same
+/// places; a torus's is convex in `rho`, least at `rho = R`, which is taken as well where the
+/// circle may pass it (row PF8448: a rim of 10 the zone off a ring of 8 and 2, the search's enclosure
+/// `1.6e-13` wide, the coincidence `7.1e-14` past the zone).
 fn square_circle_closed_form(
     curve: &Curve,
     (lo, hi): (f64, f64),
     kind: Kind,
     axes: &Axes,
 ) -> Option<Bracket> {
-    let (Curve::Circle(circle), Kind::Cylinder { r }) = (curve, kind) else {
+    let Curve::Circle(circle) = curve else {
         return None;
     };
     let f = circle.frame();
     let rad = circle.radius().mm();
-    let about = About::new(kind, axes);
+    // across the axis for a sphere too, whose own [`radii`] are space's
+    let about = About::new(Kind::Cylinder { r: rad }, axes);
     // One ulp outward for each step and none for an exact zero or one: along an axis of space
     // the third coordinate, zero, then widens nothing.
     let dot = |a: [Ivl; 3], b: [Ivl; 3]| {
@@ -2410,6 +2500,17 @@ fn square_circle_closed_form(
     };
     let lift = |w: Vec3, k: f64| [w.x, w.y, w.z].map(|x| Ivl::from(x).mul_ulp(Ivl::from(k)));
     let q = f.origin();
+    let up = |v: [Ivl; 3]| dot(v, vec3(axes.z)).mul_ulp(about.unit);
+    let z = {
+        let o = up([
+            Ivl::difference(q.x, axes.o.x),
+            Ivl::difference(q.y, axes.o.y),
+            Ivl::difference(q.z, axes.o.z),
+        ]);
+        let lean = up(lift(f.x().as_vec(), rad)).mag() + up(lift(f.y().as_vec(), rad)).mag();
+        let lean = round_up(lean);
+        o + Ivl::new(-lean, lean)
+    };
     let c = rel(Point3::new(Ivl::from(q.x), Ivl::from(q.y), Ivl::from(q.z)));
     let u = across(lift(f.x().as_vec(), rad));
     let v = across(lift(f.y().as_vec(), rad * circle.sense().sign()));
@@ -2420,18 +2521,7 @@ fn square_circle_closed_form(
     let (alpha, beta) = (dot(c, u), dot(c, v));
     let m = (alpha * alpha + beta * beta).sqrt();
     let base = dot(c, c) + rr + delta;
-    let r_ = Ivl::from(r);
-    let r2 = r_ * r_;
-    let gap = |q2: Ivl| (q2 - r2) / (q2.sqrt() + r_);
-    let mut lower = 0.0_f64;
-    let mut upper = 0.0_f64;
-    let mut take = |q2: Ivl, sure: bool| {
-        let g = gap(q2);
-        upper = upper.max(g.hi).max(-g.lo);
-        if sure {
-            lower = lower.max(g.lo).max(-g.hi);
-        }
-    };
+    let mut taken = Taken::new(kind, z);
     // The ends, from the circle's own enclosure of its point. Between them, away from `t*`
     // and `t* + pi`, `h` runs monotone, so `rho^2` stands within `2 delta` of an end's.
     // Every point of the circle has its `rho^2` within the extremes' hull, so an end's
@@ -2442,8 +2532,8 @@ fn square_circle_closed_form(
     for t in [lo, hi] {
         let p = rel(circle.point_over(Ivl::from(t)));
         let q2 = dot(p, p);
-        take(cut(q2), true);
-        take(cut(q2 + two_delta), false);
+        taken.take(cut(q2), true);
+        taken.take(cut(q2 + two_delta), false);
     }
     // `t*` and `t* + pi`, each placed within `mu` of the true angle: the box of `(alpha,
     // beta)` turns its direction by at most its widths over `m`'s least (an arcsine, at most
@@ -2481,11 +2571,84 @@ fn square_circle_closed_form(
             _ => (true, false),
         };
         if maybe {
-            take(base + Ivl::from(2.0 * sign) * m, sure);
+            taken.take(base + Ivl::from(2.0 * sign) * m, sure);
         }
     }
-    let b = Bracket::new(lower.max(0.0), upper)?;
+    if let Kind::Torus { major, .. } = kind {
+        taken.pass(Ivl::from(major).square());
+    }
+    let b = Bracket::new(taken.lower.max(0.0), taken.upper)?;
     b.upper.is_finite().then_some(b)
+}
+
+/// The gap of [`square_circle_closed_form`] over the places of its circle taken so far, at the height
+/// `z` off `kind`.
+struct Taken {
+    kind: Kind,
+    z: Ivl,
+    lower: f64,
+    upper: f64,
+    /// The least and the most `rho^2` may be at any of them.
+    may: (f64, f64),
+    /// A `rho^2` the arc surely comes down to, and one it surely comes up to.
+    does: (f64, f64),
+}
+
+impl Taken {
+    const fn new(kind: Kind, z: Ivl) -> Self {
+        let none = (f64::INFINITY, f64::NEG_INFINITY);
+        Self {
+            kind,
+            z,
+            lower: 0.0,
+            upper: 0.0,
+            may: none,
+            does: none,
+        }
+    }
+
+    /// Takes a place whose `rho^2` is in `q2`, `sure` where the arc has it.
+    fn take(&mut self, q2: Ivl, sure: bool) {
+        // An enclosure that says nothing decides nothing.
+        let g = off_kind(self.kind, q2, self.z).unwrap_or(Ivl::whole());
+        self.upper = self.upper.max(g.hi).max(-g.lo);
+        self.may = (self.may.0.min(q2.lo), self.may.1.max(q2.hi));
+        if sure {
+            self.lower = self.lower.max(g.lo).max(-g.hi);
+            self.does = (self.does.0.min(q2.hi), self.does.1.max(q2.lo));
+        }
+    }
+
+    /// Takes the place where `rho^2` is `at` if the arc may pass it, surely where it has a place on
+    /// either side: `rho` runs through all between.
+    fn pass(&mut self, at: Ivl) {
+        if self.may.0 <= at.hi && at.lo <= self.may.1 {
+            self.take(at, self.does.0 <= at.lo && at.hi <= self.does.1);
+        }
+    }
+}
+
+/// The signed distance off a kind with an axis of a point at `z` along it whose squared distance from
+/// it is `q2`: each difference of lengths as that of their squares over their sum, which loses
+/// nothing where they are near. `None` for a plane, and for a cone where the point's foot is not
+/// proved past the apex.
+fn off_kind(kind: Kind, q2: Ivl, z: Ivl) -> Option<Ivl> {
+    let less = |sq: Ivl, r: f64| {
+        let r = Ivl::from(r);
+        (sq - r.square()) / (sq.sqrt() + r)
+    };
+    match kind {
+        Kind::Plane => None,
+        Kind::Cylinder { r } => Some(less(q2, r)),
+        Kind::Sphere { r } => Some(less(q2 + z.square(), r)),
+        Kind::Torus { major, minor } => Some(less(less(q2, major).square() + z.square(), minor)),
+        Kind::Cone { r, k } => {
+            let (past, k) = (less(q2, r), Ivl::from(k));
+            let turn = k.square() + Ivl::from(1.0);
+            let foot = Ivl::from(r) + k * ((past * k + z) / turn);
+            (foot.lo > 0.0).then(|| (past - k * z) / turn.sqrt())
+        }
+    }
 }
 
 /// The budget units one closed-form read of a line's gap is charged: its two ends and the
@@ -2751,7 +2914,7 @@ fn widened(r: Result<Bracket, GapError>, pad: f64) -> Result<Bracket, GapError> 
 // A pcurve against its edge's curve.
 
 /// The arcs of a kind's `u` and `v`, where its formula changes.
-fn arcs_of(s: &Surface) -> (Option<Arcs>, Option<Arcs>) {
+pub(crate) fn arcs_of(s: &Surface) -> (Option<Arcs>, Option<Arcs>) {
     match s {
         Surface::Cylinder(c) => (Some(c.arcs()), None),
         Surface::Cone(_) => (Some(cone::U), None),

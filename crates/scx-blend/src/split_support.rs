@@ -369,6 +369,17 @@ pub(crate) fn merged(
             }
         }
     }
+    finished(draft, &took, asks, cx)
+}
+
+/// [`Merged`] from `draft`, whose merges took each face of `took` into the one beside it, in
+/// order; `None` where it does not finish or nothing was merged.
+pub(crate) fn finished(
+    draft: scx_brep::Draft,
+    took: &[(FaceId, FaceId)],
+    asks: &[BlendAsk],
+    cx: &Cx<'_>,
+) -> Option<Merged> {
     let (body, changes) = draft.finish(cx.doc).ok()?;
     let kept = |f: FaceId| {
         took.iter().fold(

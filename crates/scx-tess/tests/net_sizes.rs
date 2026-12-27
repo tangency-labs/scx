@@ -71,6 +71,10 @@ impl Clamped {
     /// A sheet of one face over the whole net: its four sides are the net's boundary control
     /// rows as curves (a clamped net's boundary iso curves), the loop counter-clockwise in uv.
     fn sheet(&self) -> Brep {
+        self.sheet_on(Surface::Nurbs(Arc::new(self.surface())))
+    }
+
+    fn sheet_on(&self, surface: Surface) -> Brep {
         let doc = Document::default();
         let mut d = Draft::new();
         let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
@@ -136,11 +140,7 @@ impl Clamped {
             EdgeUse::new(top, rv, line([0.0, v1], [1.0, 0.0], u0, u1)),
             EdgeUse::new(left, rv, line([u0, 0.0], [0.0, 1.0], v0, v1)),
         ];
-        let face = FaceRecord::new(
-            Surface::Nurbs(Arc::new(self.surface())),
-            [outside, outside],
-            vec![LoopRecord::new(uses)],
-        );
+        let face = FaceRecord::new(surface, [outside, outside], vec![LoopRecord::new(uses)]);
         d.add_face(face).unwrap();
         d.finish(&doc).map_err(|u| u.cause).unwrap().0
     }
@@ -422,4 +422,81 @@ fn an_ordinary_net_and_one_a_hundred_million_wide_mesh_alike() {
             .fold(0.0_f64, f64::max);
         assert!(worst <= 1e-12 * 1e8, "{a:?} scaled is {worst} from {b:?}");
     }
+}
+
+/// A quarter circle between the coordinate planes, with two distinct, positive end
+/// radii and zero slope at each end. The small section is a rim with its own samples.
+fn check_positive_round(p: f64, q: f64) {
+    use scx_curve::Line;
+    use scx_num::{frame::Frame, vector3d::Vec3};
+    use scx_nurbs_surface::ParamAxis::{U, V};
+    use scx_surface::blend::{Blend, Law, LawRound, Measure, NetFit, Section, Side, Size, Support};
+    use scx_surface::{BlendSurface, Plane, Procedural};
+
+    let x = Vec3::X;
+    let supports = [Vec3::Z, Vec3::Y].map(|z| {
+        let plane = Plane::new(Frame::new(Point3::ORIGIN, z, x).unwrap());
+        let rail = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+        Support::new(
+            Arc::new(Surface::Plane(plane)),
+            Side::Front,
+            Curve2::Line(rail),
+        )
+    });
+    let spine = Curve::Line(Line::new(Point3::ORIGIN, x).unwrap());
+    let law = Law::new(
+        Measure::Radius,
+        LawRound::CrossSection,
+        &[p, p, q, q],
+        0.0,
+        0.01,
+    )
+    .unwrap();
+    let blend = Blend::new(supports, spine, Size::Law(law), Section::Circle).unwrap();
+    let mut budget = Budget::new(10_000_000);
+    let stop = Stop::new();
+    let run = Extent1d::new(0.0, 100.0).unwrap();
+    let net = blend
+        .to_nurbs(run, 1e-6, NetFit::Exact, &mut budget, &stop)
+        .unwrap();
+    let face = Procedural::new(BlendSurface::from(net)).unwrap();
+    let n = face.net();
+    let rim = Clamped {
+        u: n.knots(U).to_vec(),
+        v: n.knots(V).to_vec(),
+        degrees: [n.degree(U), n.degree(V)],
+        p: n.points().rows().map(<[_]>::to_vec).collect(),
+        w: n.weights().map(|w| w.rows().map(<[_]>::to_vec).collect()),
+    };
+    let body = rim.sheet_on(face.into());
+    let spec = TessSpec::new(Length::from_mm(0.02), body.resolution())
+        .unwrap()
+        .with_angle(0.05)
+        .unwrap();
+    let m = tessellate(&body, &spec, &mut budget, &stop).unwrap();
+    assert!(!m.triangles.is_empty());
+    assert_eq!(m.normals.len(), m.triangles.len());
+    assert_eq!(m.chord_bound.len(), 1);
+    assert!(m.chord_bound[0].1 <= spec.chord());
+    for &[a, b, c] in &m.normals {
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            assert!(
+                u.angle_between(v).unwrap() <= spec.angle().unwrap(),
+                "{p} to {q}"
+            );
+        }
+    }
+}
+
+/// The centroids of folded triangles used to run down the rim in one direction (#701).
+#[test]
+fn a_round_with_a_small_positive_radius_meshes_in_both_directions() {
+    check_positive_round(0.001, 20.0);
+    check_positive_round(20.0, 0.001);
+}
+
+/// The section turns more than 0.05 radians within the zone of each end vertex.
+#[test]
+fn a_small_end_section_keeps_its_turn_inside_the_vertex_zone() {
+    check_positive_round(20.0, 0.0001);
 }

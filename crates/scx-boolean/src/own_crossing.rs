@@ -36,6 +36,12 @@
 //! or twice, and its ends are apart from the wall unless the section passes within the reach of one
 //! ([`Leaning`]).
 //!
+//! Two crossing rods whose axes pass each other a hair apart (PF9121), at any angle, stand that hair
+//! from each other where the axes' common normal meets the walls, and the section passes there in two
+//! branches: `sqrt(8 r d)` apart for equal radii `r` and a distance `d`, 6e-3 for a radius of 2 and
+//! 2.5e-6. A seam there was read as lying on the other wall between them, and the loops wound. It
+//! crosses the wall at each branch, or none of them where it is on the outer side.
+//!
 //! A chamfer past a wall's end is nearer the other wall's rim than the wall is (PF6645): a point
 //! `d` inside a rod is `d / sqrt 2` from its 45 degree chamfer, so rods sunk 1.2e-5 have walls that
 //! cross and a rim that read as touching the chamfer once. Where the other wall ends flat at the
@@ -71,6 +77,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Vertex, VertexId};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -350,6 +357,7 @@ impl OwnCrossings {
     pub(crate) fn of(
         ops: Operands<'_>,
         pairs: &[(FaceId, FaceId)],
+        common: bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, BooleanError> {
@@ -367,7 +375,7 @@ impl OwnCrossings {
                 continue;
             }
             budget.charge(1)?;
-            let leaning = Leaning::of([ca, cb], [a, b], [ops.a, ops.b]);
+            let leaning = Leaning::of([ca, cb], [a, b], [ops.a, ops.b], common);
             if leaning.is_none() && thickness(ca, cb) <= 0.0 {
                 continue;
             }
@@ -1396,7 +1404,7 @@ impl<'a> Walls<'a> {
 
 /// The steepest lean, as a sine, at which a seam of one wall runs along the other: it stands within
 /// the reach of it over at least a hundred reaches there. A steeper seam passes through the reach
-/// in a step, and is read as any line that crosses a wall.
+/// in a step, and is read as any line that crosses a wall, but by the axes' common normal.
 const NEARLY_ALONG: f64 = 1e-2;
 
 /// Whether `x` and `y` are cylinders on nearly one axis: the axes lean to each other by no more than
@@ -1416,6 +1424,12 @@ pub(crate) fn on_nearly_one_axis(x: &Surface, y: &Surface) -> bool {
 /// Two walls whose axes lean to each other, `a`'s then `b`'s.
 struct Leaning<'a> {
     cylinders: [&'a Cylinder; 2],
+    /// Whether the lean is no more than [`NEARLY_ALONG`].
+    slight: bool,
+    /// Whether a seam by the axes' common normal is asked too (PF9121): for a union or a common
+    /// part. A subtraction would keep the film between the two branches, under the resolution thick:
+    /// pinched at its corners, or a shell with no outward side. It is read as before.
+    common: bool,
     /// The farthest point of either, for the rounding.
     at: Point3,
 }
@@ -1429,16 +1443,28 @@ type Pierced = (Side, EdgeId, Vec<VertexId>, Vec<f64>);
 type Leant<'a> = ([Vec<Face<'a>>; 2], Vec<Pierced>, Vec<(Side, EdgeId)>);
 
 impl<'a> Leaning<'a> {
-    /// The walls of the faces `f`, where their axes are not parallel to rounding and lean less than
-    /// [`NEARLY_ALONG`].
-    fn of(cylinders: [&'a Cylinder; 2], f: [Face<'_>; 2], bodies: [&Brep; 2]) -> Option<Self> {
+    /// The walls of the faces `f`, where their axes are not parallel to rounding.
+    fn of(
+        cylinders: [&'a Cylinder; 2],
+        f: [Face<'_>; 2],
+        bodies: [&Brep; 2],
+        common: bool,
+    ) -> Option<Self> {
         let [ca, cb] = cylinders;
         let [za, zb] = cylinders.map(|c| c.frame().z().as_vec());
-        if za.cross(zb).length() > NEARLY_ALONG {
+        let slight = za.cross(zb).length() <= NEARLY_ALONG;
+        // Steeper walls are near each other along a line only by the axes' common normal, where both
+        // are as far from their own axis; the axes stand no farther apart there than each radius.
+        if !(slight || common && by_the_normal(ca, cb)) {
             return None;
         }
         let at = farthest(cylinders, f, bodies);
-        (lean(ca, cb, at) > rounding(ca, cb, at)).then_some(Self { cylinders, at })
+        (lean(ca, cb, at) > rounding(ca, cb, at)).then_some(Self {
+            cylinders,
+            slight,
+            common,
+            at,
+        })
     }
 
     /// The faces of both walls, and the seams of either that come within the reach of the other
@@ -1449,7 +1475,7 @@ impl<'a> Leaning<'a> {
     /// outside the other: two walls that graze from outside may share a lens under the resolution,
     /// which is a touch, and no crescent.
     ///
-    /// Such a seam meets the other wall where its line crosses it ([`crossings`]): once, or twice
+    /// Such a seam meets the other wall where its line crosses it ([`Dip`]): once, or twice
     /// where it dips along a branch of the section between the two. One that crosses nowhere is on one
     /// side all along, and is read as before.
     ///
@@ -1465,6 +1491,13 @@ impl<'a> Leaning<'a> {
     ///
     /// `None` too where a seam of either is within the reach of a node of the section, along the axes'
     /// common normal: the seam and the node are one place.
+    ///
+    /// Where the axes pass each other and the line is by their common normal, within the reach of the
+    /// other wall and no branch of the section near it, it lies between the two branches or outside
+    /// both, at any lean (PF9121): it crosses the wall at each, or nowhere and is apart from it all
+    /// along. So such a seam is asked by the normal too, and of steeper walls no other is. `None` for a
+    /// wall cut already by the normal (rods joined in turn): three walls run within the reach of each
+    /// other where its seam ends, and a crossing read for the seam alone contradicts the cut's edges.
     fn seams(
         &self,
         ops: Operands<'a>,
@@ -1492,7 +1525,7 @@ impl<'a> Leaning<'a> {
             worst(ops.a, fa.iter().copied()),
             worst(ops.b, fb.iter().copied()),
         );
-        if over[1] - over[0] <= reach || reach > widest {
+        if reach > widest || self.slight && over[1] - over[0] <= reach {
             return Ok(None);
         }
         // At a height of `a`'s axis `b`'s section is no wider than its radius over the cosine, and
@@ -1503,14 +1536,15 @@ impl<'a> Leaning<'a> {
         let out = |p: Point3, across: &Cylinder| {
             off(across, across.frame().origin(), p) - (r - q / cos).abs().max((r / cos - q).abs())
         };
-        if over
-            .iter()
-            .any(|&h| off(cb, cb.frame().origin(), o + z * h) >= r.min(q))
+        if self.slight
+            && (over.iter()).any(|&h| off(cb, cb.frame().origin(), o + z * h) >= r.min(q))
         {
             return Ok(None);
         }
         let ends = over.map(|h| out(o + z * h, cb));
-        if ends.iter().any(|x| x.abs() <= reach + slack) || ends.iter().all(|&x| x < 0.0) {
+        if self.slight
+            && (ends.iter().any(|x| x.abs() <= reach + slack) || ends.iter().all(|&x| x < 0.0))
+        {
             return Ok(None);
         }
         // The ends' planes part by the axes' angle times the radius at the rims. A hair more than
@@ -1518,14 +1552,19 @@ impl<'a> Leaning<'a> {
         // rim (a sixteenth of a half turn off one, at most): a rim is then read as lying in the
         // other's end, 1.004e-5 off it. No more is read in that band than before.
         let part = z.cross(zc).length() * r.max(q);
-        if part > reach && part * fmath::cos(core::f64::consts::PI / 16.0) <= reach {
+        if self.slight && part > reach && part * fmath::cos(core::f64::consts::PI / 16.0) <= reach {
             return Ok(None);
         }
         // Equal walls' section crosses itself at a node, along the axes' common normal. A seam
-        // within the reach of it goes through it: one place, read as before (PF8411).
+        // within the reach of it goes through it: one place, read as before (PF8411). Of steeper walls a
+        // seam between the branches alone is read, so any within the reach of one there leaves the pair.
         let angle = z.cross(zc).length();
         let common = z.cross(zc) / angle;
-        let near_node = reach + slack;
+        let near_node = if self.slight {
+            reach + slack
+        } else {
+            4.0 * reach + (r.max(q) * slack / angle).sqrt()
+        };
         let mut rims = Vec::new();
         let mut found = Vec::new();
         for (side, own, wall, other) in [(Side::A, &fa, ca, cb), (Side::B, &fb, cb, ca)] {
@@ -1543,7 +1582,7 @@ impl<'a> Leaning<'a> {
                     EdgeShape::Curve {
                         curve: Curve::Circle(c),
                         ..
-                    } if out(c.frame().origin(), other) > reach + slack => {
+                    } if self.slight && out(c.frame().origin(), other) > reach + slack => {
                         rims.push((side, ed.id()));
                         continue;
                     }
@@ -1552,13 +1591,20 @@ impl<'a> Leaning<'a> {
                 if !smooth(ops.of(side), ed, &ids, &[]) {
                     continue;
                 }
-                let from = normal(wall, line.origin()).cross(common).length();
-                if from * wall.radius().mm() <= near_node {
+                // the line at the ends of the shared heights, or its own where the walls share none
+                let ends = if self.slight {
+                    let along = line.direction().dot(z);
+                    over.map(|h| (h - (line.origin() - o).dot(z)) / along)
+                } else {
+                    [interval.min(), interval.max()]
+                };
+                // The line may start far off: its points, and the parameters stored on it, are then
+                // coarser than the frames. That leaves a seam unread and lets none in: what is read is
+                // asked with `slack` alone, and the pair is left where `haze` could change an answer.
+                let haze = grain(line, [ends[0], ends[1], interval.min(), interval.max()]);
+                if 2.0 * haze > reach {
                     return Ok(None);
                 }
-                // the line at the ends of the shared heights
-                let along = line.direction().dot(z);
-                let ends = over.map(|h| (h - (line.origin() - o).dot(z)) / along);
                 let height = |t: f64| {
                     off(other, other.frame().origin(), line.point(t)) - other.radius().mm()
                 };
@@ -1568,16 +1614,78 @@ impl<'a> Leaning<'a> {
                     normal(wall, p).cross(normal(other, p)).length()
                 };
                 let part = reach * ((r.recip() - q.recip()).abs() + reach / (r * q));
-                let clear = |t: f64| height(t).abs() > reach * (turn(t) + part).min(1.0) + slack;
+                let bar = |t: f64| reach * (turn(t) + part).min(1.0) + slack;
+                let clear = |t: f64| height(t).abs() > bar(t);
+                let doubtful = |t: f64, by: f64| (height(t).abs() - bar(t)).abs() <= by;
+                // PF9121: by the axes' common normal and within the reach of the other wall, with no place
+                // of the wall within four reaches of the line on the other: no branch is near it.
+                let between = |t: f64, slack: f64| {
+                    let steep = turn(t) + 4.0 * reach * (r.recip() + q.recip());
+                    height(t).abs() > 4.0 * reach * steep.min(1.0) + slack
+                };
                 let (lo, hi) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
-                let foot = nearest(line, other).filter(|&t| lo < t && t < hi);
-                let near = |t: f64| height(t).abs() <= reach + slack;
-                if !ends.into_iter().chain(foot).any(near) {
+                let closest = nearest(line, other);
+                let foot = closest.filter(|&t| lo < t && t < hi);
+                let near = |t: f64, haze: f64| height(t).abs() <= reach + slack - haze;
+                // read by the line's closest point, and only where rounding leaves no doubt of it
+                let by = closest.map_or(0.5 * (lo + hi), |t| t.clamp(lo, hi));
+                let dip = Dip::at(line, wall, other, by);
+                let sure = |foot: Option<f64>, haze: f64| {
+                    foot.filter(|&t| self.common && near(t, haze) && between(t, slack + haze))
+                        .and_then(|_| dip.resolved(slack + haze, reach))
+                };
+                let parted = sure(foot, 0.0);
+                if parted.is_some() && sure(foot, haze).is_none() {
+                    return Ok(None);
+                }
+                let from = normal(wall, line.origin()).cross(common).length();
+                let by_node = from * wall.radius().mm() <= near_node + haze;
+                // The closest point by an end within its own move: whether it is between the ends is not
+                // told, and must not decide how the seam is read.
+                let speed = line.direction().length();
+                let at_an_end = closest.filter(|t| {
+                    let off = haze / angle + 2.0 * haze;
+                    [lo, hi].iter().any(|end| (t - end).abs() * speed <= off)
+                });
+                let decides = |met: Met| !self.slight || by_node || matches!(met, Met::Nowhere);
+                if sure(at_an_end, 0.0).is_some_and(decides) {
+                    return Ok(None);
+                }
+                if parted.is_none() && by_node {
+                    return Ok(None);
+                }
+                if !(parted.is_some() || self.slight) {
                     continue;
                 }
-                let Some(roots) = crossings(line, wall, other) else {
+                let comes_near = |haze: f64| ends.into_iter().chain(foot).any(|t| near(t, haze));
+                if !comes_near(0.0) {
+                    continue;
+                }
+                if !comes_near(haze) {
+                    return Ok(None);
+                }
+                let met = match parted {
+                    Some(Met::At(roots)) => Some(roots),
+                    Some(Met::Nowhere) => {
+                        if ends.into_iter().any(|t| doubtful(t, haze)) {
+                            return Ok(None);
+                        }
+                        if ends.into_iter().all(clear) {
+                            found.push((side, ed.id(), ed.ends().to_vec(), Vec::new()));
+                        }
+                        continue;
+                    }
+                    None => dip.roots(),
+                };
+                let Some(roots) = met else {
                     continue;
                 };
+                let Some(moved) = dip.strays(haze).filter(|m| 2.0 * m <= reach) else {
+                    return Ok(None);
+                };
+                // The least by which a crossing and an end are surely two places, in their order: the
+                // crossing may be `moved` off, and the end the line's rounding.
+                let told = moved + haze;
                 // An end that is not apart is the crossing the section runs to from there, where the
                 // line stays by the section on the way (read at quarters of it): the first of the two
                 // where it stays by it to both, and neither where it stays by it to neither.
@@ -1586,6 +1694,31 @@ impl<'a> Leaning<'a> {
                         .iter()
                         .all(|x| !clear(end + (root - end) * x))
                 };
+                // every place asked below, a crossing's own move along the lean counted
+                let quarters = |end: f64| {
+                    roots
+                        .into_iter()
+                        .flat_map(move |t| [0.25, 0.5, 0.75].map(|x| end + (t - end) * x))
+                };
+                let asked = [interval.min(), interval.max(), lo, hi].into_iter().chain(
+                    [lo, hi]
+                        .into_iter()
+                        .filter(|&t| !clear(t))
+                        .flat_map(quarters),
+                );
+                if asked.into_iter().any(|t| doubtful(t, haze + angle * moved)) {
+                    return Ok(None);
+                }
+                // the section by the line all the way to both: the nearer is the end, where it is surely
+                // the nearer
+                let nearer = |end: f64| (roots[1] - end).abs() - (roots[0] - end).abs();
+                if [lo, hi].into_iter().any(|end| {
+                    !clear(end)
+                        && roots.into_iter().all(|t| runs(end, t))
+                        && nearer(end).abs() * speed <= 2.0 * told
+                }) {
+                    return Ok(None);
+                }
                 let at_end = [lo, hi].map(|end| {
                     if clear(end) {
                         return None;
@@ -1593,14 +1726,22 @@ impl<'a> Leaning<'a> {
                     match roots.map(|t| runs(end, t)) {
                         [true, false] => Some(0),
                         [false, true] => Some(1),
-                        [true, true] => {
-                            Some(usize::from((roots[1] - end).abs() < (roots[0] - end).abs()))
-                        }
+                        [true, true] => Some(usize::from(nearer(end) < 0.0)),
                         [false, false] => None,
                     }
                 });
                 if matches!(at_end, [Some(x), Some(y)] if x == y) {
                     continue;
+                }
+                let stops = [lo, hi, interval.min(), interval.max()];
+                let on_a_stop = |t: f64| stops.iter().any(|s| (t - s).abs() * speed <= told);
+                let kept = |i: usize| !at_end.contains(&Some(i));
+                if roots
+                    .into_iter()
+                    .enumerate()
+                    .any(|(i, t)| kept(i) && on_a_stop(t))
+                {
+                    return Ok(None);
                 }
                 let at: Vec<f64> = roots
                     .into_iter()
@@ -1626,37 +1767,146 @@ impl<'a> Leaning<'a> {
     }
 }
 
-/// The two parameters, in order, at which the line `l` along the wall `own` crosses the cylinder
-/// `other`, whose axis leans a little to `own`'s; `None` where it does not cross it twice.
+/// A line along a wall against a cylinder whose axis leans to that wall's: the square of its distance
+/// from the cylinder's axis less the radius's, `a h^2 + 2 b h + c` at `h` along the wall's axis from
+/// the parameter `by` of the line.
 ///
-/// `l` is read as the line of `own` beside it, `own`'s radius out from its axis: the squares of the
-/// two radii cancel then, and only the axes' and the radii's differences are left, small numbers known to
-/// their own last digits. By `l`'s points themselves a rounding of the radius moves a crossing by a
-/// node by up to 1e-4 along the seam, off the walls' section.
-fn crossings(l: &Line, own: &Cylinder, other: &Cylinder) -> Option<[f64; 2]> {
-    let (o, z, r) = (
-        own.frame().origin(),
-        own.frame().z().as_vec(),
-        own.radius().mm(),
-    );
-    let (oc, zc, q) = (
-        other.frame().origin(),
-        other.frame().z().as_vec(),
-        other.radius().mm(),
-    );
-    let flat = |v: Vec3| v - zc * (v.dot(zc) / zc.dot(zc));
-    let n = normal(own, l.origin());
-    let up = if z.dot(zc) < 0.0 { -zc } else { zc };
-    // `|flat(o + z h + n r - oc)|^2 = q^2` in the height `h`, `n` being square to `z`
-    let (u, v, k) = (flat(z), flat(o - oc), r * n.dot(up - z));
-    let a = u.dot(u);
-    let b = u.dot(v) + r * u.dot(n);
-    let c = v.dot(v) + 2.0 * r * v.dot(n) + (r - q) * (r + q) - k * k;
-    let root = (b * b - a * c).sqrt();
-    let m = -(b + root.copysign(b));
-    let (h0, along) = ((l.origin() - o).dot(z), l.direction().dot(z));
-    let [x, y] = [m / a, c / m].map(|h| (h - h0) / along);
-    (x.is_finite() && y.is_finite() && x != y).then_some([x.min(y), x.max(y)])
+/// The line is read as the line of its wall beside it, the wall's radius out from its axis: the squares
+/// of the two radii cancel then, and only the axes' and the radii's differences are left, small numbers
+/// known to their own last digits. By the line's points themselves a rounding of the radius moves a
+/// crossing by a node by up to 1e-4 along the seam, off the walls' section. The heights are from `by`,
+/// not from the wall's origin: that may stand far down the axis, and the terms in its square would
+/// swallow the difference of the radii.
+struct Dip {
+    a: f64,
+    b: f64,
+    c: f64,
+    by: f64,
+    /// The line's direction along the wall's axis.
+    along: f64,
+    /// The sine of the axes' angle, and the cylinder's radius.
+    sine: f64,
+    q: f64,
+    /// The wall's radius, and how far its axis stands from the cylinder's at `by`.
+    r: f64,
+    apart: f64,
+}
+
+/// Where a line surely crosses a cylinder ([`Dip::resolved`]).
+enum Met {
+    Nowhere,
+    At([f64; 2]),
+}
+
+impl Dip {
+    fn at(l: &Line, own: &Cylinder, other: &Cylinder, by: f64) -> Self {
+        let (o, z, r) = (
+            own.frame().origin(),
+            own.frame().z().as_vec(),
+            own.radius().mm(),
+        );
+        let (oc, zc, q) = (
+            other.frame().origin(),
+            other.frame().z().as_vec(),
+            other.radius().mm(),
+        );
+        let flat = |v: Vec3| v - zc * (v.dot(zc) / zc.dot(zc));
+        let p = l.point(by);
+        let o = o + z * (p - o).dot(z);
+        let n = normal(own, p);
+        let up = if z.dot(zc) < 0.0 { -zc } else { zc };
+        // `|flat(o + z h + n r - oc)|^2 - q^2` in the height `h`, `n` being square to `z`
+        let (u, v, k) = (flat(z), flat(o - oc), r * n.dot(up - z));
+        Self {
+            a: u.dot(u),
+            b: u.dot(v) + r * u.dot(n),
+            c: v.dot(v) + 2.0 * r * v.dot(n) + (r - q) * (r + q) - k * k,
+            by,
+            along: l.direction().dot(z),
+            sine: z.cross(zc).length(),
+            q,
+            r,
+            apart: v.length(),
+        }
+    }
+
+    /// The two parameters of the line, in order, at which it crosses the cylinder; `None` where it
+    /// does not cross it twice.
+    fn roots(&self) -> Option<[f64; 2]> {
+        let Self { a, b, c, .. } = *self;
+        let root = (b * b - a * c).sqrt();
+        let m = -(b + root.copysign(b));
+        let [x, y] = [m / a, c / m].map(|h| self.by + h / self.along);
+        (x.is_finite() && y.is_finite() && x != y).then_some([x.min(y), x.max(y)])
+    }
+
+    /// How far a crossing moves where the line's own points and parameters are off by `haze` and the
+    /// walls stay ([`grain`]); `None` where the line may then not cross. The line is read on its wall:
+    /// `haze` turns it round the axis by `haze / r`, and slides the places told on it.
+    fn strays(&self, haze: f64) -> Option<f64> {
+        let Self {
+            a,
+            b,
+            c,
+            sine,
+            r,
+            apart,
+            ..
+        } = *self;
+        let (foot, off) = (b.abs() / a, haze / sine);
+        let w = foot * foot - c / a;
+        let e = off * (2.0 * foot + off) + 2.0 * haze * (apart / a + r);
+        (w > e).then(|| off + e / (w.sqrt() + (w - e).sqrt()) + haze)
+    }
+
+    /// [`Self::roots`] where rounding moves neither by more than half of `reach` (two readings of one
+    /// crossing are then one place), or [`Met::Nowhere`] where the line's closest point is outside the
+    /// cylinder by more than it can. `None` where neither is sure.
+    ///
+    /// `slack` is how far the frames' rounding and the line's own ([`grain`]) move a point of the line,
+    /// across the cylinder and along itself.
+    fn resolved(&self, slack: f64, reach: f64) -> Option<Met> {
+        let Self {
+            a, b, c, sine, q, ..
+        } = *self;
+        // relative, of the direction square to the cylinder's axis; `a` moves by twice as much
+        let turn = 8.0 * f64::EPSILON / sine;
+        // of the closest point, and of the form there
+        let off = (slack + turn * q) / sine;
+        let least = c - b * b / a;
+        let doubt = slack * (2.0 * q + slack) + off * (2.0 * b.abs() + a * off);
+        if least > doubt {
+            return Some(Met::Nowhere);
+        }
+        // The crossings stand `sqrt(w)` off the closest point. `w` less its doubt `e` has the root nearer
+        // to it, which moves by `e / (sqrt(w) + sqrt(w - e))`: more than one the other way.
+        let w = -least / a;
+        let e = (doubt + 2.0 * turn * least.abs()) / (a * (1.0 - 2.0 * turn));
+        if !(2.0 * turn < 1.0 && w > e) {
+            return None;
+        }
+        // the closest point's place, the half between the two, and the stored parameter's own
+        let moved = off + e / (w.sqrt() + (w - e).sqrt()) + slack;
+        if 2.0 * moved <= reach {
+            return self.roots().map(Met::At);
+        }
+        None
+    }
+}
+
+/// How far rounding moves a point of the line `l` worked out at one of the parameters `ts` or between
+/// them, and a point meant there by a parameter's being stored: an ulp of the largest parameter is a
+/// length on the line, however near the point itself is.
+fn grain(l: &Line, ts: [f64; 4]) -> f64 {
+    let far = ts.into_iter().fold(0.0, |m: f64, t| m.max(t.abs()));
+    gamma(8) * (size_of(&[l.origin()]) + l.direction().length() * far)
+}
+
+/// Whether the axes of `x` and `y`, not parallel, pass each other nearer than either radius.
+fn by_the_normal(x: &Cylinder, y: &Cylinder) -> bool {
+    let n = x.frame().z().as_vec().cross(y.frame().z().as_vec());
+    let apart = (y.frame().origin() - x.frame().origin()).dot(n).abs() / n.length();
+    apart < x.radius().mm().min(y.radius().mm())
 }
 
 /// The parameter at which the line `l` is nearest the axis of `c`; `None` along it.

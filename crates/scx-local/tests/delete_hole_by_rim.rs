@@ -7,7 +7,8 @@
 //! drops the hole's loop. The healed body is the cut ball,
 //! (4/3) pi 1200^3 - pi 480^2 (3 1200 - 480) / 3. A hole whose wall reaches past the ball is
 //! not cleared that way. Two holes r 10 whose boxes overlap but whose walls keep 1.21 apart
-//! are cleared by the first hole's tube: one deleted leaves the block less the other.
+//! are cleared by the first hole's tube: one deleted leaves the block less the other. A hole near a
+//! wall is deleted however the wall leans to the axes (row PF9445).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use crate::common;
@@ -21,6 +22,7 @@ use scx_check::Class;
 use scx_local::delete_faces;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -128,4 +130,57 @@ fn a_hole_beside_another_deletes_to_the_block_less_the_other() {
     let v = vol(&out);
     assert!(rel(v, want) <= 1e-9, "{v} != {want}");
     assert_eq!(class(&out), Class::Solid);
+}
+
+/// Row `PF9445`: a blind hole near a wall that leans to the axes, a bar's round one or a flat, is
+/// deleted at every angle, with a flat floor and with a step above it. Its faces' boxes along the axes
+/// cross the wall, the hole keeps clear of it.
+#[test]
+fn a_hole_near_a_wall_is_deleted_at_every_angle() {
+    let cylinder =
+        |o, r, h| with_cx(|cx| scx_make::cylinder(&up(o), mm(r), mm(h), cx).unwrap().body);
+    let cut = |a: &Brep, b: &Brep| {
+        with_cx(|cx| boolean(a, b, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    let bar = cylinder([0.0; 3], 12.0, 24.0);
+    for turn in [0.0, 0.3, 0.8, 1.6, 2.4] {
+        let (s, c) = (fmath::sin(turn), fmath::cos(turn));
+        // a slab standing on its long side, its wall 12 from the origin that way
+        let frame = Frame::new(
+            Point3::new(12.0 * c + 20.0 * s, 12.0 * s - 20.0 * c, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(-s, c, 0.0),
+        )
+        .unwrap();
+        let slab = with_cx(|cx| {
+            let size = [40.0, 30.0, 24.0].map(mm);
+            scx_make::block(&frame, size, cx).unwrap().body
+        });
+        for (what, part) in [("bar", &bar), ("slab", &slab)] {
+            let whole = vol(part);
+            for step in [false, true] {
+                // to 0.05 short of the wall
+                let at = |z: f64| [10.75 * c, 10.75 * s, z];
+                let mut b = cut(part, &cylinder(at(21.0), 1.2, 6.0));
+                if step {
+                    b = cut(&b, &cylinder(at(18.0), 0.7, 6.0));
+                }
+                let holes: Vec<FaceId> = (b.faces())
+                    .filter(|f| {
+                        f.bounding_box()
+                            .is_some_and(|b| b.max().x - b.min().x < 3.0 && b.min().z > 17.0)
+                    })
+                    .map(scx_brep::Face::id)
+                    .collect();
+                assert_eq!(holes.len(), if step { 4 } else { 2 });
+                let out = with_cx(|cx| delete_faces(&b, &holes, cx))
+                    .unwrap_or_else(|e| panic!("{what} at {turn}, step {step}: {e}"))
+                    .body;
+                assert!(rel(vol(&out), whole) <= 1e-12, "{what} at {turn}");
+                assert_eq!(out.faces().count(), part.faces().count());
+            }
+        }
+    }
 }

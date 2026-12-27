@@ -563,11 +563,29 @@ fn off_near_end(
             let (near, far) = if first { (a, b) } else { (b, a) };
             Ok(near < far && near > tol)
         }
-        Ok(Inversion::Inside(_)) => Ok(false),
+        // a spline goes no further than its end: a foot there is of a point past it
+        Ok(Inversion::Inside(f)) => {
+            let end = if first {
+                interval.min()
+            } else {
+                interval.max()
+            };
+            Ok(matches!(curve, Curve::Nurbs(_)) && f.at == end && f.distance > tol)
+        }
         Err(CurveError::Exhausted(x)) => Err(Missed::Exhausted(x)),
         Err(CurveError::Stopped) => Err(Missed::Stopped),
         Err(_) => Err(Missed::Unread),
     }
+}
+
+/// Whether side edge `x` of a round's support runs straight on from the round's edge `e` past its end
+/// `v` (row `PF9719`, [`crate::chain::runs_on`]). As the size grows from nothing the rail's crossing
+/// with `x`'s curve then moves from `v` out along `x`, as [`crate::own_turn`] shows in closed form
+/// for a rail on a circle. Where `x` bends toward the rail's side the rail also meets that curve
+/// carried on back past `v`, inside the support. `false` where a direction is not read, and for an edge
+/// that leaves at an angle, whose ends keep the first crossing.
+fn straight_on(body: &Brep, (e, x, v): (EdgeId, EdgeId, VertexId)) -> bool {
+    matches!(crate::chain::runs_on(body, e, x, v), Ok(true))
 }
 
 /// The first parameter of `[a, b]` where support `s`'s rail, standing at `stands(t)`, crosses the
@@ -1163,10 +1181,18 @@ fn crossing_owing(
     // straight edge's line twice, once either side of the vertex: a circle about the round's
     // axis meets the line tangent to the round as far off on both. The end is on the edge. On
     // the line past the vertex there is no end face, and a face cut there folds over itself.
+    // PF9719: so can any rail and any edge that runs straight on from the round's ([`straight_on`]). The
+    // scan starts as far inside the vertex as the trace ran past it, so the size alone said
+    // whether it met the crossing behind the vertex first. That one is never the end: the
+    // support goes on there, and the end is on the edge or not found.
     // perf: one more scan, only where such a rail's first crossing is off the edge.
-    let t = if end.past
-        && !touches
-        && curve.as_line().is_some()
+    let ahead = run
+        .along(body)
+        .ok()
+        .and_then(|link| link.at_vertex(body, v))
+        .is_some_and(|e| straight_on(body, (e, ek.id(), v)));
+    let t = if !touches
+        && (ahead || end.past && curve.as_line().is_some())
         && off_near_end(
             stands(t),
             curve,
@@ -1174,16 +1200,20 @@ fn crossing_owing(
             tol,
             budget,
             stop,
-        )?
-        && let Some(own) = crossing_on_edge(
+        )? {
+        let own = crossing_on_edge(
             (s, stands),
             (curve, line, interval),
             [start, reached],
             tol,
             budget,
             stop,
-        )? {
-        own
+        )?;
+        match own {
+            Some(own) => own,
+            None if ahead => return Err(Missed::NoCrossing),
+            None => t,
+        }
     } else {
         t
     };
@@ -2733,9 +2763,11 @@ pub(crate) fn run_on(
             if !(out != 0.0 && (end == 1) == (out > 0.0)) {
                 continue;
             }
-            // and not across it inside the vertex either, where `crossing`'s scan starts
+            // and not across it inside the vertex either, where `crossing`'s scan starts, unless the
+            // end is owed ahead (row PF9719)
             match side(s, curve, t_v - out, budget, stop)? {
                 Some(gb) if gb != 0.0 && (gb > 0.0) == (gv > 0.0) => {}
+                Some(_) if straight_on(body, (own, next, v)) => {}
                 _ => continue,
             }
             let limit = t_v + out.signum() * reach;

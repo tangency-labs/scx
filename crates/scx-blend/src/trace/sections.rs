@@ -31,11 +31,10 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, FeetNear, Size as DefSize, Station, Support};
+use scx_surface::blend::{Blend, FeetNear, Station, Support};
 
 use super::neighbour::{led_across, side_across, smooth_neighbours, smooth_seams};
 use super::{AfterExit, Run, TraceEnd, Tracer, placeholder};
@@ -627,11 +626,11 @@ impl Rolling<'_> {
             // the side kept over the faces it was led over, as the runs' own pieces do
             // (also where the run kept constant offsets between straight sections, which end
             // at the seam: [`super::neighbour::Start::held`])
-            let size = self.run.held_at().map_or_else(
-                || self.blend.size().clone(),
-                |h| DefSize::Chords(h.distances.map(Length::from_mm)),
-            );
-            let moved = if matches!(size, DefSize::Chords(_)) {
+            let size = self
+                .run
+                .held_at()
+                .map_or_else(|| self.blend.size().clone(), |h| h.law.size());
+            let moved = if size.from_edge() {
                 led_across(
                     self.body,
                     &edge,

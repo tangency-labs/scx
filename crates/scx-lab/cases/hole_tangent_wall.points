@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point plate_only
   note The plate, back wall and hole, no blend: the rim touches the wall's foot.
@@ -11,7 +11,7 @@ point plate_only
   param s 2.0
   param side_gap 0.0
   param walls back
-  pin {"area":4957.07963267949,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":15607.300918301275}
+  pin {"area":4957.07963267949,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":15607.300918301276}
   expect match
 
 point plate_only_nurbs
@@ -345,7 +345,7 @@ point clear_chamfer_0_5
   param s 0.5
   param side_gap 0.0
   param walls back
-  pin {"area":4948.203443405527,"edges":23,"faces":11,"outcome":"valid","rank":4,"vertices":15,"volume":15603.243027790388}
+  pin {"area":4948.203443405527,"edges":23,"faces":11,"outcome":"valid","rank":4,"vertices":15,"volume":15603.24302779039}
   expect match
 
 point clear_chamfer_0_5_nurbs

@@ -22,6 +22,8 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
+use crate::section::Setting;
+
 /// What the faces are coloured or drawn by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DisplayMode {
@@ -133,17 +135,19 @@ impl DisplayMode {
 
 /// What the viewer shows, shared by both views and carried in the page's address
 /// (`view=kmax&normals=1`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct View {
     /// The faces' colouring or drawing.
     pub mode: DisplayMode,
     /// Whether each mesh vertex's normal is drawn as a short stroke.
     pub normals: bool,
+    /// The plane the body is cut open by (PF10127).
+    pub section: Setting,
 }
 
 impl View {
-    /// The address fragment's pairs for this view (`&view=..` and `&normals=1`, nothing for
-    /// the default), to append to a fragment.
+    /// The address fragment's pairs for this view (`&view=..`, `&normals=1` and the section's
+    /// [`Setting::fragment`], nothing for the default), to append to a fragment.
     #[must_use]
     pub fn fragment(self) -> String {
         let mut s = String::new();
@@ -154,6 +158,7 @@ impl View {
         if self.normals {
             s.push_str("&normals=1");
         }
+        s.push_str(&self.section.fragment());
         s
     }
 
@@ -165,7 +170,8 @@ impl View {
             match pair.split_once('=') {
                 Some(("view", m)) => v.mode = DisplayMode::named(m).unwrap_or_default(),
                 Some(("normals", n)) => v.normals = n == "1",
-                _ => {}
+                Some((k, x)) => v.section.read(k, x),
+                None => {}
             }
         }
         v
@@ -174,7 +180,7 @@ impl View {
     /// Whether `key` is one of this view's keys in an address (not a case parameter).
     #[must_use]
     pub fn is_key(key: &str) -> bool {
-        matches!(key, "view" | "normals")
+        matches!(key, "view" | "normals") || Setting::is_key(key)
     }
 }
 
@@ -677,7 +683,11 @@ mod tests {
     fn the_view_round_trips_in_the_address() {
         for mode in DisplayMode::ALL {
             for normals in [false, true] {
-                let v = View { mode, normals };
+                let v = View {
+                    mode,
+                    normals,
+                    ..View::default()
+                };
                 let f = format!("#case=c&a=1&mode=sample{}", v.fragment());
                 assert_eq!(View::of_fragment(&f), v, "{f}");
             }

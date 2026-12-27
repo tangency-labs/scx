@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-// Acid test 7, stage 6 (PF7688). The shape is from the CAD acid tests of
+// Acid test 7, stages 1 to 6 (PF7688); the point `final` is the whole test. The shape is from the CAD acid tests of
 // github.com/theironchef/cad-acid-tests (Apache-2.0), made here again from its plain dimensions.
 //
 // The shape: a cone frustum, radius 100 at z 0 to 40 at z 200.

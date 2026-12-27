@@ -4,6 +4,8 @@
 //! (t = 0 and t = 4).
 
 use super::*;
+use scx_brep::op::PlainCx;
+use scx_num::error::ErrorKind;
 use scx_nurbs::KnotVector;
 
 const TOL: f64 = 1e-9;
@@ -438,4 +440,103 @@ fn ends_apart_by_less_than_a_double_are_not_one_crossing() {
             w.reverse();
         }
     }
+}
+
+/// Two arches in a row, or one over the other as a loop's halves: traced pieces of degree 2,
+/// whose feet are searched for (a straight piece's are not).
+fn arches(ctrl: [[[f64; 3]; 3]; 2]) -> Vec<IntersectionCurve> {
+    ctrl.map(|pts| {
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let c = Curve::Nurbs(Arc::new(NurbsCurve::new(kv, pts.to_vec(), None).unwrap()));
+        let span = Extent1d::new(0.0, 1.0).unwrap();
+        IntersectionCurve::new(c, span, analytic::Contact::Transversal)
+    })
+    .into()
+}
+
+/// `ask` on a plan of a block allowed `limit`, with the work it used.
+fn asked<T>(
+    limit: u64,
+    stop: &Stop,
+    ask: impl FnOnce(&mut Work<'_, '_>) -> Result<T, LocalError>,
+) -> (Result<T, LocalError>, u64) {
+    let doc = scx_brep::Document::default();
+    let side = Length::from_mm(10.0);
+    let body = scx_make::block(&Frame::WORLD, [side; 3], &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let face = body.faces().next().unwrap().id();
+    let mut budget = Budget::new(limit);
+    let mut work = reach_extent_tests::beside_open(&body, BTreeMap::new(), face, &mut budget, stop);
+    let got = ask(&mut work);
+    (got, budget.used())
+}
+
+/// Row PF9763: two pieces, each read at both ends, and the curve joined from them read again.
+/// A budget that runs out anywhere in it is the answer, also where both pieces were read and
+/// only the joined curve was not; so is a stop. Neither says that no run holds the ends.
+#[test]
+fn a_run_across_a_joint_that_was_not_read_out_is_no_miss() {
+    let pieces = arches([
+        [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]],
+        [[2.0, 0.0, 0.0], [3.0, -1.0, 0.0], [4.0, 0.0, 0.0]],
+    ]);
+    let ends = [pieces[0].curve.point(0.3), pieces[1].curve.point(0.6)];
+    let go = Stop::new();
+    let run = |limit, stop: &Stop| asked(limit, stop, |w| w.across_joint(&pieces, ends));
+    let (found, all) = run(u64::MAX, &go);
+    assert!(found.unwrap().is_some());
+    let (_, read) = asked(u64::MAX, &go, |w| {
+        for pc in &pieces {
+            for p in ends {
+                w.feet.nearest(&pc.curve, p, w.budget, w.stop)?;
+            }
+        }
+        Ok(())
+    });
+    assert!(0 < read && read < all, "{read} of {all}");
+    for limit in [0, read / 2, read, (read + all) / 2, all - 1] {
+        let e = run(limit, &go).0.unwrap_err();
+        assert_eq!(
+            e.kind(),
+            ErrorKind::Exhausted,
+            "{limit} of {read}, {all}: {e:?}"
+        );
+    }
+    assert!(run(all, &go).0.unwrap().is_some());
+    let stopped = Stop::new();
+    stopped.set();
+    let e = run(u64::MAX, &stopped).0.unwrap_err();
+    assert!(matches!(e, LocalError::Stopped), "{e:?}");
+}
+
+/// Row PF9763: a loop cut in two, both ends of the edge on its upper half and the old edge's
+/// middle by its lower one. The lower arc is the edge's; where the budget runs out, or the
+/// caller stops, before that is read, the upper half is not taken for want of an answer.
+#[test]
+fn the_other_arc_not_read_out_does_not_leave_the_first() {
+    let pieces = arches([
+        [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]],
+        [[2.0, 0.0, 0.0], [1.0, -1.0, 0.0], [0.0, 0.0, 0.0]],
+    ]);
+    let upper = &pieces[0].curve;
+    let ends = [upper.point(0.2), upper.point(0.8)];
+    let mid = pieces[1].curve.point(0.5);
+    let go = Stop::new();
+    let run = |limit, stop: &Stop| {
+        asked(limit, stop, |w| {
+            w.other_arc_nearer(&pieces, upper, ends, mid)
+        })
+    };
+    let (found, all) = run(u64::MAX, &go);
+    assert!(found.unwrap().is_some());
+    for k in 0..16 {
+        let limit = all * k / 16;
+        let e = run(limit, &go).0.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {all}: {e:?}");
+    }
+    let stopped = Stop::new();
+    stopped.set();
+    let e = run(u64::MAX, &stopped).0.unwrap_err();
+    assert!(matches!(e, LocalError::Stopped), "{e:?}");
 }

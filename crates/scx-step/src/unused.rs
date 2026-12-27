@@ -29,7 +29,9 @@
 //! used where the PMI read takes a part's dimensioning standard from it, or where it
 //! is a part's file, or the managed document that gave it, in
 //! [`Part::external_files`](crate::Part). A number format or a type qualifier is used where it
-//! qualifies a value of a dimension; that of a tolerance's value is not read. A laminate table
+//! qualifies a value of a dimension; that of a tolerance's value is not read. A shape aspect on a
+//! component of an assembly is used, with the way it gives, where a dimension that is read ends on
+//! it. A laminate table
 //! that is read, its layers, and what they
 //! are given by are used ([`composite::read`](crate::composite::read()) takes it or says so); a
 //! table only listed there is not.
@@ -45,9 +47,10 @@
 //! reader goes by the associations, and lists itself what it leaves out of those. An identifier
 //! given to documents alone is not reported ([`IDENTIFIERS`]): it goes with them.
 //!
-//! What is not told: a property without a `GENERAL_PROPERTY` (its values may be read as
-//! validation or material, by name), a point a shape representation lists (a centroid for
-//! validation is given so), a placement among construction geometry (every such list has its
+//! What is not told: a property without a `GENERAL_PROPERTY` that [`crate::attributes`] takes for
+//! none (it has no name or no value, or its name is another reader's; one that is on nothing an
+//! attribute is on is in what that reader left out), a point a shape representation lists (a
+//! centroid for validation is given so), a placement among construction geometry (every such list has its
 //! origin's), a plain `PRODUCT_DEFINITION_RELATIONSHIP` (a usage of several types names it too),
 //! and the links whose two ends are told or read by themselves.
 pub(crate) mod editions;
@@ -62,7 +65,9 @@ use scx_p21::{Exchange, Instance, Param, Record};
 
 use crate::attributes;
 use crate::external;
-use crate::pmi::{NOTE_PROPERTY, dimension_qualifiers, is_note, plane_lines, standard_documents};
+use crate::pmi::{
+    NOTE_PROPERTY, dimension_qualifiers, is_note, placed_ends, plane_lines, standard_documents,
+};
 use crate::report::ImportWarning;
 use crate::tessellated;
 use kinds::{ABOUT, GROUPS, HELPERS, KNOWN, POINTERS};
@@ -316,7 +321,8 @@ pub(crate) struct Kinds<'a> {
     /// to place: what holds the mapped item holds what they list.
     mapped: BTreeSet<u64>,
     /// The documents that are read, for a standard by the PMI read or as a part's external file,
-    /// the qualifiers of a dimension's values, the general properties that the attribute reader
+    /// the qualifiers of a dimension's values, its ends on components of an assembly with the ways
+    /// to them, the general properties that the attribute reader
     /// takes ([`attributes::taken`]), and the identifiers of documents ([`IDENTIFIERS`]).
     read: BTreeSet<u64>,
     /// The general properties of notes.
@@ -365,6 +371,7 @@ impl<'a> Kinds<'a> {
             scanned: 0,
         };
         kinds.read.extend(standard_documents(ex));
+        kinds.read.extend(placed_ends(ex));
         kinds.read.extend(&taken.files);
         kinds.place();
         for line in plane_lines(ex) {

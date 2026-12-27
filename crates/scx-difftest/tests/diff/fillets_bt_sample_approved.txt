@@ -77,13 +77,13 @@
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#8 built sampled pin=built owed=TraceAtSeam
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#5 built sampled pin=built owed=TraceMargin
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#8 built sampled pin=built owed=TraceAtSeam
-20515-chamfer-bar-top-end-edge-over-a-pocket-d5#5 refused - pin=refused blend_breaks_through
+20515-chamfer-bar-top-end-edge-over-a-pocket-d5#5 refused - pin=built blend_breaks_through
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#8 built - pin=built -
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#11 built - pin=built -
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#14 built - pin=built -
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#17 built - pin=built -
-20515-chamfer-bar-top-end-edge-over-a-pocket-d5#20 refused - pin=refused blend_breaks_through
-20515-chamfer-bar-top-end-edge-over-a-pocket-d5#23 refused - pin=refused blend_breaks_through
+20515-chamfer-bar-top-end-edge-over-a-pocket-d5#20 refused - pin=built blend_breaks_through
+20515-chamfer-bar-top-end-edge-over-a-pocket-d5#23 refused - pin=built blend_breaks_through
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#26 built - pin=built -
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#29 built - pin=built -
 20515-chamfer-bore-edge-under-a-square-pocket-d2#7 built truth pin=built -

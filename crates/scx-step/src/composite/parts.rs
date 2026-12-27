@@ -10,7 +10,8 @@ use scx_p21::product::{self, ItemKind, ProductStructure};
 use scx_p21::units::Units;
 
 use super::graph::{Graph, Role, any_table, items, role};
-use super::read::{parts_of, taken};
+use super::read::{parts_of, taken, values};
+use super::shape::Consumed;
 use crate::report::ImportWarning;
 
 /// A file's product structure without the layers of its composite parts.
@@ -98,6 +99,20 @@ pub(crate) fn layer_representations(ex: &Exchange, assume: Option<Units>) -> BTr
     let mut all = shown.layers;
     all.extend(shown.unreached);
     all
+}
+
+/// The values that [`read`](super::read()) gives, by [`Consumed`]. Empty for a file with no table
+/// that it follows, or whose product structure does not read.
+pub(crate) fn consumed(ex: &Exchange) -> BTreeSet<Consumed> {
+    if !any_table(ex) {
+        return BTreeSet::new();
+    }
+    let graph = Graph::new(ex);
+    if graph.followed().next().is_none() {
+        return BTreeSet::new();
+    }
+    let border = border(ex, &graph, None);
+    values(ex, &graph, border)
 }
 
 /// Where the parts' shapes end and the layers' begin, as the import has it: what is read as a
@@ -398,7 +413,7 @@ impl Walk<'_> {
             })
         };
         // What a part's shape, an aspect of it or a property of the part gives is the part's.
-        let shown = |d: u64| self.graph.shapes_of(d).map(|s| s.1);
+        let shown = |d: u64| self.graph.shapes_of(d).map(|s| s.1.representation);
         let kept = ps.definitions.iter().map(|d| d.entity);
         let kept = kept.filter(|d| !of.layers.contains(d)).flat_map(|d| {
             let stated = self.graph.properties_of(d).iter();

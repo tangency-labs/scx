@@ -898,13 +898,116 @@ fn two_spline_slots_apart_along_the_edge_are_two_cuts() {
             let alone = |b: &Brep| adds(b, ask(b, -4.0, d, false));
             let want = alone(&below) + alone(&above) - alone(&bar(-4.0));
             near(&format!("both, {d} {proofs:?}"), alone(&both), want);
-            // turned, its walls are rounded each by itself and nothing is proved of them: right or refused by name
+            // turned, its walls are rounded each by itself and share no line exactly
             let what = format!("turned, {d} {proofs:?}");
-            let asks = [ask(&both, -4.0, d, false)];
-            match under(proofs, |cx| blend(&turned, &asks, cx)) {
-                Ok(o) => near(&what, vol(&o.done.body) - vol(&turned), want),
-                Err(e) => assert!(d > 2.37 && not_carried(&e), "{what}: {e:?}"),
+            let (got, _) = added(&what, &turned, &[ask(&both, -4.0, d, false)], proofs);
+            near(&what, got, want);
+        }
+    }
+}
+
+/// The same two slots 0.01 apart along the edge, and crossing: apart they are two on the turned part too; crossing, no
+/// line across tells them apart and they are refused by name, drawn along the axes or turned.
+#[test]
+fn two_spline_slots_side_by_side_are_two_cuts_and_crossing_ones_are_refused() {
+    let one = |b: &Brep, x: f64, span| op(b, &spline_tool(x, span), BooleanOp::Subtract);
+    let (floor, wall) = ([-6.0, 0.5], [1.0, 30.0]);
+    // 0.25 and the cubic's bulge, 0.225, to one side and 0.25 to the other
+    let beside = 20.0 + 0.25 + 0.225 + 0.25 + 0.01;
+    let d = 3.0;
+    let adds = |b: &Brep| added("alone", b, &[ask(b, -4.0, d, false)], Proofs::Sample).0;
+    let below = one(&bar(-4.0), 20.0, floor);
+    let want = adds(&below) + adds(&one(&bar(-4.0), beside, wall)) - adds(&bar(-4.0));
+    for (x, apart) in [(beside, true), (20.4, false)] {
+        let b = one(&below, x, wall);
+        let asks = [ask(&b, -4.0, d, false)];
+        for (how, part) in [("as drawn", &b), ("turned", &turned(&b))] {
+            let what = format!("{x}, {how}");
+            if apart {
+                near(&what, added(&what, part, &asks, Proofs::Sample).0, want);
+            } else {
+                let e = under(Proofs::Sample, |cx| blend(part, &asks, cx)).unwrap_err();
+                assert!(not_carried(&e), "{what}: {e:?}");
             }
         }
+    }
+}
+
+/// One slot with a spline side drilled across the open corner and closed at both ends, its floor 3 under the one face and
+/// its top in the wall: each mouth has walls and an end of its own, and it is still one cut, refused by name where the
+/// chamfer reaches the wall's mouth. So is the slot that a wide cut across it parts below the floor's mouth.
+#[test]
+fn a_spline_slot_closed_at_both_ends_or_parted_by_another_cut_is_not_two() {
+    let slot = |span| op(&bar(-4.0), &spline_tool(20.0, span), BooleanOp::Subtract);
+    let closed = slot([-3.0, 8.0]);
+    let cross = prism(
+        &frame([15.0, -1.0, -3.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        &[[0.0, -2.0], [10.0, -2.0], [10.0, 2.0], [0.0, 2.0]],
+        [0.0, 1.0],
+    );
+    let parted = op(&slot([-6.0, 30.0]), &cross, BooleanOp::Subtract);
+    for (what, b) in [("closed", &closed), ("parted", &parted)] {
+        for (how, part) in [("as drawn", b), ("turned", &turned(b))] {
+            for d in [2.0, 3.0, 4.0] {
+                let asks = [ask(b, -4.0, d, false)];
+                let what = format!("{what}, {how}, {d}");
+                if d < 2.37 {
+                    let (got, _) = added(&what, part, &asks, Proofs::Sample);
+                    near(&what, got, beside_the_slot(d));
+                } else {
+                    let e = under(Proofs::Sample, |cx| blend(part, &asks, cx)).unwrap_err();
+                    assert!(not_carried(&e), "{what}: {e:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Two slots with a spline side, each closed at its own end, are two, turned or not.
+#[test]
+fn two_blind_spline_slots_are_two_cuts() {
+    let one = |b: &Brep, x: f64, span| op(b, &spline_tool(x, span), BooleanOp::Subtract);
+    let (floor, wall) = ([-3.0, 0.5], [1.0, 8.0]);
+    let plain = bar(-4.0);
+    let (below, above) = (one(&plain, 10.0, floor), one(&plain, 30.0, wall));
+    let both = one(&below, 30.0, wall);
+    let d = 4.0;
+    let adds = |b: &Brep| added("alone", b, &[ask(b, -4.0, d, false)], Proofs::Sample).0;
+    let want = adds(&below) + adds(&above) - adds(&plain);
+    // every slot's flat walls and floor written as nets too
+    let flats: Vec<_> = both
+        .faces()
+        .filter(|f| {
+            let b = f.bounding_box().unwrap();
+            b.max().x - b.min().x < 1.0
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    let nets = scx_bodyq::nurbs_twin_of(&both, &flats).unwrap().body;
+    for (how, part) in [
+        ("as drawn", &both),
+        ("turned", &turned(&both)),
+        ("nets", &nets),
+    ] {
+        let (got, _) = added(how, part, &[ask(&both, -4.0, d, false)], Proofs::Sample);
+        near(how, got, want);
+    }
+    // the nets turned: taking a blind slot of nets off the turned part is refused for one slot alone as well, so what is
+    // asked here is that the two are told
+    let part = turned(&nets);
+    match under(Proofs::Sample, |cx| {
+        blend(&part, &[ask(&both, -4.0, d, false)], cx)
+    }) {
+        Ok(o) => near("nets, turned", vol(&o.done.body) - vol(&part), want),
+        Err(e) => assert!(
+            matches!(
+                &e,
+                InsertError::Kept {
+                    cause: KeepError::Delete(_),
+                    ..
+                }
+            ),
+            "{e:?}"
+        ),
     }
 }

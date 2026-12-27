@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point sweep_twisted
   note The unrounded design: V = A L = 1206.779667 at any twist, 18 faces.
@@ -70,7 +70,7 @@ point along_90
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1103.6497560289135,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":1198.805513125259}
+  pin {"area":1103.6497560289138,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":1198.8055131252609}
   expect match
 
 point along_90_nurbs
@@ -95,7 +95,7 @@ point along_90_nurbs
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1103.6497560289142,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":1198.8055131252618}
+  pin {"area":1103.649756028914,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":1198.8055131252613}
   expect match
 
 point tips_90
@@ -119,7 +119,7 @@ point tips_90
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1110.6348699592672,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1198.095403820826}
+  pin {"area":1110.6348699592675,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1198.095403820827}
   expect match
 
 point tips_90_nurbs
@@ -143,7 +143,7 @@ point tips_90_nurbs
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1110.6348598317863,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1198.0954038208326}
+  pin {"area":1110.6348598317863,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1198.0954038208324}
   expect match
 
 point all_untwisted
@@ -167,7 +167,7 @@ point all_untwisted
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":976.1604812671796,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1203.8659642228006}
+  pin {"area":976.1604812671796,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1203.8659642228013}
   expect match
 
 point all_untwisted_nurbs
@@ -192,7 +192,7 @@ point all_untwisted_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":976.1604838283522,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1203.8659642227988}
+  pin {"area":976.1604838283521,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1203.865964222799}
   expect match
 
 point cap_twisted
@@ -366,7 +366,7 @@ point design
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1079.9670889139315,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1196.4520220985828}
+  pin {"area":1079.9670889922138,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1196.4520221222867}
   expect truth 1196.454102 tol 0.0001 bug flat-cap-corner-filled
 
 point design_nurbs
@@ -390,7 +390,7 @@ point design_nurbs
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1079.967088902172,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1196.4520221187488}
+  pin {"area":1079.967088936419,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1196.4520221197229}
   expect truth 1196.454102 tol 0.0001 bug flat-cap-corner-filled
 
 point root_vertex
@@ -414,7 +414,7 @@ point root_vertex
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1197.5309987549551,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.532797455882}
+  pin {"area":1197.5309987353708,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.5327974558627}
   expect match
 
 point root_vertex_nurbs
@@ -438,7 +438,7 @@ point root_vertex_nurbs
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1197.5309812103976,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.5327974558086}
+  pin {"area":1197.53098121059,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.5327974558566}
   expect match
 
 point hole_vertex
@@ -462,7 +462,7 @@ point hole_vertex
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1199.780532618564,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.7875259253642}
+  pin {"area":1199.780532653297,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.7875259289317}
   expect match
 
 point hole_vertex_nurbs
@@ -486,7 +486,7 @@ point hole_vertex_nurbs
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1199.7805073393376,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.7875259280318}
+  pin {"area":1199.7805073142813,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.7875259276975}
   expect match
 
 point lens_on_spline
@@ -683,7 +683,7 @@ point arc9_untwisted_nurbs
   expect truth 1706.468221369 tol 0.000001 bug controlled-sweep-past-arc-axis
 
 point arc9_along
-  note Brett's report (PF7090), the 16 edges along the path: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1704.040126. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
+  note Brett's report (PF7090), the 16 edges along the path: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1704.040126. The pin refuses it from 0b976da3bc (BlendFailed); before, it counted the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori.
   mode sample
   param L 10.0
   param ang 90.0
@@ -703,11 +703,11 @@ point arc9_along
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1300.373017084471,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":1703.740805273597}
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
   expect truth 1704.04012577 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_along_nurbs
-  note NURBS twin of arc9_along: Brett's report (PF7090), the 16 edges along the path: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1704.040126. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
+  note NURBS twin of arc9_along: Brett's report (PF7090), the 16 edges along the path: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1704.040126. The pin refuses it from 0b976da3bc (BlendFailed); before, it counted the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori.
   mode sample
   runs full
   param L 10.0
@@ -728,7 +728,7 @@ point arc9_along_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1300.3730170844708,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":1703.7408052735962}
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
   expect truth 1704.04012577 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_tips
@@ -752,7 +752,7 @@ point arc9_tips
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1306.6578601432755,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1703.105027464623}
+  pin {"area":1306.6578601432752,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1703.1050274646218}
   expect truth 1703.404347894 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_tips_nurbs
@@ -776,11 +776,11 @@ point arc9_tips_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1306.6577842219033,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1703.1050274646234}
+  pin {"area":1306.657784230189,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1703.1050274646236}
   expect truth 1703.404347894 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_roots
-  note The 8 roots: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1706.756275. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
+  note The 8 roots: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1706.756275. The pin refuses it from 0b976da3bc (BlendFailed); before, it counted the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori.
   mode sample
   param L 10.0
   param ang 90.0
@@ -800,11 +800,11 @@ point arc9_roots
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1334.617816949961,"edges":72,"faces":26,"outcome":"valid","rank":4,"vertices":48,"volume":1706.3326147480811}
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
   expect truth 1706.756274629 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_roots_nurbs
-  note NURBS twin of arc9_roots: The 8 roots: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1706.756275. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
+  note NURBS twin of arc9_roots: The 8 roots: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1706.756275. The pin refuses it from 0b976da3bc (BlendFailed); before, it counted the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori.
   mode sample
   param L 10.0
   param ang 90.0
@@ -824,7 +824,7 @@ point arc9_roots_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1334.6178169499608,"edges":72,"faces":26,"outcome":"valid","rank":4,"vertices":48,"volume":1706.3326147480782}
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
   expect truth 1706.756274629 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_holes
@@ -848,7 +848,7 @@ point arc9_holes
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1334.084416389873,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1706.3922860989005}
+  pin {"area":1334.0844163898748,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1706.3922860989016}
   expect truth 1706.815945984 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_holes_nurbs
@@ -872,7 +872,7 @@ point arc9_holes_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1334.0844163898732,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1706.3922860989016}
+  pin {"area":1334.0844163898726,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1706.3922860989012}
   expect truth 1706.815945984 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc12_along
@@ -896,7 +896,7 @@ point arc12_along
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1650.9235934714957,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":2271.6544070340196}
+  pin {"area":1650.9235934715084,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":2271.654407034019}
   expect match
 
 point arc12_along_nurbs
@@ -921,8 +921,10 @@ point arc12_along_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1650.9235934714952,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":2271.654407034017}
+  pin {"area":1650.923593471491,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":2271.6544070340183}
   expect match
+  twin pin PF6813 readback,undecided-patches,undecided-shape right=both
+  equivalence required the images are the same faces, so the swept and rounded solid is one: the pin's volume is the integral's on both
 
 point arc30_root_vertex
   note The three edges at a root of the end cap, 5686.817946 by both kernels and by slices of the solid without a kernel.
@@ -945,7 +947,7 @@ point arc30_root_vertex
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3881.94050352277,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":5686.817945394546}
+  pin {"area":3881.94050354556,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":5686.817945394636}
   expect match
 
 point arc30_root_vertex_nurbs
@@ -969,7 +971,7 @@ point arc30_root_vertex_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3881.9404855279217,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":5686.8179453947305}
+  pin {"area":3881.9404855206653,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":5686.817945394703}
   expect match
 
 point arc10_tips
@@ -993,7 +995,7 @@ point arc10_tips
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1423.112058146659,"edges":56,"faces":21,"outcome":"valid","rank":4,"vertices":37,"volume":1892.3584035024508}
+  pin {"area":1423.1120581466605,"edges":56,"faces":21,"outcome":"valid","rank":4,"vertices":37,"volume":1892.3584035024494}
   expect match
 
 point arc10_tips_nurbs
@@ -1017,7 +1019,7 @@ point arc10_tips_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1423.1119889478737,"edges":56,"faces":21,"outcome":"valid","rank":4,"vertices":37,"volume":1892.3584035024323}
+  pin {"area":1423.1119889458655,"edges":56,"faces":21,"outcome":"valid","rank":4,"vertices":37,"volume":1892.3584035024317}
   expect match
 
 point arc10_roots
@@ -1041,7 +1043,7 @@ point arc10_roots
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1452.3270632723245,"edges":71,"faces":26,"outcome":"valid","rank":4,"vertices":47,"volume":1895.9251274979579}
+  pin {"area":1452.3270632723243,"edges":71,"faces":26,"outcome":"valid","rank":4,"vertices":47,"volume":1895.9251274979583}
   expect match
 
 point arc10_roots_nurbs
@@ -1065,8 +1067,10 @@ point arc10_roots_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1452.3270632723245,"edges":71,"faces":26,"outcome":"valid","rank":4,"vertices":47,"volume":1895.9251274979597}
+  pin {"area":1452.3270632723238,"edges":71,"faces":26,"outcome":"valid","rank":4,"vertices":47,"volume":1895.925127497959}
   expect match
+  twin pin PF6813 readback,undecided-patches,undecided-shape right=both
+  equivalence required the images are the same faces, so the swept and rounded solid is one: the pin's volume is the integral's on both
 
 point arc10_holes
   note The 4 hole corners rounded, rp 10: V = 1895.991429 by the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc).
@@ -1089,7 +1093,7 @@ point arc10_holes
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1451.73360670287,"edges":59,"faces":22,"outcome":"valid","rank":4,"vertices":39,"volume":1895.9914289988083}
+  pin {"area":1451.7336067028698,"edges":59,"faces":22,"outcome":"valid","rank":4,"vertices":39,"volume":1895.9914289988074}
   expect match
 
 point arc10_holes_nurbs
@@ -1113,7 +1117,7 @@ point arc10_holes_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1451.7336067028705,"edges":59,"faces":22,"outcome":"valid","rank":4,"vertices":39,"volume":1895.9914289988083}
+  pin {"area":1451.7336067028702,"edges":59,"faces":22,"outcome":"valid","rank":4,"vertices":39,"volume":1895.9914289988064}
   expect match
 
 point arc10_along
@@ -1137,7 +1141,7 @@ point arc10_along
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1416.11890545852,"edges":92,"faces":33,"outcome":"valid","rank":4,"vertices":61,"volume":1893.0648232903177}
+  pin {"area":1416.1189054585789,"edges":92,"faces":33,"outcome":"valid","rank":4,"vertices":61,"volume":1893.0648232903172}
   expect match
 
 point arc10_along_nurbs
@@ -1162,8 +1166,10 @@ point arc10_along_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1416.1189054585202,"edges":92,"faces":33,"outcome":"valid","rank":4,"vertices":61,"volume":1893.0648232903181}
+  pin {"area":1416.118905458519,"edges":92,"faces":33,"outcome":"valid","rank":4,"vertices":61,"volume":1893.0648232903177}
   expect match
+  twin pin PF6813 readback,undecided-patches,undecided-shape right=both
+  equivalence required the images are the same faces, so the swept and rounded solid is one: the pin's volume is the integral's on both
 
 point arc12_tips
   note The 4 tips rounded, rp 12: V = 2270.806704 by the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc).
@@ -1186,7 +1192,7 @@ point arc12_tips
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1659.3333653450525,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":2270.8067032881413}
+  pin {"area":1659.3333653450518,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":2270.806703288144}
   expect match
 
 point arc12_tips_nurbs
@@ -1210,7 +1216,7 @@ point arc12_tips_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1659.3332894468845,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":2270.8067032880977}
+  pin {"area":1659.3332894380328,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":2270.806703288098}
   expect match
 
 point arc12_roots
@@ -1234,7 +1240,7 @@ point arc12_roots
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1694.513139145949,"edges":72,"faces":26,"outcome":"valid","rank":4,"vertices":48,"volume":2275.110152997889}
+  pin {"area":1694.5131391459488,"edges":72,"faces":26,"outcome":"valid","rank":4,"vertices":48,"volume":2275.1101529978896}
   expect match
 
 point arc12_roots_nurbs
@@ -1258,8 +1264,10 @@ point arc12_roots_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1694.5131391459486,"edges":72,"faces":26,"outcome":"valid","rank":4,"vertices":48,"volume":2275.1101529978896}
+  pin {"area":1694.5131391459436,"edges":72,"faces":26,"outcome":"valid","rank":4,"vertices":48,"volume":2275.1101529978873}
   expect match
+  twin pin PF6813 readback,undecided-patches,undecided-shape right=both
+  equivalence required the images are the same faces, so the swept and rounded solid is one: the pin's volume is the integral's on both
 
 point arc12_holes
   note The 4 hole corners rounded, rp 12: V = 2275.189715 by the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc).
@@ -1282,7 +1290,7 @@ point arc12_holes
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1693.7993027846287,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":2275.189714798666}
+  pin {"area":1693.7993027846428,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":2275.189714798664}
   expect match
 
 point arc12_holes_nurbs
@@ -1306,7 +1314,7 @@ point arc12_holes_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1693.7993027846292,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":2275.189714798665}
+  pin {"area":1693.7993027846303,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":2275.1897147986656}
   expect match
 
 point arc30_tips
@@ -1330,7 +1338,7 @@ point arc30_tips
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3786.923306457743,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":5677.0167582146605}
+  pin {"area":3786.9233064577415,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":5677.016758214658}
   expect match
 
 point arc30_tips_nurbs
@@ -1354,7 +1362,7 @@ point arc30_tips_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3786.9232305459286,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":5677.016758214686}
+  pin {"area":3786.9232305459286,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":5677.016758214685}
   expect match
 
 point arc30_roots
@@ -1378,7 +1386,7 @@ point arc30_roots
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3874.187822422351,"edges":72,"faces":26,"outcome":"valid","rank":4,"vertices":48,"volume":5687.775382497398}
+  pin {"area":3874.187822422353,"edges":72,"faces":26,"outcome":"valid","rank":4,"vertices":48,"volume":5687.775382497403}
   expect match
 
 point arc30_roots_nurbs
@@ -1402,7 +1410,7 @@ point arc30_roots_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3874.187822422351,"edges":72,"faces":26,"outcome":"valid","rank":4,"vertices":48,"volume":5687.775382497399}
+  pin {"area":3874.187822422328,"edges":72,"faces":26,"outcome":"valid","rank":4,"vertices":48,"volume":5687.775382497402}
   expect match
 
 point arc30_holes
@@ -1426,7 +1434,7 @@ point arc30_holes
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3872.3905675569686,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":5687.974286998175}
+  pin {"area":3872.390567556977,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":5687.974286998175}
   expect match
 
 point arc30_holes_nurbs
@@ -1450,7 +1458,7 @@ point arc30_holes_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3872.3905675569686,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":5687.974286998175}
+  pin {"area":3872.3905675569654,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":5687.9742869981765}
   expect match
 
 point arc30_along
@@ -1474,7 +1482,7 @@ point arc30_along
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3765.763962183539,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":5679.1360175835325}
+  pin {"area":3765.7639621839166,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":5679.136017583534}
   expect match
 
 point arc30_along_nurbs
@@ -1499,7 +1507,7 @@ point arc30_along_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3765.763962183539,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":5679.136017583531}
+  pin {"area":3765.763962183512,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":5679.136017583535}
   expect match
 
 point arc9_caps
@@ -1680,7 +1688,7 @@ point arc9_hole_vertex
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1336.183334430425,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1706.0453565681619}
+  pin {"area":1336.1833344307784,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1706.0453565681512}
   expect truth 1706.469017 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_hole_vertex_nurbs
@@ -1704,7 +1712,7 @@ point arc9_hole_vertex_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1336.1833091177175,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1706.0453565680903}
+  pin {"area":1336.1833091160843,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1706.0453565681112}
   expect truth 1706.469017 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_all
@@ -1780,7 +1788,7 @@ point arc30_caps
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3870.560380126507,"edges":140,"faces":50,"outcome":"valid","rank":4,"vertices":92,"volume":5685.4947230794805}
+  pin {"area":3870.560380126493,"edges":140,"faces":50,"outcome":"valid","rank":4,"vertices":92,"volume":5685.494723079486}
   expect match
 
 point arc30_caps_nurbs
@@ -1805,7 +1813,7 @@ point arc30_caps_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3870.560380152845,"edges":140,"faces":50,"outcome":"valid","rank":4,"vertices":92,"volume":5685.49472307942}
+  pin {"area":3870.560380152838,"edges":140,"faces":50,"outcome":"valid","rank":4,"vertices":92,"volume":5685.49472307942}
   expect match
 
 point arc30_cap1
@@ -1829,7 +1837,7 @@ point arc30_cap1
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3877.214623662848,"edges":94,"faces":34,"outcome":"valid","rank":4,"vertices":62,"volume":5686.154964069223}
+  pin {"area":3877.2146236688004,"edges":94,"faces":34,"outcome":"valid","rank":4,"vertices":62,"volume":5686.154964069224}
   expect match
 
 point arc30_cap1_nurbs
@@ -1878,7 +1886,7 @@ point arc30_hole_vertex
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3880.5497122295274,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":5687.020019958074}
+  pin {"area":3880.5497122236707,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":5687.020019958445}
   expect match
 
 point arc30_hole_vertex_nurbs
@@ -1902,7 +1910,7 @@ point arc30_hole_vertex_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3880.549686892812,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":5687.020019958136}
+  pin {"area":3880.549686893394,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":5687.020019958335}
   expect match
 
 point arc30_all
@@ -1927,7 +1935,7 @@ point arc30_all
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3752.927198522343,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":5677.852245193167}
+  pin {"area":3752.927198524095,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":5677.852245196686}
   expect match
 
 point arc30_all_nurbs
@@ -1951,7 +1959,7 @@ point arc30_all_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3752.9271984842135,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":5677.852245197811}
+  pin {"area":3752.9271984577754,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":5677.852245197865}
   expect match
 
 point segment_hole_chord
@@ -1975,7 +1983,7 @@ point segment_hole_chord
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1800.6558749269473,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":2496.612037751954}
+  pin {"area":1800.655874926947,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":2496.612037751954}
   expect match
 
 point segment_hole_chord_nurbs
@@ -1999,5 +2007,5 @@ point segment_hole_chord_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1800.6558945666673,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":2496.6120377519546}
+  pin {"area":1800.6558945666675,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":2496.6120377519546}
   expect match

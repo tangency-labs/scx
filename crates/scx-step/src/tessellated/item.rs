@@ -40,11 +40,21 @@ pub enum MeshKind {
     /// `TESSELLATED_GEOMETRIC_SET`: any of these together, each where a
     /// `REPOSITIONED_TESSELLATED_ITEM` puts it.
     Set,
+    /// `POINT_CLOUD_DATASET`, alone or with normals, colours or intensities, or
+    /// `POINT_CLOUD_SUPERDATASET`.
+    PointCloud,
+    /// `SCAN_3D_MODEL`: the point clouds of a scan together.
+    Scan,
     /// A tessellated item this crate does not read: its entity type.
     Other(String),
 }
 
 impl MeshKind {
+    /// Whether it is points a scanner took, and no tessellated geometry.
+    pub(crate) const fn is_scanned(&self) -> bool {
+        matches!(self, Self::PointCloud | Self::Scan)
+    }
+
     /// The kind of instance `e`, a tessellated item.
     pub(super) fn of(e: &Instance) -> Self {
         match Form::of(e) {
@@ -56,6 +66,8 @@ impl MeshKind {
             Form::Points => Self::PointSet,
             Form::Wire => Self::Wire,
             Form::Set => Self::Set,
+            Form::Cloud | Form::Clouds => Self::PointCloud,
+            Form::Scan => Self::Scan,
             Form::Edge | Form::Vertex | Form::CubicEdge | Form::Other => Self::Other(kind_name(e)),
         }
     }

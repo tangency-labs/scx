@@ -242,7 +242,7 @@ pub(super) fn on_neighbour(
         // neighbour alone, the run's foot where it rolls back onto the edge's face was not
         // the piece's (chain_beside_a_window's slot face, 0.009 apart)
         let swapped = match (&size, tracer.blend.supports().get(k)) {
-            (DefSize::Chords(_), Some(was)) => {
+            (DefSize::Chords(_) | DefSize::Angled { .. }, Some(was)) => {
                 let at = start.seeds.get(k).copied().unwrap_or(seed);
                 led_across(body, &tracer.edge, was, (face, seam, n), at, swapped)?
             }
@@ -260,7 +260,7 @@ pub(super) fn on_neighbour(
         // the seam ending at the link's end: read by signs there the foot was behind the
         // seam, and the station refused `Undecided`)
         let pair = match tracer.edge.ends(body) {
-            Ok(ends) if matches!(size, DefSize::Chords(_)) => {
+            Ok(ends) if size.from_edge() => {
                 let mut pair = pair;
                 for vertex in ends {
                     for t_v in tracer.edge_t {

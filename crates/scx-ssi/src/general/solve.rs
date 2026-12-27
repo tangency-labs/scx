@@ -29,7 +29,7 @@
 
 use scx_algo::krawczyk::{Invert, ProvedRoot, contraction, k_operator, krawczyk_region, newton};
 use scx_num::budget::{Budget, Stop};
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 
@@ -142,7 +142,94 @@ pub(crate) struct Solving<const N: usize> {
     /// The boxes not yet taken.
     stack: Vec<[Ivl; N]>,
     /// The roots found so far.
-    found: Vec<ProvedRoot<N>>,
+    found: Found<N>,
+}
+
+/// The roots a solve has found, in the order they were found, each looked up by its first
+/// unknown: a box asks only those whose side there can hold it, or meet it.
+// perf: every root was read for every box, a square of the roots no unit was charged for (row
+// PF9485: 6.3e9 readings for 21,910 roots). The answers are the same for any roots.
+struct Found<const N: usize> {
+    roots: Vec<ProvedRoot<N>>,
+    /// By the roots' regions, and by the roots' own boxes.
+    regions: Sides,
+    boxes: Sides,
+}
+
+/// Intervals in the order of their low ends, each with its place in the list it is a side of.
+struct Sides {
+    lows: Vec<(f64, usize)>,
+    /// No interval is wider.
+    widest: f64,
+}
+
+impl Sides {
+    const fn new() -> Self {
+        Self {
+            lows: Vec::new(),
+            widest: 0.0,
+        }
+    }
+
+    fn add(&mut self, side: Ivl, place: usize) {
+        let at = self.lows.partition_point(|(lo, _)| *lo <= side.lo);
+        self.lows.insert(at, (side.lo, place));
+        self.widest = self.widest.max(round_up(side.hi - side.lo));
+    }
+
+    /// The places of every interval whose low end is at most `lo` and whose high end is at least
+    /// `hi`, and of some others: an interval that starts more than the widest's width before `hi`
+    /// ends before it.
+    fn over(&self, lo: f64, hi: f64) -> impl Iterator<Item = usize> {
+        let end = self.lows.partition_point(|(l, _)| *l <= lo);
+        self.lows
+            .iter()
+            .take(end)
+            .rev()
+            .take_while(move |(l, _)| l + self.widest >= hi)
+            .map(|(_, place)| *place)
+    }
+}
+
+impl<const N: usize> Found<N> {
+    const fn new() -> Self {
+        Self {
+            roots: Vec::new(),
+            regions: Sides::new(),
+            boxes: Sides::new(),
+        }
+    }
+
+    /// Whether `x` lies in a root's region.
+    fn hold(&self, x: &[Ivl; N]) -> bool {
+        self.regions
+            .over(x[0].lo, x[0].hi)
+            .filter_map(|i| self.roots.get(i))
+            .any(|r| within(x, &r.region))
+    }
+
+    /// Keeps `root` unless its box meets that of one kept before.
+    fn keep(&mut self, root: ProvedRoot<N>) {
+        let side = root.root[0];
+        let met = self
+            .boxes
+            .over(side.hi, side.lo)
+            .filter_map(|i| self.roots.get(i))
+            .any(|r| meets(&r.root, &root.root));
+        if met {
+            return;
+        }
+        self.regions.add(root.region[0], self.roots.len());
+        self.boxes.add(side, self.roots.len());
+        self.roots.push(root);
+    }
+
+    /// The roots, sorted by their first unknown; none are left.
+    fn take(&mut self) -> Vec<ProvedRoot<N>> {
+        let mut roots = core::mem::replace(self, Self::new()).roots;
+        roots.sort_by(|a, b| a.root[0].lo.total_cmp(&b.root[0].lo));
+        roots
+    }
 }
 
 impl<const N: usize> Solving<N> {
@@ -151,7 +238,7 @@ impl<const N: usize> Solving<N> {
         Self {
             start,
             stack: vec![start],
-            found: Vec::new(),
+            found: Found::new(),
         }
     }
 }
@@ -187,7 +274,7 @@ where
             return Err(e.into());
         }
         stop.check()?;
-        if found.iter().any(|r| within(&x, &r.region)) {
+        if found.hold(&x) {
             continue;
         }
         let Some((near, e)) = sys.near(&x).and_then(|n| n.over(&x).map(|e| (n, e))) else {
@@ -200,10 +287,11 @@ where
         match test(sys, &near, x.map(Ivl::mid), &grown)? {
             Test::None => continue,
             Test::Unique(root) => {
-                if meets(&root.root, &start) && !found.iter().any(|r| meets(&r.root, &root.root)) {
-                    found.push(root);
+                let held = within(&x, &root.region);
+                if meets(&root.root, &start) {
+                    found.keep(root);
                 }
-                if within(&x, &root.region) {
+                if held {
                     continue;
                 }
             }
@@ -213,8 +301,8 @@ where
             if let Some(root) = floor_box(&x, budget)?
                 && within(&x, &root.region)
             {
-                if meets(&root.root, &start) && !found.iter().any(|r| meets(&r.root, &root.root)) {
-                    found.push(root);
+                if meets(&root.root, &start) {
+                    found.keep(root);
                 }
                 continue;
             }
@@ -232,8 +320,7 @@ where
         stack.push(hi);
         stack.push(lo);
     }
-    found.sort_by(|a, b| a.root[0].lo.total_cmp(&b.root[0].lo));
-    Ok(core::mem::take(found))
+    Ok(found.take())
 }
 
 /// What Krawczyk's operator says of a box.
@@ -523,6 +610,55 @@ mod tests {
         let edge = [Ivl::new(-1.0, h), Ivl::new(0.0, 1.0)];
         let rs = roots(&Circle, edge, 1e-9, &mut Budget::new(10_000), &Stop::new()).unwrap();
         assert_eq!(rs.len(), 1);
+    }
+
+    #[test]
+    fn found_roots_are_looked_up_as_by_reading_every_one() {
+        // Boxes of many widths on a coarse grid, so that ends coincide, against the reading of
+        // every root in turn; a linear congruential sequence, the same every run.
+        let mut seed = 1_u32;
+        let mut next = |n: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f64::from((seed >> 8) % n)
+        };
+        let (mut held, mut met) = (0, 0);
+        for spread in [8, 64, 1024] {
+            for wide in [1, 5, 40] {
+                let mut found = Found::<2>::new();
+                let mut kept: Vec<ProvedRoot<2>> = Vec::new();
+                for _ in 0..400 {
+                    let mut side = |w: u32| {
+                        let lo = next(spread) / 8.0 - 3.0;
+                        Ivl::new(lo, lo + next(w + 1) / 8.0)
+                    };
+                    let x = [side(wide), side(wide)];
+                    let holds = kept.iter().any(|r| within(&x, &r.region));
+                    assert_eq!(found.hold(&x), holds);
+                    held += usize::from(holds);
+                    let root = ProvedRoot {
+                        root: [side(wide), side(wide)],
+                        region: [side(2 * wide), side(2 * wide)],
+                    };
+                    let meets = kept.iter().any(|r| meets(&r.root, &root.root));
+                    met += usize::from(meets);
+                    if !meets {
+                        kept.push(root);
+                    }
+                    found.keep(root);
+                    assert_eq!(found.roots.len(), kept.len());
+                }
+                kept.sort_by(|a, b| a.root[0].lo.total_cmp(&b.root[0].lo));
+                let bits = |v: &[ProvedRoot<2>]| {
+                    let sides = v.iter().flat_map(|r| r.root.iter().chain(&r.region));
+                    sides
+                        .flat_map(|i| [i.lo.to_bits(), i.hi.to_bits()])
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(bits(&found.take()), bits(&kept));
+            }
+        }
+        // both answers of both questions were asked for
+        assert!(held > 100 && met > 100, "{held} {met}");
     }
 
     #[test]

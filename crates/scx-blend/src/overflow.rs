@@ -73,6 +73,7 @@ use scx_surface::blend::{Blend, ExactRound, Section, Size, Support};
 use scx_surface::{Closed, Plane, Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
+use crate::flat::Halt;
 use crate::{
     BlendAsk, BlendFace, CornerKind, EndKind, FaceEnd, FaceRail, GeomError, InsertError, JoinKind,
     Leave, Overflow, Plan, PlanError, Rib,
@@ -1305,25 +1306,43 @@ fn open_cut(draft: &mut Draft, r: &Roll, cleared: &mut Cleared) -> Result<EdgeId
 /// Whether `leave` of the chain's run `run` is at a smooth vertex's cap ([`EndKind::AtSmooth`],
 /// row `BL10`) or a set-back join of unequal rounds (row `BL14e`), and past it: its window
 /// starts at or beyond the vertex's spine parameter.
-pub(crate) fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave: &Leave) -> bool {
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn past_cap(
+    body: &Brep,
+    plan: &Plan,
+    (chain, run, leave): (usize, usize, &Leave),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let Some((v, edge, _)) = run_end(body, plan, chain, run, leave) else {
+        return Ok(false);
+    };
+    let ends = matches!(
+        plan.corner(v).map(crate::Corner::kind),
+        Some(CornerKind::End(EndKind::OnEndFace))
+    );
+    let cap = if ends {
+        crate::free_cap::free_cap(body, plan, (v, edge), budget, stop)?.unwrap_or(None)
+    } else {
+        None
+    };
     // a free cap's chained spoke (row PF4356): the rail ends on the edge the spoke runs on
     // along, where it leaves its support onto the face the cap is built into, so a leave on
     // that edge whose window reaches the end is the cap's
-    let chained = |v: VertexId, edge: EdgeId| {
-        matches!(
-            plan.corner(v).map(crate::Corner::kind),
-            Some(CornerKind::End(EndKind::OnEndFace))
-        ) && matches!(
-            crate::free_cap::free_cap(body, plan, v, edge),
-            Ok(Some(cap)) if cap.spokes.get(leave.rail).is_some_and(|s| {
+    let chained = |_, _| {
+        cap.as_ref()
+            .and_then(|cap| cap.spokes.get(leave.rail))
+            .is_some_and(|s| {
                 matches!(s.kind, crate::corner::SpokeKind::Chain { on, .. } if on == leave.edge)
             })
-        )
     };
     if reaches_end(body, plan, chain, run, leave, chained) {
-        return true;
+        return Ok(true);
     }
-    past(body, plan, chain, run, leave, |v, edge| {
+    Ok(past(body, plan, chain, run, leave, |v, _| {
         // a join of unequal rounds is set back from the vertex (row `BL14e`): past it the
         // round is cut away, as at a cap
         match plan.corner(v).map(crate::Corner::kind) {
@@ -1335,14 +1354,14 @@ pub(crate) fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave
             ) => true,
             // a crowded end's free cap (rows BL14i, BL38a)
             Some(CornerKind::End(EndKind::OnEndFace)) => {
-                matches!(crate::free_cap::free_cap(body, plan, v, edge), Ok(Some(_)))
+                cap.is_some()
                     // the rail on the support that runs on, clipped by the one curved end
                     // face's surface (row PF6777): that rail's leave alone
                     || clipped(plan, chain, run, leave, v)
             }
             _ => false,
         }
-    })
+    }))
 }
 
 /// Whether `leave` of the chain's run `run`, at the end `v`, is the running rail's that the
@@ -1482,7 +1501,8 @@ pub fn plan_overflow(
         match *o {
             Overflow::Unsettled { .. } => {}
             // a rail leaving past a smooth vertex's cap is cut off by the cap (row BL10)
-            Overflow::Leaves { chain, run, leave } if past_cap(body, plan, chain, run, &leave) => {}
+            Overflow::Leaves { chain, run, leave }
+                if past_cap(body, plan, (chain, run, &leave), budget, stop)? => {}
             // a rail leaving past a concave N x N corner is cut off by its face (row PT67h)
             Overflow::Leaves { chain, run, leave }
                 if past_nxn(body, plan, asks, chain, run, &leave) => {}

@@ -113,6 +113,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SideOri
 use super::breaks;
 use super::corrected::Off;
 use super::narrow;
+use super::rail::Allowance;
 use super::section::SectionMemo;
 use super::spine::Spine;
 use super::station::{self, Home, Lines, OFF_LINES, Over, SizeAt};
@@ -1994,7 +1995,7 @@ fn system_series(
     let (r, r2) = match at {
         SizeAt::Chords(d1, d2) => (d1, d2),
         // row PF5703: the held chord limited by the wedge reads only the feet too
-        SizeAt::Tapered { .. } => (Ser::lift(0.0), Ser::lift(0.0)),
+        SizeAt::Tapered { .. } | SizeAt::Angled { .. } => (Ser::lift(0.0), Ser::lift(0.0)),
         SizeAt::Radii(r1, r2) => (r1, r2),
         SizeAt::Width(w) => {
             let g = m1 - m2;
@@ -2031,6 +2032,31 @@ fn system_series(
             ],
             c,
         )
+    } else if let SizeAt::Angled {
+        d: ask,
+        cos,
+        sin,
+        on,
+    } = at
+    {
+        // station's `angled`: the feet in the plane, one its distance from the spine's point, the
+        // chord at the angle to that foot's tangent
+        let (own, m, chord) = if on == 0 {
+            (p1 - c, m1, p2 - p1)
+        } else {
+            (p2 - c, m2, p1 - p2)
+        };
+        let half = Ser::lift(0.5);
+        let length = (own.dot(own) - ask * ask) * half;
+        let turned = d.cross(m) * (sin / d.dot(d).sqrt()) - m * cos;
+        let angle = chord.dot(turned);
+        let (e1, e2) = (p1 - c, p2 - c);
+        let (r1, r3) = if on == 0 {
+            (length, angle)
+        } else {
+            (angle, length)
+        };
+        ([e1.dot(d), r1, e2.dot(d), r3], c)
     } else if let Some((d1, d2)) = held {
         let (e1, e2) = (p1 - c, p2 - c);
         let half = Ser::lift(0.5);
@@ -2457,7 +2483,7 @@ fn knot_with(
     // where a foot stands on a knot line at a spine knot (row PF4559); the series that
     // carries the held distances' change is row PF5247's follow-up. On a crease of its wall
     // elsewhere each side is differenced by itself.
-    let held = matches!(blend.size(), Size::Chords(_));
+    let held = blend.size().from_edge();
     if held && !proved && !(at_spine && on_line) {
         return sampled_knot(blend, layout, &near, x, two, memo, how);
     }
@@ -2593,7 +2619,11 @@ fn knot_lines(blend: &Blend, t: f64, approach: Approach, x: [f64; 4]) -> Lines {
             return Some(rate.map(|s| s.at(1).mid()));
         }
         let near = |u: f64| station::feet_from(blend, u, x).map(|f| feet_x(&f));
-        blend.rate_on(t, x, approach, false, near).ok().flatten()
+        // the sign picks the piece a proof is then made on, which does not check it
+        blend
+            .rate_within(Allowance::Summed, t, x, approach, false, near)
+            .ok()
+            .flatten()
     })
 }
 

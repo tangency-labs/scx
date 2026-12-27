@@ -914,11 +914,10 @@ fn rod_leg_past_its_face_names_the_leg_that_fits() {
 }
 
 /// Pin #23874: a leg up a ball past its reach finds no toe, and the refusal names the
-/// largest leg with a toe found and its feet proved. On a ball the proof's chain from the
-/// root to the toe (the pin's `prove_chain`) holds to a leg of about 0.42 of the radius:
-/// the pin's own proof of this case names 4.23 (probed on the pin), and before the chain
-/// was ported scx named 19.9, its feet proved but the toe not proved the leg gauge's.
-/// A bead at the leg named builds.
+/// largest leg with a toe found, its feet proved and the bead's flat face clear of the ball:
+/// there the face is the tangent at the toe, `ROD / cos t` from the axis at the plate, `t` the
+/// ball's turn to the toe. (The pin at d917cbe37f names 13.94, at which
+/// its feet are not proved and the face would pass through the ball.) A bead at the leg named builds.
 #[test]
 fn ball_leg_past_its_reach_names_the_leg_that_fits() {
     let (body, edge, plate) = ball_on_plate();
@@ -934,7 +933,11 @@ fn ball_leg_past_its_reach_names_the_leg_that_fits() {
     let fit = refusal
         .largest_leg(mm(0.0))
         .unwrap_or_else(|| panic!("{err:?}"));
-    assert!(fit.mm() > 0.42 * ROD && fit.mm() < 0.43 * ROD, "{err:?}");
+    let touches = 2.0 * ROD * fmath::sin(0.5 * fmath::acos(ROD / (ROD + ON_PLATE)));
+    assert!(
+        fit.mm() < touches && fit.mm() > touches * (1.0 - 1e-4),
+        "{err:?} {touches}"
+    );
     let bead = run(
         &body,
         rod_joint(edge, plate, legs(ON_PLATE, fit.mm())),
@@ -1803,13 +1806,15 @@ fn beads_on_a_ball_and_a_cone_are_their_sections_turned() {
 }
 
 /// On a torus lying in the plate (major radius 15, minor 4, its centre 2 above the top, so
-/// the outer joint is the circle of radius `15 + sqrt 12`) the pin refuses each bead of
-/// legs 2: the flat one is not certified, and an arc is not proved off the torus, whose
-/// sections are not convex. scx refuses each the same way. The refusal's halvings and
-/// stations count the search's work (4 and 8 at pin 0c0da31e54), which #33999's longer first
-/// pieces and extra halving change, so only the refusal is held.
+/// the outer joint is the circle of radius `15 + sqrt 12`) the flat bead of legs 2 builds at
+/// its closed form, and an arc is refused as the pin refuses it: not proved off the torus,
+/// whose sections are not convex. The pin (d917cbe37f) builds the flat one too, at 213.915877
+/// for 213.747126; before #29531's halving up the leg both refused it as not certified.
+///
+/// The volume is `pi` times the integral of `rho^2 dz` round the section: up the face from the
+/// plate's toe to the torus's, less up the torus from the root at -30 degrees to its toe.
 #[test]
-fn beads_on_a_torus_are_refused_as_the_pin_refuses() {
+fn a_flat_bead_on_a_torus_builds_and_an_arc_is_refused() {
     let doc = Document::default();
     let torus = scx_make::torus(&up_at(2.0), mm(15.0), mm(4.0), &mut PlainCx::new().cx(&doc))
         .unwrap()
@@ -1817,14 +1822,21 @@ fn beads_on_a_torus_are_refused_as_the_pin_refuses() {
     let body = plate_with(&torus);
     let (edge, top) = joint_at(&body, 15.0 + 12.0_f64.sqrt());
     let j = || rod_joint(edge, top, legs(LEG, LEG));
-    let flat = run(&body, j(), Crown::Flat);
-    assert!(
-        matches!(
-            flat,
-            Err(BeadError::Unsupported(BeadUnsupported::NotCertified { .. }))
-        ),
-        "{flat:?}"
-    );
+    let flat = run(&body, j(), Crown::Flat).unwrap();
+    assert_solid(&flat.done.body);
+    let (r, tube) = (15.0_f64, 4.0_f64);
+    let root = -FRAC_PI_6;
+    let toe = root + 2.0 * fmath::asin(0.5 * LEG / tube);
+    let up = |phi: f64| {
+        let (s, c) = (fmath::sin(phi), fmath::cos(phi));
+        tube * (r * r * s + r * tube * (phi + s * c) + tube * tube * (s - s * s * s / 3.0))
+    };
+    let (low, high) = (r + 12.0_f64.sqrt() + LEG, r + tube * fmath::cos(toe));
+    let rise = 2.0 + tube * fmath::sin(toe);
+    let face = rise * (low * low + low * high + high * high) / 3.0;
+    let want = PI * (face - (up(toe) - up(root)));
+    // the ring's face is fitted to its accuracy
+    close(volume(&flat.done.body), want, 2e-5);
     for crown in [Crown::Convex(mm(0.5)), Crown::Concave(mm(0.5))] {
         let got = run(&body, j(), crown);
         assert!(

@@ -112,6 +112,7 @@ use scx_check::{CheckError, Finding, Undecided, Why};
 use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{DecisionSite, Owed};
+use scx_num::domain::ParamDomain;
 use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -565,8 +566,8 @@ fn vertices(face: Face<'_>) -> BTreeSet<VertexId> {
 /// and further than the zone from every edge the blend bounds the face by, puts the loop
 /// outside (row `PF7372`: a mouth touching the contact line may have any of its points there,
 /// its first vertex too, which says nothing of its side). A middle is asked of a curve the face
-/// uses once alone; a pole has no place in the chart. A point is asked in the wall's domain:
-/// a face's loops leave it by rounding alone, and a mouth that starts on the wall's seam,
+/// uses once alone; a pole has no place in the chart. A point is asked in the wall's domain
+/// where that moves it by no more than `zone` ([`held`]): a mouth that starts on the wall's seam,
 /// `-2e-14` where the net begins at 0, was outside every region of it (row `PF9237`). A loop
 /// whose place the enclosures do not decide is taken to be inside.
 ///
@@ -601,7 +602,6 @@ fn swallowed(
         uses.filter(|u| u.edge == e).count()
     };
     let seam = |e: EdgeId| uses_of(e) == 2 && !scx_brep::seam::is_slit(&rec.surface, &rec.loops, e);
-    let domain = face.surface().domain();
     for l in &rest {
         // loops that bound a region only with another (two rings of a tube with no seam) are
         // asked with every loop but this one
@@ -618,7 +618,8 @@ fn swallowed(
                 UseGeom::Point(p) => (*p, None),
             };
             let ats = (i == 0).then_some(start).into_iter().chain(middle);
-            for at in ats.map(|at| domain.held(at)) {
+            for at in ats {
+                let at = held(face.surface(), at, zone);
                 let side = by_blend
                     .contains_uv(at)
                     .or_else(|| with_others.contains_uv(at));
@@ -631,6 +632,25 @@ fn swallowed(
         }
     }
     Ok(false)
+}
+
+/// `at`, a point of a face's own loop, held in the bounded ends of its surface's domain where
+/// that is proved to move it by no more than `zone` in space: a loop along a net's side may stand
+/// past it by a rounding, where every point reads as outside. A point further past, or whose move
+/// has no enclosure, is on the surface's continuation and stays.
+// perf: PF9223: one jet's enclosure over a box of a rounding's width, only for a point past the domain
+fn held(surface: &Surface, at: Point2, zone: f64) -> Point2 {
+    let domain = surface.domain();
+    let hold = |d: &ParamDomain, x: f64| match d {
+        ParamDomain::Bounded(e) => x.clamp(e.min(), e.max()),
+        _ => x,
+    };
+    let to = Point2::new(hold(&domain.u, at.x), hold(&domain.v, at.y));
+    if to != at && surface.displacement(at, to).is_some_and(|d| d <= zone) {
+        to
+    } else {
+        at
+    }
 }
 
 /// Whether `p` lies within `zone` of an edge between one of `loops` and a face of `new`.
@@ -1286,6 +1306,29 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_testkit::bodies::made;
     use std::sync::Arc;
+
+    /// Row PF9223: a net 51 long, all but 1 of it over its first 1e-9 of `u`. 6e-15 past its slow
+    /// end is 6e-15 in space and is held; past its fast end it is 3e-4, and stays; as does a
+    /// point well past the slow end.
+    #[test]
+    fn a_point_is_held_in_the_domain_only_where_that_moves_it_by_nothing() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::NurbsSurface;
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1e-9, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let rows = [0.0, 50.0, 51.0].map(|x| [[x, 0.0, 0.0], [x, 10.0, 0.0]]);
+        let points = scx_nurbs_surface::Net::new(3, 2, rows.concat()).unwrap();
+        let net = Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, points, None).unwrap()));
+        let at = |u: f64| held(&net, Point2::new(u, 0.5), 1e-6).x;
+        let slow = 1.0 + 6e-15;
+        assert!(slow > 1.0 && at(slow) == 1.0);
+        assert_eq!(at(-6e-15), -6e-15);
+        assert_eq!(at(1.01), 1.01);
+        assert_eq!(at(0.5), 0.5);
+        // both ways at once: neither coordinate is moved alone
+        let both = Point2::new(-6e-15, slow);
+        assert_eq!(held(&net, both, 1e-6), both);
+    }
 
     /// A 10 mm block with its least corner at `at`.
     fn block(at: f64) -> Brep {

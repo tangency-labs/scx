@@ -115,7 +115,7 @@ fn cell_bounds_enclose_interior_and_exterior() -> Result<(), Error> {
 }
 
 #[test]
-fn upper_estimate_from_conical_wall_has_no_signed_distance() -> Result<(), Error> {
+fn a_conical_wall_cannot_hide_a_closer_cap() -> Result<(), Error> {
     let made = scx_make::cone(
         &Frame::WORLD,
         [Length::from_mm(3.), Length::from_mm(2.)],
@@ -125,10 +125,23 @@ fn upper_estimate_from_conical_wall_has_no_signed_distance() -> Result<(), Error
     .map_err(|_| Error::Invalid)?;
     let src = BrepSolid::new(made.body, 100_000)?;
     let p = [0., 1., 8.];
+    // The first pass alone still has an upper estimate. All of the
+    // solid lies below z=7 and (0,1,7) belongs to the top disk.
+    let first = closest_to_point(
+        &src.body,
+        &src.faces,
+        &[],
+        Point3::from(p),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map_err(query_error)?
+    .ok_or(Error::Unknown)?;
+    assert!(!first.exact);
     let hit = src.closest(Point3::from(p))?;
-    assert!(!hit.exact);
+    assert!(hit.exact);
     assert!((hit.distance.mm() - 1.).abs() < 1e-12);
-    assert_eq!(src.signed_distance(p), Err(Error::Unknown));
+    assert!((src.signed_distance(p)? - 1.).abs() < 1e-12);
     Ok(())
 }
 
@@ -168,6 +181,98 @@ fn missing_face_makes_a_sheet_not_a_solid() -> Result<(), Error> {
         Err(Error::Unsupported)
     ));
     assert_eq!(src.body().faces().len(), 3);
+    Ok(())
+}
+
+#[test]
+fn primitive_queries_respect_the_vertex_box_band() -> Result<(), Error> {
+    let block = scx_make::block(
+        &Frame::WORLD,
+        [Length::from_mm(4.); 3],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let block = BrepSolid::new(block.body, 100_000)?;
+    let cap = motor(&Frame::WORLD, 3.)?;
+    let zone = block.body().resolution().zone().mm();
+    let d = 0.8 * zone;
+    let stop = Stop::new();
+    // Away from a vertex, a gap just over one zone still clears the wall.
+    let p = [0., 3. + 1.2 * zone, 3.];
+    assert!(cap.query(p, &mut Budget::new(1), &stop)? > 0.);
+    assert!(cap.distance_range(Aabb { min: p, max: p })?.lo > 0.);
+    for (src, p) in [(block, [-d, 4. + d, 4. + d]), (cap, [3. + d, -d, -d])] {
+        // The Euclidean gap clears the zone but the kernel still finds a vertex.
+        assert!(src.primitive.as_ref().ok_or(Error::Defect)?.sample(p)? > zone);
+        assert!(matches!(
+            classify_point(src.body(), p.into(), &mut Budget::unlimited(), &stop),
+            Ok(PointClass::On(Entity::Vertex(_)))
+        ));
+        assert_eq!(src.signed_distance(p), Err(Error::Unknown));
+        assert_eq!(src.normal(p), Err(Error::Unknown));
+        let range = src.distance_range(Aabb {
+            min: p,
+            max: [p[0] + 0.05 * zone, p[1], p[2]],
+        })?;
+        assert!(range.lo <= 0. && range.hi >= 0.);
+        let mut refs = Registry::new();
+        refs.insert(1, 1, src, 0.)?;
+        assert_eq!(refs.inside_keepout(1, 1, p), Err(Error::Unknown));
+    }
+    Ok(())
+}
+
+#[test]
+fn sparse_vertex_ids_keep_all_eight_corner_bands() -> Result<(), Error> {
+    use scx_brep::EntityKind;
+
+    let doc = Document::default();
+    let block = scx_make::block(
+        &Frame::WORLD,
+        [Length::from_mm(4.); 3],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map_err(|_| Error::Invalid)?
+    .body;
+    // Move one corner past a long run of vacant slots without changing its position.
+    let old = block.vertices().next().ok_or(Error::Defect)?.id();
+    let mut draft = block.edit();
+    let corner = draft.remove_vertex(old).ok_or(Error::Defect)?;
+    draft
+        .skip(EntityKind::Vertex, 4096)
+        .map_err(|_| Error::Limit)?;
+    let new = draft.add_vertex(corner).map_err(|_| Error::Limit)?;
+    for edge in block.edges() {
+        for end in &mut draft.edge_mut(edge.id()).ok_or(Error::Defect)?.ends {
+            if *end == old {
+                *end = new;
+            }
+        }
+    }
+    let (body, _) = draft.finish(&doc).map_err(|_| Error::Defect)?;
+    let src = BrepSolid::metered_only(body)?;
+    assert!(src.primitive.is_some());
+    assert!(new.raw() >= 4096 && src.body().vertex(new).is_some());
+    assert_eq!(src.body().vertices().len(), 8);
+    let stop = Stop::new();
+    let d = 0.8 * src.body().resolution().zone().mm();
+    for v in src.body().vertices() {
+        let p = v
+            .point()
+            .to_array()
+            .map(|x| if x == 0. { -d } else { x + d });
+        let cell = Aabb { min: p, max: p };
+        assert!(
+            src.distance_range_with(cell, &mut Budget::new(1), &stop)?
+                .lo
+                <= 0.
+        );
+        assert_eq!(
+            src.query(p, &mut Budget::unlimited(), &stop),
+            Err(Error::Unknown)
+        );
+    }
+    assert_eq!(src.query([7., 8., 2.], &mut Budget::new(1), &stop)?, 5.);
     Ok(())
 }
 
@@ -469,8 +574,10 @@ fn concentric_cavity_is_not_a_solid_ball() -> Result<(), Error> {
     Ok(())
 }
 
-#[test]
-fn clipped_spherical_wall_cannot_supply_its_missing_pole() -> Result<(), Error> {
+pub(crate) fn clipped_sphere(shifted: bool) -> Result<BrepSolid, Error> {
+    use scx_brep::UseGeom;
+    use scx_curve::{AngleAxis, AngleLine2, Curve2};
+
     let doc = Document::default();
     let mut plain = PlainCx::with_budget(50_000_000);
     let mut cx = plain.cx(&doc);
@@ -486,12 +593,128 @@ fn clipped_spherical_wall_cannot_supply_its_missing_pole() -> Result<(), Error> 
         &mut cx,
     )
     .map_err(|_| Error::Defect)?;
-    let solid = BrepSolid::metered_only(cut.body)?;
+    let mut body = cut.body;
+    if shifted {
+        // Both seam uses still meet the pole to the body's resolution,
+        // but their exact latitudes now start one ulp past it.
+        let id = body
+            .faces()
+            .find(|f| matches!(f.surface(), scx_surface::Surface::Sphere(_)))
+            .ok_or(Error::Defect)?
+            .id();
+        let mut draft = body.into_draft();
+        draft
+            .edit_face(id, |face| {
+                for u in face.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    if let UseGeom::Pcurve {
+                        curve: Curve2::AngleLine(line),
+                        ..
+                    } = &mut u.geom
+                        && line.axis() == AngleAxis::V
+                    {
+                        *line = AngleLine2::new(
+                            line.arcs(),
+                            line.axis(),
+                            line.start().next_down(),
+                            line.sense(),
+                            line.other(),
+                            line.rate(),
+                        )
+                        .map_err(|_| Error::Invalid)?;
+                    }
+                }
+                Ok::<_, Error>(())
+            })
+            .ok_or(Error::Defect)??;
+        body = draft.finish(&doc).map_err(|_| Error::Defect)?.0;
+    }
+    scx_check::contract(&body, &mut cx, scx_check::Contacts::Manifold)
+        .map_err(|_| Error::Defect)?;
+    BrepSolid::metered_only(body)
+}
+
+#[test]
+fn unproved_meridian_refuses_both_the_witness_and_the_sign() -> Result<(), Error> {
+    let solid = clipped_sphere(true)?;
+    assert!(!solid.point_domains_proved());
+    let p = Point3::new(4., 4., 6.);
+    let stop = Stop::new();
+    let read = |n| solid.distance_at(p, &mut Budget::new(n), &stop);
+    assert_eq!(read(0), Err(Error::Limit));
+    assert_eq!(read(1)?, Answer::Undecided { node: None });
+    assert_eq!(
+        solid.closest_with(p, &mut Budget::new(1), &stop),
+        Err(Error::Unknown)
+    );
+    assert_eq!(
+        solid.query(p.to_array(), &mut Budget::new(1), &stop),
+        Err(Error::Unknown)
+    );
+    assert_eq!(
+        solid.distance_report_at(p, &mut Budget::new(1), &stop),
+        Err(Error::Unsupported)
+    );
+    assert_eq!(
+        solid.distance_bounds_at(p, &mut Budget::new(1), &stop),
+        Err(Error::Unsupported)
+    );
+    let [_, _, z] = solid.spatial_bounds().max;
+    assert!(z >= 9.);
+    let cell = Aabb {
+        min: p.to_array(),
+        max: p.to_array(),
+    };
+    let range = solid.distance_range_with(cell, &mut Budget::new(1), &stop)?;
+    assert!(range.lo <= 1. && 1. <= range.hi);
+    stop.set();
+    assert_eq!(read(0), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn a_bounds_only_probe_cannot_retry_membership_on_the_original_body() -> Result<(), Error> {
+    use scx_field::Field;
+
+    let mut registry = Registry::new();
+    let solid = registry.insert_brep(1, 1, clipped_sphere(true)?)?;
+    let field = solid.bind(&registry)?;
+    let p = Point3::new(4., 4., 6.);
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    assert_eq!(
+        field.sample_with(p.to_array(), &mut work, &stop),
+        Err(Error::Unknown)
+    );
+    let snapshot = registry.brep(1, 1)?;
+    // The raw classifier has no knowledge of the registration refusal.
+    let raw = classify_point(snapshot.body(), p, &mut work, &stop).map_err(query_error)?;
+    assert!(matches!(raw, PointClass::In(_)));
+    let classify = |n| snapshot.classify_at(p, &mut Budget::new(n), &stop);
+    assert_eq!(classify(0), Err(Error::Limit));
+    assert_eq!(classify(1), Err(Error::Unsupported));
+    assert_eq!(
+        snapshot.classify_at(p, &mut work, &stop),
+        Err(Error::Unsupported)
+    );
+    stop.set();
+    assert_eq!(classify(0), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn clipped_spherical_wall_cannot_supply_its_missing_pole() -> Result<(), Error> {
+    let solid = clipped_sphere(false)?;
+    assert!(solid.point_domains_proved());
     assert!(solid.primitive.is_none());
     let mut work = Budget::unlimited();
     let stop = Stop::new();
     for (z, d) in [(4., -1.), (6., 1.), (7., 2.)] {
-        let got = solid.query([4., 4., z], &mut work, &stop)?;
+        let p = Point3::new(4., 4., z);
+        let got = solid.query(p.to_array(), &mut work, &stop)?;
+        assert_eq!(
+            solid.distance_at(p, &mut work, &stop)?,
+            Answer::Value(Length::from_mm(got))
+        );
         assert!((got - d).abs() <= 4. * f64::EPSILON * d.abs());
     }
     // The projection on the retained meridian is a genuine minimum.
@@ -548,18 +771,31 @@ fn a_far_conical_wall_cannot_hide_a_sphere_seam() -> Result<(), Error> {
         assert_eq!(run(budget.used()), Ok(d));
         assert_eq!(run(budget.used() - 1), Err(Error::Limit));
         let hit = solid.nearest(Point3::from(p), &mut budget, &stop)?;
-        assert!(solid.boundary_minima_checked(Point3::from(p), &hit, &mut budget, &stop)?);
+        assert!(
+            solid
+                .unresolved_face(Point3::from(p), &hit, &mut budget, &stop)?
+                .is_none()
+        );
         let cancelled = Stop::new();
         cancelled.set();
         assert_eq!(
-            solid.boundary_minima_checked(Point3::from(p), &hit, &mut budget, &cancelled),
+            solid.unresolved_face(Point3::from(p), &hit, &mut budget, &cancelled),
             Err(Error::Cancelled)
         );
     }
-    // With no enclosure, retain the conservative result. Neither the
-    // existence of a box tree nor the order of traversal is needed here.
+    // Simulate an inconclusive pole check on the sphere. Even without
+    // box pruning the cone can still use its own meridian.
     assert!(solid.index.is_none());
     solid.boxes = None;
+    for (face, checked) in solid.body.faces().zip(&mut solid.round_domains) {
+        if matches!(face.surface(), scx_surface::Surface::Sphere(_)) {
+            *checked = false;
+        }
+    }
+    let got = solid.query([1., 0., 8.], &mut Budget::unlimited(), &stop)?;
+    assert!((got - (5_f64.sqrt() - 2.)).abs() < 1e-12);
+    // Without either exclusion the conservative result must remain.
+    solid.round_domains.fill(false);
     assert_eq!(
         solid.query([1., 0., 8.], &mut Budget::unlimited(), &stop),
         Err(Error::Unknown)
@@ -643,5 +879,71 @@ fn a_tilted_support_rejects_a_rounded_false_tie() -> Result<(), Error> {
     assert!(test(Point3::new(0., 1., 0.))?);
     assert!(!test(Point3::new(f64::from_bits(1), 1., 0.))?);
     assert!(!test(w)?);
+    Ok(())
+}
+
+#[test]
+fn ring_shortcut_excludes_a_horn() -> Result<(), Error> {
+    use scx_num::frame::Sense;
+    use scx_surface::{Surface, Torus};
+    let r = Length::from_mm(2.);
+    let horn = Torus::horn(Frame::WORLD, r, Sense::Forward).map_err(|_| Error::Invalid)?;
+    let ring = Torus::new(Frame::WORLD, Length::from_mm(5.), r, Sense::Forward)
+        .map_err(|_| Error::Invalid)?;
+    assert!(round_support(&Surface::Torus(ring)));
+    assert!(!round_support(&Surface::Torus(horn)));
+    Ok(())
+}
+
+#[test]
+fn removed_azimuth_on_a_quarter_ball_and_a_quarter_ring() -> Result<(), Error> {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment, Sense};
+    use scx_surface::Surface;
+    let doc = Document::default();
+    let pt = Point2::new;
+    for major in [0., 5.] {
+        let c = pt(major, 0.);
+        let bottom = pt(major, -2.);
+        let top = pt(major, 2.);
+        let edges = if major == 0. {
+            vec![
+                Segment::arc(c, bottom, top, Sense::Forward),
+                Segment::line(top, bottom),
+            ]
+        } else {
+            vec![Segment::circle(c, 2., Sense::Forward)]
+        };
+        let disk = Region::new(edges, Vec::new(), doc.resolution()).map_err(|_| Error::Invalid)?;
+        let turn = scx_make::Turn::Partial {
+            from: 0.,
+            to: core::f64::consts::FRAC_PI_2,
+        };
+        let made = scx_make::revolve(&disk, &Frame::WORLD, turn, &mut PlainCx::new().cx(&doc))
+            .map_err(|_| Error::Defect)?;
+        let solid = BrepSolid::metered_only(made.body)?;
+        let wall = solid
+            .body
+            .faces()
+            .find(|f| match f.surface() {
+                Surface::Sphere(_) => major == 0.,
+                Surface::Torus(_) => major == 5.,
+                _ => false,
+            })
+            .ok_or(Error::Defect)?;
+        let stop = Stop::new();
+        let mut work = Budget::unlimited();
+        // The quarter turn about +y goes toward -z. Orthogonally
+        // project into its plane, then project radially to its rim.
+        for [x, y, z] in [[3., 0.5, 1.], [1.5, 2., 0.75], [2., -1., 0.5]] {
+            let p = Point3::new(major + x, y, z);
+            let foot = face_uv(&solid.body, wall.id(), p, &mut work, &stop).map_err(query_error)?;
+            assert_eq!(foot.side, Some(UvSide::Outside));
+            assert!(!solid.nearest(p, &mut work, &stop)?.hit.exact);
+            let want = hypot(hypot(x, y) - 2., z);
+            let got = solid.query(p.to_array(), &mut work, &stop)?;
+            assert!((got - want).abs() < 1e-12, "{major} {p:?} {got} {want}");
+        }
+    }
     Ok(())
 }

@@ -20,7 +20,8 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_ssi::SsiError;
-use scx_surface::OffsetError as SurfaceOffsetError;
+use scx_surface::blend::{Section, Size};
+use scx_surface::{Definition, OffsetError as SurfaceOffsetError, Surface};
 
 use crate::sheets::OffsetSheetsError;
 
@@ -266,7 +267,7 @@ pub enum JoinWhy {
 pub enum TopologyCause {
     /// The gap the moved faces leave does not close, and what does not follow them.
     Gap(scx_local::GapCause),
-    /// A face's loop crosses itself on its new surface (the pin's `LoopsCross`).
+    /// A face's loop crosses itself, or another of its loops, on its new surface (the pin's `LoopsCross`).
     LoopCrossesItself {
         /// The face.
         face: FaceId,
@@ -299,12 +300,15 @@ pub enum OffsetUnsupported {
         /// Why.
         why: JoinWhy,
     },
-    /// The face, or a neighbour across an edge of an asked face, is procedural (a sweep, an
-    /// offset, a blend not carried as one): the general SSI reads no procedural surface yet
-    /// (research 75 §13.27), so its edge meets are not made (`OF3n` as built).
+    /// The face, or a neighbour across an edge of an asked face, is held by its definition (a
+    /// sweep, an offset, a blend not carried as one) and neither the blends' route nor its net
+    /// carries it: the general SSI reads no such surface (research 75 §13.27), so its edge
+    /// meets are not made (`OF3n` as built).
     Kind {
         /// The face.
         face: FaceId,
+        /// What of it is not carried.
+        why: KindWhy,
     },
     /// An asked NURBS face's offset has no NURBS stand-in that holds the offset face
     /// (research 80 `OF3n`).
@@ -384,6 +388,68 @@ pub enum HoleWhy {
     Swallows,
 }
 
+/// What of a face held by its definition an offset does not carry
+/// ([`OffsetUnsupported::Kind`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum KindWhy {
+    /// A curvature-continuous round: its offset is no such round, and its net is not proved.
+    SmoothRound,
+    /// A round whose radius varies along its edge, beside faces it is not carried with.
+    VaryingRound,
+    /// Another round whose faces beside it are not the ones it was rolled on.
+    Round,
+    /// A chamfer not carried with the faces beside it.
+    Chamfer,
+    /// A swept, drafted or offset surface whose spline net is not proved close enough to it.
+    Net,
+}
+
+impl KindWhy {
+    /// The cause for a face on `surface`.
+    pub(crate) fn of(surface: &Surface) -> Self {
+        let Surface::Procedural(p) = surface else {
+            return Self::Net;
+        };
+        let Definition::Blend(b) = p.definition() else {
+            return Self::Net;
+        };
+        let blend = b.base().blend();
+        match (blend.section(), blend.size()) {
+            (Section::Smooth { .. }, _) => Self::SmoothRound,
+            (Section::Chord, _) => Self::Chamfer,
+            (_, Size::Law(_)) => Self::VaryingRound,
+            _ => Self::Round,
+        }
+    }
+
+    /// What is not carried, and what the caller can do.
+    const fn text(self) -> &'static str {
+        match self {
+            Self::SmoothRound => {
+                "is a curvature-continuous round, whose offset is not built yet; use a circular \
+                 round there, or offset or shell the body before rounding it"
+            }
+            Self::VaryingRound => {
+                "is a round of varying radius that cannot be moved with the faces beside it yet; \
+                 offset or shell the body before rounding it"
+            }
+            Self::Round => {
+                "is a round that cannot be moved with the faces beside it yet; offset or shell \
+                 the body before rounding it"
+            }
+            Self::Chamfer => {
+                "is a chamfer that cannot be moved with the faces beside it yet; offset or shell \
+                 the body before chamfering it"
+            }
+            Self::Net => {
+                "is a swept, drafted or offset surface whose spline form is not proved accurate \
+                 enough to offset"
+            }
+        }
+    }
+}
+
 /// Why an asked NURBS face's offset has no stand-in ([`OffsetUnsupported::Net`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -457,6 +523,14 @@ pub enum BlendWhy {
     /// beside it moves past the round's end (a wall outward at a corner its spline does not run
     /// on past), and the round is not run on there (row `PF9011`).
     Short,
+    /// The round is cut along its length by a relief or a slot, and beside the moved face it is not
+    /// made again: the blend of its edge is refused, or the cut would no longer cut the round as it
+    /// does (row `PF9490`).
+    Cut {
+        /// The wall that would no longer cut it, or the only one that runs along it. `None` where
+        /// several do and which is in the way is not told.
+        by: Option<FaceId>,
+    },
     /// A NURBS round's section across its rails is not read: the middle of a rail does not
     /// invert onto it to give its normal there (the pin's `BlendSectionNotFound`).
     NoSection,
@@ -639,9 +713,13 @@ pub enum OffsetDefect {
 
 impl fmt::Display for OffsetUnsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Self::Kind { face, why } = self {
+            return write!(f, "face {} {}", face.raw(), why.text());
+        }
         f.write_str(match self {
             Self::Join { .. } => "the join of an edge is not built",
-            Self::Kind { .. } => "a face is procedural, which the intersection does not read yet",
+            // Written above, with its face.
+            Self::Kind { .. } => "a face cannot be offset",
             Self::Net { .. } => "a NURBS face's offset folds or is not fitted within the tolerance",
             Self::TopologyChanges { .. } => "the offsets change the body's topology",
             Self::Apex { .. } => "a cone's apex under a round join is not built",
@@ -655,6 +733,12 @@ impl fmt::Display for OffsetUnsupported {
                 ..
             } => {
                 "could not reproduce the patch where two rounds meet, so the edit would replace it with another shape; remove the rounds, make them again, and repeat the edit"
+            }
+            Self::Blend {
+                why: BlendWhy::Cut { .. },
+                ..
+            } => {
+                "a relief or slot cuts the round beside the moved face, and the round could not be made again there"
             }
             Self::Blend { .. } => "a blend cannot be carried through the offset",
             Self::Hole { why, .. } => match why {
@@ -973,6 +1057,24 @@ pub enum OffsetError {
 }
 
 impl OffsetError {
+    /// Whether the offset or a step of it ran out of budget or was stopped, however deep the
+    /// error is wrapped: no refusal, so no other way is tried past it (row PF9764). Faces left
+    /// undecided ([`Self::FacesUndecided`]) are an answer of the search, not a spent budget.
+    pub(crate) const fn spent(&self) -> bool {
+        !matches!(self, Self::FacesUndecided { .. })
+            && matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
+    }
+
+    /// The offset's error where a step's error of `kind` is a stop or a spent budget; `None` for a
+    /// refusal or a defect of the step, which its caller reads.
+    pub(crate) const fn of_spent(kind: ErrorKind) -> Option<Self> {
+        match kind {
+            ErrorKind::Cancelled => Some(Self::Stopped),
+            ErrorKind::Exhausted => Some(Self::Exhausted),
+            _ => None,
+        }
+    }
+
     /// Whether this is a change of topology the join cannot follow: the routes that take
     /// another way past one ([`OffsetUnsupported::TopologyChanges`], or walls that touch)
     /// read it so.
@@ -1298,6 +1400,7 @@ impl scx_brep::Located for BlendWhy {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::RunsOn { edge } | Self::NotTangent { edge } => edge.loci(),
+            Self::Cut { by } => by.map_or_else(Vec::new, |f| f.loci()),
             Self::Distance
             | Self::NotExact
             | Self::OtherPatch
@@ -1384,7 +1487,7 @@ impl scx_brep::Located for OffsetUnsupported {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::Join { edge, .. } => edge.loci(),
-            Self::Kind { face } | Self::Net { face, .. } | Self::Apex { face } => face.loci(),
+            Self::Kind { face, .. } | Self::Net { face, .. } | Self::Apex { face } => face.loci(),
             Self::TopologyChanges { faces, .. } | Self::Hole { faces, .. } => faces.loci(),
             Self::Shell(c0) => c0.loci(),
             Self::Sheet(c0) => c0.loci(),

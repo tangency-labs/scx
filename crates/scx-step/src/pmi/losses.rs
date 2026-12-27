@@ -91,6 +91,22 @@ pub enum Loss {
         /// That value.
         value_mm: Option<f64>,
     },
+    /// A filter the tolerance is checked with (AP242's `gps_filtration_specification`, from edition
+    /// 2 on): a value measured with another filter is another requirement. One entry for each
+    /// filter of the specification, and one for a specification that names none. One that is
+    /// stated of the toleranced feature or of a property, and not of the tolerance, is not here.
+    Filter {
+        /// The `GPS_FILTRATION_SPECIFICATION`, which [`nets`](crate::nets) keeps with the tolerance
+        /// for the next write.
+        specification: u64,
+        /// The `GPS_FILTER`; none where the specification names something else or nothing.
+        filter: Option<u64>,
+        /// The filter's `filter_type` (`GAUSSIAN`, `SPLINE`); empty where it cannot be read.
+        word: String,
+        /// The filter's values in their order, a cut-off length say: `None` for one that is no
+        /// length, as a number of undulations, and for one that cannot be read.
+        lengths_mm: Vec<Option<f64>>,
+    },
     /// A note of a dimension without words, a second one of RP 4.1 Table 7, one past the 64 its
     /// record holds, or one of more than 200 bytes, by its first 200 characters. Any other note is
     /// one of the record's [`DimensionModifier`](super::DimensionModifier)s.
@@ -366,6 +382,10 @@ fn is_dimension(e: &Instance) -> bool {
 const PROJECTED: &str = "PROJECTED_ZONE_DEFINITION";
 const PROJECTED_WITH_OFFSET: &str = "PROJECTED_ZONE_DEFINITION_WITH_OFFSET";
 
+/// The filters of a tolerance, of a feature or of a property: what it is of, then its
+/// `GPS_FILTER`s.
+pub(super) const FILTRATION: &str = "GPS_FILTRATION_SPECIFICATION";
+
 /// The attributes the entity `name` gives `e`: those of its record in a complex instance; in a
 /// simple one, of that entity or a kind of it, all but the `inherited` ones before them.
 pub(super) fn attributes<'e>(e: &'e Instance, name: &str, inherited: usize) -> &'e [Param] {
@@ -590,6 +610,7 @@ impl Reader<'_> {
                 n => lost.push(Loss::Entity(clip(n))),
             }
         }
+        self.filter_losses(id, lost);
         self.datum_losses(e, read, lost);
         self.zone_losses(id, read, lost);
         let toleranced = toleranced(e);
@@ -603,6 +624,41 @@ impl Reader<'_> {
             size_mm: self.length(size),
             area: area.map(|a| clip(a.first().and_then(Param::as_enum).unwrap_or(""))),
             second_mm: self.length(area.and_then(|a| a.get(1))),
+        }
+    }
+
+    /// The filters stated of the tolerance `id`. No reference is followed past a filter's values,
+    /// so one that leads back is only one that is no filter or no value.
+    fn filter_losses(&self, id: u64, lost: &mut Lost) {
+        for &specification in self.filters.get(&id).map_or(&[][..], Vec::as_slice) {
+            let given = self.find(specification).and_then(|e| e.record(FILTRATION));
+            let given = members(given.and_then(|p| p.get(1)));
+            if !lost.visit(given.len().max(1)) {
+                return;
+            }
+            let filter = |filter: Option<&Param>| {
+                let id = filter?.as_ref_id()?;
+                Some((id, self.find(id)?.record("GPS_FILTER")?))
+            };
+            // Without one the specification is said all the same.
+            for k in 0..given.len().max(1) {
+                let (id, filter) = filter(given.get(k)).unzip();
+                let filter = filter.unwrap_or(&[]);
+                // Any number of specifications may name one filter.
+                let values = members(filter.get(1));
+                if !lost.visit(values.len()) {
+                    return;
+                }
+                lost.push(Loss::Filter {
+                    specification,
+                    filter: id,
+                    word: clip(filter.first().and_then(word).unwrap_or("")),
+                    lengths_mm: values.iter().map(|v| self.length(Some(v))).collect(),
+                });
+                if lost.full() {
+                    return;
+                }
+            }
         }
     }
 

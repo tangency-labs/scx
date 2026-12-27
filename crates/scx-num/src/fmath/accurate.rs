@@ -567,14 +567,16 @@ pub(super) fn acos(x: f64) -> f64 {
 #[inline(never)]
 pub(super) fn atan2(y: f64, x: f64) -> f64 {
     if x > 0.0 && y.abs() < x.abs() {
-        // t = |y|/x below 2^-60: atan t lies in (t - t 2^-100, t), which holds no double
-        // and no midpoint between two (their spacing near t is above t 2^-54 or, among
-        // the subnormals, 2^-1075 > t 2^-100), as does t' (1 - 2^-100) for t' within
-        // 2^-188 of t. That rounds as atan t; t itself may be a midpoint (a subnormal
-        // quotient), which no ball around atan t decides.
+        // q = |y|/x, and t is q to within q 2^-187 (3 limbs). Where t is below 2^-61, atan q is
+        // below q by less than q^3/3 < q 2^-123. q may be a midpoint of two doubles (if it is
+        // subnormal), which no ball around atan q decides, so what is rounded is t (1 - 2^-115).
+        // It is below q, as atan q is: 2^-115 is far above the error of t. And no midpoint m is
+        // between it and q: |y| - m x is a whole number of units, and m x is below 2^107 of these,
+        // as m has at most 54 bits and x has 53. So a q that is not m is a part in 2^107 above it at
+        // least, and 2^-115 is far below that. Both numbers then round alike.
         let t = Big::from_f64(y.abs(), 3).div(Big::from_f64(x, 3));
         if t.exponent() < -60 {
-            let r = t.sub(t.mul_pow2(-100)).to_f64();
+            let r = t.sub(t.mul_pow2(-115)).to_f64();
             return if y < 0.0 { -r } else { r };
         }
     }
@@ -1237,6 +1239,45 @@ mod tests {
             atan2,
             mp::atan2,
         );
+    }
+
+    /// `(y, x, atan2(y, x))` as bits, where `y/x` is very near a midpoint of two doubles or is one:
+    /// `y 2^k = m x + d` for an odd `m` and a small `d`, solved modulo `2^k`. The results are from exact
+    /// fractions.
+    #[test]
+    fn atan2_where_the_quotient_is_near_a_midpoint() {
+        const ROWS: [(u64, u64, u64); 12] = [
+            // subnormal quotients, a part in 2^105 above
+            (0x0353a0aae43eab44, 0x4333c5fd414c343d, 0x000fe1ccea107e76),
+            (0x03535a8550d4c48b, 0x433f1ca27311d8a3, 0x0009f3fa7a22327b),
+            (0x0352449025fdb146, 0x433c7950d5f4b3b3, 0x000a43d8af526643),
+            (0x035774d195159647, 0x433885c77204e52d, 0x000f4de77c9226ae),
+            // normal quotients, a part in 2^105 or 2^106 above
+            (0x1dd774ecafcf1f8a, 0x5d7b03f5f0261886, 0x004bc8df2fefafcb),
+            (0x01e309927fe9f901, 0x22aaef92084f3dd7, 0x1f269dd90f9cfd0d),
+            (0x12b54152ee7b9436, 0x2ff36179f72f2bb9, 0x22b18c24acd04abc),
+            // below, by a part in 2^82 and in 2^106
+            (0x1bdf3ed15a880900, 0x5cd54596a107b750, 0x00000005e01d5b4b),
+            (0x024fddb12548051e, 0x42175d68e65a8149, 0x0025d24af53b207c),
+            // midpoints: the angle is below each
+            (0x0000000000000001, 0x4000000000000000, 0x0000000000000000),
+            (0x0000000000000003, 0x4000000000000000, 0x0000000000000001),
+            (0x001fffffffffffff, 0x4000000000000000, 0x000fffffffffffff),
+        ];
+        for (y, x, want) in ROWS {
+            for sign in [0, 1 << 63] {
+                let (y, x, want) = (f64::from_bits(y | sign), f64::from_bits(x), want | sign);
+                for (name, got) in [
+                    ("accurate::atan2", atan2(y, x)),
+                    ("fmath::atan2", crate::fmath::atan2(y, x)),
+                ] {
+                    assert_eq!(got.to_bits(), want, "{name}({y:e}, {x:e})");
+                }
+                if let Some(r) = mp::atan2(y, x) {
+                    assert_eq!(r.to_bits(), want, "mp::atan2({y:e}, {x:e})");
+                }
+            }
+        }
     }
 
     #[test]

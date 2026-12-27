@@ -362,7 +362,7 @@ impl Work<'_, '_> {
                 // The cap's side runs from `to` to `from`: the bridge run back.
                 let bridge = match &step {
                     Some(plane) => match self.held_on(p.into.0, [&s, plane], [from, to]) {
-                        Ok(Held::One(c, i)) => Bridge::One(c, i),
+                        Ok(Held::One(c, i, _)) => Bridge::One(c, i),
                         Ok(Held::None | Held::Two) | Err(LocalError::Unsupported(_)) => {
                             Bridge::NotEstablished
                         }
@@ -729,7 +729,7 @@ impl Work<'_, '_> {
                     continue;
                 }
                 match self.held_between(e, [f, g], ends) {
-                    Ok(Held::One(c, i)) => return Ok(Bridge::One(c, i)),
+                    Ok(Held::One(c, i, _)) => return Ok(Bridge::One(c, i)),
                     Ok(Held::Two) | Err(LocalError::Unsupported(_)) => {
                         return Ok(Bridge::NotEstablished);
                     }

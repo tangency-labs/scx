@@ -49,7 +49,10 @@ fn volumes(s: &SideBySide) -> [f64; 2] {
 
 /// One chain with `each` is a law on that chain: the pin is asked and answers as it does
 /// without `each`. A half cylinder's top arc in two edges, by a law of one radius, is built by
-/// both kernels; by a law from 2 to 3 the pin refuses it itself.
+/// both kernels; by a law from 2 to 3 the pin refuses it itself. The round of 2 takes
+/// `pi (10 a - m)` from the half cylinder of radius and length 10, `a = 4 - pi` its section and `m = 8 (10 - 3
+/// pi) / 12` that section's moment about the wall. The pin rounds the body as its record reads back
+/// (PF8063), and is 4.4e-4 under that.
 #[test]
 fn a_law_on_each_of_one_chain_is_asked_of_the_pin() {
     let arc = |r1: &str, each: &str| {
@@ -60,8 +63,12 @@ fn a_law_on_each_of_one_chain_is_asked_of_the_pin() {
         volumes(&arc("2.0", "")),
         volumes(&arc("2.0", ", each: true")),
     );
-    for v in plain.iter().chain(&each) {
-        assert!((v - plain[0]).abs() < 1e-7, "{plain:?} {each:?}");
+    let pi = std::f64::consts::PI;
+    let truth = 500.0 * pi - pi * (10.0 * (4.0 - pi) - 8.0 * (10.0 - 3.0 * pi) / 12.0);
+    for [scx, pin] in [plain, each] {
+        assert!((scx - truth).abs() < 1e-7, "{truth}: {plain:?} {each:?}");
+        assert!((pin - truth).abs() < 1e-3, "{truth}: {plain:?} {each:?}");
+        assert!((pin - plain[1]).abs() < 1e-7, "{plain:?} {each:?}");
     }
     for each in ["", ", each: true"] {
         let refused = arc("3.0", each).pin.not_made.unwrap();

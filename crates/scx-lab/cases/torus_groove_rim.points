@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point unblended
   note The groove, no blend.
@@ -17,7 +17,7 @@ point unblended
   param rs 0.0
   param s 1.0
   param seam 0.0
-  pin {"area":2091.6821818052804,"edges":51,"faces":19,"outcome":"valid","rank":4,"vertices":34,"volume":5626.2832528933395}
+  pin {"area":2091.6821818052804,"edges":51,"faces":19,"outcome":"valid","rank":4,"vertices":34,"volume":5626.283252893337}
   expect match
 
 point unblended_nurbs
@@ -55,7 +55,7 @@ point rims_chamfer
   param rs 0.0
   param s 1.0
   param seam 0.0
-  pin {"area":2040.8001447741728,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5570.447046077724}
+  pin {"area":2040.800144774172,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5570.447046077722}
   expect truth 5566.97985 tol 0.0002 bug equal-chamfer-distance-held-at-one-station
 
 point rims_chamfer_nurbs
@@ -74,7 +74,7 @@ point rims_chamfer_nurbs
   param rs 0.0
   param s 1.0
   param seam 0.0
-  pin {"area":2043.7435113337342,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5576.149247113646}
+  pin {"area":2043.7435113337351,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5576.149247113646}
   expect truth 5566.97985 tol 0.0002 bug equal-chamfer-distance-held-at-one-station
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
   equivalence required the shape exists on either input: scx's two bodies agree to 1.9e-6 mm3; the pin's move 5.70 mm3 apart, both over the derived 5566.97985
@@ -96,7 +96,7 @@ point rims_round
   param rs 0.0
   param s 1.0
   param seam 0.0
-  pin {"area":2065.2765152340985,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5614.330337321241}
+  pin {"area":2065.276515234099,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5614.33033732124}
   expect match
 
 point rims_round_nurbs
@@ -115,7 +115,7 @@ point rims_round_nurbs
   param rs 0.0
   param s 1.0
   param seam 0.0
-  pin {"area":2065.276341200806,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5614.330337321243}
+  pin {"area":2065.2763412008067,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5614.330337321242}
   expect match
 
 point close_rims_chamfer
@@ -134,7 +134,7 @@ point close_rims_chamfer
   param rs 0.0
   param s 1.4
   param seam 0.0
-  pin {"area":1944.2018174581472,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5349.186890532853}
+  pin {"area":1944.2018174581463,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5349.186890532851}
   expect truth 5339.460781 tol 0.0002 bug equal-chamfer-distance-held-at-one-station
 
 point close_rims_chamfer_nurbs
@@ -153,7 +153,7 @@ point close_rims_chamfer_nurbs
   param rs 0.0
   param s 1.4
   param seam 0.0
-  pin {"area":1950.594965472769,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5367.7883510042375}
+  pin {"area":1950.594965472769,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5367.788351004236}
   expect truth 5339.460781 tol 0.0002 bug equal-chamfer-distance-held-at-one-station
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
   equivalence required the shape exists on either input: scx builds both within 5e-5 mm3 of the derived 5339.460781; the pin's move 18.60 mm3 apart, both over it
@@ -174,7 +174,7 @@ point flat_faces_chamfer
   param rs 0.0
   param s 1.0
   param seam 0.0
-  pin {"area":2058.036571051946,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5590.353775571998}
+  pin {"area":2058.0365710519404,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5590.353775571997}
   expect truth 5589.15429 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
 
 point flat_faces_chamfer_nurbs
@@ -193,7 +193,7 @@ point flat_faces_chamfer_nurbs
   param rs 0.0
   param s 1.0
   param seam 0.0
-  pin {"area":2058.0363970188287,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5590.353775572022}
+  pin {"area":2058.036397018829,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5590.353775572021}
   expect truth 5589.15429 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
 
 point flat_faces_round
@@ -212,7 +212,7 @@ point flat_faces_round
   param rs 0.0
   param s 1.0
   param seam 0.0
-  pin {"area":2077.2129562346736,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5619.934880472669}
+  pin {"area":2077.2129562346736,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5619.934880472666}
   expect match
 
 point flat_faces_round_nurbs
@@ -231,7 +231,7 @@ point flat_faces_round_nurbs
   param rs 0.0
   param s 1.0
   param seam 0.0
-  pin {"area":2077.212782201789,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5619.934880472664}
+  pin {"area":2077.2127822017887,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5619.934880472666}
   expect match
 
 point sphere_base
@@ -251,7 +251,7 @@ point sphere_base
   param rs 10.0
   param s 1.0
   param seam 0.0
-  pin {"area":2140.313720918897,"edges":55,"faces":21,"outcome":"valid","rank":4,"vertices":36,"volume":6545.677823983064}
+  pin {"area":2140.313720918897,"edges":55,"faces":21,"outcome":"valid","rank":4,"vertices":36,"volume":6545.677823983061}
   expect match
 
 point junction_round_1
@@ -271,7 +271,7 @@ point junction_round_1
   param rs 10.0
   param s 1.0
   param seam 0.0
-  pin {"area":2123.220955123067,"edges":57,"faces":22,"outcome":"valid","rank":4,"vertices":37,"volume":6555.14365142307}
+  pin {"area":2123.220955123067,"edges":57,"faces":22,"outcome":"valid","rank":4,"vertices":37,"volume":6555.143651423067}
   expect match
 
 point junction_round_1_0294
@@ -291,7 +291,7 @@ point junction_round_1_0294
   param rs 10.0
   param s 1.0
   param seam 0.0
-  pin {"area":2122.6501050553265,"edges":56,"faces":22,"outcome":"valid","rank":4,"vertices":36,"volume":6555.781037463339}
+  pin {"area":2122.6501050553265,"edges":56,"faces":22,"outcome":"valid","rank":4,"vertices":36,"volume":6555.781037463336}
   expect match
 
 point junction_round_1_03
@@ -810,7 +810,7 @@ point after_rim_round_0_5
   param rs 10.0
   param s 1.0
   param seam 0.0
-  pin {"area":2119.028822969186,"edges":82,"faces":31,"outcome":"valid","rank":4,"vertices":53,"volume":6541.821523580983}
+  pin {"area":2119.0288229691864,"edges":82,"faces":31,"outcome":"valid","rank":4,"vertices":53,"volume":6541.82152358098}
   expect match
 
 point after_rim_round_0_501
@@ -870,7 +870,7 @@ point with_rim_round_0_6687
   param rs 10.0
   param s 1.0
   param seam 0.0
-  pin {"area":2120.0919034403737,"edges":88,"faces":34,"outcome":"valid","rank":4,"vertices":56,"volume":6546.722416955524}
+  pin {"area":2120.093661522349,"edges":82,"faces":31,"outcome":"valid","rank":4,"vertices":53,"volume":6546.722416955724}
   expect match
 
 point with_rim_round_0_669
@@ -930,7 +930,7 @@ point after_rim_chamfer_0_1
   param rs 10.0
   param s 1.0
   param seam 0.0
-  pin {"area":2113.3107785621196,"edges":83,"faces":31,"outcome":"valid","rank":4,"vertices":54,"volume":6517.838538834906}
+  pin {"area":2113.310778562119,"edges":83,"faces":31,"outcome":"valid","rank":4,"vertices":54,"volume":6517.838538834907}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
   wrong pin
@@ -973,7 +973,7 @@ point junction_chamfer_1
   param rs 10.0
   param s 1.0
   param seam 0.0
-  pin {"area":2114.0959083406538,"edges":57,"faces":22,"outcome":"valid","rank":4,"vertices":37,"volume":6575.856036202666}
+  pin {"area":2114.0959083406538,"edges":57,"faces":22,"outcome":"valid","rank":4,"vertices":37,"volume":6575.856036202663}
   expect truth 6575.787464 tol 0.0001 bug chamfer-section-chord-setback
 
 point junction_chamfer_1_005
@@ -1194,7 +1194,7 @@ point lower_rim_chamfer
   param rs 10.0
   param s 1.0
   param seam 0.0
-  pin {"area":2114.8727024033474,"edges":81,"faces":30,"outcome":"valid","rank":4,"vertices":53,"volume":6517.7597205752545}
+  pin {"area":2114.872702403346,"edges":81,"faces":30,"outcome":"valid","rank":4,"vertices":53,"volume":6517.7597205752545}
   expect truth 6516.026124 tol 0.0002 bug equal-chamfer-distance-held-at-one-station
 
 point lower_rim_chamfer_nurbs
@@ -1213,7 +1213,7 @@ point lower_rim_chamfer_nurbs
   param rs 10.0
   param s 1.0
   param seam 0.0
-  pin {"area":2116.344298666489,"edges":81,"faces":30,"outcome":"valid","rank":4,"vertices":53,"volume":6520.610821093214}
+  pin {"area":2116.34429866649,"edges":81,"faces":30,"outcome":"valid","rank":4,"vertices":53,"volume":6520.610821093215}
   expect truth 6516.026124 tol 0.0002 bug equal-chamfer-distance-held-at-one-station
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
   equivalence required the same bounded rim and setbacks through the conversion; both pin answers miss the derived 6516.026124 (+1.733597 analytic, +4.584697 as NURBS)
@@ -1234,7 +1234,7 @@ point lower_rim_cylinder_chamfer
   param rs 10.0
   param s 1.0
   param seam 0.0
-  pin {"area":2122.486246897539,"edges":67,"faces":25,"outcome":"valid","rank":4,"vertices":44,"volume":6528.743101923929}
+  pin {"area":2122.4862468975384,"edges":67,"faces":25,"outcome":"valid","rank":4,"vertices":44,"volume":6528.743101923933}
   expect truth 6528.773426 tol 0.0001 bug chamfer-section-chord-setback
 
 point lower_rim_cylinder_chamfer_nurbs

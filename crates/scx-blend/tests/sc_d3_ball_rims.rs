@@ -505,8 +505,8 @@ const FLAT: [f64; 3] = [1.0, 0.0, 0.0];
 /// an upright plate stays a sphere in the twin of the whole part. The
 /// wall left as it is stays what it was. With geometry promotion disabled no net is read as a
 /// plane: the chamfers roll on the nets, their sheets trimmed at the side, within 1e-6 of the
-/// volume they take off, and so do ten of the eighteen rounds (rows `PF8635` and `PF8857`); the other
-/// rounds are refused by name.
+/// volume they take off, and so do eleven of the eighteen rounds (rows `PF8635` and `PF8857`); the other
+/// rounds are refused by name, those of every ball that is a net with the plate.
 #[test]
 fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
     let cases = [
@@ -533,8 +533,7 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
         let kept = scx_bodyq::nurbs_twin(&plain, &wall).unwrap().body;
         let mut forms = vec![("planes", kept)];
         let all = scx_bodyq::nurbs_twin(&plain, &[]).unwrap();
-        let leans = matches!(hole, Hole::Ball([x, ..]) if x != 0.0) && hole != Hole::Ball(FLAT);
-        assert_eq!(!all.kept.is_empty(), leans, "{hole:?}: {:?}", all.kept);
+        assert!(all.kept.is_empty(), "{hole:?}: {:?}", all.kept);
         forms.push(("all", all.body));
         // rows PF8469 and PF8857: the bore's wall, the cone's, and a ball's net with its poles on
         // the rim, whose rounded pole was read as bending by a radius of nothing
@@ -599,15 +598,16 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
     let [leans, over] = [[0.3, -0.4, 0.86], [-0.5, 0.2, 0.7]].map(Hole::Ball);
     let built = [
         (leans, 6.0, "planes"),
-        (leans, 6.0, "all"),
         (over, 5.5, "planes"),
-        (over, 5.5, "all"),
         (Hole::Ball([0.0, 0.0, 1.0]), 6.0, "planes"),
         (Hole::Ball(FLAT), 5.5, "planes"),
         (Hole::Ball(FLAT), 5.5, "wall"),
         (Hole::Bore, 6.0, "planes"),
+        (Hole::Bore, 6.0, "wall"),
         (Hole::Bore, 5.5, "planes"),
+        (Hole::Bore, 5.5, "wall"),
         (Hole::Cone, 5.5, "planes"),
+        (Hole::Cone, 5.5, "wall"),
     ];
     assert_eq!(rounds, built);
 }

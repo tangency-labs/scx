@@ -151,13 +151,13 @@ fn sphere_box_is_drawn_as_built_and_picked_where_its_faces_are() {
         assert!(s.positions.iter().all(|p| norm(*p) <= reach));
         // Straight down the axis: the box's top, a plane at z = 13.
         let (f, t) = s
-            .pick_face([0.0, 0.0, 100.0], [0.0, 0.0, -1.0])
+            .pick_face([0.0, 0.0, 100.0], [0.0, 0.0, -1.0], None)
             .unwrap_or_else(|| unreachable!("the axis misses"));
         assert_eq!(s.faces.get(f).map(|f| f.kind), Some("plane"));
         assert!((t - 87.0).abs() < 1e-9, "{t}");
         // Along -x at z = -5: the sphere, at x = sqrt(100 - 25), within the chord.
         let (f, t) = s
-            .pick_face([100.0, 0.0, -5.0], [-1.0, 0.0, 0.0])
+            .pick_face([100.0, 0.0, -5.0], [-1.0, 0.0, 0.0], None)
             .unwrap_or_else(|| unreachable!("the side misses"));
         assert_eq!(s.faces.get(f).map(|f| f.kind), Some("sphere"));
         assert!((t - (100.0 - 75.0_f64.sqrt())).abs() < 0.1, "{t}");
@@ -401,7 +401,7 @@ fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
     assert_eq!(s.faces.len(), 7);
     // Picked where its parts are: the box's top (z = 13) straight down the axis.
     let (f, t) = s
-        .pick_face([0.0, 0.0, 100.0], [0.0, 0.0, -1.0])
+        .pick_face([0.0, 0.0, 100.0], [0.0, 0.0, -1.0], None)
         .unwrap_or_else(|| unreachable!("the axis misses"));
     assert_eq!(s.faces.get(f).and_then(|f| f.tint), Some(TOOL_TINT));
     assert!((t - 87.0).abs() < 1e-9, "{t}");

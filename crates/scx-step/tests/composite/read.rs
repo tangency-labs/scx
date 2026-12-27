@@ -5,6 +5,7 @@ use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_mass::{RelAccuracy, area};
 use scx_p21::Exchange;
+use scx_step::attributes::{self, Limits, On, Value};
 use scx_step::composite::{
     Basis, Composites, Fault, LaminateTable, PlyKind, ShapeKind, TableKind, UnreadKind,
 };
@@ -47,6 +48,153 @@ fn first_fibre(p: &Plate) -> f64 {
     let d = c.fibre(t, ply).unwrap();
     assert!(near(d.z, 0.0));
     d.y.atan2(d.x).to_degrees()
+}
+
+/// What a table has of its plies is no attribute of them too, whichever property without a general
+/// one gives it. What it does not take is one, of a ply as of the part.
+#[test]
+fn what_a_table_has_of_its_plies_is_no_attribute() {
+    let mut p = plate("PLY_LAMINATE", &FOUR, 0.0);
+    let f = &mut p.file;
+    for (of, value) in [(p.plies[0], "3."), (p.part, "5.")] {
+        let item = f.add(format!("REAL_REPRESENTATION_ITEM('',{value})"));
+        let rep = f.add(format!("REPRESENTATION('',(#{item}),#4)"));
+        f.property("batch", of, rep);
+    }
+    let table = &f.composites().tables[0];
+    assert_eq!(table.sequences.len(), 4);
+    // A length beside the thickness is none, and no table has it.
+    let item = f.add("MEASURE_REPRESENTATION_ITEM('stock allowance',LENGTH_MEASURE(2.),#1)");
+    let rep = f.add(format!("REPRESENTATION('',(#{item}),#4)"));
+    f.property("stock", p.plies[1], rep);
+    assert_eq!(f.composites().unread, []);
+    let read = attributes::read(&f.exchange(), &Limits::default());
+    let stock = read.attributes.iter().find(|a| a.item == item).unwrap();
+    assert_eq!((&*stock.name, &stock.on), ("stock", &On::Part(p.plies[1])));
+    assert!(matches!(&stock.value, Value::Measure(_)), "{stock:?}");
+    let found: Vec<_> = read
+        .attributes
+        .iter()
+        .filter(|a| a.item != item)
+        .map(|a| (&*a.name, a.value.clone(), a.on.clone()))
+        .collect();
+    let batch = |value, on| ("batch", Value::Real(value), On::Part(on));
+    assert_eq!(found, [batch(3.0, p.plies[0]), batch(5.0, p.part)]);
+    assert_eq!(read.left_out, []);
+}
+
+/// The property (entity id) `name` of `of`, its representation and the first item of that.
+fn stated(ex: &Exchange, name: &str, of: u64) -> (u64, u64, u64) {
+    let at = |id: u64, kind: &str, k: usize| ex.get(id)?.record(kind)?.get(k)?.as_ref_id();
+    let is = |id: u64| {
+        let p = ex.get(id).and_then(|e| e.record("PROPERTY_DEFINITION"));
+        p.is_some_and(|p| p[0].as_str() == Some(name))
+            && at(id, "PROPERTY_DEFINITION", 2) == Some(of)
+    };
+    let link = "PROPERTY_DEFINITION_REPRESENTATION";
+    let mut links = ex
+        .instances()
+        .filter_map(|(id, _)| Some((at(id, link, 0)?, at(id, link, 1)?)));
+    let (property, rep) = links.find(|(p, _)| is(*p)).unwrap();
+    let e = ex.get(rep).unwrap();
+    let p = e.records().iter().find(|r| r.params.len() > 1).unwrap();
+    let item = p.params[1].as_list().unwrap()[0].as_ref_id().unwrap();
+    (property, rep, item)
+}
+
+/// A table takes a value of a property of a ply. The same item, in the same representation or in
+/// one of its own, that another property gives of the part, or of the ply under another name, is
+/// an attribute: only the use the table has is not given again. The ply is 0.125 mm thick and at
+/// 45 degrees.
+#[test]
+fn a_value_a_table_has_is_an_attribute_where_another_property_gives_it() {
+    let layers = [ply(45.0, 0)];
+    let mut p = plate("PLY_LAMINATE", &layers, 0.0);
+    let (layer, part) = (p.plies[0], p.part);
+    let f = &mut p.file;
+    let read = |f: &File| attributes::read(&f.exchange(), &Limits::default());
+    let none = read(f);
+    assert_eq!((none.attributes, none.left_out), (vec![], vec![]));
+    let (_, thick, thickness) = stated(&f.exchange(), "thickness", layer);
+    let (_, turned, angle) = stated(&f.exchange(), "orientation", layer);
+    let own = f.add(format!("REPRESENTATION('thickness',(#{thickness}),#4)"));
+    f.property("stock thickness", part, thick);
+    f.property("blank thickness", part, own);
+    f.property("tape thickness", layer, thick);
+    f.property("cutting angle", part, turned);
+    let c = f.composites();
+    assert_eq!(
+        (c.plies[0].thickness, &c.unread[..]),
+        (Some(0.125), &[][..])
+    );
+    assert!((c.plies[0].orientations[0].angle - 45_f64.to_radians()).abs() < 1e-15);
+    let got = read(f);
+    assert_eq!(got.left_out, []);
+    let found: Vec<_> = got
+        .attributes
+        .iter()
+        .map(|a| {
+            let Value::Measure(m) = &a.value else {
+                panic!("{a:?}");
+            };
+            (&*a.name, &a.on, a.item, m.value)
+        })
+        .collect();
+    let turned = found[3].3;
+    assert_eq!(
+        found,
+        [
+            ("stock thickness", &On::Part(part), thickness, 0.125),
+            ("blank thickness", &On::Part(part), thickness, 0.125),
+            ("tape thickness", &On::Part(layer), thickness, 0.125),
+            ("cutting angle", &On::Part(part), angle, turned),
+        ]
+    );
+    // Radians, as every angle of an attribute.
+    assert!((turned - 45_f64.to_radians()).abs() < 1e-15, "{turned}");
+}
+
+/// Two thicknesses that disagree give the ply none, so both are attributes.
+#[test]
+fn thicknesses_that_disagree_are_attributes() {
+    let mut p = plate("PLY_LAMINATE", &[ply(0.0, 0)], 0.0);
+    let layer = p.plies[0];
+    p.file.thickness(layer, 0.25, 1);
+    assert_eq!(p.file.composites().plies[0].thickness, None);
+    let read = attributes::read(&p.file.exchange(), &Limits::default());
+    let found: Vec<_> = read
+        .attributes
+        .iter()
+        .map(|a| (&*a.name, &a.value))
+        .collect();
+    let [
+        ("thickness", Value::Measure(a)),
+        ("thickness", Value::Measure(b)),
+    ] = &found[..]
+    else {
+        panic!("{found:?}");
+    };
+    assert_eq!((a.value, b.value), (0.125, 0.25));
+}
+
+/// The height a core's bevelled sheet states is the shape's, and that of the part too where a
+/// property of the part gives the same representation.
+#[test]
+fn a_height_a_shape_has_is_an_attribute_of_another_property_alone() {
+    let mut p = plate("COMPOSITE_ASSEMBLY", &[ply(0.0, 0)], 0.0);
+    let (layer, part) = (p.plies[0], p.part);
+    let f = &mut p.file;
+    let height = f.add("MEASURE_REPRESENTATION_ITEM('height',LENGTH_MEASURE(12.),#1)");
+    let rep = f.add(format!("BEVELED_SHEET_REPRESENTATION('',(#{height}),#4)"));
+    let pds = f.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{layer})"));
+    let aspect = f.add(format!("SHAPE_ASPECT('bevel','',#{pds},.T.)"));
+    f.property("sheet", aspect, rep);
+    f.property("stock height", part, rep);
+    let c = f.composites();
+    assert!(c.plies[0].shapes.iter().any(|s| s.length == Some(12.0)));
+    let read = attributes::read(&f.exchange(), &Limits::default());
+    let found: Vec<_> = read.attributes.iter().map(|a| (&*a.name, &a.on)).collect();
+    assert_eq!(found, [("stock height", &On::Part(part))]);
 }
 
 #[test]

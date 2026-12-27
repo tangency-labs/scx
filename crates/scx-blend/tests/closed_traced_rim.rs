@@ -11,10 +11,11 @@
 )]
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_bodyq::faces_at;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Edge, EdgeId};
-use scx_check::{Class, Scope};
+use scx_brep::{Brep, Document, Edge, EdgeId, FaceId};
+use scx_check::{Class, Findings, Scope, Undecided};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -22,6 +23,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_ssi::SsiError;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -162,6 +164,21 @@ fn closed(b: &Brep, rim: &[EdgeId]) -> usize {
 /// The bound: a foot lies within the zone (1e-5) of its place, which moves a section's area by at
 /// most the size `d` times the zone, along a rim `length` long.
 fn takes_off(what: &str, b: &Brep, rim: &[EdgeId], length: f64, blended: (f64, Size, f64)) {
+    let open = taken_off(what, b, rim, length, blended);
+    let open: Vec<_> = open.iter().map(|(what, _, r)| (what, r)).collect();
+    assert!(open.is_empty(), "{open:#?}");
+}
+
+/// [`takes_off`] but for the bodies whose check leaves something undecided, which it returns with
+/// that: nothing is found wrong.
+fn taken_off(
+    what: &str,
+    b: &Brep,
+    rim: &[EdgeId],
+    length: f64,
+    blended: (f64, Size, f64),
+) -> Vec<(String, Brep, Findings)> {
+    let mut open = Vec::new();
     let (d, size, truth) = blended;
     let section = match size {
         Size::Chamfer(_) => Section::Chord,
@@ -183,11 +200,15 @@ fn takes_off(what: &str, b: &Brep, rim: &[EdgeId], length: f64, blended: (f64, S
             scx_check::check(&out, cx, Scope::Full).unwrap()
         });
         assert_eq!(r.class, Class::Solid, "{what}: {r:?}");
-        assert!(r.is_clean(), "{what}: {r:?}");
+        assert!(r.list.is_empty(), "{what}: {r:?}");
         let off = before - vol(&out);
         let miss = off - truth;
         assert!(miss.abs() < d * 1e-5 * length, "{what}: {off} ({miss:+e})");
+        if !r.is_clean() {
+            open.push((what, out, r));
+        }
     }
+    open
 }
 
 fn chamfer(truth: f64) -> (f64, Size, f64) {
@@ -199,7 +220,7 @@ fn chamfer(truth: f64) -> (f64, Size, f64) {
 /// round the rim, 18.960156 long: of the sections square to it, each foot 0.3 of arc along its wall,
 /// and for the round of the sections square to the ball's centre curve, each with its moment
 /// times the curve's curvature. One ball for the whole rim takes off 0.659922 for the chamfer.
-/// The shaft is asked on its NURBS image too (the hole's wall, its loops past one turn, has none).
+/// It is asked on the NURBS image too, both walls nets.
 /// With the seam at 0 the rim's vertex is on a knot line of that image, half a turn from its seam,
 /// and the section there runs along the line (row `PF8352`).
 #[test]
@@ -216,8 +237,9 @@ fn a_drilled_shafts_mouth_is_blended_at_the_size_asked_wherever_its_vertex_is() 
         for blended in blends {
             takes_off(&what, &b, &mouth, 18.960_156, blended.clone());
             let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
-            let nets = rim(&twin, |s| matches!(s, Surface::Nurbs(_)), radius_is(3.0));
-            assert!(nets.contains(&mouth[0]), "the shaft is no net");
+            let net = |s: &Surface| matches!(s, Surface::Nurbs(_));
+            let nets = rim(&twin, net, net);
+            assert!(nets.contains(&mouth[0]), "a wall is no net");
             takes_off(
                 &format!("{what} on nets"),
                 &twin,
@@ -248,6 +270,7 @@ fn a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere
         // within the zone: the seam ends at the foot
         (0.005, chamfer(0.866_824_107)),
     ];
+    let mut open = Vec::new();
     for (seam, blended) in sizes {
         let b = drilled(seam, -Vec3::Z);
         let mouth = rim(&b, radius_is(3.0), radius_is(10.0));
@@ -255,9 +278,44 @@ fn a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere
         let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
         for (kind, body) in [("made", &b), ("on nets", &twin)] {
             let what = format!("seam {seam} {kind}");
-            takes_off(&what, body, &mouth, 18.960_156, blended.clone());
+            open.extend(taken_off(&what, body, &mouth, 18.960_156, blended.clone()));
         }
     }
+    // the round on two nets under Prove: right, and the check does not resolve where the round and
+    // the hole's wall meet, over less than the zone (row PF9712)
+    let [(what, out, r)] = open.as_slice() else {
+        let open: Vec<_> = open.iter().map(|(what, _, r)| (what, r)).collect();
+        panic!("{open:#?}");
+    };
+    assert_eq!(what, "seam 0.01 on nets Prove circle 0.5");
+    let role = |f: FaceId| {
+        let at = |x: f64, y: f64, z: f64| {
+            let p = Point3::new(x, y, z);
+            let on = faces_at(out, p, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            on.iter().any(|&(_, g)| g == f)
+        };
+        // the shaft's ends and the hole's floor are the planes; what is left is the round
+        match () {
+            () if at(0.0, 3.0, 5.0) => "hole",
+            () if at(0.0, 0.0, -10.0) => "shaft",
+            () if at(0.0, 0.0, 0.0) || at(-20.0, 0.0, 0.0) || at(20.0, 0.0, 0.0) => "plane",
+            () => "round",
+        }
+    };
+    let [
+        Undecided::SsiRefused {
+            a,
+            b,
+            cause: SsiError::Unresolved { size, .. },
+        },
+    ] = r.undecided[..]
+    else {
+        panic!("{:#?}", r.undecided);
+    };
+    let mut pair = [role(a), role(b)];
+    pair.sort_unstable();
+    assert_eq!(pair, ["hole", "round"], "{:?}", r.undecided);
+    assert!(size.mm() < 1e-5, "{:?}", r.undecided);
 }
 
 /// The shaft's own seam runs through the mouth, 5e-11 off the hole's: on the shaft's net the

@@ -220,6 +220,9 @@ pub enum PmiCause {
     },
     /// A path of an angle: only a length is measured along one.
     PathOfAnAngle,
+    /// A dimension between components of an assembly ([`Placements`](crate::pmi::Placements)), which
+    /// is read and not written.
+    Placements,
     /// A number format of a deviation the dimension does not have, one in a unit of another
     /// kind, or the two deviations' in two units.
     Format,
@@ -315,6 +318,7 @@ impl PmiCause {
             Self::NoValue => "step_pmi_no_value",
             Self::Range { .. } => "step_pmi_range",
             Self::PathOfAnAngle => "step_pmi_path_of_an_angle",
+            Self::Placements => "step_pmi_placements",
             Self::Format => "step_pmi_format",
             Self::DimensionModifier { .. } => "step_pmi_dimension_modifier",
             Self::ValueInUnit { .. } => "step_pmi_value_in_unit",
@@ -460,6 +464,7 @@ impl fmt::Display for PmiCause {
                 (None, None) => f.write_str("a range has no limit"),
             },
             Self::PathOfAnAngle => f.write_str("an angle is not measured along a path"),
+            Self::Placements => f.write_str("it is between components of an assembly"),
             Self::Format => f.write_str("a number format does not fit the number it is of"),
             Self::ValueInUnit { value, unit } => {
                 let unit = unit.name();
@@ -1433,6 +1438,7 @@ impl scx_brep::Located for PmiCause {
             | Self::NoValue
             | Self::Range { .. }
             | Self::PathOfAnAngle
+            | Self::Placements
             | Self::Format
             | Self::DimensionModifier { .. }
             | Self::ValueInUnit { .. }

@@ -70,6 +70,16 @@ impl Camera {
         }
     }
 
+    /// The camera moved back so a view `aspect` wide per unit high, narrower than high (beside
+    /// solidcore's), holds across what it held upward.
+    #[must_use]
+    pub fn across(mut self, aspect: f64) -> Self {
+        if aspect > 0.0 && aspect < 1.0 {
+            self.distance /= aspect;
+        }
+        self
+    }
+
     /// Keeps the spheres (centre, radius) of all that is drawn between the near and far
     /// planes: the view stays, the planes follow. A body can grow or move while the view is
     /// kept (a value dragged, the solidcore side), and the target leaves its centre by a pan.
@@ -163,6 +173,20 @@ impl Eye {
         })
     }
 
+    /// How deep `p` lies before the eye.
+    pub fn depth(&self, p: [f64; 3]) -> f64 {
+        dot(sub(p, self.at), self.forward)
+    }
+
+    /// The same frame with its places measured from `origin`, as a drawing's vertices are.
+    #[must_use]
+    pub const fn from(self, origin: [f64; 3]) -> Self {
+        Self {
+            at: sub(self.at, origin),
+            ..self
+        }
+    }
+
     /// The view-projection matrix (right-handed, depth 0 at the near plane to 1 at the far),
     /// column by column.
     pub fn matrix(&self) -> [f32; 16] {
@@ -235,6 +259,17 @@ mod tests {
         let (o, d) = e.ray(s[0], s[1]);
         let t = (q[0] - o[0]) / d[0];
         assert!((o[1] + t * d[1] - q[1]).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_narrow_view_holds_the_body_across() {
+        for aspect in [0.4, 1.0, 2.0] {
+            let e = Camera::framing([0.0; 3], 5.0).across(aspect).eye(aspect);
+            for d in [e.right, e.up] {
+                let p = e.project(d.map(|x| 5.0 * x)).unwrap_or([9.0, 9.0]);
+                assert!(p[0].abs() < 1.0 && p[1].abs() < 1.0, "{aspect} {p:?}");
+            }
+        }
     }
 
     /// Both ends of the sphere (centre, radius) along the view lie between the planes.

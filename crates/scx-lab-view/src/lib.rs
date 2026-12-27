@@ -26,6 +26,7 @@ pub mod render;
 pub mod report;
 pub mod scene;
 pub mod sched;
+pub mod section;
 pub mod server;
 pub mod source;
 pub mod store;

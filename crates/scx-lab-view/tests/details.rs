@@ -162,7 +162,7 @@ fn an_edge_hidden_behind_the_body_is_not_picked() {
     // looking along +y at the cube's front face (y = 0), x and z the screen, just above its
     // bottom: the front bottom edge (y = 0) and the back one (y = 10) both project onto the
     // pointer's row; the back one, listed first, is behind the front face
-    let project = |p: [f64; 3]| Some([p[0], p[2]]);
+    let project = |p: [f64; 3]| Some(([p[0], p[2]], 1.0));
     let ray = ([5.0, -100.0, 0.1], [0.0, 1.0, 0.0]);
     let bottom =
         |d: &Vec<String>| has(d, "direction (10, 0, 0)") || has(d, "direction (-10, 0, 0)");
@@ -174,7 +174,7 @@ fn an_edge_hidden_behind_the_body_is_not_picked() {
         .collect();
     assert_eq!(order, ["point (10, 10, 0)", "point (0, 0, 0)"], "{order:?}");
     let picked = s
-        .pick_edge([5.0, 0.1], 0.5, ray, project)
+        .pick_edge([5.0, 0.1], 0.5, ray, None, project)
         .and_then(|i| s.edges.get(i))
         .map_or_else(Vec::new, |e| e.about.clone());
     assert!(has(&picked, "point (0, 0, 0)"), "{picked:?}");
@@ -188,13 +188,13 @@ fn a_vertex_hidden_behind_the_body_is_not_picked() {
     let project = |p: [f64; 3]| Some([p[0], p[1]]);
     let ray = ([0.1, 0.1, 100.0], [0.0, 0.0, -1.0]);
     let i = s
-        .pick_vertex(&s.verts, [0.1, 0.1], 0.5, ray, project)
+        .pick_vertex(&s.verts, [0.1, 0.1], 0.5, ray, None, project)
         .unwrap_or_else(|| unreachable!("no vertex picked"));
     assert_eq!(s.verts.get(i).map(|v| v.at), Some([0.0, 0.0, 10.0]));
     // from below, the other
     let ray = ([0.1, 0.1, -100.0], [0.0, 0.0, 1.0]);
     let i = s
-        .pick_vertex(&s.verts, [0.1, 0.1], 0.5, ray, project)
+        .pick_vertex(&s.verts, [0.1, 0.1], 0.5, ray, None, project)
         .unwrap_or_else(|| unreachable!("no vertex picked"));
     assert_eq!(s.verts.get(i).map(|v| v.at), Some([0.0, 0.0, 0.0]));
 }

@@ -214,12 +214,53 @@ mod tests {
         let v = View {
             mode: DisplayMode::Gauss,
             normals: true,
+            ..View::default()
         };
         let f = fragment("c", &p, Mode::Prove, v);
         assert_eq!(f, "#case=c&fillet=0.5&mode=prove&view=gauss&normals=1");
         assert_eq!(View::of_fragment(&f), v);
         let (_, point, _) = parse(&f);
         assert_eq!(point, [("fillet".into(), "0.5".into())]);
+    }
+
+    #[test]
+    fn the_section_is_in_the_link_and_is_not_a_parameter() {
+        use crate::section::{Facing, Setting};
+        for facing in [
+            Facing::X,
+            Facing::Y,
+            Facing::Z,
+            Facing::View([0.6, 0.0, -0.8]),
+        ] {
+            for (at, flip) in [(None, false), (Some(-2.5), true)] {
+                let section = Setting {
+                    on: true,
+                    facing,
+                    at,
+                    flip,
+                };
+                let v = View {
+                    section,
+                    ..View::default()
+                };
+                let f = fragment("c", &Point::new(), Mode::Sample, v);
+                assert_eq!(View::of_fragment(&f), v, "{f}");
+                assert!(parse(&f).1.is_empty(), "{f}");
+            }
+        }
+        // off, it says nothing; one that names no plane is off
+        let off = View::default().fragment();
+        assert_eq!(off, "");
+        for bad in ["0,0,0", "1,2", "nan,0,1", "w"] {
+            assert!(
+                !View::of_fragment(&format!("#section-view={bad}"))
+                    .section
+                    .on
+            );
+        }
+        // past the part, the plane is held at its end
+        let v = View::of_fragment("#section-view=z&section-at=99");
+        assert_eq!(v.section.position([0.0, 10.0]), 10.0);
     }
 
     #[test]

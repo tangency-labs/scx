@@ -45,7 +45,8 @@
 //!   proved to exist there before the fit (its base's normal, row PF3139: a Ruled
 //!   continuation that turns back on itself is refused `Unbounded` up front). What the built
 //!   face takes of it is asked again once the join is made ([`folds_past`], row PF9117; the pin
-//!   does not ask), and a crease that could not be made there is named for the fold
+//!   does not ask), a net that folds past the face is then cut to it ([`cut_past_folds`], row
+//!   PF9058), and a crease that could not be made there is named for the fold
 //!   ([`fold_behind`]). Within the box the fold is proved over
 //!   the face's own part of it only (#20961, the pin's `TrimmedFace`, [`OnFace`]): a fill's
 //!   patch runs past its trimmed loop, where nothing holds its curvature.
@@ -59,9 +60,12 @@
 //!   continued past its range by its own polynomial it leaves the exact offset with nothing
 //!   recorded. The continuation stops where the offset would fold or the meridian reach the
 //!   axis, past which it is no revolution (row `PF1737`: a bore through a spheroid, whose
-//!   ellipse continued past its rims crosses the axis). The pin offsets the meridian over the
-//!   face's own domain and continues the offset Ruled (`extended_by_margin`): different on
-//!   purpose, the exact offset of the same curve continued is the truth here.
+//!   ellipse continued past its rims crosses the axis). Past an end where a neighbour's offset
+//!   parts from this one's it goes on straight along its end tangent, as any net does there (row
+//!   `PF9013`; [`crate::margin`], "Where offsets part"), and as itself past a neighbour that stays
+//!   or is open. The pin offsets the meridian over the
+//!   face's own domain and continues the offset Ruled past every side (`extended_by_margin`):
+//!   different on purpose past a neighbour that stays.
 //!   A circle's arcs turned about the axis (a round's corner) offset to their torus, which
 //!   the face takes whole (row `PF4546`): the pin keeps the `SurfOfRevolution`, scx the exact
 //!   torus the closed-form sections read.
@@ -81,6 +85,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use scx_brep::op::{Cx, MarginFold};
 use scx_brep::{Brep, Face, FaceId, UvSide};
 use scx_local::Fit;
 use scx_num::Proofs;
@@ -92,12 +97,12 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
-    ApproximateError, ContinueAs, Definition, FaceRegion, FoldProof, Offset,
-    OffsetError as SurfaceOffsetError, Place, Procedural, ProceduralError, SideMargins, Surface,
-    SurfaceError,
+    ApproximateError, ContinueAs, Definition, FaceRegion, Flaw, FoldProof, MarginCut, Offset,
+    OffsetError as SurfaceOffsetError, OtherSides, Place, Procedural, ProceduralError, SideMargins,
+    Surface, SurfaceError,
 };
 
-use crate::error::{NetWhy, OffsetFacesError, OffsetSurfaceError};
+use crate::error::{NetWhy, OffsetDefect, OffsetFacesError, OffsetSurfaceError};
 use crate::faces::offsets_by;
 use crate::margin::extension_margins;
 use crate::moved_round::{MovedRound, moved_round};
@@ -133,6 +138,9 @@ pub(crate) enum Meet {
         /// ([`Route::Revolved`]): at every `uv` of the two it is the face's offset to `bound`
         /// (row `PF7043`, [`crate::smooth::moved_edges`]).
         same_uv: bool,
+        /// What the generator's continuation owes (the sides read for a parting, the growth's
+        /// closure test; row PF9013), for the caller to note on the face.
+        owed: Vec<Owed>,
     },
     /// The certified net (deferred under `Proofs::Defer`, module docs) that stands in for
     /// the face's offset: the face must end inside it.
@@ -510,6 +518,195 @@ pub(crate) fn folds_past(
     Ok(open)
 }
 
+/// What [`cut_past_folds`] did.
+pub(crate) struct MarginsCut {
+    /// The body with the nets cut, `None` where none was.
+    pub(crate) body: Option<Brep>,
+    /// The faces cut.
+    pub(crate) moved: Vec<Moved>,
+    /// The faces whose net folds past them still.
+    pub(crate) folding: Vec<(FaceId, MarginFold)>,
+}
+
+/// A face whose net [`cut_past_folds`] cut.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Moved {
+    /// The face the net was fitted for, of the body before the join.
+    pub(crate) source: FaceId,
+    /// The result's face.
+    pub(crate) face: FaceId,
+    /// How far (mm) the cut moved the net at most where the face reads it.
+    pub(crate) by: f64,
+}
+
+/// The faces of `made`, a join's result (`changes` its faces'), whose net lies further than `aim` from
+/// what it stands for, each with how far at most: the bound its source's net was `fitted` to and what
+/// a cut `moved` that face's own copy of it by. A source split or taken into another face is
+/// reported on each face on its net, once, at the largest.
+pub(crate) fn fits_past(
+    fitted: &[(FaceId, f64)],
+    (made, changes): (&Brep, &scx_brep::EntityChanges<FaceId>),
+    nets: &[(FaceId, Surface)],
+    moved: &[Moved],
+    aim: f64,
+) -> Vec<(FaceId, f64)> {
+    let mut past: Vec<(FaceId, f64)> = Vec::new();
+    for &(source, bound) in fitted {
+        if bound <= aim && moved.iter().all(|m| m.source != source) {
+            continue;
+        }
+        let net = nets.iter().find(|(f, _)| *f == source).map(|(_, s)| s);
+        for face in changes
+            .kept(source)
+            .into_iter()
+            .filter_map(|f| made.face(f))
+        {
+            let id = face.id();
+            let cut = moved.iter().find(|m| m.source == source && m.face == id);
+            if cut.is_none() && id != source && Some(face.surface()) != net {
+                continue;
+            }
+            let bound = match cut {
+                Some(m) if m.by > 0.0 => (bound + m.by).next_up(),
+                _ => bound,
+            };
+            if bound <= aim {
+                continue;
+            }
+            match past.iter_mut().find(|(f, _)| *f == id) {
+                Some((_, most)) => *most = most.max(bound),
+                None => past.push((id, bound)),
+            }
+        }
+    }
+    past
+}
+
+/// `made`, a join's result (`changes` its faces'), with each face on one of `nets` whose net folds
+/// past the face cut down towards what the face uses ([`scx_surface::cut_margin`]). A net is made
+/// over the face's margin, folded there or not ("Folds on the face", module docs), and what the
+/// face takes of it was asked of [`folds_past`]: the rest is no part of the body, but the check
+/// reads the whole surface, and so does whoever offsets the face again. (A chamfer 3 on a side
+/// leaned in by 10 degrees, moved in by 4: its margin of 7 past the face reaches the place where
+/// the lines across its bent rim cross.) The pin cuts such faces after its booleans alone
+/// (`shrink_folded_faces`), at the box of the trims.
+///
+/// The part kept is a box that holds every use of the face, run on past the net's end or not
+/// ([`used_whole`]). A net is cut first only at places that leave every span the face reads as
+/// it is, bit for bit: what was proved of the face, its edges and its uses against the net is true of
+/// the cut one. Where it folds still, or has no such place (that chamfer is one span across, and
+/// folds across), the other sides are cut at the box too, and how far that moves the net there,
+/// proved, is added to what the uses and edges state ([`Draft::recut_surface`]) and to the net's fit
+/// ([`fits_past`]). A net that cannot be cut so, or folds still, is left whole and
+/// the face named.
+///
+/// [`Draft::recut_surface`]: scx_brep::Draft::recut_surface
+///
+/// # Errors
+///
+/// [`crate::OffsetError::Stopped`] and [`crate::OffsetError::Exhausted`], asked before each net;
+/// [`OffsetDefect::Finish`] for a body that does not finish.
+// perf: one pass over each net's control points; for those that turn back alone the surface health,
+// the uses' enclosures (a unit of the budget for each use), one cut or two and each piece's health
+pub(crate) fn cut_past_folds(
+    (made, changes): (&Brep, &scx_brep::EntityChanges<FaceId>),
+    nets: &[(FaceId, Surface)],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<MarginsCut, crate::OffsetError> {
+    let folds = |n: &NurbsSurface<3>| scx_surface::nurbs_health(n).flaws.contains(&Flaw::Folds);
+    let mut cut = MarginsCut {
+        body: None,
+        moved: Vec::new(),
+        folding: Vec::new(),
+    };
+    let zone = made.resolution().zone();
+    let mut draft = None;
+    for (source, net) in nets {
+        cx.stop.check().map_err(|_| crate::OffsetError::Stopped)?;
+        let Surface::Nurbs(n) = net else { continue };
+        if !scx_surface::net_turns_back(n) || !folds(n) {
+            continue;
+        }
+        for id in changes.kept(*source) {
+            let Some(face) = made.face(id).filter(|f| f.surface() == net) else {
+                continue;
+            };
+            // two sources on one net that one face took in: its net is cut once, and the move is
+            // charged to its uses once
+            if let Some(&done) = cut.moved.iter().find(|m| m.face == id) {
+                cut.moved.push(Moved {
+                    source: *source,
+                    ..done
+                });
+                continue;
+            }
+            if cut.folding.iter().any(|&(f, _)| f == id) {
+                continue;
+            }
+            let uses = u64::try_from(face.uses().count()).unwrap_or(u64::MAX);
+            budget
+                .charge(uses)
+                .map_err(|_| crate::OffsetError::Exhausted)?;
+            let keep = used_whole(face, n);
+            let piece = |other| scx_surface::cut_margin(n, keep?, other).ok();
+            let piece = piece(OtherSides::Whole)
+                .filter(|c| !folds(&c.net))
+                .or_else(|| piece(OtherSides::Inside));
+            let Some(MarginCut { net: piece, moved }) = piece else {
+                cut.folding.push((id, MarginFold::NotCut));
+                continue;
+            };
+            if folds(&piece) {
+                cut.folding.push((id, MarginFold::StillFolds));
+                continue;
+            }
+            let draft = draft.get_or_insert_with(|| made.edit());
+            match draft.recut_surface(id, Surface::Nurbs(Arc::new(piece)), moved, zone) {
+                Some(()) => {
+                    cut.moved.push(Moved {
+                        source: *source,
+                        face: id,
+                        by: moved,
+                    });
+                }
+                None => cut.folding.push((id, MarginFold::NotCut)),
+            }
+        }
+    }
+    if let Some(draft) = draft.filter(|_| !cut.moved.is_empty()) {
+        let (body, _) = draft
+            .finish(cx.doc)
+            .map_err(|un| crate::OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
+        cut.body = Some(body);
+    }
+    Ok(cut)
+}
+
+/// A box holding every use of `face`, on the net `n`, run on past an end of the net or not
+/// ([`Face::uv_whole`]), each side on the knot before it where every use is proved to stay on the near
+/// side of that ([`scx_brep::UseGeom::stays`]): the box is an enclosure, and passes a knot the face
+/// ends on by its rounding.
+fn used_whole(face: Face<'_>, n: &NurbsSurface<3>) -> Option<Extent2d> {
+    let whole = face.uv_whole()?;
+    let stay = |axis, k: f64, above| face.uses().all(|u| u.geom().stays(axis, k, above));
+    let low = |axis, t: f64| {
+        let k = n.knots(axis).iter().copied().find(|&k| k > t);
+        k.filter(|&k| stay(axis, k, true)).unwrap_or(t)
+    };
+    let high = |axis, t: f64| {
+        let k = n.knots(axis).iter().copied().rev().find(|&k| k < t);
+        k.filter(|&k| stay(axis, k, false)).unwrap_or(t)
+    };
+    let (u, v) = (ParamAxis::U, ParamAxis::V);
+    Extent2d::from_bounds(
+        low(u, whole.x_min()),
+        low(v, whole.y_min()),
+        high(u, whole.x_max()),
+        high(v, whole.y_max()),
+    )
+}
+
 /// The box holding all of `face` ([`Face::uv_cover`]: what runs past a closed net's cut too,
 /// however far its knots are from zero) within a base's `domain`, and whether nothing had to be
 /// taken off for that. A closed direction takes nothing off. `None` with no box, or none left.
@@ -590,6 +787,9 @@ pub(crate) struct MeetFits {
     pub(crate) aim: f64,
     pub(crate) revolution: Proofs,
     pub(crate) screw: Proofs,
+    /// Whether a generator goes straight past an end where a neighbour's offset parts (row
+    /// PF9013), as where the run-on is part of the result.
+    pub(crate) straight: bool,
 }
 
 /// A NURBS face read as a revolution, continued along its meridian by its margins and offset
@@ -624,21 +824,32 @@ pub(crate) fn meet_revolved(
     }
     let grown_by = || {
         let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
-        let margins =
-            extension_margins(face, distances, zone).map_or_else(SideMargins::default, |m| m.sides);
-        Ok::<_, OffsetSurfaceError>((fb, margins))
+        let m = extension_margins(face, distances, zone);
+        let margins = m.map_or_else(SideMargins::default, |m| m.sides);
+        let read = m.filter(|_| fits.straight);
+        let parted = read.map_or([false; 4], |m| m.parted);
+        let read = read.is_some_and(|m| m.parted_read);
+        Ok::<_, OffsetSurfaceError>((fb, margins, parted, read))
     };
+    // What the generator's continuation owes: the sides read at stations for a parting, and
+    // the straight growth's own ([`scx_surface::extend_ruled_past`]).
+    let mut owed = Vec::new();
     // A screw is continued along its profile before it is offset, as a revolution along its
     // meridian (row PF6863); `rest` is its turn's margins.
     // perf: the fit runs over the continuation as well.
-    let screw = |budget: &mut Budget| {
+    let screw = |budget: &mut Budget, owed: &mut Vec<Owed>| {
         let Some((read, _)) = scx_surface::as_screw(s) else {
             return Ok((None, None));
         };
-        let (fb, margins) = grown_by()?;
-        let Some((base, rest)) = continued_screw(&read, along, (fb, margins), budget, stop)? else {
+        let (fb, margins, [_, _, low, high], read_parted) = grown_by()?;
+        let Some((base, rest)) =
+            continued_screw(&read, along, (fb, margins, [low, high]), budget, stop)?
+        else {
             return Ok((None, None));
         };
+        if read_parted {
+            owed.push(Owed::PartedSampled);
+        }
         let made = screwed(&base, along, (aim, fits.screw), budget, stop)?;
         Ok::<_, OffsetSurfaceError>((
             made.map(|(made, bound)| (made, bound, None)),
@@ -652,8 +863,24 @@ pub(crate) fn meet_revolved(
     // continuation as well.
     let grown = match s {
         Surface::Nurbs(n) if scx_surface::net_revolution(n).is_some() => {
-            let (fb, margins) = grown_by()?;
-            continued(n, along, (fb, margins), budget, stop)?.map(|(base, rest)| (base, (fb, rest)))
+            let (fb, margins, parted, read_parted) = grown_by()?;
+            // A net proved a cylinder, cone, sphere or torus goes on as itself, whatever its
+            // neighbours do, as in [`meet_surface`] (row PF1512).
+            // perf: one recognition of the face where a neighbour moves too.
+            let itself = !read_parted || {
+                let acc = Accuracy::new(Length::from_mm(zone)).ok_or(OffsetSurfaceError::NoBox)?;
+                scx_surface::continuation_for(s, fb, ContinueAs::Ruled, acc, budget, stop)
+                    .map_err(surface_error)?
+                    == ContinueAs::Natural
+            };
+            let ruled = if itself { [false; 4] } else { parted };
+            if !itself {
+                owed.push(Owed::PartedSampled);
+            }
+            continued(n, along, (fb, margins, ruled), budget, stop)?.map(|(base, rest, owes)| {
+                owed.extend(owes);
+                (base, (fb, rest))
+            })
         }
         _ => None,
     };
@@ -662,13 +889,17 @@ pub(crate) fn meet_revolved(
         None => (s, None),
     };
     let (made, rest) = match s {
-        Surface::Nurbs(_) => match revolved(base, along, (aim, fits.revolution), budget, stop)? {
-            Some(made) => (Some(made), rest),
-            // A thread's flank read as its screw (row PF3907, ruled 12-14).
-            None => screw(budget)?,
-        },
+        Surface::Nurbs(_) => {
+            if let Some(made) = revolved(base, along, (aim, fits.revolution), budget, stop)? {
+                (Some(made), rest)
+            } else {
+                // A thread's flank read as its screw (row PF3907, ruled 12-14).
+                owed.clear();
+                screw(budget, &mut owed)?
+            }
+        }
         // A screw sweep of scx's own takes the route as it is.
-        Surface::Procedural(_) => screw(budget)?,
+        Surface::Procedural(_) => screw(budget, &mut owed)?,
         _ => (None, None),
     };
     let Some((made, bound, torus)) = made else {
@@ -685,11 +916,14 @@ pub(crate) fn meet_revolved(
             deferred: made.deferred.is_some(),
             definition: None,
             same_uv: false,
+            owed: Vec::new(),
         }));
     }
-    let (fb, margins) = match rest {
-        Some(rest) => rest,
-        None => grown_by()?,
+    let (fb, margins) = if let Some(rest) = rest {
+        rest
+    } else {
+        let (fb, margins, ..) = grown_by()?;
+        (fb, margins)
     };
     let (net, _) = scx_surface::extend_by_side_margins(&made.surface, fb, margins);
     // The replacement traces no procedural face: a screw's offset goes on its sweep's net (the
@@ -711,6 +945,7 @@ pub(crate) fn meet_revolved(
         deferred: made.deferred.is_some(),
         definition,
         same_uv,
+        owed,
     }))
 }
 
@@ -721,7 +956,8 @@ pub(crate) fn meet_revolved(
 /// normal; a NURBS face's base continued Ruled where `ruled` (some face offset here does not
 /// [`keeps_normal`]), else by [`natural`].
 ///
-/// `room` grows the base past the sides it holds by at least that much (model length): the
+/// `room` asks for the base grown past the sides it holds by that much (model length; sized by
+/// an estimate, and what is built past the box it gets is refused): the
 /// gap a near-tangent carried edge's offsets leave across it where they part (row PF3232,
 /// [`crate::join`]), which the face's continuation fills as a join by extension does where
 /// offsets part (`crate::margin`, "Where offsets part").
@@ -1302,6 +1538,7 @@ mod tests {
             aim,
             revolution: proofs,
             screw: proofs,
+            straight: true,
         }
     }
 
@@ -2186,8 +2423,7 @@ mod tests {
         .unwrap();
         let settings = scx_brep::op::Settings::new().with_proofs(Proofs::Sample);
         let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
-        let mut cx =
-            scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
         let before = ask_fits();
         let made = crate::shell(
             &body,
@@ -2406,6 +2642,188 @@ mod tests {
                 over.contains(&folds) && over.contains(&Ok(false)),
                 "past the cut, from {from}: {over:?}"
             );
+        }
+    }
+
+    /// A flat strip `x` by `y` in 0 to 1 with rows at `xs`, of degree `p` on `knots`.
+    fn strip(p: usize, knots: &[f64], xs: &[f64]) -> NurbsSurface<3> {
+        let points = xs
+            .iter()
+            .flat_map(|&x| [[x, 0.0, 0.0], [x, 1.0, 0.0]])
+            .collect();
+        NurbsSurface::new(
+            KnotVector::new(p, knots.to_vec()).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(xs.len(), 2, points).unwrap(),
+            None,
+        )
+        .unwrap()
+    }
+
+    /// Row PF9058: a net folded past its face is cut to it, or the face is named with why not.
+    /// (The sheet stands for the face a join wrote.)
+    #[test]
+    fn a_fold_past_a_face_is_cut_off_or_named() {
+        let ask = |net: &NurbsSurface<3>, end: f64, budget: &mut Budget, stop: &Stop| {
+            let part = Extent2d::from_bounds(0.0, 0.0, end, 1.0).unwrap();
+            let sheet = part_of(net.clone(), part);
+            let id = sheet.faces().next().unwrap().id();
+            let whole = Surface::Nurbs(Arc::new(net.clone()));
+            let mut d = sheet.into_draft();
+            d.face_mut(id).unwrap().surface = whole.clone();
+            let doc = Document::default();
+            let sheet = d.finish(&doc).unwrap().0;
+            let settings = scx_brep::op::Settings::new();
+            let mut scratch = scx_brep::op::Scratch::new();
+            let cx = Cx::new(&doc, &settings, &mut scratch, stop, &scx_brep::op::NoTrace);
+            let faces = scx_brep::Changes::default().faces;
+            cut_past_folds((&sheet, &faces), &[(id, whole)], budget, &cx).map(|cut| {
+                let ends = cut
+                    .body
+                    .as_ref()
+                    .map(|b| match b.face(id).unwrap().surface() {
+                        Surface::Nurbs(n) => n.knot_vector(ParamAxis::U).ends().1,
+                        s => panic!("{s:?}"),
+                    });
+                let why: Vec<_> = cut.folding.iter().map(|(_, why)| *why).collect();
+                (ends, cut.moved.first().map(|m| m.by), why)
+            })
+        };
+        let free = |net: &NurbsSurface<3>, end| {
+            ask(net, end, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        let line = strip(1, &[0.0, 0.0, 1.0, 2.0, 3.0, 3.0], &[0.0, 10.0, 20.0, 11.0]);
+        assert_eq!(free(&line, 1.0), (Some(1.0), Some(0.0), vec![]));
+        // the face itself folds
+        assert_eq!(free(&line, 2.5), (None, None, vec![MarginFold::StillFolds]));
+        assert_eq!(free(&line, 3.0), (None, None, vec![MarginFold::NotCut]));
+        // one span, cut inside it: its uses say nothing of how near they are, so the move of the
+        // net can be put on no record
+        let span = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let cubic = strip(3, &span, &[0.0, 10.0, 20.0, 5.0]);
+        assert_eq!(free(&cubic, 0.3), (None, None, vec![MarginFold::NotCut]));
+
+        let stop = Stop::new();
+        stop.set();
+        let said = ask(&line, 1.0, &mut Budget::unlimited(), &stop);
+        assert!(matches!(said, Err(crate::OffsetError::Stopped)), "{said:?}");
+        let said = ask(&line, 1.0, &mut Budget::new(3), &Stop::new());
+        assert!(
+            matches!(said, Err(crate::OffsetError::Exhausted)),
+            "{said:?}"
+        );
+    }
+
+    /// The part of a folding net, a cut inside its one span, whose uses each state `1e-7`.
+    fn folding_part() -> (Brep, FaceId, Surface) {
+        use scx_num::cert::{Basis, Recorded};
+
+        let span = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let whole = strip(3, &span, &[0.0, 10.0, 20.0, 5.0]);
+        let part = Extent2d::from_bounds(0.0, 0.0, 0.3, 1.0).unwrap();
+        let sheet = part_of(whole.clone(), part);
+        let id = sheet.faces().next().unwrap().id();
+        let whole = Surface::Nurbs(Arc::new(whole));
+        let mut d = sheet.into_draft();
+        d.edit_face(id, |f| {
+            f.surface = whole.clone();
+            for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                u.bound = Some(Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(1e-7)).unwrap(),
+                    basis: Basis::Measured,
+                }));
+            }
+        })
+        .unwrap();
+        (d.finish(&Document::default()).unwrap().0, id, whole)
+    }
+
+    /// A net fitted for one face and read by two after a split: the piece under a new id is cut inside a
+    /// span, and its move alone takes the net past the aim. The report names that piece, not the
+    /// one that kept the id. (The sheet stands for the face a join wrote.)
+    #[test]
+    fn a_cut_piece_of_a_split_face_carries_its_own_move() {
+        let doc = Document::default();
+        let (sheet, new, whole) = folding_part();
+        let old = FaceId::from_raw(new.raw() + 1);
+        let mut faces = scx_brep::Changes::default().faces;
+        faces.split.push(scx_brep::Split {
+            from: old,
+            pieces: vec![old, new],
+        });
+        let nets = [(old, whole)];
+        let mut plain = PlainCx::new();
+        let cx = plain.cx(&doc);
+        let cut = cut_past_folds((&sheet, &faces), &nets, &mut Budget::unlimited(), &cx).unwrap();
+        let [m] = cut.moved[..] else {
+            panic!("{:?} {:?}", cut.moved, cut.folding);
+        };
+        assert_eq!((m.source, m.face), (old, new));
+        assert!(m.by > 0.0 && m.by < 1e-12, "{}", m.by);
+        let body = cut.body.unwrap();
+        let past = |bound: f64, aim: f64| {
+            fits_past(&[(old, bound)], (&body, &faces), &nets, &cut.moved, aim)
+        };
+        let (bound, aim) = (1e-6 - 0.5 * m.by, 1e-6);
+        let said = past(bound, aim);
+        assert!(
+            matches!(said[..], [(f, b)] if f == new && b >= bound + m.by && b < aim + m.by),
+            "{said:?}"
+        );
+        // well below the aim nothing is said
+        assert_eq!(past(0.5e-6, aim), vec![]);
+    }
+
+    /// Two faces on one net that a join takes into one: the net is cut once and its move charged to
+    /// each use once, and the face is reported once, at the larger bound with the move, whichever
+    /// source comes first.
+    #[test]
+    fn two_sources_in_one_face_are_cut_once_and_reported_at_the_larger_bound() {
+        let doc = Document::default();
+        let (sheet, face, whole) = folding_part();
+        let gone = FaceId::from_raw(face.raw() + 1);
+        let mut faces = scx_brep::Changes::default().faces;
+        faces.merged.push(scx_brep::Merge {
+            survivor: face,
+            absorbed: vec![gone],
+            taken: vec![],
+        });
+        let mut plain = PlainCx::new();
+        let cx = plain.cx(&doc);
+        let cut = |sources: &[FaceId]| {
+            let nets: Vec<_> = sources.iter().map(|&f| (f, whole.clone())).collect();
+            let free = &mut Budget::unlimited();
+            let cut = cut_past_folds((&sheet, &faces), &nets, free, &cx).unwrap();
+            assert_eq!(cut.folding.len(), 0, "{:?}", cut.folding);
+            (cut, nets)
+        };
+        let stated = |b: &Brep| -> Vec<f64> {
+            let f = b.face(face).unwrap();
+            let bounds = f.record().loops.iter().flat_map(|l| &l.uses);
+            let bounds = bounds.map(|u| u.bound.as_ref().unwrap().acc.length().mm());
+            bounds.collect()
+        };
+        let one = cut(&[face]).0;
+        let by = one.moved[0].by;
+        assert!(by > 0.0);
+        let once = stated(one.body.as_ref().unwrap());
+        assert!(once.iter().all(|&b| b >= 1e-7 + by), "{once:?}");
+        for sources in [[face, gone], [gone, face]] {
+            let (two, nets) = cut(&sources);
+            let body = two.body.unwrap();
+            assert_eq!(stated(&body), once, "charged once");
+            assert_eq!(
+                two.moved
+                    .iter()
+                    .map(|m| (m.source, m.face, m.by))
+                    .collect::<Vec<_>>(),
+                sources.map(|s| (s, face, by))
+            );
+            for bounds in [[2e-6, 3e-6], [3e-6, 2e-6]] {
+                let fitted = [(sources[0], bounds[0]), (sources[1], bounds[1])];
+                let said = fits_past(&fitted, (&body, &faces), &nets, &two.moved, 1e-6);
+                assert_eq!(said, vec![(face, (3e-6 + by).next_up())]);
+            }
         }
     }
 }

@@ -138,6 +138,7 @@ pub(super) fn imprint_uv(
     body: &Brep,
     view: Face<'_>,
     curves: &[Cut],
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Imprinted, BooleanError> {
     let res = cx.doc.resolution();
@@ -146,11 +147,10 @@ pub(super) fn imprint_uv(
     if matches!(surface, Surface::Procedural(_)) {
         return Err(unsupported(CutUnsupported::Surface(face)));
     }
-    let mut budget = cx.budget();
     let stop = cx.stop;
     let coin = coincidence(body, res);
     let rims = rims(view, coin);
-    let cuts = read(view, curves, res, coin, &mut budget, stop)?;
+    let cuts = read(view, curves, res, coin, budget, stop)?;
     let slack = uv_slack(view, coin);
     let home = at_home(surface);
     let near = home.as_ref().unwrap_or(surface);
@@ -165,7 +165,7 @@ pub(super) fn imprint_uv(
                 near,
                 slack,
                 coin,
-                &mut budget,
+                budget,
                 stop,
             )?
             .ok_or_else(|| unsupported(CutUnsupported::Undecided(i)))?;
@@ -187,7 +187,7 @@ pub(super) fn imprint_uv(
                 near,
                 slack,
                 coin,
-                &mut budget,
+                budget,
                 stop,
             )?
             .ok_or_else(|| unsupported(CutUnsupported::Undecided(i)))?;
@@ -711,8 +711,10 @@ impl Lifts {
 /// The whole periods by which `x[1]` moves to come within `slack` of `x[0]`; 0 alone with no
 /// period. With no `slack` (a pole in the face, where uv does not bound a distance and
 /// [`meets`] tells the curves apart in space) within half a period: a place has an image
-/// that near every other's. Each of the two extents may stand `coin` past its curve, and the
-/// move may round by as much. The ends are rounded outward.
+/// that near every other's. So too with a `slack` longer than that: at a net's pole the partial is
+/// a rounding, no zero, and [`uv_slack`] comes to 1e10 there (row `PF5973`). Each of the two
+/// extents may stand `coin` past its curve, and the move may round by as much. The ends are
+/// rounded outward.
 ///
 /// `None` where that rounding may be more, or a period's number is past the whole numbers an
 /// `f64` tells apart.
@@ -721,7 +723,8 @@ fn lifts(x: [Extent1d; 2], period: Option<f64>, slack: Option<f64>, coin: f64) -
         return Some(Lifts { lo: 0.0, hi: 0.0 });
     };
     let [a, b] = x;
-    let near = Ivl::from(slack.unwrap_or(0.5 * p)) + Ivl::from(3.0) * Ivl::from(coin);
+    let half = 0.5 * p;
+    let near = Ivl::from(slack.map_or(half, |s| s.min(half))) + Ivl::from(3.0) * Ivl::from(coin);
     let least = (Ivl::from(a.min()) - near - Ivl::from(b.max())) / Ivl::from(p);
     let most = (Ivl::from(a.max()) + near - Ivl::from(b.min())) / Ivl::from(p);
     let (lo, hi) = (least.lo.ceil(), most.hi.floor());

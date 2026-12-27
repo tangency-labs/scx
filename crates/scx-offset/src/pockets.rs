@@ -49,7 +49,7 @@ use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_local::passes::{PassError, deleted};
 use scx_local::{Drafted, LocalError};
-use scx_make::{MakeError, Span};
+use scx_make::Span;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::frame::Frame;
@@ -407,7 +407,6 @@ fn prism(pocket: &Pocket, cx: &mut Cx<'_>) -> Result<Option<Brep>, OffsetError> 
     let span = Span::new(Length::ZERO, Length::from_mm(2.0 * pocket.depth));
     match scx_make::extrude_joined(&region.region, &region.joins, &frame, span, cx) {
         Ok(m) => Ok(Some(m.body)),
-        Err(MakeError::Stopped(_)) => Err(OffsetError::Stopped),
-        Err(_) => Ok(None),
+        Err(e) => OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
     }
 }

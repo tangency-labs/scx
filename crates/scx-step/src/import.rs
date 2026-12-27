@@ -107,6 +107,50 @@ pub enum GeomCause {
     Unbounded,
 }
 
+/// Why a body whose edge is farther off its faces' one surface than the body's size allows is not
+/// built all the same ([`BuildError::GapPastBody`], PF9173). Entities are the file's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Blocked {
+    /// The check finds the edge, that far off, in contact with another entity.
+    RunsInto {
+        /// The other entity.
+        entity: u64,
+        /// How far off that lies itself, in millimetres.
+        gap: f64,
+    },
+    /// The check finds a fault in the body that is no contact of this edge.
+    Fault {
+        /// An entity it is at, this edge apart.
+        at: Option<u64>,
+    },
+    /// The check finds no fault and leaves a question open, so the edge is not known to be clear of
+    /// the rest of the body.
+    Unsettled {
+        /// An entity it is at, this edge apart.
+        at: Option<u64>,
+    },
+}
+
+impl fmt::Display for Blocked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (what, at) = match self {
+            Self::RunsInto { entity, gap } => {
+                write!(f, "and that runs into #{entity}")?;
+                return if *gap > 0.0 {
+                    write!(f, ", itself up to {gap} mm off")
+                } else {
+                    Ok(())
+                };
+            }
+            Self::Fault { at } => ("and apart from that the body's check finds a fault", at),
+            Self::Unsettled { at } => ("and the body's check is left undecided", at),
+        };
+        f.write_str(what)?;
+        at.map_or(Ok(()), |at| write!(f, " at #{at}"))
+    }
+}
+
 /// Why a body is not built. Nothing of it is kept.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -170,7 +214,10 @@ pub enum BuildError {
     /// how it is measured (PF1659: a can whose lid is 1.5 mm off its rim reads 250 pi or
     /// 287.5 pi). Vertices are not held to it: a vertex's raise opens no band. Nor is a gap
     /// within the file's stated uncertainty (PF2029): that is no raise, but the accuracy the
-    /// file states for all its entities.
+    /// file states for all its entities. Nor is the gap of an edge all of whose faces, two uses at
+    /// least, are on one surface (PF9173: a patch of a ring and the rest round it): they meet on it
+    /// wherever the edge lies. Such an edge is refused only where the gap is no less than its own box's
+    /// longest side, or where the import's check of the body is then not clean ([`Blocked`]).
     GapPastBody {
         /// The `EDGE_CURVE`.
         entity: u64,
@@ -178,6 +225,8 @@ pub enum BuildError {
         gap: f64,
         /// The body's box diagonal, in millimetres.
         size: f64,
+        /// Where the edge's faces are on one surface (PF9173), what in the body's check refuses it.
+        blocked: Option<Blocked>,
     },
     /// An edge of a spline face that runs past the patch's end farther than the patch is
     /// continued (10% of its end span, the pin's `MAX_EXTENSION`): the pin's record refuses
@@ -377,7 +426,18 @@ impl fmt::Display for BuildError {
                 reached.upper()
             ),
             Self::Gap { entity, cause } => write!(f, "the gap of #{entity}: {cause}"),
-            Self::GapPastBody { entity, gap, size } => write!(
+            Self::GapPastBody {
+                entity,
+                gap,
+                size,
+                blocked: Some(why),
+            } => write!(
+                f,
+                "edge #{entity} lies up to {gap} mm off its faces, in a body {size} mm across, {why}"
+            ),
+            Self::GapPastBody {
+                entity, gap, size, ..
+            } => write!(
                 f,
                 "edge #{entity} lies up to {gap} mm off its face, past what a body {size} mm \
                  across carries as accuracy"
@@ -592,6 +652,16 @@ pub enum Note {
     /// itself, and the body may hold the wrong side of the face, the cap cut off a ball for the
     /// ball: closed and sound, so no check finds it.
     FaceAndShellTurned {
+        /// The face.
+        face: u64,
+    },
+    /// The face, on a spindle torus, is by its one loop and its `same_sense` all the rest of its
+    /// surface. With its `same_sense` turned it would be the patch in the loop, and nothing in the
+    /// shell was found to tell which: another face may reach out of the surface where it cannot be
+    /// seen past. It is read as written, and that is possibly a wrong body: closed and sound, so no
+    /// check finds it (row PF10023). A face the file does settle has no note, or is a
+    /// [`Note::TurnedFace`].
+    RestUnsettled {
         /// The face.
         face: u64,
     },
@@ -1009,6 +1079,9 @@ pub struct Built {
     pub findings: Findings,
     /// Each face entity and its face, in the file's order.
     pub faces: Vec<(u64, FaceId)>,
+    /// Each source edge copy considered for sewing, then changes to edges in accepted
+    /// repairs, in step order. A split has one entry for each piece.
+    pub edge_repairs: Vec<crate::EdgeRepair>,
     /// Each `EDGE_CURVE` and its edge, in the order first used.
     pub edges: Vec<(u64, EdgeId)>,
     /// Each `VERTEX_POINT` and its vertex, in the order first used.

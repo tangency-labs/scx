@@ -67,6 +67,11 @@ use scx_num::cert::{Owed, Proofs};
 #[cfg(scx_pin_recorder)]
 use solidcore_ops as ops;
 
+/// The pin's boolean as SolidCraft runs it, the lab's (its docs say why not the bare call).
+#[cfg(scx_pin_recorder)]
+#[path = "../../../scx-lab-pin/src/booleans.rs"]
+mod application;
+
 #[cfg(scx_pin_recorder)]
 use crate::pin_cache::Enc;
 use crate::pin_cache::{self, Dec, Pins};
@@ -913,15 +918,24 @@ fn pin_run(c: &Call) -> Land {
         BooleanOp::Subtract => ops::BooleanOp::Subtract,
         BooleanOp::Intersect => ops::BooleanOp::Intersect,
     };
-    let r: Result<Option<ops::Body>, ops::Error> = match c.op.as_str() {
+    let r: Result<Option<ops::Body>, String> = match c.op.as_str() {
         "boolean" => {
             let mut it = bodies.into_iter();
             match (it.next(), it.next()) {
-                (Some(a), Some(b)) => ops::boolean::boolean(a, b, op),
+                (Some(a), Some(b)) => {
+                    // the application's wrapper: the answer a SolidCraft user gets
+                    application::boolean(&a, &b, op).map_err(|e| match e {
+                        application::Refusal::Pin(e) => e.to_string(),
+                        application::Refusal::Refuted => "refuted at a dip".to_owned(),
+                        application::Refusal::LostMaterial => "union lost material".to_owned(),
+                    })
+                }
                 _ => return Land::Input("operand count".into()),
             }
         }
-        _ => ops::boolean::union_all(bodies).map(Some),
+        _ => ops::boolean::union_all(bodies)
+            .map(Some)
+            .map_err(|e| e.to_string()),
     };
     match r {
         Ok(Some(b)) => Land::Built(Shape {
@@ -938,8 +952,7 @@ fn pin_run(c: &Call) -> Land {
             work: 0,
             owed: None,
         }),
-        Err(e) => {
-            let t = e.to_string();
+        Err(t) => {
             if t.contains("nsupported") || t.contains("not ported") {
                 Land::Unsupported(t)
             } else {
@@ -951,7 +964,7 @@ fn pin_run(c: &Call) -> Land {
 
 /// The record of the pin's landings, and the sources of its driver.
 const PIN_RECORD: &str = "booleans_pin.txt";
-const PIN_DRIVERS: [&str; 1] = ["t_booleans.rs"];
+const PIN_DRIVERS: [&str; 2] = ["t_booleans.rs", "../../../scx-lab-pin/src/booleans.rs"];
 
 /// What the pin is given for a call: its op, kind and operands (records and trust, in full).
 fn pin_inputs(c: &Call) -> u64 {

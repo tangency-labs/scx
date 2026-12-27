@@ -675,7 +675,7 @@ pt-6594667617a776ae#0 built - pin=built -
 pt-65c0ff578b2c90cf#0 built - pin=built -
 pt-65da5ac071921781#0 built - pin=built -
 pt-65ff2ba8e5a4579f#0 built - pin=built -
-pt-66197eecf85b9978#0 built sampled pin=refused owed=TraceMargin
+pt-66197eecf85b9978#0 built sampled pin=built owed=TraceMargin
 pt-66300e06a28183d2#0 built sampled pin=built owed=BandCutSections differs=1e-5
 pt-66cbaf1639d3bf45#0 built sampled pin=built owed=ChamferAlong differs=1e-5
 pt-66d7685b28cb15de#0 built - pin=built -

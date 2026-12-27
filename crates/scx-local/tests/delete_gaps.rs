@@ -1076,9 +1076,15 @@ fn two_flats_at_different_angles_on_one_cylinder_are_refused() {
         .collect();
     assert_eq!(flats.len(), 2, "{flats:?}");
     // scx names the vertex where the two halves' closings meet (a junction it does not build).
-    let err = delete(&both, &flats).expect_err("refused");
-    assert!(
-        matches!(err, LocalError::Unsupported(_)) && format!("{err:?}").contains("Junction"),
-        "{err:?}"
-    );
+    // The deeper flat alone is refused there too: the upper half closed round takes the whole
+    // circle at `z = 20`, so the step's arcs on it have nothing to be cut back to.
+    let deeper = faces_in(&both, [6.0, -8.0, 20.0], [6.0, 8.0, 40.0]);
+    assert_eq!(deeper.len(), 1);
+    for gone in [flats, deeper] {
+        let err = delete(&both, &gone).expect_err("refused");
+        assert!(
+            matches!(err, LocalError::Unsupported(_)) && format!("{err:?}").contains("Junction"),
+            "{err:?}"
+        );
+    }
 }

@@ -1,0 +1,29 @@
+points 1
+pin 0b976da3bc
+
+point seam_on_corner
+  note The cylinder's seam lies on the window's corner; the solid is seam_clear's.
+  mode sample
+  param nurbs off
+  param r 1.0
+  param seam -53.13010235415598
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point seam_clear
+  note The cylinder's seam stands clear of the window. V 3116.942690241: Steiner's formula over the core the ball's centre bounds, by Simpson's rule outside both kernels (docs/12). solidcore builds 3116.236811, valid by its own check.
+  mode sample
+  param nurbs off
+  param r 1.0
+  param seam 90.0
+  pin {"area":2411.7560002906102,"edges":62,"faces":28,"outcome":"valid","rank":4,"vertices":36,"volume":3116.2368114914825}
+  expect truth 3116.942690241 tol 0.00001 bug curved-wall-window-rounded-comes-out-small
+
+point seam_clear_nurbs
+  note NURBS twin of seam_clear: The cylinder's seam stands clear of the window. V 3116.942690241: Steiner's formula over the core the ball's centre bounds, by Simpson's rule outside both kernels (docs/12). solidcore builds 3116.236811, valid by its own check.
+  mode sample
+  param nurbs on
+  param r 1.0
+  param seam 90.0
+  pin {"area":2411.7558829558266,"edges":62,"faces":28,"outcome":"valid","rank":4,"vertices":36,"volume":3116.2368106892945}
+  expect truth 3116.942690241 tol 0.00001 bug curved-wall-window-rounded-comes-out-small

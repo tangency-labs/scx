@@ -3,28 +3,51 @@
 //! over part of the line (`PF1856`, the pin's #25935: a block edge along a shelled loft
 //! wall's straight rim and past its corner).
 
-use scx_curve::Curve;
+use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
+use scx_num::math::EFF_ZERO;
+use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
-use super::{V3, clamped_at, cross, dot, sub};
+use super::{V3, clamped_at, cross, dot, is_line, sub};
 use crate::SurfaceError;
 
 /// Control points read between two looks at the caller's allowance and stop flag.
 const CHUNK: usize = 64;
 
-/// The caller's allowance and stop flag, for the proofs past a stretch's end: a line proved clear by
-/// them is never searched, so no other step would charge for it or see the flag.
+/// The caller's allowance and stop flag, for the walks that answer a line along a side and prove it
+/// clear past the side's end: such a line is never searched, so no other step would charge for it or
+/// see the flag.
 pub(super) struct Work<'a> {
-    pub(super) budget: &'a mut Budget,
-    pub(super) stop: &'a Stop,
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    /// What [`Work::read`] has counted, over all the walks of one call.
+    read: usize,
 }
 
-impl Work<'_> {
+impl<'a> Work<'a> {
+    pub(super) const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
+        Self {
+            budget,
+            stop,
+            read: 0,
+        }
+    }
+
+    /// One more control point, weight or span read: a unit for every [`CHUNK`] past the first, which is
+    /// free, so a small wall costs nothing.
+    fn read(&mut self) -> Result<(), SurfaceError> {
+        self.read += 1;
+        if self.read > CHUNK && self.read % CHUNK == 1 {
+            self.step()?;
+        }
+        Ok(())
+    }
+
     /// One unit: [`CHUNK`] control points, or one box of partials.
     fn step(&mut self) -> Result<(), SurfaceError> {
         self.stop.check().map_err(|_| SurfaceError::Stopped)?;
@@ -154,6 +177,13 @@ fn clear_past(
 /// - the side runs on, in the clip and in the net's first span across, to the last `v`;
 /// - `c` bounds the cosine from below, so it needs `sigma + sigma' < tol`;
 /// - `sigma`, `sigma'` and that last `v` are rounded up, `rho` down where it divides.
+///
+/// The line may stand for a curve ([`read_as_line`]) that is within `(past - within) / 2` of it at
+/// any one parameter, `tol` being `past`. The curve's contacts all lie in the line's stretch, and
+/// hold it up to `f = within`. From there to `past` the curve may leave and come back, over at most
+/// `(past - within) / rate` with `rate = cos(acos(c) + acos(rho))`, `c` taken at `within`. That, and
+/// what the curve is off the line at both ends, is asked to be at most `within`: the search's reading
+/// of two points at one place. For a line `past` is `within`, and nothing is asked.
 fn joined(
     n: &NurbsSurface<3>,
     clip: &Extent2d,
@@ -161,7 +191,7 @@ fn joined(
     corner: [f64; 2],
     (from, out): (V3, V3),
     all: impl Iterator<Item = Option<V3>>,
-    tol: f64,
+    (within, tol): (f64, f64),
     work: &mut Work<'_>,
 ) -> Result<bool, SurfaceError> {
     let [cu, cv] = corner;
@@ -261,19 +291,154 @@ fn joined(
     // last, goes to the bend
     let last = (Ivl::from(tol) + Ivl::from(sigma)) / rho;
     let above = (apart + bend + (rise - rho) * Ivl::new(0.0, last.hi)).hi;
-    let c = (Ivl::from(1.0) - (Ivl::from(sigma) + Ivl::from(above)) / Ivl::from(tol)).lo;
-    Ok(c > 0.0 && (Ivl::from(c) * Ivl::from(c) + rho * rho).lo > 1.0)
+    let unit = Ivl::from(1.0);
+    let cosine = |at: f64| (unit - (Ivl::from(sigma) + Ivl::from(above)) / Ivl::from(at)).lo;
+    let turns_once = |c: f64| c > 0.0 && (Ivl::from(c) * Ivl::from(c) + rho * rho).lo > 1.0;
+    let c = cosine(within);
+    if !(turns_once(cosine(tol)) && turns_once(c)) {
+        return Ok(false);
+    }
+    if tol <= within {
+        return Ok(true);
+    }
+    let spread = Ivl::from(tol) - Ivl::from(within);
+    let sine = |x: f64| Ivl::from((unit - Ivl::from(x) * Ivl::from(x)).hi.max(0.0)).sqrt();
+    let rate = Ivl::from(c) * Ivl::from(rho.lo) - sine(c) * sine(rho.lo);
+    Ok(rate.lo > 0.0 && (spread / Ivl::from(rate.lo) + spread).hi <= within)
+}
+
+/// The line `c` is read as, by the same parameter.
+struct Read {
+    line: Line,
+    /// Where the line is within this of a point, `c` is within the call's tolerance of it.
+    within: f64,
+    /// Where the line is farther than this from a point, `c` is farther than the call's tolerance.
+    past: f64,
+    /// A side shown farther than this from the line is not taken for one `c` lies along.
+    one: f64,
+}
+
+/// Whether a control point in the first or last row or column of `n` is within about `tol` of the
+/// line `l`, to rounding. It proves nothing: it chooses which curves are worth the bound of
+/// [`read_as_line`], and a miss sends the curve to the ordinary search.
+///
+/// # Errors
+///
+/// [`SurfaceError::Stopped`] and [`SurfaceError::Exhausted`], as [`Work::read`].
+fn passes_by(
+    l: &Line,
+    n: &NurbsSurface<3>,
+    tol: f64,
+    work: &mut Work<'_>,
+) -> Result<bool, SurfaceError> {
+    let net = n.points();
+    let (rows, cols) = (net.nrows(), net.ncols());
+    let (o, d) = (l.origin(), l.direction());
+    let reach = 4.0 * tol * tol * d.length_squared();
+    let ends = (0..cols).flat_map(|j| [(0, j), (rows - 1, j)]);
+    let sides = (0..rows).flat_map(|i| [(i, 0), (i, cols - 1)]);
+    for (i, j) in ends.chain(sides) {
+        work.read()?;
+        let near = net.get(i, j).is_some_and(|&[x, y, z]| {
+            (Point3::new(x, y, z) - o).cross(d).length_squared() <= reach
+        });
+        if near {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `c` over `ce` as the line the search reads it as: a [`Curve::Line`] itself, which lies along any
+/// side within `tol` of it, or a NURBS curve that [`is_line`]. That one lies along a side only
+/// where side and line are one to the [`EFF_ZERO`] its samples are a line by: nothing says there
+/// whether it passes through the patch, so the search would end undecided. Beside a side farther
+/// off it is searched as before: a crossing is found, one within `tol` all along is cut to pieces.
+/// `None` for any other curve, for one asked past its knots or of unequal weights, for one no side
+/// of `wall` can lie along ([`passes_by`]), and for one not shown within `tol` of its line: ten
+/// samples do not show it.
+///
+/// A NURBS curve of one weight is `sum N_i P_i`, and the line is `sum N_i L(g_i)` with `g_i` the
+/// mean of the `p` knots of `P_i` (its Greville abscissa; linear precision). So the curve is no
+/// farther from the line at any one parameter than the most of `|P_i - L(g_i)|`, over intervals.
+///
+/// # Errors
+///
+/// [`SurfaceError::Stopped`] and [`SurfaceError::Exhausted`], as [`Work::read`]: every weight and
+/// control point read is counted.
+fn read_as_line(
+    c: &Curve,
+    ce: &Extent1d,
+    wall: &NurbsSurface<3>,
+    tol: f64,
+    work: &mut Work<'_>,
+) -> Result<Option<Read>, SurfaceError> {
+    let n = match c {
+        Curve::Line(l) => {
+            return Ok(Some(Read {
+                line: *l,
+                within: tol,
+                past: tol,
+                one: tol,
+            }));
+        }
+        Curve::Nurbs(n) => n,
+        _ => return Ok(None),
+    };
+    let over = n.domain();
+    if ce.min() < over.min() || ce.max() > over.max() {
+        return Ok(None);
+    }
+    for x in n.weights().unwrap_or_default() {
+        work.read()?;
+        if n.weights().and_then(|w| w.first()) != Some(x) {
+            return Ok(None);
+        }
+    }
+    let (from, to) = (c.point(over.min()), c.point(over.max()));
+    let along = (to - from) / over.length();
+    let Ok(line) = Line::new(from - along * over.min(), along) else {
+        return Ok(None);
+    };
+    // perf: the samples and the bound below are read only for a line some point of the net's rim is
+    // near: a curve elsewhere pays for its two ends and a pass over that rim
+    if !passes_by(&line, wall, tol, work)? || !is_line(c) {
+        return Ok(None);
+    }
+    let weight = Ivl::from(n.weights().and_then(|w| w.first()).copied().unwrap_or(1.0));
+    let stored = n.weighted_points().unwrap_or_else(|| n.points());
+    let (p, inner) = (n.degree(), n.knots().get(1..).unwrap_or_default());
+    let mut off = 0.0_f64;
+    for (at, knots) in stored.iter().zip(inner.windows(p)) {
+        work.read()?;
+        let sum = (knots.iter()).fold(Ivl::from(0.0), |sum, &k| sum + Ivl::from(k));
+        let on = line.point_over(sum / Ivl::from(p as f64));
+        let gap = sub(at.map(|x| Ivl::from(x) / weight), [on.x, on.y, on.z]);
+        let gap = dot(gap, gap).sqrt().hi;
+        if gap.is_nan() || gap >= tol {
+            return Ok(None);
+        }
+        off = off.max(gap);
+    }
+    let (tol, off) = (Ivl::from(tol), Ivl::from(off));
+    Ok(Some(Read {
+        line,
+        within: (tol - off).lo,
+        past: (tol + off).hi,
+        one: EFF_ZERO,
+    }))
 }
 
 /// The stretches of `ce` over which the line `c` lies within `tol` of a clamped side of `n`
-/// inside `clip`, sorted and apart; empty where there is none or `c` is not a
-/// [`Curve::Line`]. Decided before any search, which cuts such a line to
-/// [`ALONG_PIECES`](super::ALONG_PIECES) where it runs along the side and leaves it
-/// undecided; the rest of `ce` is left to the search.
+/// inside `clip`, sorted and apart; empty where there is none or `c` is not read as a line
+/// ([`read_as_line`]: a neighbour's side raised to its wall's degree is). Decided before any
+/// search, which cuts such a line to [`ALONG_PIECES`](super::ALONG_PIECES) where it runs along
+/// the side and leaves it undecided; the rest of `ce` is left to the search.
 ///
 /// A side whose knots across it are clamped is the net's first or last row (or column), a
 /// NURBS curve `R` along the side. Over a span of `R` whose `p + 1` control points (weights
-/// positive) are each within `tol` of the line, `R` lies in their convex hull, so within the
+/// positive) are each within `tol` of the line, and none shown farther from it than [`Read::one`],
+/// `R` lies in their convex hull, so within the
 /// convex tube of radius `tol` about the line. Over a run `[a, b]` of such spans, cut to
 /// `clip`, the foot `s(u)` on the line of `R(u)` is continuous, so it takes every value
 /// between `s(a)` and `s(b)`, and the line's point at each is within `tol` of `R` at a
@@ -296,9 +461,11 @@ pub(super) fn along_straight_side(
     tol: f64,
     work: &mut Work<'_>,
 ) -> Result<Vec<Along>, SurfaceError> {
-    let Curve::Line(l) = c else {
+    let Some(read) = read_as_line(c, ce, n, tol, work)? else {
         return Ok(Vec::new());
     };
+    // `tol` from here on for what the line is within, `past` for what it is farther than
+    let (l, tol, past) = (read.line, read.within, read.past);
     if !(ce.min().is_finite() && ce.max().is_finite()) {
         return Ok(Vec::new());
     }
@@ -314,7 +481,7 @@ pub(super) fn along_straight_side(
     let near = |p: V3| {
         let x = cross(sub(p, o), d);
         let q = dot(x, x) / dd;
-        q.is_finite() && q.hi <= tol2
+        q.is_finite() && q.hi <= tol2 && q.lo <= read.one * read.one
     };
     let foot = |p: V3| dot(sub(p, o), d) / dd;
     let net = n.points();
@@ -419,7 +586,7 @@ pub(super) fn along_straight_side(
                     .flat_map(|i| (0..cols).map(move |j| (i, j)))
                     .map(|(i, j)| point(i, j))
             };
-            let Some(bound) = clear_past((o, d), (t, before), [corner, next], all(), tol, work)?
+            let Some(bound) = clear_past((o, d), (t, before), [corner, next], all(), past, work)?
             else {
                 return Ok(None);
             };
@@ -431,7 +598,16 @@ pub(super) fn along_straight_side(
                 ParamAxis::V => [w, side],
             };
             let from = ([at.x, at.y, at.z], out);
-            let one = joined(n, clip, (across, at_max), corner, from, all(), tol, work)?;
+            let one = joined(
+                n,
+                clip,
+                (across, at_max),
+                corner,
+                from,
+                all(),
+                (tol, past),
+                work,
+            )?;
             Ok(Some(if one { t } else { bound }))
         };
         let stretch =
@@ -504,6 +680,7 @@ pub(super) fn along_straight_side(
         let knots = n.knots(along);
         let mut open: Option<(f64, f64)> = None;
         for j in p..count {
+            work.read()?;
             let (Some(&k0), Some(&k1)) = (knots.get(j), knots.get(j + 1)) else {
                 break;
             };
@@ -511,7 +688,15 @@ pub(super) fn along_straight_side(
             if a >= b {
                 continue;
             }
-            if (j - p..=j).all(|k| control(k).is_some_and(near)) {
+            let mut lies = true;
+            for k in j - p..=j {
+                work.read()?;
+                lies = control(k).is_some_and(near);
+                if !lies {
+                    break;
+                }
+            }
+            if lies {
                 open = Some(open.map_or((a, b), |(start, _)| (start, b)));
             } else if let Some((start, end)) = open.take() {
                 found.extend(stretch(start, end, &mut *work)?);
@@ -538,7 +723,7 @@ pub(super) fn along_straight_side(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
     use scx_nurbs::KnotVector;
@@ -549,6 +734,11 @@ mod tests {
     /// [`joined`] at the corner `(0, 0, 0)` of the sheet between the polyline `ends` and the same
     /// moved by `back` (its points in tolerances), for the line leaving it along x.
     fn one(ends: &[[f64; 3]], back: &[[f64; 3]]) -> bool {
+        one_off(ends, back, 0.0)
+    }
+
+    /// [`one`] for a curve within `off` of that line.
+    fn one_off(ends: &[[f64; 3]], back: &[[f64; 3]], off: f64) -> bool {
         let k = ends.len();
         let points: Vec<[f64; 3]> = back
             .iter()
@@ -578,11 +768,8 @@ mod tests {
             corner,
             (from, out),
             all,
-            TOL,
-            &mut Work {
-                budget: &mut budget,
-                stop: &stop,
-            },
+            (TOL - 2.0 * off, TOL),
+            &mut Work::new(&mut budget, &stop),
         )
         .unwrap()
     }
@@ -618,6 +805,69 @@ mod tests {
         assert!(!one(&turned, &[rim, ahead(0.0), ahead(0.0)]));
     }
 
+    /// A segment 9 long on unequal knots, one pole moved by `by`: that pole's stretch, from 0.12 to
+    /// 0.21, lies between two of the ten samples [`is_line`] reads, at 1/9 and 2/9.
+    fn bumped(by: [f64; 3]) -> Curve {
+        let knots = vec![0.0, 0.0, 0.0, 0.12, 0.15, 0.18, 0.21, 1.0, 1.0, 1.0];
+        let points = (0..7)
+            .map(|i| {
+                let on = [4.5 * (knots[i + 1] + knots[i + 2]), 0.0, 0.0];
+                if i == 3 {
+                    [0, 1, 2].map(|k| on[k] + by[k])
+                } else {
+                    on
+                }
+            })
+            .collect();
+        let knots = KnotVector::new(2, knots).unwrap();
+        Curve::Nurbs(std::sync::Arc::new(
+            scx_nurbs::NurbsCurve::new(knots, points, None).unwrap(),
+        ))
+    }
+
+    /// Ten samples call each of these a line. The one that leaves it by 1e-3 between two samples and
+    /// the one that runs back along it there are not read as one; the one half a tolerance off is, and
+    /// what it is off is left out of the tolerance its line has.
+    #[test]
+    fn a_curve_off_its_line_between_the_samples_is_seen() {
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        let points = vec![[0.0; 3], [9.0, 0.0, 0.0], [0.0, 4.0, 1.0], [9.0, 4.0, 0.0]];
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(2, 2, points).unwrap();
+        let wall = NurbsSurface::new(knots(), knots(), net, None).unwrap();
+        let read = |c: &Curve| {
+            let (mut budget, stop) = (Budget::new(0), Stop::new());
+            read_as_line(c, &whole, &wall, TOL, &mut Work::new(&mut budget, &stop)).unwrap()
+        };
+        for by in [[0.0, 1e-3, 0.0], [-0.6, 0.0, 0.0]] {
+            let c = bumped(by);
+            assert!(is_line(&c), "{by:?}");
+            assert!(read(&c).is_none(), "{by:?}");
+        }
+        let c = bumped([0.0, 0.5 * TOL, 0.0]);
+        assert!(is_line(&c));
+        let read = read(&c).unwrap();
+        assert!(read.within <= 0.5 * TOL && read.within > 0.499 * TOL);
+        assert!(read.past >= 1.5 * TOL && read.past < 1.501 * TOL);
+        for i in 0..=1000 {
+            let t = f64::from(i) / 1000.0;
+            let off = c.point(t).distance(read.line.point(t));
+            assert!(off <= TOL - read.within + 1e-14, "{t}: {off}");
+        }
+    }
+
+    /// A curve a little off the line may leave the tolerance and come back while the line passes from
+    /// `off` below it to `off` above: one place where the line climbs away, not proved one where it is
+    /// a tolerance or more long.
+    #[test]
+    fn a_curve_off_its_line_has_one_contact_only_while_the_line_climbs_out_fast() {
+        let side = [[0.0; 3], [40.0, -20.0, 0.0]];
+        let back = [[-100.0, 0.0, 0.0], [60.0, -30.0, 0.0]];
+        for (off, is_one) in [(1e-12, true), (1.1e-7, true), (1.3e-7, false)] {
+            assert_eq!(one_off(&side, &back, off), is_one, "{off}");
+        }
+    }
+
     /// The side drops from the line's tolerance and comes back within 0.997 of it at x = 20, while
     /// at x = 12 it is past 1.0005: two contacts, which the rates along the patch (all but against
     /// the line) do not tell.
@@ -634,6 +884,97 @@ mod tests {
         assert!(!one(&ends, &back));
     }
 
+    /// Each walk of a long wall or a long curve sees a stop set before it, and runs out of an empty
+    /// allowance, by itself: the wall's rim, the curve's weights, its control points, a side's spans.
+    #[test]
+    fn every_long_walk_is_counted() {
+        const SPANS: usize = 1000;
+        let long = |weights: Option<Vec<f64>>| {
+            let mut knots = vec![0.0];
+            knots.extend((0..=SPANS).map(|i| i as f64));
+            knots.push(SPANS as f64);
+            let points = (0..=SPANS).map(|i| [i as f64, 0.0, 0.0]).collect();
+            let knots = KnotVector::new(1, knots).unwrap();
+            let c = scx_nurbs::NurbsCurve::new(knots, points, weights).unwrap();
+            Curve::Nurbs(std::sync::Arc::new(c))
+        };
+        let short = |y: f64| {
+            let points = vec![[0.0, y, 0.0], [SPANS as f64, y, 0.0]];
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let c = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+            Curve::Nurbs(std::sync::Arc::new(c))
+        };
+        let wall = |spans: usize| {
+            let mut knots = vec![0.0];
+            knots.extend((0..=spans).map(|i| i as f64));
+            knots.push(spans as f64);
+            let x = |i: usize| (i * SPANS / spans) as f64;
+            let points = [0.0, 4.0]
+                .iter()
+                .flat_map(|&y| (0..=spans).map(move |i| [x(i), y, 0.0]))
+                .collect();
+            NurbsSurface::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                KnotVector::new(1, knots).unwrap(),
+                Net::new(2, spans + 1, points).unwrap(),
+                None,
+            )
+            .unwrap()
+        };
+        let mut uneven = vec![1.0; SPANS + 1];
+        uneven[SPANS] = 2.0;
+        let line =
+            Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), scx_num::vector3d::Vec3::X).unwrap());
+        for (what, c, n, end) in [
+            ("the rim", short(2.0), wall(SPANS), 1.0),
+            ("the weights", long(Some(uneven)), wall(1), SPANS as f64),
+            ("the points", long(None), wall(1), SPANS as f64),
+            ("the spans", line, wall(SPANS), SPANS as f64),
+        ] {
+            let ce = Extent1d::new(0.0, end).unwrap();
+            let ask = |limit: u64, stopped: bool| {
+                let (mut budget, stop) = (Budget::new(limit), Stop::new());
+                if stopped {
+                    stop.set();
+                }
+                let work = &mut Work::new(&mut budget, &stop);
+                along_straight_side(&c, &ce, &n, &n.domain(), TOL, work).map(|a| a.len())
+            };
+            assert_eq!(ask(u64::MAX, true), Err(SurfaceError::Stopped), "{what}");
+            let out = ask(0, false);
+            assert!(
+                matches!(out, Err(SurfaceError::Exhausted(_))),
+                "{what}: {out:?}"
+            );
+            assert!(ask(u64::MAX, false).is_ok(), "{what}");
+        }
+    }
+
+    /// A stop set in the middle of a walk is seen within a chunk of it, and the first chunk is free.
+    #[test]
+    fn a_walk_is_counted_a_chunk_at_a_time() {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut work = Work::new(&mut budget, &stop);
+        let mut seen = 0;
+        let ended = loop {
+            seen += 1;
+            if seen == 1000 {
+                stop.set();
+            }
+            if let Err(e) = work.read() {
+                break e;
+            }
+        };
+        assert_eq!(ended, SurfaceError::Stopped);
+        assert!(seen <= 1000 + CHUNK, "{seen}");
+        assert_eq!(budget.used(), (seen as u64 - 1) / CHUNK as u64 - 1);
+        let mut none = Budget::new(0);
+        let stop = Stop::new();
+        let mut work = Work::new(&mut none, &stop);
+        let free = (0..1000).take_while(|_| work.read().is_ok()).count();
+        assert_eq!(free, CHUNK);
+    }
+
     /// A stop set while the control points are read is seen within a chunk of it, and an allowance is
     /// charged a unit a chunk: neither waits for the net's end.
     #[test]
@@ -648,10 +989,7 @@ mod tests {
                 }
                 Some([0.0; 3].map(Ivl::from))
             });
-            let mut work = Work {
-                budget: &mut budget,
-                stop: &stop,
-            };
+            let mut work = Work::new(&mut budget, &stop);
             let got = clear_past(
                 ([0.0; 3].map(Ivl::from), [1.0, 0.0, 0.0].map(Ivl::from)),
                 (0.0, false),

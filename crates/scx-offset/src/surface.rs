@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Basis;
+use scx_num::cert::{Basis, Owed};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -785,8 +785,9 @@ fn turned(
 }
 
 /// A net read as a revolution, continued along its meridian for its offset to be made of, with
-/// the margins left for the offset itself ([`scx_surface::continued_along_meridian`], row
-/// PF5863); `None` for any other net.
+/// the margins left for the offset itself and what the continuation owes
+/// ([`scx_surface::continued_along_meridian`], row PF5863), straight past the meridian's sides
+/// `ruled` holds (row PF9013); `None` for any other net.
 ///
 /// # Errors
 ///
@@ -795,18 +796,19 @@ fn turned(
 pub(crate) fn continued(
     n: &Arc<scx_nurbs_surface::NurbsSurface<3>>,
     d: Length,
-    (fb, margins): (Extent2d, scx_surface::SideMargins),
+    (fb, margins, ruled): (Extent2d, scx_surface::SideMargins, [bool; 4]),
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Surface, scx_surface::SideMargins)>, OffsetSurfaceError> {
-    match scx_surface::continued_along_meridian(n, fb, margins, d.mm(), budget, stop) {
+) -> Result<Option<(Surface, scx_surface::SideMargins, Vec<Owed>)>, OffsetSurfaceError> {
+    match scx_surface::continued_along_meridian(n, fb, (margins, ruled), d.mm(), budget, stop) {
         Ok(made) => Ok(made),
         Err(e) => Err(refused(e, d.mm())),
     }
 }
 
 /// A screw sweep continued along its profile for its offset to be made of, with the margins
-/// left for the offset itself ([`scx_surface::continued_along_profile`], row PF6863); `None`
+/// left for the offset itself ([`scx_surface::continued_along_profile`], row PF6863), straight
+/// past the profile's ends (low, high) `ruled` holds (row PF9013); `None`
 /// for any other surface.
 ///
 /// # Errors
@@ -815,11 +817,11 @@ pub(crate) fn continued(
 pub(crate) fn continued_screw(
     surface: &Surface,
     d: Length,
-    (fb, margins): (Extent2d, scx_surface::SideMargins),
+    (fb, margins, ruled): (Extent2d, scx_surface::SideMargins, [bool; 2]),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Surface, scx_surface::SideMargins)>, OffsetSurfaceError> {
-    scx_surface::continued_along_profile(surface, fb, margins, d.mm(), budget, stop)
+    scx_surface::continued_along_profile(surface, fb, (margins, ruled), d.mm(), budget, stop)
         .map_err(screw_refused)
 }
 
@@ -925,9 +927,15 @@ mod tests {
         let n = Arc::new(wall.to_nurbs(&quarter).unwrap());
         let run = |budget: &mut Budget, stop: &Stop| {
             let over = (n.domain(), SideMargins::all(1.0));
-            continued(&n, Length::from_mm(-1.0), over, budget, stop)
+            continued(
+                &n,
+                Length::from_mm(-1.0),
+                (over.0, over.1, [false; 4]),
+                budget,
+                stop,
+            )
         };
-        let (_, rest) = run(&mut Budget::unlimited(), &Stop::new())
+        let (_, rest, _) = run(&mut Budget::unlimited(), &Stop::new())
             .unwrap()
             .unwrap();
         assert_eq!((rest.v_min, rest.v_max), (0.0, 0.0));

@@ -244,11 +244,14 @@ impl Lifts {
 /// [`Lifts::sampled`] a [`costly`]
 /// use's lift is the pin's trim samples' largest distance, doubled ([`sampled_use`]'s reading,
 /// the pin's `sampled_trim_gap`), where that is within the allowance; a use not seen, or seen
-/// past it, is searched as under [`Lifts::SEARCHED`]. The samples pick the route before any
-/// search runs; nothing runs twice.
+/// past it, is searched as under [`Lifts::SEARCHED`]. One seen within it but past [`SEEN_SHARE`]
+/// of it is searched too, and the smaller of the two taken: both hold, and the doubled reading
+/// alone would leave no band where the search leaves one (row PF9058: the mitre of two rounds,
+/// traced 3.65e-6 off, was undecided under Sample and proved apart under Prove). The samples
+/// pick the route before any search runs; nothing runs twice.
 // perf: the pin's trim samples (point evaluations, no foot search) in place of the certified
 // search under the sampled arm only (row PF4905: seam pin alone -0.2, the gate's two lifts
-// 0.75 s of the op's 1.15 s).
+// 0.75 s of the op's 1.15 s). perf: a use seen past the share is searched as well (PF9058).
 pub(crate) fn trim_bound_by<'r>(
     u: Use<'_>,
     records: impl IntoIterator<Item = Option<&'r Recorded>>,
@@ -257,8 +260,11 @@ pub(crate) fn trim_bound_by<'r>(
     kept: &KeptLifts,
 ) -> Option<f64> {
     raised(u, records, zone, |allowed| {
-        let seen = lifts.samples().then(|| seen_lift(u, allowed)).flatten();
-        seen.or_else(|| kept.lift(u, zone))
+        match lifts.samples().then(|| seen_lift(u, allowed)).flatten() {
+            Some(seen) if seen < SEEN_SHARE * allowed => Some(seen),
+            Some(seen) => Some(kept.lift(u, zone).map_or(seen, |g| g.min(seen))),
+            None => kept.lift(u, zone),
+        }
     })
 }
 
@@ -329,6 +335,11 @@ fn raised<'r>(
     Some(b).filter(|b| b.is_finite())
 }
 
+/// The share of a use's allowance its doubled samples must be under to stand alone for its lift
+/// ([`trim_bound_by`]): a band through an edge holds at least `2 acc + acc'` for its two sides'
+/// bounds, so two sides at a third of the allowance each leave none.
+const SEEN_SHARE: f64 = 1.0 / 3.0;
+
 /// A [`costly`] use's lift as the pin's trim samples read it, doubled, where within `allowed`
 /// ([`sampled_use`]'s reading); `None` for any other use, one not seen, or one seen past it.
 fn seen_lift(u: Use<'_>, allowed: f64) -> Option<f64> {
@@ -371,12 +382,36 @@ const JOINT_WIDTH: f64 = 0.0625;
 
 /// A certified bound, in mm, on how far use `u`'s pcurve image lies from its edge's curve at
 /// the same parameter (the lift [`run`] proves within the use's reach), searched until its
-/// bracket is [`LIFT_WIDTH`] of the zone wide: where a proof needs the distance and the body
+/// bracket is [`LIFT_WIDTH`] of the zone wide (or [`JOINT_WIDTH`] near the corner band's
+/// limit), where a proof needs the distance and the body
 /// states only that it is within the zone ([`trim_bound`]). A collapsed edge's use is
-/// measured against its point. `None` for a curve edge's use with no pcurve, or a search
-/// that does not end in its work.
+/// measured against its point. A search that does not end in its work gives the upper end it
+/// reached, a bound as any: a finer width takes more work, and must not lose a bound the wider
+/// one found. `None` for a curve edge's use with no pcurve, or where no finite end was reached.
 pub(crate) fn lift(u: Use<'_>, zone: f64) -> Option<f64> {
-    lift_to(u, LIFT_WIDTH * zone)
+    // At a smooth joint even two flat graphs give a corner band bound of
+    // sqrt(2) times the trim bound when both lifts are alike. A quarter-zone
+    // bracket above a recorded half-zone gap can already lose that proof.
+    // Where the record plus that width straddles the flat limit, choose the
+    // finer search up front. The record predicts work only, never a bound.
+    let near_limit = u.edge().accuracy().is_some_and(|r| {
+        let a = r.acc.length().mm();
+        let limit = zone * core::f64::consts::FRAC_1_SQRT_2;
+        a < limit && a + LIFT_WIDTH * zone >= limit
+    });
+    // perf: the finer width where the record is near the limit: 2 % more units over 1920 edits
+    // of a rounded block's end, 40 % more on the lab's `disc_rim_overflow` (46 of 108 lifts).
+    let width = if near_limit { JOINT_WIDTH } else { LIFT_WIDTH };
+    let found = lift_bracket(u, width * zone, &mut Budget::new(LIFT_WORK))?;
+    let (Ok(reached)
+    | Err(GapError::Undecided {
+        reached,
+        why: Short::Exhausted(_),
+    })) = found
+    else {
+        return None;
+    };
+    Some(reached.upper()).filter(|b| b.is_finite())
 }
 
 /// [`lift`] searched until its bracket is `width` wide.
@@ -386,9 +421,16 @@ pub(crate) fn lift_to(u: Use<'_>, width: f64) -> Option<f64> {
 
 /// [`lift_to`] on `budget`.
 fn lift_in(u: Use<'_>, width: f64, budget: &mut Budget) -> Option<f64> {
+    let found = lift_bracket(u, width, budget)?;
+    Some(found.ok()?.upper()).filter(|b| b.is_finite())
+}
+
+/// The bracket on a use's lift, searched on `budget` until it is `width` wide; `None` for a
+/// curve edge's use with no pcurve.
+fn lift_bracket(u: Use<'_>, width: f64, budget: &mut Budget) -> Option<Result<Bracket, GapError>> {
     let stop = Stop::new();
     let surface = u.face().surface();
-    let r = match u.edge().shape() {
+    Some(match u.edge().shape() {
         EdgeShape::Curve { curve, interval } => {
             let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
                 return None;
@@ -412,8 +454,7 @@ fn lift_in(u: Use<'_>, width: f64, budget: &mut Budget) -> Option<f64> {
             budget,
             &stop,
         ),
-    };
-    Some(r.ok()?.upper()).filter(|b| b.is_finite())
+    })
 }
 
 /// Every gap of `body`, the edges sharing what is left of `budget`: of every edge, or under
@@ -1935,6 +1976,29 @@ mod trim_tests {
     /// A block's first face's first use bumped `off` across its line in uv at one knot, its
     /// bound recorded `bound`; the use's edge and its ends recorded `edge` where given.
     fn bumped_block(off: f64, bound: f64, edge: Option<f64>) -> (Brep, FaceId, EdgeId) {
+        with_bump(off, Some(bound), edge, |l, a, b, side| {
+            let h = (b - a) / 8.0;
+            let at = [a, a + h, a + 2.0 * h, a + 3.0 * h, b];
+            let pts = at
+                .iter()
+                .enumerate()
+                .map(|(i, &t)| l.point(t) + if i == 2 { side } else { Vec2::new(0.0, 0.0) })
+                .map(|p| [p.x, p.y])
+                .collect();
+            let mut knots = vec![a];
+            knots.extend(at);
+            knots.push(b);
+            let knots = KnotVector::new(1, knots).unwrap();
+            NurbsCurve::new(knots, pts, None).unwrap()
+        })
+    }
+
+    fn with_bump(
+        off: f64,
+        bound: Option<f64>,
+        edge: Option<f64>,
+        bump: impl FnOnce(&Line2, f64, f64, Vec2) -> NurbsCurve<2>,
+    ) -> (Brep, FaceId, EdgeId) {
         let mut d = generate(Kind::Block, 0, 1).unwrap().draft;
         let f = d.faces().next().unwrap().id();
         let u = &mut d.face_mut(f).unwrap().loops[0].uses[0];
@@ -1946,26 +2010,14 @@ mod trim_tests {
             panic!("a block's use is a line")
         };
         let (a, b) = (interval.min(), interval.max());
-        let h = (b - a) / 8.0;
         let dir = l.direction();
         let side = Vec2::new(-dir.y, dir.x) * (off / scx_num::fmath::hypot(dir.x, dir.y));
-        let at = [a, a + h, a + 2.0 * h, a + 3.0 * h, b];
-        let pts = at
-            .iter()
-            .enumerate()
-            .map(|(i, &t)| l.point(t) + if i == 2 { side } else { Vec2::new(0.0, 0.0) })
-            .map(|p| [p.x, p.y])
-            .collect();
-        let mut knots = vec![a];
-        knots.extend(at);
-        knots.push(b);
-        let knots = KnotVector::new(1, knots).unwrap();
-        let bumped = NurbsCurve::<2>::new(knots, pts, None).unwrap();
+        let bumped = bump(l, a, b, side);
         u.geom = UseGeom::Pcurve {
             curve: Curve2::Nurbs(Arc::new(bumped)),
             interval: *interval,
         };
-        u.bound = Some(rec(bound));
+        u.bound = bound.map(rec);
         let id = u.edge;
         if let Some(acc) = edge {
             let g = d.edge_mut(id).unwrap();
@@ -1975,6 +2027,67 @@ mod trim_tests {
             }
         }
         (fin(d), f, id)
+    }
+
+    /// One cubic control point off the line by 1.2 zones gives a lift of
+    /// 1.2 * 3t(1-t)² zones. Its peak at t = 1/3 is above the edge record
+    /// but still admits a flat corner band. A quarter-zone bracket lost it.
+    #[test]
+    fn a_half_zone_trim_leaves_room_for_its_corner_band() {
+        let z = zone();
+        let off = 1.2 * z;
+        let (body, f, id) = with_bump(off, None, Some(0.5 * z), |l, a, b, side| {
+            let h = (b - a) / 3.0;
+            let pts = [
+                l.point(a),
+                l.point(a + h) + side,
+                l.point(a + 2.0 * h),
+                l.point(b),
+            ]
+            .map(|p| [p.x, p.y]);
+            let knots = KnotVector::new(3, vec![a, a, a, a, b, b, b, b]).unwrap();
+            NurbsCurve::new(knots, pts.to_vec(), None).unwrap()
+        });
+        passes(&body);
+        let e = body.edge(id).unwrap();
+        let u = e.uses().find(|x| x.face().id() == f).unwrap();
+        let b = trim_bound(u, [e.accuracy()], z).unwrap();
+        assert!(
+            b >= off * (4.0 / 9.0) && b * core::f64::consts::SQRT_2 < z,
+            "{b:e}"
+        );
+    }
+
+    /// A trim of 22500 cubic spans, bumped up to 0.55 zones along its line beside an edge
+    /// recorded at half a zone. The finer width takes more work than [`LIFT_WORK`] (the wider
+    /// one, at 20000 spans, 80001 units against 91541), so the finer search gives the end it reached, not no bound.
+    #[test]
+    fn a_long_trim_near_the_limit_keeps_the_bound_its_search_reached() {
+        const SPANS: usize = 22_500;
+        let z = zone();
+        let (body, f, id) = with_bump(0.55 * z, None, Some(0.5 * z), |l, a, b, side| {
+            let last = 3 * SPANS;
+            let pts = (0..=last)
+                .map(|i| {
+                    let w = 0.8 + 0.2 * ((i * 7919) % 1000) as f64 / 1000.0;
+                    let on = i % 2 == 1 && i < last;
+                    let p = l.point(a + (b - a) * i as f64 / last as f64);
+                    p + if on { side * w } else { Vec2::new(0.0, 0.0) }
+                })
+                .map(|p| [p.x, p.y])
+                .collect();
+            let mut knots = vec![a; 4];
+            for i in 1..SPANS {
+                knots.extend([a + (b - a) * i as f64 / SPANS as f64; 3]);
+            }
+            knots.extend([b; 4]);
+            NurbsCurve::new(KnotVector::new(3, knots).unwrap(), pts, None).unwrap()
+        });
+        let e = body.edge(id).unwrap();
+        let u = e.uses().find(|x| x.face().id() == f).unwrap();
+        assert!(lift_to(u, JOINT_WIDTH * z).is_none(), "the finer does not");
+        let got = lift(u, z);
+        assert!(got.is_some_and(|b| b < 0.85 * z), "{got:?} of {z:e}");
     }
 
     /// Row PF7996: a use's lift is searched once for a pair and given again as found: each

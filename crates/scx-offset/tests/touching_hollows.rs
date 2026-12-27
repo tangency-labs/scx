@@ -9,10 +9,20 @@
     clippy::indexing_slicing
 )]
 
-use scx_brep::{Brep, FaceId};
+use scx_boolean::{BooleanError, BooleanUnsupported};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_num::math::{Affine, Point3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetFacesError, offset_faces, shell};
+use scx_offset::{
+    Join, OffsetError, OffsetFacesError, OffsetUnsupported, TopologyCause, offset_faces, shell,
+};
+
+use scx_brep::Document;
+use scx_curve::Curve;
+use scx_num::extent2d::Extent2d;
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
+use scx_surface::Surface;
 
 use crate::sc_b11::{block, cut, cylinder, face_at, mm, union, vol, with_cx};
 
@@ -323,4 +333,428 @@ fn a_bad_pick_beside_a_good_one_is_refused() {
             "{picks:?}: {e:?}"
         );
     }
+}
+
+/// The pocket beside whose corner edge, x = 7 and y = 4 from its floor at z = 5 up, a hollow comes to
+/// run (the pin's part, #39167), and a hollow that has a corner on that edge's lower end.
+const POCKET: Block = ([7.0, -5.0, 5.0], [11.0, 4.0, 20.0]);
+const HOLLOW: Block = ([4.0; 3], [7.0, 8.0, 5.0]);
+
+fn beside_pocket(hollow: Block) -> (Block, [Block; 2]) {
+    (([0.0; 3], [33.0, 27.0, 9.0]), [hollow, POCKET])
+}
+
+/// `b` with each face the spline image of its plane, one degree up; its ids stay.
+fn splined(b: &Brep) -> Brep {
+    let mut d = b.clone().into_draft();
+    for f in b.faces() {
+        let on = f.uv_box().unwrap();
+        let (u, v) = (on.x_interval(), on.y_interval());
+        let over = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max()).unwrap();
+        let image = f.surface().to_nurbs(&over).unwrap();
+        let image = image
+            .elevate(ParamAxis::U, 1)
+            .and_then(|s| s.elevate(ParamAxis::V, 1))
+            .unwrap();
+        d.face_mut(f.id()).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(image));
+    }
+    let made = d.finish_unoriented(&Document::default());
+    made.map_err(|u| u.cause).unwrap().0
+}
+
+/// `r` is the refusal that names the two edges of `b`, each by its middle.
+#[track_caller]
+fn meets(name: &str, r: Result<Brep, OffsetError>, b: &Brep, on: [[f64; 3]; 2]) {
+    let e = r.expect_err(name);
+    let OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+        cause: Some(TopologyCause::EdgesMeet { edges }),
+        ..
+    }) = &e
+    else {
+        panic!("{name}: {e:?}");
+    };
+    let mut want = on.map(|p| Some(edge_at(b, p)));
+    let mut got = *edges;
+    want.sort_unstable();
+    got.sort_unstable();
+    assert_eq!(got, want, "{name}");
+}
+
+/// The straight edge of `b` whose middle is at `p`.
+#[track_caller]
+fn edge_at(b: &Brep, p: [f64; 3]) -> EdgeId {
+    let p = Point3::new(p[0], p[1], p[2]);
+    let off = |e: &scx_brep::Edge<'_>| {
+        let [u, v] = [e.start().point(), e.end().point()];
+        (u + (v - u) * 0.5).distance(p)
+    };
+    let near = b.edges().find(|e| off(e) < 1e-3).map(scx_brep::Edge::id);
+    near.unwrap_or_else(|| panic!("no edge at {p:?}"))
+}
+
+/// A hollow whose side is moved so that it runs along the pocket's corner edge: the two empty spaces
+/// touch along a line that ends inside a wall, and the material beside it is joined elsewhere (`PF9302`).
+/// Refused by both edges, whichever side moved. The pin builds it with the right volume, 7934.6
+/// for the top moved by 0.7, as two shells that lie on one another along the line, which the full
+/// check refuses.
+#[test]
+fn a_hollow_moved_along_the_pocket_s_corner_edge_is_refused_by_both_edges() {
+    let (block, cuts) = beside_pocket(HOLLOW);
+    let up = body((block, &cuts));
+    // each side, and the pocket's and the hollow's edge by their middles
+    let sides = [
+        ([5.5, 6.0, 5.0], [7.0, 4.0, 7.0], [7.0, 4.0, 4.5]),
+        ([7.0, 6.0, 4.5], [9.0, 4.0, 5.0], [5.5, 4.0, 5.0]),
+        ([5.5, 4.0, 4.5], [7.0, 2.0, 5.0], [7.0, 6.0, 5.0]),
+    ];
+    for (side, pocket, hollow) in sides {
+        let f = at(&up, side);
+        for b in [up.clone(), turned(&up), splined(&up)] {
+            for d in [0.7, 2.0] {
+                let name = format!("side at {side:?} by {d}");
+                meets(&name, moved(&b, &[f], -d), &up, [pocket, hollow]);
+            }
+            // the other way the two come apart
+            let got = moved(&b, &[f], 0.3).unwrap();
+            crate::sc_b11::sound("moved away", &got);
+        }
+    }
+}
+
+/// The same line reached by a hollow that stood clear: refused alike within the resolution of the
+/// line, and built two zones and more short of it and, between planes, past it. Without the refusal
+/// the body has the right volume and two shells that touch, and nothing says so.
+#[test]
+fn a_clear_hollow_moved_onto_the_pocket_s_corner_edge_is_refused_alike() {
+    const Z: f64 = 1e-5;
+    // the hollow's top is already past the pocket's floor: its side in x, then the one in y
+    for (axis, hollow, side, edge) in [
+        (
+            0,
+            ([4.0; 3], [6.0, 8.0, 5.7]),
+            [6.0, 6.0, 4.8],
+            [6.0, 4.0, 4.85],
+        ),
+        (
+            1,
+            ([4.0, 5.0, 4.0], [7.0, 8.0, 5.7]),
+            [5.5, 5.0, 4.8],
+            [7.0, 5.0, 4.85],
+        ),
+    ] {
+        let (block, cuts) = beside_pocket(hollow);
+        let up = body((block, &cuts));
+        let f = at(&up, side);
+        for (which, b) in [
+            ("up", up.clone()),
+            ("turned", turned(&up)),
+            ("splined", splined(&up)),
+        ] {
+            for past in [-Z, -0.5 * Z, 0.0, 0.5 * Z, Z] {
+                let name = format!("{which} {axis}, {past:e} past");
+                meets(
+                    &name,
+                    moved(&b, &[f], -1.0 - past),
+                    &up,
+                    [[7.0, 4.0, 7.0], edge],
+                );
+            }
+            for past in [-0.5, -5.0 * Z, -2.0 * Z, 2.0 * Z, 5.0 * Z, 0.5] {
+                // between splines the wall opened there is refused, as before
+                if which == "splined" && past > 0.0 {
+                    continue;
+                }
+                let name = format!("{which} {axis}, {past:e} past");
+                let got = moved(&b, &[f], -1.0 - past).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                crate::sc_b11::sound(&name, &got);
+                let mut now = cuts;
+                if axis == 0 {
+                    now[0].1[0] = 7.0 + past;
+                } else {
+                    now[0].0[1] = 4.0 - past;
+                }
+                let (v, want) = (vol(&got), left(block, &now, None));
+                assert!((v - want).abs() < 1e-9 * want, "{name}: {v} against {want}");
+            }
+        }
+    }
+}
+
+/// Every face moved, so that a post in a ring pocket stands on the four lines round a hollow's top
+/// alone: no line opens there without the post coming off, and the refusal stays the Boolean's.
+#[test]
+fn a_part_held_by_its_lines_alone_keeps_the_refusal() {
+    let post = ([11.5, 11.5, 5.0], [16.5, 16.5, 21.0]);
+    let ring = cut(&made(([8.0, 8.0, 5.5], [22.0, 22.0, 20.0])), &made(post));
+    let b = cut(&made(([0.0; 3], [33.0, 27.0, 9.0])), &ring);
+    let b = cut(&b, &made(([12.5, 12.5, 2.5], [15.5, 15.5, 4.5])));
+    let all: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    for b in [b.clone(), turned(&b)] {
+        let e = moved(&b, &all, -0.5).unwrap_err();
+        let kept = matches!(
+            e,
+            OffsetError::Boolean(BooleanError::Unsupported(
+                BooleanUnsupported::NonManifold { .. }
+            ))
+        );
+        assert!(kept, "{e:?}");
+        // the block, less the ring 14.8 wide round a post 4.2 wide, and the hollow
+        let got = moved(&b, &all, -0.4).unwrap();
+        crate::sc_b11::sound("post", &got);
+        let want = 32.2 * 26.2 * 8.2 - (14.8 * 14.8 - 4.2 * 4.2) * 3.5 - 3.8 * 3.8 * 2.8;
+        assert!((vol(&got) - want).abs() < 1e-9 * want, "{}", vol(&got));
+    }
+}
+
+/// `b` with its edge `e` a spline of degree two that leaves the line between its ends by `bow` along -x.
+fn bowed(b: &Brep, e: EdgeId, bow: f64) -> Brep {
+    let mut d = b.clone().into_draft();
+    let EdgeShape::Curve { curve, interval } = &mut d.edge_mut(e).unwrap().shape else {
+        panic!("an edge without a curve");
+    };
+    let (a, z) = (interval.min(), interval.max());
+    let mut on = [a, 0.5 * (a + z), z].map(|t| curve.point(t));
+    // the curve goes half as far as its middle control
+    on[1].x -= 2.0 * bow;
+    let knots = KnotVector::new(2, vec![a, a, a, z, z, z]).unwrap();
+    let new = NurbsCurve::new(knots, on.map(|p| [p.x, p.y, p.z]).to_vec(), None).unwrap();
+    *curve = Curve::Nurbs(std::sync::Arc::new(new));
+    let made = d.finish_unoriented(&Document::default());
+    made.map_err(|u| u.cause).unwrap().0
+}
+
+/// What the full check finds in `b`, by name; nothing may be undecided.
+fn found(name: &str, b: &Brep) -> Vec<String> {
+    let f = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+    assert!(f.undecided.is_empty(), "{name}: {:?}", f.undecided);
+    let kind = |f| {
+        format!("{f:?}")
+            .split([' ', '{'])
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    f.list.iter().map(kind).collect()
+}
+
+/// A hollow a zone and a half off the pocket's corner edge is clear of it, also where its own edge there is a
+/// spline whose hull leaves that open. Moved onto the line it is refused; other faces still move, also those that make one
+/// of the two edges longer or shorter.
+#[test]
+fn a_gap_that_only_may_have_been_a_touch_excuses_none() {
+    for (gap, bow) in [
+        (1.5e-5, 0.0),
+        (1.5e-5, 4.5e-6),
+        (1.8e-5, 4.5e-6),
+        (2.1e-5, 4.5e-6),
+    ] {
+        let name = format!("{gap:e} off, bowed by {bow:e}");
+        let x = 7.0 - gap;
+        let (block, cuts) = beside_pocket(([4.0; 3], [x, 8.0, 5.7]));
+        let up = body((block, &cuts));
+        let b = bowed(&up, edge_at(&up, [x, 4.0, 4.85]), bow);
+        assert!(found(&name, &b).is_empty(), "{name}");
+        meets(
+            &name,
+            moved(&b, &[at(&b, [x, 6.0, 4.8])], -gap),
+            &up,
+            [[7.0, 4.0, 7.0], [x, 4.0, 4.85]],
+        );
+        // moves that leave the gap as it is, though all but the first change one of the two edges
+        let pocket = |floor: f64| ([7.0, -5.0, floor], POCKET.1);
+        let [wider, higher] = [[34.0, 27.0, 9.0], [33.0, 27.0, 9.5]].map(|hi| ([0.0; 3], hi));
+        let lower = ([4.0; 3], [x, 8.0, 5.5]);
+        for (what, face, d, block, now) in [
+            ("the block wider", [33.0, 20.0, 4.0], 1.0, wider, cuts),
+            ("the block higher", [20.0, 20.0, 9.0], 0.5, higher, cuts),
+            (
+                "the pocket's floor up",
+                [8.0, 3.0, 5.0],
+                0.2,
+                block,
+                [cuts[0], pocket(5.2)],
+            ),
+            (
+                "the pocket's floor down",
+                [8.0, 3.0, 5.0],
+                -0.2,
+                block,
+                [cuts[0], pocket(4.8)],
+            ),
+            (
+                "the hollow's top down",
+                [5.5, 6.0, 5.7],
+                0.2,
+                block,
+                [lower, POCKET],
+            ),
+        ] {
+            let name = format!("{name}, {what}");
+            let got = moved(&b, &[at(&b, face)], d).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert!(found(&name, &got).is_empty(), "{name}");
+            // the bow takes less than 1e-3 mm3 from the walls beside it
+            let want = left(block, &now, None);
+            assert!((vol(&got) - want).abs() < 1e-3, "{name}: {}", vol(&got));
+        }
+    }
+}
+
+/// A hollow that lies within the zone of the pocket's edge from the start (drawn twice the size and clear, then
+/// scaled down) is the input's own touch: other faces move, and its own floor, which leaves the touch where it was.
+/// Its top moved on makes the touch longer, and that is refused.
+#[test]
+fn a_touch_the_part_came_with_is_kept_and_not_made_longer() {
+    const GAP: f64 = 6e-6;
+    let half = Affine::uniform_scaling(Point3::new(0.0, 0.0, 0.0), 0.5).unwrap();
+    let x = 7.0 - GAP;
+    let (block, cuts) = beside_pocket(([4.0; 3], [x, 8.0, 5.7]));
+    let twice = |(lo, hi): Block| (lo.map(|x| 2.0 * x), hi.map(|x| 2.0 * x));
+    let big = body((twice(block), &cuts.map(twice)));
+    for bow in [0.0, 1.5e-6] {
+        let name = format!("bowed by {bow:e}");
+        let b = bowed(&big, edge_at(&big, [2.0 * x, 8.0, 9.7]), 2.0 * bow);
+        assert!(found(&name, &b).is_empty(), "{name}");
+        let b = with_cx(|cx| {
+            let mut d = b.edit();
+            d.transform(&half, cx.doc).unwrap();
+            d.finish(cx.doc).unwrap().0
+        });
+        let had = found(&name, &b);
+        assert!(had.iter().any(|f| f == "ShellsTouch"), "{name}: {had:?}");
+        let floor = ([4.0, 4.0, 4.5], [x, 8.0, 5.7]);
+        for (what, face, d, block, hollow) in [
+            (
+                "wider",
+                [33.0, 20.0, 4.0],
+                1.0,
+                ([0.0; 3], [34.0, 27.0, 9.0]),
+                cuts[0],
+            ),
+            ("floor", [5.5, 6.0, 4.0], 0.5, block, floor),
+        ] {
+            let name = format!("{name}, {what}");
+            let got = moved(&b, &[at(&b, face)], d).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(found(&name, &got), had, "{name}");
+            let want = left(block, &[hollow, POCKET], None);
+            assert!((vol(&got) - want).abs() < 1e-3, "{name}: {}", vol(&got));
+        }
+        meets(
+            &format!("{name}, longer"),
+            moved(&b, &[at(&b, [5.5, 6.0, 5.7])], -0.7),
+            &b,
+            [[7.0, 4.0, 7.0], [x, 4.0, 4.85]],
+        );
+    }
+}
+
+/// A pocket's edge and a hollow's bowed towards it, 0.85 of a zone apart at the nearest: moves that leave both curves
+/// where they are and the stretch between them no longer still build. The pocket sunk deeper along it is refused.
+#[test]
+fn a_near_pair_that_stays_is_kept_and_not_made_longer() {
+    let x = 7.0 - 1.05e-5;
+    let (block, cuts) = beside_pocket(([4.0; 3], [x, 8.0, 5.7]));
+    let up = body((block, &cuts));
+    let b = bowed(&up, edge_at(&up, [x, 4.0, 4.85]), -2e-6);
+    let floor = at(&b, [8.0, 3.0, 5.0]);
+    let higher = ([0.0; 3], [33.0, 27.0, 9.5]);
+    let shallow = ([7.0, -5.0, 5.2], POCKET.1);
+    for (name, face, d, block, pocket) in [
+        (
+            "the block higher",
+            at(&b, [20.0, 20.0, 9.0]),
+            0.5,
+            higher,
+            POCKET,
+        ),
+        ("the pocket's floor up", floor, 0.2, block, shallow),
+    ] {
+        let got = moved(&b, &[face], d).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let want = left(block, &[cuts[0], pocket], None);
+        assert!((vol(&got) - want).abs() < 1e-3, "{name}: {}", vol(&got));
+    }
+    let line = [[7.0, 4.0, 7.0], [x, 4.0, 4.85]];
+    meets(
+        "the pocket's floor down",
+        moved(&b, &[floor], -0.2),
+        &up,
+        line,
+    );
+}
+
+/// The same moves on the same part turned, 4 and 7 km out, where the allowance for an end found again is held to a
+/// thousandth of the zone: what builds at the origin builds there, and what is refused is refused.
+#[test]
+fn a_near_pair_far_out_answers_as_at_the_origin() {
+    let x = 7.0 - 1.05e-5;
+    let (block, cuts) = beside_pocket(([4.0; 3], [x, 8.0, 5.7]));
+    let up = body((block, &cuts));
+    let b = turned(&bowed(&up, edge_at(&up, [x, 4.0, 4.85]), -2e-6));
+    let [top, floor] = [[20.0, 20.0, 9.0], [8.0, 3.0, 5.0]].map(|p| at(&up, p));
+    let volumes = [
+        left(([0.0; 3], [33.0, 27.0, 9.5]), &cuts, None),
+        left(block, &[cuts[0], ([7.0, -5.0, 5.2], POCKET.1)], None),
+    ];
+    for by in [[0.0; 3], [4e6, 0.0, 0.0], [4e6; 3]] {
+        let b = with_cx(|cx| {
+            let mut d = b.edit();
+            let to = Affine::translation(Vec3::new(by[0], by[1], by[2]));
+            d.transform(&to, cx.doc).unwrap();
+            d.finish(cx.doc).unwrap().0
+        });
+        for ((face, d), want) in [(top, 0.5), (floor, 0.2)].into_iter().zip(volumes) {
+            let got = moved(&b, &[face], d).unwrap_or_else(|e| panic!("{by:?}: {e:?}"));
+            assert!((vol(&got) - want).abs() < 1e-2, "{by:?}: {}", vol(&got));
+        }
+        let line = [[7.0, 4.0, 7.0], [x, 4.0, 4.85]];
+        meets(&format!("{by:?}"), moved(&b, &[floor], -0.2), &up, line);
+    }
+}
+
+/// Between spline walls too, two edges of one shell that share a stretch and no end are two: a pocket's
+/// floor level with a tunnel beside it, the pocket's far side moved.
+#[test]
+fn a_shared_stretch_between_splines_still_builds() {
+    let part: (Block, &[Block]) = (
+        ([0.0; 3], [60.0, 50.0, 20.0]),
+        &[
+            ([20.0, 20.0, 3.0], [30.0, 30.0, 99.0]),
+            ([30.0, -1.0, 1.0], [40.0, 31.0, 3.0]),
+        ],
+    );
+    let plain = body(part);
+    let side = at(&plain, [25.0, 20.0, 10.0]);
+    for (which, b) in [("plain", plain.clone()), ("splined", splined(&plain))] {
+        let got = moved(&b, &[side], -1.0).unwrap_or_else(|e| panic!("{which}: {e:?}"));
+        crate::sc_b11::sound(which, &got);
+        // 60 x 50 x 20 less a pocket 10 x 11 x 17 and a tunnel 10 x 31 x 2
+        assert!(
+            (vol(&got) - 57_510.0).abs() < 1e-6,
+            "{which}: {}",
+            vol(&got)
+        );
+    }
+}
+
+/// Every face in, so that a hollow's corner edge and a pocket's come to one line at 0.5, while a post 0.6 wide on
+/// the top is gone at 0.3 (`PF8509`): refused by both edges, and three thousandths of a mm either side right.
+#[test]
+fn a_hollow_and_a_pocket_that_meet_while_a_post_closes_are_refused_by_both_edges() {
+    let cuts = [
+        ([20., 10., 10.], [30., 20., 35.]),
+        ([9., 21., 5.], [19., 31., 15.]),
+    ];
+    let stock = body((([0.; 3], [60., 40., 30.]), &cuts));
+    let b = union(&stock, &made(([45., 10., 29.], [45.6, 20., 36.])));
+    let every: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
+    for d in [0.497, 0.503] {
+        let w = 10. + 2. * d;
+        // past the line the two are one space, and share a corner
+        let over = f64::max(2. * d - 1., 0.);
+        let shared = over * over * (5. + 2. * d);
+        let want = (60. - 2. * d) * (40. - 2. * d) * (30. - 2. * d) - 20. * w * w - w * w * w;
+        let got = moved(&b, &every, -d).unwrap();
+        right(&format!("{d}"), &got, want + shared, &b);
+    }
+    let on = [[19., 21., 10.], [20., 20., 20.]];
+    meets("the line", moved(&b, &every, -0.5), &b, on);
 }

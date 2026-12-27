@@ -120,6 +120,9 @@ tags! {
         LawAlong = 9, "law_along";
         /// A rolling-ball [`Size::Law`] read along its edge's arc length (format version 28).
         BallLawAlong = 10, "ball_law_along";
+        /// [`Size::Angled`], since format version 37: its distance, its angle and the support
+        /// they are held at (row `PF9077`).
+        Angled = 11, "angled";
     }
 }
 
@@ -252,6 +255,7 @@ impl SizeTag {
             Self::Chords => Written::since(21),
             Self::LawAlong | Self::BallLawAlong => Written::since(28),
             Self::ChordsNarrowing => Written::since(34),
+            Self::Angled => Written::since(37),
         }
     }
 }
@@ -718,6 +722,16 @@ fn put_size<S: Sink>(w: &mut S, blend: &Blend) -> Result<(), WriteError> {
             }
             Ok(())
         }
+        Size::Angled {
+            distance,
+            angle,
+            on,
+        } => {
+            w.tag(SizeTag::Angled);
+            w.f64(distance.mm())?;
+            w.f64(angle)?;
+            w.count(on)
+        }
         Size::Law(ref law) => {
             w.tag(match (law.round(), law.arc_length().is_some()) {
                 (LawRound::CrossSection, false) => SizeTag::Law,
@@ -778,6 +792,11 @@ fn take_size<R: Source>(r: &mut R, supports: Written) -> Result<(Size, [bool; 2]
             }
             size
         }
+        SizeTag::Angled => Size::Angled {
+            distance: mm(r.f64()?),
+            angle: r.f64()?,
+            on: r.count()?,
+        },
         // format version 20 wrote no support's lead, so its supports may stand for
         // another definition than the one built (row PF5550): refused, not guessed
         SizeTag::UnledChords => return Err(ReadError::new(at, ReadCause::UnledChords)),

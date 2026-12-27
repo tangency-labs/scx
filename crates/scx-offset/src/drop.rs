@@ -53,6 +53,7 @@ use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, RegionId, UseGeom};
 use scx_local::TANGENT_ANGLE;
 use scx_local::blend::{Recognised, identify, stored_supports};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
@@ -62,7 +63,7 @@ use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::blend::Section;
 use scx_surface::{Definition, Surface, collapses_everywhere};
 
-use crate::blends::{PIN_TANGENCY_DEG, rail_normal, rules};
+use crate::blends::{PIN_TANGENCY_DEG, normal_at_middle, rules};
 use crate::capped::RunOn;
 use crate::error::{OffsetError, OffsetSurfaceError, OffsetUnsupported, Part, ShellWhy};
 use crate::faces::offsets_by;
@@ -129,7 +130,7 @@ pub(crate) fn collapsing(
             .map(|e| (e.id(), e.fins().len()))
             .collect();
         // The faces a rail (a ruling to a face that stays, or a stored round's edge to a
-        // support) is tangent to, and whether an end runs out convex onto a face (row PF1960):
+        // support, which may itself go) is tangent to, and whether an end runs out convex onto a face (row PF1960):
         // such an end is taken only on a round of a corner, with two rails whose normals are not
         // opposite, so a small boss's wall (no rulings to its neighbours) and a flange's
         // half-round end (its supports parallel, meeting in no corner) are never dropped.
@@ -140,7 +141,9 @@ pub(crate) fn collapsing(
         // `f` itself is a circular round (`whole`); a face across is read only when its section
         // is tangent to its supports (`tangent_supports`: a chamfer's foot is a crease).
         let own = tangent_supports(body, f);
-        // By its definition such a round's rails are its edges to its two supports (row PF9145).
+        // By its definition such a round's rails are its edges to its supports (row PF9145). They
+        // are read before the edges shared by dropped faces alone are left out, as `edges` are: a
+        // support that is itself dropped still names a rail, where a ruling's face always stays.
         rails.extend(own.iter().flatten().copied());
         for (e, fins) in edges {
             if fins != 2 {
@@ -195,8 +198,11 @@ pub(crate) fn collapsing(
                 Ok(_) | Err(_) => return Ok(BTreeSet::new()),
             }
         }
-        if convex_end && !in_a_corner(body, f, &rails, cx) {
-            return Ok(BTreeSet::new());
+        if convex_end {
+            let around = face.uses().map(scx_brep::Use::edge);
+            if !in_a_corner(face, around, &rails, &mut budget, stop)? {
+                return Ok(BTreeSet::new());
+            }
         }
     }
     if measured && !dropped.is_empty() {
@@ -233,24 +239,64 @@ fn tangent_supports(body: &Brep, f: FaceId) -> Option<BTreeSet<FaceId>> {
     }
 }
 
-/// Whether the round `f` has two rails (to `rails`) or more and no two have normals within the
-/// pin's rail tangency of opposite, each read at its rail's middle: a round of a corner, whose
-/// supports meet (a half round's are parallel). One normal is read per distinct support face, not per
-/// rail: a support that parts a rail counts once. A rail whose normal cannot be read counts as not.
+/// Whether the round `face` has two rails (to the faces `rails`) or more and no two have normals
+/// within the pin's rail tangency of opposite: a round of a corner, whose supports meet (a half
+/// round's are parallel). `around` is the round's edges, each as often as the round uses it. One
+/// normal is read for each distinct face of `rails`, at the middle of the first edge shared with
+/// it, also where a trim split that rail. A rail whose normal cannot be read counts as not.
 ///
-/// It chooses the route and proves nothing: the deletion that follows must close the supports on
-/// one another, and refuses where a round's supports do not meet.
-fn in_a_corner(body: &Brep, f: FaceId, rails: &[FaceId], cx: &Cx<'_>) -> bool {
-    let read: Result<Vec<_>, _> = rails.iter().map(|&s| rail_normal(body, f, s, cx)).collect();
-    let Ok(normals) = read else {
-        return false;
+/// It chooses the route and proves nothing: the readings do not show the rails nowhere opposite.
+/// The deletion that follows must close the supports on one another, and refuses where a round's
+/// supports do not meet.
+///
+/// Charged a unit for each fin looked at and each pair compared, and the inversions' own work.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+fn in_a_corner<'a>(
+    face: Face<'a>,
+    around: impl Iterator<Item = scx_brep::Edge<'a>>,
+    rails: &[FaceId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    // perf: one walk round the face for all its rails, however many pieces they are in
+    let mut first: BTreeMap<FaceId, Option<scx_brep::Edge<'a>>> =
+        rails.iter().map(|&g| (g, None)).collect();
+    if first.len() < 2 {
+        return Ok(false);
+    }
+    let work = |stop: &Stop, budget: &mut Budget| {
+        stop.check().map_err(|_| OffsetError::Stopped)?;
+        budget.charge(1).map_err(|_| OffsetError::Exhausted)
     };
+    for e in around {
+        for n in e.fins() {
+            work(stop, budget)?;
+            if let Some(rail) = first.get_mut(&n.face) {
+                rail.get_or_insert(e);
+            }
+        }
+    }
     let least = -scx_num::fmath::cos(PIN_TANGENCY_DEG.to_radians());
-    normals.len() > 1
-        && normals.iter().enumerate().all(|(i, n)| {
-            let mut after = normals.iter().skip(i + 1);
-            after.all(|m| n.dot(*m) > least)
-        })
+    let mut normals: Vec<Vec3> = Vec::with_capacity(first.len());
+    for rail in first.into_values() {
+        let Some(rail) = rail else {
+            return Ok(false);
+        };
+        let Some(n) = normal_at_middle(face, rail, budget, stop)? else {
+            return Ok(false);
+        };
+        for m in &normals {
+            work(stop, budget)?;
+            if n.dot(*m) <= least {
+                return Ok(false);
+            }
+        }
+        normals.push(n);
+    }
+    Ok(true)
 }
 
 /// [`rules`] for a round held as a net: whether the edge `e` runs along it as a torus's
@@ -315,8 +361,8 @@ fn whole(
     surface: &Surface,
     along: Length,
     tol: f64,
-    budget: &mut scx_num::budget::Budget,
-    stop: &scx_num::budget::Stop,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, OffsetSurfaceError> {
     match surface {
         Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_) => {
@@ -350,8 +396,8 @@ fn everywhere(
     surface: &Surface,
     along: Length,
     tol: f64,
-    budget: &mut scx_num::budget::Budget,
-    stop: &scx_num::budget::Stop,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, OffsetSurfaceError> {
     match collapses_everywhere(surface, along.mm(), tol, budget, stop) {
         Ok(found) => Ok(found.is_some()),
@@ -536,16 +582,18 @@ fn delete(
         let next = delete(&on.body, &rest, cx)?;
         return Ok(ran.then(next));
     }
+    let read = crate::read_nets::beside(body, &dropped.faces, cx)?;
+    let body = read.as_ref().unwrap_or(body);
     if dropped.first.is_empty() {
         let faces: Vec<FaceId> = dropped.faces.iter().copied().collect();
         // a round's flat end goes with it (row PF9478)
         let faces = scx_blend::with_flat_ends(body, &faces, cx).map_err(OffsetError::Local)?;
-        return scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local);
+        return scx_local::delete_picks_alone(body, &faces, cx).map_err(OffsetError::Local);
     }
     let first: Vec<FaceId> = dropped.first.iter().copied().collect();
-    let step = scx_local::delete_faces(body, &first, cx).map_err(OffsetError::Local)?;
+    let step = scx_local::delete_picks_alone(body, &first, cx).map_err(OffsetError::Local)?;
     let rest: Vec<FaceId> = dropped.faces.difference(&dropped.first).copied().collect();
-    let next = scx_local::delete_faces(&step.body, &rest, cx).map_err(OffsetError::Local)?;
+    let next = scx_local::delete_picks_alone(&step.body, &rest, cx).map_err(OffsetError::Local)?;
     Ok(step.then(next))
 }
 
@@ -717,11 +765,11 @@ mod tests {
     use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
     use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
     use scx_local::blend::stored_supports;
-    use scx_make::Span;
-    use scx_num::budget::Stop;
+    use scx_make::{Span, Turn};
+    use scx_num::budget::{Budget, Stop};
     use scx_num::cert::Owed;
-    use scx_num::fmath::powi;
-    use scx_num::frame::Frame;
+    use scx_num::fmath::{self, powi};
+    use scx_num::frame::{Frame, Sense};
     use scx_num::math::Affine;
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
@@ -731,6 +779,8 @@ mod tests {
     use scx_planar::{Region, Segment};
     use scx_surface::Surface;
     use scx_surface::blend::Section;
+
+    use crate::error::OffsetError;
 
     fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
         let doc = Document::default();
@@ -953,7 +1003,7 @@ mod tests {
             let p = |k: i32| {
                 let a = (45.0 + turn + 90.0 * f64::from(k)).to_radians();
                 let h = 800f64.sqrt();
-                Point2::new(h * scx_num::fmath::cos(a), h * scx_num::fmath::sin(a))
+                Point2::new(h * fmath::cos(a), h * fmath::sin(a))
             };
             scx_make::loft::Section::new(
                 at([0.0, 0.0, z]),
@@ -1033,7 +1083,7 @@ mod tests {
         let made = b.face(round).unwrap().surface().clone();
         let used = |s: &Surface, by: f64| {
             [by, -by].map(|along| {
-                let (mut budget, stop) = (scx_num::budget::Budget::unlimited(), Stop::new());
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
                 super::whole(s, Length::from_mm(along), 1e-6, &mut budget, &stop).unwrap()
             })
         };
@@ -1080,7 +1130,7 @@ mod tests {
             let a = Affine::from_axes(Vec3::X * x, Vec3::Y * y, Vec3::Z * z, Point3::ORIGIN);
             let s = made.transformed(&a).unwrap().0;
             for along in [0.5, 5.0, -0.5, -5.0] {
-                let (mut budget, stop) = (scx_num::budget::Budget::unlimited(), Stop::new());
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
                 let along = Length::from_mm(along);
                 assert!(!super::whole(&s, along, 1e-6, &mut budget, &stop).unwrap());
             }
@@ -1098,10 +1148,110 @@ mod tests {
         let by = Affine::uniform_scaling(Point3::ORIGIN, 1.4).unwrap();
         let placed = b.face(round).unwrap().surface().transformed(&by).unwrap().0;
         let used = |along: f64| {
-            let (mut budget, stop) = (scx_num::budget::Budget::unlimited(), Stop::new());
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             super::whole(&placed, Length::from_mm(along), 1e-6, &mut budget, &stop).unwrap()
         };
         assert!(![mean, -mean].map(used).contains(&true));
         assert!([1.4, -1.4].map(used).contains(&true));
+    }
+
+    /// A disc of radius 10 and height 2 whose rim is rounded, by 1 at the top alone or by 1 at
+    /// both ends (a half round). A slot across parts the top in two, and a notch in the rim parts
+    /// one half's rail again. Returns the body, the round, the two halves of the top and the
+    /// round's other support (the wall, or the bottom).
+    fn slotted_disc(half_round: bool) -> (Brep, FaceId, [FaceId; 2], FaceId) {
+        let mm = Length::from_mm;
+        let p = Point2::new;
+        let foot = if half_round { 9.0 } else { 10.0 };
+        let mut outer = vec![Segment::line(p(0.0, 0.0), p(foot, 0.0))];
+        if !half_round {
+            outer.push(Segment::line(p(10.0, 0.0), p(10.0, 1.0)));
+        }
+        let from = p(foot, if half_round { 0.0 } else { 1.0 });
+        outer.extend([
+            Segment::arc(p(9.0, 1.0), from, p(9.0, 2.0), Sense::Forward),
+            Segment::line(p(9.0, 2.0), p(0.0, 2.0)),
+            Segment::line(p(0.0, 2.0), p(0.0, 0.0)),
+        ]);
+        let region = Region::new(outer, vec![], Document::default().resolution()).unwrap();
+        // turned about the frame's y, the world's z
+        let (up, seam) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 1.0, 0.0));
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), seam.cross(up), seam).unwrap();
+        let mut b = with_cx(|cx| scx_make::revolve(&region, &frame, Turn::Full, cx))
+            .unwrap()
+            .body;
+        let cuts = [
+            ([-0.5, -20.0, 1.5], [1.0, 40.0, 5.0]),
+            ([8.0, -0.5, 1.5], [5.0, 1.0, 5.0]),
+        ];
+        for (corner, size) in cuts {
+            let tool = with_cx(|cx| scx_make::block(&at(corner), size.map(mm), cx))
+                .unwrap()
+                .body;
+            b = with_cx(|cx| boolean(&b, &tool, BooleanOp::Subtract, cx))
+                .unwrap()
+                .body;
+        }
+        // the face with an edge whose middle is there
+        let by = |keep: &dyn Fn(Point3) -> bool, not: FaceId| {
+            let e = edge_at(&b, keep);
+            faces_of(&b, e).into_iter().find(|&f| f != not).unwrap()
+        };
+        let round = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Torus(_)))
+            .unwrap()
+            .id();
+        let on_top = |m: Point3| (m.z - 2.0).abs() < 1e-9 && fmath::hypot(m.x, m.y) > 8.9;
+        let halves = [
+            by(&|m| on_top(m) && m.x > 0.0, round),
+            by(&|m| on_top(m) && m.x < 0.0, round),
+        ];
+        let low = if half_round { 0.0 } else { 1.0 };
+        let other = by(
+            &|m| (m.z - low).abs() < 1e-9 && (fmath::hypot(m.x, m.y) - foot).abs() < 1e-9,
+            round,
+        );
+        (b, round, halves, other)
+    }
+
+    /// A round with three supports, one on a rail a notch splits, is one of a corner by all its
+    /// pairs of normals, whichever way its edges and its supports are numbered: over the disc's
+    /// wall it is, and as a half round it is not, its third support opposite the first two. The
+    /// readings are charged, and a budget that ends or a stop is passed on (review 1309H).
+    #[test]
+    fn a_round_of_three_supports_is_a_corners_by_every_pair() {
+        for half_round in [false, true] {
+            let (b, round, [t1, t2], other) = slotted_disc(half_round);
+            assert_ne!(t1, t2);
+            let face = b.face(round).unwrap();
+            let split = face
+                .uses()
+                .filter(|u| u.edge().fins().any(|n| n.face == t1))
+                .count();
+            assert!(split >= 2, "{split}");
+            let around: Vec<_> = face.uses().map(scx_brep::Use::edge).collect();
+            for rails in [[t1, t2, other], [other, t2, t1], [t1, other, t2]] {
+                let read = |back: bool, budget: &mut Budget, stop: &Stop| {
+                    let mut edges = around.clone();
+                    if back {
+                        edges.reverse();
+                    }
+                    super::in_a_corner(face, edges.into_iter(), &rails, budget, stop)
+                };
+                for back in [false, true] {
+                    let mut budget = Budget::unlimited();
+                    let got = read(back, &mut budget, &Stop::new()).unwrap();
+                    assert_eq!(got, !half_round, "{rails:?}, back {back}");
+                    assert!(budget.used() > 0);
+                    let short = read(back, &mut Budget::new(budget.used() - 1), &Stop::new());
+                    assert!(matches!(short, Err(OffsetError::Exhausted)), "{short:?}");
+                }
+                let stop = Stop::new();
+                stop.set();
+                let stopped = read(false, &mut Budget::unlimited(), &stop);
+                assert!(matches!(stopped, Err(OffsetError::Stopped)), "{stopped:?}");
+            }
+        }
     }
 }

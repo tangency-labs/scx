@@ -107,6 +107,12 @@ impl Pinch {
         !self.solid(Membership::BOTH) && (self.solid(Membership::A) || self.solid(Membership::B))
     }
 
+    /// Whether the selection is a union's or a common part's: what both operands hold solid, and what
+    /// either holds alone alike.
+    pub(crate) fn keeps_common(self) -> bool {
+        self.solid(Membership::BOTH) && self.solid(Membership::A) == self.solid(Membership::B)
+    }
+
     /// Whether the selection keeps the walls of `side`'s operand where they stand inside
     /// the other operand (`inside`) or outside it: the cells either side of them differ.
     pub(crate) fn keeps_walls(self, side: Side, inside: bool) -> bool {

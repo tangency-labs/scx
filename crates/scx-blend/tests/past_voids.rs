@@ -205,6 +205,89 @@ fn a_blend_through_the_wall_opens_the_cavity_and_a_smaller_one_leaves_it() {
     }
 }
 
+/// The cut runs the full 20 mm. Only 16 mm of it can overlap the cavity, where
+/// the material was already missing (#287). The opening is a hole in the blend face.
+fn opens(b: &Brep, ask: BlendAsk, area: f64, overlap: f64, what: &str) {
+    use crate::sc::with_cx;
+
+    let made = with_cx(|cx| scx_blend::blend(b, &[ask], cx))
+        .unwrap_or_else(|err| panic!("{what}: {err:?}"));
+    let body = &made.done.body;
+    let report = with_cx(|cx| scx_check::check(body, cx, Scope::Full)).unwrap();
+    assert_eq!(report.class, Class::Solid, "{what}");
+    assert!(report.is_proved(), "{what}: {report:?}");
+    close(vol(body), WALLED - 20.0 * area + 16.0 * overlap, 1e-8, what);
+    assert_eq!(regions(body), [1, 0], "{what}");
+    let solid = body.regions().find(|r| r.is_solid()).unwrap();
+    assert_eq!(solid.shells().count(), 1, "{what}");
+    assert_eq!(made.made.len(), 1, "{what}");
+    let face = body.face(made.made[0].face()).unwrap();
+    assert_eq!(face.loops().len(), 2, "{what}");
+}
+
+/// At distances `u, v` from the two faces, the cut `u/7 + v/d <= 1` overlaps the cavity
+/// `u, v >= 2` in a similar triangle with side lengths scaled by `1 - 2/7 - 2/d`.
+/// At 30 degrees the second setback is `7 tan(π/6) = 7 / sqrt(3)`.
+#[test]
+fn chamfers_by_two_distances_or_an_angle_open_the_cavity() {
+    use std::f64::consts::FRAC_PI_6;
+
+    let (b, e) = walled();
+    let along = b.edge(e).unwrap().fins().next().unwrap().face;
+    let distances = Chamfer::Distances {
+        first: mm(7.0),
+        second: mm(4.0),
+        along,
+    };
+    let angle = Chamfer::DistanceAngle {
+        distance: mm(7.0),
+        angle: FRAC_PI_6,
+        along,
+    };
+    for (what, kind, d) in [
+        ("7 x 4", distances, 4.0),
+        ("7 at 30 degrees", angle, 7.0 / 3.0_f64.sqrt()),
+    ] {
+        let ask = BlendAsk {
+            edges: vec![e],
+            size: Size::Chamfer(kind),
+            section: Section::Chord,
+        };
+        let area = 7.0 * d / 2.0;
+        let scale = 1.0 - 2.0 / 7.0 - 2.0 / d;
+        opens(&b, ask, area, area * scale * scale, what);
+    }
+}
+
+/// A right-angle chord spans `r sqrt(2)`. From the round's centre the cavity reaches
+/// `s = r - 2` on both axes. Its part outside the circle is the integral of
+/// `s - sqrt(r² - x²)` from `sqrt(r² - s²)` to `s`.
+#[test]
+fn rounds_by_chord_or_radius_law_open_the_cavity() {
+    use scx_blend::EdgeLaw;
+    use scx_surface::blend::{LawRound, Measure};
+
+    let (b, e) = walled();
+    let from = b.edge(e).unwrap().ends()[0];
+    let law = EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &[mm(8.0); 2], from).unwrap();
+    for (what, size, r) in [
+        ("chord 10", Size::ChordWidth(mm(10.0)), 10.0 * FRAC_1_SQRT_2),
+        // Size::law reduces equal radii to one radius. Exercise the law itself too.
+        ("radius 8 to 8", Size::law(law.clone()), 8.0),
+        ("explicit law 8 to 8", Size::Law(law.into()), 8.0),
+    ] {
+        let ask = BlendAsk {
+            edges: vec![e],
+            size,
+            section: Section::Circle,
+        };
+        let s = r - 2.0;
+        let root = (r * r - s * s).sqrt();
+        let overlap = s * (s - root) - r * r * (fmath::asin(s / r) - FRAC_PI_4);
+        opens(&b, ask, (1.0 - FRAC_PI_4) * r * r, overlap, what);
+    }
+}
+
 /// Each of the `walls` of `b`, their edges and corners, went to one of its kind where it was.
 fn in_its_place(b: &Brep, (now, c): (&Brep, &scx_brep::Changes), walls: &[FaceId], what: &str) {
     let one = |n: usize, id: &dyn std::fmt::Debug| assert_eq!(n, 1, "{what}: {id:?}");

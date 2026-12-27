@@ -955,8 +955,8 @@ record holds; `losses.rs` asks it and names the rest, so the two cannot drift ap
 begun which tolerances write.
 
 - **Modifiers.** `Tolerance::modifiers` and `DatumRef::modifiers` are sets that take the place of
-  `material`: the 34 of RP 4.1 Table 14 (`ToleranceModifier`), the 22 of Table 15
-  (`DatumModifier`), one with a value (`DATUM_REFERENCE_MODIFIER_WITH_VALUE`, 4 kinds), and
+  `material`: the 34 of RP 4.1 Table 14 and the ten of edition 4 (`ToleranceModifier`), the 22 of
+  Table 15 (`DatumModifier`), one with a value (`DATUM_REFERENCE_MODIFIER_WITH_VALUE`, 4 kinds), and
   `Other(word)` for a word of neither, written back as it is. `material()` gives Ⓜ or Ⓛ. Two
   words of Table 14 are not the schema's (`..._WITHOUT_CONTRAINT`, `TOTAL_RANGE_DEVIATION`): the
   schema's are written, both are read.
@@ -1030,12 +1030,18 @@ editions of AP242"):
   of a datum reference and the kinds of value are in edition 1.
 - Ten zone names are in edition 1's `tolerance_zone_form_name_constraint`, nine more from edition 2
   on. A name of no table is in no edition's; the practice allows it (§6.9.2), so it is written and
-  asks for none.
-- Edition 4 has ten more modifiers (`continuous_features`, `offset_zone`, ...). They read and write
-  as `Other`, which asks for edition 4. Any other word, of a tolerance or a datum reference, is in no
-  edition: it is read and held, and written it would make a file that is in none, whatever edition
-  it states. The tolerance is written without it, the list says so (`Omitted::Modifier`), and the
-  strict option refuses the file (`step_pmi_unknown_modifier`).
+  asks for none. `symmetrical_to` is no such name: edition 4 has it as a kind of
+  `directed_tolerance_zone`, which is only named as a loss.
+- Edition 4 has ten more modifiers (`continuous_features`, `offset_zone`, ...), each with a type of
+  its own, which asks for edition 4. In a file of a lower edition by its name the tolerance is left
+  out and listed (`PmiCause::Edition`), never written without the word. RP 4.1 does not have the ten,
+  so their symbols are not from its table: CF, SZ and OZ (the offset by an unspecified length too),
+  `EACH ELEMENT` and `INDIVIDUALLY`; the other four give their word. An `Other` with one of the ten
+  words is a contradiction now, as one with a word of Table 14 (`pmi_not_a_word`). Any other word, of
+  a tolerance or a datum reference, is in no edition: it is read and held, and written it would make
+  a file that is in none, whatever edition it states. The tolerance is written without it, the list
+  says so (`Omitted::Modifier`), and the strict option refuses the file
+  (`step_pmi_unknown_modifier`).
 - Ⓐ: `geometric_tolerance_with_modifiers` WR1 asks for a product definitional feature in editions 2
   and 3 and for a lone `CENTRE_OF_SYMMETRY` in edition 4. So Ⓐ on faces asks for edition 2 and on a
   centre for edition 4. In a file of edition 4, named or taken there by another record, Ⓐ on
@@ -1066,6 +1072,19 @@ checks these, the issue's eleven named values, and that what every tolerance of 
 put on a face of a block in place of its own items, is written and reads back equal. The files' own
 centres are not written back there; `a_centre_of_several_faces_is_written_with_its_plane_or_axis`
 does that on bodies of its own.
+
+**A tolerance's filter** (12-26). A `GPS_FILTRATION_SPECIFICATION` (from edition 2 on) has what it is
+of as its first attribute, a tolerance, a shape aspect or a property, and a list of `GPS_FILTER`s as
+its second; each of these has a word and a list of measures. One of a tolerance is a `Loss::Filter`
+of that tolerance, read or skipped, for each filter: the specification, the filter, the word and the
+values that are lengths, in mm. One that names no filter, or something else, is one entry without a word, and no
+reference is followed past the values, so a ring ends there. The lists count as looked at, as all
+that records share. The record does not hold the filter: the schema does not say which measures a
+word asks for, nor in which order or unit, so a filter that is made could not be checked. So the
+two kinds stay in `unused/kinds.rs`' groups, where an import still counts them and `nets.rs` takes
+them: the filter is written back with its tolerance as the file had it, in edition 2 or later, or
+listed (`Omitted::Net`). A filter of the toleranced feature or of a property is only in the import's
+group, as the file does not say that it is of the tolerance.
 
 Not held, and named as a loss: the offset of a `PROJECTED_ZONE_DEFINITION_WITH_OFFSET`, runout,
 directed and oriented zones, cylindrical and spherical unit areas (edition 2). Skipped as before:
@@ -1158,6 +1177,56 @@ figure.
 
 Not read: the orientation of a distance (§5.1.3), the default decimal places of a part (§4.1) and
 the angle selection of an `ANGULAR_LOCATION`, which the writer derives from the value.
+
+### Dimensions between components of an assembly (issue 424)
+
+A distance or an angle may be between two parts of an assembly, or two placements of one part (RP 4.1
+§9.3.4). Each end is then a `COMPONENT_PATH_SHAPE_ASPECT` of the assembly: a shape aspect of the
+component's own part, and the `NEXT_ASSEMBLY_USAGE_OCCURRENCE`s down to it. Such a dimension was
+skipped as `NoItems`.
+
+- **Read** (`pmi/placements.rs`). The record is one of the assembly the ways start from. Its items
+  are those of the components' own parts, and `Dimension::placements` has the way to each end, the
+  outermost first, by the ids `Use::entity` has. The way is read by the function that reads a
+  callout's; `callouts::instances_along` finds where it leads in the product tree. An end on the
+  assembly itself has an empty way.
+- **`Skip::PlacementChain`** where a chain does not hold together: an occurrence not of a part in the
+  one before it, a part come to twice, more than `MAX_ASSEMBLY_DEPTH` occurrences, a first or last
+  one not of the part the aspect is of, or ends that start from two assemblies. So is a dimension
+  from a component to an aspect of a part placed in the assembly, and one between aspects of two
+  parts without a chain (read before as one of the first part): which placement is not said.
+- **Whose a face is.** Every item of an end without a way, of the last part of a way and of the path
+  of such a dimension has to be of that very part. The walk that collects the items asks it of each
+  aspect that supplies some, through components, centres and datums: the aspect does not say it is of
+  another part or give a way of its own, and the representation of each of its usages is not one the
+  file gives only to others (by any `SHAPE_DEFINITION_REPRESENTATION` of it, or of one that a
+  relationship without a placement puts beside it). Else the face is of a part placed further down,
+  and the cause is the same. The path has no way in the record, so it is on the assembly, and one that
+  is itself a `COMPONENT_PATH_SHAPE_ASPECT` is skipped in any dimension. A dimension with no component
+  in it is not asked the rest and reads as before: a file may give a single part's PMI to a product
+  above it.
+- **One level.** RP 4.1 §9.3.4 shows the way as a `MULTI_LEVEL_REFERENCE_DESIGNATOR`. The occurrence
+  itself in its place, for one level, is what this reader takes beside that; the schema allows it.
+- **Bounds.** The list of a chain, and what stands beside a representation, are counted in the read's
+  room, for each dimension that names it, before they are gone through.
+- **Not written.** Without its ways the dimension would be one of a part's own, so both writers leave
+  it out by name, or refuse the file on the strict option: `PmiCause::Placements`
+  (`step_pmi_placements`) and, in QIF, `Unsaid::Placements`. The STEP writer cannot say the ways
+  today: a record has them as the entity ids of the file that was read, while a written assembly has
+  `Part::children` by their place, and which child an id has become is only said for nets
+  (`NewItem::Occurrence`), not for a record; and an `On` is an item of a body of the record's own
+  part, which an assembly's end is not. It takes ways by
+  child and items by part in the record the writer is given, a shape aspect written on each component's
+  own part, and the chains (`COMPONENT_PATH_SHAPE_ASPECT`, `MULTI_LEVEL_REFERENCE_DESIGNATOR`) after
+  the occurrences: a change of its own.
+- `unused.rs` takes the ends of a dimension that is read, and what gives their ways, for used. Which
+  are read it has from the read itself: one that fits the room alone may be skipped behind others.
+- **Not read:** a size, a tolerance, a datum or a datum target on a component is skipped as before
+  (`NoItems`). Each record would need a way of its own, and a tolerance a rule for the datums of
+  other parts it names by their letters.
+
+No NIST file has an assembly; the tests are small files of their own and an assembly this crate
+writes (`tests/write/placements.rs`).
 
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.

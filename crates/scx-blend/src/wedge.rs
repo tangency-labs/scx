@@ -2951,6 +2951,16 @@ mod tests {
             assert!(m.iter().all(|m| m.holds), "0.2 / {second}: every link held");
             // no wedge of the chain's decides a held section
         }
+        // a distance and an angle alike (row PF9077)
+        let m = read(Size::Chamfer(Chamfer::DistanceAngle {
+            distance: mm(0.2),
+            angle: 0.65,
+            along: bore,
+        }));
+        assert!(
+            m.iter().all(|m| m.holds),
+            "0.2 at 0.65 rad: every link held"
+        );
         let common = |m: &[super::Measured], what: &str| {
             assert_eq!(m.len(), 5);
             assert!(
@@ -2959,14 +2969,6 @@ mod tests {
             );
             assert_eq!(spread(m), 0.0, "{what}: one common wedge");
         };
-        common(
-            &read(Size::Chamfer(Chamfer::DistanceAngle {
-                distance: mm(0.2),
-                angle: 0.65,
-                along: bore,
-            })),
-            "0.2 at 0.65 rad",
-        );
         common(
             &read(Size::Chamfer(Chamfer::Offsets {
                 first: mm(0.2),

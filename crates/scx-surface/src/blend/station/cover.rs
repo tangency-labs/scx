@@ -596,25 +596,29 @@ impl Cut {
 
     /// The lines of `axis` strictly between `lo` and `hi`, increasing, each with the widths of the
     /// depths a box may reach below and above it. No span is past a domain's end: its end pieces run on.
-    fn between(&self, axis: usize, lo: f64, hi: f64) -> Vec<(f64, [f64; 2])> {
+    /// `None` where they are not all told: on more than [`MOST_COPIES`] copies of a closed net, or past
+    /// [`FARTHEST_COPY`].
+    fn between(&self, axis: usize, lo: f64, hi: f64) -> Option<Vec<(f64, [f64; 2])>> {
         let mut out = Vec::new();
         let (Some(own), Some(period)) = (self.lines.get(axis), self.period.get(axis)) else {
-            return out;
+            return Some(out);
         };
         let (Some((first, _)), Some((last, _))) = (own.first(), own.last()) else {
-            return out;
+            return Some(out);
         };
         let copies = match period {
             None => vec![0.0],
             Some(p) => {
-                let (mut k, to) = (((lo - last) / p).floor(), ((hi - first) / p).ceil());
-                // the caller's box is no wider than a few turns
-                let mut all = Vec::new();
-                while k <= to && all.len() < 8 {
-                    all.push(k * p);
-                    k += 1.0;
+                let (from, to) = (((lo - last) / p).floor(), ((hi - first) / p).ceil());
+                // (written to accept: a NaN fails)
+                let told = from >= -FARTHEST_COPY && to <= FARTHEST_COPY && to - from < MOST_COPIES;
+                if !told {
+                    return None;
                 }
-                all
+                // whole numbers within `FARTHEST_COPY`
+                (from as i32..=to as i32)
+                    .map(|k| f64::from(k) * p)
+                    .collect()
             }
         };
         for by in copies {
@@ -644,7 +648,7 @@ impl Cut {
                 }
             }
         }
-        out
+        Some(out)
     }
 
     /// The box `over` cut at the lines of `s`, and at the arcs a turn or a conic generator is read by,
@@ -662,7 +666,7 @@ impl Cut {
         let (lo, hi) = (over.min(), over.max());
         let cuts = |axis: usize, lo: f64, hi: f64| {
             let mut at = vec![lo];
-            at.extend(self.between(axis, lo, hi).iter().map(|(k, _)| *k));
+            at.extend(self.between(axis, lo, hi)?.iter().map(|(k, _)| *k));
             if let Some(Some(arcs)) = arcs.get(axis) {
                 at.extend(arcs.breaks(lo, hi)?);
                 at.sort_by(f64::total_cmp);
@@ -728,6 +732,14 @@ impl Cut {
         Some(parts.iter().map(read).collect())
     }
 }
+
+/// The most copies of a closed net whose lines are looked at at once: the box of a stretch is no wider
+/// than a few turns.
+const MOST_COPIES: f64 = 8.0;
+
+/// The farthest copy of a closed net whose lines are told apart from its neighbours': a shift by so
+/// many turns is exact to about 1e-10 of the period.
+const FARTHEST_COPY: f64 = 1_048_576.0;
 
 /// Whether the section runs along the line `k` of `axis` from the place `a` over the `step` of its
 /// chord behind it: it leaves the line in space by no more than [`WALKED`], how far a node may stand
@@ -991,7 +1003,7 @@ fn stretch(
             } else {
                 (p, q.next_up())
             };
-            for (k, _) in cut.between(axis, lo, hi) {
+            for (k, _) in cut.between(axis, lo, hi)? {
                 // of a section along the line the plane may meet it past the stretch, by the ends' own
                 // rounding, or nowhere (row PF8352)
                 match g.crossing(cut, (axis, k), [a, b], held, work) {
@@ -1014,7 +1026,7 @@ fn stretch(
             }
             continue;
         }
-        for (k, [below, above]) in cut.between(axis, to.lo, to.hi) {
+        for (k, [below, above]) in cut.between(axis, to.lo, to.hi)? {
             let thin = to.hi - k <= above || k - to.lo <= below;
             if !thin && !along(g, cut, (axis, k), (a, step), held, work) {
                 return None;

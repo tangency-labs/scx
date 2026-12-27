@@ -58,8 +58,7 @@ mod strip;
 use crate::error::{BeadError, BeadRefusal, BeadUnsupported};
 use crate::run::Ramp;
 pub(super) use series::{FEET_SERIES_ORDER, FootSeries, JointDerivs, ivl_norm};
-use strip::StripCover;
-pub(super) use strip::{Rims, Strip, strip_margin};
+pub(super) use strip::{Ray, Rims, Strip, StripCover, strip_margin};
 
 /// The times a piece not proved is halved before the side is not certified: five take a piece
 /// of [`PIECE_OF_LEG`] to a 128th of the leg, the finest piece proved when pieces started at an
@@ -92,6 +91,12 @@ const CHAIN_FIRST: f64 = 0.125;
 /// as it starts: a step of a quarter of its distance, over which the box's centred form
 /// spreads its rate in `ρ` by that share (the pin's `CHAIN_GROWTH`).
 const CHAIN_GROWTH: f64 = 1.25;
+
+/// The most times [`Joint::prove_chain`] halves one of its steps up the leg where its test
+/// fails (the first step toward the root, or a box of the climb, each its own count; the
+/// pin's `CHAIN_HALVINGS`, #29531). A box spans the section's turn over its step, which no
+/// halving along the joint shrinks: a leg near a rod's radius fails over a whole step there.
+const CHAIN_HALVINGS: usize = 4;
 
 /// How far from the root [`Joint::prove_chain`] starts, in bounds on the gap between the
 /// support's point on the root's path and the root: there the gap moves the branch's
@@ -466,6 +471,78 @@ fn krawczyk_chain(
     );
     let Ok(p) = proved;
     p
+}
+
+/// The support over one of [`Joint::prove_box`]'s boxes, centred at the piece's middle `t̃`
+/// and the step's `rm`.
+struct Swept {
+    /// The swept box of the parameters.
+    at: [Ivl; 2],
+    /// `w = S − e` over the box, the piece and the step.
+    w: Vec3<Ivl>,
+    /// `w`'s rate along the joint.
+    rate: Vec3<Ivl>,
+    /// `w`'s rate out along the leg.
+    outward: Vec3<Ivl>,
+    /// `S`'s first partials over the swept box.
+    su: Vec3<Ivl>,
+    sv: Vec3<Ivl>,
+    /// `w` at `(t̃, rm)`.
+    wm: Vec3<Ivl>,
+}
+
+impl Swept {
+    /// Over the points `mid + along (t − t̃) + out (ρ − rm) + delta` of `sup`'s parameters, `t`
+    /// over `edge`'s piece and `ρ` over `r`; `None` where the support is not enclosed there.
+    #[allow(clippy::too_many_arguments)]
+    fn over(
+        sup: &Support<'_>,
+        edge: &EdgeOver,
+        r: [f64; 2],
+        rm: f64,
+        mid: [f64; 2],
+        along: [f64; 2],
+        out: [f64; 2],
+        delta: [Ivl; 2],
+    ) -> Option<Self> {
+        let [r0, r1] = r;
+        let EdgeOver { dt, em, d, .. } = *edge;
+        let dr = Ivl::new(r0, r1) - Ivl::from(rm);
+        let [m0, m1] = mid.map(Ivl::from);
+        let [s0, s1] = along.map(Ivl::from);
+        let [q0, q1] = out.map(Ivl::from);
+        let [d0, d1] = delta;
+        let here = point_of(sup, m0 + d0, m1 + d1)?;
+        let at = [m0 + d0 + s0 * dt + q0 * dr, m1 + d1 + s1 * dt + q1 * dr];
+        let [u, v] = at;
+        let p = jet1(sup, u, v)?;
+        let rate = p.su * s0 + p.sv * s1 - d;
+        let outward = p.su * q0 + p.sv * q1;
+        let wm = here - em;
+        Some(Self {
+            at,
+            w: wm + rate * dt + outward * dr,
+            rate,
+            outward,
+            su: p.su,
+            sv: p.sv,
+            wm,
+        })
+    }
+}
+
+/// A point of [`Joint::prove_chain`]'s branch at the piece's middle where two of its boxes
+/// meet.
+#[derive(Clone, Copy)]
+struct ChainNode {
+    /// Its distance from the root.
+    rho: f64,
+    /// The parameters the box up to it is anchored at.
+    mid: [f64; 2],
+    /// Its parameters, proved to rounding.
+    held: [Ivl; 2],
+    /// How often the box up to it was halved.
+    halved: usize,
 }
 
 /// The joint's edge over a piece `lo..hi` about its middle `t̃`, as the chain's boxes read
@@ -941,7 +1018,10 @@ impl Joint<'_> {
     /// The leg is climbed in steps from [`CHAIN_FIRST`] of it, each [`CHAIN_GROWTH`] times
     /// as far from the root as the one before, each a box ([`Joint::prove_box`]: Krawczyk's
     /// test with `t` over the piece and `ρ` over the step), the last about the foot's own
-    /// path. Below the first step, where the equations' two rows meet at the root (`|S −
+    /// path. A step whose test fails is halved in `ρ`, at most [`CHAIN_HALVINGS`] times, its
+    /// middle a point proved as the steps' are (the first step toward the root, never to the
+    /// start or below); a chain proved without one takes the same steps (#29531). Below the
+    /// first step, where the equations' two rows meet at the root (`|S −
     /// e|² = ρ²` loses its rank), the points are taken as `x = r(t) + ρ y` about the root's
     /// path `r(t)` (the stations' roots on the support, joined), and the test runs on `y`
     /// with the equations divided by `ρ` and `ρ²` (`W = (S(x) − e)/ρ`: `W·e′ = 0`, `|W|² =
@@ -1015,11 +1095,14 @@ impl Joint<'_> {
         let h = Ivl::from(dt.mag());
         let dt2 = Ivl::new(0.0, (h * h).hi);
         let gap = g0 + g1 * dt + g2 * (Ivl::from(0.5) * dt2);
+        // (finer where a cover asks, for a section read closely)
+        let cuts = cover.as_deref().map_or(0, |c| c.halved);
+        let growth = 1.0 + (CHAIN_GROWTH - 1.0) * (0..cuts).fold(1.0, |f, _| 0.5 * f);
         let mut steps: Vec<f64> = Vec::new();
         let mut up = z * CHAIN_FIRST;
         steps.push(up);
         while up < z {
-            up = (up * CHAIN_GROWTH).min(z);
+            up = (up * growth).min(z);
             steps.push(up);
         }
         let Some(&first) = steps.first() else {
@@ -1029,58 +1112,97 @@ impl Joint<'_> {
         if !start.is_finite() || start >= first {
             return Ok(None);
         }
-        // the branch's points at t̃ at each step's leg (the station's foot there); the boxes
-        // are anchored at them, the last at the foot's path's middle
+        // the branch's point at (t̃, ρ) (the station's foot there), near `n`, and it proved at
+        // its own (t̃, ρ), to rounding: where two boxes meet, this point in the regions of both
+        // (each the only root there) makes their roots one
         let Some((root, tangent)) = self.root_at(tm) else {
             return Ok(None);
         };
-        let mut x: Vec<[f64; 2]> = Vec::with_capacity(steps.len());
+        let point = |rho: f64, n: Point2, budget: &mut Budget| {
+            let Ok((_, uv, _)) = self.foot(i, root, tangent, rho, None, budget, cx)? else {
+                return Ok::<_, BeadError>(None);
+            };
+            let at = near(uv, n);
+            let mid = [at.x, at.y];
+            let proved = Self::prove_box(sup, &at_tm, [rho, rho], rho, mid, [0.0; 2], [0.0; 2]);
+            Ok(proved.map(|p| {
+                let [k0, k1] = p.root;
+                (mid, [Ivl::from(at.x) + k0, Ivl::from(at.y) + k1])
+            }))
+        };
+        // each step's leg, the point its box is anchored at (the last at the foot's path's
+        // middle), its proved point and how often the box up to it was halved
+        let mut nodes: Vec<ChainNode> = Vec::with_capacity(steps.len());
         let mut at = Point2::new(mr0, mr1);
         for &rho in &steps {
-            let Ok((_, uv, _)) = self.foot(i, root, tangent, rho, None, budget, cx)? else {
+            let Some((mid, held)) = point(rho, at, budget)? else {
                 return Ok(None);
             };
-            at = near(uv, at);
-            x.push([at.x, at.y]);
+            let [u, v] = mid;
+            at = Point2::new(u, v);
+            nodes.push(ChainNode {
+                rho,
+                mid,
+                held,
+                halved: 0,
+            });
         }
-        // each of them proved at its own (t̃, ρ), to rounding: where two boxes meet, this point
-        // in the regions of both (each the only root there) makes their roots one
-        let mut held: Vec<[Ivl; 2]> = Vec::with_capacity(steps.len());
-        for (&rho, &[u, v]) in steps.iter().zip(&x) {
-            let Some(p) = Self::prove_box(sup, &at_tm, [rho, rho], rho, [u, v], [0.0; 2], [0.0; 2])
-            else {
-                return Ok(None);
-            };
-            let [k0, k1] = p.root;
-            held.push([Ivl::from(u) + k0, Ivl::from(v) + k1]);
-        }
-        if let Some(last) = x.last_mut() {
-            *last = foot.mid;
+        if let Some(last) = nodes.last_mut() {
+            last.mid = foot.mid;
         }
         let normal = pr.su.cross(pr.sv);
         // below the first step: y = (x − r(t))/ρ about the first point, W = gap/ρ + S̄_x y
         // (S̄_x the support's partials over the segment from r(t) to x, in r(T) + [0, ρ₁] Y)
-        let Some(&[x1u, x1v]) = x.first() else {
-            return Ok(None);
-        };
-        let y_mid = [(x1u - mr0) / first, (x1v - mr1) / first];
-        let lifted_gap = gap * (Ivl::from(1.0) / Ivl::new(start, first));
-        let reach = Ivl::new(0.0, first);
-        let lift = |y: [Ivl; 2]| {
+        // a first step not proved is halved toward the root, at most CHAIN_HALVINGS times and
+        // never to `start` or below; its upper half becomes a box of the climb
+        let lift = |first: f64, y: [Ivl; 2]| {
             let [y0, y1] = y;
+            let reach = Ivl::new(0.0, first);
             let p = jet1(sup, p0 + reach * y0, p1 + reach * y1)?;
+            let lifted_gap = gap * (Ivl::from(1.0) / Ivl::new(start, first));
             let w = lifted_gap + (p.su * y0 + p.sv * y1);
             Some((w, p.su, p.sv))
         };
-        let value = |y: [Ivl; 2]| lift(y).map(|(w, ..)| [w.dot(d), w.dot(w) - Ivl::from(1.0)]);
-        let jacobian = |y: [Ivl; 2]| {
-            lift(y).map(|(w, su, sv)| [[su.dot(d), two * w.dot(su)], [sv.dot(d), two * w.dot(sv)]])
-        };
-        let Some(ProvedRoot { root: ky, region }) = krawczyk_chain(y_mid, value, jacobian) else {
-            return Ok(None);
+        let mut halvings = 0;
+        let (ky, region, first) = loop {
+            let Some(&ChainNode {
+                rho: first,
+                mid: [x1u, x1v],
+                ..
+            }) = nodes.first()
+            else {
+                return Ok(None);
+            };
+            let y_mid = [(x1u - mr0) / first, (x1v - mr1) / first];
+            let value =
+                |y: [Ivl; 2]| lift(first, y).map(|(w, ..)| [w.dot(d), w.dot(w) - Ivl::from(1.0)]);
+            let jacobian = |y: [Ivl; 2]| {
+                lift(first, y)
+                    .map(|(w, su, sv)| [[su.dot(d), two * w.dot(su)], [sv.dot(d), two * w.dot(sv)]])
+            };
+            if let Some(ProvedRoot { root, region }) = krawczyk_chain(y_mid, value, jacobian) {
+                break (root, region, first);
+            }
+            let half = 0.5 * first;
+            if halvings >= CHAIN_HALVINGS || start >= half {
+                return Ok(None);
+            }
+            halvings += 1;
+            let Some((mid, held)) = point(half, Point2::new(mr0, mr1), budget)? else {
+                return Ok(None);
+            };
+            nodes.insert(
+                0,
+                ChainNode {
+                    rho: half,
+                    mid,
+                    held,
+                    halved: 0,
+                },
+            );
         };
         // it leaves along the face
-        let Some((w, ..)) = lift(ky) else {
+        let Some((w, ..)) = lift(first, ky) else {
             return Ok(None);
         };
         let into = w.dot(normal.cross(d)) * Ivl::from(sup.side);
@@ -1091,6 +1213,7 @@ impl Joint<'_> {
         // the first step and `y` in Krawczyk's box: their enclosure; and those nearer the
         // root than `start`, in the ball of that radius about the joint's piece
         if let Some(c) = cover.as_deref_mut() {
+            let reach = Ivl::new(0.0, first);
             let [ky0, ky1] = ky;
             let Some(q) = point_of(sup, p0 + reach * ky0, p1 + reach * ky1) else {
                 return Ok(None);
@@ -1101,9 +1224,30 @@ impl Joint<'_> {
             c.boxes
                 .push(([lo, hi], Vec3::new(e.x + ball, e.y + ball, e.z + ball)));
         }
+        // the same points from `start` on, less the joint's: `ρ W`. Nearer, `gap/ρ` is not
+        // enclosed, so neither the points' place on the support nor the section's direction
+        // is: `near` says so
+        if let Some(c) = cover.as_deref_mut()
+            && let Some(rays) = c.rays.as_mut()
+        {
+            let reach = Ivl::new(start, first);
+            let [ky0, ky1] = ky;
+            let Some((w, ..)) = lift(first, ky) else {
+                return Ok(None);
+            };
+            let at = [p0 + reach * ky0, p1 + reach * ky1];
+            let Some(low) = Ray::over(sup, at, [start, first], w * reach, d) else {
+                return Ok(None);
+            };
+            c.near = start;
+            rays.push(low);
+        }
         // the point at (t̃, ρ₁) in its region: y = (x − r(t̃))/ρ₁
         let inside = |e: Ivl, r: Ivl| e.lo > r.lo && e.hi < r.hi;
-        let Some(&[p0u, p0v]) = held.first() else {
+        let Some(&ChainNode {
+            held: [p0u, p0v], ..
+        }) = nodes.first()
+        else {
             return Ok(None);
         };
         let [g0r, g1r] = region;
@@ -1111,18 +1255,27 @@ impl Joint<'_> {
         if !inside((p0u - m0) * lift1, g0r) || !inside((p0v - m1) * lift1, g1r) {
             return Ok(None);
         }
-        let tops = steps.len().saturating_sub(1);
-        for (q, ((r, p), h)) in steps
-            .windows(2)
-            .zip(x.windows(2))
-            .zip(held.windows(2))
-            .enumerate()
-        {
+        // the climb, box by box: a box not proved is halved in ρ, its middle a point proved as
+        // the steps' are
+        let mut q = 0;
+        while q + 1 < nodes.len() {
             cx.stop.check()?;
-            let (&[r0, r1], &[[u0, v0], [u1, v1]], &[[a0, a1], [b0, b1]]) = (r, p, h) else {
+            let (Some(&low), Some(&high)) = (nodes.get(q), nodes.get(q + 1)) else {
                 return Ok(None);
             };
-            let top = q + 1 == tops;
+            let ChainNode {
+                rho: r0,
+                mid: [u0, v0],
+                held: [a0, a1],
+                ..
+            } = low;
+            let ChainNode {
+                rho: r1,
+                mid: [u1, v1],
+                held: [b0, b1],
+                halved,
+            } = high;
+            let top = q + 2 == nodes.len();
             // along the joint, the root's slope moved toward the foot's with the leg; the
             // last step the foot's own
             let along = if top {
@@ -1138,7 +1291,26 @@ impl Joint<'_> {
                 region: yq,
             }) = Self::prove_box(sup, &edge, [r0, r1], r1, [u1, v1], along, out)
             else {
-                return Ok(None);
+                if halved >= CHAIN_HALVINGS {
+                    return Ok(None);
+                }
+                let rho = 0.5 * (r0 + r1);
+                let Some((mid, held)) = point(rho, Point2::new(u0, v0), budget)? else {
+                    return Ok(None);
+                };
+                if let Some(n) = nodes.get_mut(q + 1) {
+                    n.halved = halved + 1;
+                }
+                nodes.insert(
+                    q + 1,
+                    ChainNode {
+                        rho,
+                        mid,
+                        held,
+                        halved: halved + 1,
+                    },
+                );
+                continue;
             };
             // the strip's points over the step: `x = mid + along (t − t̃) + out (ρ − r1) + δ`,
             // `δ` in Krawczyk's box, and their enclosure
@@ -1153,6 +1325,13 @@ impl Joint<'_> {
                     return Ok(None);
                 };
                 c.boxes.push(([lo, hi], q));
+            }
+            if let Some(rays) = cover.as_deref_mut().and_then(|c| c.rays.as_mut()) {
+                let swept = Swept::over(sup, &edge, [r0, r1], r1, [u1, v1], along, out, kq);
+                let Some(ray) = swept.and_then(|s| Ray::over(sup, s.at, [r0, r1], s.w, d)) else {
+                    return Ok(None);
+                };
+                rays.push(ray);
             }
             // the points at (t̃, r0) and (t̃, r1) in this box's region there
             let [y0, y1] = yq;
@@ -1172,6 +1351,7 @@ impl Joint<'_> {
                     return Ok(None);
                 }
             }
+            q += 1;
         }
         Ok(Some(normal))
     }
@@ -1196,34 +1376,21 @@ impl Joint<'_> {
         out: [f64; 2],
     ) -> Option<ProvedRoot<2>> {
         let [r0, r1] = r;
-        let EdgeOver {
-            dt, em, dm, d, dd, ..
-        } = *edge;
+        let EdgeOver { dt, dm, d, dd, .. } = *edge;
         let rho = Ivl::new(r0, r1);
         let dr = rho - Ivl::from(rm);
-        let [m0, m1] = mid.map(Ivl::from);
-        let [s0, s1] = along.map(Ivl::from);
-        let [q0, q1] = out.map(Ivl::from);
         let two = Ivl::from(2.0);
-        // w over the δ box, the piece and the step, centred at (t̃, rm); its rates along the
-        // joint and out along the leg; S's first partials over the swept box; w at (t̃, rm)
-        let centred = |delta: [Ivl; 2]| {
-            let [d0, d1] = delta;
-            let here = point_of(sup, m0 + d0, m1 + d1)?;
-            let p = jet1(
-                sup,
-                m0 + d0 + s0 * dt + q0 * dr,
-                m1 + d1 + s1 * dt + q1 * dr,
-            )?;
-            let rate = p.su * s0 + p.sv * s1 - d;
-            let outward = p.su * q0 + p.sv * q1;
-            let wm = here - em;
-            let w = wm + rate * dt + outward * dr;
-            Some((w, rate, outward, p.su, p.sv, wm))
-        };
+        let centred = |delta: [Ivl; 2]| Swept::over(sup, edge, r, rm, mid, along, out, delta);
         let rr = Ivl::from(rm) * Ivl::from(rm);
         let value = |delta: [Ivl; 2]| {
-            centred(delta).map(|(w, rate, outward, _, _, wm)| {
+            centred(delta).map(|s| {
+                let Swept {
+                    w,
+                    rate,
+                    outward,
+                    wm,
+                    ..
+                } = s;
                 let g1 = wm.dot(dm) + (rate.dot(d) + w.dot(dd)) * dt + outward.dot(d) * dr;
                 let g2 = wm.dot(wm) - rr
                     + two * w.dot(rate) * dt
@@ -1232,7 +1399,7 @@ impl Joint<'_> {
             })
         };
         let jacobian = |delta: [Ivl; 2]| {
-            centred(delta).map(|(w, _, _, su, sv, _)| {
+            centred(delta).map(|Swept { w, su, sv, .. }| {
                 [[su.dot(d), two * w.dot(su)], [sv.dot(d), two * w.dot(sv)]]
             })
         };
@@ -1480,7 +1647,7 @@ impl Joint<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use scx_brep::op::PlainCx;
@@ -1519,7 +1686,7 @@ mod tests {
 
     /// A unit cube: the body the supports name, whose faces do not include theirs, so no
     /// toe is read off a face's trim.
-    fn body(doc: Document) -> Brep {
+    pub(in crate::foot) fn body(doc: Document) -> Brep {
         let p = |x, y| Point2::new(x, y);
         let r = [p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0)];
         let outer = (0..4)
@@ -1535,7 +1702,7 @@ mod tests {
             .body
     }
 
-    fn joint<'a>(
+    pub(in crate::foot) fn joint<'a>(
         body: &'a Brep,
         curve: &'a Curve,
         floor: &'a Surface,

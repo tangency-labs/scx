@@ -18611,6 +18611,15 @@ The pin moves from SolidCraft c72e97cac7 to d917cbe37f, whose `solidcore/` is th
 
 **Cases.** `sync-pin-cases` adds one file, `step-fixtures/cylinder-cross-hole-occ.step` (#38135): a cylinder with a hole right across it, both rims splines without pcurves.
 
+**The lab.** All points are recorded at the pin d917cbe37f, and the pin's side uses SolidCraft's record readback for ordinary operands (`as_read` in scx-lab-pin's `side.rs`) and its contact and latitude rules for binary Booleans (`booleans.rs`: `session::settling_contacts_held`, `settling_latitudes`). It is not SolidCraft whole: the last check and the measure are the lab's own, the application's handling of shared edges, shafts and inherited failures is left out, and so are its second tries of operations that are no Boolean; the recorder's union of many bodies calls the bare operation. The recorder of the difftest's boolean suites uses the same wrapper; of its 1728 answers one moves, in the last digits.
+- Why: on #37335's plates the bare boolean on native bodies gives four valid bodies of a wrong volume. Through the wrapper on bodies read back one is right, two are refused and one is still 0.00108 mm3 short (`tests/booleans.rs`, docs/12 `pin-low-rise-gap-left-out`). The wrapper on native bodies still gave 0.140438 for the first.
+- A NURBS twin is not read back: its bodies stay native from the first operation to the last, inside the same Boolean rules. So a twin's difference can also come from the import of an earlier step: to put one down to the form alone, compare with an analytic control kept native. The import turns a NURBS cylinder back into a cylinder, and gives a line no ends, so nets made from a body read back are up to 99 km long; pin answers then rest on that (a unit test in `side.rs` holds the nets to their edges).
+- Of the 1253 answers on the base the slice began at, 415 move, 398 by rounding (the volume by 1e-9 of itself or less; areas move by more, up to 1.45e-6 of themselves in `box_sphere_cap`); of the acid cases added since, one moves by more. By the new pin: `spline_plate` `arch_curvature_nurbs` and `s_curvature_nurbs`, refused before, are built. All else is the route.
+- Refused before, built now: `variable_fillets` `ratio_arc_closed`, 1562.122312 against an integral of 1562.122418121, and `groove_tip_in_sphere` `torus_tilt20_chamfer`, 68999.972840, 11.68 under its truth, which scx reaches.
+- Built before, refused now: `groove_tip_in_sphere` `narrow_chamfer`; `acid_2_spline_tray` `round_bosses_draft` (docs/12 `draft-refused-on-a-body-read-back`); `spindles` `crossed_tilt_1`, whose body failed its own check.
+- Face counts: `torus_narrow_chamfer_9` 5 to 9 (0.0135 over its truth, 0.0015 under it before), `torus_groove_rim` `with_rim_round_0_6687` 34 to 31, as scx's, `two_ovals` `one_wall_above` 6 to 7, and `acid_9_twisted_loft` `ball_rounds` 121 to 122 edges and 81 to 82 vertices, its 43 faces and its volume unchanged.
+- Not taken over: SolidCraft tries most refused operations once more without the added crossings (`settling_crossings`). The lab does not; tried on the five files that hold every newly refused blend or draft and every renamed refusal, it moves no answer.
+
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 166 pin bodies changed. 116 of their rows are annotated; the other 50 have no port to look at again. 1240 rows are added, unmapped, 1052 of them from #38282, and 11 marked stale.
 
 **Tests.** 320 `#[test]` functions under `solidcore/` (275 added, 37 changed, 8 removed) and 441 in SolidCraft outside it (356 added, 66 changed, 19 removed), 348 of them app only.
@@ -18641,7 +18650,16 @@ Two built answers move by 1.1e-5 of themselves, towards the truth: `15505-chamfe
 - scx refuses four: `18424-…-r0-3` (`blend_corner`), `36231-…` (`blend_too_large`), `3650-…-r2` (`blend_via_setback`), `38242-…` (`blend_unrolled`). The first two are PF8953's (#35081, #36232), the others PF8952's (#36569, #38319).
 - The full check of `38397-…` #6 takes 369 s: on the slow lists, PF2126.
 
-**The lab.** The points stay at the pins they were taken at; they move in the next slice. One case was asked now, because the viewer's test compares each published case at its defaults: `disc_rim_overflow`, a disc 20 high with a bite in its rim, the top rim rounded. The new pin refuses every round higher than the wall there (`TooLarge`; five wrong bodies go, and one right one, the design's `roll_past` at 22, 126185.502083, which scx builds). It builds the rounds and chamfers wider than the bite and lower than the wall, which it refused: eight bodies, each at the integral by slices (140745.014983 at 15). The case's default round is 15 now, which both kernels build; it was 22.
+**The lab.** The points moved in a slice of their own, below. One case was asked first, because the viewer's test compares each published case at its defaults: `disc_rim_overflow`, a disc 20 high with a bite in its rim, the top rim rounded. The new pin refuses every round higher than the wall there (`TooLarge`; five wrong bodies go, and one right one, the design's `roll_past` at 22, 126185.502083, which scx builds). It builds the rounds and chamfers wider than the bite and lower than the wall, which it refused: eight bodies, each at the integral by slices (140745.014983 at 15). The case's default round is 15 now, which both kernels build; it was 22.
+
+**The lab's points.** All 1508 are asked at 0b976da3bc by the route of "repin-c31 as built", c31's move and c32's in one. 848 answers stay, 536 move by rounding (the volume by 1e-9 of itself or less, counts and outcome the same; areas by up to 1.5e-6 of themselves), 124 by more. A figure in the points' notes and docs/12 says what each is judged by.
+- Newly built and right, where the pin refused: eight bodies of `disc_rim_overflow` (above), five chamfers of `slit_in_block` on NURBS faces, exact (scx refuses these: PF6289, PF6003), `variable_fillets` `ratio_arc_5`, `ratio_arc_closed` and three twins (integrals), `three_cylinders` `one_linear_02_01` and `spindles` `valleys_opposite` (1.7e-6 and 3.7e-5 under their integrals). `spline_plate`'s two curvature joins on nets build too; no truth is settled there.
+- Newly built and wrong: `angled_corner_block` `rim_chamfer_1` 71366.208557 for 71386.890398, `column_on_round` `round_10` 8611.570676 for 8605.17429, `variable_fillets` `chain_runs_on_linear_nurbs` 15832.705251 for 15832.174705, `groove_tip_in_sphere` `torus_tilt20_chamfer` 68999.972840 for 69011.654594.
+- Refused where it was right: `disc_rim_overflow` `roll_past`, `boss_over_edge` `front_2`, `post_cross_cut_seam` `seam_280_nurbs`, `acid_2_spline_tray` `round_bosses_draft` and its vented form; `acid_10_grazing_union` `joined` fails its check. scx builds each.
+- Refused where it was wrong: the five keep_edges rounds of `disc_rim_overflow`, four rounds of `twisted_star_sweeps` `arc9`, `concave_square_loft` `design_base`.
+- `concave_square_loft`: solidcore #37908 changed how an end angle turns an arc's control points. Coaxial circles are right now; the bowed square is further off, 5602.154432 for 5177.184734 (5278.116014 before). The rule written out apart from both kernels gives the pin's figures at both sags to the digits shown, and puts its wall up to 7.9 degrees off the angle. The old rule is gone from the pin, so `saved_rule` is held to its own integral, no longer to the pin.
+- #37335's plates (`tests/booleans.rs`): the bare boolean refuses the two low rises now; its two bodies at the second dip are still valid and wrong. SolidCraft's gives what it gave, but for the cut of the plate with two flush runs: 84.0, failing the check, where it refused (truth 83.986053).
+- Marks: `pin_wrong` on 19 points before and after, all still wrong; a refresh drops them, and 14 stood on bodies that moved by more than rounding.
 
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 789 pin bodies changed. 668 of their rows are annotated, 135 of them turn from ported to partial; the other 121 have no port to look at again. 1499 rows are added, unmapped, 2 are re-keyed and 31 marked stale. `band_islands::around` and two more bodies are those of c72e97cac7 again.
 
@@ -18680,3 +18698,32 @@ The first is #41035: an edge that a larger round takes off whole gets its own ro
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 393 pin bodies changed, 276 of their rows annotated, 26 of them from ported to partial. 573 rows are added, unmapped, 2 re-keyed and 15 marked stale.
 
 **Tests.** 299 `#[test]` functions under `solidcore/` (240 added, 37 changed, 22 removed) and 1223 in SolidCraft outside it (962 added, 234 changed, 27 removed), 1073 of them app only. None is ported here.
+
+## repin-c34 as built (pin d3f0f86edc, 12-26)
+
+The pin moves from SolidCraft e5dbdcde30 to d3f0f86edc, whose `solidcore/` is the public mirror at a7b1147227 (tree 1683ab5e42). 61 first-parent PRs touch `solidcore/` in the range.
+
+**Rows.** PF9900 blends; PF9901 shells, offsets and moved faces; PF9902 Booleans; PF9903 lofts, sweeps and extrudes; PF9904 STEP and saved files; PF9905 meshes; PF9906 surfaces, patches and forms; PF9907 gaps measured on solid boundaries; PF9908 helpers only the application calls (C); PF9909 the SolidCraft tests of PRs without solidcore code (T).
+
+**Re-record.** All 45 suites at the new pin. Four answers go from refused to built, none the other way; they are in the table. 63 more move in their numbers, 56 of them by less than 1e-9 of themselves. The other seven are pin-test Booleans, and what moves there is the area: by 8e-9 to 4.05e-7 of itself, the most in `pt-58114a79075ab354`, 0.000226 mm² less. Volumes in the ten pin-test Booleans that move change by two ulps at most. No independent truth is at hand for the seven areas. The Boolean corpus changes in its header only.
+
+| answer | e5dbdcde30 | d3f0f86edc | truth | scx |
+|---|---|---|---|---|
+| `20515-chamfer-bar-top-end-edge-over-a-pocket-d5` #5 (chamfer 5 that opens a window into the pocket) | refused | 8293.000000 | 8293 | refuses (`blend_breaks_through`) |
+| the same, #20 (4.005) | refused | 8375.599925 | 8375.599925 | refuses |
+| the same, #23 (4.001) | refused | 8375.919997 | 8375.919997 | refuses |
+| `pt-66197eecf85b9978` #0 (a fin top's round, 0.93) | refused | 23751.998953190 | 23751.998953190 | the truth |
+
+The chamfers' truth is the case's own closed form at each size `s`, `18000 - 9464 - 10 s^2 + 7 (s - 4)^2`. They are a gap, PF9900. docs/12, `fin-top-round-refused-between-sizes-it-builds`, says what is fixed.
+
+**New case.** `29672-shell-closed-m12-rod-wall-uses-up-the-thread` (#36781), a threaded rod shelled 1.2 closed, the wall as thick as to use up the thread: 779.289261025. scx refuses it (`offset_unsupported_topology_change`). PF9901. No case leaves.
+
+**Shapes scx built before the pin did.** `crates/scx-offset/tests/repin_c34.rs` holds six PRs' shapes to closed forms or one-line integrals: #38199, #40371, #40852, #39042, #40919 and one wall of #39689.
+
+**Shapes of the PRs that mend wrong bodies, run on scx from plain values.** Right: #38129 (3 of 3), #33892 (a ring piece on either side of the axis, offset twice; not its ring of degree 11 nor its band), #41155 (rounded values). Wrong without a word: #38978, a surface between two bent edges that folds (the Full check finds it), PF9964; and #39590, a surface loft that jumps between two surfaces when a section moves by 1e-9 mm, PF9965. #38970: the crossing groove is refused as it should be, but a sound step with corners typed to 2 or 3 decimals is refused too, PF9966. #41077, two distances: scx measures the second along the round face, the pin's new test straight across it, a difference by decision (D59); at r 8 with distances 8 and 13.5 the truths are 436.635775 and 336.987521, and scx refuses. #41077, a distance and an angle: the cutting line itself fixes the second foot, so D59 does not come into it; 4.5 at 45 degrees on r 4 is 289.119098642, which the pin builds and scx refuses. Not run: #40347, #40661, #39745, #40788, #36159.
+
+**The lab.** The points stay at the pins they were taken at.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 251 pin bodies changed, 192 of their rows annotated, 39 of them from ported to partial. 423 rows are added, unmapped, 2 re-keyed and 4 marked stale.
+
+**Tests.** 237 `#[test]` functions under `solidcore/` (184 added, 52 changed, 1 removed) and 1043 in SolidCraft outside it (620 added, 417 changed, 6 removed), 934 of them app only.

@@ -140,7 +140,7 @@ use std::sync::Arc;
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Proofs};
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -155,7 +155,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 use super::dual::D1;
 use super::{Definition, FRAC_1_SQRT_2, Procedural, ProceduralError, Profile, Revolution};
-use crate::{SideMargins, Surface, Torus, extend_by_side_margins};
+use crate::{SideMargins, Surface, Torus, extend_ruled_past};
 
 /// The halvings the regularity checks may make, past one for each piece between the generator's
 /// own breaks, before the offset is [`RevolvedError::Undecided`] ([`most_halvings`]).
@@ -466,10 +466,15 @@ fn offset_ending(
 }
 
 /// `n`, a net [`offset_revolved`] reads as a revolution, continued along its meridian past the
-/// face's box `fb` by `margins` ([`extend_by_side_margins`]), for the offset by `d` to be made
+/// face's box `fb` by `margins` ([`extend_ruled_past`]), for the offset by `d` to be made
 /// of (row PF5863); with it the margins left, those past the sides its turn ends at, for the
 /// offset itself: its rows are circular arcs, whose own continuation is the circle. `None`
 /// where `n` is read as no revolution.
+///
+/// Past the sides `ruled` holds (in the box sides' order `u` low, high, `v` low, high; read at
+/// the meridian's ends only) the meridian goes on straight along its end tangent, past the others
+/// by its own polynomial ([`extend_ruled_past`], row PF9013); third, what the straight growth owes.
+/// The offset of the straight part is the offset meridian's own end tangent.
 ///
 /// The offset meridian is a fit, and a fit says nothing past the range it was made over:
 /// continued there by its own polynomial it left the exact offset by up to eight times the
@@ -490,11 +495,11 @@ fn offset_ending(
 pub fn continued_along_meridian(
     n: &Arc<NurbsSurface<3>>,
     fb: Extent2d,
-    margins: SideMargins,
+    (margins, ruled): (SideMargins, [bool; 4]),
     d: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Surface, SideMargins)>, RevolvedError> {
+) -> Result<Option<(Surface, SideMargins, Vec<Owed>)>, RevolvedError> {
     let none = SideMargins::default();
     let along_v = SideMargins {
         v_min: margins.v_min,
@@ -521,9 +526,15 @@ pub fn continued_along_meridian(
         (along_v, along_u)
     };
     let source = Surface::Nurbs(Arc::clone(n));
-    let (grown, _) = extend_by_side_margins(&source, fb, meridian);
+    let [u_low, u_high, v_low, v_high] = ruled;
+    let straight = if turns_v {
+        [u_low, u_high, false, false]
+    } else {
+        [false, false, v_low, v_high]
+    };
+    let (grown, _, owed) = extend_ruled_past(&source, fb, meridian, straight, budget, stop);
     let Surface::Nurbs(g) = &grown else {
-        return Ok(Some((source, turn)));
+        return Ok(Some((source, turn, owed)));
     };
     let of = |e: Extent2d| {
         if turns_v {
@@ -541,7 +552,7 @@ pub fn continued_along_meridian(
         }
     };
     let Some(profile) = as_read(g).filter(|_| to != have) else {
-        return Ok(Some((source, turn)));
+        return Ok(Some((source, turn, owed)));
     };
     let r = profile.revolution()?;
     let along = [if turns_v { -d } else { d }, 0.0].map(|d| Meridian::bare(&r, &read, d));
@@ -551,7 +562,7 @@ pub fn continued_along_meridian(
         reach(clear, have.max(), to.max(), budget, stop)?,
     );
     let Some(kept) = kept.filter(|k| *k != have) else {
-        return Ok(Some((source, turn)));
+        return Ok(Some((source, turn, owed)));
     };
     let made = if kept == to {
         Arc::clone(g)
@@ -563,7 +574,7 @@ pub fn continued_along_meridian(
             Extent2d::from_bounds(whole.x_min(), kept.min(), whole.x_max(), kept.max())
         };
         let Some(cut) = cut else {
-            return Ok(Some((source, turn)));
+            return Ok(Some((source, turn, owed)));
         };
         Arc::new(g.restrict(&cut).map_err(RevolvedError::Net)?)
     };
@@ -576,7 +587,7 @@ pub fn continued_along_meridian(
             .all(|p| (Point3::from_array(*p) - read.centre).dot(read.x) >= 0.0)
     });
     let base = if clear { Surface::Nurbs(made) } else { source };
-    Ok(Some((base, turn)))
+    Ok(Some((base, turn, owed)))
 }
 
 /// Why [`reach`] ended before it was done.

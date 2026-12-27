@@ -7,8 +7,8 @@
 // and the circle splitting. Every section is wound counter-clockwise about the normal the
 // sections share by its signed area (the pin kept the first section's winding as given and
 // flipped later ones by the planes alone). Areas and centroids of arcs are in closed form. A
-// loft of circles only starts each circle at the carried frame's x axis (the pin followed the
-// last circle's seam). Errors are typed. Ellipse arcs and cubics are taken as the pin's
+// loft of circles only starts each circle at the first one's angle in the carried frame (the pin
+// followed the last circle's seam). Errors are typed. Ellipse arcs and cubics are taken as the pin's
 // curved segments of #16943 are (task PF19-a3, [`free`](super::free)). The runs of drawn curves
 // (`joins`, `spread_soft`, `started_nearest`) are after commit 08ddd4cd09; the soft vertices
 // paired among themselves (`soft_paired`, `spread_partner`) after 303f928276.
@@ -34,7 +34,8 @@
 //!   vertices of the section before it (the first section that is not a circle, when the
 //!   circle comes first), in the carried frame of each; when those do not go round once in
 //!   order, at that section's perimeter shares. It is started where its vertices line up best with the
-//!   section's. A loft of circles only keeps each circle whole, started at the carried x axis.
+//!   section's. A loft of circles only keeps each circle whole, started at the angle the first
+//!   one starts at, in the carried frame: where a circle was begun carries no pairing (issue #637).
 //! - **Runs.** Where a section knows which segments are one drawn curve
 //!   ([`Section::with_joins`]), a vertex that only divides a smooth run is not the loft's to keep:
 //!   it pairs with nothing, lands alone and is spread evenly between the kept ones. Between two
@@ -63,7 +64,7 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
-use scx_num::vector2d::{Point2, UnitVec2, Vec2};
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{CrossError, LoopCrossing, Segment};
 
@@ -991,9 +992,9 @@ struct Loops {
     marks: Vec<Vec<Mark>>,
     /// Which sections are full circles.
     circle: Vec<bool>,
-    /// Which sections are full circles seamed elsewhere than at angle 0 (PF1043): such a
-    /// circle starts at its own seam, not at the carried x axis.
-    seamed: Vec<bool>,
+    /// Where the first section starts, if it is a full circle: the direction of its seam
+    /// (PF1043) from its centre, in the carried frame.
+    start: Option<Vec2>,
     /// Each connector's point on each section, by section, if they are to be matched.
     spots: Vec<Vec<Spot>>,
     /// The resolution (mm): pieces meet within it.
@@ -1053,10 +1054,13 @@ impl Loops {
         if side.is_nan() || side.abs() <= res {
             return Err(LoftError::Refused(LoftRefusal::StepInPlane));
         }
-        let mut normal = if (side > 0.0) == (way == Way::Step) {
-            z0
-        } else {
-            -z0
+        let as_drawn = (side > 0.0) == (way == Way::Step);
+        let mut normal = if as_drawn { z0 } else { -z0 };
+        // The carried frame is the first section's own, its y axis turned over with the normal.
+        let start = match first.segments[..] {
+            [Segment::Circle { seam, .. }] if as_drawn => Some(*seam),
+            [Segment::Circle { seam, .. }] => Some(Vec2::new(seam.x, -seam.y)),
+            _ => None,
         };
         let mut axis = *first.frame.x();
         let mut placed: Vec<Placed> = Vec::with_capacity(sections.len());
@@ -1111,17 +1115,11 @@ impl Loops {
             });
         }
         let circle = sections.iter().map(|s| is_circle(&s.segments)).collect();
-        let seamed = sections
-            .iter()
-            .map(
-                |s| matches!(s.segments[..], [Segment::Circle { seam, .. }] if seam != UnitVec2::X),
-            )
-            .collect();
         let loops = Self {
             placed,
             marks,
             circle,
-            seamed,
+            start,
             spots: Vec::new(),
             res,
             owed: Vec::new(),
@@ -1413,7 +1411,7 @@ impl Loops {
     /// Splits each full circle at the directions of the section it follows (the [module](self)'s
     /// rule), the first of all at those of `lead`, and keeps the vertices that one keeps. Connectors
     /// and rails turn and spread them ([`turned_breaks`]). A loft of circles only keeps each whole,
-    /// started at the carried x axis, or with connectors splits the first at their points.
+    /// started where the first starts, or with connectors splits the first at their points.
     fn split_circles(
         &mut self,
         guides: &[Vec<Point2>],
@@ -1421,17 +1419,18 @@ impl Loops {
     ) -> Result<(), LoftError> {
         let bad = || LoftError::Defect(LoftDefect::Matching);
         if lead.is_none() && self.spots.is_empty() {
-            for (p, &seamed) in self.placed.iter_mut().zip(&self.seamed) {
-                if seamed {
-                    // started at its own seam (`pieces_in`)
-                    continue;
-                }
+            // The wall's seam runs from the first circle's own start. A later one's is only where
+            // it was begun: a wall from the one to the other is twisted
+            // (`bug:loft-circle-seam-twists`).
+            let out = self.start.ok_or_else(bad)?;
+            let from = fmath::atan2(out.y, out.x);
+            for p in &mut self.placed {
                 if let Some(Piece::Arc { c, r, sweep, .. }) = p.pieces.first().copied() {
-                    let seam = Point2::new(c.x + r, c.y);
+                    let seam = c + out * r;
                     p.pieces = vec![Piece::Arc {
                         c,
                         r,
-                        from: 0.0,
+                        from,
                         sweep: TAU * sweep.signum(),
                         a: seam,
                         b: seam,

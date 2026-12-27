@@ -13,19 +13,20 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
+use scx_check::{Class, Scope, check};
 use scx_make::{Span, extrude_joined};
 use scx_num::budget::Stop;
-use scx_num::cert::Owed;
 use scx_num::vector3d::{Point3, UnitVec3};
-use scx_offset::{BlendWhy, Join, JoinWhy, OffsetError, OffsetUnsupported, draft_faces, shell};
+use scx_offset::{Join, OffsetError, draft_faces, shell};
 use scx_planar::spline::{Closure, fit_beziers};
 use scx_planar::{Region, Segment};
 use scx_surface::Plane;
 use scx_surface::blend::Section;
 
+use crate::chamfer_run_on::moved_pair_alone;
 use crate::sc_b11::{at, face_at, mm, p2, sound, vol};
 
 fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
@@ -36,6 +37,11 @@ fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 
 /// The block, its spline side leaned in by `deg` about the bottom, its top rim rounded `r`.
 fn block(h: f64, deg: f64, r: f64, proofs: Proofs) -> Brep {
+    rimmed(h, deg, Size::Radius(mm(r)), Section::Circle, proofs)
+}
+
+/// The block of [`block`] with its top rim blended by `size` and `section`.
+fn rimmed(h: f64, deg: f64, size: Size, section: Section, proofs: Proofs) -> Brep {
     let through = [[20.0, 10.0], [15.0, 10.0 + h], [5.0, 10.0 + h], [0.0, 10.0]];
     let through: Vec<_> = through.iter().map(|p| p2(p[0], p[1])).collect();
     let spans = fit_beziers(&through, Closure::Open).unwrap();
@@ -71,8 +77,8 @@ fn block(h: f64, deg: f64, r: f64, proofs: Proofs) -> Brep {
         assert_eq!(rim.len(), 4);
         let ask = BlendAsk {
             edges: rim,
-            size: Size::Radius(mm(r)),
-            section: Section::Circle,
+            size,
+            section,
         };
         blend(&b, &[ask], cx).unwrap().done.body
     })
@@ -86,8 +92,9 @@ fn hollowed(b: &Brep, t: f64, proofs: Proofs) -> Result<Brep, OffsetError> {
 }
 
 /// Each `[h, deg, r, t, volume]` in both modes: a clean solid of the volume, to 4e-7 of it (a
-/// regression threshold: the walls stand on nets within 5e-6 mm of the exact offsets), its
-/// two mitres owing both their debts.
+/// regression threshold: the walls stand on nets within 5e-6 mm of the exact offsets). The rounds
+/// come off together and are rolled again at their new radius (row PF9058), so no mitre is an
+/// edge moved with its round.
 fn holds(cases: &[[f64; 5]]) {
     for &[h, deg, r, t, want] in cases {
         for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -95,16 +102,6 @@ fn holds(cases: &[[f64; 5]]) {
             let made = hollowed(&block(h, deg, r, proofs), t, proofs)
                 .unwrap_or_else(|e| panic!("{case}: {e:?}"));
             sound(&case, &made);
-            // the two mitres of the spline's round: the cubic between stations and the net owed
-            let owing = made
-                .edges()
-                .filter_map(|e| e.geometry().accuracy.as_deref())
-                .filter(|r| {
-                    let owes = |o| r.basis.debts().iter().any(|b| b.owes() == Some(o));
-                    owes(Owed::CreaseStations) && owes(Owed::MovedRound)
-                })
-                .count();
-            assert_eq!(owing, 2, "{case}");
             let got = vol(&made);
             assert!(
                 (got - want).abs() <= 4e-7 * want,
@@ -176,29 +173,67 @@ fn an_outward_leaning_wall_s_round_thinner_than_the_wall_drops() {
     }
 }
 
-/// Outward the corners move past the ends of the spline's round, which has nothing there:
-/// refused, naming the round, in both modes.
+/// A side leaned in, the rim chamfered 1.5 (row PF9010). At the corner the leaned wall's chamfer
+/// ends 0.006 above the straight side's, and an edge 0.009 long between that chamfer and the
+/// spline wall joins them. Moved in, the two heights change order: the edge goes, and one
+/// between the spline's chamfer and the end wall takes its place. solidcore builds the two open
+/// bodies (723.3843 and 1298.3879) and refuses the closed ones.
+///
+/// Every wall, chamfer and offset of them has one slope, so a section at any height is the
+/// outline with each side moved in by one distance; the volumes integrate those sections.
 #[test]
-fn a_round_that_ends_short_of_its_moved_corner_is_named() {
-    for proofs in [Proofs::Prove, Proofs::Sample] {
-        let made = hollowed(&block(3.5, 0.0, 0.5, proofs), -1.0, proofs);
-        assert!(
-            matches!(
-                made,
-                Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
-                    why: BlendWhy::Short,
-                    ..
-                }))
-            ),
-            "{proofs:?}: {made:?}"
-        );
+fn a_leaning_spline_wall_s_chamfer_turns_its_corner_edge() {
+    // Each is checked in the mode it is made in. Under Prove the first and the last may leave one
+    // question undecided: a proof that the spline wall and its chamfer meet nowhere but at the
+    // edge they share stalls beside it (row PF9515).
+    let cases = [
+        (1.0, true, 723.384_322, true),
+        (1.0, false, 924.721_417, false),
+        (2.0, true, 1_298.387_930, false),
+        (2.0, false, 1_596.295_929, true),
+    ];
+    for (t, opened, want, owes) in cases {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let case = format!("wall {t}, open {opened}, {proofs:?}");
+            let size = Size::Chamfer(Chamfer::Equal(mm(1.5)));
+            let b = rimmed(3.5, 5.0, size, Section::Chord, proofs);
+            let open = if opened {
+                vec![face_at(&b, [10.0, 5.0, 0.0])]
+            } else {
+                vec![]
+            };
+            let made = under(proofs, |cx| shell(&b, &open, mm(-t), Join::Extend, cx))
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+                .body;
+            let report = under(proofs, |cx| check(&made, cx, Scope::Full)).unwrap();
+            if owes && proofs == Proofs::Prove {
+                moved_pair_alone(&case, (&b, &made), &report);
+            } else {
+                assert!(
+                    report.is_clean() && report.class == Class::Solid,
+                    "{case}: {report:?}"
+                );
+            }
+            let got = vol(&made);
+            assert!(
+                (got - want).abs() <= 4e-7 * want,
+                "{case}: {got}, want {want}"
+            );
+        }
     }
 }
 
-/// A mitre a vertex cuts before it reaches a rail is refused, naming its first piece: nothing
-/// there says how far along the section it runs.
+/// Outward the corners move past the ends of the spline's round, which has nothing there: moved
+/// in place it is refused as too short, rolled again it reaches them (row PF9058).
 #[test]
-fn a_mitre_cut_before_its_rail_is_refused() {
+fn a_round_whose_corners_move_past_its_ends_is_rolled_again() {
+    holds(&[[3.5, 0.0, 0.5, -1.0, 1_287.107_840]]);
+}
+
+/// A mitre in two edges, cut by a vertex at its middle: the rounds beside it come off and are
+/// rolled again (row PF9058), and the shell is the uncut mitre's.
+#[test]
+fn a_mitre_in_two_edges_is_made_again() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let b = block(3.5, 0.0, 1.5, proofs);
         // from the wall's corner (0, 10, 8.5) to the flat's
@@ -220,16 +255,12 @@ fn a_mitre_cut_before_its_rail_is_refused() {
                 .done
                 .body
         });
-        let made = hollowed(&cut, 1.0, proofs);
+        let made = hollowed(&cut, 1.0, proofs).unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+        sound(&format!("{proofs:?}"), &made);
+        let (got, want) = (vol(&made), 967.518_368);
         assert!(
-            matches!(
-                made,
-                Err(OffsetError::Unsupported(OffsetUnsupported::Join {
-                    edge: Some(_),
-                    why: JoinWhy::Crease,
-                }))
-            ),
-            "{proofs:?}: {made:?}"
+            (got - want).abs() <= 4e-7 * want,
+            "{proofs:?}: {got}, want {want}"
         );
     }
 }

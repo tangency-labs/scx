@@ -46,13 +46,24 @@ fn planar_seat_and_axis_survive_trimmed_wall_uncertainty() -> Result<(), Error> 
 }
 
 #[test]
-fn angular_trim_does_not_justify_promoting_a_nearby_wall() -> Result<(), Error> {
+fn exclude_the_removed_angular_foot_before_accepting_the_seat() -> Result<(), Error> {
     let src = half_disk()?;
     // Near the end of the diameter, the full cylinder can be closer
     // than the seat. Its angular foot lies outside the trimmed surface.
     let p = [4.99, -0.1, 6.];
-    assert!(!src.closest(Point3::from(p))?.exact);
-    assert_eq!(src.signed_distance(p), Err(Error::Unknown));
+    let first = closest_to_point(
+        &src.body,
+        &src.faces,
+        &[],
+        Point3::from(p),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map_err(query_error)?
+    .ok_or(Error::Unknown)?;
+    assert!(!first.exact);
+    assert!(src.closest(Point3::from(p))?.exact);
+    assert!((src.signed_distance(p)? - half_disk_truth(p)).abs() < 1e-12);
     Ok(())
 }
 

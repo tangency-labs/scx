@@ -20,9 +20,9 @@ use scx_num::vector3d::Vec3;
 use scx_surface::Cylinder;
 use std::sync::{Mutex, PoisonError};
 
-/// The call (its stop, by address) whose runs of [`replace_core`] are counted, the run
-/// (counted from 1) whose section fails and how, and the runs made so far: one call's own,
-/// so the tests running beside it read as they are.
+/// The call (its stop, by address) whose runs of [`replace_core`] are counted, how the section
+/// fails in its first run and in its second, and the runs made so far: one call's own, so the
+/// tests running beside it read as they are.
 static ARMED: Mutex<Option<Armed>> = Mutex::new(None);
 /// Held for a whole armed call: one at a time.
 static ONE: Mutex<()> = Mutex::new(());
@@ -30,7 +30,7 @@ static ONE: Mutex<()> = Mutex::new(());
 #[derive(Clone, Copy, Debug)]
 struct Armed {
     stop: usize,
-    forced: Option<(u32, Forced)>,
+    forced: [Option<Forced>; 2],
     runs: u32,
     /// Whether the call is stopped as its rim scan reads its first rim ([`scanning`]).
     halt: bool,
@@ -56,11 +56,9 @@ pub(super) fn enter(body: &Brep, budget: &mut Budget, stop: &Stop) -> Option<Loc
     let how = {
         let mut armed = ARMED.lock().ok()?;
         let a = armed.as_mut().filter(|a| a.stop == key(stop))?;
+        let run = a.runs as usize;
         a.runs += 1;
-        match a.forced {
-            Some((n, how)) if n == a.runs => how,
-            _ => return None,
-        }
+        a.forced.get(run).copied().flatten()?
     };
     let edge = body.edges().next()?;
     let cause = match how {
@@ -111,8 +109,8 @@ fn cylinder(c: [f64; 2], z0: f64, r: f64, h: f64) -> Brep {
 
 /// The PF610 fixture (`tests/replace.rs`): the cylinder r 10, 50 high, notched 9 degrees from
 /// its seam by a cylinder r 1.2 through the rim, and every wall offset in by 1 (r 10 to 9,
-/// the notch's r 1.2 to 2.2). Its first run is refused at the passed seam and the turned-seam
-/// retry builds it.
+/// the notch's r 1.2 to 2.2). It builds on its first run (row PF9303), and on the turned-seam
+/// retry's where the first is refused.
 fn notched_and_offset() -> (Brep, Vec<(FaceId, Surface)>) {
     let a = 9.0_f64.to_radians();
     let notch = cylinder(
@@ -151,7 +149,7 @@ fn notched_and_offset() -> (Brep, Vec<(FaceId, Surface)>) {
 fn run(
     body: &Brep,
     with: &[(FaceId, Surface)],
-    forced: Option<(u32, Forced)>,
+    forced: [Option<Forced>; 2],
 ) -> (Result<Done<Replaced>, LocalError>, u32) {
     // a limit well past the work, so a run's budget can be charged past it
     let (made, armed) = armed(body, with, 1 << 40, forced, false);
@@ -163,7 +161,7 @@ fn armed(
     body: &Brep,
     with: &[(FaceId, Surface)],
     limit: u64,
-    forced: Option<(u32, Forced)>,
+    forced: [Option<Forced>; 2],
     halt: bool,
 ) -> (Result<Done<Replaced>, LocalError>, Armed) {
     let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -185,27 +183,28 @@ fn armed(
 
 /// A short charge in the first run is the call's exhaustion at once: no second run on a
 /// fresh budget. One in the turned-seam retry's run is exhaustion too, not the first run's
-/// refusal. A section refused for its geometry is still retried, and builds as before.
+/// refusal. A section refused for its geometry is still retried, and builds.
 #[test]
 fn a_short_section_charge_is_exhausted_and_never_tried_again() {
     let (body, with) = notched_and_offset();
-    let (built, runs) = run(&body, &with, None);
+    let (built, runs) = run(&body, &with, [None; 2]);
     built.unwrap_or_else(|e| panic!("the notch at 9 degrees: {e:?}"));
-    assert!(runs >= 2, "the seam's retry ran: {runs} runs");
+    assert_eq!(runs, 1, "built with the seam where it was");
 
-    let (first, one) = run(&body, &with, Some((1, Forced::Short)));
+    let (refused, runs) = run(&body, &with, [Some(Forced::Uncertified), None]);
+    refused.unwrap_or_else(|e| panic!("an uncertified first section, retried: {e:?}"));
+    assert_eq!(runs, 2, "the seam's retry ran");
+
+    let (first, runs) = run(&body, &with, [Some(Forced::Short), None]);
     let e = first.unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
-    assert_eq!(one, 1, "no second attempt");
+    assert_eq!(runs, 1, "no second attempt");
 
-    let (last, all) = run(&body, &with, Some((runs, Forced::Short)));
+    let short_retry = [Some(Forced::Uncertified), Some(Forced::Short)];
+    let (last, runs) = run(&body, &with, short_retry);
     let e = last.unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
-    assert_eq!(all, runs);
-
-    let (refused, again) = run(&body, &with, Some((1, Forced::Uncertified)));
-    refused.unwrap_or_else(|e| panic!("an uncertified first section, retried: {e:?}"));
-    assert_eq!(again, runs);
+    assert_eq!(runs, 2);
 }
 
 /// [`section_error`]: a stop is a stop, a spent budget exhaustion, a geometric refusal the
@@ -291,19 +290,19 @@ pub(crate) fn cone_and_raised_top(lean: f64) -> (Brep, Vec<(FaceId, Surface)>) {
 #[test]
 fn a_rim_scan_cut_short_is_the_answer() {
     let (body, with) = cone_and_raised_top(0.0);
-    let (built, whole) = armed(&body, &with, 1 << 40, None, false);
+    let (built, whole) = armed(&body, &with, 1 << 40, [None; 2], false);
     built.unwrap_or_else(|e| panic!("the raised top: {e:?}"));
     assert_eq!(whole.runs, 1, "built on the first run");
     let begun = whole.scan.expect("the seam's rim is scanned");
 
     for limit in [begun, begun + 1] {
-        let (short, seen) = armed(&body, &with, limit, None, false);
+        let (short, seen) = armed(&body, &with, limit, [None; 2], false);
         let e = short.unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Exhausted, "limit {limit}: {e:?}");
         assert_eq!((seen.scan, seen.runs), (Some(begun), 0), "limit {limit}");
     }
 
-    let (stopped, seen) = armed(&body, &with, 1 << 40, None, true);
+    let (stopped, seen) = armed(&body, &with, 1 << 40, [None; 2], true);
     let e = stopped.unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
     assert_eq!((seen.scan, seen.runs), (Some(begun), 0));

@@ -349,6 +349,24 @@ impl RecognizeKinds {
     }
 }
 
+/// `over` with each direction it spans a period or more of a net's in replaced by the turn between the
+/// net's knots: the same points. The box of a face whose loops lie either side of the net's cut is
+/// longer than a turn (row `PF5973`), and no net is cut out over it.
+fn within_a_turn(surface: &Surface, over: Extent2d) -> Extent2d {
+    let Surface::Nurbs(n) = surface else {
+        return over;
+    };
+    let turn = n.domain();
+    let axis = |axis, over: Extent1d, turn: Extent1d| match n.period(axis) {
+        Some(p) if over.length() >= p => turn,
+        _ => over,
+    };
+    Extent2d::from_intervals(
+        axis(ParamAxis::U, over.x_interval(), turn.x_interval()),
+        axis(ParamAxis::V, over.y_interval(), turn.y_interval()),
+    )
+}
+
 /// [`recognize`]'s answer where its surface is one of `kinds`, else `None`. The NURBS path
 /// tries its kinds in order and answers with the first it proves, so leaving out the kinds
 /// after the last of `kinds` changes no answer but the ones of those kinds (now `None`); a
@@ -368,6 +386,7 @@ pub fn recognize_kinds(
     stop: &Stop,
 ) -> Result<Option<Recognized>, SurfaceError> {
     stop.check().map_err(|_| SurfaceError::Stopped)?;
+    let over = &within_a_turn(surface, *over);
     let restricted = surface.restrict(*over)?;
     let acc = accuracy.length().mm();
     let found = match &restricted {
@@ -1708,7 +1727,8 @@ pub fn repaired_side(
 /// where rounding cannot tell a start at the cut from one just before it, the box starts before it
 /// and holds both sides. A part of a box thinner than its parameters are read to is widened
 /// into the copy ([`THIN`] of a period): more is proved, not less.
-fn on_own_copy(n: &NurbsSurface<3>, over: &Extent2d) -> Vec<Extent2d> {
+#[must_use]
+pub fn on_own_copy(n: &NurbsSurface<3>, over: &Extent2d) -> Vec<Extent2d> {
     let d = n.domain();
     let windows = |axis, want: Extent1d, have: Extent1d| -> Vec<Extent1d> {
         let (lo, hi, a, b) = (want.min(), want.max(), have.min(), have.max());

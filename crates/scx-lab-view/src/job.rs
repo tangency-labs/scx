@@ -113,6 +113,9 @@ pub fn no_body(case: &Case, n: &NotMade) -> (String, String) {
         Some(Node::Swept(_)) => "Sweep",
         Some(Node::Revolved(_)) => "Revolve",
         Some(Node::Turned(_)) => "Turned copy",
+        Some(Node::Moved(_)) => "Placed copy",
+        Some(Node::Threaded(_)) => "Thread",
+        Some(Node::Bodies(_)) => "Bodies side by side",
         Some(Node::Pushed(p)) => match p.way {
             scx_lab::push::Way::Push => "Push",
             scx_lab::push::Way::Offset => "Face offset",

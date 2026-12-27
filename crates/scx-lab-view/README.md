@@ -7,6 +7,8 @@ window or in the browser.
 
 - The published cases of [scx-lab](../scx-lab/README.md), under either proof mode.
 - The part in 3-D, with faces coloured by the kind of surface, and faces and edges picked by id.
+- A section view: the part cut open by a plane set with a slider. The hatching is where the
+  material is; what is not hatched is empty.
 - The lab's report beside it: outcome, findings, warnings and unmet expectations.
 - The same case built on solidcore, side by side (feature `pin`, on by default).
 - An editor for a case's script.
@@ -28,7 +30,7 @@ files.
 
 ## Main entry points
 
-- `app`: the window. `job`: what the worker runs. `scene`, `render`, `camera`: the 3-D view.
+- `app`: the window. `job`: what the worker runs. `scene`, `render`, `camera`: the 3-D view. `section`: cutting it.
 - `report`, `points`, `picker`, `editor`: the panels.
 
 It is built on egui, eframe and wgpu.

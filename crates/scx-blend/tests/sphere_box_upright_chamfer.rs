@@ -185,10 +185,9 @@ fn a_square_box_on_a_cone() {
 }
 
 /// The same solid turned an eighth of a turn: the cone's seam runs through one upright. The
-/// cone's net twin closes there and does not repeat, so that chamfer's arc, past the face's end
-/// in `v`, is written past the net's own end in `u` too, over the place its other end holds:
-/// the one-sheet proof does not read that as one, and the four together are refused by the
-/// rib there, in the uprights' order and the other way round, never built wrong. The other
+/// cone's net twin closes there and repeats (row `PF6060`), so that chamfer's arc runs on over
+/// the next copy; the trace of the rib there is not resolved, and the four together are refused
+/// by it, in the uprights' order and the other way round, never built wrong (row `PF7113`). The other
 /// three uprights, clear of the seam, build on both forms, the net's volume the cone's.
 #[test]
 fn a_square_box_turned_onto_the_cone_s_seam() {
@@ -208,7 +207,8 @@ fn a_square_box_turned_onto_the_cone_s_seam() {
                 }
                 Err(e) => {
                     let said = format!("{e:?}");
-                    assert!(said.contains("RibNeedsGeneral"), "{proofs:?}: {said}");
+                    let rib = said.contains("RibTrace") && said.contains("Unresolved");
+                    assert!(rib, "{proofs:?}: {said}");
                 }
             }
             edges.reverse();

@@ -98,8 +98,13 @@ fn joined(w: f64, d: f64, turn: f64, proofs: Proofs) -> Brep {
 
 /// [`joined`], the box's top at `top`.
 fn joined_to(w: f64, d: f64, turn: f64, top: f64, proofs: Proofs) -> Brep {
+    joined_on(&Frame::WORLD, w, d, turn, top, proofs)
+}
+
+/// [`joined_to`], the sphere's poles and seam `ball`'s.
+fn joined_on(ball: &Frame, w: f64, d: f64, turn: f64, top: f64, proofs: Proofs) -> Brep {
     with_cx(proofs, |cx| {
-        let ball = sphere(&Frame::WORLD, mm(R), cx).unwrap().body;
+        let ball = sphere(ball, mm(R), cx).unwrap().body;
         let hd = fmath::hypot(w, d) / 2.0;
         let bottom = (R * R - hd * hd).sqrt() - 1.0;
         let (s, c) = fmath::sin_cos(turn);
@@ -281,6 +286,38 @@ fn the_default_round_on_the_nurbs_twin_is_the_analytic_round() {
     }
 }
 
+/// The same box and round with the sphere's poles on y, so its seam lies in the plane z = 0,
+/// below the junction loop, on the NURBS twin (the case lab's `clear_nurbs`). The seam is
+/// turned, and is then read against each edge of the net's face; its pole is a collapsed edge
+/// whose image runs all along the net's end, across the seam's, and is the seam's own end
+/// vertex, no crossing (row `PF6060`: read as a curve it was refused, `blend_seam_unresolved`).
+#[test]
+fn a_seam_below_the_junction_loop_is_clear_of_its_net_s_pole() {
+    let poles = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
+    let analytic = joined_on(&poles, 6.0, 4.0, 0.0, TOP, Proofs::Sample);
+    let edges = junction(&analytic);
+    let body = scx_bodyq::nurbs_twin(&analytic, &[]).unwrap().body;
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let out = with_cx_unpromoted(Proofs::Sample, |cx| {
+        blend_with(&body, &asks, &BlendOptions::default(), cx)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .done
+            .body
+    });
+    let found = with_cx_unpromoted(Proofs::Sample, |cx| {
+        scx_check::check(&out, cx, Scope::Full).unwrap()
+    });
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{found:?}"
+    );
+    same_solid(vol(&out), 4_268.327_969_297_9);
+}
+
 /// The seam meets the 8-long face 0.4 from its corner, inside the round of 0.5: neither rail
 /// of the plain join there reaches it (the short link's ends at the Turn's mitre), and the
 /// round on the 2-wide face, past the mitre, crosses it. That rail is cut there and the seam
@@ -295,6 +332,117 @@ fn a_sphere_seam_beside_a_box_corner_crosses_the_next_round() {
         let (out, counts) = rounded(w, d, -fmath::atan2(0.9 * d, w), 0.5, proofs);
         assert_eq!(counts, [10, 27, 18], "{proofs:?}");
         same_solid(vol(&out), 4_242.176_211_169_4);
+    }
+}
+
+/// Row `PF6060`: the 6 x 4 box turned so the seam meets its 6-long face 0.1 of the way from its
+/// corner, the sphere's face rewritten as its exact NURBS image (`scx_bodyq::nurbs_twin`), on
+/// `proofs`: the round of 1 on the junction loop. The face's box runs a few ulps past one turn,
+/// so the image has its period (row `PF5973`). With `promoted` false no net is read as the
+/// surface it images (row `PF6194`).
+fn periodic_image_rounded(proofs: Proofs, promoted: bool) -> (Brep, scx_check::Findings) {
+    let (w, d) = (6.0, 4.0);
+    let body = joined(w, d, -fmath::atan2(0.9 * d, w), proofs);
+    let edges = junction(&body);
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    assert!(
+        twin.faces().any(|f| matches!(
+            f.surface(),
+            Surface::Nurbs(n) if n.period(scx_nurbs_surface::ParamAxis::U).is_some()
+        )),
+        "{proofs:?}: no periodic image"
+    );
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let settled = |f: &mut dyn FnMut(&mut Cx<'_>)| {
+        if promoted {
+            with_cx(proofs, f);
+        } else {
+            with_cx_unpromoted(proofs, f);
+        }
+    };
+    let mut out = None;
+    settled(&mut |cx| {
+        out = Some(
+            blend_with(&twin, &asks, &BlendOptions::default(), cx)
+                .unwrap_or_else(|e| panic!("{proofs:?}, promoted {promoted}: {e}"))
+                .done
+                .body,
+        );
+    });
+    let out = out.unwrap();
+    let mut found = None;
+    settled(&mut |cx| found = Some(scx_check::check(&out, cx, Scope::Full).unwrap()));
+    (out, found.unwrap())
+}
+
+/// The closed form both kinds of face agree on: the seam-free box square to x
+/// ([`a_sphere_seam_through_an_oblong_box_corner_rounds_in_both_modes`]).
+const PERIODIC_IMAGE_ROUNDED: f64 = 4_268.327_969_297_9;
+
+/// Row `PF6060`: on the periodic image the round past the Turn's mitre crosses the image's
+/// seam before the corner. The seam is a knot line of the periodic net, and the march past it
+/// takes the next copy's piece, so it reaches the mitre's crossing as on the open image (u
+/// 5.1134) and the corner is mitred. Before, the march read the last piece's polynomial carried
+/// on past the seam, its certified spans degraded, it stopped short (u 4.95 sampled, 5.007
+/// proved, the crossing at 5.0095) and the corner was refused (`blend_mitre`) in both modes.
+/// Since row `PF6209` the seam is first turned to the corner, and since `PF6007` each round's end
+/// caps join the net they run on from: Prove has the seam-free solid's 10 faces, Full clean, the
+/// closed form to 1e-7. Sample is
+/// [`a_periodic_sphere_image_s_corner_rounds_clean_in_sample`].
+#[test]
+fn a_periodic_sphere_image_s_seam_beside_a_box_corner_rounds_as_the_sphere_does() {
+    for promoted in [true, false] {
+        let (out, found) = periodic_image_rounded(Proofs::Prove, promoted);
+        assert_eq!(out.faces().len(), 10, "promoted {promoted}");
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "{found:?}"
+        );
+        assert!(
+            (vol(&out) - PERIODIC_IMAGE_ROUNDED).abs() <= 1e-7,
+            "{}",
+            vol(&out)
+        );
+    }
+}
+
+/// The area of the rolling-ball round of radius 1 between the ball of radius 10 and the 6 x 4
+/// box's four sides, from above, mm2. Beside a side at 3 (or 2) from the axis the ball's centre
+/// runs at `A` = 4 (or 3) from it, on the sphere of radius 11: a circle of radius
+/// `c = sqrt(121 - A^2)`. The round there is `(A - cos f, (c - sin f) sin h, (c - sin f) cos h)`,
+/// `0 <= f <= a = acos(A/11)`, its area element `(c - sin f) df dh`. The assumption on the trim:
+/// it ends each round inside `|y| <= B`, `B` = 3 (or 4) the box's half length along that side
+/// widened by the round. There `c - sin f >= 10 c / 11`, so `|h| <= asin(1.1 B / c)`, and the
+/// two pairs of rounds have at most `4 sum asin(1.1 B / c) (c a - 1 + A/11)` = 37.525.
+const ROUNDS_AREA: f64 = 40.0;
+
+/// The same round in Sample: the same 10 faces, Full clean (row `PF6070`: the mitre's march
+/// met the sphere's image past its seam as the last span run on, gave up, and the two-point
+/// trace taken in its place ended on the other branch of the two rounds' intersection, with an
+/// undecided `LoopsCross`; a piece is now read on its own copy and the march reaches the
+/// corner). The volume is the closed form's within the body's approximation tolerance over the
+/// rounds' area, at most [`ROUNDS_AREA`]: to first order what rounds that far off the rolling
+/// ball can differ by. It is a scale for a regression, not a proved bound of the volume, which
+/// would need the trims' and the integration's errors too.
+#[test]
+fn a_periodic_sphere_image_s_corner_rounds_clean_in_sample() {
+    for promoted in [true, false] {
+        let (out, found) = periodic_image_rounded(Proofs::Sample, promoted);
+        assert_eq!(out.faces().len(), 10, "promoted {promoted}");
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "{found:?}"
+        );
+        let allow = ROUNDS_AREA * out.resolution().approx().mm();
+        assert!(
+            (vol(&out) - PERIODIC_IMAGE_ROUNDED).abs() <= allow,
+            "{} within {allow}",
+            vol(&out)
+        );
     }
 }
 

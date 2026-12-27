@@ -399,6 +399,7 @@ pub(crate) fn sample_edge_for(
     let mut bend_len = f64::INFINITY;
     // The pin's `edge_h`: the smaller pin size of the edge's faces (a plane none).
     let mut pin_len = f64::INFINITY;
+    let mut section = false;
     let mut param_steps = Vec::new();
     let mut breaks = Vec::new();
     // A plane sets no length limit (face_need), has no curved display
@@ -474,6 +475,8 @@ pub(crate) fn sample_edge_for(
                 }
                 if let UseGeom::Pcurve { curve, interval } = u.geom() {
                     let (lo, hi) = (interval.min(), interval.max());
+                    section |= matches!(curve, scx_curve::Curve2::Line(l) if l.direction().x == 0.0)
+                        && crate::curved::positive_round(u.face().surface());
                     let refused = || {
                         TessError::Unsupported(TessUnsupported::FaceKind {
                             face: face_index(u.face().id()),
@@ -544,6 +547,16 @@ pub(crate) fn sample_edge_for(
         over: [lo, hi],
         zone: need.zone,
     };
+    if section
+        && start != end
+        && edges == Proofs::Prove
+        && need.floor == 0.0
+        && let Some(angle) = need.angle
+        && let Some(chord) = section_end_chord(curve, &ends, &out, angle)
+    {
+        out.chord = chord;
+        return Ok(out);
+    }
     if clear_ends(&mut out, &ends, need.least, |t| curve.point(t)) {
         Ok(out)
     } else {
@@ -717,6 +730,62 @@ fn insert(
     asked
         .iter()
         .all(|&(t, p)| find(&out.params, &out.points, t, p).is_some())
+}
+
+/// A small end section of a varying round can turn past the requested angle inside
+/// the vertex zone (#701). Keep its proved subdivision on both faces only when the
+/// turn calls for it and we can bound the displacement of every point within the
+/// zone. Otherwise `clear_ends` handles the edge as usual.
+fn section_end_chord(
+    curve: &Curve,
+    ends: &Ends,
+    samples: &EdgeSamples,
+    angle: f64,
+) -> Option<Length> {
+    let ([a, b], [lo, hi]) = (ends.at, ends.over);
+    let near = |p: Point3, v: Point3| p.distance(v) <= ends.zone;
+    let points = samples.points.iter().zip(&samples.params);
+    let turns = |t, side, at: Option<(&Point3, &f64)>| {
+        at.is_some_and(|(_, &u)| {
+            let [d] = curve.jet::<1>(t, side).d;
+            let [e] = curve.jet::<1>(u, side).d;
+            d.angle_between(e).is_ok_and(|x| x > angle)
+        })
+    };
+    let head = points.clone().take_while(|&(&p, _)| near(p, a)).last();
+    let tail = points
+        .clone()
+        .rev()
+        .take_while(|&(&p, _)| near(p, b))
+        .last();
+    if !turns(lo, Approach::Above, head) && !turns(hi, Approach::Below, tail) {
+        return None;
+    }
+
+    // Enclose C(t) - p directly. Far from the origin C(t) rounded to a point can
+    // equal p even when the gap exceeds the sag. For a rational rim use the
+    // stored homogeneous coordinates, subtracting the weighted p in the sum.
+    let gap = |t: f64, p: Point3| {
+        let t = Ivl::from(t);
+        let delta = match curve {
+            Curve::Nurbs(n) => n.point_less(t, Approach::Above, p.to_array()).into(),
+            _ => curve.point_about(t, p),
+        };
+        let d = delta.norm();
+        (d.is_finite() && d.hi <= ends.zone).then_some(d.hi)
+    };
+    let (front, back) = (gap(lo, a)?, gap(hi, b)?);
+    if samples.points.first()?.distance(a) <= front || samples.points.last()?.distance(b) <= back {
+        return None;
+    }
+    // Along each chord the displacement interpolates its two endpoint
+    // displacements, so their maximum covers the whole segment in both directions.
+    let mut worst = front.max(back);
+    for (&p, &t) in points {
+        worst = worst.max(gap(t, p)?);
+    }
+    let chord = round_up(samples.chord.mm() + worst);
+    chord.is_finite().then_some(Length::from_mm(chord))
 }
 
 /// An edge's ends, for [`clear_ends`].
@@ -2778,6 +2847,96 @@ mod tests {
         p.extend_from_slice(s.points());
         p.push(curve.point(hi));
         p
+    }
+
+    fn small_section(curve: &Curve, hi: f64) -> (Ends, EdgeSamples) {
+        let need = Need {
+            angle: Some(0.04),
+            zone: 1e-5,
+            ..need(1e-5, 2)
+        };
+        let ends = Ends {
+            at: [curve.point(0.0), curve.point(hi)],
+            over: [0.0, hi],
+            zone: need.zone,
+        };
+        (ends, run(curve, 0.0, hi, &need).unwrap())
+    }
+
+    /// A quarter circle about `(x, 0, 0)` of radius 512.375 * 2^-22, a small end section whose
+    /// first samples lie inside the vertex zone, sampled as `sample_edge_for` does: the
+    /// chord it states, and the polyline from vertex to vertex.
+    fn small_end_section(x: f64) -> (f64, Vec<Point3>) {
+        let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let r = Length::from_mm(SMALL_END);
+        let curve = Curve::Circle(Circle::new(at, r, Sense::Forward).unwrap());
+        let (ends, mut s) = small_section(&curve, HALF_PI);
+        if let Some(chord) = section_end_chord(&curve, &ends, &s, 0.04) {
+            s.chord = chord;
+        } else {
+            assert!(clear_ends(&mut s, &ends, 2, |t| curve.point(t)));
+        }
+        (s.chord.mm(), polyline(&curve, 0.0, HALF_PI, &s))
+    }
+
+    /// 512.375 steps of the doubles from 2^30 to 2^31.
+    const SMALL_END: f64 = 512.375 / 4_194_304.0;
+
+    /// The circle starts at `x + SMALL_END`, and every point of the polyline has its `x` at or
+    /// under some `most`, so the start is `SMALL_END - (most - x)` or more from the polyline.
+    /// Both differences are exact.
+    fn start_past_polyline(x: f64, polyline: &[Point3]) -> f64 {
+        let most = polyline.iter().map(|p| p.x).fold(f64::MIN, f64::max);
+        SMALL_END - (most - x)
+    }
+
+    #[test]
+    fn a_small_end_section_near_the_origin_is_within_its_chord() {
+        let (chord, polyline) = small_end_section(0.0);
+        assert!(start_past_polyline(0.0, &polyline) <= chord);
+        assert!(circle_gap(Point3::ORIGIN, SMALL_END, &polyline) <= chord + 1e-18);
+    }
+
+    /// At 2^30 the start's `x` rounds down by 0.375 of a step, 8.94e-8, on the vertex and on
+    /// the evaluated curve alike.
+    #[test]
+    fn a_small_end_section_far_out_is_within_its_chord() {
+        let x = 1_073_741_824.0;
+        let (chord, polyline) = small_end_section(x);
+        let past = start_past_polyline(x, &polyline);
+        assert!(past <= chord, "the start is {past:e} off, stated {chord:e}");
+    }
+
+    /// At 2^30 a radius of 514 steps fits at the start. At the middle the two
+    /// offsets in steps are 363 and less than 363.5. Their squared sum is less
+    /// than 513.75 squared, so this sample alone is over a quarter step inside.
+    #[test]
+    fn the_chord_covers_rounding_at_an_interior_sample() {
+        let step = 1.0 / 4_194_304.0;
+        let o = Point3::new(1_073_741_824.0, 0.0, 0.0);
+        let at = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+        let r = Length::from_mm(514.0 * step);
+        let curve = Curve::Circle(Circle::new(at, r, Sense::Forward).unwrap());
+        let (ends, s) = small_section(&curve, HALF_PI);
+        let mid = s.points[s.points.len() / 2];
+        assert!(mid.distance(o) < r.mm() - 0.25 * step);
+        assert!(s.chord.mm() < 0.25 * step);
+        let chord = section_end_chord(&curve, &ends, &s, 0.04).unwrap();
+        assert!(chord.mm() >= 0.25 * step);
+    }
+
+    #[test]
+    fn a_rational_section_charges_the_stored_vertex_and_checks_every_sample() {
+        let curve = rational_circle(SMALL_END);
+        let (mut ends, mut s) = small_section(&curve, 1.0);
+        ends.at[1].z = 1e-7;
+        let chord = section_end_chord(&curve, &ends, &s, 0.04).unwrap();
+        let moved = ends.at[1].distance(curve.point(1.0));
+        assert!(chord.mm() >= s.chord.mm() + moved);
+
+        let middle = s.points.len() / 2;
+        s.points[middle].z = 2.0 * ends.zone;
+        assert!(section_end_chord(&curve, &ends, &s, 0.04).is_none());
     }
 
     /// The largest distance from the circle of radius `r` about `o` to a polyline in its

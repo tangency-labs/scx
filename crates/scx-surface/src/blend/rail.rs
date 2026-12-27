@@ -85,6 +85,18 @@ const RATE_ROUNDING: f64 = 1024.0 * f64::EPSILON;
 /// ([`Blend::sampled_rate`]).
 type ReadRate = ([f64; 4], [[f64; 4]; 4], [f64; 4]);
 
+/// By how much a rate on a crease may point out of the piece it was read on, for the rounding of
+/// its solve ([`Blend::sampled_rate`]). An estimate either way, never a bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Allowance {
+    /// Of the terms summed, as they came out: none where each is zero. What a rate whose sign
+    /// picks the piece a net's proved series is read on is held to (`net::knot_lines`): a proof
+    /// about a station on that piece does not show that the feet enter it.
+    Summed,
+    /// Of what the terms are evaluated from: a sampled rail's.
+    Evaluated,
+}
+
 /// The tolerance [`Blend::side_dx`] takes a spine's knot beside its node as the node's by
 /// ([`Blend::turning_knot_ahead`]): the default approximation tolerance, in mm.
 const SIDE_ROOM: f64 = 1e-5;
@@ -2052,7 +2064,7 @@ impl Blend {
     /// on its face's side of the edge (row `PF5703`, `station::held_seed`).
     #[must_use]
     pub fn seed_toward(&self, cur: &RailKnot, t: f64) -> [Point2; 2] {
-        if matches!(self.size(), Size::Chords(_)) {
+        if self.size().from_edge() {
             station::held_seed(self, &cur.near(), t)
         } else {
             cur.ahead(t - cur.t())
@@ -2627,8 +2639,21 @@ impl Blend {
         ends: bool,
         near: impl Fn(f64) -> Result<[f64; 4], E>,
     ) -> Result<Option<[f64; 4]>, E> {
+        self.rate_within(Allowance::Evaluated, t, x, side, ends, near)
+    }
+
+    /// [`Blend::rate_on`], a rate on a crease held to `allowance`.
+    pub(super) fn rate_within<E>(
+        &self,
+        allowance: Allowance,
+        t: f64,
+        x: [f64; 4],
+        side: Approach,
+        ends: bool,
+        near: impl Fn(f64) -> Result<[f64; 4], E>,
+    ) -> Result<Option<[f64; 4]>, E> {
         if !self.held_by_distance() {
-            Ok(self.sampled_rate(t, x, side))
+            Ok(self.sampled_rate(allowance, t, x, side))
         } else if ends {
             self.side_dx(t, x, side, near)
         } else {
@@ -2636,9 +2661,10 @@ impl Blend {
         }
     }
 
-    /// Whether it is a chamfer held by its feet's distances from the edge ([`Size::Chords`]).
+    /// Whether it is a chamfer held from the edge ([`Size::from_edge`]), by its feet's distances or by
+    /// one and an angle: neither has a closed rate along `t` ([`station::drift`]).
     pub(super) const fn held_by_distance(&self) -> bool {
-        matches!(self.size(), Size::Chords(_))
+        self.size().from_edge()
     }
 
     /// The feet's rate along `t` at `t` (feet `x` there, not proved), in `f64` with no proof:
@@ -2667,18 +2693,30 @@ impl Blend {
     /// piece (row PF5616). The pieces' systems differ in the creased unknowns' columns alone,
     /// so where every pick's Jacobian has one sign (no piece folds at the ball's radius)
     /// exactly one pick's rate agrees, up to the rounding of a rail running along the line.
-    /// For that rail alone a pick may point out by what its rate is uncertain: the rounding of
-    /// its solve (the march's allowance on a knot line, `1024 eps`, of the terms summed) and
-    /// what holding the foot on the line moved it by. The one pointing out least is then the
-    /// rate; a pick pointing out by more is no rate of the feet's (t2 1221zzXC).
+    /// For that rail alone a pick may point out by an estimate of how uncertain its rate is: the
+    /// rounding of its solve (the march's factor on a knot line, `1024 eps`, of the scale
+    /// `allowance` names) and what holding the foot on the line moved it by. The one pointing out
+    /// least is then the rate; a pick pointing out by more, or whose estimate is not finite, is
+    /// no rate of the feet's (t2 1221zzXC).
+    ///
+    /// The estimate is no bound: the scale leaves out what cancels inside an entry (the plane
+    /// row's two products in [`station::drift`]), a heading of the spine's own lead, which need
+    /// not have the spine's speed, and the error of the inverse itself (t2 1322K).
     ///
     /// `None` where a foot or a value is missing, `J` is singular, or no pick agrees.
-    pub(super) fn sampled_rate(&self, t: f64, x: [f64; 4], side: Approach) -> Option<[f64; 4]> {
+    pub(super) fn sampled_rate(
+        &self,
+        allowance: Allowance,
+        t: f64,
+        x: [f64; 4],
+        side: Approach,
+    ) -> Option<[f64; 4]> {
         let creased: Vec<(usize, f64)> = breaks::knots_near(self, t, x)
             .iter()
             .enumerate()
             .filter_map(|(i, n)| n.filter(|&(_, crease)| crease).map(|(k, _)| (i, k)))
             .collect();
+        let speed = self.spine().jet::<1>(t, side).d[0].length();
         let rate = |x: [f64; 4], pieces: [Approach; 4]| -> Option<ReadRate> {
             let (_, columns) = station::linearised(self, t, x, pieces, side)?;
             let ft = station::drift(self, t, x, pieces, side)?;
@@ -2688,12 +2726,30 @@ impl Blend {
                     -row.iter().zip(&ft).map(|(a, b)| a * b).sum::<f64>()
                 })
             });
-            let mut terms = ft.map(f64::abs);
-            for (column, d) in columns.iter().zip(dx) {
-                for (m, c) in terms.iter_mut().zip(column) {
-                    *m += (c * d).abs();
+            let terms = match allowance {
+                Allowance::Summed => {
+                    let mut terms = ft.map(f64::abs);
+                    for (column, d) in columns.iter().zip(dx) {
+                        for (m, c) in terms.iter_mut().zip(column) {
+                            *m += (c * d).abs();
+                        }
+                    }
+                    terms
                 }
-            }
+                // feet running along the line (row PF9706) have a rate of zero across it, from
+                // terms that may each be zero to their own rounding, so each row's scale is
+                // estimated from what its entries are evaluated from: a centre's row by its
+                // columns' lengths, the plane's row by those times the spine's speed
+                Allowance::Evaluated => {
+                    let off_plane = |c: &[f64; 4]| Vec3::new(c[0], c[1], c[2]).length();
+                    let moved = columns
+                        .iter()
+                        .zip(dx)
+                        .map(|(c, d)| off_plane(c) * d.abs())
+                        .fold(off_plane(&ft), |sum, m| sum + m);
+                    [moved, moved, moved, ft[3].abs() + speed * moved]
+                }
+            };
             let rounding = inv.map(|row| {
                 RATE_ROUNDING
                     * row
@@ -2742,7 +2798,8 @@ impl Blend {
             };
             let mut each = creased.iter().enumerate();
             if !each.all(|(bit, &(i, _))| {
-                out(bit, i) <= at4(rounding, i) + (at4(off, i) - at4(dx, i)).abs()
+                let by = at4(rounding, i) + (at4(off, i) - at4(dx, i)).abs();
+                by.is_finite() && out(bit, i) <= by
             }) {
                 continue;
             }
@@ -3030,7 +3087,9 @@ impl Blend {
     /// ([`Blend::feet_from`]), with no proof: the knot of the pin's sampled trace as its
     /// `blend::fillet_solver` solves it, for the trace the caller samples (row PF3872). The
     /// feet are the same values as [`Blend::station_from`]'s from the same seed, wherever that
-    /// one answers; [`Blend::knot_station`] proves them where a station is needed.
+    /// one answers and Newton's first stop lies in the box proved there (where it does not, the
+    /// station's Newton runs on to the root); [`Blend::knot_station`] proves them where a
+    /// station is needed.
     ///
     /// # Errors
     ///
@@ -3104,14 +3163,16 @@ impl Blend {
     /// The farthest the ball's centre stands off a support anywhere over `[a, b]` of the spine,
     /// on whichever side of a line of it: the size's greatest length by magnitude (a chord's or a
     /// conic's offsets may be signed), or a radius law's largest there. Infinite for a size whose offsets follow the angle between the supports (a chord
-    /// width, setbacks): no station's offsets bound the next one's (t2 1222zP).
+    /// width, setbacks, a distance and angle): no station's offsets bound the next one's (t2 1222zP).
     pub(super) fn reach(&self, [a, b]: [f64; 2]) -> f64 {
         match self.size() {
             Size::Constant(_) | Size::Offsets(_) | Size::Chords(_) => self.size().farthest().mm(),
             Size::Law(law) if law.measure() == Measure::Radius => {
                 law.range(a, b).map_or(f64::INFINITY, Ivl::mag)
             }
-            Size::ChordWidth(_) | Size::Setbacks(_) | Size::Law(_) => f64::INFINITY,
+            Size::ChordWidth(_) | Size::Setbacks(_) | Size::Angled { .. } | Size::Law(_) => {
+                f64::INFINITY
+            }
         }
     }
 
@@ -3230,8 +3291,9 @@ impl Blend {
     }
 
     /// The proved station of the knot `k`: its own, or for a knot solved by Newton alone
-    /// ([`Blend::rail_knot_sampled_from`]) [`Blend::station_from`] from the same seed, so the
-    /// same values, bit for bit, the proof added.
+    /// ([`Blend::rail_knot_sampled_from`]) [`Blend::station_from`] from the same seed: the
+    /// same values, bit for bit, the proof added, except where Newton stopped outside the box
+    /// proved there and the station ran on to the same root.
     ///
     /// # Errors
     ///

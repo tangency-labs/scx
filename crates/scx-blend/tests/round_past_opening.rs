@@ -25,7 +25,7 @@ use scx_planar::{Segment, Sense};
 
 use crate::sc::{
     block, chain, common, cut, cylinder, edge_at, extrude_xy, frame, line, mm, p2, p3, revolve_in,
-    round, sound, vol, with_cx,
+    round, sound, union, vol, with_cx,
 };
 
 /// The closed polygon of (r, z) points turned a whole turn about z, drawn in the YZ plane.
@@ -221,7 +221,7 @@ fn a_round_run_on_across_a_pocket_stays_inside_the_outer_wall() {
 fn a_round_run_on_across_a_pocket_rounds_only_the_span_picked() {
     let ribbed = |pocket| {
         let rib = block([1.0, 7.0, -10.0], [3.0, 0.5, 7.0]);
-        crate::sc::union(&ring_with_bowed_step(pocket, 0.0), &rib)
+        union(&ring_with_bowed_step(pocket, 0.0), &rib)
     };
     let (picked_at, other_at) = (step_edge_at(8.3), step_edge_at(6.0));
     let round_span = |b: &Brep| {
@@ -476,7 +476,7 @@ fn a_cavity_walls_foot_rounded_past_a_pocket_touching_it_with_its_seam_away() {
 #[test]
 fn an_l_turn_of_a_wall_foot_still_turns() {
     let plate = block([0.0; 3], [20.0, 20.0, 2.0]);
-    let b = crate::sc::union(&plate, &block([5.0, 5.0, 2.0], [10.0, 10.0, 5.0]));
+    let b = union(&plate, &block([5.0, 5.0, 2.0], [10.0, 10.0, 5.0]));
     let before = vol(&b);
     let edges = [edge_at(&b, [10.0, 5.0, 2.0]), edge_at(&b, [5.0, 10.0, 2.0])];
     for (r, main) in [(0.5, MAIN_HALF), (1.0, MAIN_ONE)] {
@@ -502,3 +502,16 @@ fn an_l_turn_of_a_wall_foot_still_turns() {
 /// closed is unchanged).
 const MAIN_HALF: f64 = 1.082_421_231_620_174;
 const MAIN_ONE: f64 = 4.367_333_120_910_644;
+
+/// A solid far off does not change the round: how near two places about the pocket are one is
+/// read off the pocket, not off the whole body.
+#[test]
+fn a_solid_far_off_does_not_change_the_round_across_the_pocket() {
+    let ring = ring_with_bowed_step(Pocket::Circle(2.5), 0.0);
+    for far in [100.0, 1_500_000.0, 6_000_000.0] {
+        let body = union(&ring, &block([far, 0.0, 0.0], [1.0; 3]));
+        let done = round_step(&body, 1.0).unwrap_or_else(|e| panic!("{far}: {e:?}"));
+        let v = vol(&done) - 1.0;
+        assert!((v - 5_600.561_134).abs() < 1e-4, "{far}: {v}");
+    }
+}

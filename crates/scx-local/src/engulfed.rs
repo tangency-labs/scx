@@ -50,6 +50,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_boolean::{BooleanError, BooleanOp, NoItems};
 use scx_brep::op::{Cx, Done, Report, WarningKind, marked, note_owed};
 use scx_brep::{Brep, Changes, Entity, FaceId, Origin, RegionId, ShellId};
+use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
 use scx_surface::Surface;
@@ -160,8 +161,12 @@ fn candidates(sets: &[Set], still: impl Fn(FaceId) -> bool) -> BTreeSet<usize> {
     let mut held = BTreeSet::new();
     for (k, set) in sets.iter().enumerate() {
         if !set.closed || !set.faces.iter().all(|&f| still(f)) {
-            held.insert(k);
-            held.extend(holders(sets, k));
+            // what holds a set already held is held
+            for h in core::iter::once(k).chain(holders(sets, k)) {
+                if !held.insert(h) {
+                    break;
+                }
+            }
         }
     }
     (0..sets.len()).filter(|k| !held.contains(k)).collect()
@@ -339,7 +344,8 @@ fn in_solid(body: &Brep, s: &Set) -> Option<bool> {
 }
 
 /// `less` with the sets `asked` of `made` put back: the lumps added, then the hollows cut out,
-/// their entities named as `made`'s own.
+/// their entities named as `made`'s own. Each Boolean has what `budget` has left, and its work is
+/// charged there.
 ///
 /// # Errors
 ///
@@ -349,6 +355,7 @@ fn put_back(
     less: &Brep,
     sets: &[Set],
     asked: &BTreeSet<usize>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, LocalError> {
     let mut out: Option<Done<NoItems>> = None;
@@ -374,11 +381,18 @@ fn put_back(
             .collect();
         let tool = alone(made, &faces_of(sets, &with), &round, hollow, cx)?;
         let to = out.as_ref().map_or(less, |d| &d.body);
-        let mut step = match scx_boolean::boolean(to, &tool, op, cx) {
+        let mut own = Budget::new(budget.remaining());
+        let step = cx.metered(&mut own, |cx| scx_boolean::boolean(to, &tool, op, cx));
+        let mut step = match step {
             Ok(step) => step,
             Err(BooleanError::Cancelled) => return Err(LocalError::Stopped),
+            Err(BooleanError::Exhausted { .. }) => {
+                let limit = budget.limit();
+                return Err(LocalError::Boolean(BooleanError::Exhausted { limit }));
+            }
             Err(e) => return Err(LocalError::Boolean(e)),
         };
+        budget.record(step.report.work);
         operand_as(&mut step.changes, |_, x| match x {
             Entity::Face(f) => vec![Origin::Face(f)],
             Entity::Edge(e) => vec![Origin::Edge(e)],
@@ -480,22 +494,59 @@ fn left(
 
 /// `done`, a local edit of `body`, without what its faces passed of the closed shells (module
 /// docs). An open sheet near the faces that moved is not read, and the question is owed on the
-/// body ([`Owed::EditPairs`]).
+/// body ([`Owed::EditPairs`]). The edit and the question are one operation: the Booleans have what
+/// the edit's own work (`done`'s report) left of the budget.
 ///
 /// # Errors
 ///
 /// [`LocalError::Stopped`] when the stop flag was set, the defects of the body read, and
-/// [`LocalError::Boolean`] with the refusal of the Boolean that puts a shell back.
+/// [`LocalError::Boolean`] with the refusal of the Boolean that puts a shell back, or that the
+/// budget ran out in it. The work done is then noted in the scratch, as no report carries it.
 pub fn without_engulfed<K>(
     body: &Brep,
     done: Done<K>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<K>, LocalError> {
-    let made = &done.body;
+    let edit = done.report.work;
+    let mut budget = Budget::new(cx.settings.budget);
+    budget.record(edit);
+    without_engulfed_on(body, done, &mut budget, cx)
+        .inspect_err(|_| cx.scratch.note_unreported(edit))
+}
+
+/// [`without_engulfed`] on the caller's `budget`, which holds what the edit's own work left of it
+/// and is charged the question's.
+///
+/// # Errors
+///
+/// [`without_engulfed`]'s; the question's own work is then noted in the scratch.
+pub fn without_engulfed_on<K>(
+    body: &Brep,
+    done: Done<K>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<K>, LocalError> {
     // One closed shell, both of its sides: nothing it could pass whole.
-    if made.shells().len() <= 2 {
+    if done.body.shells().len() <= 2 {
         return Ok(done);
     }
+    let before = budget.used();
+    asked_in(body, done, budget, cx).inspect_err(|_| {
+        let spent = budget.used().saturating_sub(before);
+        cx.scratch.note_unreported(spent);
+    })
+}
+
+/// [`without_engulfed_on`] of a body with more than one closed shell.
+fn asked_in<K>(
+    body: &Brep,
+    done: Done<K>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<K>, LocalError> {
+    let made = &done.body;
+    let stopped = |cx: &Cx<'_>| cx.stop.check().map_err(|_| LocalError::Stopped);
+    stopped(cx)?;
     let changed: BTreeSet<FaceId> = scx_check::faces_since(made, body).into_iter().collect();
     if changed.is_empty() {
         return Ok(done);
@@ -504,6 +555,7 @@ pub fn without_engulfed<K>(
     // Candidates in both bodies: what holds a changed face in either stays in both.
     let mut every = faces_of(&after, &candidates(&after, |f| !changed.contains(&f)));
     let asked = loop {
+        stopped(cx)?;
         let was = faces_of(&before, &candidates(&before, |f| every.contains(&f)));
         let is = candidates(&after, |f| was.contains(&f));
         let next = faces_of(&after, &is);
@@ -566,10 +618,12 @@ pub fn without_engulfed<K>(
     }
     let every = faces_of(&after, &asked);
     let (mut less, mut cut) = without(made, &every, cx)?;
-    let (mut asked, mut work) = (asked, 0);
+    let mut asked = asked;
+    let edit = budget.used();
     let done = loop {
-        let back = put_back(made, &less, &after, &asked, cx)?;
-        work += back.report.work;
+        stopped(cx)?;
+        let back = put_back(made, &less, &after, &asked, budget, cx)?;
+        let work = budget.used().saturating_sub(edit);
         let left = left(made, &less, &after, &asked, &back);
         let of = |l: Left| -> BTreeSet<usize> {
             (left.iter().filter(|x| *x.1 == l).map(|x| *x.0)).collect()

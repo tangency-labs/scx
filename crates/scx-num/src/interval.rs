@@ -81,8 +81,14 @@ fn widening(x: f64) -> f64 {
     if a > 0.0 && a < WIDEN_TINY {
         widening_scaled(a)
     } else {
-        a * WIDEN_REL + WIDEN_ABS
+        direct_widening(a)
     }
+}
+
+/// Widen an absolute value where no scaling is needed.
+#[inline]
+fn direct_widening(a: f64) -> f64 {
+    a * WIDEN_REL + WIDEN_ABS
 }
 
 /// `2^n` for a normal power, exactly.
@@ -219,6 +225,19 @@ impl Ivl {
     #[must_use]
     #[inline]
     pub fn checked(a: f64, b: f64) -> Self {
+        // The comparisons also reject NaNs. Keep the common case together so that
+        // sums and products need no calls to the scaled rounding code on this path.
+        // perf: a pair with an end at 0, or under WIDEN_TINY, pays about 10 instructions for the
+        // test and the call; an ordinary pair saves about 22.
+        if a.abs() >= WIDEN_TINY && b.abs() >= WIDEN_TINY {
+            return Self::new(a - direct_widening(a.abs()), b + direct_widening(b.abs()));
+        }
+        Self::checked_slow(a, b)
+    }
+
+    /// At least one end is tiny, zero or NaN. Widen the two ends independently.
+    #[inline(never)]
+    fn checked_slow(a: f64, b: f64) -> Self {
         if a.is_nan() || b.is_nan() {
             Self::whole()
         } else {
@@ -646,6 +665,37 @@ impl Div for Ivl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The joint fast path must agree with widening each end separately, including
+    /// reversed ends, a NaN on either side and pairs straddling the cutoff.
+    #[test]
+    fn checked_matches_separate_rounding_at_the_widening_cutoff() {
+        let mut ends = vec![0.0, -0.0, f64::NAN];
+        for x in [
+            f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            WIDEN_TINY.next_down(),
+            WIDEN_TINY,
+            WIDEN_TINY.next_up(),
+            1.0,
+            f64::MAX,
+            f64::INFINITY,
+        ] {
+            ends.extend([x, -x]);
+        }
+        for &a in &ends {
+            for &b in &ends {
+                let expected = if a.is_nan() || b.is_nan() {
+                    Ivl::whole()
+                } else {
+                    Ivl::new(round_down(a), round_up(b))
+                };
+                let actual = Ivl::checked(a, b);
+                assert_eq!(actual.lo.to_bits(), expected.lo.to_bits(), "{a:?}, {b:?}");
+                assert_eq!(actual.hi.to_bits(), expected.hi.to_bits(), "{a:?}, {b:?}");
+            }
+        }
+    }
 
     /// The pin's `tight_root_and_norm_keep_extreme_magnitudes` (cad-geom interval/rounded.rs).
     #[test]

@@ -147,11 +147,12 @@ fn march_joined(
             .copied()
             .ok_or(TraceError::NoEdge { edge: link })?;
         // row PF5548: a chamfer held from the edge runs on along each link's own meeting
-        let rim = match first.blend.size() {
-            scx_surface::blend::Size::Chords([a, b]) if first.on_meeting => {
-                super::next_rim(body, next, a.mm().max(b.mm()), budget, stop)?
-            }
-            _ => None,
+        let rim = if first.on_meeting && first.blend.size().from_edge() {
+            // a distance and angle's by its distance, the only one it states
+            let depth = first.blend.size().length().mm();
+            super::next_rim(body, next, depth, budget, stop)?
+        } else {
+            None
         };
         on_rim = on_rim.or_else(|| rim.is_some().then_some(Owed::RimBetween));
         let on = link_on

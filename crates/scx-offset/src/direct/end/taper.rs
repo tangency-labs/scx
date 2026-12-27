@@ -413,7 +413,7 @@ pub(in crate::direct) fn trim(
     let healed = stage(
         cx,
         &mut budget,
-        |cx| scx_local::delete_faces(b, &[p.bevel], cx).map_err(OffsetError::Local),
+        |cx| scx_local::delete_picks_alone(b, &[p.bevel], cx).map_err(OffsetError::Local),
         |d| Some(&d.report),
     )?;
     // The two patches are disconnected. Close their separate
@@ -425,7 +425,9 @@ pub(in crate::direct) fn trim(
         let rest = stage(
             cx,
             &mut budget,
-            |cx| scx_local::delete_faces(&healed.body, &[next], cx).map_err(OffsetError::Local),
+            |cx| {
+                scx_local::delete_picks_alone(&healed.body, &[next], cx).map_err(OffsetError::Local)
+            },
             |d| Some(&d.report),
         )?;
         healed.then(rest)

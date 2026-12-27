@@ -26,6 +26,7 @@ use scx_num::cert::Basis;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 use scx_planar::{Corner, Region, Segment};
 use scx_taper::{Taper, extrude};
 
@@ -334,4 +335,35 @@ fn under_prove_the_crossings_are_recorded_as_sampled() {
             "{climbing:?}"
         );
     });
+}
+
+/// The least of it, with no net (found by row PF8448): a straight post and the cone off its circle, a
+/// little beside it. The cone's foot passes the box of the post's flat foot by its start, for
+/// `sqrt(2 R by)` to either side, and is on that foot all the same: the common body has the one
+/// vertex there, the circle's own. It had a second where the circle came back into the box.
+#[test]
+fn a_cone_beside_a_post_is_not_cut_where_its_circle_passes_the_posts_box() {
+    for mode in [Proofs::Sample, Proofs::Prove] {
+        with_proofs(mode, |cx| {
+            for (k, by) in [(1.0, 7e-6), (1.0, 1e-5), (0.1, 9e-6), (0.1, -9e-6)] {
+                let r = 100.0 * k;
+                let foot = Region::new(vec![circle(k, 0.0)], vec![], cx.doc.resolution()).unwrap();
+                let tall = Span::new(Length::ZERO, Length::from_mm(3.0 * r));
+                let post = scx_make::extrude(&foot, &at(0.0, 0.0), tall, cx).unwrap();
+                let cone = cone_of(k, 0.0, vec![circle(k, by)], cx);
+                let got = boolean(&post.body, &cone, BooleanOp::Intersect, cx)
+                    .unwrap()
+                    .body;
+                let start = Point3::new(r, 0.0, 0.0);
+                let near = 2.0 * (2.0 * r * by.abs()).sqrt();
+                let there = got.vertices().filter(|v| v.point().distance(start) < near);
+                assert_eq!(there.count(), 1, "{mode:?} {k} {by:e}");
+                // the cone to the post's height, but for what stands past the post: of `by` squared
+                let top = r - 3.0 * r * scx_num::fmath::tan(HALF_ANGLE.to_radians());
+                let want = PI * r * (r * r + r * top + top * top);
+                assert!(rel(vol(&got), want) < 1e-10, "{} {want}", vol(&got));
+                assert!(check(&got, cx, Scope::Full).unwrap().is_clean());
+            }
+        });
+    }
 }

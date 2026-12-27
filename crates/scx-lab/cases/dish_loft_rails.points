@@ -1,5 +1,5 @@
 points 1
-pin d917cbe37f
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point rise_5
   note The plain dish at rise 5, a section drawn as its four sides: scx 12966.0989, solidcore 12965.8977, the frustums the rails draw 12965.6694.
@@ -63,7 +63,7 @@ point top
   param rise 5.0
   param top 0.5
   param wires pieces
-  pin {"area":7105.603434214886,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":12806.75993217817}
+  pin {"area":7105.603434214878,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":12806.759932178174}
   expect match
 
 point top_nurbs
@@ -76,7 +76,7 @@ point top_nurbs
   param rise 5.0
   param top 0.5
   param wires pieces
-  pin {"area":7105.603434214866,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":12806.759932178176}
+  pin {"area":7105.603434214868,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":12806.759932178173}
   expect match
 
 point top_knife
@@ -145,7 +145,7 @@ point bot
   param rise 5.0
   param top 0.0
   param wires pieces
-  pin {"area":7752.273692992433,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":12965.897597742827}
+  pin {"area":7752.273692992435,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":12965.897597742838}
   expect match
 
 point bot_nurbs
@@ -158,7 +158,7 @@ point bot_nurbs
   param rise 5.0
   param top 0.0
   param wires pieces
-  pin {"area":7752.2736929924295,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":12965.89759774282}
+  pin {"area":7752.2736929924295,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":12965.897597742824}
   expect match
 
 point both
@@ -171,7 +171,7 @@ point both
   param rise 5.0
   param top 0.5
   param wires pieces
-  pin {"area":7105.603314754485,"edges":28,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":12806.75987248566}
+  pin {"area":7105.603314754474,"edges":28,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":12806.759872485662}
   expect match
 
 point both_nurbs
@@ -184,5 +184,5 @@ point both_nurbs
   param rise 5.0
   param top 0.5
   param wires pieces
-  pin {"area":7105.60330338202,"edges":28,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":12806.759872485649}
+  pin {"area":7105.603303382033,"edges":28,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":12806.759872485636}
   expect match

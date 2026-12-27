@@ -58,10 +58,6 @@ fn union(a: &Brep, b: &Brep, proofs: Proofs, doc: Document) -> Result<Brep, Bool
 /// first two spindles touch: the third union's faces end there, past the point by no more
 /// than their trim curves' fit.
 fn joined_at(seams: [f64; 3]) {
-    joined_in(seams, &[Proofs::Sample, Proofs::Prove]);
-}
-
-fn joined_in(seams: [f64; 3], modes: &[Proofs]) {
     let doc = Document::default();
     let [x, y, z] = [
         Vec3::new(1.0, 0.0, 0.0),
@@ -71,7 +67,7 @@ fn joined_in(seams: [f64; 3], modes: &[Proofs]) {
     let sx = spindle(x, y, seams[0], doc);
     let sy = spindle(y, z, seams[1], doc);
     let sz = spindle(z, x, seams[2], doc);
-    for &proofs in modes {
+    for proofs in [Proofs::Sample, Proofs::Prove] {
         let two = union(&sz, &sx, proofs, doc)
             .unwrap_or_else(|e| panic!("{proofs:?} {seams:?}, z and x: {e:?}"));
         let all = union(&two, &sy, proofs, doc)
@@ -193,6 +189,25 @@ fn a_spindle_wider_by_a_hair_keeps_no_slit_across_its_neck() {
 fn spindles_join_with_a_seam_beside_a_crossing() {
     joined_at([359.0, 1.0, 0.0]);
     joined_at([3.0, 2.0, 1.0]);
-    // Sampled, the first union is refused at these seams (`pcurve_loop_winds`).
-    joined_in([1.0, 2.0, 3.0], &[Proofs::Prove]);
+}
+
+/// At 1, 2 and 3 a seam comes into the other spindle a quarter of its patch from the middle:
+/// the sampled search finds it from the patch's leaves, as the pin's does (row PF8448), not
+/// from the patch whole.
+#[test]
+fn spindles_join_where_a_seam_comes_in_far_from_a_patchs_middle() {
+    joined_at([1.0, 2.0, 3.0]);
+}
+
+/// The seams of the x and y spindles both a hair beside one touch, from 9e-5 to 4e-3 mm: where they
+/// cross the third pair's curves the survey leaves two seeds beside the touch, and a walk from a seed
+/// farther off passes one of them on its own way (row PF8658: the second union stalled there). As far
+/// from the touch on its other side too, and with the third seam as near.
+#[test]
+fn spindles_join_with_two_seams_a_hair_beside_one_touch() {
+    joined_at([0.01, 0.01, 0.0]);
+    joined_at([0.01, 0.01, 0.01]);
+    joined_at([0.001, 0.001, 0.0]);
+    joined_at([0.05, 0.05, 0.0]);
+    joined_at([0.01, 359.99, 0.0]);
 }

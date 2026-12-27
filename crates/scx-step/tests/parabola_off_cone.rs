@@ -111,7 +111,9 @@ fn a_parabola_far_off_its_cone_is_refused_at_once_by_its_gap() {
     assert!(r.built.is_empty());
     assert_eq!(r.unbuilt.len(), 1);
     match &r.unbuilt[0].why {
-        BuildError::GapPastBody { entity, gap, size } => {
+        BuildError::GapPastBody {
+            entity, gap, size, ..
+        } => {
             assert_eq!(*entity, 31);
             assert!(gap > &2.0, "{gap}");
             assert!(gap * scx_num::consts::MAX_ACCURACY_RATIO > *size, "{size}");

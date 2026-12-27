@@ -127,15 +127,15 @@ fn angle(on: &Normal, off: &Normal) -> (Ivl, Ivl, bool) {
     (ivl_dot(&on, &off) / lengths, sin, false)
 }
 
-fn ivl_dot([a, b, c]: &[Ivl; 3], [x, y, z]: &[Ivl; 3]) -> Ivl {
+pub(crate) fn ivl_dot([a, b, c]: &[Ivl; 3], [x, y, z]: &[Ivl; 3]) -> Ivl {
     *a * *x + *b * *y + *c * *z
 }
 
-fn ivl_cross([a, b, c]: &[Ivl; 3], [x, y, z]: &[Ivl; 3]) -> [Ivl; 3] {
+pub(crate) fn ivl_cross([a, b, c]: &[Ivl; 3], [x, y, z]: &[Ivl; 3]) -> [Ivl; 3] {
     [*b * *z - *c * *y, *c * *x - *a * *z, *a * *y - *b * *x]
 }
 
-fn ivl_length(v: &[Ivl; 3]) -> Ivl {
+pub(crate) fn ivl_length(v: &[Ivl; 3]) -> Ivl {
     (v[0].square() + v[1].square() + v[2].square()).sqrt()
 }
 

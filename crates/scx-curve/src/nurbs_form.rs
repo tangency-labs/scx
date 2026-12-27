@@ -39,6 +39,7 @@ use core::cmp::Ordering;
 use core::f64::consts::{LN_2, TAU};
 use std::sync::Arc;
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -385,7 +386,7 @@ impl Curve {
             _ => {
                 let (conic, lo, hi) = self.conic_parts(range)?;
                 return Ok(scx_nurbs::length::bracket_by_halving(
-                    conic.parts(lo, hi),
+                    conic.parts(lo, hi)?,
                     width,
                 )?);
             }
@@ -438,10 +439,56 @@ impl Curve {
             _ => {
                 let (conic, lo, hi) = self.conic_parts(range)?;
                 Ok(scx_nurbs::length::at_most_by_halving(
-                    conic.parts(lo, hi),
+                    conic.parts(lo, hi)?,
                     limit,
                     most,
                 )?)
+            }
+        }
+    }
+
+    /// The curve's length over `range` as a certified bracket, asked `width` wide, where it is proved at
+    /// most `limit`; `None` where it is not. Every piece is charged to `budget`, and `stop` asked,
+    /// before the piece is made. A line and a circle by their closed forms, for one unit; an ellipse by
+    /// its pieces, not by its series.
+    ///
+    /// # Errors
+    ///
+    /// As [`Curve::length_bracket`], with [`LengthError::Width`] for the limit too;
+    /// [`CurveError::Exhausted`] and [`CurveError::Stopped`].
+    pub fn length_up_to(
+        &self,
+        range: Extent1d,
+        limit: f64,
+        width: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> crate::Result<Option<LengthBracket>> {
+        let mut pay = |pieces: u64| -> crate::Result<()> {
+            stop.check()?;
+            Ok(budget.charge(pieces)?)
+        };
+        // asked of nothing: a poll
+        pay(0)?;
+        match self {
+            Self::Line(_) | Self::Circle(_) => {
+                pay(1)?;
+                if !(limit.is_finite() && limit >= 0.0) {
+                    return Err(LengthError::Width { width: limit }.into());
+                }
+                let b = self.length_bracket(range, width)?;
+                Ok((b.upper <= limit).then_some(b))
+            }
+            Self::Nurbs(n) => {
+                self.length_range(range)?;
+                n.length_up_to(range, limit, width, &mut pay)
+            }
+            _ => {
+                let (conic, lo, hi) = self.conic_parts(range)?;
+                pay(1)?;
+                let parts = conic.parts(lo, hi)?;
+                pay(u64::try_from(parts.len().saturating_sub(1)).unwrap_or(u64::MAX))?;
+                scx_nurbs::length::bracket_up_to_by_halving(parts, limit, width, &mut pay)
             }
         }
     }

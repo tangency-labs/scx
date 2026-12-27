@@ -1033,6 +1033,52 @@ fn net(du: usize, dv: usize, points: Vec<[f64; 3]>) -> Surface {
     ))
 }
 
+/// A distance and an angle held at every station ([`Size::Angled`], row `PF9077`) on two planes
+/// that turn about nothing but their edge: at the wedge `w` the other foot stands
+/// `d sin a / sin(w + a)` from it, whichever support the distance is along and whichever way the
+/// edge runs.
+#[test]
+fn a_held_angle_s_far_foot_is_on_the_angle_s_line() {
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    for (wedge, angle) in [(0.9_f64, 0.7_f64), (1.571, 0.2), (2.1, 0.8), (0.9, 1.9)] {
+        for on in [0, 1] {
+            for way in [1.0, -1.0] {
+                // the first wall runs out along +y, the second at the wedge from it; the wedge's
+                // side is the front of both
+                let (s, c) = fmath::sin_cos(wedge);
+                let into = [Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, c, s)];
+                let normals = [up, Vec3::new(0.0, s, -c)];
+                let far = 0.5 * fmath::sin(angle) / fmath::sin(wedge + angle);
+                let stands = if on == 0 { [0.5, far] } else { [far, 0.5] };
+                let supports: [Support; 2] = core::array::from_fn(|k| {
+                    let surface = plane(Point3::ORIGIN, normals[k]);
+                    let v = Vec3::new(1.0, 0.0, 0.0);
+                    let seed = normals[k].cross(v).dot(into[k]) * stands[k] * 1.2;
+                    let seeds = rail(Point2::new(0.0, seed), Vec2::new(way, 0.0));
+                    Support::new(Arc::new(surface), Side::Front, seeds)
+                });
+                let spine = Line::new(Point3::ORIGIN, Vec3::new(way, 0.0, 0.0)).unwrap();
+                let size = Size::Angled {
+                    distance: mm(0.5),
+                    angle,
+                    on,
+                };
+                let blend = Blend::new(supports, Curve::Line(spine), size, Section::Chord).unwrap();
+                let seeds = [0, 1].map(|k| blend.supports()[k].rail().point(1.0));
+                let feet = blend.feet_from(1.0, seeds).unwrap().feet;
+                for k in [0, 1] {
+                    let want = Point3::ORIGIN + Vec3::new(way, 0.0, 0.0) + into[k] * stands[k];
+                    let off = (feet[k] - want).length();
+                    assert!(
+                        off < 1e-9,
+                        "wedge {wedge} angle {angle} on {on} foot {k}: {off:e}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// A chamfer held `sizes` from a straight spine, from `start` along `run` over `[0, to]`.
 fn held(sizes: [f64; 2], walls: [Surface; 2], start: Point3, run: Vec3, to: f64) -> Blend {
     use scx_nurbs::{KnotVector, NurbsCurve};

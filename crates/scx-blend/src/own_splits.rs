@@ -75,7 +75,7 @@ use scx_brep::op::{Cx, NotHonoured, Proofs, Warning, WarningKind};
 use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, VertexId};
 use scx_curve::circle_gap::one_circle;
 use scx_curve::{Circle, Curve};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -895,19 +895,80 @@ fn joined(
 /// The splits of one surface that bound the faces `beside`, and the vertices that part one
 /// curve along them, taken out for a corner they stand in (row `PF7424`): an edge not asked
 /// between two faces that are one point set to the records' rounding ([`one_point_set`]) with
-/// one side out, and the vertices such an edge ends at or that hold two edges. Two asked edges
-/// become one only within one ask, so every ask keeps an edge and its place. `None` where
-/// nothing comes out.
+/// one side out, and the vertices such an edge ends at or that hold two edges, but not one where
+/// the crease between them turns over ([`turns_over`]). Two asked edges become one only within one
+/// ask, so every ask keeps an edge and its place. `None` where nothing comes out.
 ///
 /// Work: one comparison of two surfaces per edge of `beside` and of the pieces reached from them,
-/// and one edit of the body.
+/// and one edit of the body; two edge readings at each vertex left with two edges, all on one budget.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`] of those readings.
+// perf: PF9744: under a flat corner only, the two readings a vertex
 pub(crate) fn beside(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
     beside: &[FaceId],
-    cx: &Cx<'_>,
-) -> Option<Clean> {
+    cx: &mut Cx<'_>,
+) -> Result<Option<Clean>, InsertError> {
+    let Some(found) = splits_beside(body, asks, beside, cx) else {
+        return Ok(None);
+    };
+    let picked = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e));
+    let size = cx.doc.resolution().approx().mm();
+    let mut budget = cx.budget();
+    // a vertex whose edges, the splits gone, are two; not one between two asks, nor where the crease
+    // turns over (row PF9744)
+    let mut at = BTreeSet::new();
+    let mut read = Ok(());
+    for &v in &found.at {
+        let left: Vec<EdgeId> = body
+            .vertex(v)
+            .into_iter()
+            .flat_map(|x| x.edges().map(scx_brep::Edge::id).collect::<Vec<_>>())
+            .filter(|e| !found.splits.contains(e))
+            .collect();
+        let &[a, b] = left.as_slice() else { continue };
+        if picked(a) != picked(b) {
+            continue;
+        }
+        match turns_over(body, [a, b], size, &mut budget, cx.stop) {
+            Ok(true) => {}
+            Ok(false) => {
+                at.insert(v);
+            }
+            Err(e) => {
+                read = Err(e);
+                break;
+            }
+        }
+    }
+    // charged also where a reading ran out
+    let spent = budget.used();
+    drop(budget);
+    cx.scratch.note_charged(spent);
+    read?;
+    Ok(taken_out(
+        body,
+        asks,
+        opts,
+        (found.draft, &found.splits, &at),
+        cx,
+    ))
+}
+
+/// What [`beside`] finds: the splits, every vertex on the faces' edges, and the faces of one
+/// surface put on one record.
+struct Beside {
+    splits: BTreeSet<EdgeId>,
+    at: BTreeSet<VertexId>,
+    draft: Draft,
+}
+
+/// The splits of [`beside`] and the vertices along them, nothing yet taken out.
+fn splits_beside(body: &Brep, asks: &[BlendAsk], beside: &[FaceId], cx: &Cx<'_>) -> Option<Beside> {
     let picked = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e));
     let mut splits: BTreeSet<EdgeId> = BTreeSet::new();
     let mut at: BTreeSet<VertexId> = BTreeSet::new();
@@ -967,16 +1028,17 @@ pub(crate) fn beside(
             }
         }
     }
-    // a vertex whose edges, the splits gone, are two; not one between two asks
-    at.retain(|&v| {
-        let left: Vec<EdgeId> = body
-            .vertex(v)
-            .into_iter()
-            .flat_map(|x| x.edges().map(scx_brep::Edge::id).collect::<Vec<_>>())
-            .filter(|e| !splits.contains(e))
-            .collect();
-        matches!(left.as_slice(), [a, b] if picked(*a) == picked(*b))
-    });
+    Some(Beside { splits, at, draft })
+}
+
+/// `draft` of `body` with `splits` and the vertices `at` taken out; `None` where nothing comes out.
+fn taken_out(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    (mut draft, splits, at): (Draft, &BTreeSet<EdgeId>, &BTreeSet<VertexId>),
+    cx: &Cx<'_>,
+) -> Option<Clean> {
     if splits.is_empty() && at.is_empty() {
         return None;
     }
@@ -987,8 +1049,54 @@ pub(crate) fn beside(
         .filter(|e| !splits.contains(e))
         .collect();
     draft.merge_faces(&kept, cx.doc).ok()?;
-    let c = joined(draft, asks, opts, (&at, true), cx)?;
+    let c = joined(draft, asks, opts, (at, true), cx)?;
     (c.body.edges().len() < before && c.asks.len() == asks.len()).then_some(c)
+}
+
+/// Whether the crease is seen to change its bend between `edges`: one is convex and the other concave where
+/// [`crate::plan::character`] reads them, in the middle of each. Two tubes mitred meet in one ellipse whose
+/// crease turns over where they are tangent, and the vertex there parts what a chamfer cuts from what
+/// it fills. Joined, no blend can hold one side along the one edge. An edge whose bend is not
+/// read says nothing of it, and counts as a change: the vertex stays.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] past `budget`; [`InsertError::Stopped`].
+fn turns_over(
+    body: &Brep,
+    edges: [EdgeId; 2],
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    use crate::plan::Character;
+    use crate::{PlanError, TraceError};
+    // a bend read in closed form does not look at the stop
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    let mut bends = [None; 2];
+    for (bend, e) in bends.iter_mut().zip(edges) {
+        *bend = match crate::plan::character(body, e, size, budget, stop) {
+            Ok(Character::Sharp(b)) => Some(b),
+            Ok(Character::Smooth) => None,
+            Err(
+                PlanError::Exhausted(x)
+                | PlanError::Read {
+                    cause: TraceError::Exhausted(x),
+                    ..
+                },
+            ) => return Err(InsertError::Exhausted(x)),
+            Err(
+                PlanError::Stopped
+                | PlanError::Read {
+                    cause: TraceError::Stopped,
+                    ..
+                },
+            ) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(true),
+        };
+    }
+    let [p, q] = bends;
+    Ok(p.is_some() && q.is_some() && p != q)
 }
 
 /// The vertices of `at` whose two edges stay apart because their arcs lie on one circle

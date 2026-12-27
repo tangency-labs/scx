@@ -8,7 +8,7 @@
 )]
 
 use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, InsertError, Size, blend_with};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Proofs, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, Entity};
 use scx_num::budget::Stop;
 use scx_num::fmath;
@@ -657,6 +657,39 @@ fn a_low_step_s_rounds_before_a_wall() {
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// On the step 0.5 high before that wall no ball of 1 keeps the wall's foot: asked to keep edges
+/// the rounds roll past it all the same, and say so on the top's edge (PF9073 with PF9129).
+#[test]
+fn a_low_step_s_round_past_a_wall_s_foot_says_so() {
+    for (tread, want) in [(0.97, 552.257_234), (0.8, 546.320_604)] {
+        let s = Step {
+            len: 10.0,
+            wide: 10.0 + tread,
+            z0: 3.0,
+            y: 6.0,
+            h: 0.5,
+        };
+        let wall = block([0.0, 6.0 + tread, 3.0], [10.0, 4.0, 5.5]);
+        let b = union(&s.body(), &wall);
+        let (top, foot) = (along_x(&b, s.y, 3.5), along_x(&b, s.y, s.z0));
+        for picks in [[(top, 1.0), (foot, 1.0)], [(foot, 1.0), (top, 1.0)]] {
+            for proofs in MODES {
+                let r = round(&b, &picks, EdgeOverflow::KeepEdges, proofs);
+                assert_eq!(wrong("before a wall", &r, want, 1e-4), None);
+                let (_, warnings) = r.unwrap();
+                let rolled = WarningKind::PickNotHonoured {
+                    why: NotHonoured::EdgeRolledPast,
+                };
+                let past = |w: &Warning| w.kind == rolled && w.entity == Entity::Edge(top);
+                assert!(
+                    warnings.iter().any(past),
+                    "{tread} {proofs:?}: {warnings:?}"
+                );
+            }
+        }
+    }
 }
 
 /// A square post on a slab, or a pocket in it, its uprights already round: every edge of its foot

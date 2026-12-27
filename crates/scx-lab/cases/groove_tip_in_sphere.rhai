@@ -32,6 +32,9 @@
 //   plane alone (its left half-space), so the rim is one whole ellipse, all of it chamfered (or
 //   rounded): no tips, the single leaning rim each groove rim's ring is made from. Its truth is
 //   wrap_truth.py's untrimmed band (NOCLIP=1), half 0 Pappus's.
+// - `ring` (torus only, row PF9081): `whole` (the default) or `two`, the grooved ring's face cut
+//   before the blend along the two circles round the tube a quarter turn off the slit. The same
+//   solid, so the same chamfer and the same truth.
 // Tilted, the bevels do not meet on the bisector (t2 zzQK) and wrap_truth.py's trim does not
 // hold: the truth is the union of the two parts each wall alone cuts and chamfers, by
 // union_truth.py beside it on any host (exposed.py short of the far side) and rod_union.py on
@@ -46,6 +49,7 @@ let blend = choice("blend", "chamfer", ["none", "chamfer", "round"]);
 let host  = choice("host", "sphere", ["sphere", "cylinder", "torus"]);
 let tilt  = param("tilt", 0.0, #{ min: 0.0, max: 20.0, unit: "deg" });
 let cut   = choice("cut", "groove", ["groove", "plane"]);
+let ring  = choice("ring", "whole", ["whole", "two"]);
 
 let ball = if host == "cylinder" {
     // seam along the rod's side at +y
@@ -85,6 +89,11 @@ let groove = if plane {
 let body = subtract(ball, groove);
 // the rod keeps its two end discs (one of them, cut by the plane)
 expect(body, #{ check: "clean", faces: if plane { 3 } else if host == "cylinder" { 5 } else { 3 } });
+if ring == "two" && host == "torus" {
+    // a box whose one face through the part is the plane y = -35 through the ring's axis
+    let half_ring = box(frame([-60.0, -95.0, -20.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), 120.0, 60.0, 40.0);
+    body = imprint(body, half_ring);
+}
 show(body);
 
 if blend != "none" {

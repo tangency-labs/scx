@@ -1,0 +1,46 @@
+points 1
+pin 0b976da3bc
+
+point equal_side
+  note The four rounds with 1 beside the notch's leaning upright edge.
+  mode sample
+  param back 1.0
+  param front 1.0
+  param nurbs off
+  param right 2.0
+  param side 1.0
+  param tilt_x -8.0
+  param tilt_y -5.0
+  param tilt_z 1.0
+  pin {"area":2376.236086759643,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":6733.862451361803}
+  expect match
+
+point equal_side_nurbs
+  note NURBS twin of equal_side: The four rounds with 1 beside the notch's leaning upright edge.
+  mode sample
+  param back 1.0
+  param front 1.0
+  param nurbs on
+  param right 2.0
+  param side 1.0
+  param tilt_x -8.0
+  param tilt_y -5.0
+  param tilt_z 1.0
+  pin {"area":2376.236073888372,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":6733.862451361803}
+  expect match
+
+point design
+  note The design's sizes, 1 then 2 where the two rounds meet at the leaning edge. A failure: refused from side 1.2 on, though 2 builds there alone.
+  row PF9585
+  mode sample
+  param back 1.0
+  param front 1.0
+  param nurbs off
+  param right 2.0
+  param side 2.0
+  param tilt_x -8.0
+  param tilt_y -5.0
+  param tilt_z 1.0
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":7,"outcome":"NoRoom","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":7,"outcome":"blend_too_large","rank":0,"volume":null}

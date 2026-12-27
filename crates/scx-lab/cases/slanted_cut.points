@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point round_across_base
   note Both edges rounded 0.5: the arc on the wall and the straight edge on the base.
@@ -14,7 +14,7 @@ point round_across_base
   param r 0.5
   param seam 0.0
   param t 0.3
-  pin {"area":2136.9700213581027,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3505.8338136608845}
+  pin {"area":2136.9703623006985,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3505.833813660885}
   expect match
 
 point round_across_base_nurbs
@@ -44,7 +44,7 @@ point clear_of_base
   param r 0.5
   param seam 0.0
   param t 0.3
-  pin {"area":3451.4392286466054,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":11824.221805804184}
+  pin {"area":3451.439228646605,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":11824.221805804189}
   expect match
 
 point clear_of_base_nurbs
@@ -74,7 +74,7 @@ point cylinder_clear_of_base
   param r 0.5
   param seam 0.0
   param t 0.3
-  pin {"area":1380.8440714304015,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":3766.1629462812084}
+  pin {"area":1380.8440714304015,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":3766.162946281207}
   expect match
 
 point cylinder_clear_of_base_nurbs
@@ -104,7 +104,7 @@ point body_across_base
   param r 0.5
   param seam 0.0
   param t 0.3
-  pin {"area":2342.850125572406,"edges":7,"faces":4,"outcome":"valid","rank":4,"vertices":5,"volume":3557.263436721957}
+  pin {"area":2342.8501255724054,"edges":7,"faces":4,"outcome":"valid","rank":4,"vertices":5,"volume":3557.2634367219566}
   expect match
 
 point body_across_base_nurbs
@@ -121,7 +121,6 @@ point body_across_base_nurbs
   param t 0.3
   pin {"area":2342.850077596273,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":3557.263436721953}
   expect match
-  twin scx PF6548 faces:3/4 right=undecided
   equivalence required the same cut of the same cone, so the NURBS twin is the same solid with the same faces to pick; equal merged patch counts, different raw face counts, the twin one more, as the pin has in both forms (PF6548; cause not checked)
 
 point round_1_across_base
@@ -137,7 +136,7 @@ point round_1_across_base
   param r 1.0
   param seam 0.0
   param t 0.3
-  pin {"area":1916.3420474406385,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3345.594859996215}
+  pin {"area":1916.3423851191142,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3345.5948599962153}
   expect match
 
 point round_1_across_base_nurbs
@@ -167,7 +166,7 @@ point wall_round_alone
   param r 0.5
   param seam 0.0
   param t 0.3
-  pin {"area":2332.5355686060557,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":3554.7584372391516}
+  pin {"area":2332.5355686060557,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":3554.758437239153}
   expect match
 
 point wall_round_alone_nurbs
@@ -197,7 +196,7 @@ point straight_chamfer_alone
   param r 0.5
   param seam 0.0
   param t 0.3
-  pin {"area":2312.97625119964,"edges":10,"faces":5,"outcome":"valid","rank":4,"vertices":7,"volume":3556.007406701043}
+  pin {"area":2312.9762511996405,"edges":10,"faces":5,"outcome":"valid","rank":4,"vertices":7,"volume":3556.0074067010423}
   expect match
 
 point straight_chamfer_alone_nurbs
@@ -257,7 +256,7 @@ point chamfer_pair
   param r 0.5
   param seam 0.0
   param t 0.3
-  pin {"area":2296.4744070191527,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3547.8991764464076}
+  pin {"area":2296.474407019155,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3547.8991764464095}
   expect truth 3546.7691 tol 0.001 bug equal-chamfer-distance-held-at-one-station
 
 point chamfer_pair_nurbs
@@ -287,7 +286,7 @@ point chamfer_pair_seam_y
   param r 0.5
   param seam 90.0
   param t 0.3
-  pin {"area":2295.193301816772,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":3546.662024670356}
+  pin {"area":2295.2208782136195,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":3546.6890650352807}
   expect truth 3546.7691 tol 0.001 bug equal-chamfer-distance-held-at-one-station
 
 point chamfer_pair_seam_y_nurbs
@@ -302,8 +301,10 @@ point chamfer_pair_seam_y_nurbs
   param r 0.5
   param seam 90.0
   param t 0.3
-  pin {"area":2295.1874692870997,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":3546.6620246703583}
+  pin {"area":2295.1874692870992,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":3546.662024670356}
   expect truth 3546.7691 tol 0.001 bug equal-chamfer-distance-held-at-one-station
+  twin pin equal-chamfer-distance-held-at-one-station shape right=undecided
+  equivalence required the images are the same faces, so the chamfer is one solid, 3546.7691, which neither of the pin's two bodies is
 
 point flat_left_chamfer_1_6
   note Part of the flat top left, just under the size (1.668) at which the flat's own rim is gone: the corners build it. The pin refuses it.
@@ -573,7 +574,7 @@ point flat_left_rim_round_4_5_nurbs
   param t 0.3
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":7,"outcome":"blend_via_setback","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_corner","node":7,"outcome":"blend_corner","rank":0,"volume":null}
   twin scx PF7257 verdict right=analytic
   equivalence required the two hold the same faces, so the blend is one solid
 
@@ -726,7 +727,7 @@ point past_base_rim_round_2
   param r 2.0
   param seam 0.0
   param t 0.575
-  pin {"area":3424.48466481524,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":11211.688680167681}
+  pin {"area":3424.484664815241,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":11211.688680167674}
   expect match
 
 point past_base_rim_round_2_nurbs
@@ -795,12 +796,11 @@ point past_base_rim_chamfer_2
   param r 2.0
   param seam 0.0
   param t 0.5875
-  pin {"area":3377.3370228377976,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":11046.532819142154}
+  pin {"area":3377.3370228377935,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":11046.532819142161}
   expect truth 11045.27199 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
 
 point past_base_rim_chamfer_2_nurbs
-  note NURBS twin of past_base_rim_chamfer_2: The cut 0.25 above the rim, chamfered 2 past it: each foot 2 along its face at every section. Volume by an integral apart from either kernel: 11045.27199. The pin holds the distance at one station. scx refuses the twin (blend_unrolled).
-  row PF8923
+  note NURBS twin of past_base_rim_chamfer_2: The cut 0.25 above the rim, chamfered 2 past it: each foot 2 along its face at every section. Volume by an integral apart from either kernel: 11045.27199. The pin holds the distance at one station.
   mode sample
   param angle 20.0
   param blend chamfer
@@ -811,9 +811,6 @@ point past_base_rim_chamfer_2_nurbs
   param r 2.0
   param seam 0.0
   param t 0.5875
-  pin {"area":3377.3368440105905,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":11046.532819142041}
-  pin_wrong equal-chamfer-distance-held-at-one-station truth 11045.27199
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":6,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF8923 verdict right=analytic
+  pin {"area":3377.3368440105914,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":11046.532819142047}
+  expect truth 11045.27199 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
   equivalence required the two hold the same faces, so the blend is one solid
