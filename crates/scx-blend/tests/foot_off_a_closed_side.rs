@@ -109,7 +109,7 @@ fn piped(disc: &Brep, z: f64, r: f64) -> Brep {
     rounded(&body, r, foot)
 }
 
-/// The round of `r` at the foot of the pipe at height `z`: built and sound on the whole disc, and
+/// The round of `r` at the foot of the pipe at height `z`: built and clean on the whole disc, and
 /// the whole disc holds what its near part does and the part cut away.
 fn same_round_with_the_seam(z: f64, r: f64) {
     let disc = disc();
@@ -117,9 +117,10 @@ fn same_round_with_the_seam(z: f64, r: f64) {
     let (whole, part) = (piped(&disc, z, r), piped(&near, z, r));
     let sound = with_cx(|cx| {
         assert!(scx_check::contract(&whole, cx, Contacts::Refused).is_ok());
-        scx_check::check(&whole, cx, Scope::Import).unwrap().class
+        scx_check::check(&whole, cx, Scope::Import).unwrap()
     });
-    assert_eq!(sound, Class::Solid);
+    assert_eq!(sound.class, Class::Solid);
+    assert!(sound.is_clean(), "z {z} round {r}: {sound:?}");
     let far = volume_of(&disc) - volume_of(&near);
     let (got, want) = (volume_of(&whole), volume_of(&part) + far);
     assert!(
