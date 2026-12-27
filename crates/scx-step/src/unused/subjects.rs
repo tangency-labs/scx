@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 
-use scx_num::hash::FixedState;
+use scx_base::hash::FixedState;
 use scx_p21::{Instance, Param};
 
 /// A place of the attributes, and the kinds that name their subject there.

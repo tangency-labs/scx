@@ -1,0 +1,15 @@
+# Written for solidcorex.
+[package]
+name = "scx-base"
+description = "solidcorex base layer: fixed hashing, seeded RNG and disjoint sets"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# No dependencies: the base crate depends on nothing in the workspace and nothing outside it.
+[dependencies]
+
+[lints]
+workspace = true

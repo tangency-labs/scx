@@ -532,7 +532,7 @@ fn meets(a: Extent3d, b: Extent3d) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_num::vector3d::Point3;
 
     use super::{LEAF, Node, split};

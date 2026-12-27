@@ -824,7 +824,7 @@ fn a_jointed_source_takes_the_span_cap_past_the_point_cap() {
 #[test]
 #[allow(clippy::cast_precision_loss)]
 fn a_fit_s_partials_over_a_box_and_at_its_centre_from_one_expansion_are_bit_for_bit() {
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     fn all<const N: usize>(j: &SurfaceJet<[Ivl; 3], N>) -> Vec<[Ivl; 3]> {
         (0..=N)
             .flat_map(|a| (0..=N - a).map(move |b| (a, b)))

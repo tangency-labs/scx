@@ -116,8 +116,8 @@ use super::{
 use crate::Made;
 use crate::blend::EndOrder;
 use crate::face::{Bound, face};
+use scx_base::union_find;
 use scx_num::cert::{Basis, Owed};
-use scx_num::union_find;
 
 /// The fewest curves of a Gordon family.
 pub const MIN_CURVES: usize = 2;

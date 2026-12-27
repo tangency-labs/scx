@@ -518,7 +518,7 @@ fn drop_ends<T>(knots: &mut Vec<f64>, items: &mut Vec<T>, p: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_testkit::data::SurfaceData;
     use scx_testkit::nurbs::{Side, Surface as Exact};
     use scx_testkit::sample::{self, Knots, Spec, Weights};

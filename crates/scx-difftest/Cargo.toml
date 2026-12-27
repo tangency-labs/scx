@@ -13,6 +13,7 @@ scx-num = { path = "../scx-num" }
 
 [dev-dependencies]
 # Used by the tests only; the library holds the shared helpers.
+scx-base = { path = "../scx-base" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-curve = { path = "../scx-curve" }

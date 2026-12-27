@@ -17,7 +17,7 @@
 #![allow(missing_docs, clippy::pedantic, clippy::indexing_slicing)]
 
 use scx_algo::polynomial::{solve_cubic, solve_quartic};
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_num::math::EFF_ZERO;
 use scx_testkit::Rat;
 use scx_testkit::poly::Poly;

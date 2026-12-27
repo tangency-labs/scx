@@ -35,9 +35,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_base::union_find;
 use scx_brep::op::Cx;
 use scx_num::fmath;
-use scx_num::union_find;
 use scx_p21::exchange::{Exchange, FileDescription, FileName, Header, Instance, Param, Record};
 use scx_p21::part42::geom::{
     Axis1, BSplineCurve, BSplineSurface, Curve, CurveForm, KnotSpec, Logical, Placement, Surface,

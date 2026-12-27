@@ -39,6 +39,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_algo::box_tree::BoxTree;
+use scx_base::union_find;
 use scx_bodyq::BodyqError;
 use scx_brep::op::Cx;
 use scx_brep::{
@@ -49,7 +50,6 @@ use scx_mass::{Sign, solid_sign};
 use scx_num::budget::Budget;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
-use scx_num::union_find;
 
 use super::loose::Loose;
 use super::skin::Skins;

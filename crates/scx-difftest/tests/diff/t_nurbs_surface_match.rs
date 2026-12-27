@@ -13,7 +13,7 @@ use crate::diff;
 use crate::harness::{Gen, Item, RecBetter, SplitMix64, Verdict, want};
 use crate::t_nurbs_surface::{Raw, Read};
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_testkit::sample::Knots;
 
 /// The sides, in the pin's order: `u_min`, `u_max`, `v_min`, `v_max`.

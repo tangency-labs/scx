@@ -10,7 +10,7 @@
     clippy::float_cmp
 )]
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_testkit::sample::{self, Knots, Spec, Weights};
 
 fn spec(degree: usize, count: usize, knots: Knots) -> Spec {

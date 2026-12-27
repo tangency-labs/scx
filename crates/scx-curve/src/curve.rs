@@ -982,8 +982,8 @@ impl Curve {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use scx_base::hash::Rng;
     use scx_num::frame::{Frame, Frame2, Sense};
-    use scx_num::hash::Rng;
     use scx_num::interval::Ivl;
     use scx_num::units::Length;
     use scx_nurbs::KnotVector;

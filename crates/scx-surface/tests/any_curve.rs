@@ -14,9 +14,9 @@
     clippy::panic
 )]
 
+use scx_base::hash::Rng;
 use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::frame::{Frame, Frame2, Sense};
-use scx_num::hash::Rng;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};

@@ -12,6 +12,7 @@ autotests = false
 # scx-curve (01's crate row): the exact pcurves (`pcurve_of`) build its 2-D kinds.
 [dependencies]
 scx-algo = { path = "../scx-algo" }
+scx-base = { path = "../scx-base" }
 scx-curve = { path = "../scx-curve" }
 scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }

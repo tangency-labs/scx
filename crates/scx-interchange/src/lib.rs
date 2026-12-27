@@ -12,9 +12,9 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 /// A hash map with a fixed hasher: the same layout on every run and platform.
-pub(crate) type Map<K, V> = std::collections::HashMap<K, V, scx_num::hash::FixedState>;
+pub(crate) type Map<K, V> = std::collections::HashMap<K, V, scx_base::hash::FixedState>;
 /// A hash set with a fixed hasher.
-pub(crate) type Set<K> = std::collections::HashSet<K, scx_num::hash::FixedState>;
+pub(crate) type Set<K> = std::collections::HashSet<K, scx_base::hash::FixedState>;
 
 pub mod boundary;
 pub mod decode;

@@ -504,8 +504,8 @@ fn corpus_timings() {
 
 // ---- DX10: the file model, and read(write(p)) through the corpus truth ----------------------
 
+use scx_base::hash::Rng;
 use scx_dxf::{FileModel, Version, WriteOptions, write_shapes};
-use scx_num::hash::Rng;
 use scx_planar::{PathShape, Vertex};
 use scx_testkit::dxf::{
     R12_STRUCTURE, R2000_STRUCTURE, check_structure, entity, entity_groups, pairs,

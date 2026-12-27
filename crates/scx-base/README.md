@@ -1,0 +1,29 @@
+# scx-base
+
+solidcorex base layer: shared non-numeric helpers used across the workspace. It depends on nothing
+in the workspace and nothing outside the standard library; layer 0 (`scx-num`) stands on it.
+
+## What goes in
+
+To keep this crate small and predictable, anything placed here must meet four rules:
+
+- No geometry, tolerances or numerics.
+- Depends on nothing else in the workspace.
+- Needed by several unrelated crates.
+- Settled behaviour, documented, with its own thorough tests.
+
+## What it handles
+
+- `hash`: the one fixed hash (`mix`, `finalize`, `FixedHasher`, `FixedState`) and the seeded
+  deterministic random generator (`Rng`).
+- `union_find`: disjoint sets of indices (`root`, `join`) in a slice.
+
+## How it fits
+
+Builds on nothing: the standard library is its only dependency. Listed at the top of `layers.txt`
+and in `[base]`, below `scx-num`, so every crate in the workspace can reach it.
+
+## More
+
+- [Architecture](../../docs/01-architecture.md)
+- [Conventions](../../docs/07-conventions.md): determinism and fixed hashing.

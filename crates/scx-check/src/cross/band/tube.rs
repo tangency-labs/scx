@@ -101,6 +101,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use scx_base::hash::FixedState;
 use scx_brep::{EdgeUse, Face, FaceId, Use, UseGeom};
 use scx_curve::Curve2;
 use scx_num::budget::Budget;
@@ -108,7 +109,6 @@ use scx_num::eft;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
-use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;

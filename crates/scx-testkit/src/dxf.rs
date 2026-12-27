@@ -20,7 +20,7 @@
 // only repeat it.
 #![allow(missing_docs)]
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 
 /// A group value.
 #[derive(Clone, Debug, PartialEq)]

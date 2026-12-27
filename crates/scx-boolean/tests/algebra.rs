@@ -31,6 +31,7 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::sync::Mutex;
 
+use scx_base::hash::mix;
 use scx_bodyq::{PointClass, classify_point};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -39,7 +40,6 @@ use scx_check::Contacts;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
-use scx_num::hash::mix;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::analytic::Frame as TFrame;

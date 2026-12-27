@@ -50,6 +50,7 @@
 
 use core::fmt;
 
+use scx_base::union_find;
 use scx_curve::Curve;
 use scx_curve::plane_of::{PlaneError, plane_of};
 use scx_num::budget::{Budget, Stop};
@@ -57,7 +58,6 @@ use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
-use scx_num::union_find;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;

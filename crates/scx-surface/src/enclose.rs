@@ -3932,7 +3932,7 @@ mod tests {
     #[test]
     #[allow(clippy::cast_precision_loss)]
     fn a_part_and_its_middle_from_one_expansion_are_the_two_enclosures_bit_for_bit() {
-        use scx_num::hash::Rng;
+        use scx_base::hash::Rng;
         use scx_nurbs_surface::Net;
         let mut rng = Rng::new(0x5e7_000b);
         let ku = vec![

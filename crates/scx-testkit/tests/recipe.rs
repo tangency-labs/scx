@@ -16,8 +16,8 @@
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
 
+use scx_base::hash::Rng;
 use scx_num::fmath;
-use scx_num::hash::Rng;
 use scx_testkit::analytic::Frame;
 use scx_testkit::csg::{self, Side};
 use scx_testkit::profile::{Seg, fixtures};

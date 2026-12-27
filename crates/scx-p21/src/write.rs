@@ -26,7 +26,7 @@
 
 use std::collections::HashMap;
 
-use scx_num::hash::FixedState;
+use scx_base::hash::FixedState;
 
 use crate::error::{P21Error, Refusal, Unwritable};
 use crate::exchange::{DataSection, Exchange, Instance, Param, Record};

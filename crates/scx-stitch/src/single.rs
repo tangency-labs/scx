@@ -15,13 +15,13 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{
     Brep, Changes, Draft, EdgeId, EdgeShape, Entity, EntityKind, FaceId, Fin, Operand, Origin,
     Origins, RegionId, ShellId, ShellRecord, VertexId,
 };
 use scx_num::budget::{Budget, Stop};
-use scx_num::union_find;
 use scx_num::units::Length;
 
 use crate::error::{StitchDefect, StitchError, StitchUnsupported, too_large};

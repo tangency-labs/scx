@@ -37,13 +37,13 @@ use core::f64::consts::{PI, TAU};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use scx_algo::geom::datum::sketch_plane;
+use scx_base::hash::FixedState;
+use scx_base::union_find;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Hull1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath::{atan2, hypot, sin_cos};
 use scx_num::frame::Sense;
-use scx_num::hash::FixedState;
-use scx_num::union_find;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Alignment, Point3, Vec3};

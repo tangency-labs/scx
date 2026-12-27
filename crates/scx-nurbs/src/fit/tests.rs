@@ -4,8 +4,8 @@
 
 use super::*;
 use crate::{Approach, KnotVector, NurbsCurve};
+use scx_base::hash::Rng;
 use scx_num::fmath;
-use scx_num::hash::Rng;
 
 /// A uniform random value in `[lo, hi)`.
 fn between(rng: &mut Rng, lo: f64, hi: f64) -> f64 {

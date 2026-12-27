@@ -554,7 +554,7 @@ pub fn sqrt_ratio(a: &Int, b: &Int, k: i64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
 
     #[test]
     fn arithmetic_is_exact() {

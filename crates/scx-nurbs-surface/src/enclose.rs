@@ -55,8 +55,8 @@ use core::hash::{Hash, Hasher};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use scx_base::hash::FixedState;
 use scx_num::eft::less_product;
-use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_nurbs::{Approach, KnotVector, MAX_ORDER, NurbsError};

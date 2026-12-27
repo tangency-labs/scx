@@ -355,8 +355,8 @@ fn sampled_least(region: &Region, at: Point2, d: Vec2) -> f64 {
 /// closed form: the least vertex, `c . d - r |d|`, `c . d - sqrt((A . d)^2 + (B . d)^2)`.
 #[test]
 fn the_bound_is_sound_over_random_regions_and_exact_where_it_is_a_closed_form() {
+    use scx_base::hash::Rng;
     use scx_num::fmath;
-    use scx_num::hash::Rng;
     let mut rng = Rng::new(0x1AAA_BD50);
     let mut u = |lo: f64, hi: f64| lo + (hi - lo) * rng.next_f64();
     let mut exact_cases = 0;

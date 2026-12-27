@@ -8,9 +8,9 @@
     clippy::panic
 )]
 
+use scx_base::hash::Rng;
 use scx_num::fmath::{cos, powf, sin};
 use scx_num::frame::{Frame, Sense};
-use scx_num::hash::Rng;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;

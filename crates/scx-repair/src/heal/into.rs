@@ -30,10 +30,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Changes, EdgeShape, VertexId};
 use scx_num::cert::{Basis, Recorded};
-use scx_num::union_find;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 

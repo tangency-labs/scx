@@ -16,6 +16,7 @@
 
 use std::sync::Arc;
 
+use scx_base::hash::Rng;
 use scx_brep::{Brep, Document, UseGeom};
 use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::Length;
@@ -23,7 +24,6 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Frame2, Sense};
-use scx_num::hash::Rng;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::{Point2, Vec2};

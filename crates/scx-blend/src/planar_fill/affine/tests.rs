@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use scx_algo::bernstein::Bernstein2;
-use scx_num::Rng;
+use scx_base::Rng;
 use scx_num::vector3d::Vec3;
 
 use super::AffinePatch;

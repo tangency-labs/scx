@@ -9,11 +9,11 @@
 //! hasher takes a `SplitMix64` step per word and two more for an array's lengths, which a
 //! memo keyed by ten words paid on every lookup.
 //!
-//! [`FixedState`]: scx_num::hash::FixedState
+//! [`FixedState`]: scx_base::hash::FixedState
 
 use core::hash::{BuildHasherDefault, Hasher};
 
-use scx_num::hash::finalize;
+use scx_base::hash::finalize;
 
 /// The golden ratio in 64 bits, odd: the multiplier.
 const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;

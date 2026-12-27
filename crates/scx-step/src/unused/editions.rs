@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use scx_num::hash::FixedState;
+use scx_base::hash::FixedState;
 use scx_p21::Instance;
 use scx_p21::protocol::Ap242Edition;
 

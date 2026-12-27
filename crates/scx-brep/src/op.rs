@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use scx_base::hash::{Rng, mix};
 use scx_num::budget::{Budget, Stop};
 pub use scx_num::cert::Proofs;
 use scx_num::cert::{
@@ -23,7 +24,6 @@ use scx_num::cert::{
     NoteId, Owed, Recorded, Site, Stamp, Unproved,
 };
 use scx_num::frame::Sense;
-use scx_num::hash::{Rng, mix};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 

@@ -393,7 +393,7 @@ fn a_bezier_with_an_inflection_is_cut_at_it() {
 
 #[test]
 fn the_bound_is_proved_on_random_curves_and_never_below_the_measured_deviation() {
-    let mut rng = scx_num::hash::Rng::new(0xF17);
+    let mut rng = scx_base::hash::Rng::new(0xF17);
     for case in 0..8 {
         let n = 3 + (rng.next_u64() % 5) as usize;
         let pts: Vec<Point2> = (0..n)

@@ -24,9 +24,9 @@
 
 use std::collections::BTreeMap;
 
+use scx_base::union_find;
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide, Fin, ShellId, Use, VertexId};
 use scx_num::frame::Sense;
-use scx_num::union_find;
 
 pub use scx_brep::{Pinch, pinched};
 

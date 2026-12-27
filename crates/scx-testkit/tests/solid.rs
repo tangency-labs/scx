@@ -13,8 +13,8 @@
     clippy::float_cmp
 )]
 
+use scx_base::hash::Rng;
 use scx_num::fmath;
-use scx_num::hash::Rng;
 use scx_testkit::analytic::Frame;
 use scx_testkit::dd::{self, Dd};
 use scx_testkit::profile::Seg;

@@ -34,9 +34,9 @@
 
 use std::collections::BTreeMap;
 
+use scx_base::union_find;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
-use scx_num::union_find;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::difference;

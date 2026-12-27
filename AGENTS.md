@@ -35,6 +35,17 @@ another cut will meet it. Make the operation work through the seam, and test the
 the seam in several places. The full rule is in the
 [conventions](docs/07-conventions.md#3-parameter-domains), rule 5.
 
+## Shared helpers (`scx-base`)
+
+Before writing a general non-numeric helper, check `crates/scx-base`. If you
+find yourself writing the same helper a second time across unrelated crates,
+move it to `scx-base` with thorough tests when it meets all four rules:
+
+- no geometry, tolerances or numerics
+- depends on nothing else in the workspace
+- needed by several unrelated crates
+- settled behaviour, documented, with its own thorough tests
+
 ## Sending a pull request for review
 
 **Ready for review puts a PR in the review and landing queue.** A draft stays

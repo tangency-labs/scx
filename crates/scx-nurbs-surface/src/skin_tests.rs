@@ -3,9 +3,9 @@
 //! a parabolic radius law, rings closed across a seam, held and homogeneous boundary
 //! derivatives on rational rows, the pin's skin cases, and the typed refusals.
 
+use scx_base::hash::Rng;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
-use scx_num::hash::Rng;
 use scx_nurbs::fit::End;
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 

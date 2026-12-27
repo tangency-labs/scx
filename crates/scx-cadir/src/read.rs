@@ -391,7 +391,7 @@ impl<'m> Reader<'m> {
     }
 
     fn root(&mut self, v: usize) -> usize {
-        scx_num::union_find::root(&mut self.parent, v)
+        scx_base::union_find::root(&mut self.parent, v)
     }
 
     fn vertex(&mut self, i: usize) -> Result<[f64; 3], Cause> {

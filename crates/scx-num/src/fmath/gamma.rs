@@ -233,7 +233,7 @@ mod tests {
     use super::super::big::Big;
     use super::super::fast_check::uniform;
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
 
     /// The largest `|dd / big - 1|` of `z B(z)` against 512 bits stays inside its bound.
     #[test]

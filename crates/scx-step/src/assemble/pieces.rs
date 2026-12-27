@@ -19,9 +19,9 @@
 
 use std::collections::BTreeMap;
 
+use scx_base::union_find;
 use scx_brep::VertexId;
 use scx_num::tol::coincidence_reach_3d;
-use scx_num::union_find;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::Point3;
 

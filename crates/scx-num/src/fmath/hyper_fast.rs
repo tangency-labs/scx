@@ -193,7 +193,7 @@ mod tests {
     use super::super::accurate;
     use super::super::fast_check::{count, hard_cases, log_uniform, parse_hex, ulps, uniform};
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_testkit::mp;
 
     /// One function: with the fast path, its rare path alone, its last phase, and where the last

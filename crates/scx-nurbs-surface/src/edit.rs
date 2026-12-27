@@ -1614,9 +1614,9 @@ const fn axis_index(axis: ParamAxis) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_base::hash::Rng;
     use scx_num::error::ErrorKind;
     use scx_num::fmath;
-    use scx_num::hash::Rng;
     use scx_num::vector3d::Vec3;
     use scx_nurbs::KnotVector;
     use scx_testkit::data::SurfaceData;

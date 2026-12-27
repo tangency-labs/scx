@@ -13,7 +13,7 @@
     clippy::float_cmp
 )]
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_testkit::Rat;
 use scx_testkit::analytic::{
     Circle, Cone, Cylinder, Ellipse, Foot, Frame, Hyperbola, Line, Parabola, Plane, Sphere, Torus,

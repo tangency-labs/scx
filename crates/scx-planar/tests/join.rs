@@ -12,8 +12,8 @@
     clippy::float_cmp
 )]
 
+use scx_base::hash::Rng;
 use scx_num::fmath;
-use scx_num::hash::Rng;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_planar::{EndRef, JoinError, PieceEnd, Region, Segment, Sense, join, simplify};

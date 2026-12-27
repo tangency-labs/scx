@@ -14,8 +14,8 @@
     clippy::float_cmp
 )]
 
+use scx_base::hash::Rng;
 use scx_num::fmath;
-use scx_num::hash::Rng;
 use scx_testkit::Rat;
 use scx_testkit::analytic::{Ellipse, Frame};
 use scx_testkit::bound::{self, Bound};

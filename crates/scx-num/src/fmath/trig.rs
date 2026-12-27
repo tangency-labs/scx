@@ -357,7 +357,7 @@ fn tan_slow(x: f64, n: i32, y: (f64, f64)) -> f64 {
 mod tests {
     use super::super::fast_check::{Stats, count, hard_cases, log_uniform, ulps, uniform};
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
 
     /// `cos_rare`, `sin_rare`, `sin_cos_rare` and `tan_rare` against their slow paths alone, bit
     /// for bit.

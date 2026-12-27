@@ -21,6 +21,7 @@ publish.workspace = true
 # tests make their bodies with the first two too (SP3, 74 §64; SP5, 74 §67).
 [dependencies]
 scx-algo = { path = "../scx-algo" }
+scx-base = { path = "../scx-base" }
 scx-bodyq = { path = "../scx-bodyq" }
 scx-boolean = { path = "../scx-boolean" }
 scx-brep = { path = "../scx-brep" }

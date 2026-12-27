@@ -1,5 +1,6 @@
 # Written for solidcorex. The libraries, bottom to top: a crate may depend (normal, build or
 # dev) only on crates listed above it. Checked by `cargo xtask layers`.
+scx-base
 scx-num
 scx-cadir-model
 scx-profile
@@ -94,6 +95,7 @@ scx-drawing
 # scx-cadir-model and scx-tess-model were split from scx-cadir and scx-tess, and
 # scx-forms-model from scx-forms (PF2556).
 [base]
+scx-base
 scx-num
 scx-field
 scx-field-eval

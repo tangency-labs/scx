@@ -13,6 +13,7 @@ autotests = false
 # scx-algo (layers.txt): the box tree that finds the pairs of segments to test.
 scx-algo = { path = "../scx-algo" }
 # The curve layer's ellipse, which an ellipse arc converts to (DX6).
+scx-base = { path = "../scx-base" }
 scx-curve = { path = "../scx-curve" }
 scx-num = { path = "../scx-num" }
 # The loose profile data the checked forms are built from (docs/07 §11, PF1589).

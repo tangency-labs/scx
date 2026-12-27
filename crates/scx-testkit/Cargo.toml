@@ -10,6 +10,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+scx-base = { path = "../scx-base" }
 scx-num = { path = "../scx-num" }
 # The body generators alone (`bodies`): off by default, so the geometry layers' tests, which
 # all dev-depend on this crate, do not build the topology stack (research 63 §6.10).

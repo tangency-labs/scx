@@ -471,7 +471,7 @@ Duplicated tolerance constants (determinism audit, 11-26):
 2. **Random numbers.** The seed is in `Settings` (kept, changed back 11-26, see 01 §6.3 and §12 item
    6; an earlier draft had moved it to `Document`). Each operation derives its generator as
    `Rng::new(mix(settings.seed, op_id, entity_id))`, never a shared stream, where `mix` is the one
-   fixed SplitMix64 hash in `scx-num::hash` (01 §8.1). This makes draws
+   fixed SplitMix64 hash in `scx-base::hash` (01 §8.1). This makes draws
    independent of worker scheduling.
 3. **Iteration.** (01 §8.1 adds: every hash that reaches a result is that fixed hash, every sort key
    breaks ties by id, and `DefaultHasher` and `RandomState` are test-only.) No iteration over `HashMap` / `HashSet` reaches a result. A hash container may be

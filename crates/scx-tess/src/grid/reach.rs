@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use scx_num::hash::FixedState;
+use scx_base::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_nurbs::KnotVector;

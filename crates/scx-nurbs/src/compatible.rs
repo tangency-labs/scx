@@ -164,7 +164,7 @@ fn assemble<const D: usize>(curves: &[Cow<'_, NurbsCurve<D>>]) -> Result<Compati
 mod tests {
     use super::*;
     use crate::Approach;
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_testkit::sample::{self, Knots, Spec, Weights};
 
     /// A random curve of the family, its knots mapped onto `[lo, hi]`.

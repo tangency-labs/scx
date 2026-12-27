@@ -4291,9 +4291,9 @@ mod tests {
     use super::*;
     use crate::{Cylinder, Sphere, Torus};
     use core::f64::consts::FRAC_PI_2;
+    use scx_base::hash::Rng;
     use scx_curve::{Circle, Ellipse, Hyperbola, Line, Parabola};
     use scx_num::frame::Frame;
-    use scx_num::hash::Rng;
     use scx_num::math::PI;
     use scx_num::units::Length;
     use scx_nurbs::Approach;

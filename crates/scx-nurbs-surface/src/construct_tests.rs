@@ -2,9 +2,9 @@
 //! Tests of `iso`, `restrict` and `CompatibleSurfaces` against truth: closed forms (a
 //! cylinder's circle, a bilinear patch's line) and the source surface itself.
 
+use scx_base::hash::Rng;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
-use scx_num::hash::Rng;
 use scx_nurbs::{Approach, KnotVector, NurbsError};
 use scx_testkit::data::SurfaceData;
 use scx_testkit::sample::{self, Knots, Spec, Weights};

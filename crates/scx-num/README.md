@@ -13,7 +13,6 @@ budgets. It depends on nothing and names no curve, surface or body.
   and rationals of bounded size.
 - Its own transcendental functions (`fmath`), so that sine, cosine and the rest give the same bits
   on every platform.
-- One fixed hash and one seeded random generator.
 - Typed lengths and tolerances, work budgets and stop flags.
 - Certificates: a claim, its bound, and how the bound was found.
 

@@ -20,12 +20,12 @@
 
 use std::sync::Arc;
 
+use scx_base::union_find;
 use scx_curve::{Curve, Curve2, CurveError, Line2};
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::union_find;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, NurbsCurve};

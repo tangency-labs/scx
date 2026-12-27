@@ -1086,8 +1086,8 @@ pub(crate) fn place<Q>(f: Foot<f64, Q>, domain: Option<&Extent1d>) -> Inversion<
 mod tests {
     use super::*;
     use crate::truth::{U, near};
+    use scx_base::hash::Rng;
     use scx_num::frame::{Frame, Frame2, Sense};
-    use scx_num::hash::Rng;
     use scx_num::units::Length;
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_testkit::analytic;

@@ -473,7 +473,7 @@ impl NurbsSurface<3> {
 
 #[cfg(test)]
 mod tests {
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_nurbs::{Approach, KnotVector};
     use scx_testkit::data::SurfaceData;
     use scx_testkit::sample::{self, Knots, Spec, Weights};

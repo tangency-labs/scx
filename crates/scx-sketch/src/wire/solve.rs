@@ -6,8 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find;
 use scx_num::budget::{Budget, Stop, Stopped};
-use scx_num::union_find;
 use scx_num::vector3d::Point3;
 
 use super::kind::{WireKind, xyz};

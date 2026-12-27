@@ -532,7 +532,7 @@ fn like_ln(v: f64) -> f64 {
 mod tests {
     use super::super::fast_check::{count, hard_cases, log_uniform, parse_hex, ulps};
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
 
     /// One function: with the fast path, its rare path alone, its last phase, and the pair of the
     /// fast path.

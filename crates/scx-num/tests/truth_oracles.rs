@@ -20,11 +20,11 @@
     clippy::type_complexity
 )]
 
+use scx_base::hash::Rng;
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::extent1d::{Extent1d, Hull1d};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
-use scx_num::hash::Rng;
 use scx_num::math::{BIG_DOUBLE, EFF_ZERO};
 use scx_num::periodic_extent1d::PeriodicExtent1d;
 use scx_num::tol::{ScaledZero, scaled_zero};

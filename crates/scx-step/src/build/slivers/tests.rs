@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_p21::Exchange;
 
 use super::{FileFaces, Left, Use, file_faces, root};

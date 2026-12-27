@@ -14,7 +14,7 @@
     clippy::panic
 )]
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_testkit::Rat;
 use scx_testkit::analytic::Frame;
 use scx_testkit::dd::{self, Dd};

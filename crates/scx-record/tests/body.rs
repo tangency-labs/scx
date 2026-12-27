@@ -13,12 +13,12 @@
     clippy::unwrap_used
 )]
 
+use scx_base::hash::Rng;
 use scx_brep::op::{Removal, Removed};
 use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, FinishCause, GeometryCause, LinePiece, StructureCause, VertexId,
 };
 use scx_num::error::ErrorKind;
-use scx_num::hash::Rng;
 use scx_record::{Limits, ReadCause, ReadError, WrittenBy, decode, encode, write_text};
 use scx_testkit::bodies::Kind;
 

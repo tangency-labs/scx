@@ -3,7 +3,7 @@
 //! the magnitudes where the pin's dual cut its derivatives to zero.
 #![allow(clippy::pedantic, clippy::unwrap_used, clippy::indexing_slicing)]
 
-use scx_num::Rng;
+use scx_base::Rng;
 use scx_num::fmath;
 use scx_num::ring::Ring;
 use scx_num::trig::Elem;

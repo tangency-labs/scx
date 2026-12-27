@@ -12,6 +12,7 @@ publish.workspace = true
 # scx-num's points, vectors, extents, affine maps, the circle through three points and the
 # platform-independent transcendentals; scx-algo's segment distance and polygon area.
 scx-algo = { path = "../scx-algo" }
+scx-base = { path = "../scx-base" }
 scx-num = { path = "../scx-num" }
 
 [lints]

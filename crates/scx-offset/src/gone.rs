@@ -272,10 +272,10 @@ fn clear(goes: &mut [bool], of: &[usize]) {
 fn pieces(n: usize, pairs: impl Iterator<Item = (usize, usize)>) -> Vec<usize> {
     let mut root: Vec<usize> = (0..n).collect();
     for (a, b) in pairs {
-        scx_num::union_find::join(&mut root, a, b);
+        scx_base::union_find::join(&mut root, a, b);
     }
     (0..n)
-        .map(|i| scx_num::union_find::root(&mut root, i))
+        .map(|i| scx_base::union_find::root(&mut root, i))
         .collect()
 }
 

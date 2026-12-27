@@ -268,7 +268,7 @@ impl Saves {
                 self.bytes += bytes.len();
                 self.keep_largest(vec![(bytes.len(), at.to_owned())]);
                 self.prints
-                    .push(scx_num::hash::FixedState.hash_one(bytes.as_slice()));
+                    .push(scx_base::hash::FixedState.hash_one(bytes.as_slice()));
                 Ok(())
             }
             Err(w) => {

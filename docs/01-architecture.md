@@ -71,7 +71,8 @@ first and know nothing of bodies. `scx-brep` is the body data model, `scx-bodyq`
 and the check, exchange and operation crates sit above. Couplings measured between solidcore's
 operation areas set the order of the operation crates (C3).
 
-The layer is the longest path from `scx-num`. "Depends on" lists direct dependencies only;
+The base layer (`scx-base`) holds shared non-numeric helpers with no workspace dependencies, and
+layer 0 (`scx-num`) stands on it. The layer is the longest path from `scx-num`. "Depends on" lists direct dependencies only;
 `cargo xtask layers` checks them as each crate is ported. "Kernel lines" is the non-test lines of
 the pin's kernel crate that research 56's proof assigns to the crate (Appendix C.4, with the four
 added edges; MEASURED). A crate that also takes a whole pin crate of 1.3 is larger by it, as the
@@ -79,7 +80,8 @@ column says; "—" means the crate takes no kernel code. The figures move as cra
 
 | Layer | Crate | Holds | Depends on | Kernel lines |
 |---:|---|---|---|---:|
-| 0 | `scx-num` | vectors, points, frames, rigid and affine transforms, extents (finite by construction) and parameter domains, intervals and Taylor models (with the certified section's intervals and series), pseudo-boxes, placements, units and tolerance newtypes, `Cert` and `Basis`, constants, platform-independent transcendentals (`fmath`), error-free transforms, the fixed hash and `Rng`, disjoint sets of indices (`union_find`), binomial coefficients as doubles (`binomial`) | std | 16,992 |
+| base | `scx-base` | shared non-numeric helpers used across unrelated crates: the fixed hash and `Rng` (`hash`), disjoint sets of indices (`union_find`). What goes in: (1) no geometry, tolerances or numerics; (2) depends on nothing else in the workspace; (3) needed by several unrelated crates; (4) settled behaviour, documented, with its own thorough tests | std | — |
+| 0 | `scx-num` | vectors, points, frames, rigid and affine transforms, extents (finite by construction) and parameter domains, intervals and Taylor models (with the certified section's intervals and series), pseudo-boxes, placements, units and tolerance newtypes, `Cert` and `Basis`, constants, platform-independent transcendentals (`fmath`), error-free transforms, binomial coefficients as doubles (`binomial`) | std | 16,992 |
 | 1 | `scx-algo` | polynomials and root isolation (with `bernstein_roots`), 1-D and n-D local solvers, Krawczyk, the global solver, the ODE core of the mass integrator, deterministic sorting and grouping, a box tree over `Extent`, point sets, the `Executor` trait | num | 17,515 |
 | 1 | `scx-nurbs` | knots, basis, Bézier, NURBS curves as plain data: evaluation, splitting, degree change, curve fitting and approximation, curve enclosures and deviations, IGES entity 126 | num | 28,669 |
 | 1 | `scx-p21` | STEP Part 21 read and write, Part 42 entities as data, units, product structure | num | — (part of `solidcore-step`) |
@@ -1268,7 +1270,7 @@ Across platforms they should too, verified late (owner, 11-26).
 Doc 07's rules apply, with these additions (revised after review-architecture-v2, S7):
 
 - **One fixed hash.** Every hash that reaches a result is SplitMix64 mixing (as the pin's `Rng`
-  uses, doc 07), in `scx-num::hash`. `DefaultHasher` and `RandomState` are not used outside tests.
+  uses, doc 07), in `scx-base::hash`. `DefaultHasher` and `RandomState` are not used outside tests.
 - **Total sort keys.** Every sort key breaks ties by id. Otherwise the stable sort is used. An
   unstable sort with equal keys could reorder items between toolchains, since std's unstable sort
   changed algorithm in Rust 1.81.

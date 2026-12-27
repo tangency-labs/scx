@@ -158,7 +158,7 @@ fn load(text: &str) -> Result<Nets, LoadError> {
 /// The text `text` of saved nets with the check value of what it says now.
 fn sealed(text: &str) -> String {
     let body = text.split_once('\n').map_or("", |t| t.1);
-    let mut to = scx_num::hash::FixedHasher::default();
+    let mut to = scx_base::hash::FixedHasher::default();
     body.lines().for_each(|line| to.write(line.as_bytes()));
     format!("SCX-STEP-NETS 1 {:016X}\n{body}", to.finish())
 }
@@ -1228,7 +1228,7 @@ fn a_damaged_text_is_refused() {
 #[test]
 fn random_damage_is_read_or_refused() {
     let text = nets_of(&to_save()).to_text().unwrap();
-    let mut rng = scx_num::hash::Rng::new(561);
+    let mut rng = scx_base::hash::Rng::new(561);
     let mut below = |n: usize| (rng.next_u64() % n as u64) as usize;
     let (mut read, mut refused) = (0, 0);
     for _ in 0..4000 {

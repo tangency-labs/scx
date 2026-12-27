@@ -10,7 +10,7 @@
     clippy::float_cmp
 )]
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_testkit::analytic::Frame;
 use scx_testkit::bound::rat_to_dd;
 use scx_testkit::dd::{self, Dd};

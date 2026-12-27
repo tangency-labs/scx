@@ -594,7 +594,7 @@ mod tests {
     /// box is wide.
     #[test]
     fn a_length_equal_to_a_distance_keeps_the_pair_at_any_size() {
-        let mut rng = scx_num::hash::Rng::new(822);
+        let mut rng = scx_base::hash::Rng::new(822);
         for shift in [0.0, 1.0e3 / 3.0, 1.0e9 / 3.0, 1.0e17 / 3.0] {
             for missing in [0, 7] {
                 let boxes: Vec<Option<Extent3d>> = (0..40)

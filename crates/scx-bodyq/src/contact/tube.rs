@@ -446,7 +446,7 @@ fn arc_lower(k1: &Circle, k2: &Circle, mid: f64, half: f64) -> (f64, f64) {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
 
     fn circle(o: [f64; 3], normal: Vec3, r: f64) -> Circle {
         let z = normal.normalized().unwrap().as_vec();

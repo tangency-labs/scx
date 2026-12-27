@@ -11,6 +11,7 @@ publish.workspace = true
 # PT20/PT24 (research 88): the writer maps faces and edges with scx-step's ISO 10303-42 mapping
 # and the reader restates the file as a STEP exchange that scx-step imports, as the pin does.
 [dependencies]
+scx-base = { path = "../scx-base" }
 scx-brep = { path = "../scx-brep" }
 scx-num = { path = "../scx-num" }
 scx-p21 = { path = "../scx-p21" }

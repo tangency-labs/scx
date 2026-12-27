@@ -21,9 +21,9 @@
 use scx_algo::geom::fit::PointSetType;
 use scx_algo::point_set::{PointContainment, PointLoop, PointSet};
 use scx_algo::pseudo_box::{BoxBasis, PseudoBox};
+use scx_base::hash::Rng;
 use scx_num::extent1d::{Extent1d, ExtentPointType};
 use scx_num::extent3d::{Extent3d, LineHit};
-use scx_num::hash::Rng;
 use scx_num::math::EFF_ZERO;
 use scx_num::vector3d::{Axis, Point3, UnitVec3, Vec3};
 

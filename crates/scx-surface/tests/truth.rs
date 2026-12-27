@@ -17,12 +17,12 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
+use scx_base::hash::Rng;
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::hash::Rng;
 use scx_num::interval::Ivl;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;

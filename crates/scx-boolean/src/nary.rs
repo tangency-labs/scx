@@ -5,12 +5,12 @@
 
 use std::collections::BTreeMap;
 
+use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Changes, CrossProof, Draft, EdgeId, Fin, Operand, RegionId, ShellId, VertexId,
 };
 use scx_num::extent3d::Extent3d;
-use scx_num::union_find;
 
 use crate::boolean::{BooleanOp, NoItems, boolean};
 use crate::error::{BooleanError, BooleanRefusal};

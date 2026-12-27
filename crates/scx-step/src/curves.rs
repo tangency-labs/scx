@@ -19,11 +19,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use scx_base::hash::FixedState;
 use scx_brep::op::Cx;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::hash::FixedState;
 use scx_num::vector3d::Point3;
 use scx_p21::error::{Counted, EntityCause, Limit};
 use scx_p21::part42::geom::Curve as FileCurve;

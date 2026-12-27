@@ -14,7 +14,7 @@
     clippy::panic
 )]
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_testkit::analytic::{
     Circle, Cone, Cylinder, Ellipse, Frame, Line, Plane, Sphere, Torus, V3,
 };

@@ -240,7 +240,7 @@ fn left(w: &Written) -> Vec<(NetPlace, NetCause)> {
 fn sealed(text: &str) -> String {
     use std::hash::Hasher;
     let body = text.split_once('\n').unwrap().1;
-    let mut to = scx_num::hash::FixedHasher::default();
+    let mut to = scx_base::hash::FixedHasher::default();
     body.lines().for_each(|line| to.write(line.as_bytes()));
     format!("SCX-STEP-NETS 1 {:016X}\n{body}", to.finish())
 }
@@ -1578,7 +1578,7 @@ fn a_net_on_a_mesh_goes_to_that_mesh_in_the_file_of_its_part() {
 fn a_forged_text_leads_nowhere() {
     let was = boxed(&requirement(90001, "@ADVANCED_FACE"));
     let text = was.nets.to_text().unwrap();
-    let mut rng = scx_num::hash::Rng::new(603);
+    let mut rng = scx_base::hash::Rng::new(603);
     let mut below = |n: usize| (rng.next_u64() % n as u64) as usize;
     let ids: Vec<(usize, usize)> = text
         .match_indices('#')

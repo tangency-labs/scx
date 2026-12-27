@@ -31,6 +31,7 @@
 use core::f64::consts::TAU;
 use std::collections::BTreeMap;
 
+use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord,
@@ -42,7 +43,6 @@ use scx_num::cert::Basis;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::union_find;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, Vec3};

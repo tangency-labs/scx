@@ -18,8 +18,8 @@
 //! [`Csg::side`].
 
 use super::{Csg, Leaf, Primitive, Side};
+use scx_base::hash::{Rng, mix};
 use scx_num::fmath;
-use scx_num::hash::{Rng, mix};
 
 /// What to sample.
 #[derive(Clone, Copy, Debug, PartialEq)]

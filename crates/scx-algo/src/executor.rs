@@ -107,7 +107,7 @@ pub fn map<T: Send + Sync>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_num::hash::{Rng, mix};
+    use scx_base::hash::{Rng, mix};
 
     fn work(i: usize) -> u64 {
         let mut r = Rng::new(mix(&[0x5EED, i as u64]));

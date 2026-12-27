@@ -296,7 +296,7 @@ mod tests {
     use super::super::fast_check::{count, log_uniform, parse_hex, ulps, uniform};
     use super::super::ln;
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
 
     /// `powf` bit for bit against its rare path, [`powf_rare`].
     fn same(x: f64, y: f64) {

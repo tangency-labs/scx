@@ -5,19 +5,17 @@
 //! rounding (intervals, interval vectors, Taylor models and the certificate's series,
 //! [`interval`], [`taylor_model`], [`series`], [`ring`]; an interval vector is a `Vec3<Ivl>`), the
 //! certificate types ([`cert`]), the fixed-order jets of curves and surfaces ([`jet`]),
-//! the one fixed hash and random generator ([`hash`]), the work budget and stop flag of an
-//! iterating routine ([`budget`]), a query's nearest point as a value ([`invert`]), and the
-//! error-free transformations ([`eft`]) and the transcendental functions on them
-//! ([`fmath`]), and the exact orientation and in-circle predicates ([`predicates`]), and an
-//! exact sum of triple products ([`exact_sum`]), and exact rationals of bounded size that
-//! refuse past it ([`rational`]), and disjoint sets of indices ([`union_find`]), here because
-//! every crate that joins things into groups can reach this one, and the binomial coefficients
+//! the work budget and stop flag of an iterating routine ([`budget`]), a query's nearest point
+//! as a value ([`invert`]), and the error-free transformations ([`eft`]) and the
+//! transcendental functions on them ([`fmath`]), and the exact orientation and in-circle
+//! predicates ([`predicates`]), and an exact sum of triple products ([`exact_sum`]), and exact
+//! rationals of bounded size that refuse past it ([`rational`]), and the binomial coefficients
 //! as doubles ([`binomial`]).
 //! Depends on nothing.
 //!
 //! Every module but [`binomial`], [`budget`], [`cert`], [`consts`], [`dense`], [`eft`],
-//! [`exact_sum`], [`fmath`], [`hash`], [`invert`], [`jet`], [`trig`], [`union_find`], [`units`],
-//! [`error`] and the crate's own `expansion` (exact sums and products) is moved from solidcore at commit
+//! [`exact_sum`], [`fmath`], [`invert`], [`jet`], [`trig`], [`units`], [`error`] and the
+//! crate's own `expansion` (exact sums and products) is moved from solidcore at commit
 //! `03e16c9ee766de5b9b1ced845e5149d62ff493b8` with its results unchanged bit for bit
 //! (`docs/research/52-num-move.md`; the interval modules, `53-interval-and-algo.md`), except
 //! that the transcendental functions are [`fmath`]'s in place of the C library's, which may
@@ -51,7 +49,6 @@ pub mod extent2d;
 pub mod extent3d;
 pub mod fmath;
 pub mod frame;
-pub mod hash;
 pub mod interval;
 pub mod invert;
 pub mod jet;
@@ -76,12 +73,10 @@ pub mod taylor_model;
 pub mod tol;
 pub mod transform;
 pub mod trig;
-pub mod union_find;
 pub mod units;
 pub mod vector2d;
 pub mod vector3d;
 
 pub use cert::{Basis, Cert, Claim, EdgeEnd, Method, Owed, Proofs, Reads, Recorded};
 pub use error::{NumError, NumFailure, Result};
-pub use hash::{Rng, mix};
 pub use units::{Accuracy, Length, ParamTol, Resolution, coincident};

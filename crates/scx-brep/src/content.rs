@@ -48,13 +48,13 @@
 //! the body it came from (most faces of a Boolean's result) reuses its hash. Nothing fills
 //! them unless asked: no existing path reads them.
 //!
-//! [`mix`]: scx_num::hash::mix
+//! [`mix`]: scx_base::hash::mix
 
+use scx_base::hash::finalize;
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, Chart, ChartKind, Curve, Curve2};
 use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Recorded};
 use scx_num::frame::{Frame, Frame2, Sense};
-use scx_num::hash::finalize;
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
@@ -95,10 +95,10 @@ trait Words {
     }
 }
 
-/// `SplitMix64`'s increment, as in [`scx_num::hash::mix`].
+/// `SplitMix64`'s increment, as in [`scx_base::hash::mix`].
 const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 
-/// The hash of the words: [`scx_num::hash::mix`]'s fold, one step per word.
+/// The hash of the words: [`scx_base::hash::mix`]'s fold, one step per word.
 #[derive(Default)]
 struct Hash(u64);
 

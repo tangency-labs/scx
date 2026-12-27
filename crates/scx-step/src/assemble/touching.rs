@@ -23,9 +23,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find;
 use scx_brep::{EdgeId, FaceRecord, LoopRecord, ShellId, UseGeom, VertexId};
 use scx_num::frame::Sense;
-use scx_num::union_find;
 use scx_num::vector2d::Point2;
 use scx_surface::Surface;
 

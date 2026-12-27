@@ -9,10 +9,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_algo::box_tree::BoxTree;
+use scx_base::union_find;
 use scx_brep::Entity;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
-use scx_num::union_find;
 use scx_num::vector3d::Point3;
 use scx_surface::Bracket;
 

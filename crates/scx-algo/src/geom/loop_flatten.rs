@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 
-use scx_num::hash::FixedState;
+use scx_base::hash::FixedState;
 use scx_num::vector3d::{Point3, Vec3};
 
 /// How far (mm) a flattened loop's corners may lie from its plane after the joint solve (the

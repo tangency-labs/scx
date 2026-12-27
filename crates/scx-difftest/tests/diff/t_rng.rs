@@ -67,7 +67,7 @@ fn splitmix64() -> Law<(u64, usize), Draws> {
 
 // The first draws of each kind from `seed`, `n` of them (at most 12).
 holds!(rng_sequence, splitmix64, |seed: u64, n: usize| {
-    let mut r = scx_num::hash::Rng::new(seed);
+    let mut r = scx_base::hash::Rng::new(seed);
     let k = n.min(12);
     (
         (0..k).map(|_| r.next_u64()).collect::<Vec<_>>(),
@@ -87,7 +87,7 @@ fn default_seed() -> Law<(), u64> {
 }
 
 holds!(rng_default_seed, default_seed, || {
-    scx_num::hash::Rng::DEFAULT_SEED
+    scx_base::hash::Rng::DEFAULT_SEED
 });
 
 fn first_draw() -> Law<(u64,), u64> {
@@ -104,6 +104,6 @@ fn first_draw() -> Law<(u64,), u64> {
     )
 }
 
-holds!(mix_one_word, first_draw, |seed: u64| scx_num::hash::mix(&[
-    seed
-]));
+holds!(mix_one_word, first_draw, |seed: u64| scx_base::hash::mix(
+    &[seed]
+));

@@ -552,7 +552,7 @@ impl Frame2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
 
     const TIGHT: f64 = 8.0 * f64::EPSILON;
 

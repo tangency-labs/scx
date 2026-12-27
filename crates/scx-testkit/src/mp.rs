@@ -1436,7 +1436,7 @@ mod tests {
     /// well inside a rounding interval).
     #[test]
     fn agrees_with_double_double() {
-        let mut r = scx_num::hash::Rng::new(77);
+        let mut r = scx_base::hash::Rng::new(77);
         for _ in 0..300 {
             let x = 20.0 * r.next_signed_unit();
             let (d, n) = crate::dd::exp(crate::dd::Dd::new(x));

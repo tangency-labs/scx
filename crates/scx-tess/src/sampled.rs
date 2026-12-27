@@ -1565,7 +1565,7 @@ mod tests {
         let s = Surface::Nurbs(Arc::new(
             NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap(),
         ));
-        let mut rng = scx_num::hash::Rng::new(2912);
+        let mut rng = scx_base::hash::Rng::new(2912);
         let mut least = f64::INFINITY;
         for _ in 0..400 {
             let uv = [(); 3].map(|()| Point2::new(rng.next_f64(), rng.next_f64()));
@@ -1613,7 +1613,7 @@ mod tests {
         let s = Surface::Nurbs(Arc::new(
             NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap(),
         ));
-        let mut rng = scx_num::hash::Rng::new(2912);
+        let mut rng = scx_base::hash::Rng::new(2912);
         let mut least = f64::INFINITY;
         for _ in 0..400 {
             let uv = [(); 3].map(|()| Point2::new(rng.next_f64(), rng.next_f64()));

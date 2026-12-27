@@ -57,8 +57,8 @@ use std::fmt::Write as _;
 #[cfg(scx_pin_recorder)]
 use crate::pin_cache::Enc;
 use crate::pin_cache::{self, Dec, Pins};
+use scx_base::hash::mix;
 use scx_num::fmath::hypot;
-use scx_num::hash::mix;
 use scx_testkit::analytic::Frame as TFrame;
 use scx_testkit::csg::{Csg, ProbeSpec, Side, box_points};
 use scx_testkit::profile::Seg;

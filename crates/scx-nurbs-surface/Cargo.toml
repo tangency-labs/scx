@@ -11,6 +11,7 @@ publish.workspace = true
 # scx-algo: the Bernstein forms of `bernstein_over` (CN3).
 [dependencies]
 scx-algo = { path = "../scx-algo" }
+scx-base = { path = "../scx-base" }
 scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
 

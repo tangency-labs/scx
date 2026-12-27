@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 scx-algo = { path = "../scx-algo" }
+scx-base = { path = "../scx-base" }
 scx-curve = { path = "../scx-curve" }
 scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }

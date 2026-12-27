@@ -623,10 +623,10 @@ fn wrap<K: Into<Surface>>((k, m): (K, UvMap)) -> (Surface, UvMap) {
 mod tests {
     use super::*;
     use crate::surface::tests::{analytic, nurbs};
+    use scx_base::hash::Rng;
     use scx_num::domain::Clamp;
     use scx_num::error::ErrorKind;
     use scx_num::fmath;
-    use scx_num::hash::Rng;
     use scx_num::vector3d::Point3;
     use scx_nurbs::Approach;
 

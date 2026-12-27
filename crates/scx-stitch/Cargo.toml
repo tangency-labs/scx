@@ -13,6 +13,7 @@ publish.workspace = true
 # certified gaps; scx-mass's certified volume sign and scx-bodyq's point classification
 # orient a solid (ST3), scx-check's crossing test the faces a filled space leaves (PF6547).
 scx-algo = { path = "../scx-algo" }
+scx-base = { path = "../scx-base" }
 scx-bodyq = { path = "../scx-bodyq" }
 scx-brep = { path = "../scx-brep" }
 scx-check = { path = "../scx-check" }

@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 # Libraries of the repository only: the harness is its own code on the standard library.
 [dependencies]
+scx-base = { path = "../scx-base" }
 scx-num = { path = "../scx-num" }
 scx-p21 = { path = "../scx-p21" }
 scx-brep = { path = "../scx-brep" }

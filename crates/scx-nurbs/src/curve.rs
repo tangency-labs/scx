@@ -1347,7 +1347,7 @@ pub fn weights_near_one(weights: &[f64]) -> Option<Cow<'_, [f64]>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_testkit::nurbs as tk;
     use scx_testkit::sample::{self, Knots, Spec, Weights};
 

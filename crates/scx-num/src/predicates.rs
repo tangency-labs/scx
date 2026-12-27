@@ -685,7 +685,7 @@ impl<const N: usize> Dx<N> {
 mod tests {
     #![allow(clippy::float_cmp)]
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
 
     fn p(x: f64, y: f64) -> Point2 {
         Point2::new(x, y)

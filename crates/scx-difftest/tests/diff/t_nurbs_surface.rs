@@ -17,7 +17,7 @@ use crate::diff;
 use crate::harness::{Gen, SplitMix64};
 use crate::pin_defects;
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_testkit::data::SurfaceData;
 use scx_testkit::sample::{self, Knots, Spec, Weights};
 

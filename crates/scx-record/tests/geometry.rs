@@ -17,6 +17,7 @@
 
 use std::sync::Arc;
 
+use scx_base::hash::Rng;
 use scx_curve::arcs::Arcs;
 use scx_curve::{
     AngleAxis, AngleLine2, AngleWave2, BoostLine2, Boosts, Chart, ChartKind, Circle, Circle2,
@@ -28,7 +29,6 @@ use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Frame2, FrameAxis, FrameError, Sense};
-use scx_num::hash::Rng;
 use scx_num::math::Affine;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};

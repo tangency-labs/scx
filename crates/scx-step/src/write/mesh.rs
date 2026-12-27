@@ -17,11 +17,11 @@
 use core::fmt;
 use std::collections::{BTreeMap, HashMap};
 
+use scx_base::hash::FixedState;
 use scx_brep::op::Cx;
 use scx_brep::{Entity, FaceId};
 use scx_mesh::mesh_mass;
 use scx_num::error::ErrorKind;
-use scx_num::hash::FixedState;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::{P21Error, Writer};

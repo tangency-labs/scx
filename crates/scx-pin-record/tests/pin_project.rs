@@ -25,7 +25,7 @@
     clippy::expect_used
 )]
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_testkit::analytic::{Cone, Ellipse, Frame, Torus};
 use scx_testkit::dd::{self, Dd};
 use scx_testkit::project::{Nappes, Projection};

@@ -30,8 +30,8 @@ use crate::pin_cache::Enc;
 use crate::pin_cache::{self, Dec, Pins};
 use crate::t_surface::Kind;
 
+use scx_base::hash::Rng;
 use scx_num::frame::Frame;
-use scx_num::hash::Rng;
 use scx_num::vector3d::{Point3, Vec3};
 
 /// Floats agree to `1e-9` relative or absolute: the answers are closed forms of the same

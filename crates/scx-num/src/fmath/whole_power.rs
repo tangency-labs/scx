@@ -111,7 +111,7 @@ mod tests {
     use super::super::fast_check::{count, log_uniform, parse_hex, ulps, uniform};
     use super::super::{accurate, exp2};
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
 
     /// The function without its fast path: its first cases, and then the rare path [`powi_rare`].
     fn powi_slow(x: f64, n: i32) -> f64 {

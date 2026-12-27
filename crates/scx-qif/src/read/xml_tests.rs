@@ -10,7 +10,7 @@
     clippy::indexing_slicing
 )]
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 
 use super::*;
 

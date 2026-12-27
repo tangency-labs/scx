@@ -49,9 +49,9 @@
 
 use core::fmt;
 
+use scx_base::union_find;
 use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
-use scx_num::union_find;
 use scx_num::units::{Length, Resolution};
 
 use crate::chol::{Dense, Pattern};

@@ -22,10 +22,10 @@
     clippy::disallowed_methods
 )]
 
+use scx_base::hash::Rng;
 use scx_num::extent1d::{AtSeam, Extent1d, ExtentNd, ExtentPointType, Hull1d};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::{Extent3d, LineHit};
-use scx_num::hash::Rng;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 

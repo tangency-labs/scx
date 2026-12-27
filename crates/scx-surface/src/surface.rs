@@ -1373,8 +1373,8 @@ impl From<NurbsSurface<3>> for Surface {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use scx_base::hash::Rng;
     use scx_num::frame::{Frame, Sense};
-    use scx_num::hash::Rng;
     use scx_num::units::Length;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, ParamAxis};

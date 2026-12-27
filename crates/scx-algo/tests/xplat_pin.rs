@@ -2,7 +2,7 @@
 //! The exact result bits of a sample of scx-num and scx-algo, pinned on every platform
 //! (docs/02-testing.md section 6, "across platforms": the golden table of 01 section 10.2
 //! step 12, for what exists). Each group runs a seeded, fixed set of inputs through its
-//! functions and hashes every output bit with [`scx_num::hash::mix`]; the hashes are
+//! functions and hashes every output bit with [`scx_base::hash::mix`]; the hashes are
 //! compared with the committed table. `fmath` itself is pinned the same way in
 //! `scx-num/tests/fmath_pin.rs`. The values are the same on x86_64, aarch64 and wasm32, or
 //! one of them has a determinism break.
@@ -20,12 +20,12 @@ use scx_algo::geom::placement_chain::{Chain, ChainError, Extreme, Link, Measure,
 use scx_algo::local_solve_nd::{LocalSolveNd, Outcome as OutcomeNd, jacobian};
 use scx_algo::local_solve1d::{Bracket3, Goal, LocalSolve1d, Sample};
 use scx_algo::polynomial::{solve_cubic, solve_quadratic, solve_quartic};
+use scx_base::hash::{Rng, finalize};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
-use scx_num::hash::{Rng, finalize};
 use scx_num::interval::Ivl;
 use scx_num::math::{Affine, circumcentre_2d, three_point_circle_2d};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};

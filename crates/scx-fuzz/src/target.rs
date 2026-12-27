@@ -6,10 +6,10 @@ use std::collections::BTreeSet;
 use std::hash::BuildHasher;
 use std::time::Duration;
 
+use scx_base::hash::FixedState;
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_num::budget::Stop;
-use scx_num::hash::FixedState;
 use scx_p21::exchange::Exchange;
 use scx_p21::units::Units;
 use scx_step::pmi;

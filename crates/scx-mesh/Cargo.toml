@@ -17,6 +17,7 @@ publish.workspace = true
 # scx-boolean's n-ary union (BO11) joins shoulder parts' pieces; scx-tess's constrained
 # Delaunay triangulation caps their sections (research 78 ME5).
 scx-algo = { path = "../scx-algo" }
+scx-base = { path = "../scx-base" }
 scx-boolean = { path = "../scx-boolean" }
 scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }

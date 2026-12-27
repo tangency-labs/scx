@@ -30,7 +30,7 @@
     clippy::expect_used
 )]
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_testkit::analytic::Frame;
 use scx_testkit::dd::{self, Dd};
 use scx_testkit::nurbs::{Side, Surface as Nurb};

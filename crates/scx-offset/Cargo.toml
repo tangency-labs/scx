@@ -12,6 +12,7 @@ autotests = false
 [dependencies]
 # The contraction a spline sheet's sweep is proved one to one by (PF655).
 scx-algo = { path = "../scx-algo" }
+scx-base = { path = "../scx-base" }
 # Join::Round's edge tubes and vertex balls: the rolling ball on the extended offset (OF4).
 scx-blend = { path = "../scx-blend" }
 # outline_touch's exact distances from a vertex to an edge (OF3a).

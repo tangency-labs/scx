@@ -588,7 +588,7 @@ fn semi_axis_ok(axis: SemiAxis, len: Length) -> crate::Result<()> {
 mod tests {
     use super::*;
     use crate::truth::{U, holds, near};
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_num::interval::Ivl;
     use scx_num::vector2d::Vec2;
     use scx_testkit::analytic;

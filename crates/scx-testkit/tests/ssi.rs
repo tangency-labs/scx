@@ -13,7 +13,7 @@
     clippy::panic
 )]
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_testkit::Rat;
 use scx_testkit::analytic::{Cone, Cylinder, Frame, Line, Plane, Sphere, Torus, V3};
 use scx_testkit::bound::rat_to_dd as to_dd;

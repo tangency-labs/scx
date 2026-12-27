@@ -813,7 +813,7 @@ fn damaged_documents_are_refused_or_read_and_never_panic() {
     for n in 0..end {
         assert!(results(&bytes[..n]).is_err(), "{n}");
     }
-    let mut rng = scx_num::hash::Rng::new(0x5149_4600);
+    let mut rng = scx_base::hash::Rng::new(0x5149_4600);
     let mut readable = 0;
     for _ in 0..4000 {
         let mut b = bytes.to_vec();

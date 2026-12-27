@@ -171,4 +171,101 @@ mod tests {
         m.insert(5, 1);
         assert_eq!(m.get(&5), Some(&1));
     }
+
+    #[test]
+    fn finalize_is_deterministic_and_separates_single_bit_flips() {
+        use std::collections::HashSet;
+
+        assert_eq!(finalize(0), 0);
+        let mut seen = HashSet::with_hasher(FixedState);
+        assert!(seen.insert(finalize(0)));
+        for bit in 0..64 {
+            let v = finalize(1u64 << bit);
+            assert!(seen.insert(v), "collision on bit {bit}");
+        }
+        assert_eq!(seen.len(), 65);
+    }
+
+    #[test]
+    fn fixed_hasher_handles_empty_partial_and_multichunk_bytes() {
+        let hash_bytes = |bytes: &[u8]| {
+            let mut h = FixedHasher::default();
+            h.write(bytes);
+            h.finish()
+        };
+
+        // Empty slice hashes only its length (0).
+        assert_eq!(hash_bytes(&[]), mix(&[0]));
+        // Exact 8-byte chunk: one little-endian word + byte count.
+        let eight = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        assert_eq!(hash_bytes(&eight), mix(&[u64::from_le_bytes(eight), 8]));
+        // Multi-chunk with trailing partial bytes (11 bytes = 8 + 3).
+        let eleven = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        let tail = u64::from_le_bytes([9, 10, 11, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            hash_bytes(&eleven),
+            mix(&[u64::from_le_bytes(eight), tail, 11])
+        );
+        // Trailing zero bytes do not collide because the byte length is mixed in.
+        assert_ne!(hash_bytes(&[1, 2]), hash_bytes(&[1, 2, 0]));
+        assert_ne!(hash_bytes(&[1, 2, 0]), hash_bytes(&[1, 2, 0, 0]));
+
+        // Typed integer writes match `mix`.
+        let mut hu32 = FixedHasher::default();
+        hu32.write_u32(0x1234_5678);
+        assert_eq!(hu32.finish(), mix(&[0x1234_5678]));
+
+        let mut husize = FixedHasher::default();
+        husize.write_usize(42);
+        assert_eq!(husize.finish(), mix(&[42]));
+    }
+
+    #[test]
+    fn rng_is_deterministic_cloneable_and_well_distributed() {
+        let mut a = Rng::new(Rng::DEFAULT_SEED);
+        let mut b = Rng::new(Rng::DEFAULT_SEED);
+        let mut c = Rng::new(Rng::DEFAULT_SEED ^ 1);
+        assert_ne!(a.next_u64(), c.next_u64());
+        // Advance `b` once to stay aligned with `a`, then clone.
+        let _ = b.next_u64();
+        let mut cloned = a.clone();
+
+        let mut low_half = 0usize;
+        let mut high_half = 0usize;
+        for _ in 0..4096 {
+            let u = a.next_f64();
+            let s = b.next_signed_unit();
+            assert_eq!(s.to_bits(), (2.0 * u - 1.0).to_bits());
+            assert!((0.0..1.0).contains(&u));
+            assert!((-1.0..1.0).contains(&s));
+            assert_eq!(cloned.next_f64().to_bits(), u.to_bits());
+            if u < 0.5 {
+                low_half += 1;
+            } else {
+                high_half += 1;
+            }
+        }
+        assert!(low_half > 1800 && high_half > 1800);
+    }
+
+    #[test]
+    fn fixed_state_supports_map_and_set_operations() {
+        use std::collections::HashSet;
+
+        let mut map: HashMap<u64, u64, FixedState> = HashMap::with_hasher(FixedState);
+        let mut set: HashSet<u64, FixedState> = HashSet::with_hasher(FixedState);
+        for k in 0..64u64 {
+            assert_eq!(map.insert(k, k * 3), None);
+            assert!(set.insert(k));
+        }
+        for k in 0..64u64 {
+            assert_eq!(map.get(&k), Some(&(k * 3)));
+            assert!(set.contains(&k));
+        }
+        assert_eq!(map.insert(7, 99), Some(21));
+        assert_eq!(map.remove(&7), Some(99));
+        assert_eq!(map.get(&7), None);
+        assert!(set.remove(&7));
+        assert!(!set.contains(&7));
+    }
 }

@@ -43,8 +43,8 @@ use core::hash::Hasher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_base::hash::FixedHasher;
 use scx_num::error::ErrorKind;
-use scx_num::hash::FixedHasher;
 use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::protocol::Ap242Edition;
 use scx_p21::{DataSection, Exchange, Limits, P21Error, Parsed, Unwatched, Warning};

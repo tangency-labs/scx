@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 // Ported from solidcore `solidcore/crates/solidcore-kernel/src/geom/endpoint_incidence.rs`
 // (pin 08ddd4cd09, #25630), which has no upstream. Changes: points are `Point2`; the map
-// hashes with `scx_num::hash::FixedState`; the cell of a coordinate beyond `i64` saturates
+// hashes with `scx_base::hash::FixedState`; the cell of a coordinate beyond `i64` saturates
 // (the pin's `as` cast saturates the same way). Results unchanged.
 //! Planar endpoint incidence through a tolerance grid, for degree-two boundary walks.
 //!
@@ -10,8 +10,8 @@
 
 use std::collections::HashMap;
 
+use scx_base::hash::FixedState;
 use scx_num::fmath;
-use scx_num::hash::FixedState;
 use scx_num::vector2d::Point2;
 
 /// An index of labelled edge endpoints for degree-two boundary walks.

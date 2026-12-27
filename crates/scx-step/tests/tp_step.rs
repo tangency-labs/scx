@@ -2683,7 +2683,7 @@ fn import_text(data: &str) -> Option<usize> {
 /// moved to another entity) to each base are read and built without a panic.
 #[test]
 fn a_file_spoilt_at_random_is_a_typed_answer_never_a_panic() {
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     for base in fuzz_bases() {
         assert_eq!(import_text(&base), Some(1));
         let ex = exchange(&base);

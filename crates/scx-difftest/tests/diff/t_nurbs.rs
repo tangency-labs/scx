@@ -12,7 +12,7 @@ use crate::harness::{Gen, Law, SplitMix64};
 use crate::pin_defects;
 use crate::{diff, holds};
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_testkit::data::CurveData;
 use scx_testkit::sample::{self, Knots, Spec, Weights};
 

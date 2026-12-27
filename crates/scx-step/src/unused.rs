@@ -59,7 +59,7 @@ pub(crate) mod subjects;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use scx_num::hash::FixedState;
+use scx_base::hash::FixedState;
 use scx_p21::product::{body_kind, representation_params};
 use scx_p21::{Exchange, Instance, Param, Record};
 

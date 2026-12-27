@@ -18,13 +18,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use scx_base::hash::Rng;
 use scx_brep::{
     Brep, Document, Draft, EdgeId, FaceId, FaceSide, FinishCause, RegionId, ShellId, ShellRecord,
     VertexId, VertexRecord,
 };
 use scx_num::cert::{Basis, Recorded};
 use scx_num::frame::Sense;
-use scx_num::hash::Rng;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};

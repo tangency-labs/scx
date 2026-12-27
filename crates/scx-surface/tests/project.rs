@@ -20,11 +20,11 @@
 
 use core::f64::consts::PI;
 
+use scx_base::hash::Rng;
 use scx_curve::{Circle, Curve, Line};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::hash::Rng;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::{

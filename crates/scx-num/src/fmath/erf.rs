@@ -152,7 +152,7 @@ mod tests {
     use super::super::big::Big;
     use super::super::fast_check::uniform;
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
 
     /// The largest `|dd / big - 1|` over 1,500 inputs a range against 512 bits, as a power
     /// of two, stays inside each stated bound.

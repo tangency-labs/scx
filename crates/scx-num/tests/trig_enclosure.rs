@@ -19,7 +19,7 @@
     clippy::float_cmp
 )]
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_num::interval::Ivl;
 use scx_num::math::HALF_PI;
 use scx_num::trig::Trig;

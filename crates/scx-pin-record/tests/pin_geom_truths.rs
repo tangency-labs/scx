@@ -35,7 +35,7 @@
     clippy::expect_used
 )]
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_testkit::analytic::{Cone, Cylinder, Frame, Line, Plane, Sphere, Torus};
 use scx_testkit::curve_surface::{self as cs, CurveKind, Meeting, SurfaceKind};
 use scx_testkit::dd::{self, Dd};

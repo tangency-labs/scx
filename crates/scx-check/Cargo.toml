@@ -12,6 +12,7 @@ autotests = false
 [dependencies]
 # The grid of points the vertex clearance sweeps.
 scx-algo = { path = "../scx-algo" }
+scx-base = { path = "../scx-base" }
 scx-bodyq = { path = "../scx-bodyq" }
 scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }

@@ -20,10 +20,10 @@ use core::fmt;
 use scx_brep::op::Cx;
 use std::collections::BTreeMap;
 
+use scx_base::union_find;
 use scx_brep::FaceId;
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
-use scx_num::union_find;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
 

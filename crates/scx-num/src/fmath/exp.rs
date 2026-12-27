@@ -318,7 +318,7 @@ mod tests {
     use super::super::dd::{round_int, round_scaled_if};
     use super::super::fast_check::{count, hard_cases, log_uniform, ulps, uniform};
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_testkit::mp;
 
     /// The function as it was before the fast path: [`exp_core`], its rounding test, and then

@@ -1580,7 +1580,7 @@ impl SpanCertificate<2> for Seen17<'_> {
 /// leave no room for samples beside them: with those alone the long fit is met all the same.
 #[test]
 fn a_fit_of_up_to_64_rounds_is_the_same_with_joints_and_without() {
-    let mut rng = scx_num::hash::Rng::new(8_096);
+    let mut rng = scx_base::hash::Rng::new(8_096);
     let mut share = move || rng.next_f64();
     for (spans, long) in [(1, false), (4, false), (9, false), (400, true)] {
         // Gaps within a factor 4 of each other.

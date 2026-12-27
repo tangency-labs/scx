@@ -24,10 +24,10 @@
 
 use core::f64::consts::FRAC_1_SQRT_2;
 
+use scx_base::hash::Rng;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::hash::Rng;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};

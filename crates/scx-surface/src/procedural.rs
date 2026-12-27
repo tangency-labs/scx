@@ -4363,10 +4363,10 @@ pub(crate) enum TurnAt<const D: usize> {
 mod tests {
     use super::*;
     use crate::{Cylinder, Surface, Torus};
+    use scx_base::hash::Rng;
     use scx_curve::{Circle, Ellipse, Line};
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
-    use scx_num::hash::Rng;
     use scx_num::units::{Length, Resolution};
     use scx_nurbs::KnotVector;
 

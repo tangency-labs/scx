@@ -19,13 +19,13 @@
     clippy::indexing_slicing
 )]
 
+use scx_base::hash::mix;
 use scx_bodyq::{PointClass, betti, classify_point};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
-use scx_num::hash::mix;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::csg::{Csg, ProbeSpec, Side, box_points};

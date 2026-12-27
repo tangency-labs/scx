@@ -11,6 +11,7 @@ publish.workspace = true
 # Issue 434: the geometry and the division into solids and sheets are scx-step's, as for
 # scx-iges, so the three formats share one mapping.
 [dependencies]
+scx-base = { path = "../scx-base" }
 scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }
 scx-num = { path = "../scx-num" }

@@ -310,8 +310,8 @@ mod tests {
     use super::super::dd::pow2;
     use super::super::fast_check::{count, hard_cases, log_uniform, parse_hex, ulps, uniform};
     use super::*;
-    use crate::hash::Rng;
     use core::f64::consts::PI;
+    use scx_base::hash::Rng;
     use scx_testkit::mp;
 
     /// Whether the fast path of the sine, or of the cosine for `more = 64`, leaves `x` to `trig`.

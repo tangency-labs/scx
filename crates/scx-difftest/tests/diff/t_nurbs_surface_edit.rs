@@ -17,7 +17,7 @@ use crate::t_nurbs_surface::Raw;
 use crate::t_nurbs_surface::Read;
 use crate::{diff, holds};
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_nurbs_surface::ParamAxis;
 use scx_testkit::Rat;
 use scx_testkit::sample::{self, Knots, Spec, Weights};

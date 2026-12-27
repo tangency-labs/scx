@@ -19,9 +19,9 @@ use scx_algo::geom::datum::{DatumError, Line, Tolerances, extent, plane_from_nor
 use scx_algo::geom::datum_system::{
     DatumReference, DatumSystem, DatumSystemError, Motion, Motions, PLACE_COS, datum_system,
 };
+use scx_base::hash::Rng;
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::hash::Rng;
 use scx_num::math::{Affine, Point3};
 use scx_num::vector3d::{Axis, Vec3};
 use scx_num::{Length, Resolution};

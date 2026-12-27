@@ -1581,8 +1581,8 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use scx_base::hash::Rng;
     use scx_num::fmath;
-    use scx_num::hash::Rng;
     use scx_num::predicates::orient2d;
 
     fn p(x: f64, y: f64) -> Point2 {

@@ -85,9 +85,9 @@
 //!   `Draw`, `AssertValid`, `operator=` / `operator==` are not ported (`Clone`
 //!   covers assignment).
 
+use scx_base::hash::FixedState;
 use scx_num::error::{Invalid, Limit};
 use scx_num::extent3d::Extent3d;
-use scx_num::hash::FixedState;
 use scx_num::limits::{MAX_ALLOC_BYTES, try_filled};
 use scx_num::math::Point3;
 use scx_num::{NumError, Result};
@@ -1367,7 +1367,7 @@ mod tests {
     /// sides of the voxels.
     #[test]
     fn the_pairs_are_those_of_every_comparison() {
-        let mut rng = scx_num::hash::Rng::new(0x0ce1);
+        let mut rng = scx_base::hash::Rng::new(0x0ce1);
         for round in 0..200 {
             let size = [1e-3, 1.0, 1e5][round % 3];
             let dims = [(); 3].map(|()| 1 + (rng.next_f64() * 5.0) as usize);
@@ -1567,7 +1567,7 @@ mod tests {
         let p = v.find_coincident_pairs(FindPairsOptions::default());
         assert_eq!(sorted_item_pairs(&v, &p.unwrap()), [(1, 1)]);
 
-        let mut rng = scx_num::hash::Rng::new(0x0ce3);
+        let mut rng = scx_base::hash::Rng::new(0x0ce3);
         for round in 0..60 {
             let mut v = ObjsInVoxels::new(3, 2, 2, Some(&unit_box()), 0).unwrap();
             for _ in 0..50 {
@@ -1652,7 +1652,7 @@ mod tests {
             let y1 = sum - x;
             (sum, (x - (sum - y1)) + (y - y1))
         };
-        let mut rng = scx_num::hash::Rng::new(0x0ce2);
+        let mut rng = scx_base::hash::Rng::new(0x0ce2);
         for round in 0..4000 {
             let off = [0.0, 1e6, -1e6, 1e12][round % 4];
             let bbox = Extent3d::from_bounds(off, off, off, off + 3.0, off + 3.0, off + 3.0);

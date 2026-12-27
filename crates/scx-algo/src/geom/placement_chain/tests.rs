@@ -6,8 +6,8 @@
 
 use core::f64::consts::{FRAC_PI_2, SQRT_2};
 
+use scx_base::hash::Rng;
 use scx_num::fmath;
-use scx_num::hash::Rng;
 
 use super::*;
 

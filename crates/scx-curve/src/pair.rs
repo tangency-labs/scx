@@ -34,10 +34,10 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 
+use scx_base::union_find;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::{Ivl, cmax, cmin};
-use scx_num::union_find;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 

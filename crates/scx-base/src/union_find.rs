@@ -86,5 +86,48 @@ mod tests {
         // (no parent to write: nothing joins)
         join(&mut parent, 0, 9);
         assert_eq!(parent, [0, 0]);
+        join(&mut parent, 9, 0);
+        assert_eq!(parent, [0, 0]);
+        join(&mut parent, 8, 9);
+        assert_eq!(parent, [0, 0]);
+    }
+
+    #[test]
+    fn empty_and_singleton_slices_behave_cleanly() {
+        let mut empty: Vec<usize> = Vec::new();
+        assert_eq!(root(&mut empty, 0), 0);
+        join(&mut empty, 0, 1);
+        assert!(empty.is_empty());
+
+        let mut one = vec![0];
+        assert_eq!(root(&mut one, 0), 0);
+        join(&mut one, 0, 0);
+        assert_eq!(one, [0]);
+    }
+
+    #[test]
+    fn join_is_symmetric_idempotent_and_order_independent() {
+        let pairs = [(5, 1), (3, 7), (7, 5), (2, 4), (4, 6), (8, 9), (1, 1)];
+        let run = |iter: Vec<(usize, usize)>| {
+            let mut p: Vec<usize> = (0..10).collect();
+            for (a, b) in iter {
+                join(&mut p, a, b);
+            }
+            roots(&mut p)
+        };
+        let forward = run(pairs.to_vec());
+        let reversed = run(pairs.iter().copied().rev().collect());
+        let swapped = run(pairs.iter().map(|&(a, b)| (b, a)).collect());
+        assert_eq!(forward, [0, 1, 2, 1, 2, 1, 2, 1, 8, 8]);
+        assert_eq!(reversed, forward);
+        assert_eq!(swapped, forward);
+    }
+
+    #[test]
+    fn root_preserves_caller_assigned_non_minimum_root() {
+        // Chain 3 -> 1 -> 0 -> 2 where 2 is the chosen root (not the minimum index).
+        let mut parent = vec![2, 0, 2, 1];
+        assert_eq!(root(&mut parent, 3), 2);
+        assert_eq!(roots(&mut parent), [2, 2, 2, 2]);
     }
 }

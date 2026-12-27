@@ -4,8 +4,8 @@
 //! [`DatumError`].
 
 use super::*;
+use scx_base::hash::Rng;
 use scx_num::fmath;
-use scx_num::hash::Rng;
 use scx_num::rational::Rational;
 use scx_num::tol::MODEL_SIZE_ESTIMATE;
 

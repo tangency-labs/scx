@@ -39,9 +39,9 @@ use crate::geom::{Operands, Side};
 use crate::imprint::unbounded;
 use crate::points::Point;
 use crate::wires::face_shell;
+use scx_base::union_find;
 use scx_curve::Inversion;
 use scx_num::cert::Recorded;
-use scx_num::union_find;
 use scx_num::units::Length;
 use scx_ssi::analytic::Contact;
 

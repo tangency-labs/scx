@@ -271,7 +271,7 @@ fn direction_ok(length: f64) -> crate::Result<()> {
 mod tests {
     use super::*;
     use crate::truth::{U, holds, near};
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_num::interval::Ivl;
     use scx_testkit::analytic;
 

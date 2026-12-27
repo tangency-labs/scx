@@ -1134,7 +1134,7 @@ impl<const D: usize> fmt::Display for NurbsSurface<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_nurbs::NurbsError;
     use scx_testkit::data::SurfaceData;
     use scx_testkit::nurbs::Side;

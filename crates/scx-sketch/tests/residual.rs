@@ -12,7 +12,7 @@
 
 use core::f64::consts::{FRAC_PI_2, TAU};
 
-use scx_num::Rng;
+use scx_base::Rng;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;

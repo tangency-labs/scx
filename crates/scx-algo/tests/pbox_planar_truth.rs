@@ -15,8 +15,8 @@
 )]
 
 use scx_algo::pseudo_box::{BoxBasis, Projection, PseudoBox};
+use scx_base::hash::Rng;
 use scx_num::extent1d::Extent1d;
-use scx_num::hash::Rng;
 use scx_num::math::EFF_ZERO;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 

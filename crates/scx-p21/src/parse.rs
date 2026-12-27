@@ -58,7 +58,7 @@
 
 use std::collections::HashSet;
 
-use scx_num::hash::FixedState;
+use scx_base::hash::FixedState;
 
 use crate::error::{Counted, Limit, P21Error, Refusal, Syntax, Warning};
 use crate::exchange::{DataSection, EndsEarly, Exchange, Header, Instance, Param, Record};

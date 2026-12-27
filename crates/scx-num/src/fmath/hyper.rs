@@ -466,7 +466,7 @@ fn atanh_phase(x: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
 
     fn same(x: f64) {
         let (s, c) = sinh_cosh_rare(x);

@@ -28,8 +28,8 @@
 
 use crate::harness::{Gen, Law, SplitMix64, Tol};
 
+use scx_base::hash::Rng;
 use scx_num::frame::{Frame, Sense};
-use scx_num::hash::Rng;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};

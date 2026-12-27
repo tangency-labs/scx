@@ -17,8 +17,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use scx_base::hash::FixedState;
 use scx_brep::Document;
-use scx_num::hash::FixedState;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::{Exchange, Instance, Param};

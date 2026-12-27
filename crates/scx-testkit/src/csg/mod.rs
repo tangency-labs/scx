@@ -73,7 +73,7 @@ pub use probe::{Feature, FeatureKind, Probe, ProbeSpec};
 pub use profile::Profile;
 
 use crate::analytic::Frame;
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 
 /// Where a point lies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

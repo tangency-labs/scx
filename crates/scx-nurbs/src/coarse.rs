@@ -624,8 +624,8 @@ fn de_boor(t: [f64; 6], p: [Point; 4], s: [f64; 3]) -> Point {
 
 #[cfg(test)]
 mod tests {
+    use scx_base::hash::Rng;
     use scx_num::fmath::{cos, sin};
-    use scx_num::hash::Rng;
 
     use super::*;
     use crate::Approach;

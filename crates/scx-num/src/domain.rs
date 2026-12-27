@@ -446,7 +446,7 @@ impl UvDomain {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
 
     /// A parameter moved back lies in the range [`ParamDomain::wrapped`] moves about it, at a
     /// period with no exact double and up to `2^36 + 1` turns away.

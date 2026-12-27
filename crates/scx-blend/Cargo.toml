@@ -45,6 +45,7 @@ scx-repair = { path = "../scx-repair" }
 
 # The bodies the truth tests trace (layers.txt [testkit]).
 [dev-dependencies]
+scx-base = { path = "../scx-base" }
 # Determinism: a repeat run gives the same record bytes (BL10's truth).
 scx-record = { path = "../scx-record" }
 # Open sheets for the lamina tests: walls with their caps taken off, gathered (#24959).

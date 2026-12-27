@@ -10,6 +10,7 @@ publish.workspace = true
 autotests = false
 
 [dependencies]
+scx-base = { path = "../scx-base" }
 scx-curve = { path = "../scx-curve" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }

@@ -3,10 +3,10 @@
 //! degrees, a rational cylinder, the data itself, and the Bernstein forms against the surface.
 
 use scx_algo::bernstein::Bernstein2;
+use scx_base::hash::Rng;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::hash::Rng;
 use scx_nurbs::fit::{self, End, FitError, Param};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsError};
 use scx_testkit::sample::{self, Knots, Spec, Weights};

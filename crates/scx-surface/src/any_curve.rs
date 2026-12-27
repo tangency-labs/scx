@@ -343,7 +343,7 @@ impl From<CurveOnSurface> for AnyCurve {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_num::vector2d::Vec2;
     use scx_testkit::rat::Rat;
 

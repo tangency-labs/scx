@@ -486,7 +486,7 @@ fn slice_each<T: Copy>(values: &[T], n: usize, range: core::ops::Range<usize>) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_testkit::sample::{self, Knots, Spec, Weights};
 
     /// Families of `count` random curves on one knot vector, every knot and weight kind.

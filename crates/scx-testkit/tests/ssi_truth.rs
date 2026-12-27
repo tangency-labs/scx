@@ -15,8 +15,8 @@
 
 use std::f64::consts::{PI, TAU};
 
+use scx_base::hash::Rng;
 use scx_num::fmath;
-use scx_num::hash::Rng;
 use scx_testkit::ssi_truth::{
     self as st, Extent, P3, Rigid, Truth, TruthCurve, bicylinder_area, bicylinder_volume,
     cylinders_parallel, cylinders_perpendicular, ellip_e, ellip_k, sphere_cylinder,

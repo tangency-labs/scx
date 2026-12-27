@@ -480,11 +480,11 @@ impl Ray<'_> {
 mod tests {
     use std::sync::Arc;
 
+    use scx_base::hash::Rng;
     use scx_curve::{Curve, Line};
     use scx_num::cert::{DecisionSite, Proofs};
     use scx_num::extent1d::Extent1d;
     use scx_num::fmath;
-    use scx_num::hash::Rng;
     use scx_num::units::Resolution;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;

@@ -22,6 +22,7 @@
 
 use core::f64::consts::{PI, TAU};
 
+use scx_base::hash::Rng;
 use scx_curve::{Circle, Curve, Ellipse, Hyperbola, Line, Parabola};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
@@ -29,7 +30,6 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::hash::Rng;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};

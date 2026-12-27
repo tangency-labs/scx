@@ -10,7 +10,7 @@
 //! float per line, which are then run too.
 
 use super::dd;
-use crate::hash::Rng;
+use scx_base::hash::Rng;
 
 /// Counts for one function: inputs, how many the fast path's test accepted, and the
 /// largest `|fast - dd| / |dd|` seen between the two unrounded values.

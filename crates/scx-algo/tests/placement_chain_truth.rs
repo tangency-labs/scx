@@ -7,8 +7,8 @@
 
 use scx_algo::geom::datum::Line;
 use scx_algo::geom::placement_chain::{Chain, ChainError, Link, Measure, Verdict};
+use scx_base::hash::Rng;
 use scx_num::budget::{Budget, Stop};
-use scx_num::hash::Rng;
 use scx_num::interval::Ivl;
 use scx_num::math::{Affine, Point3, Vec3};
 use scx_testkit::dd::{self, Dd};

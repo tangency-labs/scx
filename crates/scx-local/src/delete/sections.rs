@@ -34,9 +34,9 @@
 
 use std::collections::BTreeSet;
 
+use scx_base::union_find;
 use scx_brep::{Brep, FaceId};
 use scx_num::extent3d::Extent3d;
-use scx_num::union_find;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 

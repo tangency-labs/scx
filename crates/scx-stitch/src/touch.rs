@@ -56,6 +56,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Raise, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, Fin, FinOrderError, FitCause, PcurveWriteError,
@@ -65,7 +66,6 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::frame::Sense;
 use scx_num::tol::coincidence_reach_3d;
-use scx_num::union_find;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 use scx_surface::{Aim, GapError, Short, curve_curve_gap};

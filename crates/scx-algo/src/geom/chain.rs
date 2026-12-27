@@ -18,7 +18,7 @@
 
 use std::collections::VecDeque;
 
-use scx_num::union_find;
+use scx_base::union_find;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 /// A curve's end: the point, and the curve's direction there.

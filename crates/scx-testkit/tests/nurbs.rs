@@ -15,7 +15,7 @@
     clippy::panic
 )]
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_testkit::Rat;
 use scx_testkit::data::CurveData;
 use scx_testkit::nurbs::{Curve, Error, Exact, Side, Surface};

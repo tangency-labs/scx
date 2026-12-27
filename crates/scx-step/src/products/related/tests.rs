@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::atomic::Ordering;
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_p21::product::{
     Definition, ItemKind, Link, MAX_VISITS, ProductStructure, Representation, read,
 };

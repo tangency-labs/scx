@@ -79,6 +79,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_algo::point_grid::PointGrid;
+use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Report, Skipped};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2, Line, Line2};
@@ -86,7 +87,6 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
-use scx_num::union_find;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};

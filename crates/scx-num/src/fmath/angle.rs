@@ -245,7 +245,7 @@ mod tests {
     use super::super::fast_check::{count, hard_cases, log_uniform, parse_hex, ulps, uniform};
     use super::super::tables::ATAN_TAB;
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_testkit::mp;
 
     /// Whether the rounding test of the fast path fails for the point `(x, y)` with positive

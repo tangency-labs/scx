@@ -297,7 +297,7 @@ const UNIT_ERR: f64 = 3.155_443_620_884_047_2e-30; // 2^-98
 mod tests {
     use super::super::fast_check::{count, hard_cases, log_uniform, ulps, uniform};
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
 
     fn run(n: u64) {
         let mut r = Rng::new(0x2195_CB27);

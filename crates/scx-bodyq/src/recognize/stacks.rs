@@ -28,8 +28,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
+use scx_base::union_find;
 use scx_brep::Brep;
-use scx_num::union_find;
 
 use super::bores::{Bore, Slot, bores, parallel};
 use crate::error::{BodyqError, BodyqRefusal};

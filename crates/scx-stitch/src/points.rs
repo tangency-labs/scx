@@ -335,7 +335,7 @@ impl Sets {
     }
 
     fn root(&mut self, i: usize) -> usize {
-        scx_num::union_find::root(&mut self.parent, i)
+        scx_base::union_find::root(&mut self.parent, i)
     }
 
     fn size(&mut self, i: usize) -> usize {

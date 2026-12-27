@@ -13,6 +13,7 @@ autotests = false
 # and the profile hand-off (SK3) add scx-planar, which layers.txt already orders below this
 # crate.
 [dependencies]
+scx-base = { path = "../scx-base" }
 scx-num = { path = "../scx-num" }
 # The 3-D wire fillet (PT40) takes its corner geometry from `scx_planar::wire3d`.
 scx-planar = { path = "../scx-planar" }

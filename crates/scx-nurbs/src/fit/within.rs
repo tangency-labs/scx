@@ -102,10 +102,10 @@
 use core::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
+use scx_base::hash::FixedState;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, BoundSite, Method, Proofs};
 use scx_num::extent1d::Extent1d;
-use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::jet::{Jet2, norm, vector_bound, vector_bound_lipschitz};
 use scx_num::trig::Trig;

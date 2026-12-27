@@ -11279,7 +11279,7 @@ mod tests {
     /// Opposite walls share no bin: the expansion reads nothing for them.
     #[test]
     fn two_walls_collapsed_to_one_apex_are_expanded_about_it_together() {
-        use scx_num::hash::Rng;
+        use scx_base::hash::Rng;
         let w = walls();
         let foot = Point2::new(0.5, 1.0);
         let Some(pa) = pole_at_foot(&w[0], foot) else {

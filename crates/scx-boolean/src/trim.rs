@@ -33,6 +33,7 @@ use core::ops::ControlFlow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_algo::box_tree::BoxTree;
+use scx_base::union_find;
 use scx_bodyq::{BodyqError, BodyqUnsupported, Picked, pick_at};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
@@ -42,7 +43,6 @@ use scx_brep::{Changes, VertexId};
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
-use scx_num::union_find;
 use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -829,6 +829,7 @@ mod pick_tests {
     use std::sync::Arc;
 
     use scx_algo::box_tree::BoxTree;
+    use scx_base::hash::Rng;
     use scx_bodyq::pick_at;
     use scx_brep::op::PlainCx;
     use scx_brep::{Brep, Document, Entity, EntityKind, FaceId};
@@ -837,7 +838,6 @@ mod pick_tests {
     use scx_num::extent3d::Extent3d;
     use scx_num::fmath::{cos, sin};
     use scx_num::frame::Frame;
-    use scx_num::hash::Rng;
     use scx_num::units::{Accuracy, Length, coincident};
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made::block;

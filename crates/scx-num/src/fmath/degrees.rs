@@ -208,7 +208,7 @@ mod tests {
     use super::super::fast_check::{count, log_uniform, uniform};
     use super::super::wave::{cosd, sincosd, sind};
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
 
     /// `(x, sind x, cosd x)` as the bits `docs/research/79-data/degrees_reference.py`
     /// writes: values from rational reduction and 200-digit series, not from this crate.

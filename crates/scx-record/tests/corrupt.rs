@@ -29,11 +29,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use common::{body, dec, dec_text, doc, gapped};
+use scx_base::hash::Rng;
 use scx_brep::{
     Brep, EdgeId, FaceId, FinishCause, GeometryCause, RegionId, ShellId, StructureCause,
 };
 use scx_num::error::ErrorKind;
-use scx_num::hash::Rng;
 use scx_record::{Limits, ReadCause, ReadError, decode, encode, write_text};
 use scx_testkit::bodies::Kind;
 

@@ -397,7 +397,7 @@ impl Trig for Ivl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
 
     fn holds(i: Ivl, x: f64) -> bool {
         i.lo <= x && x <= i.hi

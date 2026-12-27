@@ -224,12 +224,12 @@ fn patches(
         for v in ends_of(draft, one.uses.iter().map(|u| u.edge)) {
             budget.charge(1)?;
             let first = *at.entry(v).or_insert(k);
-            scx_num::union_find::join(&mut joined, first, k);
+            scx_base::union_find::join(&mut joined, first, k);
         }
     }
     let mut out: BTreeMap<usize, BTreeSet<FaceId>> = BTreeMap::new();
     for (k, f) in crumbs.into_iter().enumerate() {
-        out.entry(scx_num::union_find::root(&mut joined, k))
+        out.entry(scx_base::union_find::root(&mut joined, k))
             .or_default()
             .insert(f);
     }

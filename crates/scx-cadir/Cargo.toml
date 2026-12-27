@@ -19,6 +19,7 @@ publish.workspace = true
 # CD3: the writer reads a body with brep, tells a solid's outer shell from its voids with mass's
 # certified volume sign, and reads procedural definitions through surface (all below step).
 [dependencies]
+scx-base = { path = "../scx-base" }
 scx-brep = { path = "../scx-brep" }
 scx-cadir-model = { path = "../scx-cadir-model" }
 scx-check = { path = "../scx-check" }

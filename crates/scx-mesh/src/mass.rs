@@ -6,8 +6,8 @@
 
 use std::collections::HashMap;
 
+use scx_base::hash::FixedState;
 use scx_mass::{Mass, MassErrors, Sym3};
-use scx_num::hash::FixedState;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{Corner, MeshError, MeshRefusal};

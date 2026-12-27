@@ -12,10 +12,10 @@ publish.workspace = true
 scx-record = { path = "../scx-record" }
 
 [build-dependencies]
-scx-num = { path = "../scx-num" }
+scx-base = { path = "../scx-base" }
 
 [dev-dependencies]
-scx-num = { path = "../scx-num" }
+scx-base = { path = "../scx-base" }
 
 [lints]
 workspace = true

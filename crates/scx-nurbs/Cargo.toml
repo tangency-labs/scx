@@ -10,6 +10,7 @@ publish.workspace = true
 
 # Only the layer below.
 [dependencies]
+scx-base = { path = "../scx-base" }
 scx-num = { path = "../scx-num" }
 
 # The exact references the unit tests check against (layers.txt [testkit]).

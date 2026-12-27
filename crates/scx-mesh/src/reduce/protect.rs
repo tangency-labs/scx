@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn a_proven_side_is_the_exact_one() {
-        use scx_num::hash::Rng;
+        use scx_base::hash::Rng;
         use scx_num::predicates::orient3d;
 
         let mut rng = Rng::new(Rng::DEFAULT_SEED);

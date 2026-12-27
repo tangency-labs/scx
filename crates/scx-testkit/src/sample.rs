@@ -1,12 +1,12 @@
 // Written for solidcorex. Apache-2.0.
-//! Seeded generators of well- and ill-conditioned inputs, from [`scx_num::hash::Rng`]:
+//! Seeded generators of well- and ill-conditioned inputs, from [`scx_base::hash::Rng`]:
 //! equal seeds give equal data on every machine.
 //!
 //! The ill-conditioned kinds are the ones geometry code gets wrong: knots clustered within
 //! a few ulps, repeated knots (C0 and discontinuous joins), weights near zero, parameters
 //! next to a knot, and near-tangent pairs.
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 
 use crate::analytic::{Circle, Cone, Cylinder, Ellipse, Frame, Line, Plane, Sphere, Torus};
 use crate::curve_surface::{self, CurveKind, SurfaceKind};

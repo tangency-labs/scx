@@ -120,6 +120,7 @@ use scx_algo::krawczyk::{
 };
 use scx_algo::solution::SolutionObject;
 use scx_algo::split_tree::{NodeId, SplitTree};
+use scx_base::hash::FixedState;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Licence, Proofs};
@@ -128,7 +129,6 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
-use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::math::EFF_ZERO;

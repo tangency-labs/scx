@@ -17,6 +17,7 @@ scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
+scx-base = { path = "../scx-base" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
 [lints]

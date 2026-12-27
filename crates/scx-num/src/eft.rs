@@ -345,7 +345,7 @@ mod tests {
 
     #[test]
     fn split_path_matches_the_fma() {
-        let mut r = crate::hash::Rng::new(0x5EED_D3C3);
+        let mut r = scx_base::hash::Rng::new(0x5EED_D3C3);
         let mut taken = 0;
         for i in 0..200_000 {
             // random bits: every exponent, sign and mantissa, NaN and infinity included
@@ -367,7 +367,7 @@ mod tests {
                 )
             } else {
                 // ordinary sizes, where the split is taken
-                let e = |r: &mut crate::hash::Rng| (r.next_u64() % 120) as i32 - 60;
+                let e = |r: &mut scx_base::hash::Rng| (r.next_u64() % 120) as i32 - 60;
                 let (ea, eb) = (e(&mut r), e(&mut r));
                 (r.next_signed_unit() * p2(ea), r.next_signed_unit() * p2(eb))
             };

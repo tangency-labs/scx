@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 /// `crates/` but the test ones and the field prototypes ([`OUTSIDE`]). A test fails when a member is in neither list.
 pub const KERNEL_CRATES: &[&str] = &[
     "scx-algo",
+    "scx-base",
     "scx-blend",
     "scx-bodyq",
     "scx-boolean",
@@ -182,7 +183,7 @@ pub fn stream(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
-/// The epoch: [`stream`] hashed twice by `scx_num::hash` (`SplitMix64` mixing, the same bits
+/// The epoch: [`stream`] hashed twice by `scx_base::hash` (`SplitMix64` mixing, the same bits
 /// on every target), from the seeds 1 and 2, as 32 lowercase hex digits. The epoch guards a
 /// cache against our own source changing, not against an adversary, so a fixed 128-bit hash
 /// is enough (the workspace's libraries take no outside crates, `layers.txt`).
@@ -191,7 +192,7 @@ pub fn digest(files: &[(String, Vec<u8>)]) -> String {
     use std::hash::Hasher as _;
     let bytes = stream(files);
     let lane = |seed: u64| {
-        let mut h = scx_num::hash::FixedHasher::default();
+        let mut h = scx_base::hash::FixedHasher::default();
         h.write_u64(seed);
         h.write(&bytes);
         h.finish()

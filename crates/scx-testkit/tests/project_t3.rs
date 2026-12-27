@@ -26,7 +26,7 @@
     clippy::float_cmp
 )]
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_testkit::Rat;
 use scx_testkit::analytic::{Cone, Frame, Torus, V3};
 use scx_testkit::bound::{self, Bound};

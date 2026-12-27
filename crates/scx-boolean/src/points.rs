@@ -108,11 +108,11 @@ struct Sets(Vec<usize>);
 
 impl Sets {
     fn find(&mut self, i: usize) -> usize {
-        scx_num::union_find::root(&mut self.0, i)
+        scx_base::union_find::root(&mut self.0, i)
     }
 
     fn join(&mut self, i: usize, j: usize) {
-        scx_num::union_find::join(&mut self.0, i, j);
+        scx_base::union_find::join(&mut self.0, i, j);
     }
 }
 

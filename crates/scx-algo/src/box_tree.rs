@@ -172,13 +172,13 @@ struct Groups {
 
 impl Groups {
     fn root(&mut self, x: usize) -> usize {
-        scx_num::union_find::root(&mut self.parent, x)
+        scx_base::union_find::root(&mut self.parent, x)
     }
 
     fn join(&mut self, i: usize, j: usize) {
         let (ri, rj) = (self.root(i), self.root(j));
         if ri != rj {
-            scx_num::union_find::join(&mut self.parent, ri, rj);
+            scx_base::union_find::join(&mut self.parent, ri, rj);
             self.joins += 1;
         }
     }
@@ -1046,7 +1046,7 @@ impl<B: Bounds> BoxTree<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
 

@@ -14,8 +14,8 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_base::hash::Rng;
 use scx_num::fmath;
-use scx_num::hash::Rng;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::{EllipseArc2, EllipseArcError};
 

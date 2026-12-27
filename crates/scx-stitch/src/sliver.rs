@@ -24,6 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find;
 use scx_brep::{
     Brep, Changes, Document, EdgeId, EdgeShape, Entity, FaceId, Operand, ShellId, ShellRecord,
     VertexId,
@@ -34,7 +35,6 @@ use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::invert::Inversion;
-use scx_num::union_find;
 use scx_num::vector3d::Point3;
 use scx_surface::{Aim, curve_curve_gap, point_curve_gap};
 

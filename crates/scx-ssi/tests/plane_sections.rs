@@ -23,9 +23,9 @@ mod common;
 use common::*;
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_base::hash::Rng;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::hash::Rng;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::{self, Contact, Intersection};

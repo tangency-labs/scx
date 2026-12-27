@@ -76,13 +76,13 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
+use scx_base::union_find;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, VertexId};
 use scx_curve::{CurveError, HeightReach, turns_round};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::Verdict;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
-use scx_num::union_find;
 use scx_num::units::{Accuracy, coincident};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::{RecognizeKinds, Surface};

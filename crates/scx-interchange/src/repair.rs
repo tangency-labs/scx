@@ -75,10 +75,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::difference;
 use crate::error::{MeshRefusal, RepairRefusal};
 use crate::mesh::{Mesh, weld_mapped};
+use scx_base::union_find;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Owed;
 use scx_num::fmath as det;
-use scx_num::union_find;
 use scx_num::vector3d::{Point3, Vec3};
 
 type V3 = Point3;

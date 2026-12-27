@@ -15,7 +15,7 @@ use crate::harness::{Gen, SplitMix64};
 use crate::pin_defects;
 use crate::t_nurbs_surface::Read;
 
-use scx_num::hash::Rng;
+use scx_base::hash::Rng;
 use scx_testkit::sample::{self, Knots, Spec, Weights};
 
 /// IGES 128 data, possibly broken by an edit. The net is `points` and `weights` cut into rows

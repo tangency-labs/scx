@@ -12,8 +12,8 @@
     clippy::unwrap_used
 )]
 
+use scx_base::hash::Rng;
 use scx_num::error::ErrorKind;
-use scx_num::hash::Rng;
 use scx_record::{
     FORMAT_VERSION, Magic, ReadCause, ReadError, Reader, Sink, Source, Tag, TextReader, TextWriter,
     WriteCause, Writer,

@@ -19,13 +19,13 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 
+use scx_base::hash::Rng;
 use scx_dxf::{
     FreeForm, FreeFormKind, Item, Reader, Tokens, Value, Version, WriteCause, WriteOptions,
     dxf_encoding, spell_real, write_dxf, write_shapes,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
-use scx_num::hash::Rng;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::{

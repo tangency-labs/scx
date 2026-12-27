@@ -1206,7 +1206,7 @@ fn integer<T: Ranged>(n: u128) -> T {
 
 #[cfg(test)]
 mod tests {
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_num::interval::Ivl;
     use scx_testkit::Rat;
     use scx_testkit::data::CurveData;

@@ -39,6 +39,7 @@ use core::fmt;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use scx_base::union_find;
 use scx_bodyq::PointClass;
 use scx_boolean::{BooleanError, order_fins};
 use scx_brep::op::Cx;
@@ -51,7 +52,6 @@ use scx_num::budget::Budget;
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
-use scx_num::union_find;
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::NurbsSurface;
 use scx_surface::Surface;

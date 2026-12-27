@@ -25,9 +25,9 @@
 //! than a finer level's (a coarser level is no nearer the original). Display only:
 //! nothing measured or exported reads a level.
 
+use scx_base::union_find;
 use scx_brep::Document;
 use scx_num::budget::{Budget, Stop};
-use scx_num::union_find;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 

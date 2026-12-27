@@ -11,6 +11,7 @@ autotests = false
 
 [dependencies]
 # The tangency of the faces across an edge: a move that would break it touches a blend (LO4).
+scx-base = { path = "../scx-base" }
 scx-bodyq = { path = "../scx-bodyq" }
 # A deleted face's wedge taken away or added where its walls would run through the part
 # (#23071, `wedge`).

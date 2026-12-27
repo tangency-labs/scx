@@ -63,6 +63,7 @@ use core::f64::consts::{PI, TAU};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use scx_base::hash::mix;
 use scx_brep::op::{Cx, Memo, Scratch, Weigh};
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, Face, UseGeom, UvSide};
 use scx_curve::arcs::Arcs;
@@ -74,7 +75,6 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_num::hash::mix;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::math::Affine;
 use scx_num::ring::Ring;

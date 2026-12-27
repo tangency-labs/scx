@@ -439,8 +439,8 @@ mod tests {
     use super::*;
     use crate::curve::tests::{bits2, bits3, curves, curves2, params};
     use crate::{Circle, Ellipse, Line};
+    use scx_base::hash::Rng;
     use scx_num::frame::{Frame, Sense};
-    use scx_num::hash::Rng;
     use scx_num::jet::CurveJet;
     use scx_num::units::Length;
     use scx_num::vector3d::Vec3;

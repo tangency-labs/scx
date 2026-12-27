@@ -17,10 +17,10 @@
 
 use core::f64::consts::{PI, TAU};
 
+use scx_base::hash::Rng;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_num::hash::Rng;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_planar::{Loop, Profile, Profiles, ProfilesError, Region, Segment, find_profiles};

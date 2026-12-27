@@ -5,8 +5,8 @@
 //! every patch).
 
 use super::*;
+use scx_base::hash::Rng;
 use scx_num::fmath;
-use scx_num::hash::Rng;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::Net;
 use scx_nurbs_surface::bezier::patch_at;

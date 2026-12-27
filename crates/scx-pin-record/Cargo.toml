@@ -10,6 +10,7 @@ publish = false
 
 [dev-dependencies]
 # The difftest sources the recorder builds use these (`examples/record.rs`).
+scx-base = { path = "../scx-base" }
 scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
