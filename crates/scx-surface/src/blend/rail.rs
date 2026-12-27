@@ -1171,9 +1171,10 @@ impl Blend {
     /// the spine's knot. Both are ends of a span of the net (a spine knot ends two
     /// polynomials, a joint two pieces of the support), so a joint at `P.t` leaves a span
     /// between them whose rails' control points all lie within the zone of its first: the
-    /// check reads its trims as sharp. The feet are read without a proof: this only chooses
-    /// where the joint stands; [`Blend::rail_joint`] proves the boxes over `P.t` grown to it.
-    fn sliver_break(&self, pt: Ivl, at: [Point2; 2]) -> Option<f64> {
+    /// check reads its trims as sharp. So is `end`, where the march's run ends (row PF9437: at
+    /// an edge cut where a rail turns, the vertex stands a rounding off the crossing). The feet
+    /// are read without a proof: this only chooses where the joint stands; [`Blend::rail_joint`] proves the boxes over `P.t` grown to it.
+    fn sliver_break(&self, pt: Ivl, at: [Point2; 2], end: Option<f64>) -> Option<f64> {
         let below = breaks::net_breaks(self.spine(), f64::NEG_INFINITY, pt.lo)
             .last()
             .copied();
@@ -1189,7 +1190,10 @@ impl Blend {
                     .any(|(p, q)| p.closer_than(INNER_POLE_ZONE, *q))
             })
         };
-        [below, above]
+        // the run's end is any distance off, and a foot solved so far from its seed may be another
+        // station's: it is asked only where it stands beside the crossing
+        let end = end.filter(|&t| self.is_one_station(t, pt.mid(), 0.0));
+        [below, above, end]
             .into_iter()
             .flatten()
             .filter(|&k| sliver(k))
@@ -1213,6 +1217,23 @@ impl Blend {
         seed: [Point2; 2],
         dir: f64,
     ) -> Result<RailJoint, RailError> {
+        self.rail_joint_to(line, t, seed, dir, None)
+    }
+
+    /// [`Blend::rail_joint`] for a march whose run ends at `end`, beside which the joint leaves
+    /// no sliver of a span: it stands on the end itself ([`Blend::sliver_break`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Blend::rail_joint`].
+    pub fn rail_joint_to(
+        &self,
+        line: KnotLine,
+        t: f64,
+        seed: [Point2; 2],
+        dir: f64,
+        end: Option<f64>,
+    ) -> Result<RailJoint, RailError> {
         let refuse = |t: [f64; 2]| RailError::KnotLine { t };
         if line.support > 1 || !line.knot.is_finite() || !t.is_finite() {
             return Err(refuse([t, t]));
@@ -1234,7 +1255,7 @@ impl Blend {
         let held = breaks::net_breaks(self.spine(), p_box.t.lo.next_down(), p_box.t.hi.next_up());
         let tj = match held.as_slice() {
             [] => self
-                .sliver_break(p_box.t, at)
+                .sliver_break(p_box.t, at, end)
                 .unwrap_or_else(|| p_box.t.mid()),
             [k] => *k,
             _ => return Err(refuse(pt)),
@@ -2173,6 +2194,18 @@ impl Blend {
         seed: [Point2; 2],
         side: Approach,
     ) -> Result<([f64; 4], [f64; 4]), StationError> {
+        self.feet_jet_by(t, seed, side, None)
+    }
+
+    /// [`Self::feet_jet`] with the spine's unit ([`super::Spine::unit`]) where the caller has read it: a
+    /// walk of the spine's polygon, asked for a held chamfer's differences.
+    pub(super) fn feet_jet_by(
+        &self,
+        t: f64,
+        seed: [Point2; 2],
+        side: Approach,
+        unit: Option<f64>,
+    ) -> Result<([f64; 4], [f64; 4]), StationError> {
         let near = |u: f64, seed: [Point2; 2]| -> Result<[f64; 4], StationError> {
             let f = self.feet_from(u, seed)?;
             let [p, q] = f.uv;
@@ -2204,7 +2237,7 @@ impl Blend {
             ]
         };
         let dx = self
-            .rate_on(t, x, side, false, |u| near(u, at(x)))?
+            .rate_on(t, x, side, false, unit, |u| near(u, at(x)))?
             .ok_or(StationError::SideOffPiece { t, support: None })?;
         Ok((x, dx))
     }
@@ -2521,7 +2554,7 @@ impl Blend {
         ];
         let near = |u: f64| self.feet_from(u, seed).map(|f| feet_x(&f));
         let side = |side: Approach| {
-            self.side_dx(t, x, side, near)?
+            self.side_dx(t, x, side, None, near)?
                 .ok_or(StationError::SideOffPiece { t, support: None })
         };
         let sides = match read {
@@ -2544,12 +2577,13 @@ impl Blend {
         t: f64,
         x: [f64; 4],
         side: Approach,
+        unit: Option<f64>,
         near: impl Fn(f64) -> Result<[f64; 4], E>,
     ) -> Result<Option<[f64; 4]>, E> {
         if self.held_along() {
-            self.sampled_dx_by_sides(t, x, side, near)
+            self.sampled_dx_by_sides(t, x, side, unit, near)
         } else {
-            self.sampled_dx_by_breaks(t, x, side, near).map(Some)
+            self.sampled_dx_by_breaks(t, x, side, unit, near).map(Some)
         }
     }
 
@@ -2561,9 +2595,10 @@ impl Blend {
         t: f64,
         x: [f64; 4],
         side: Approach,
+        unit: Option<f64>,
         near: impl Fn(f64) -> Result<[f64; 4], E>,
     ) -> Result<Option<[f64; 4]>, E> {
-        let d = SAMPLED_STEP * (self.spine().unit() + t.abs());
+        let d = SAMPLED_STEP * (unit.unwrap_or_else(|| self.spine().unit()) + t.abs());
         let turn = |from: f64, to: f64| self.turning_knot_between(from, to);
         let one_sided = if turn(t.next_down(), t.next_up()).is_some() {
             Some(side)
@@ -2575,7 +2610,7 @@ impl Blend {
             }
         };
         if let Some(side) = one_sided {
-            return self.side_dx(t, x, side, near);
+            return self.side_dx(t, x, side, unit, near);
         }
         let (lo, hi) = (near(t - d)?, near(t + d)?);
         Ok(Some(core::array::from_fn(|i| {
@@ -2592,9 +2627,10 @@ impl Blend {
         t: f64,
         x: [f64; 4],
         side: Approach,
+        unit: Option<f64>,
         near: impl Fn(f64) -> Result<[f64; 4], E>,
     ) -> Result<[f64; 4], E> {
-        let d = SAMPLED_STEP * (self.spine().unit() + t.abs());
+        let d = SAMPLED_STEP * (unit.unwrap_or_else(|| self.spine().unit()) + t.abs());
         // which way the difference reads: +1 above a turning knot (or at it from above),
         // -1 below it, none (central) away from one
         let one_sided = self
@@ -2631,15 +2667,17 @@ impl Blend {
     /// change along `t` by no closed form, differences of the feet `near` solves
     /// ([`Blend::sampled_dx`]), on `side` alone at the end of a run's piece (`ends`,
     /// [`Blend::side_dx`]; row `PF1992`). `None` where neither gives one.
+    /// `unit` is the spine's, where the caller has read it ([`super::Spine::unit`]).
     pub(super) fn rate_on<E>(
         &self,
         t: f64,
         x: [f64; 4],
         side: Approach,
         ends: bool,
+        unit: Option<f64>,
         near: impl Fn(f64) -> Result<[f64; 4], E>,
     ) -> Result<Option<[f64; 4]>, E> {
-        self.rate_within(Allowance::Evaluated, t, x, side, ends, near)
+        self.rate_within(Allowance::Evaluated, t, x, side, ends, unit, near)
     }
 
     /// [`Blend::rate_on`], a rate on a crease held to `allowance`.
@@ -2650,14 +2688,15 @@ impl Blend {
         x: [f64; 4],
         side: Approach,
         ends: bool,
+        unit: Option<f64>,
         near: impl Fn(f64) -> Result<[f64; 4], E>,
     ) -> Result<Option<[f64; 4]>, E> {
         if !self.held_by_distance() {
             Ok(self.sampled_rate(allowance, t, x, side))
         } else if ends {
-            self.side_dx(t, x, side, near)
+            self.side_dx(t, x, side, unit, near)
         } else {
-            self.sampled_dx(t, x, side, near)
+            self.sampled_dx(t, x, side, unit, near)
         }
     }
 
@@ -2833,13 +2872,14 @@ impl Blend {
         t: f64,
         x: [f64; 4],
         side: Approach,
+        unit: Option<f64>,
         near: impl Fn(f64) -> Result<[f64; 4], E>,
     ) -> Result<Option<[f64; 4]>, E> {
         let s = match side {
             Approach::Above => 1.0,
             Approach::Below => -1.0,
         };
-        let d = SAMPLED_STEP * (self.spine().unit() + t.abs());
+        let d = SAMPLED_STEP * (unit.unwrap_or_else(|| self.spine().unit()) + t.abs());
         // looked for past the farther probe, which so is short of it
         // (one a rounding from `t` is the turn at `t` itself)
         let end = self.turning_knot_ahead(t, t + 3.0 * s * d, SIDE_ROOM);
@@ -3339,7 +3379,7 @@ impl Blend {
                 .map(|st| feet_x(&st))
                 .map_err(|_| none)
         };
-        let dx = self.rate_on(t, own, side, ends, near)?.ok_or(none)?;
+        let dx = self.rate_on(t, own, side, ends, None, near)?.ok_or(none)?;
         self.knot_with(at, side, own, dx)
     }
 

@@ -33,13 +33,11 @@ point waist_past_rounds
   expect match
 
 point over_the_corner
-  note The design's size: each round runs over the cube's upright edge near its ends (from 1.7746). A failure: refused; solidcore builds 5994.009816.
-  row PF9582
+  note The design's size: each round runs over the cube's upright edge near its ends (from 1.7746). 5994.009816, as the pin builds.
   mode sample
   param edge 2.0
   param nurbs off
   param taper 5.0
   param waist 0.0
   pin {"area":2333.3835507651324,"edges":31,"faces":13,"outcome":"valid","rank":4,"vertices":20,"volume":5994.009816186023}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":5,"outcome":"blend_unrolled","rank":0,"volume":null}
+  expect match

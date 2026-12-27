@@ -155,6 +155,39 @@ pub fn segment_point_distance(
     (length(found_pnt - test_point), param)
 }
 
+/// The point of the segment from `a` to `b` nearest `p`, and its parameter in `[0, 1]`: the foot
+/// of `p` on the line, clamped to the ends; `a` for a segment of no length.
+///
+/// The plain formula, with no care for its range, for the many callers that only compare
+/// distances. [`segment_point_distance`] scales a segment whose length squared overflows and
+/// gives NaN where there is no answer.
+#[must_use]
+#[inline]
+pub fn nearest_on_segment(p: Point3, a: Point3, b: Point3) -> (Point3, f64) {
+    let along = b - a;
+    let square = along.dot(along);
+    let t = if square > 0.0 {
+        ((p - a).dot(along) / square).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (a + along * t, t)
+}
+
+/// [`nearest_on_segment`] in the plane.
+#[must_use]
+#[inline]
+pub fn nearest_on_segment_2d(p: Point2, a: Point2, b: Point2) -> (Point2, f64) {
+    let along = b - a;
+    let square = along.dot(along);
+    let t = if square > 0.0 {
+        ((p - a).dot(along) / square).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (a + along * t, t)
+}
+
 /// How far `test_point` is from square to the segment where it is nearest it
 /// (`smgu_SegmentPointAngleDegToPerp`, in radians): `(|angle - π/2|, param)` with `angle`
 /// between the segment and the gap from its nearest end to the point. 0 when the point's
@@ -219,6 +252,26 @@ const fn lift(p: Point2) -> Point3 {
 mod tests {
     use super::*;
     use crate::vector2d::Vec2;
+
+    #[test]
+    fn the_nearest_of_a_segment_is_its_foot_or_an_end() {
+        let (a, b) = (Point3::new(1.0, 0.0, 0.0), Point3::new(5.0, 0.0, 0.0));
+        for (p, x, t) in [
+            (Point3::new(2.0, 3.0, 4.0), 2.0, 0.25),
+            (Point3::new(-7.0, 1.0, 0.0), 1.0, 0.0),
+            (Point3::new(9.0, 0.0, 2.0), 5.0, 1.0),
+        ] {
+            assert_eq!(nearest_on_segment(p, a, b), (Point3::new(x, 0.0, 0.0), t));
+            let (p, a, b) = (
+                Point2::new(p.x, p.y),
+                Point2::new(a.x, 0.0),
+                Point2::new(b.x, 0.0),
+            );
+            assert_eq!(nearest_on_segment_2d(p, a, b), (Point2::new(x, 0.0), t));
+        }
+        // A segment of no length is its start.
+        assert_eq!(nearest_on_segment(b, a, a), (a, 0.0));
+    }
 
     #[test]
     fn plane_forms_are_the_space_forms_at_z_zero() {

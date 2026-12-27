@@ -93,6 +93,7 @@ use scx_surface::{Surface, SurfaceError, pcurve_of};
 
 use crate::carry_on::{own, stopped, stops};
 use crate::insert::{Blended, InsertError, MadeFace};
+use crate::past_opening::faces_of;
 use crate::{BlendAsk, BlendOptions};
 
 /// How far the section reaches past its feet and the rim into the air, as a share of the
@@ -353,19 +354,6 @@ impl Rim {
         (radius_at(0.0) - self.wall_foot).abs() <= self.zone
             && (radius_at(self.ball_foot[1]) - self.ball_foot[0]).abs() <= self.zone
     }
-}
-
-/// The faces on either side of edge `e`, each once.
-fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
-    let mut faces = Vec::new();
-    if let Some(edge) = body.edge(e) {
-        for fin in edge.fins() {
-            if !faces.contains(&fin.face) {
-                faces.push(fin.face);
-            }
-        }
-    }
-    faces
 }
 
 /// The edges of face `f`'s loop that holds edge `e`.

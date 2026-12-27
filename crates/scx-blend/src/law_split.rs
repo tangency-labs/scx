@@ -58,12 +58,12 @@ use scx_surface::blend::{
 
 use crate::corner::{CornerEvent, SetbackWhy, reflex_at};
 use crate::error::{PlanError, TraceError};
+use crate::flat_corner::two_faces;
 use crate::geom::{BlendFace, FaceEnd, FaceRail};
 use crate::plan::{CornerKind, EndKind, Plan};
 use crate::pole_fault::unfinished;
 use crate::runout::{leaving, outward};
 use crate::size::Lengthwise;
-use crate::tight::faces_of;
 use crate::{BlendAsk, Chamfer, InsertError, Size, SizeError};
 
 /// The body with the asked law edges cut at their laws' breaks.
@@ -1292,7 +1292,7 @@ fn leaves_at(body: &Brep, ask: &BlendAsk, v: VertexId) -> Option<f64> {
         return None;
     };
     let long = (edge.end().point() - edge.start().point()).length();
-    let [m, n] = faces_of(body, *e)?.map(|f| outward(body, f));
+    let [m, n] = two_faces(body, *e)?.map(|f| outward(body, f));
     let (m, n) = (m?, n?);
     // the law's value beside its zero end, over that piece's share of the edge
     let j = if v == law.from() { 0 } else { law.pieces() - 1 };
@@ -1316,8 +1316,8 @@ fn leaves_at(body: &Brep, ask: &BlendAsk, v: VertexId) -> Option<f64> {
 /// `v`, by the directions they leave `v` in: the angles they turn through from their edges
 /// are more than the face's angle there. [`apart_at_zeros`] could not prove these apart.
 fn cross_at(body: &Brep, v: VertexId, [f, g]: [(&BlendAsk, EdgeId); 2]) -> Option<bool> {
-    let beside = faces_of(body, g.1)?;
-    let shared = faces_of(body, f.1)?
+    let beside = two_faces(body, g.1)?;
+    let shared = two_faces(body, f.1)?
         .into_iter()
         .find(|a| beside.contains(a))?;
     if reflex_at(body, shared, v)? {

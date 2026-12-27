@@ -118,6 +118,7 @@ mod repair;
 mod report;
 mod shapes;
 mod skeleton;
+mod solids;
 pub mod tessellated;
 mod turned;
 pub mod units;
@@ -133,8 +134,8 @@ pub use curves::{
 };
 pub use error::StepError;
 pub use import::{
-    Apart, AsSurfaces, Blocked, BuildError, Built, Curveless, GeomCause, Import, Note, Recognition,
-    Unbuilt, Waits,
+    Apart, AreaFault, AsSurfaces, Blocked, BuildError, Built, Curveless, GeomCause, Import, Note,
+    Recognition, Unbuilt, Waits,
 };
 pub use products::{
     BodiesCut, DanglingItem, Instance, LackingShape, LackingUses, LeftOutUse, MAX_PLACED,

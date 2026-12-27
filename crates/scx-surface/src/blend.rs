@@ -94,6 +94,7 @@ pub mod spine;
 mod station;
 #[cfg(test)]
 mod tests;
+mod walk;
 
 pub use section::{SectionCurve, SectionMemo};
 pub use spine::{JoinError, Piece, Spine};
@@ -335,6 +336,16 @@ impl Support {
     pub fn of_blend_net(mut self) -> Self {
         self.blend_net = true;
         self
+    }
+
+    /// The same support held on `surface`: its own, run on over a larger domain, so its rail and
+    /// all it is marked with stand as they are.
+    #[must_use]
+    pub fn on_surface(self, surface: Arc<Surface>) -> Self {
+        Self {
+            surface: corrected::Held::new(surface),
+            ..self
+        }
     }
 
     /// Whether the surface is marked as a blend's own net ([`Support::of_blend_net`]).

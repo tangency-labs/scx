@@ -345,11 +345,6 @@ fn loose(body: &Brep) -> bool {
     sheets(body).chain(lines(body)).next().is_some()
 }
 
-fn faces_of(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
-    let fs: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
-    <[FaceId; 2]>::try_from(fs).ok()
-}
-
 /// The edges of a face of one loop.
 fn loop_edges(body: &Brep, f: FaceId) -> Option<Vec<EdgeId>> {
     let mut loops = body.face(f)?.loops();
@@ -477,12 +472,12 @@ fn plain(opts: &BlendOptions) -> bool {
 fn shape(body: &Brep, asks: &[BlendAsk], size: &Size, tol: f64) -> Option<WholeRim> {
     let picked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     // S is beside the first pick, or the first pick is F's own and S is across the crease from F
-    let near = faces_of(body, *picked.first()?)?;
+    let near = body.edge_face_pair(*picked.first()?)?;
     let across = near.into_iter().filter_map(|f| {
         flat(body, f)?;
         let beside = loop_edges(body, f)?;
         let mut flats = beside.iter().filter_map(|&e| {
-            let g = faces_of(body, e)?.into_iter().find(|g| *g != f)?;
+            let g = body.edge_face_pair(e)?.into_iter().find(|g| *g != f)?;
             flat(body, g).map(|_| g)
         });
         let s = flats.next()?;
@@ -515,7 +510,7 @@ fn shape_on(
         return None;
     }
     let mut across = around.iter().filter_map(|&e| {
-        let g = faces_of(body, e)?.into_iter().find(|g| *g != slant)?;
+        let g = body.edge_face_pair(e)?.into_iter().find(|g| *g != slant)?;
         flat(body, g).map(|_| (e, g))
     });
     let (crease, end) = across.next()?;
@@ -546,7 +541,7 @@ fn shape_on(
     let mut walls: BTreeSet<FaceId> = BTreeSet::new();
     for (es, from) in [(&rim, slant), (&own, end)] {
         for &e in es {
-            walls.insert(faces_of(body, e)?.into_iter().find(|g| *g != from)?);
+            walls.insert(body.edge_face_pair(e)?.into_iter().find(|g| *g != from)?);
         }
     }
     let (s, f) = (flat(body, slant)?, flat(body, end)?);
@@ -816,7 +811,7 @@ impl WholeRim {
             .copied()
             .chain(loop_edges(body, self.end).unwrap_or_default())
         {
-            own.extend(faces_of(body, e).into_iter().flatten());
+            own.extend(body.edge_face_pair(e).into_iter().flatten());
         }
         let stock = self.stock.clone();
         body.faces()

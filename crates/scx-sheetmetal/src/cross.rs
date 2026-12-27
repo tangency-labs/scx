@@ -13,6 +13,7 @@
 
 use core::f64::consts::TAU;
 
+use scx_algo::bernstein::binomial;
 use scx_algo::box_tree::BoxTree;
 use scx_num::budget::Budget;
 use scx_num::certified::gamma;
@@ -313,11 +314,6 @@ fn split<T: Copy>(c: &[T], lerp: impl Fn(T, T) -> T) -> (Vec<T>, Vec<T>) {
     (before, after)
 }
 
-/// `C(n, k)`.
-fn binom(n: usize, k: usize) -> f64 {
-    (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64)
-}
-
 /// The product of two Bernstein polynomials on [0, 1], on the Bernstein basis of the sum of
 /// their degrees.
 fn bern_mul(a: &[f64], b: &[f64]) -> Vec<f64> {
@@ -328,7 +324,7 @@ fn bern_mul(a: &[f64], b: &[f64]) -> Vec<f64> {
     for (i, x) in a.iter().enumerate() {
         for (j, y) in b.iter().enumerate() {
             if let Some(o) = out.get_mut(i + j) {
-                *o += binom(m, i) * binom(n, j) / binom(m + n, i + j) * x * y;
+                *o += binomial(m, i) * binomial(n, j) / binomial(m + n, i + j) * x * y;
             }
         }
     }

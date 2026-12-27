@@ -460,6 +460,25 @@ impl Brep {
         draft.finish(doc).map(|(b, _)| b)
     }
 
+    /// The face of each fin of edge `e`, in radial order: a face with the edge on both its sides
+    /// (a seam) is there twice. Empty for an edge the body does not have.
+    #[must_use]
+    pub fn edge_faces(&self, e: EdgeId) -> Vec<FaceId> {
+        self.edge(e)
+            .map_or_else(Vec::new, |e| e.fins().map(|f| f.face).collect())
+    }
+
+    /// The faces of the two fins of edge `e`, in radial order (one face twice at a seam); `None`
+    /// for an edge with fewer or more fins, or one the body does not have.
+    #[must_use]
+    pub fn edge_face_pair(&self, e: EdgeId) -> Option<[FaceId; 2]> {
+        let mut fins = self.edge(e)?.fins();
+        match (fins.next(), fins.next(), fins.next()) {
+            (Some(a), Some(b), None) => Some([a.face, b.face]),
+            _ => None,
+        }
+    }
+
     /// The body's own splits (`PF1686`): each edge with exactly two fins on two different
     /// faces whose surfaces are equal (`==`, [`Draft::heal`]'s test of one surface), ascending.
     /// A face merge would take such an edge out; an operation keeps it unless its caller

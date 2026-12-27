@@ -86,3 +86,34 @@ fn a_turned_copy_stands_where_the_turn_puts_it() {
         4.0,
     );
 }
+
+/// Row `PF9758`: three spindles on the axes, their twelve valleys blended 1, two of them crossed
+/// by a spindle's own seam. A valley is one round (or bevel) from corner to corner, so the body
+/// has the spindles' faces with the twelve valleys' and the corners', 26 rounded and 18
+/// chamfered, wherever the seams stand.
+#[test]
+fn a_seam_across_a_valley_adds_no_face() {
+    for (cut, faces) in [("round", 26), ("chamfer", 18)] {
+        for seam_z in [0.0, 60.0] {
+            let mut at = Point::default();
+            for (k, v) in [
+                ("bodies", "axes"),
+                ("copy", "none"),
+                ("cut", cut),
+                ("valleys", "all"),
+            ] {
+                at.insert(k.into(), Value::Text(v.into()));
+            }
+            for (k, v) in [("seam_x", 90.0), ("seam_z", seam_z), ("r", 1.0)] {
+                at.insert(k.into(), Value::Num(v));
+            }
+            let case = load(CASE, &at).unwrap_or_default();
+            let modes = run(&case, &[Mode::Sample]).modes;
+            let [m] = &modes[..] else {
+                panic!("{cut} {seam_z}: {} modes", modes.len());
+            };
+            assert!(m.findings.is_empty(), "{cut} {seam_z}: {m:?}");
+            assert_eq!(m.counts.map(|c| c[0]), Some(faces), "{cut} {seam_z}: {m:?}");
+        }
+    }
+}

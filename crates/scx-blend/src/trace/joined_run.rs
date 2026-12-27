@@ -19,9 +19,10 @@ use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Debts, Owed};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
-use scx_surface::Surface;
 use scx_surface::blend::{Blend, Piece, RailSpan, RolledOff, Spine, Support, rail_curve_closed};
+use scx_surface::{Definition, Surface};
 
 use crate::TraceError;
 use crate::chain::curve_of;
@@ -60,6 +61,49 @@ pub(crate) struct NextLink<'a> {
     pub(crate) centres: Option<&'a Curve>,
     /// What its own run's trace owes ([`Run::trace_debts`]).
     pub(crate) owes: Debts,
+}
+
+/// `first`'s support `j` ruled past its face at the group's far end too, where `last`'s run is
+/// (row PF9437): each link rules a support past its own open ends ([`super::ruled_past`]), and the
+/// group's rails run past both. On the first's alone the net ran on past the far end by the
+/// face's own polynomial, off the last link's rails, and the end face's cut missed them. `None`
+/// where the first's already runs as far.
+fn ruled_at_both(
+    body: &Brep,
+    first: &Run,
+    last: &Run,
+    j: usize,
+) -> Result<Option<Support>, TraceError> {
+    let Some(&face) = first.faces.get(j) else {
+        return Ok(None);
+    };
+    let far = last.faces.iter().position(|&f| f == face);
+    let Some(far) = far.filter(|&k| last.ruled.get(k) == Some(&true)) else {
+        return Ok(None);
+    };
+    let (Some(own), Some(run_on)) = (
+        first.blend.supports().get(j),
+        last.blend.supports().get(far),
+    ) else {
+        return Ok(None);
+    };
+    let (Surface::Nurbs(a), Surface::Nurbs(b)) = (own.surface(), run_on.surface()) else {
+        return Ok(None);
+    };
+    let Some(Surface::Nurbs(n)) = body.face(face).map(|f| f.surface().clone()) else {
+        return Ok(None);
+    };
+    // its own surface, or that ruled: not a copy unrolled across a seam
+    let own_face = first.ruled.get(j) == Some(&true) || a.domain() == n.domain();
+    let over = a.domain().union(b.domain());
+    if !own_face || over == a.domain() {
+        return Ok(None);
+    }
+    let on = super::ruled_over(&n, over).map_err(|cause| TraceError::Extended { face, cause })?;
+    Ok(Some(
+        own.clone()
+            .on_surface(Arc::new(Surface::Nurbs(Arc::new(on)))),
+    ))
 }
 
 /// `first`'s run marched on past its end `end` (0 its start) along the spine joined across
@@ -135,6 +179,8 @@ fn march_joined(
     let mut maps = Vec::with_capacity(links.len());
     // the faces whose own seam a joint is on (row PF2703): the rails cross it there
     let mut at_seam = [false; 2];
+    // of those, the faces of revolution whose turn closes at every such seam (row PF9758)
+    let mut of_turn = [true; 2];
     let mut on_rim = first.rim;
     let bend = first.blend.held_along().then_some(tol);
     for link_on in links {
@@ -198,8 +244,11 @@ fn march_joined(
             (off - near) / (far - p.joint)
         };
         maps.push((p.joint, near, scale));
-        for (slot, f) in at_seam.iter_mut().zip(first.faces) {
-            *slot |= on_own_seam(body, shared, f);
+        for ((slot, turn), f) in at_seam.iter_mut().zip(&mut of_turn).zip(first.faces) {
+            if on_own_seam(body, shared, f) {
+                *slot = true;
+                *turn &= seam_of_turn(body, shared, f);
+            }
         }
         // the next join is at the far end of this link, the end away from the vertex shared
         at_end = usize::from(edge.start().id() == shared);
@@ -266,11 +315,18 @@ fn march_joined(
     // single link's rails crossing its face's seam (`crate::unroll`, research 80 `BL45f`): its
     // middle copy is the face's own surface, so the first link's spans read on it as they are;
     // one that does not close exactly keeps its group apart
-    let mut supports = first.blend.supports().clone();
+    let (mut supports, mut ruled) = (first.blend.supports().clone(), first.ruled);
+    for (j, (s, r)) in supports.iter_mut().zip(&mut ruled).enumerate() {
+        if let Some(on) = ruled_at_both(body, first, last, j)? {
+            (*s, *r) = (on, true);
+        }
+    }
     let mut unrolled = [None, None];
     let own = first.unrolled;
-    for (((s, slot), crossed), own) in
-        (supports.iter_mut().zip(&mut unrolled).zip(at_seam)).zip(own)
+    for ((((s, slot), crossed), turns), own) in
+        (supports.iter_mut().zip(&mut unrolled).zip(at_seam))
+            .zip(of_turn)
+            .zip(own)
     {
         if !crossed {
             continue;
@@ -280,11 +336,20 @@ fn march_joined(
             *slot = own;
             continue;
         }
-        // an analytic surface reads its period itself; a procedural one has no unrolled copy
-        // for its rails to cross its seam on (on a revolved spindle the rail's pcurve is not
-        // placed on it across the seam), so the group keeps its seam split there, the pin's
+        // an analytic surface reads its period itself. So does a surface of revolution over the
+        // seam its turn closes at (row PF9758: a spindle's seam crossing a valley's round parts
+        // no face): its `u` is a whole turn by definition, one period, so a point's parameters
+        // either side of that seam differ by the period and the rail runs on over it on the one
+        // surface. Any other seam of a procedural support has no period and no unrolled copy to
+        // cross it on (a revolved closed net's own seam, along `v`): the group keeps its split
+        // there, the pin's. Told from the seam's two uses, before the march ([`seam_of_turn`])
         let n = match s.surface() {
             Surface::Nurbs(n) => n,
+            Surface::Procedural(p)
+                if turns && matches!(p.definition(), Definition::Revolution(_)) =>
+            {
+                continue;
+            }
             Surface::Procedural(_) => return Ok(None),
             _ => continue,
         };
@@ -325,7 +390,6 @@ fn march_joined(
     .map_err(|cause| TraceError::Blend { cause })?
     .narrowing_as(&first.blend);
     // a support unrolled across its seam is no longer the face's surface ruled past its domain
-    let mut ruled = first.ruled;
     let mut continued = first.continued;
     for ((r, c), u) in ruled.iter_mut().zip(continued.iter_mut()).zip(&unrolled) {
         *r &= u.is_none();
@@ -610,6 +674,36 @@ fn on_own_seam(body: &Brep, v: VertexId, face: FaceId) -> bool {
             matches!((fs.next(), fs.next(), fs.next()), (Some(a), Some(b), None) if a == b && a == face)
         })
     })
+}
+
+/// Whether each seam of `face` that ends at `v` is one its turn closes at: `face` a surface of
+/// revolution, the middles of the seam's two uses strictly more than half a turn apart along `u`
+/// and strictly less than half the range of `v` apart. That tells the seams of a sound chart apart:
+/// it does not test that both uses are at one `v`, nor prove the period, which is the surface's
+/// own. `false` where one is the generator's own seam, its uses apart along `v`.
+fn seam_of_turn(body: &Brep, v: VertexId, face: FaceId) -> bool {
+    let (Some(x), Some(f)) = (body.vertex(v), body.face(face)) else {
+        return false;
+    };
+    let Surface::Procedural(p) = f.surface() else {
+        return false;
+    };
+    let domain = p.domain();
+    let Some(turn) = domain.u.period() else {
+        return false;
+    };
+    let along = match domain.v {
+        ParamDomain::Periodic { period, .. } => period,
+        ParamDomain::Bounded(e) => e.length(),
+        _ => f64::INFINITY,
+    };
+    matches!(p.definition(), Definition::Revolution(_))
+        && x.edges()
+            .filter(|e| e.fins().filter(|n| n.face == face).count() == 2)
+            .all(|e| {
+                super::uses_apart(f, e.id())
+                    .is_some_and(|[du, dv]| du > 0.5 * turn && dv < 0.5 * along)
+            })
 }
 
 #[cfg(test)]

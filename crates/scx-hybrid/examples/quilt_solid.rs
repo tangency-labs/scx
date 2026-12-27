@@ -15,10 +15,10 @@ use scx_num::{
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use std::io::Write;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Base {
     Plane,
-    Offset,
+    Offset(f64),
     Taper,
 }
 
@@ -58,6 +58,24 @@ fn verify(
     Ok(())
 }
 
+// On the diagonal the derivative of t³+(1-z)t is positive on [1,2]
+// for these probes. The other stationary branch and all rims are farther.
+fn saddle_distance(z: f64) -> f64 {
+    let (mut a, mut b) = (1_f64, 2_f64);
+    for _ in 0..54 {
+        let t = a.midpoint(b);
+        if t * (t * t + 1. - z) < 1.5 {
+            a = t;
+        } else {
+            b = t;
+        }
+    }
+    let t = a.midpoint(b);
+    let dx = t - 1.5;
+    let dz = t * t - z;
+    (2. * dx * dx + dz * dz).sqrt().copysign(z - 2.25)
+}
+
 // Exercise the return path through a revisioned native field node. On the
 // analytic saddle the closest interior point to (1.5,1.5,z) here is (t,t,t²)
 // where t³ + (1-z)t = 1.5. The remaining branch has vertical gap 1.
@@ -74,12 +92,21 @@ fn check_field(
         part.axis
             .cyclic_from_last([x, y, if part.reflected { 5. - z } else { z }])
     };
-    let wall = [0.75, 1.5, 1.25];
+    // Keep probes close to their own cap as the axial gap shrinks.
+    let (shift, offset) = match part.base {
+        Base::Offset(gap) => ((0.25_f64).min(gap / 2.), (0.2_f64).min(gap / 3.)),
+        _ => (0.25, 0.2),
+    };
+    let wall = [0.75, 1.5, 1.5 - shift];
+    let above = 2.25 + offset;
+    let below = 2.25 - offset;
+    let da = saddle_distance(above);
+    let db = saddle_distance(below);
     if part.base != Base::Plane {
         // Check the witness independently of the signed query. In local
-        // coordinates the entire solid has x >= 1 and the wall spans z=1.25.
+        // coordinates the entire solid has x >= 1 and the wall spans the chosen height.
         let witness = native.closest_with(model(wall).into(), work, stop)?;
-        let expected = model([1., 1.5, 1.25]);
+        let expected = model([1., 1.5, wall[2]]);
         if (witness.distance.mm() - 0.25).abs() > 1e-8
             || witness
                 .point
@@ -102,10 +129,10 @@ fn check_field(
             ([1.5, 1.5, 0.925], 0.138_911_488_386, 0.000_3),
             (wall, 0.25, 1e-8),
         ],
-        // Translate the top probes down 0.75 mm and reverse sign.
-        Base::Offset => [
-            ([1.5, 1.5, 1.70], -0.084_040_428_022, 0.000_3),
-            ([1.5, 1.5, 1.30], 0.086_578_862_961, 0.000_3),
+        // Translate the top probes by the axial gap and reverse sign.
+        Base::Offset(gap) => [
+            ([1.5, 1.5, above - gap], -da, 0.000_3),
+            ([1.5, 1.5, below - gap], -db, 0.000_3),
             (wall, 0.25, 1e-8),
         ],
         Base::Plane => [
@@ -115,8 +142,8 @@ fn check_field(
         ],
     };
     for (p, expected, tolerance) in floor.into_iter().chain([
-        ([1.5, 1.5, 2.45], 0.084_040_428_022, 0.000_266),
-        ([1.5, 1.5, 2.05], -0.086_578_862_961, 0.000_266),
+        ([1.5, 1.5, above], da, 0.000_266),
+        ([1.5, 1.5, below], db, 0.000_266),
     ]) {
         let is_wall = part.base != Base::Plane && p == wall;
         let p = model(p);
@@ -145,7 +172,7 @@ fn solid(design: Part) -> Result<String, String> {
     } = design;
     let target = match base {
         Base::Plane => [2.25, 0.000266],
-        Base::Offset => [0.75, 0.000566],
+        Base::Offset(gap) => [gap, 0.000566],
         Base::Taper => [1.125, 0.000566],
     };
     let mut work = Budget::new(10_000_000);
@@ -184,18 +211,18 @@ fn solid(design: Part) -> Result<String, String> {
             .map_err(|e| format!("{e:?}"))?;
         (sheet, None)
     } else {
-        // For F = height - xy, subtract F from -0.75 or -xy/2.
+        // For F = height - xy, subtract F from -gap or -xy/2.
         // The second graph uses the same xy product at node 3.
         let mut lower = graph;
         let mut rhs = lower.nodes.len() as u32;
         let mut reference = coefficients;
-        if base == Base::Taper {
+        if let Base::Offset(gap) = base {
+            lower.nodes.push(Constant(-gap));
+            reference[0] += if reflected { gap } else { -gap };
+        } else {
             lower.nodes.extend([Constant(-0.5), Mul(rhs, 3)]);
             rhs += 1;
             reference[3] *= 0.5;
-        } else {
-            lower.nodes.push(Constant(-0.75));
-            reference[0] += if reflected { 0.75 } else { -0.75 };
         }
         lower.nodes.push(Sub(rhs, lower.root));
         lower.root = rhs + 1;
@@ -205,7 +232,11 @@ fn solid(design: Part) -> Result<String, String> {
             domain,
             axis,
             // Tighter root brackets keep the second cap under its 0.0003 mm bound.
-            if base == Base::Taper { 0.125 } else { 0.16 },
+            if base == Base::Offset(0.75) {
+                0.16
+            } else {
+                0.125
+            },
             32768,
             &mut work,
             &stop,
@@ -231,6 +262,13 @@ fn solid(design: Part) -> Result<String, String> {
         let error = bottom
             .bilinear_error(reference, &mut work, &stop)
             .map_err(|e| format!("{e:?}"))?;
+        // For a reflected offset the stored reference constant 5 + gap
+        // can differ from the exact sum by at most half an ulp on [5,6].
+        let error = if reflected && matches!(base, Base::Offset(_)) {
+            (error + 4. * f64::EPSILON).next_up()
+        } else {
+            error
+        };
         if error >= 0.0003 {
             return Err(format!("Lower saddle error bound too large {error}"));
         }
@@ -238,6 +276,11 @@ fn solid(design: Part) -> Result<String, String> {
             .height_gap(&bottom, &mut work, &stop)
             .map_err(|e| format!("{e:?}"))?;
         println!("Axial gap {gap:?} mm, second graph bound {error} mm");
+        if gap.lo <= 0. {
+            return Err(format!(
+                "Cannot prove positive separation on this grid, axial gap {gap:?} mm"
+            ));
+        }
         result.panels_between(&bottom, &mut work, &stop)
     } else {
         result.panels_to(plane, &mut work, &stop)
@@ -262,7 +305,7 @@ fn solid(design: Part) -> Result<String, String> {
     verify(&made.body, target, &mut cx)?;
     let name = match base {
         Base::Taper => "Implicit tapered saddle",
-        Base::Offset => "Implicit saddle layer",
+        Base::Offset(_) => "Implicit saddle layer",
         Base::Plane => "Implicit saddle solid",
     };
     let file = write_bodies(
@@ -301,7 +344,12 @@ fn solid(design: Part) -> Result<String, String> {
 fn saddle_solid_round_trip() -> Result<(), String> {
     for axis in Axis::ALL {
         for reflected in [false, true] {
-            for base in [Base::Plane, Base::Offset, Base::Taper] {
+            for base in [
+                Base::Plane,
+                Base::Offset(0.75),
+                Base::Offset(0.25),
+                Base::Taper,
+            ] {
                 let part = Part {
                     axis,
                     reflected,
@@ -329,9 +377,18 @@ fn main() -> Result<(), String> {
     };
     let base = match (args.next(), args.next()) {
         (None, None) => Base::Plane,
-        (Some(flag), None) if flag == "--layer" => Base::Offset,
+        (Some(flag), None) if flag == "--layer" => Base::Offset(0.75),
+        (Some(flag), Some(value)) if flag == "--layer" && args.next().is_none() => {
+            // Both caps need strict endpoint signs inside the example's box.
+            let gap = value
+                .to_str()
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|&v| v > 0. && v < 1.)
+                .ok_or("Expected an axial gap strictly between 0 and 1 mm")?;
+            Base::Offset(gap)
+        }
         (Some(flag), None) if flag == "--taper" => Base::Taper,
-        _ => return Err("Usage: quilt_solid [path [direction [--layer | --taper]]]".into()),
+        _ => return Err("Usage: quilt_solid [path [direction [--layer [gap] | --taper]]]".into()),
     };
     let text = solid(Part {
         axis,

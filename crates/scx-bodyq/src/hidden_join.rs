@@ -83,7 +83,7 @@ pub fn hidden_join(
     if matches!(e.shape(), EdgeShape::Collapsed) {
         return exact(false);
     }
-    let Some([a, b]) = faces(body, edge) else {
+    let Some([a, b]) = body.edge_face_pair(edge) else {
         return exact(false);
     };
     // the seam flag, apart from smoothness and splits (the pin's `topo::seam_flags`)
@@ -110,16 +110,6 @@ pub fn hidden_join(
         }
     }
     Ok(Shown { hidden, owed })
-}
-
-/// The faces across `edge`, when it has two uses.
-fn faces(body: &Brep, edge: EdgeId) -> Option<[FaceId; 2]> {
-    let e = body.edge(edge)?;
-    let mut fins = e.fins();
-    match (fins.next(), fins.next(), fins.next()) {
-        (Some(a), Some(b), None) => Some([a.face, b.face]),
-        _ => None,
-    }
 }
 
 fn surface(body: &Brep, f: FaceId) -> Option<&Surface> {
@@ -192,7 +182,7 @@ fn whole_join(
                 let id = next.id();
                 if found.contains(&id)
                     || splits.contains(&id)
-                    || faces(body, id).map(key) != Some(between)
+                    || body.edge_face_pair(id).map(key) != Some(between)
                 {
                     continue;
                 }

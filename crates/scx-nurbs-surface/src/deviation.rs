@@ -71,6 +71,7 @@
 //! | `InvalidInput` for surfaces on different domains | [`NurbsSurfaceError::Deviation`] over `Domains`, the direction named |
 //! | `QueryFailure::BoundOverflows` | [`NurbsSurfaceError::Deviation`] over `BoundOverflows` |
 
+use scx_algo::bernstein::binomial;
 use scx_num::certified::{UNIT, gamma};
 use scx_num::eft::{two_prod, two_sum};
 use scx_nurbs::deviation::{DeviationError, norm_up};
@@ -176,17 +177,6 @@ pub const RATIONAL_DEPTH: usize = 4;
 /// The most quarterings one [`NurbsSurface::distance_within`] makes, its patches together: past
 /// it, every piece is bounded as it is (the pin's).
 pub const RATIONAL_SPLITS: usize = 4096;
-
-/// `C(n, k)` exactly, as an `f64`, for `n <= 2 * CROSS_MAX_DEGREE`.
-fn binomial(n: usize, k: usize) -> f64 {
-    let k = k.min(n.saturating_sub(k));
-    let mut c: u64 = 1;
-    for i in 0..k {
-        // c * (n - i) / (i + 1) stays an integer and below 2^53 for n <= 48
-        c = c.saturating_mul((n - i) as u64) / (i as u64 + 1);
-    }
-    c as f64
-}
 
 /// The weights of a product of two Bézier pieces of degree `q`: `w[i][k] = C(q, k) C(q, i - k)
 /// / C(2q, i)` for `k` from `max(0, i - q)` to `min(i, q)`, zero elsewhere.

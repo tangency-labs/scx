@@ -21,6 +21,7 @@ use super::orientation::item_name;
 use super::unit::{NoValue, angle, length, sizes};
 use super::{Unread, UnreadKind};
 use crate::skeleton::{self, wrong};
+use crate::solids;
 use crate::units::{self, Resolved};
 use crate::{ImportedBody, ReadOptions};
 
@@ -404,7 +405,11 @@ impl<'a> Geometry<'a> {
             .resolved(context)
             .ok_or_else(|| wrong(e, id, "a body with units"))?;
         self.charge_plan(id, e)?;
-        let plan = skeleton::body(self.ex, id, kind, self.opts.closed_models)?;
+        let plan = if kind.is_constructed() {
+            solids::plan(self.ex, id, &resolved)?
+        } else {
+            skeleton::body(self.ex, id, kind, self.opts.closed_models)?
+        };
         let name = text(e.params(), 0);
         let pieces = skeleton::pieces(plan);
         let proved_to = self.opts.proved_to;

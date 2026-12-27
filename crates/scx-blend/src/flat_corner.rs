@@ -185,11 +185,7 @@ pub(crate) fn line(body: &Brep, e: EdgeId, tol: f64) -> Option<(Point3, Vec3, f6
 
 /// The two faces of `e`, `None` unless it has exactly two distinct ones.
 pub(crate) fn two_faces(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
-    let fins: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
-    match fins.as_slice() {
-        [a, b] if a != b => Some([*a, *b]),
-        _ => None,
-    }
+    body.edge_face_pair(e).filter(|[a, b]| a != b)
 }
 
 /// What `e` is asked as, where its ask is a circular round of one radius or a chord chamfer

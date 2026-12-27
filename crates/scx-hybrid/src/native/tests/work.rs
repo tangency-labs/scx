@@ -22,7 +22,7 @@ fn typed_distance_distinguishes_uncertainty_and_failure() -> Result<(), Error> {
 
 #[test]
 fn query_failures_retain_kernel_kind() {
-    use scx_bodyq::BodyqDefect;
+    use scx_bodyq::{BodyqDefect, BodyqRefusal};
     assert_eq!(query_error(BodyqError::Cancelled), Error::Cancelled);
     assert_eq!(
         query_error(BodyqError::Exhausted { limit: 3 }),

@@ -45,6 +45,7 @@ use crate::import::{
 };
 use crate::read::{Whole, read_with};
 use crate::skeleton::{Loop, boolean, get, reference, refs, wrong};
+use crate::solids;
 use crate::tessellated::Reads;
 use crate::{
     FacePlan, GapKind, ImportedBody, Raise, ReadOptions, ShellPlan, ShellRole, SolidOrSheet,
@@ -110,6 +111,14 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
 
 /// [`build`] on `work`.
 fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget) -> Result<Built> {
+    if solids::is_constructed(ex, body.entity) {
+        let (made, notes) = solids::build(ex, body, cx, work)?;
+        let parts = Assembled {
+            notes,
+            ..Assembled::default()
+        };
+        return finished(body, made, parts, None, cx, work);
+    }
     uses::bounded(ex, body.entity, faces_of(body))?;
     if let Some(keep) = exterior_facets(ex, body, *cx.doc) {
         return exterior(ex, body, keep, cx, work);
@@ -1155,9 +1164,13 @@ pub fn import(
     opts: &ReadOptions,
     cx: &mut Cx<'_>,
 ) -> core::result::Result<Import, StepError> {
+    let (presentation, used) = crate::presentation::read(ex);
     let Whole {
-        mut read, holding, ..
-    } = read_with(ex, opts, None)?;
+        mut read,
+        holding,
+        taken: crate::unused::Taken { looks, .. },
+        ..
+    } = read_with(ex, opts, None, used)?;
     let mut raised = Vec::new();
     let mut all = |bodies: &[ImportedBody]| {
         let (mut built, mut unbuilt) = (Vec::new(), Vec::new());
@@ -1187,10 +1200,10 @@ pub fn import(
     raised.sort_by_key(|r: &Raise| r.entity);
     let mut meshes = Vec::new();
     if !read.meshes.is_empty() {
-        let mut reads = Reads::new(ex, cx.doc, cx.stop);
+        let mut reads = Reads::new(ex, cx.doc, cx.stop, &presentation);
         if reads.fail(&read.meshes, &holding) {
             // What was left out for a solid or set that does not read is listed and placed too.
-            read = read_with(ex, opts, Some(&mut reads))?.read;
+            read = read_with(ex, opts, Some(&mut reads), looks)?.read;
         }
         meshes = reads.of(&read.meshes);
     }
@@ -1199,6 +1212,7 @@ pub fn import(
     read.report.warnings.extend(left_out);
     Ok(Import {
         read,
+        presentation,
         built,
         unbuilt,
         meshes,

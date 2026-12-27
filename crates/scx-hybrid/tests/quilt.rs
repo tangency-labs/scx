@@ -586,3 +586,102 @@ fn cancellation_in_second_regularity_query_wins_over_uncertainty() -> Result<(),
     assert!(work.used() > 0);
     Ok(())
 }
+
+#[test]
+fn separation_can_be_smaller_than_a_span_height_range() -> Result<(), Error> {
+    use scx_field_mesh::sheet::height_sheet_pair;
+    use scx_num::vector3d::Axis;
+    let stop = Stop::new();
+    let high = graph(vec![X, Y, Z, Mul(0, 1), Sub(2, 3)])?;
+    let pair = |delta, work: &mut Budget| {
+        let low = graph(vec![
+            X,
+            Y,
+            Z,
+            Mul(0, 1),
+            Constant(delta),
+            Sub(3, 4),
+            Sub(5, 2),
+        ])?;
+        let [a, b] = height_sheet_pair([&high, &low], DOMAIN, Axis::Z, 0.16, 32768, work, &stop)?;
+        Ok::<_, Error>((quilt(&a, 0.8, work, &stop)?, quilt(&b, 0.8, work, &stop)?))
+    };
+    let mut work = Budget::unlimited();
+    let (upper, lower) = pair(0.25, &mut work)?;
+    let mut meter = Budget::unlimited();
+    let gap = upper.height_gap(&lower, &mut meter, &stop)?;
+    eprintln!(
+        "thin layer {gap:?}, pair+fit {}, gap work {}",
+        work.used(),
+        meter.used()
+    );
+    assert!(upper.bound() > 0.45 && lower.bound() > 0.45);
+    assert!(gap.lo > 0. && gap.lo <= 0.25 && gap.hi >= 0.25 && gap.hi < 0.5);
+    assert_eq!(
+        lower.height_gap(&upper, &mut Budget::new(meter.used()), &stop)?,
+        gap
+    );
+    assert_eq!(
+        upper.height_gap(&lower, &mut Budget::new(meter.used() - 1), &stop),
+        Err(Error::Limit)
+    );
+    check_seams(&upper.panels_between(&lower, &mut work, &stop)?);
+    // Positive control differences alone cannot certify the source graphs.
+    let (a, b) = pair(0.1, &mut work)?;
+    for (p, q) in a
+        .surface()
+        .points()
+        .points()
+        .iter()
+        .zip(b.surface().points().points())
+    {
+        assert!(p[2] - q[2] > 0.09);
+    }
+    assert!(matches!(
+        a.panels_between(&b, &mut work, &stop),
+        Err(Error::Unknown)
+    ));
+    Ok(())
+}
+
+#[test]
+fn separated_sources_can_produce_crossing_quilts() -> Result<(), Error> {
+    use scx_field_mesh::sheet::height_sheet_pair;
+    use scx_num::vector3d::Axis;
+    // The lower source 0.99 - 0.4(2.1 - x)^4 is everywhere below 1.
+    // Its coarse quadratic interpolant overshoots the plane near x=1.8.
+    let high = graph(vec![Z, Constant(1.), Sub(0, 1)])?;
+    let low = graph(vec![
+        X,
+        Z,
+        Constant(2.1),
+        Sub(2, 0),
+        Mul(3, 3),
+        Mul(4, 4),
+        Constant(0.4),
+        Mul(6, 5),
+        Constant(0.99),
+        Sub(8, 7),
+        Sub(9, 1),
+    ])?;
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let [a, b] = height_sheet_pair([&high, &low], DOMAIN, Axis::Z, 0.65, 8, &mut work, &stop)?;
+    assert!(a.brackets().iter().all(|r| r.lo > 0.999));
+    assert!(b.brackets().iter().all(|r| r.hi < 0.991));
+    let top = quilt(&a, 1., &mut work, &stop)?;
+    let floor = quilt(&b, 1., &mut work, &stop)?;
+    let height = |q: &scx_hybrid::quilt::Quilt| {
+        q.surface()
+            .point([0.8, 0.5], [Above; 2])
+            .map(|p| p[2])
+            .map_err(|_| Error::Unknown)
+    };
+    assert!(height(&floor)? > height(&top)?);
+    assert!(top.height_gap(&floor, &mut work, &stop)?.lo < 0.);
+    assert!(matches!(
+        top.panels_between(&floor, &mut work, &stop),
+        Err(Error::Unknown)
+    ));
+    Ok(())
+}

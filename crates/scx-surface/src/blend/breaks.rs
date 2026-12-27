@@ -27,6 +27,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{KnotLine as KnotLineAt, NurbsSurface, ParamAxis};
 
 use super::spine::Spine;
+use super::walk::{Walk, whole};
 use super::{Blend, KnotLine, station};
 use crate::Surface;
 use crate::patch::Patch;
@@ -509,24 +510,67 @@ pub(super) fn is_crease(blend: &Blend, i: usize, k: f64) -> bool {
 /// ([`leaves_piece_on`]).
 // perf: inside the domain found by halving, so a traced wall's many knots are not read for one span
 fn creases_between(n: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> Vec<f64> {
+    whole(creases_walked(n, axis, lo, hi, |_| Ok(())))
+}
+
+/// [`creases_between`], telling `poll` of the knots as they are read.
+fn creases_walked<E>(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    lo: f64,
+    hi: f64,
+    poll: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Vec<f64>, E> {
     let kv = n.knot_vector(axis);
     let (d, p, ks) = (kv.domain(), kv.degree(), kv.knots());
+    let mut walk = Walk::new(poll);
+    let mut out = Vec::new();
     if n.period(axis).is_some() && (lo < d.min() || hi > d.max()) {
-        if holds_cuts(n, axis, lo, hi) {
-            return Vec::new();
+        if !holds_cuts(n, axis, lo, hi) {
+            for step in n.knot_line_steps(axis, lo, hi).into_iter().flatten() {
+                #[cfg(test)]
+                super::walk::seen::one();
+                out.extend(step.filter(|&l| creased(n, axis, l)).map(|l| l.at));
+                walk.step(1)?;
+            }
         }
-        return (n.knot_lines(axis, lo, hi).into_iter().flatten())
-            .filter(|&l| creased(n, axis, l))
-            .map(|l| l.at)
-            .collect();
+    } else {
+        let (lo, hi) = (lo.max(d.min()), hi.min(d.max()));
+        let inside = ks.get(ks.partition_point(|&k| k <= lo)..ks.partition_point(|&k| k < hi));
+        for run in inside.unwrap_or_default().chunk_by(|a, b| a == b) {
+            #[cfg(test)]
+            super::walk::seen::one();
+            if run.len() + 2 > p {
+                out.extend(run.first());
+            }
+            walk.step(run.len())?;
+        }
     }
-    let (lo, hi) = (lo.max(d.min()), hi.min(d.max()));
-    ks.get(ks.partition_point(|&k| k <= lo)..ks.partition_point(|&k| k < hi))
-        .unwrap_or_default()
-        .chunk_by(|a, b| a == b)
-        .filter(|run| run.len() + 2 > p)
-        .filter_map(|run| run.first().copied())
-        .collect()
+    walk.end()?;
+    Ok(out)
+}
+
+/// The creases of the support of the feet's `i`th unknown (`u1, v1, u2, v2`) strictly between `lo` and
+/// `hi` ([`creases_between`]), telling `poll` of the knots as they are read; none on another kind.
+///
+/// # Errors
+///
+/// `poll`'s, which ends the walk.
+pub(super) fn creases_passed<E>(
+    blend: &Blend,
+    i: usize,
+    [lo, hi]: [f64; 2],
+    poll: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Vec<f64>, E> {
+    let Some(Surface::Nurbs(n)) = blend.supports().get(i / 2).map(super::Support::surface) else {
+        return Ok(Vec::new());
+    };
+    let axis = if i.is_multiple_of(2) {
+        ParamAxis::U
+    } else {
+        ParamAxis::V
+    };
+    creases_walked(n, axis, lo, hi, poll)
 }
 
 /// The first unknown (`u1, v1, u2, v2`) that passes a crease of its NURBS support between the

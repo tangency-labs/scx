@@ -46,6 +46,7 @@
 //! | `iso_within`, `collapse_near`, `collapse_near_certified`, `onto_range`, `partial_bound`, `bezier_piece`, `rational_partial_bound`, `strip_shift_bound`, `pcurve_onto_knots` | the `near` module: [`NurbsSurface::iso_within`], [`NurbsSurface::collapse_near`], [`NurbsSurface::partial_bound`], [`NurbsSurface::strip_shift_bound`], [`NurbsSurface::pcurve_onto_knots`] |
 //! | `EvalError::Refused`, `Malformed`, `Degenerate` | [`CollapseCause`] under [`NurbsSurfaceError::Collapse`] |
 
+use scx_algo::bernstein::binomial;
 use scx_num::cert::{Basis, Owed};
 use scx_num::certified::{UNIT, above, gamma};
 use scx_num::eft::{fma, two_prod};
@@ -716,17 +717,6 @@ pub(crate) fn same_product([a, b]: [f64; 2], [c, d]: [f64; 2]) -> bool {
 
 /// The highest order of partial the pole normal reads.
 const ORDER: usize = 4;
-
-/// `C(n, k)`, exact for the small orders used.
-fn binomial(n: usize, k: usize) -> f64 {
-    (1..=k).fold(1.0, |acc, i| {
-        let (num, den) = (
-            u32::try_from(n + 1 - i).map_or(f64::NAN, f64::from),
-            u32::try_from(i).map_or(f64::NAN, f64::from),
-        );
-        acc * num / den
-    })
-}
 
 /// `x^n` as a point interval's power, rounded outward.
 fn power(x: f64, n: usize) -> Ivl {

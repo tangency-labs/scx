@@ -211,7 +211,7 @@ impl Wall {
 
     /// How far the end `cap` reaches past the plane `side`, and how far its rim reaches past
     /// its centre in that direction.
-    pub(super) fn height(&self, cap: Side, (p, n): Side) -> [Ivl; 2] {
+    pub(in crate::direct::end) fn height(&self, cap: Side, (p, n): Side) -> [Ivl; 2] {
         let n = stored(n);
         let [centre, rim] = self.top(cap, n);
         let h = add(add(centre, dot(between(p, self.o), n)), rim);
@@ -252,7 +252,7 @@ impl Wall {
 
     /// Whether nothing of the bar at `cap` lies past both planes, by more than `clear`. A
     /// point past both has `(y - p).n u + (y - q).m v >= 0` for any weights `u, v >= 0`.
-    pub(super) fn apart(
+    pub(in crate::direct::end) fn apart(
         &self,
         cap: Side,
         (p, n): Side,

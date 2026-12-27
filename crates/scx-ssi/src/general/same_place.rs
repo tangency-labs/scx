@@ -51,7 +51,7 @@
 //! The proof is of the piece alone: what the region holds away from it is the caller's lattice
 //! ([`Region`](super::region::Region)), sampled, owing `Owed::CoincidentPatches`.
 
-use scx_algo::bernstein::{Bernstein2, Bounded, Poly3};
+use scx_algo::bernstein::{Bernstein2, Bounded, Poly3, binomial};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
@@ -931,7 +931,7 @@ fn difference(na: &Net, nb: &Net, lu: &Bounded, lv: &Bounded, slopes: bool) -> O
         (0..=d)
             .map(|i| {
                 let t = xs.get(i)?.mul(ys.get(d - i)?).ok()?;
-                Some(t.scale(binomial(d, i)?))
+                Some(t.scale(binomial(d, i)))
             })
             .collect()
     };
@@ -980,18 +980,6 @@ fn difference(na: &Net, nb: &Net, lu: &Bounded, lv: &Bounded, slopes: bool) -> O
         w: [wa, wb],
         deltas: up(na.delta + nb.delta),
     })
-}
-
-/// `C(n, k)`, exact as a float for the degrees a net has.
-#[allow(clippy::cast_precision_loss)] // under 2^53
-fn binomial(n: usize, k: usize) -> Option<f64> {
-    let k = k.min(n.checked_sub(k)?);
-    let mut out: u64 = 1;
-    for i in 0..k {
-        // `C(n, i + 1)` from `C(n, i)`: a whole number at each step.
-        out = out.checked_mul(u64::try_from(n - i).ok()?)? / u64::try_from(i + 1).ok()?;
-    }
-    Some(out as f64)
 }
 
 /// The meter inside a cell's product with the second patch's spans ([`gap`]).

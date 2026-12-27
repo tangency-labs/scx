@@ -1960,14 +1960,7 @@ impl Cover {
 
 /// The vector from the nearest point of segment `a b` to `q`.
 fn from_segment(q: Point2, a: Point2, b: Point2) -> Vec2 {
-    let r = b - a;
-    let l2 = r.dot(r);
-    let t = if l2 > 0.0 {
-        ((q - a).dot(r) / l2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    q - (a + r * t)
+    q - scx_num::line::nearest_on_segment_2d(q, a, b).0
 }
 
 /// The winding number of the polygon about `q` (Sunday's crossing rule; edges half-open).

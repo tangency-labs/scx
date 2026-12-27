@@ -392,12 +392,15 @@ pub(crate) fn lift(u: Use<'_>, zone: f64) -> Option<f64> {
     // At a smooth joint even two flat graphs give a corner band bound of
     // sqrt(2) times the trim bound when both lifts are alike. A quarter-zone
     // bracket above a recorded half-zone gap can already lose that proof.
-    // Where the record plus that width straddles the flat limit, choose the
-    // finer search up front. The record predicts work only, never a bound.
+    // The band along the joint is lost from nearer still (row PF9821). Linked through
+    // the two images, which lie up to twice the record `a` apart, its bound is half the
+    // link and a trim's bound (`band` module doc, "Both sides at once"): with the wide
+    // bracket up to `a + (a + w)`, over the zone from `a = (1 - w) / 2` on. That is
+    // under where the flat limit asks it, so it alone says where the finer search
+    // starts, up to the flat limit. The record predicts work only, never a bound.
     let near_limit = u.edge().accuracy().is_some_and(|r| {
         let a = r.acc.length().mm();
-        let limit = zone * core::f64::consts::FRAC_1_SQRT_2;
-        a < limit && a + LIFT_WIDTH * zone >= limit
+        2.0 * a + LIFT_WIDTH * zone >= zone && a < zone * core::f64::consts::FRAC_1_SQRT_2
     });
     // perf: the finer width where the record is near the limit: 2 % more units over 1920 edits
     // of a rounded block's end, 40 % more on the lab's `disc_rim_overflow` (46 of 108 lifts).
@@ -2056,6 +2059,29 @@ mod trim_tests {
             b >= off * (4.0 / 9.0) && b * core::f64::consts::SQRT_2 < z,
             "{b:e}"
         );
+    }
+
+    /// Row PF9821: a trim 0.36 zones off its edge, recorded at 0.38, is bounded to the finer width.
+    #[test]
+    fn a_trim_recorded_past_three_eighths_of_the_zone_is_bounded_closely() {
+        let z = zone();
+        // a cubic with one control point off by `off` stands off by `4/9 off` at most
+        let (body, f, id) = with_bump(0.81 * z, None, Some(0.38 * z), |l, a, b, side| {
+            let h = (b - a) / 3.0;
+            let pts = [
+                l.point(a),
+                l.point(a + h) + side,
+                l.point(a + 2.0 * h),
+                l.point(b),
+            ]
+            .map(|p| [p.x, p.y]);
+            let knots = KnotVector::new(3, vec![a, a, a, a, b, b, b, b]).unwrap();
+            NurbsCurve::new(knots, pts.to_vec(), None).unwrap()
+        });
+        let e = body.edge(id).unwrap();
+        let u = e.uses().find(|x| x.face().id() == f).unwrap();
+        let b = lift(u, z).unwrap() / z;
+        assert!((0.3599..=0.3601 + JOINT_WIDTH).contains(&b), "{b}");
     }
 
     /// A trim of 22500 cubic spans, bumped up to 0.55 zones along its line beside an edge

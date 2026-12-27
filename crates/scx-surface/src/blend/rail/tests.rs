@@ -2828,7 +2828,10 @@ fn a_sampled_knot_between_two_close_turns_reads_its_own_piece() {
         let x = super::station_x(k.station().unwrap());
         // the rule a held chamfer's knots are read by
         let near = |u: f64| station::feet_from(&b, u, x).map(|f| super::feet_x(&f));
-        let rates = b.sampled_dx_by_sides(t, x, side, near).unwrap().unwrap();
+        let rates = b
+            .sampled_dx_by_sides(t, x, side, None, near)
+            .unwrap()
+            .unwrap();
         for i in [0, 2] {
             let got = rates[i];
             assert!((got - (2.0 + bend)).abs() <= 0.02, "{t} {side:?}: {got}");
@@ -2869,7 +2872,7 @@ fn a_sampled_side_with_no_step_of_its_own_is_not_read() {
             }
         };
         assert!(
-            b.sampled_dx_by_sides(1.0, [1.0; 4], side, other_only)
+            b.sampled_dx_by_sides(1.0, [1.0; 4], side, None, other_only)
                 .is_err()
         );
         let own_only = |u: f64| {
@@ -2880,7 +2883,7 @@ fn a_sampled_side_with_no_step_of_its_own_is_not_read() {
             }
         };
         let got = b
-            .sampled_dx_by_sides(1.0, [1.0; 4], side, own_only)
+            .sampled_dx_by_sides(1.0, [1.0; 4], side, None, own_only)
             .unwrap()
             .unwrap();
         assert!(got.iter().all(|d| (d - 1.0).abs() < 1e-9), "{got:?}");
@@ -2890,7 +2893,7 @@ fn a_sampled_side_with_no_step_of_its_own_is_not_read() {
     let any = |u: f64| Ok::<_, f64>([u; 4]);
     for (t, side) in [(1.0, Approach::Above), (end, Approach::Below)] {
         let got = b
-            .sampled_dx_by_sides(t, [t; 4], side, any)
+            .sampled_dx_by_sides(t, [t; 4], side, None, any)
             .unwrap()
             .unwrap();
         assert!(got.iter().all(|d| (d - 1.0).abs() < 1e-9), "{got:?}");
@@ -2902,7 +2905,10 @@ fn a_sampled_side_with_no_step_of_its_own_is_not_read() {
                 Ok([u; 4])
             }
         };
-        assert!(b.sampled_dx_by_sides(t, [t; 4], side, other_only).is_err());
+        assert!(
+            b.sampled_dx_by_sides(t, [t; 4], side, None, other_only)
+                .is_err()
+        );
     }
 }
 

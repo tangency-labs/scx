@@ -7,16 +7,8 @@
 //! feet's series over a span, row `BL3b`); the Hermite curves along the rails are not
 //! ported (they build the surface, row BL3).
 
+use scx_algo::bernstein::binomial;
 use scx_num::ring::Ring;
-
-/// `C(p, i)`, exact for the degrees here (rounded to the nearest integer).
-fn binom(p: usize, i: usize) -> f64 {
-    let mut c = 1.0_f64;
-    for m in 1..=i {
-        c = c * (p - i + m) as f64 / m as f64;
-    }
-    (c + 0.5).floor()
-}
 
 /// The product of two Bernstein polynomials (degree `p + q`), each term
 /// `C(p, i) C(q, j) / C(p + q, i + j) a_i b_j` added into `r[i + j]`; an empty factor gives
@@ -28,7 +20,7 @@ pub(crate) fn bern_mul<Z: Ring>(a: &[Z], b: &[Z]) -> Vec<Z> {
     let mut r = vec![Z::lift(0.0); p + q + 1];
     for (i, &ai) in a.iter().enumerate() {
         for (j, &bj) in b.iter().enumerate() {
-            let c = binom(p, i) * binom(q, j) / binom(p + q, i + j);
+            let c = binomial(p, i) * binomial(q, j) / binomial(p + q, i + j);
             if let Some(x) = r.get_mut(i + j) {
                 *x = *x + Z::lift(c) * ai * bj;
             }

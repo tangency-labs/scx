@@ -46,7 +46,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::BetweenError;
-use super::section::Ball;
+use super::section::{Ball, Shape};
 use super::wall::{Read, Rim, Seat, Strip, between, enclosed, material, turn};
 use crate::asked_rail::ivl_dot;
 
@@ -118,21 +118,39 @@ fn above([least, _]: [f64; 2], bar: f64) -> bool {
     least > bar
 }
 
-/// An arc of the filling's outline, counter-clockwise about its centre.
+/// A piece of the filling's outline: an arc, counter-clockwise about its centre, or the straight
+/// piece on a flat wall.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Arc {
-    centre: Point2,
-    radius: f64,
-    /// Where it starts about the centre, and how far it turns.
-    span: [f64; 2],
+pub(super) enum Arc {
+    /// An arc of a circle.
+    Round {
+        centre: Point2,
+        radius: f64,
+        /// Where it starts about the centre, and how far it turns.
+        span: [f64; 2],
+    },
+    /// A straight piece from a point along a unit direction.
+    Straight {
+        from: Point2,
+        along: Vec2,
+        length: f64,
+    },
 }
 
 impl Arc {
     fn of_strip(strip: &Strip) -> Self {
-        Self {
-            centre: strip.centre,
-            radius: strip.radius,
-            span: strip.span(),
+        let [start, over] = strip.span();
+        match strip.shape {
+            Shape::Round(radius) => Self::Round {
+                centre: strip.centre,
+                radius,
+                span: [start, over],
+            },
+            Shape::Flat => Self::Straight {
+                from: strip.centre + Vec2::new(0.0, start),
+                along: Vec2::new(0.0, 1.0),
+                length: over,
+            },
         }
     }
 
@@ -143,7 +161,7 @@ impl Arc {
             fmath::atan2(d.y, d.x)
         });
         let there = turn(a, b);
-        Self {
+        Self::Round {
             centre: ball.centre,
             radius: ball.radius,
             span: if there <= PI {
@@ -151,6 +169,14 @@ impl Arc {
             } else {
                 [b, TAU - there]
             },
+        }
+    }
+
+    /// How far it goes: the angle it turns, or its length.
+    const fn over(&self) -> f64 {
+        match self {
+            Self::Round { span, .. } => span[1],
+            Self::Straight { length, .. } => *length,
         }
     }
 
@@ -164,11 +190,22 @@ impl Arc {
         until: Until,
         work: &mut Work<'_>,
     ) -> Result<[f64; 2], BetweenError> {
-        let [start, over] = self.span;
-        let at = |t: Ivl| {
-            let (sin, cos) = Jet2::variable(Ivl::from(start) + t).sin_cos();
-            let [x, y, r] = [self.centre.x, self.centre.y, self.radius].map(Jet2::lift);
-            f([x + r * cos, y + r * sin])
+        let over = self.over();
+        let at = |t: Ivl| match *self {
+            Self::Round {
+                centre,
+                radius,
+                span: [start, _],
+            } => {
+                let (sin, cos) = Jet2::variable(Ivl::from(start) + t).sin_cos();
+                let [x, y, r] = [centre.x, centre.y, radius].map(Jet2::lift);
+                f([x + r * cos, y + r * sin])
+            }
+            Self::Straight { from, along, .. } => {
+                let t = Jet2::variable(t);
+                f([[from.x, along.x], [from.y, along.y]]
+                    .map(|[from, along]| Jet2::lift(from) + Jet2::lift(along) * t))
+            }
         };
         let (mut least, mut some) = (f64::INFINITY, f64::INFINITY);
         // the widest value at one place: no halving tells the least nearer than that
@@ -239,8 +276,17 @@ impl Arc {
 
     /// The point `t` past its start.
     fn at(&self, t: f64) -> Point2 {
-        let angle = self.span[0] + t;
-        self.centre + Vec2::new(fmath::cos(angle), fmath::sin(angle)) * self.radius
+        match self {
+            Self::Round {
+                centre,
+                radius,
+                span,
+            } => {
+                let angle = span[0] + t;
+                *centre + Vec2::new(fmath::cos(angle), fmath::sin(angle)) * *radius
+            }
+            Self::Straight { from, along, .. } => *from + *along * t,
+        }
     }
 }
 
@@ -249,7 +295,7 @@ impl Arc {
 pub(super) struct Ground {
     /// A point of its section, on its edge where the walls touch: heights are compared there.
     pub(super) middle: Point2,
-    /// A box round both walls' circles, so round the section.
+    /// A box round both walls, a flat one between its contacts, so round the section.
     extent: Extent2d,
     /// The four contacts: every piece of the outline bows into the section, which so lies within
     /// their hull.
@@ -265,11 +311,15 @@ impl Ground {
             strips.each_ref().map(Arc::of_strip),
             balls.each_ref().map(Arc::of_ball),
         ];
-        let corners = strips.iter().flat_map(|s| {
-            let r = Vec2::new(s.radius, s.radius);
-            [s.centre - r, s.centre + r]
+        let corners = strips.iter().flat_map(|s| match s.shape {
+            Shape::Round(radius) => {
+                let r = Vec2::new(radius, radius);
+                [s.centre - r, s.centre + r]
+            }
+            Shape::Flat => s.contacts,
         });
-        let [[wall, other], [_, _]] = &outline;
+        let [[wall, _], _] = &outline;
+        let [first, second] = strips;
         let across = behind.centre - front.centre;
         // halfway across the waist, unless that lies in a wall: beside unlike walls that nearly
         // touch the balls come nearest to each other over the lesser one
@@ -279,19 +329,21 @@ impl Ground {
                 behind.centre - to.as_vec() * behind.radius,
             ];
             let at = f + (b - f) * 0.5;
-            let free = [wall, other]
-                .iter()
-                .all(|w| (at - w.centre).length() > w.radius);
+            let free = strips.iter().all(|s| s.before(at) > 0.0);
             (free && front.faces(across) && behind.faces(-across)).then_some(at)
         });
         let middle = waist.unwrap_or_else(|| {
             // out from the middle of the first wall, halfway to what is nearest
-            let at = wall.at(wall.span[1] / 2.0);
+            let at = wall.at(wall.over() / 2.0);
             let free = [front, behind]
                 .map(|ball| (at - ball.centre).length() - ball.radius)
                 .into_iter()
-                .fold((at - other.centre).length() - other.radius, f64::min);
-            at + (at - wall.centre) * (free.max(0.0) / 2.0 / wall.radius)
+                .fold(second.before(at), f64::min);
+            let out = match first.shape {
+                Shape::Round(radius) => (at - first.centre) * (1.0 / radius),
+                Shape::Flat => Vec2::new(first.toward, 0.0),
+            };
+            at + out * (free.max(0.0) / 2.0)
         });
         Some(Self {
             middle,
@@ -520,7 +572,7 @@ enum Form {
 
 /// `v . (to - from)`, enclosed to the last bit: far from the origin the products are large and
 /// nearly cancel.
-fn along(v: Vec3, from: Point3, to: Point3) -> Ivl {
+pub(super) fn along(v: Vec3, from: Point3, to: Point3) -> Ivl {
     let by = |v: f64, from: f64, to: f64| Expansion::of(v).mul(&Expansion::difference(to, from));
     by(v.x, from.x, to.x)
         .add(&by(v.y, from.y, to.y))
@@ -947,6 +999,39 @@ pub(super) fn leaves(
     }
 }
 
+/// How `face`, across a level rim of a flat wall that runs through `on` and faces `out`, leaves
+/// the rim: a plane, or a cylinder along the rim. `None` for any other face, and for one that
+/// goes on along the wall and does not draw in from it.
+pub(super) fn leaves_flat(
+    body: &Brep,
+    face: FaceId,
+    seat: &Seat,
+    (on, out): (Point3, Vec3),
+) -> Option<Leaves> {
+    let (front, _) = material(body, face)?;
+    // the direction out of the material, and whether the material is inside a cylinder
+    let (n, inside) = match body.face(face)?.surface() {
+        Surface::Plane(p) => {
+            let n = Vec3::from(p.frame().z());
+            (if front { -n } else { n }, false)
+        }
+        Surface::Cylinder(c) => {
+            let axis = Vec3::from(c.frame().z());
+            let d = on - c.frame().origin();
+            let away = (d - axis * d.dot(axis)) * (1.0 / c.radius().mm());
+            let inside = super::wall::turned_out(c) != front;
+            (if inside { away } else { -away }, inside)
+        }
+        _ => return None,
+    };
+    let up = n.dot(seat.z);
+    if up.abs() > 1e-9 {
+        Some(Leaves::Faces { up: up > 0.0 })
+    } else {
+        (inside && n.dot(out) > 0.0).then_some(Leaves::In)
+    }
+}
+
 /// The rims `read`'s wall ends on past the height `from` of the filling's `upper` end or its
 /// lower one, at the ground's middle: the nearest, with every one at its height there.
 fn ending(read: &Read, from: f64, upper: bool, zone: f64) -> Vec<&Rim> {
@@ -1045,7 +1130,7 @@ pub(super) fn closing(
         }
         let [_, across] = strip.span();
         let covered: f64 = rims.iter().map(|r| r.within(strip)).sum();
-        if same && (across - covered) * strip.radius <= 4.0 * zone + strip.unrimmed(zone) {
+        if same && strip.length(across - covered) <= 4.0 * zone + strip.unrimmed(zone) {
             Ok(Ending {
                 height: start.height,
                 form: (lid.as_ref()).map_or_else(|| Form::level(start.level), |l| l.form),
@@ -1133,11 +1218,11 @@ mod tests {
     /// read from the first wall and from the second.
     fn orders() -> [(Seat, Ground); 2] {
         let pair = Pair {
-            radii: [15.0, 15.0],
+            shapes: [Shape::Round(15.0); 2],
             apart: 40.0,
         };
         let balls = [false, true].map(|behind| pair.ball(10.0, behind).unwrap());
-        let ground = Ground::new(&strips(pair.radii, 40.0, &balls), &balls).unwrap();
+        let ground = Ground::new(&strips(pair.shapes, 40.0, &balls), &balls).unwrap();
         [(0.0, 1.0), (40.0, -1.0)].map(|(at, way)| {
             let seat = Seat {
                 origin: Point3::new(at, 0.0, 0.0),
@@ -1376,7 +1461,7 @@ mod tests {
             budget: &mut budget,
             stop: &stop,
         };
-        let arc = |span| Arc {
+        let arc = |span| Arc::Round {
             centre: Point2::new(2.0, 1.0),
             radius: 5.0,
             span,
@@ -1393,6 +1478,22 @@ mod tests {
                 assert_eq!(above(told.unwrap(), bar), over);
             }
         }
+        // along a straight piece the same
+        let straight = Arc::Straight {
+            from: Point2::new(3.0, -4.0),
+            along: Vec2::new(0.0, 1.0),
+            length: 6.0,
+        };
+        for (f, want) in [
+            (
+                &(|[_, y]: [Jet2; 2]| -y) as &dyn Fn([Jet2; 2]) -> Jet2,
+                -2.0,
+            ),
+            (&|[_, y]: [Jet2; 2]| (y - Jet2::lift(0.7)).sqr(), 0.0),
+        ] {
+            let [least, some] = straight.least(f, Until::Within(1e-9), &mut work).unwrap();
+            assert!(least <= want && want <= some + 1e-14 && some - least <= 1e-9);
+        }
         let root = |[_, y]: [Jet2; 2]| (Jet2::lift(3.0) - y).sqrt();
         let hole = arc([0.0, 1.0]).least(&root, Until::Within(1e-9), &mut work);
         assert!(hole.unwrap()[0] < f64::MIN);
@@ -1406,7 +1507,7 @@ mod tests {
             budget: &mut budget,
             stop: &stop,
         };
-        let arc = Arc {
+        let arc = Arc::Round {
             centre: Point2::new(0.0, 0.0),
             radius: 15.0,
             span: [-1.0, 2.0],

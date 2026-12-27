@@ -3,9 +3,15 @@
 //! surface, checked here from the surface itself, and each healthy one is shown free of it.
 
 use scx_num::cert::{Basis, Owed};
-use scx_num::vector3d::Point3;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+
+use crate::{Surface, Torus};
 
 use super::{Flaw, NET_TOL, internal_pole_of, line_folds, net_turns_back, nurbs_health};
 
@@ -360,6 +366,126 @@ fn a_cusp_s_two_point_rows_are_its_side_s_pole_and_a_turned_over_span_s_are_not(
                 assert_eq!(flaws.is_empty(), healthy, "{a} {high}: {flaws:?}");
             }
         }
+    }
+}
+
+/// A rational section of width `3 u² ((1-u) a + u)` (#700). The middle control's
+/// longitudinal offsets cancel at u = 1/2. For a = -1 the whole section there is
+/// one point, even though the span also has the two point-sized rows at its end.
+#[test]
+fn a_rational_section_can_pinch_again_beyond_a_flat_end() {
+    let d = 4.0 * f64::EPSILON;
+    let strip = |a: f64, offset: [f64; 2]| {
+        let [dx, dy] = offset;
+        let row = |x: f64, r: f64, sign: f64| {
+            [
+                [x, 0.0, 0.0],
+                [x + sign * dx, r / 2.0 + sign * dy, 0.0],
+                [x, r, 0.0],
+            ]
+        };
+        let rows = [
+            row(0.0, 0.0, 0.0),
+            row(1.0, 0.0, 1.0),
+            row(2.0, a, -1.0),
+            row(3.0, 3.0, 0.0),
+        ];
+        NurbsSurface::new(
+            clamped(3, &[]),
+            clamped(2, &[]),
+            Net::new(4, 3, rows.concat()).unwrap(),
+            Some(Net::new(4, 3, [1.0, 0.5, 1.0].repeat(4)).unwrap()),
+        )
+        .unwrap()
+    };
+    let sound = nurbs_health(&strip(1.0, [d, 0.0]));
+    assert!(sound.is_healthy(), "{sound:?}");
+    let pinched = strip(-1.0, [d, 0.0]);
+    for v in [0.0, 0.5, 1.0] {
+        assert_eq!(
+            pinched.point([0.5, v], [Approach::Above; 2]).unwrap(),
+            [1.5, 0.0, 0.0]
+        );
+    }
+    let flaw = Flaw::DegenerateRow {
+        axis: ParamAxis::U,
+        index: 1,
+    };
+    assert!(nurbs_health(&pinched).flaws.contains(&flaw));
+    // A step across instead of along the edge reverses the section near the side: the
+    // middle ordinate starts as -3 d u, the width as 3 u². Within the rounding of the
+    // stored points it is no step; past it the row keeps its flag, along the edge too.
+    assert!(nurbs_health(&strip(1.0, [0.0, -d])).is_healthy());
+    for offset in [[0.0, -1e-12], [0.0, 1e-12], [1e-12, 0.0]] {
+        assert!(nurbs_health(&strip(1.0, offset)).flaws.contains(&flaw));
+    }
+}
+
+/// Row `PF9975`: a net whose iso lines' outer ends part one way while a span between them is one
+/// point: at u = 1/2 the whole middle span across, `v` in [1/4, 3/4], is (1/8, 1, h), a millimetre from
+/// the pole. A height `h` that has nothing to do with it does not hide the step of `d`.
+#[test]
+fn a_span_between_the_ends_of_a_flat_ended_net_can_pinch() {
+    let strip = |d: f64, h: f64| {
+        let rows = [
+            [0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, -d, 0.0],
+            [0.0, 0.5, 0.5 + 2.0 * d, 1.0],
+        ];
+        surface(clamped(2, &[]), clamped(1, &[0.25, 0.75]), |i, j| {
+            [rows[i][j], i as f64, h]
+        })
+    };
+    let flaw = Flaw::DegenerateRow {
+        axis: ParamAxis::U,
+        index: 1,
+    };
+    for h in [0.0, scx_num::fmath::powi(2.0, 30)] {
+        for d in [
+            scx_num::fmath::powi(2.0, -51),
+            scx_num::fmath::powi(2.0, -21),
+        ] {
+            let s = strip(d, h);
+            let at = |v: f64| s.point([0.5, v], [Approach::Above; 2]).unwrap();
+            assert_eq!(at(0.25), [0.125, 1.0, h]);
+            assert_eq!([at(0.5), at(0.75)], [at(0.25); 2]);
+            let flaws = nurbs_health(&s).flaws;
+            assert!(flaws.contains(&flaw), "d {d:e} h {h:e}: {flaws:?}");
+        }
+    }
+}
+
+/// Row `PF9975` (t2 1329O): every weight 1.5, the inner point row's points `1.5 + 2 eps` and
+/// `1.5 + 3 eps` up, whose stored numerators are one. The last row stands still over the middle span
+/// across, so there every iso line is a point: a finding. Where that row goes on over the span the net
+/// is sound.
+#[test]
+fn a_point_row_of_one_numerator_hides_no_still_span() {
+    let (a, b) = (1.5 + 2.0 * f64::EPSILON, 1.5 + 3.0 * f64::EPSILON);
+    assert!(a < b && (a * 1.5).to_bits() == (b * 1.5).to_bits());
+    let flaw = Flaw::DegenerateRow {
+        axis: ParamAxis::U,
+        index: 1,
+    };
+    for (third, pinched) in [(0.5, true), (0.75, false)] {
+        let rows = [
+            [[0.0, 0.0]; 4],
+            [[0.0, a], [0.0, b], [0.0, a], [0.0, a]],
+            [[0.0, 3.0], [0.5, 3.0], [third, 3.0], [1.0, 3.0]],
+        ];
+        let points = rows.iter().flatten().map(|&[x, y]| [x, y, 0.0]).collect();
+        let s = NurbsSurface::new(
+            clamped(2, &[]),
+            clamped(1, &[0.25, 0.75]),
+            Net::new(3, 4, points).unwrap(),
+            Some(Net::new(3, 4, vec![1.5; 12]).unwrap()),
+        )
+        .unwrap();
+        let at = |v: f64| s.point([0.5, v], [Approach::Above; 2]).unwrap();
+        assert_eq!(at(0.25) == at(0.75), pinched);
+        let flaws = nurbs_health(&s).flaws;
+        let want: &[Flaw] = if pinched { &[flaw] } else { &[] };
+        assert_eq!(flaws, want, "third {third}");
     }
 }
 
@@ -1512,4 +1638,468 @@ fn two_rows_beside_a_higher_order_pole_that_run_one_way_are_no_pinch() {
         index: 1,
     };
     assert_eq!(of(-0.5).flaws, vec![row]);
+}
+
+/// The image of `turn` turns of a horn torus's tube from its top to its pole, or from its pole
+/// to its bottom: the round of radius `r` about a sharp upright.
+fn round_about_an_upright(at: Frame, r: f64, turn: [f64; 2], low: bool) -> NurbsSurface<3> {
+    let torus = Torus::horn(at, Length::from_mm(r), Sense::Forward).unwrap();
+    // the ends a hair past the quarter, as a face's box has them
+    let v = if low { [0.5, 0.75] } else { [0.25, 0.5] };
+    let over = Extent2d::from_intervals(
+        Extent1d::new(turn[0], turn[1]).unwrap(),
+        Extent1d::new(v[0] - 9e-16, v[1] + 9e-16).unwrap(),
+    );
+    let torus = Surface::Torus(torus);
+    torus.to_nurbs_about(&over, &over, 1e-6).unwrap()
+}
+
+/// Row `PF9678`: a quarter of a horn torus has its middle row on the axis, one point to a rounding.
+/// `S` is `r (1 - sin a)` off the axis at `a` past the top, 0 at the pole only: no pinch, however its
+/// turn lies on the arcs. The proof ends where the size times the way from the origin passes some
+/// 500 mm2, for there the coordinates' rounding reaches past the zone; the flag stays beyond.
+#[test]
+fn a_round_about_a_sharp_upright_is_no_pinched_row() {
+    let turns = [
+        [0.375, 0.625],
+        [0.0, 0.25],
+        [0.3, 0.62],
+        [0.1, 0.17],
+        [0.05, 0.5],
+        // whole turns, whose ends are one point to a rounding only
+        [0.0, 1.0],
+        [0.13, 1.13],
+    ];
+    let tilts = [Vec3::Z, Vec3::new(0.2, -0.3, 0.9)];
+    let mut wrong = Vec::new();
+    for r in [0.1, 1.5, 2.0, 20.0] {
+        for place in [0.0, 6.0, if r < 10.0 { 200.0 } else { 10.0 }] {
+            for tilt in tilts {
+                let at = Point3::new(place, -place, 18.0);
+                let frame = Frame::new(at, tilt, Vec3::X).unwrap();
+                for turn in turns {
+                    // the uneven whole turn's bounds end sooner
+                    if turn[1] > 1.0 && place > 6.0 {
+                        continue;
+                    }
+                    for low in [false, true] {
+                        let s = round_about_an_upright(frame, r, turn, low);
+                        let h = nurbs_health(&s);
+                        if !h.is_healthy() {
+                            wrong.push(format!(
+                                "{r} {place} {tilt:?} {turn:?} {low}: {:?}",
+                                h.flaws
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
+/// A narrow slice of the same round, `g = 0.0126` across at its top, its middle row's last point `d`
+/// back against the way the round runs: the iso lines' ends part by `t^2 g - 2 t (1 - t) d`, so
+/// one is a point at `t = 2 d / (g + 2 d)`, some `2 r t` from the pole. That is past the zone here,
+/// a pinch, and the row keeps its flag.
+#[test]
+fn a_round_about_an_upright_whose_middle_row_turns_over_is_a_pinch() {
+    let r = 2.0;
+    let s = round_about_an_upright(Frame::WORLD, r, [0.0, 0.001], false);
+    let (rows, cols) = (s.points().nrows(), s.points().ncols());
+    let net = |d: f64| {
+        let mut p = s.points().points().to_vec();
+        p[(rows - 1) * cols + 1][1] -= d;
+        let points = Net::new(rows, cols, p).unwrap();
+        let knots = |a| s.knot_vector(a).clone();
+        let weights = s.weights().cloned();
+        NurbsSurface::new(knots(ParamAxis::U), knots(ParamAxis::V), points, weights).unwrap()
+    };
+    assert!(nurbs_health(&net(0.0)).is_healthy());
+    let g = r * scx_num::fmath::sin(std::f64::consts::TAU * 0.001);
+    for d in [9e-7, 1e-7] {
+        let s = net(d);
+        let t = 2.0 * d / (g + 2.0 * d);
+        assert!(2.0 * r * t > 5e-5, "{d}: {t}");
+        // the way across at `t` of the tube, measured from the pole
+        let across = |t: f64| {
+            let at = |u: f64| s.point([u, 0.5 - 0.25 * t], [Approach::Above; 2]).unwrap();
+            at(0.001)[1] - at(0.0)[1]
+        };
+        assert!(across(0.5 * t) < 0.0 && across(2.0 * t) > 0.0, "{d}");
+        let row = Flaw::DegenerateRow {
+            axis: ParamAxis::V,
+            index: 1,
+        };
+        assert_eq!(nurbs_health(&s).flaws, vec![row], "{d}");
+    }
+}
+
+/// A horn torus's tube on both sides of its pole, a quarter turn either way: the
+/// iso line at the knot between is that point, inside the surface. A pinch at a knot, and flagged.
+#[test]
+fn a_horn_torus_through_its_pole_is_a_pinch_at_the_knot() {
+    for place in [0.0, 6.0, 400.0] {
+        let frame = Frame::new(Point3::new(place, -place, 18.0), Vec3::Z, Vec3::X).unwrap();
+        let torus = Torus::horn(frame, Length::from_mm(2.0), Sense::Forward).unwrap();
+        let over = Extent2d::from_intervals(
+            Extent1d::new(0.0, 0.25).unwrap(),
+            Extent1d::new(0.25, 0.75).unwrap(),
+        );
+        let s = Surface::Torus(torus).to_nurbs(&over).unwrap();
+        let pole = Flaw::InternalPole {
+            axis: ParamAxis::V,
+            knot: 0.5,
+        };
+        assert_eq!(nurbs_health(&s).flaws, vec![pole], "{place}");
+    }
+}
+
+/// Batch 1318R (t2): two rows that are one point each and a third whose ends weigh `L` and `H / 2`
+/// where the others' weigh `L` and `H`. At `u = 1/2` the first end is `(4, 4) / 4` and the last
+/// `(3.5, 3.5) / 3.5`: that iso line is the point `(1, 1)`, `sqrt 2` from the side's, a pinch whatever
+/// the weights' size. Far apart, the ratios of their ratios overflow or are no numbers.
+#[test]
+fn a_pinch_is_flagged_whatever_the_size_of_its_weights() {
+    let two = |e: i32| scx_num::fmath::powi(2.0, e);
+    let points = [
+        [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+        [[2.0, 4.0, 0.0], [3.0, 7.0, 0.0]],
+    ];
+    for (l, h) in [
+        (0, 0),
+        (-450, 450),
+        (-515, 515),
+        (515, -515),
+        (515, -565),
+        (-1000, 900),
+        (900, -1000),
+    ] {
+        let weights = [[two(l), two(h)], [two(l), two(h)], [two(l), 0.5 * two(h)]];
+        for (axis, high) in [
+            (ParamAxis::U, false),
+            (ParamAxis::U, true),
+            (ParamAxis::V, false),
+            (ParamAxis::V, true),
+        ] {
+            let k = |k: usize| if high { 2 - k } else { k };
+            let (rows, cols) = match axis {
+                ParamAxis::U => (3, 2),
+                ParamAxis::V => (2, 3),
+            };
+            let of = |i: usize, j: usize| match axis {
+                ParamAxis::U => (k(i), j),
+                ParamAxis::V => (k(j), i),
+            };
+            let all = || (0..rows).flat_map(|i| (0..cols).map(move |j| (i, j)));
+            let p = all().map(|(i, j)| of(i, j)).map(|(k, e)| points[k][e]);
+            let w = all().map(|(i, j)| of(i, j)).map(|(k, e)| weights[k][e]);
+            let s = NurbsSurface::new(
+                clamped(rows - 1, &[]),
+                clamped(cols - 1, &[]),
+                Net::new(rows, cols, p.collect()).unwrap(),
+                Some(Net::new(rows, cols, w.collect()).unwrap()),
+            )
+            .unwrap();
+            let row = Flaw::DegenerateRow { axis, index: 1 };
+            let flaws = nurbs_health(&s).flaws;
+            assert!(flaws.contains(&row), "{l} {h} {axis:?} {high}: {flaws:?}");
+        }
+    }
+}
+
+/// The surface whose rows from the side on are `rows`, along `axis`, the side at its low or its high
+/// end.
+fn from_side(rows: &[[[f64; 3]; 2]; 3], axis: ParamAxis, high: bool) -> NurbsSurface<3> {
+    let k = |k: usize| if high { 2 - k } else { k };
+    match axis {
+        ParamAxis::U => surface(clamped(2, &[]), clamped(1, &[]), |i, j| rows[k(i)][j]),
+        ParamAxis::V => surface(clamped(1, &[]), clamped(2, &[]), |i, j| rows[k(j)][i]),
+    }
+}
+
+/// Batch 1320B (t2): the middle row's points `d` apart beside one point, `H` off in `z`.
+/// The last row `(2, 0), (2, 1)`: the iso line at `u = 2 d / (1 + 2 d)` is the point `(2 u, 0, H)`. The
+/// last row `(2, 2), (3, 3)`: `x = 2 u + v u^2`, `y = 2 u^2 + v (u^2 - 2 d u (1 - u))`, whose Jacobian at
+/// `v = 1/2` is above 0 at `u = 1/4` and below at `3/4`, a fold far from the pole. Neither a height, a
+/// move in `y` nor one far point makes the middle row one point or the surface sound.
+#[test]
+fn a_pinch_or_a_fold_beside_a_pole_is_flagged_wherever_it_stands() {
+    let d22 = scx_num::fmath::powi(2.0, -22);
+    let d40 = scx_num::fmath::powi(2.0, -40);
+    let cases = [
+        ("near", d22, [[2.0, 0.0], [2.0, 1.0]]),
+        ("far last", d22, [[2.0, 0.0], [2.0, 65536.0]]),
+        ("fold", d22, [[2.0, 2.0], [3.0, 3.0]]),
+        ("fold", d40, [[2.0, 2.0], [3.0, 3.0]]),
+    ];
+    for (name, d, last) in cases {
+        for h in [0.0, 16384.0, 65536.0, 1e6] {
+            for (axis, high) in [
+                (ParamAxis::U, false),
+                (ParamAxis::U, true),
+                (ParamAxis::V, false),
+                (ParamAxis::V, true),
+            ] {
+                let row = |p: [[f64; 2]; 2]| p.map(|[x, y]| [x, y, h]);
+                let rows = [
+                    row([[0.0, 0.0], [0.0, 0.0]]),
+                    row([[1.0, 0.0], [1.0, -d]]),
+                    row(last),
+                ];
+                let flaws = nurbs_health(&from_side(&rows, axis, high)).flaws;
+                let flagged = flaws.contains(&Flaw::DegenerateRow { axis, index: 1 });
+                assert!(flagged, "{name} {d} {h} {axis:?} {high}: {flaws:?}");
+            }
+        }
+    }
+}
+
+/// The round about an upright with one of its points moved, a row on the axis or the top row: each
+/// move makes a pinch or a fold, shown where it is, or takes a row of the axis apart by far more
+/// than a rounding. All keep the flag, near the origin and far from it.
+#[test]
+fn a_round_about_an_upright_is_flagged_once_it_folds() {
+    let r = 2.0;
+    let row = Flaw::DegenerateRow {
+        axis: ParamAxis::V,
+        index: 1,
+    };
+    for place in [0.0, 100.0, 65536.0] {
+        let at = Point3::new(place, -place, place);
+        let frame = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+        let s = round_about_an_upright(frame, r, [0.0, 0.25], false);
+        let (rows, cols) = (s.points().nrows(), s.points().ncols());
+        assert_eq!((rows, cols), (3, 3));
+        // the rows on the axis a rounding apart always, so no equal bits make them the pole
+        let near = |x: f64| x + (x.abs() + r) * 2.3e-16;
+        let net = |edit: &dyn Fn(&mut Vec<[f64; 3]>)| {
+            let mut p = s.points().points().to_vec();
+            for k in [1, 2] {
+                p[2 * cols + k] = p[k].map(near);
+            }
+            edit(&mut p);
+            let points = Net::new(rows, cols, p).unwrap();
+            let knots = |a| s.knot_vector(a).clone();
+            let weights = s.weights().cloned();
+            NurbsSurface::new(knots(ParamAxis::U), knots(ParamAxis::V), points, weights).unwrap()
+        };
+        let sound = nurbs_health(&net(&|_| ())).is_healthy();
+        assert_eq!(sound, place < 1e4, "{place}");
+        // column 0 is the top's circle, 1 the axis's row, 2 the pole's
+        let normal = |s: &NurbsSurface<3>, u: f64, t: f64| {
+            let p = |u: f64, t: f64| {
+                let p = s.point([u, 0.5 - 0.25 * t], [Approach::Above; 2]).unwrap();
+                Vec3::new(p[0], p[1], p[2])
+            };
+            let h = 1e-4;
+            (p(u + h, t) - p(u - h, t)).cross(p(u, t + h) - p(u, t - h))
+        };
+        // the top's last point carried back past its first: the section turns the other way there
+        let back = net(&|p| p[2 * cols] = [place + 1.9 * r, -place - 1.5 * r, p[0][2]]);
+        let (a, b) = (normal(&back, 0.02, 0.7), normal(&back, 0.23, 0.7));
+        assert!(a.dot(b) < 0.0, "{place}");
+        // one point of a row on the axis off it
+        let one = net(&|p| p[cols + 1][0] += 1e-7 * r);
+        let pole = net(&|p| p[cols + 2][1] += 1e-7 * r);
+        for (name, s) in [("back", back), ("axis", one), ("pole", pole)] {
+            let flaws = nurbs_health(&s).flaws;
+            assert!(flaws.contains(&row), "{name} {place}: {flaws:?}");
+        }
+    }
+}
+
+/// The same round over whole quarters of a turn, a unit large: four of them are one turn and sound, five
+/// lie on themselves for a quarter.
+#[test]
+fn a_round_about_an_upright_of_more_than_a_turn_is_flagged() {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let ring = [
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [1.0, -1.0],
+    ];
+    for (quarters, sound) in [(1, true), (4, true), (5, false)] {
+        let cols = 2 * quarters + 1;
+        let weigh = |k: usize| if k % 2 == 1 { h } else { 1.0 };
+        let (mut p, mut w) = (Vec::new(), Vec::new());
+        for i in 0..3 {
+            for j in 0..cols {
+                let [x, y] = ring[j % 8];
+                // a rounding apart, so no equal bits make the rows the pole
+                let e = if j % 2 == 1 { 1e-16 } else { 0.0 };
+                p.push(match i {
+                    0 => [e, 0.0, 0.0],
+                    1 => [e, 0.0, 1.0],
+                    _ => [x, y, 1.0],
+                });
+                w.push(weigh(i) * weigh(j));
+            }
+        }
+        let inner: Vec<f64> = (1..quarters)
+            .flat_map(|k| [k as f64 / quarters as f64; 2])
+            .collect();
+        let s = NurbsSurface::new(
+            clamped(2, &[]),
+            clamped(2, &inner),
+            Net::new(3, cols, p).unwrap(),
+            Some(Net::new(3, cols, w).unwrap()),
+        )
+        .unwrap();
+        let row = Flaw::DegenerateRow {
+            axis: ParamAxis::U,
+            index: 1,
+        };
+        let flaws = nurbs_health(&s).flaws;
+        assert_eq!(!flaws.contains(&row), sound, "{quarters}: {flaws:?}");
+    }
+}
+
+/// A surface turned about the line `x = y = h` from its pole `(h, h, h)`: the points of `section` a unit
+/// above the second row, clamped spans of degree `q` across. The second row's points are a
+/// rounding apart in height, so no equal bits make the rows the pole.
+fn turned_through(section: &[[f64; 2]], q: usize) -> NurbsSurface<3> {
+    raised_through(section, q, |j| j % 2)
+}
+
+/// [`turned_through`], the second row's point `j` raised by `up(j)` roundings.
+fn raised_through(section: &[[f64; 2]], q: usize, up: impl Fn(usize) -> usize) -> NurbsSurface<3> {
+    let h = 0.75;
+    let spans = (section.len() - 1) / q;
+    let inner: Vec<f64> = (1..spans)
+        .flat_map(|k| vec![k as f64 / spans as f64; q])
+        .collect();
+    surface(clamped(2, &[]), clamped(q, &inner), |i, j| match i {
+        0 => [h; 3],
+        1 => [h, h, 1.75 + up(j) as f64 * f64::EPSILON],
+        _ => [h + section[j][0], h + section[j][1], 2.75],
+    })
+}
+
+fn quarter_turns([x, y]: [f64; 2], k: usize) -> [f64; 2] {
+    [[x, y], [-y, x], [-x, -y], [y, -x]][k % 4]
+}
+
+/// Whether the flags of [`turned_through`] name its second row.
+fn row_flagged(s: &NurbsSurface<3>) -> bool {
+    nurbs_health(s).flaws.contains(&Flaw::DegenerateRow {
+        axis: ParamAxis::U,
+        index: 1,
+    })
+}
+
+/// Batch 1322B (t2): a section of five quarters, of degree 6, each quarter's middle net point on the
+/// axis but the second's. The angles from net point to net point add up to four quarters,
+/// for a point on the axis has none; the fifth quarter lies on the first. Beside it the same
+/// quarters with no point on the axis: one to four are sound, five are not.
+#[test]
+fn a_section_that_repeats_a_quarter_through_net_points_on_the_axis_is_flagged() {
+    let quarter = |middle: [f64; 2]| {
+        [
+            [1.0, 0.0],
+            [1.0, 0.25],
+            [1.0, 0.5],
+            middle,
+            [0.5, 1.0],
+            [0.25, 1.0],
+        ]
+    };
+    let (on, off) = ([0.0, 0.0], [0.75, 0.75]);
+    for start in 0..4 {
+        let of = |quarters: usize, middle: &dyn Fn(usize) -> [f64; 2]| {
+            let points: Vec<_> = (0..=6 * quarters)
+                .map(|j| quarter_turns(quarter(middle(j / 6))[j % 6], j / 6 + start))
+                .collect();
+            turned_through(&points, 6)
+        };
+        let s = of(5, &|k| if k == 1 { off } else { on });
+        let at = |v: f64| s.point([0.75, v], [Approach::Above; 2]).unwrap();
+        let ([a, b, c], [d, e, f]) = (at(0.1), at(0.9));
+        assert!((a - d).abs().max((b - e).abs()).max((c - f).abs()) < 1e-14);
+        assert!(row_flagged(&s), "{start}");
+        for quarters in 1..=5 {
+            let s = of(quarters, &|_| off);
+            assert_eq!(row_flagged(&s), quarters == 5, "{start} {quarters}");
+        }
+    }
+}
+
+/// Batch 1340N (t2): the same quarters with no point on the axis, the second row a rounding apart
+/// inside the spans alone, their ends equal as stored, and at the ends too. Each span parts its
+/// ends (PF9975), but the fifth quarter lies on the first: one to four are clean, five are not.
+/// Five clear where the row's points are equal as stored, as on main before: row `PF9888`.
+#[test]
+fn five_quarters_are_flagged_wherever_the_rounding_stands() {
+    let quarter = [
+        [1.0, 0.0],
+        [1.0, 0.25],
+        [1.0, 0.5],
+        [0.75, 0.75],
+        [0.5, 1.0],
+        [0.25, 1.0],
+    ];
+    for quarters in 1..=5 {
+        let points: Vec<_> = (0..=6 * quarters)
+            .map(|j| quarter_turns(quarter[j % 6], j / 6))
+            .collect();
+        let inside = raised_through(&points, 6, |j| j % 2);
+        let at_ends = raised_through(&points, 6, |j| j.div_ceil(6) % 2);
+        for (how, s) in [("inside", inside), ("at the ends", at_ends)] {
+            assert_eq!(row_flagged(&s), quarters == 5, "{how} {quarters}");
+        }
+        assert!(
+            !row_flagged(&raised_through(&points, 6, |_| 0)),
+            "{quarters}"
+        );
+    }
+}
+
+/// Two exact point rows and two rows left, eight quarters round: every line across ends where it
+/// began, so no rule before span-by-span proofs let it by, and it stays flagged.
+#[test]
+fn a_section_twice_round_is_flagged_beside_exact_point_rows() {
+    let points: Vec<_> = (0..=16)
+        .map(|j| quarter_turns([[1.0, 0.0], [1.0, 1.0]][j % 2], j / 2))
+        .collect();
+    let inner: Vec<f64> = (1..8).flat_map(|k| [f64::from(k) / 8.0; 2]).collect();
+    let s = surface(clamped(3, &[]), clamped(2, &inner), |i, j| {
+        let g = [0.0, 0.0, 1.0, 2.0][i];
+        [g * points[j][0], g * points[j][1], i as f64]
+    });
+    assert!(row_flagged(&s));
+}
+
+/// A section of straight pieces from corner to corner of a regular polygon: a whole turn closes on its
+/// first corner and no sooner. One piece more, or the last corner `1e-9` past the first, lies on
+/// the first piece; `1e-9` short of it does not.
+#[test]
+fn a_section_is_sound_up_to_the_turn_that_closes_it() {
+    for sides in [3, 4, 5, 8, 12] {
+        for start in [0.0, 0.1, 0.37] {
+            let corner = |k: usize| {
+                let turn = start + (k % sides) as f64 / sides as f64;
+                let (y, x) = scx_num::fmath::sin_cos(std::f64::consts::TAU * turn);
+                [x, y]
+            };
+            let ring = |pieces: usize| (0..=pieces).map(corner).collect::<Vec<_>>();
+            for pieces in 1..=2 * sides {
+                let flagged = row_flagged(&turned_through(&ring(pieces), 1));
+                assert_eq!(flagged, pieces > sides, "{sides} {start} {pieces}");
+            }
+            for (past, sound) in [(1e-9, false), (-1e-9, true)] {
+                let mut points = ring(sides);
+                let [x, y] = points[0];
+                points[sides] = [x - past * y, y + past * x];
+                let flagged = row_flagged(&turned_through(&points, 1));
+                assert_eq!(!flagged, sound, "{sides} {start} {past}");
+            }
+        }
+    }
 }

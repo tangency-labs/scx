@@ -1196,6 +1196,15 @@ fn without_corners(
         done.report = done.report.plus_work(prior);
         done
     };
+    if let Request::Supports(with) = request
+        && with.iter().any(|(_, s)| matches!(s, Surface::Cylinder(_)))
+    {
+        // perf: every edit that gives a wall another cylinder reads the bar's faces here.
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(remaining, |cx| end::resize(body, with, cx))? {
+            return Ok(include(own(made), prior));
+        }
+    }
     // Choose from the input surfaces. Never retry a refused construction.
     let shift = match request {
         Request::Supports(with) => translated_walls(body, with),

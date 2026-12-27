@@ -1005,14 +1005,7 @@ fn lies_on((p, q): (Point3, Point3), segments: &[(Point3, Point3)], tol: f64) ->
 
 /// The distance from `p` to the segment `a`-`b`.
 fn to_segment(p: Point3, a: Point3, b: Point3) -> f64 {
-    let ab = b - a;
-    let len2 = ab.dot(ab);
-    let t = if len2 > 0.0 {
-        ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    p.distance(a + ab * t)
+    p.distance(scx_num::line::nearest_on_segment(p, a, b).0)
 }
 
 /// The pin's `closes_corner`: refuses `out` (with `changes` over `sheet`) unless it closes the

@@ -875,7 +875,7 @@ impl Candidate {
             return false;
         }
         let vertex = |side: Side, v| walls_at(ops.of(side), v);
-        let edge = |side: Side, e| walls_of(ops.of(side), e);
+        let edge = |side: Side, e| ops.of(side).edge_faces(e);
         match self {
             Self::Vv(v, w) => clear.part(Side::A, &vertex(Side::A, v), &vertex(Side::B, w)),
             Self::Ve(s, v, e) => clear.part(s, &vertex(s, v), &edge(s.other(), e)),
@@ -3259,12 +3259,6 @@ pub(crate) fn walls_at(body: &Brep, v: VertexId) -> Vec<FaceId> {
     faces.sort_unstable();
     faces.dedup();
     faces
-}
-
-/// The faces at edge `e` of `body`.
-pub(crate) fn walls_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
-    let fins = body.edge(e).into_iter().flat_map(Edge::fins);
-    fins.map(|fin| fin.face).collect()
 }
 
 /// PF2882: whether the vertex `v` of `side`, a pole of the sphere its faces lie on, is apart

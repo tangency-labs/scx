@@ -11,9 +11,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_p21::product::{BodyKind, Definition, ItemKind, ProductStructure};
+use scx_p21::product::{Definition, ItemKind, ProductStructure};
 use scx_p21::{Exchange, Param};
 
+use crate::complete::is_new;
 use crate::products::{ProductTree, Related};
 
 /// What the `NAME_ATTRIBUTE` of an alternative says.
@@ -100,8 +101,8 @@ pub(crate) fn kept_apart(
     for (rep, r) in ps.representations.iter().enumerate() {
         for item in &r.items {
             match item.kind {
-                // A face-based model was not read once: it changes no shape's place.
-                ItemKind::Body(BodyKind::FaceBasedSurfaceModel) => {}
+                // One of a kind that was not read once changes no shape's place.
+                ItemKind::Body(kind) if is_new(kind) => {}
                 ItemKind::Body(_) => todo.push(rep),
                 ItemKind::Mapped { map, .. } => {
                     let of = ps.maps.get(map).map(|m| m.representation);

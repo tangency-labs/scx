@@ -332,6 +332,41 @@ fn a_tee_turned_and_tilted_is_one_body_in_every_order() {
     joins_in_every_order(&TEE, &Place::tilted(), "tilted tee");
 }
 
+/// `Brep::edge_faces` and `Brep::edge_face_pair` away from two fins: three or four sheets meet
+/// at one edge, whose faces are each sheet's once and no pair, every other edge has its own
+/// sheet's face alone, and a wire edge has none.
+#[test]
+fn an_edge_of_one_three_or_four_faces_gives_them_all_and_no_pair() {
+    for fins in [&TEE[..], &ANGLED[..], &CROSS[..]] {
+        let sheets: Vec<Brep> = fins.iter().map(|f| f.plane(&Place::FLAT)).collect();
+        for order in orders(fins.len()) {
+            let b = sewn(&sheets, &order);
+            let mut shared = 0;
+            for e in b.edges() {
+                let faces = b.edge_faces(e.id());
+                assert!(e.fins().map(|f| f.face).eq(faces.iter().copied()));
+                assert_eq!(b.edge_face_pair(e.id()), None);
+                let mut once = faces.clone();
+                once.sort_unstable();
+                once.dedup();
+                assert_eq!(once.len(), faces.len(), "{order:?}");
+                if faces.len() == fins.len() {
+                    shared += 1;
+                } else {
+                    assert_eq!(faces.len(), 1, "{order:?}");
+                }
+            }
+            assert_eq!(shared, 1, "{order:?}");
+        }
+    }
+    let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+    let over = Extent1d::new(0.0, 5.0).unwrap();
+    let wire = made::wire(&line, over, &Document::default()).unwrap();
+    let e = wire.edges().next().unwrap().id();
+    assert!(wire.edge_faces(e).is_empty());
+    assert_eq!(wire.edge_face_pair(e), None);
+}
+
 /// No two of the sheets lie in one plane: there is no flat pair to prefer.
 #[test]
 fn three_sheets_at_angles_are_one_body_in_every_order() {

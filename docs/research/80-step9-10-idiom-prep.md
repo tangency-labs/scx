@@ -18727,3 +18727,24 @@ The chamfers' truth is the case's own closed form at each size `s`, `18000 - 946
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 251 pin bodies changed, 192 of their rows annotated, 39 of them from ported to partial. 423 rows are added, unmapped, 2 re-keyed and 4 marked stale.
 
 **Tests.** 237 `#[test]` functions under `solidcore/` (184 added, 52 changed, 1 removed) and 1043 in SolidCraft outside it (620 added, 417 changed, 6 removed), 934 of them app only.
+
+## repin-c35 as built (pin e1f9a0303d, 12-27)
+
+The pin moves from SolidCraft d3f0f86edc to e1f9a0303d, whose `solidcore/` is the public mirror at fbdd3cd03a (tree e4498f5eb1). 14 first-parent PRs touch `solidcore/` in the range. Four of them take earlier ones out again, back to 0.73.0's behaviour: #41548 (#40985), #41565 (#39042), #41610 (#37865) and #41701 (#34151 and #40230). For those there is nothing to port, and the rows of c33 and c34 that named the five are corrected.
+
+**Rows.** PF10162 a round beside a boss that covers part of a hole (#41490); PF10163 a crown on a loop with an inward corner (#38444); PF10165 helpers only the application calls (#40844, #40472; C); PF10166 tests: the shapes of #41506, #35005, #33226 and #39651, and 16 kernel tests of SolidCraft PRs without solidcore code (T). #41487 restarts surface caches; we know of no such cache here, and did not search for one.
+
+**Re-record.** All 45 suites at the new pin. No answer goes from refused to built or back. 57 move in their numbers, 56 of them by less than 1e-9 of themselves. The last is an area, by 7.7e-9 of itself (`pt-bc34f856ef9e0682`). No case enters or leaves, and no case file changes. The four answers that c34 saw go from refused to built stay as they were.
+
+**Shapes of the PRs, run on scx from plain values, in Sample.** They ran on the mains before this move, and the new pin was not run on them.
+
+- Right: #41506, a wavy plate joined to a box and cut by it (18 of 18; with the short wave at a tenth of its height 2.6e-6 mm³ of the crest goes, and scx warns that it went); #38831, a hair-thin slab (54 of 54); #33226, a profile that touches the centre of a rounded path (8 of 8 and the bend alone); #35005, a trimmed disc sheet thickened (9 of 9); #39651, a turned ball from a STEP file with its axis up to 1e-5 mm off (30 of 30).
+- Refused: #41490, 6 of 6 (`blend_too_large`), PF10162.
+- Wrong without a word: #38444. The loop (0, 0), (40, 0), (16, 17), (0, 40) at crown 0.2 comes out rippled: it gains 770.3 mm² of area where a smooth dome gains 547 at most, and its height along one line from the peak goes 13.2, 10.4, 11.0, 8.2 and later 0.3, 1.2, 0.4. PF10163. At crown 0.05 it falls steadily, as does the loop (0, 0), (47, -14), (8, 5), (-9, 33).
+- The four PRs that take others out: both ball cuts and 14 ring rounds of #41548, four leaning cones of #41565 cut across, and 20 of 20 rod rims of #41701 are right. The shelled round part of #41701 is right at wall 1 and refused at wall 4 (`offset_local`). For #41610 the two kernels gave one part, with the pin at e5dbdcde30.
+
+Not run: the ribbed lid and the edge between two rounds of #41701, 18 more cases of #41548, the slotted blocks of #41487, the extruded cone section of #41565.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 55 pin bodies changed, 42 of their rows annotated, 4 of them from ported to partial. 25 rows are added, unmapped, 4 re-keyed and 26 marked stale, most of them functions that c34 added.
+
+**Tests.** 56 `#[test]` functions under `solidcore/` (15 added, 24 changed, 17 removed) and 212 in SolidCraft outside it (157 added, 47 changed, 8 removed), 57 of them on the 14 PRs.

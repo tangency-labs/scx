@@ -50,7 +50,6 @@ use scx_surface::Surface;
 use crate::error::{OffsetDefect, OffsetError};
 use crate::join::Offset;
 use crate::regions::{outward, transplant};
-use crate::round::fins;
 use crate::shell::{Outer, Shelled, solid_boolean as boolean};
 
 /// The angle below which two faces are tangent (no convexity).
@@ -1012,7 +1011,7 @@ fn read(
         if matches!(edge.shape(), EdgeShape::Collapsed) && on_sphere(body, edge.fins()) {
             continue;
         }
-        let Some([fa, fb]) = fins(body, e) else {
+        let Some([fa, fb]) = body.edge_face_pair(e) else {
             return Ok(None);
         };
         let (Some(&a), Some(&b)) = (of_face.get(&fa), of_face.get(&fb)) else {

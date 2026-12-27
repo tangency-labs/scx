@@ -52,7 +52,7 @@ const OTHERS: [Gap; 2] = [
 ];
 
 /// The nodes and weights of Gauss's rule of five points on `[0, 1]`, over eight equal parts.
-fn nodes() -> Vec<[f64; 2]> {
+pub fn nodes() -> Vec<[f64; 2]> {
     let (a, b) = (
         (5.0 - 2.0 * (10.0_f64 / 7.0).sqrt()).sqrt() / 3.0,
         (5.0 + 2.0 * (10.0_f64 / 7.0).sqrt()).sqrt() / 3.0,
@@ -107,7 +107,7 @@ pub fn area(g: Gap) -> f64 {
 
 /// A post of radius `r` over `z` about the vertical line through `(x, 0)`, its seam turned
 /// `seam` past the x axis.
-fn post(x: f64, r: f64, [lo, hi]: [f64; 2], seam: f64) -> Brep {
+pub fn post(x: f64, r: f64, [lo, hi]: [f64; 2], seam: f64) -> Brep {
     let way = Vec3::new(fmath::cos(seam), fmath::sin(seam), 0.0);
     let f = frame(p3(x, 0.0, lo), Vec3::new(0.0, 0.0, 1.0), way);
     with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(hi - lo), cx))
@@ -121,7 +121,7 @@ pub fn posts(([a, b], d, _): Gap, z: [f64; 2]) -> [Brep; 2] {
 }
 
 /// A plate with its top at z = 0.
-fn plate() -> Brep {
+pub fn plate() -> Brep {
     block([-60.0, -60.0, -10.0], [100.0, 60.0, 0.0])
 }
 
@@ -167,12 +167,12 @@ pub fn ball(at: [f64; 3], r: f64, pole: [f64; 3]) -> Brep {
     with_cx(|cx| scx_make::sphere(&f, mm(r), cx)).unwrap().body
 }
 
-fn common(a: &Brep, b: &Brep) -> Brep {
+pub fn common(a: &Brep, b: &Brep) -> Brep {
     op(a, b, BooleanOp::Intersect)
 }
 
 /// The cylinder faces of radius `r` whose axis runs through `p`.
-fn walls(b: &Brep, p: Point3, r: f64) -> Vec<FaceId> {
+pub fn walls(b: &Brep, p: Point3, r: f64) -> Vec<FaceId> {
     b.faces()
         .filter(|f| {
             let Surface::Cylinder(c) = f.surface() else {
@@ -212,7 +212,7 @@ fn run_in(b: &Brep, asks: &[BetweenAsk], proofs: Proofs) -> Result<BlendedBetwee
 }
 
 /// The refusal of `asks` on `b`, which is left as it was.
-fn refused(b: &Brep, asks: &[BetweenAsk], what: &str) -> BetweenError {
+pub fn refused(b: &Brep, asks: &[BetweenAsk], what: &str) -> BetweenError {
     let before = scx_record::write_text(b).unwrap();
     let e = match run(b, asks) {
         Err(e) => e,
@@ -224,7 +224,7 @@ fn refused(b: &Brep, asks: &[BetweenAsk], what: &str) -> BetweenError {
 
 /// The round `m` is one face, a cylinder of the ball's radius, tangent to a wall of each side
 /// along a whole edge that runs along the axes.
-fn tangent_to_both(b: &Brep, m: &MadeBetween, r: f64, what: &str) {
+pub fn tangent_to_both(b: &Brep, m: &MadeBetween, r: f64, what: &str) {
     let face = b.face(m.face()).unwrap();
     let Surface::Cylinder(c) = face.surface() else {
         panic!("{what}: {:?}", face.surface());
@@ -274,7 +274,7 @@ pub fn built_by(
 }
 
 /// `b` moved by `map`, its entities under their names.
-fn moved(b: &Brep, map: &Affine) -> Brep {
+pub fn moved(b: &Brep, map: &Affine) -> Brep {
     let (doc, mut draft) = (Document::default(), b.clone().into_draft());
     draft.transform(map, &doc).unwrap();
     draft.finish(&doc).map_err(|u| u.cause).unwrap().0

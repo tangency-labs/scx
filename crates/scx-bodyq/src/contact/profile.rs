@@ -1039,14 +1039,7 @@ fn seg_mag(s: [Rz; 2]) -> f64 {
 
 /// The point of the segment from `p0` to `p1` nearest `q`.
 fn closest_on(p0: Point3, p1: Point3, q: Point3) -> Point3 {
-    let v = p1 - p0;
-    let len2 = v.dot(v);
-    let t = if len2 > 0.0 {
-        (v.dot(q - p0) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    p0 + v * t
+    scx_num::line::nearest_on_segment(q, p0, p1).0
 }
 
 /// A point of each of two segments, the nearest to rounding: where the lines come nearest when

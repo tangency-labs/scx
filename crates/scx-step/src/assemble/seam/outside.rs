@@ -15,7 +15,7 @@
 //!   or a spline, whose own loops are proved to run the right way round and which runs the rim
 //!   against the face, as two faces of a closed shell run an edge they share.
 //! - **Two rims or more** on a sphere, by each other: the face reaches them all, so each must
-//!   have the others on its left ([`Assembler::beyond`]).
+//!   have the others on its left ([`Assembler::has_on_left`]).
 //!
 //! Where a face beside the one rim is right itself and runs it the same way as this face, the
 //! file contradicts itself and the rim is what is wrong: it is turned, and that is noted
@@ -174,7 +174,7 @@ impl Assembler<'_> {
         } else {
             rims.iter()
                 .zip(rims.iter().cycle().skip(1))
-                .all(|(l, other)| self.beyond(l, other, centre))
+                .all(|(l, other)| self.has_on_left(l, other, centre) == Some(true))
         };
         if !proved {
             return Ok(None);
@@ -279,15 +279,19 @@ impl Assembler<'_> {
         )
     }
 
-    /// Loop `l` certainly has `other` on its left, both loops of one face on the sphere about
+    /// Whether loop `l` has `other` on its left, both loops of one face on the sphere about
     /// `centre` about its outward normal: the face, which reaches `other` without crossing `l`,
-    /// is on that side of it too ([`Self::left_of`]).
-    fn beyond(&self, l: &[(EdgeId, Sense)], other: &[(EdgeId, Sense)], centre: Point3) -> bool {
+    /// is on that side of it too ([`Self::left_of`]). `None` where that is not proved.
+    pub(super) fn has_on_left(
+        &self,
+        l: &[(EdgeId, Sense)],
+        other: &[(EdgeId, Sense)],
+        centre: Point3,
+    ) -> Option<bool> {
         other
             .first()
             .and_then(|&(e, _)| self.left_of(l, e, centre))
             .or_else(|| self.left_across(l, other, centre))
-            == Some(true)
     }
 
     /// [`Self::left_of`] for a loop `other` across the sphere from `l`: two flats of one depth

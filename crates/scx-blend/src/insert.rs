@@ -5926,10 +5926,40 @@ fn blend_narrowing(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let Some(cut) = crate::narrow_split::cut(body, asks, cx)? else {
-        return blend_uncut(body, asks, opts, cx);
+        return blend_turning(body, asks, opts, cx);
     };
     let made =
-        blend_uncut(&cut.body, &cut.asks, opts, cx).map_err(|e| picked_named(e, &cut.back))?;
+        blend_turning(&cut.body, &cut.asks, opts, cx).map_err(|e| picked_named(e, &cut.back))?;
+    Ok(back_on(cut, made, cx))
+}
+
+/// [`blend_uncut`] with each edge cut where a rail of its blend turns on a smooth face whose
+/// curvature jumps (row PF9437, [`crate::rail_split`]): the turn is a vertex of the rail.
+// perf: PF9437: on an edge of a NURBS face whose curvature jumps by enough, one more trace of the
+// edge alone; on any other a read of its faces' knots
+fn blend_turning(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    // looking for the turns is part of the operation's work, whether or not one is found
+    let mut budget = cx.budget();
+    let cut = crate::rail_split::cut(body, asks, &mut budget, cx);
+    let spent = budget.used();
+    let cut = match cut {
+        Ok(cut) => cut,
+        Err(e) => {
+            cx.scratch.note_unreported(spent);
+            return Err(e);
+        }
+    };
+    let Some(cut) = cut else {
+        return after_spending(spent, cx, |cx| blend_uncut(body, asks, opts, cx));
+    };
+    let made = after_spending(spent, cx, |cx| {
+        blend_uncut(&cut.body, &cut.asks, opts, cx).map_err(|e| picked_named(e, &cut.back))
+    })?;
     Ok(back_on(cut, made, cx))
 }
 
@@ -10168,8 +10198,8 @@ fn between_walls(body: &Brep, m: &Meeting, tol: f64) -> bool {
             .map_or(0.0, |x| (x.end().point() - x.start().point()).length())
     };
     match (
-        crate::tight::faces_of(body, a),
-        crate::tight::faces_of(body, b),
+        crate::flat_corner::two_faces(body, a),
+        crate::flat_corner::two_faces(body, b),
     ) {
         (Some(fa), Some(fb)) => {
             other_faces_parallel(body, fa, fb, m.site.face, long(a).max(long(b)), tol)
@@ -10192,7 +10222,7 @@ fn bands_share_a_face(body: &Brep, asks: &[BlendAsk]) -> bool {
             let edge = body.edge(e)?;
             Some((
                 [edge.start().id(), edge.end().id()],
-                crate::tight::faces_of(body, e)?,
+                crate::flat_corner::two_faces(body, e)?,
             ))
         })
         .collect();
@@ -10575,7 +10605,7 @@ fn ties(
             return None;
         };
         crate::flat::line_of(curve, *interval, tol)?;
-        let faces = crate::tight::faces_of(body, e)?;
+        let faces = crate::flat_corner::two_faces(body, e)?;
         faces
             .iter()
             .all(|&g| crate::runout::outward(body, g).is_some())
@@ -10677,7 +10707,7 @@ fn bands_before(
             let edge = body.edge(e)?;
             Some((
                 [edge.start().id(), edge.end().id()],
-                crate::tight::faces_of(body, e)?,
+                crate::flat_corner::two_faces(body, e)?,
             ))
         })
         .collect();
@@ -10794,7 +10824,7 @@ fn could_tie(body: &Brep, asks: &[BlendAsk], meet: ChamfersMeet, tol: f64) -> bo
         .filter_map(|(d, e)| {
             let edge = body.edge(e)?;
             let (p, q) = (edge.start().point(), edge.end().point());
-            Some((e, d, crate::tight::faces_of(body, e)?, q - p))
+            Some((e, d, crate::flat_corner::two_faces(body, e)?, q - p))
         })
         .collect();
     edges.iter().enumerate().any(|(k, &(x, d, fa, u))| {
@@ -16653,8 +16683,8 @@ fn past_reach(
     let (Some(from), Some(foot)) = (shape(edge), shape(foot)) else {
         return Ok(false);
     };
-    let Some(floor) =
-        crate::tight::faces_of(body, edge).and_then(|faces| faces.into_iter().find(|&f| f != face))
+    let Some(floor) = crate::flat_corner::two_faces(body, edge)
+        .and_then(|faces| faces.into_iter().find(|&f| f != face))
     else {
         return Ok(false);
     };
@@ -17082,7 +17112,7 @@ fn reach_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, InsertError> {
-    let Some(faces) = crate::tight::faces_of(body, edge) else {
+    let Some(faces) = crate::flat_corner::two_faces(body, edge) else {
         return Ok(None);
     };
     let Some(other) = faces.into_iter().find(|&f| f != face) else {
@@ -17112,7 +17142,7 @@ fn reach_of(
     ask: &BlendAsk,
     on: FaceId,
 ) -> Option<f64> {
-    let faces = crate::tight::faces_of(body, edge)?;
+    let faces = crate::flat_corner::two_faces(body, edge)?;
     let i = faces.iter().position(|&f| f == on)?;
     let EdgeShape::Curve { curve, interval } = body.edge(edge)?.shape() else {
         return None;
@@ -17278,7 +17308,7 @@ fn turned_contact(
     // the other support turned about the rim's axis (a coaxial cylinder or cone, or a
     // plane square to it), so the ball's section is the same at every station. A closed
     // circle on a square plane alone does not make the other support turn about its axis.
-    let turned = crate::tight::faces_of(body, edge)
+    let turned = crate::flat_corner::two_faces(body, edge)
         .and_then(|fs| fs.into_iter().find(|&f| f != face))
         .and_then(|other| body.face(other))
         .is_some_and(|f| crate::meridian::coaxial(f.surface(), centre, axis, zone));
@@ -44949,5 +44979,119 @@ mod touch_place_tests {
         };
         assert_eq!(joined(0.0).unwrap().len(), 2 * uses.len() - 2);
         assert!(joined(0.01).is_none());
+    }
+}
+
+#[cfg(test)]
+mod turning_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Proofs, Scratch, Settings};
+    use scx_num::fmath;
+    use scx_num::frame::Frame;
+    use scx_planar::{Region, Segment, nurbs_segments};
+
+    fn with_cx<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+        let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    }
+
+    /// A bar along `x` whose top is a cubic with a double inner knot, ended by the upright
+    /// plane through the origin at `angle` degrees from its cross section, and the end's top edge.
+    fn bar(angle: f64) -> (Brep, EdgeId) {
+        let slope = fmath::tan(angle.to_radians());
+        let spline = scx_nurbs::NurbsCurve::new(
+            scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0])
+                .unwrap(),
+            vec![
+                [-8.0, 9.0],
+                [-5.0, 10.0],
+                [-2.0, 10.5],
+                [2.0, 10.0],
+                [5.0, 9.0],
+                [8.0, 6.0],
+            ],
+            None,
+        )
+        .unwrap();
+        let mut segs = nurbs_segments(&spline).unwrap();
+        let mut joins = vec![true; segs.len()];
+        joins[0] = false;
+        let chain = |p: &[(f64, f64)]| -> Vec<Segment> {
+            let at = |&(x, y): &(f64, f64)| Point2::new(x, y);
+            p.windows(2)
+                .map(|w| Segment::line(at(&w[0]), at(&w[1])))
+                .collect()
+        };
+        segs.extend(chain(&[(8.0, 6.0), (8.0, 0.0), (-8.0, 0.0), (-8.0, 9.0)]));
+        joins.extend([false; 3]);
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let body = with_cx(Proofs::Sample, |cx| {
+            let (zone, mm) = (cx.doc.resolution(), Length::from_mm);
+            let whole = scx_make::extrude_joined(
+                &Region::new(segs, vec![], zone).unwrap(),
+                &[joins],
+                &Frame::new(Point3::ORIGIN, x, y).unwrap(),
+                scx_make::Span::new(mm(-20.0), mm(20.0)),
+                cx,
+            )
+            .unwrap()
+            .body;
+            let (a, b) = (-12.0 * slope, 12.0 * slope);
+            let past = chain(&[
+                (a, -12.0),
+                (60.0, -12.0),
+                (60.0, 12.0),
+                (b, 12.0),
+                (a, -12.0),
+            ]);
+            let region = Region::new(past, vec![], zone).unwrap();
+            let span = scx_make::Span::new(mm(-5.0), mm(20.0));
+            let tool = scx_make::extrude_joined(&region, &[], &Frame::WORLD, span, cx).unwrap();
+            boolean(&whole, &tool.body, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        });
+        let end = body.edges().find(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            [0.25, 0.75].iter().all(|s| {
+                let q = curve.point(interval.min() + s * interval.length());
+                (q.x - q.y * slope).abs() < 1e-4 && q.z > 1.0 && q.y.abs() < 7.99
+            })
+        });
+        let end = end.unwrap().id();
+        (body, end)
+    }
+
+    fn asked(edge: EdgeId, r: f64) -> [BlendAsk; 1] {
+        [BlendAsk {
+            edges: vec![edge],
+            size: crate::Size::Radius(Length::from_mm(r)),
+            section: scx_surface::blend::Section::Circle,
+        }]
+    }
+
+    /// Row PF9437: a bar whose top's curvature jumps, its square end's edge rounded: the rail does
+    /// not turn, no edge is cut, and the blend carries what looking for the turn took.
+    #[test]
+    fn what_looking_for_a_turn_took_is_in_the_blends_work() {
+        let (body, end) = bar(0.0);
+        let (asks, opts) = (asked(end, 1.0), BlendOptions::default());
+        with_cx(Proofs::Prove, |cx| {
+            let mut budget = cx.budget();
+            let cut = crate::rail_split::cut(&body, &asks, &mut budget, cx).unwrap();
+            let spent = budget.used();
+            assert!(cut.is_none() && spent > 100, "{spent}");
+            let whole = blend_turning(&body, &asks, &opts, cx).unwrap();
+            let bare = blend_uncut(&body, &asks, &opts, cx).unwrap();
+            let (whole, bare) = (whole.done.report.work, bare.done.report.work);
+            assert_eq!(whole, bare + spent);
+        });
     }
 }

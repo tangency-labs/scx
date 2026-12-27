@@ -4136,7 +4136,7 @@ fn whole(gap: Vec2, periods: [Option<f64>; 2]) -> [f64; 2] {
 /// move here (one `pcurve_of` gives only on a plane, which has no period), and for an angle or a
 /// chart's curve whose own turn is not the period ([`one_turn`]). A direction with no period does
 /// not move. A NURBS pcurve (a fitted one) moves its stored points, exact up to their rounding, and
-/// not at all in a direction it is not moved along.
+/// stays as stored along a direction it does not move ([`NurbsCurve::moved`]).
 pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Curve2> {
     let tau = core::f64::consts::TAU;
     let m = turns_of(m, periods);
@@ -4224,30 +4224,7 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
             one_turn(m[1], own[1], periods[1])?;
             o.shifted(m).ok().map(Curve2::from)
         }
-        // The curve is its weighted points over its weights: those are moved, since a product made
-        // again from a divided point need not be the one that was stored.
-        Curve2::Nurbs(n) if let Some((q, w)) = n.weighted_points().zip(n.weights()) => {
-            let on = |q: f64, w: f64, d: f64| if d == 0.0 { q } else { q + d * w };
-            let points = q.iter().zip(w);
-            let points = points.map(|(&[x, y], &w)| [on(x, w, d.x), on(y, w, d.y)]);
-            NurbsCurve::from_homogeneous(n.knot_vector().clone(), points.collect(), w.to_vec())
-                .ok()
-                .map(|c| Curve2::Nurbs(Arc::new(c)))
-        }
-        Curve2::Nurbs(n) => {
-            let points = n
-                .points()
-                .iter()
-                .map(|&[x, y]| [x + d.x, y + d.y])
-                .collect();
-            NurbsCurve::new(
-                n.knot_vector().clone(),
-                points,
-                n.weights().map(<[f64]>::to_vec),
-            )
-            .ok()
-            .map(|c| Curve2::Nurbs(Arc::new(c)))
-        }
+        Curve2::Nurbs(n) => n.moved([d.x, d.y]).ok().map(|c| Curve2::Nurbs(Arc::new(c))),
         _ => None,
     }
 }

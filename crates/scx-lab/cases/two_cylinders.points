@@ -458,8 +458,7 @@ point end_on_both_ways_nurbs
   expect ahead
 
 point end_on_both_ways_prove
-  note As end_on_both_ways with proofs. The body is the right one (scx-blend's smooth_point_vertex derives its volume); a failure: the check leaves its faces that touch only at the two smooth points undecided.
-  row PF6580
+  note As end_on_both_ways with proofs: 117809.718271596 by the flux of the ball's envelope (scx-blend's smooth_point_vertex), which scx's body meets; solidcore refuses. The round has no width at the two smooth points, and the check reads its ends as points.
   mode prove
   param blend round
   param joint end_on
@@ -469,8 +468,7 @@ point end_on_both_ways_prove
   param rim halves
   param size 5.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":13479.107318512622,"edges":14,"faces":7,"outcome":"invalid","rank":1,"vertices":5,"volume":117809.71827158914}
+  expect ahead
 
 point end_on_both_ways_prove_nurbs
   note NURBS twin of end_on_both_ways_prove: As end_on_both_ways with proofs. The body is the right one (scx-blend's smooth_point_vertex derives its volume); a failure: the check leaves its faces that touch only at the two smooth points undecided.

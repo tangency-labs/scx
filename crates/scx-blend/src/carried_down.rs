@@ -167,7 +167,7 @@ fn ground_of(body: &Brep, picked: &[EdgeId], tol: f64) -> bool {
     let Some(&e0) = picked.first() else {
         return false;
     };
-    'candidates: for f0 in faces_of(body, e0) {
+    'candidates: for f0 in body.edge_faces(e0) {
         let Some((level, _)) = plane_of(body, f0) else {
             continue;
         };
@@ -175,7 +175,7 @@ fn ground_of(body: &Brep, picked: &[EdgeId], tol: f64) -> bool {
             continue;
         };
         for &e in picked {
-            let faces = faces_of(body, e);
+            let faces = body.edge_faces(e);
             let &[first, second] = faces.as_slice() else {
                 continue 'candidates;
             };
@@ -194,13 +194,6 @@ fn ground_of(body: &Brep, picked: &[EdgeId], tol: f64) -> bool {
         return true;
     }
     false
-}
-
-/// The faces of edge `e`'s uses.
-fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
-    body.edge(e).map_or_else(Vec::new, |edge| {
-        edge.uses().map(|u| u.face().id()).collect()
-    })
 }
 
 /// A point of face `f`'s plane and its unit normal; `None` where `f` is not planar.

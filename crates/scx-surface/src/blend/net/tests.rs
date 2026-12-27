@@ -36,6 +36,7 @@ use super::{
     meet_at_end, meet_within,
     revolve::Writer,
 };
+use crate::one_to_one::Halted;
 use crate::sweep_along::SMOOTH_ANGLE;
 use crate::{Cylinder, Plane, Surface};
 
@@ -1203,6 +1204,169 @@ fn bent_wall() -> NurbsSurface<3> {
     let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
     let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
     NurbsSurface::new(ku, kv, Net::new(4, 2, points).unwrap(), None).unwrap()
+}
+
+/// A ball of `r` on [`bent_wall`] and against the upright plane square to `n`, its centre at
+/// `(1/2, r, r)`, over the wall's knot line, at 0 of its spine along `way`.
+fn over_the_bend(wall: NurbsSurface<3>, r: f64, n: Vec3, way: Vec3) -> Blend {
+    let line = Line::new(Point3::new(0.5, r, r), way).unwrap();
+    over_the_bend_along(Curve::Line(line), wall, r, n, way)
+}
+
+/// [`over_the_bend`] along a `spine` that runs as its line does.
+fn over_the_bend_along(spine: Curve, wall: NurbsSurface<3>, r: f64, n: Vec3, way: Vec3) -> Blend {
+    let c = Point3::new(0.5, r, r);
+    let foot = Line2::new(
+        Point2::new(0.5, (1.0 + r) / 3.0),
+        Vec2::new(way.x, way.y / 3.0),
+    );
+    let plane = Plane::new(Frame::new(c - n * r, n, way).unwrap());
+    Blend::new(
+        [
+            Support::new(
+                Arc::new(Surface::Nurbs(Arc::new(wall))),
+                Side::Front,
+                Curve2::Line(foot.unwrap()),
+            ),
+            Support::new(Arc::new(Surface::Plane(plane)), Side::Front, edge_rail()),
+        ],
+        spine,
+        Size::Constant(mm(r)),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+const TURN: f64 = 1.0 - 0.998 * (1.0 - scx_curve::COSINE_TOL);
+
+/// Row PF9437: a rail that turns where its foot crosses a line of its wall is found wherever the
+/// line lies against the places the run is read at: on one, a rounding off it, or well clear.
+/// Square to the line it does not turn.
+#[test]
+fn a_rails_corner_is_found_on_a_place_read_and_beside_it() {
+    let (n, way) = (Vec3::new(0.6, 0.8, 0.0), Vec3::new(0.8, -0.6, 0.0));
+    let square = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+    for r in [0.1, 0.3, 0.6] {
+        let turned = over_the_bend(bent_wall(), r, n, way);
+        let level = over_the_bend(bent_wall(), r, square.0, square.1);
+        for s in [0.0, 1e-10, 1e-6, 1e-4] {
+            let corners = |b: &Blend| {
+                let over = [-0.25 + s, 0.25 + s];
+                b.rail_corners(over, TURN, 5e-6, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap()
+            };
+            let at = corners(&turned);
+            assert_eq!(at.len(), 1, "r {r} s {s}: {at:?}");
+            assert!(at[0].abs() < 1e-14, "r {r} s {s}: {at:?}");
+            assert_eq!(corners(&level), [], "r {r} s {s}");
+        }
+    }
+}
+
+/// Row PF9437: many lines passed between two of the places read are listed once, so the work grows
+/// with their number, and it ends at the budget and at the caller's stop.
+#[test]
+fn a_cluster_of_lines_is_read_in_proportion_to_its_number() {
+    // `m` knots within 1e-3 about the middle, less than an eighth of a part of the run
+    let wall = |m: usize| {
+        let mut knots = vec![0.0; 3];
+        knots.extend((0..m).map(|i| 0.5 + 1e-3 * ((i as f64 + 0.5) / m as f64 - 0.5)));
+        knots.extend([1.0; 3]);
+        let greville = |i: usize| 0.5 * (knots[i + 1] + knots[i + 2]);
+        let points = (0..m + 3)
+            .flat_map(|i| {
+                let x = greville(i);
+                [-1.0, 2.0].map(|y| [x, y, -0.2 * (x - 0.5) * (x - 0.5)])
+            })
+            .collect();
+        let ku = KnotVector::new(2, knots.clone()).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        NurbsSurface::new(ku, kv, Net::new(m + 3, 2, points).unwrap(), None).unwrap()
+    };
+    let (n, way) = (Vec3::new(0.6, 0.8, 0.0), Vec3::new(0.8, -0.6, 0.0));
+    let read = |m: usize, limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let found = over_the_bend(wall(m), 0.3, n, way).rail_corners(
+            // the cluster in the middle of a part
+            [-0.246_093_75, 0.253_906_25],
+            TURN,
+            5e-6,
+            &mut budget,
+            stop,
+        );
+        (found, budget.used())
+    };
+    let work = |m: usize| {
+        let (found, used) = read(m, u64::MAX, &Stop::new());
+        assert!(found.is_ok(), "{m}: {found:?}");
+        used
+    };
+    let (few, many) = (work(100), work(800));
+    assert!(few > 100 && many < 9 * few, "{few} {many}");
+    let (found, used) = read(800, many / 2, &Stop::new());
+    assert!(matches!(found, Err(Halted::Exhausted(_))), "{found:?}");
+    assert!(used <= many / 2 + 100, "{used}");
+    let stop = Stop::new();
+    stop.set();
+    let (found, used) = read(800, u64::MAX, &stop);
+    assert_eq!(found, Err(Halted::Stopped));
+    assert!(used < 100, "{used}");
+}
+
+/// Row PF9437: a spine of many knots on a short polygon, whose unit and end speed are each a walk of
+/// all its legs. The legs are read once however many knots are compared, the budget and the caller's
+/// stop end the walk as it goes, and what is read stays in proportion to what is charged.
+#[test]
+fn a_dense_spine_is_walked_once_and_stopped_on_the_way() {
+    use super::super::walk::seen;
+
+    let dense = |n: usize| {
+        let t = |i: usize| 0.008 * i as f64 / n as f64;
+        let mut knots = vec![0.0];
+        knots.extend((0..=n).map(t));
+        knots.push(t(n));
+        let points = (0..=n).map(|i| [0.5 + t(i), 0.1, 0.1]).collect();
+        let spine = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+        let (n, way) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        over_the_bend_along(Curve::Nurbs(Arc::new(spine)), bent_wall(), 0.1, n, way)
+    };
+    let read = |b: &Blend, limit: u64, stop: Option<(usize, Arc<Stop>)>| {
+        let mut budget = Budget::new(limit);
+        let flag = stop.as_ref().map_or_else(Arc::default, |s| s.1.clone());
+        let (found, seen) = seen::within(stop, || {
+            b.rail_corners([0.0, 0.008], TURN, 5e-6, &mut budget, &flag)
+        });
+        (found, budget.used(), seen)
+    };
+    for n in [256, 1024, 4096] {
+        let b = dense(n);
+        // every knot is a corner tried: the legs are read once and the inner knots once
+        if n <= 1024 {
+            let (found, used, seen) = read(&b, u64::MAX, None);
+            assert_eq!(found, Ok(vec![]), "{n}");
+            assert!(seen < 2 * n + 64, "{n}: {seen} read for {used}");
+        }
+        // the budget runs out: past both walks, and within the first
+        for limit in [700, 80] {
+            let (found, used, seen) = read(&b, limit, None);
+            let out = matches!(found, Err(Halted::Exhausted(_)));
+            assert!(out || (n == 256 && limit == 80), "{n} {limit}: {found:?}");
+            assert!(used <= limit + 16, "{n} {limit}: {used}");
+            assert!(seen <= 64 * used as usize, "{n} {limit}: {seen} for {used}");
+        }
+    }
+    // stopped at a leg, and at a knot
+    let b = dense(4096);
+    for at in [1000, 5000] {
+        let (found, _, seen) = read(&b, u64::MAX, Some((at, Arc::new(Stop::new()))));
+        assert_eq!(found, Err(Halted::Stopped), "{at}");
+        assert!((at..at + 64).contains(&seen), "{at}: {seen}");
+    }
+    // the lengths read at once are those read each time
+    let (spine, free) = (b.spine(), |_| Ok::<_, core::convert::Infallible>(()));
+    let Ok(scales) = spine.scales(free);
+    assert_eq!(scales.unit.to_bits(), spine.unit().to_bits());
+    assert_eq!(scales.even_end_run, spine.even_end_run());
 }
 
 /// Row PF2589: a rail that crosses a support's knot line and crosses it back (a foot that

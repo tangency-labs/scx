@@ -11,10 +11,13 @@ use scx_brep::{
 };
 use scx_check::{CheckError, Findings};
 use scx_curve::CurveError;
+use scx_make::MakeError;
 use scx_mass::MassError;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
+use scx_num::vector3d::Point3;
 use scx_p21::P21Error;
+use scx_planar::CurveRegionsError;
 use scx_ssi::SsiError;
 use scx_stitch::{StitchError, StitchReport};
 use scx_surface::{Bracket, GapError, OffsetError, Short, Surface, SurfaceError};
@@ -297,6 +300,34 @@ pub enum BuildError {
         /// Why.
         cause: MassError,
     },
+    /// A solid the file gives by its construction (a `BLOCK`, ...) that its constructor does
+    /// not make.
+    Solid {
+        /// The solid.
+        entity: u64,
+        /// Why.
+        cause: Box<MakeError>,
+    },
+    /// The area a solid of the file is swept from (an `EXTRUDED_AREA_SOLID`, ...) is none.
+    Area {
+        /// The `CURVE_BOUNDED_SURFACE` or the face.
+        entity: u64,
+        /// Why.
+        cause: AreaFault,
+    },
+    /// A ring (a `TORUS`, an area turned about an axis beside it) whose hole is no wider than what
+    /// the document tells apart: its constructor would close the hole to a point, and the body
+    /// touch itself there, which the file does not say. Also an area that comes as near its axis at
+    /// a point and is not known to meet it there, as closely as the file's numbers are kept: what
+    /// accuracy the file states does not make a hole a touch.
+    RingCloses {
+        /// The solid.
+        entity: u64,
+        /// The radius of the hole, mm; `None` where that is not known.
+        hole: Option<f64>,
+        /// The document's zone, mm: the hole is to be wider.
+        zone: f64,
+    },
     /// The import check failed to run.
     Check(CheckError),
     /// The body has more entities than a table holds.
@@ -330,6 +361,7 @@ impl BuildError {
             | Self::Flat { .. }
             | Self::EitherHalf { .. }
             | Self::Folded { .. }
+            | Self::RingCloses { .. }
             | Self::Unfinished(_)
             | Self::PastPatch { .. }
             | Self::GapPastBody { .. } => ErrorKind::Refused,
@@ -343,6 +375,8 @@ impl BuildError {
             Self::Pcurve { cause, .. } => cause.kind(),
             Self::Unfitted { cause, .. } => cause.kind(),
             Self::Mass { cause, .. } => cause.kind(),
+            Self::Solid { cause, .. } => cause.kind(),
+            Self::Area { cause, .. } => cause.kind(),
             Self::Check(e) => e.kind(),
             Self::TableFull(e) => e.kind(),
             Self::Stitch(e) => e.kind(),
@@ -372,6 +406,9 @@ impl BuildError {
             Self::Folded { .. } => "step_folded_faces",
             Self::Unfinished(c) => c.name(),
             Self::Mass { cause, .. } => cause.name(),
+            Self::Solid { cause, .. } => cause.name(),
+            Self::Area { cause, .. } => cause.name(),
+            Self::RingCloses { .. } => "step_ring_closes",
             Self::Check(e) => e.name(),
             Self::TableFull(e) => e.name(),
             Self::Stitch(e) => e.name(),
@@ -463,6 +500,26 @@ impl fmt::Display for BuildError {
             ),
             Self::Unfinished(c) => write!(f, "the body is not valid: {c}"),
             Self::Mass { shell, cause } => write!(f, "shell #{shell}: {cause}"),
+            Self::Solid { entity, cause } => write!(f, "solid #{entity}: {cause}"),
+            Self::Area { entity, cause } => write!(f, "area #{entity}: {cause}"),
+            Self::RingCloses {
+                entity,
+                hole: None,
+                zone,
+            } => write!(
+                f,
+                "solid #{entity} comes within the {zone:e} mm the document tells apart of its axis \
+                 at a point, and is not known to meet it there"
+            ),
+            Self::RingCloses {
+                entity,
+                hole: Some(hole),
+                zone,
+            } => write!(
+                f,
+                "solid #{entity} is a ring round a hole of radius {hole:e} mm, not over the \
+                 {zone:e} mm the document tells apart"
+            ),
             Self::Check(e) => write!(f, "{e}"),
             Self::TableFull(e) => write!(f, "{e}"),
             Self::Cancelled => f.write_str("STEP import cancelled"),
@@ -479,6 +536,48 @@ impl From<TableFull> for BuildError {
         Self::TableFull(e)
     }
 }
+
+/// Why the curves round an area are the bounds of none ([`BuildError::Area`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum AreaFault {
+    /// They bound no region of its plane: the piece named is one of those the curves are made
+    /// into, counted from 0 in the file's order.
+    Curves(CurveRegionsError),
+    /// They bound this many regions apart. An area is connected.
+    Parts(usize),
+}
+
+impl AreaFault {
+    /// The class of the error (01 §5).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Curves(e) => e.kind(),
+            Self::Parts(_) => ErrorKind::Refused,
+        }
+    }
+
+    /// The cause's stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Curves(e) => e.name(),
+            Self::Parts(_) => "step_area_parts",
+        }
+    }
+}
+
+impl fmt::Display for AreaFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Curves(e) => write!(f, "{e}"),
+            Self::Parts(n) => write!(f, "its boundaries bound {n} areas apart"),
+        }
+    }
+}
+
+impl std::error::Error for AreaFault {}
 
 impl From<P21Error> for BuildError {
     fn from(e: P21Error) -> Self {
@@ -873,6 +972,36 @@ pub enum Note {
         /// The accuracy its gap recorded, mm.
         accuracy: f64,
     },
+    /// The axis a solid of revolution (a `REVOLVED_AREA_SOLID`, ...) turns its area about is a
+    /// little off the area's plane, as rounded coordinates put it: it was moved into the plane.
+    /// Said where that can move a point of the solid by more than the document's zone.
+    AxisIntoPlane {
+        /// The solid.
+        solid: u64,
+        /// The most a point of the solid is moved by it, mm.
+        by: f64,
+    },
+    /// The angle of a solid of revolution is a little off a whole turn, as a rounded degree puts
+    /// it: the solid is the whole turn, with no slit. Said where the slit, or the overlap, would
+    /// be wider than the document's zone.
+    TurnClosed {
+        /// The solid.
+        solid: u64,
+        /// The angle the file gives, in radians.
+        written: f64,
+        /// The widest that slit would be, mm.
+        by: f64,
+    },
+    /// The area of a solid of revolution meets its axis at a point alone, as a triangle turned
+    /// about its corner: two cones, or the two sides of a ring with no hole, meet there at one
+    /// point. The solid is as the file says it and touches itself there, which its check finds
+    /// too (`vertex_not_manifold`). One each point.
+    PinchedOnAxis {
+        /// The solid.
+        solid: u64,
+        /// Where, mm.
+        at: Point3,
+    },
     /// The face is narrower than the document's zone (a sliver, the pin's `slivers`): it is
     /// left out, its short edges' vertices made one and each pair of its long edges, certified
     /// within the zone of each other, made one edge, so the faces either side of it meet.
@@ -1170,6 +1299,12 @@ pub struct Import {
     /// [`raised`](crate::ImportReport::raised) holds every built body's raises in entity
     /// order.
     pub read: Imported,
+    /// The shared styles, layers and visibility, and the changes on each placement.
+    /// The paths use occurrence ids from the product tree. [`crate::nets::read`] keeps
+    /// placement records eligible for preservation, including those on meshes.
+    /// For a body or face, convert the path to child indices for
+    /// [`WriteOptions::occurrence_styles`](crate::write::WriteOptions::occurrence_styles).
+    pub presentation: crate::presentation::Presentation,
     /// The bodies built, in the read's order. Each is built once; the product tree places
     /// it ([`ProductTree::placed`](crate::ProductTree::placed)).
     pub built: Vec<Built>,
@@ -1242,6 +1377,9 @@ impl scx_brep::Located for BuildError {
             | Self::Flat { .. }
             | Self::EitherHalf { .. }
             | Self::Folded { .. }
+            | Self::Solid { .. }
+            | Self::Area { .. }
+            | Self::RingCloses { .. }
             | Self::Check(..)
             | Self::TableFull(..)
             | Self::Exhausted(..)

@@ -34,6 +34,7 @@ mod parted;
 mod parting;
 mod post;
 mod radial;
+mod resize;
 mod rim;
 mod ringed;
 mod round;

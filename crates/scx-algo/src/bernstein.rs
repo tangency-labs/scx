@@ -146,10 +146,33 @@ fn pascal_wide() -> &'static [Vec<f64>] {
     })
 }
 
-/// `C(n, k)` as `f64` (Pascal's sums, rounded past `2^53`), for `n <= 2 * MAX_WIDE_DEGREE`;
-/// zero for `k > n` or a larger `n`.
+/// `C(n, k)` as `f64`, for `n <= 2 * MAX_WIDE_DEGREE`: exact for `n <= 56`, past it Pascal's
+/// sums, each rounded (an enclosure that takes it as exact needs `n <= 56`). Zero for `k > n` or
+/// a larger `n`, so a quotient by it is no number there.
+// perf: a rational surface's partials ask for `n <= 6` a few times each, so those rows are read
+// in the caller; through the table alone a second-order jet cost 9% more.
+#[inline]
 #[must_use]
 pub fn binomial(n: usize, k: usize) -> f64 {
+    match LOW.get(n) {
+        Some(row) => row.get(k).copied().unwrap_or(0.0),
+        None => tabled(n, k),
+    }
+}
+
+/// The first rows of Pascal's triangle, zero past `k = n`.
+const LOW: [[f64; 7]; 7] = [
+    [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [1.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+    [1.0, 3.0, 3.0, 1.0, 0.0, 0.0, 0.0],
+    [1.0, 4.0, 6.0, 4.0, 1.0, 0.0, 0.0],
+    [1.0, 5.0, 10.0, 10.0, 5.0, 1.0, 0.0],
+    [1.0, 6.0, 15.0, 20.0, 15.0, 6.0, 1.0],
+];
+
+/// [`binomial`] from the tables.
+fn tabled(n: usize, k: usize) -> f64 {
     let common = pascal();
     let row = match common.get(n) {
         Some(row) => Some(row),

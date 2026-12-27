@@ -1021,6 +1021,15 @@ impl std::error::Error for NetCause {}
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum WriteError {
+    /// A look that cannot be written for just the requested occurrence.
+    OccurrenceStyle {
+        /// Its index in the options.
+        at: usize,
+        /// Child indices from the root, as handed in.
+        path: Vec<usize>,
+        /// Why the assignment could not be written.
+        cause: super::StyleFault,
+    },
     /// No part, a root that is not one, or no body with a face in the parts the root reaches.
     Nothing,
     /// A child that is not one of the parts.
@@ -1178,6 +1187,7 @@ impl WriteError {
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Nothing
+            | Self::OccurrenceStyle { .. }
             | Self::BadReference { .. }
             | Self::ChildDensity { .. }
             | Self::Recursive
@@ -1203,6 +1213,7 @@ impl WriteError {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Nothing => "step_write_nothing",
+            Self::OccurrenceStyle { .. } => "step_write_occurrence_style",
             Self::BadReference { .. } => "step_write_bad_reference",
             Self::ChildDensity { .. } => "step_write_child_density",
             Self::DrawnPart { .. } => "step_write_drawn_part",
@@ -1345,6 +1356,7 @@ impl fmt::Display for WriteError {
                     write!(f, "relationship {k} between identifiers does not write")
                 }
             },
+            Self::OccurrenceStyle { at, .. } => write!(f, "occurrence style {at} does not write"),
             Self::Net { at, .. } => write!(f, "{at} does not write"),
             Self::Unnamed(unnamed) => unnamed.fmt(f),
             Self::Composite { .. } => f.write_str("the layers of a composite part do not write"),
@@ -1531,6 +1543,7 @@ impl scx_brep::Located for WriteError {
             Self::Composite { cause } => cause.loci(),
             Self::Drawn { cause, .. } => cause.loci(),
             Self::Nothing
+            | Self::OccurrenceStyle { .. }
             | Self::BadReference { .. }
             | Self::ChildDensity { .. }
             | Self::DrawnPart { .. }

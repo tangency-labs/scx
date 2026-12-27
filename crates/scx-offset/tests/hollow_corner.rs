@@ -11,17 +11,20 @@
 
 use core::f64::consts::{PI, SQRT_2};
 
+use scx_boolean::BooleanError;
 use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeShape, Entity, FaceId};
 use scx_check::{Class, Finding, Scope};
 use scx_curve::Curve;
-use scx_local::Motion;
+use scx_local::{LocalError, Motion};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_offset::{Join, OffsetError, OffsetUnsupported, TopologyCause, direct, offset_faces};
+use scx_ssi::SsiError;
+use scx_surface::SurfaceKind;
 
 use crate::sc_b11::{block, cut, face_at, mm, vol};
 
@@ -101,6 +104,22 @@ fn found(b: &Brep) -> Vec<Finding> {
     .unwrap();
     assert_eq!(c.class, Class::Solid);
     c.list
+}
+
+/// Whether `e` is the cut's refusal of two nets whose crossing it cannot read.
+const fn is_unread_crossing(e: &OffsetError) -> bool {
+    use scx_boolean::BooleanUnsupported::SsiPair;
+    let (OffsetError::Boolean(e) | OffsetError::Local(LocalError::Boolean(e))) = e else {
+        return false;
+    };
+    matches!(
+        e,
+        BooleanError::Unsupported(SsiPair {
+            kinds: [SurfaceKind::Nurbs, SurfaceKind::Nurbs],
+            cause: SsiError::Unresolved { .. },
+            ..
+        })
+    )
 }
 
 #[track_caller]
@@ -373,11 +392,7 @@ fn a_touch_the_body_came_with_is_kept_and_not_made_longer() {
                 let (b, _) = match t {
                     Ok(t) => t,
                     Err(e) if cuts && (how.starts_with("move") || at == [20., 20., 9.]) => {
-                        let e = format!("{e:?}");
-                        assert!(
-                            e.contains("SsiPair") && e.contains("Unresolved"),
-                            "{name}: {e}"
-                        );
+                        assert!(is_unread_crossing(&e), "{name}: {e:?}");
                         continue;
                     }
                     Err(e) => panic!("{name}: {e:?}"),

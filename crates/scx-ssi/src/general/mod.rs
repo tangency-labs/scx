@@ -103,6 +103,7 @@ pub use zeros::{
     trace_zeros_on_rim,
 };
 
+use std::cmp::Ordering;
 use std::marker::PhantomData;
 
 use scx_curve::{Curve, Curve2};
@@ -1518,10 +1519,11 @@ fn traced_here(
 ) -> Result<Traced, SsiError> {
     let tol = coincident(res, acc[0], acc[1]).mm();
     let [ca, cb] = if in_turn(a, ae, b, be, rule) {
-        let [cb, ca] = field::off_rounding([b, a], [be, ae], tol);
+        let mut kept = turned(keep.as_mut().map(|(st, ids)| (&mut **st, *ids)));
+        let [cb, ca] = field::off_rounding([b, a], [be, ae], tol, &mut kept);
         [ca, cb]
     } else {
-        field::off_rounding([a, b], [ae, be], tol)
+        field::off_rounding([a, b], [ae, be], tol, &mut keep)
     };
     if ca != *ae || cb != *be {
         let kept = keep.as_mut().map(|(st, ids)| (&mut **st, *ids));
@@ -1541,7 +1543,7 @@ fn traced_here(
 fn in_turn(a: &Surface, ae: &Extent2d, b: &Surface, be: &Extent2d, rule: Rule) -> bool {
     let nurbs = matches!((a, b), (Surface::Nurbs(_), Surface::Nurbs(_)));
     (rule.by_leaves() || nurbs || field::field_side([a, b], [ae, be], 0.0).is_none())
-        && key(b, be) < key(a, ae)
+        && before(b, be, a, ae)
 }
 
 /// [`intersect_here`] by the general method: the field path, shared rims, or the survey's
@@ -1601,7 +1603,7 @@ fn traced_over(
     let side = if rule.by_leaves() {
         None
     } else {
-        field::field_side([a, b], [ae, be], tol)
+        field::field_side_kept([a, b], [ae, be], tol, &mut keep)
     };
     // Against a sheet so small that it is a plane only within its points' rounding, the net side
     // is asked over the part of it that can come near the sheet (row PF7345, [`near`]): the plane's
@@ -1769,7 +1771,7 @@ fn traced_over(
                     && tacnode.is_some_and(|c| ends.iter().any(|t| t.point == c.star()));
             // Operands the field path took swapped into the march's order (`swap`) are marched
             // so and turned back.
-            let marched = if key(b, be) < key(a, ae) {
+            let marched = if before(b, be, a, ae) {
                 let [acc_a, acc_b] = acc;
                 let back: Vec<TouchEnd> = ends.iter().map(|t| t.swapped()).collect();
                 let keep = turned(keep);
@@ -2987,7 +2989,7 @@ fn searched(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Traced, Owed)>, SsiError> {
-    let swap = key(b, be) < key(a, ae);
+    let swap = before(b, be, a, ae);
     let (a, ae, b, be, acc) = if swap {
         (b, be, a, ae, [acc[1], acc[0]])
     } else {
@@ -3045,6 +3047,16 @@ fn searched(
                 .map_or(Owed::InteriorStart, |o| o.min(Owed::InteriorStart));
             (t, owed)
         })),
+    }
+}
+
+/// Whether `a` over `ae` comes before `b` over `be` by [`key`]. The extents alone tell it unless
+/// they are the same, so the surfaces are read only then.
+fn before(a: &Surface, ae: &Extent2d, b: &Surface, be: &Extent2d) -> bool {
+    let bits = |e: &Extent2d| [e.x_min(), e.x_max(), e.y_min(), e.y_max()].map(f64::to_bits);
+    match bits(ae).cmp(&bits(be)) {
+        Ordering::Equal => key(a, ae) < key(b, be),
+        order => order == Ordering::Less,
     }
 }
 

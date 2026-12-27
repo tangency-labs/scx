@@ -519,8 +519,10 @@ impl Mul for Ivl {
         // four_products. There are no NaNs or infinities to handle.
         // perf: outside the range (an end at 0, or about 1e-300 from it) the test costs some 16
         // instructions a product: a quarter of them or fewer on nets, against some 40 saved in the rest.
-        let ordinary =
-            |x: f64| (pow2(-480).to_bits()..pow2(480).to_bits()).contains(&x.abs().to_bits());
+        // A constant: written in the closure, an incremental build can call pow2 for both
+        // cutoffs on each end.
+        const ORDINARY: core::ops::Range<u64> = pow2(-480).to_bits()..pow2(480).to_bits();
+        let ordinary = |x: f64| ORDINARY.contains(&x.abs().to_bits());
         if ordinary(self.lo) & ordinary(self.hi) & ordinary(b.lo) & ordinary(b.hi) {
             let (p, q) = (self.lo * b.lo, self.lo * b.hi);
             let (r, s) = (self.hi * b.lo, self.hi * b.hi);

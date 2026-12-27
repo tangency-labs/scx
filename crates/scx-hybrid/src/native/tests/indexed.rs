@@ -4,12 +4,17 @@ use scx_num::{frame::Sense, vector2d::Point2};
 use scx_planar::{Region, Segment};
 
 fn plate() -> Result<scx_make::Made<scx_make::ExtrudeFaces>, Error> {
+    plate_of_side(64)
+}
+
+fn plate_of_side(side: i32) -> Result<scx_make::Made<scx_make::ExtrudeFaces>, Error> {
+    let span = f64::from(side);
     let doc = Document::default();
     let p = Point2::new;
-    let (a, b, c, d) = (p(0., 0.), p(64., 0.), p(64., 64.), p(0., 64.));
+    let (a, b, c, d) = (p(0., 0.), p(span, 0.), p(span, span), p(0., span));
     let mut holes = Vec::new();
-    for x in (4..64).step_by(8) {
-        for y in (4..64).step_by(8) {
+    for x in (4..side).step_by(8) {
+        for y in (4..side).step_by(8) {
             let center = p(f64::from(x), f64::from(y));
             holes.push(vec![Segment::circle(center, 1., Sense::Reversed)]);
         }
@@ -33,7 +38,7 @@ fn plate() -> Result<scx_make::Made<scx_make::ExtrudeFaces>, Error> {
         .map_err(|_| Error::Invalid)
 }
 
-fn drilled_plate() -> Result<BrepSolid, Error> {
+pub(super) fn drilled_plate() -> Result<BrepSolid, Error> {
     BrepSolid::metered_only(plate()?.body)
 }
 
@@ -475,10 +480,9 @@ fn unresolved_plate_rim_still_has_positive_clearance() -> Result<(), Error> {
         "{range:?}"
     );
     let uses = solid.body().face(cap).ok_or(Error::Defect)?.uses().count();
-    assert_eq!(
-        budget.used(),
-        scalar.used() + 1 + (solid.faces.len() + uses) as u64
-    );
+    let mut bounds = Budget::unlimited();
+    solid.distance_bounds_at(p, &mut bounds, &stop)?;
+    assert_eq!(budget.used(), scalar.used() + bounds.used() + uses as u64);
     let run = |units| solid.distance_report_at(p, &mut Budget::new(units), &stop);
     assert_eq!(run(budget.used()), Ok(report));
     for units in scalar.used()..budget.used() {
@@ -511,7 +515,14 @@ fn point_bounds_use_the_region_even_when_outer_planes_allow_both_signs() -> Resu
         assert_eq!(run(work.used()), Ok(bounds));
         assert_eq!(run(work.used() - 1), Err(Error::Limit));
         if z == 3.5 {
-            assert!(work.used() > 1 + src.faces.len() as u64);
+            let mut boxes = Budget::unlimited();
+            src.index.as_ref().ok_or(Error::Defect)?.magnitude(
+                src.boxes.as_deref().ok_or(Error::Defect)?,
+                p,
+                &mut boxes,
+                &stop,
+            )?;
+            assert!(work.used() > 1 + boxes.used());
         }
     }
     let mut work = Budget::unlimited();
@@ -527,10 +538,186 @@ fn point_bounds_use_the_region_even_when_outer_planes_allow_both_signs() -> Resu
     Ok(())
 }
 
+#[test]
+fn diagonal_gaps_round_down_from_subnormal_to_overflow() -> Result<(), Error> {
+    let b = Extent3d::from_point(Point3::ORIGIN).ok_or(Error::Defect)?;
+    // A 3-4-12 diagonal has length 13. All scales are powers of two,
+    // so even the subnormal reference products are exact.
+    for s in [
+        f64::from_bits(1),
+        f64::MIN_POSITIVE,
+        1.,
+        f64::from_bits(2042_u64 << 52),
+    ] {
+        let p = Point3::new(-3. * s, 4. * s, -12. * s);
+        let lower = index::gap(&b, p);
+        assert!(b.separation_lower(p) <= lower && lower <= 13. * s);
+        assert!(13. * s <= b.radius_upper(p));
+        if s >= f64::MIN_POSITIVE {
+            assert!(lower > 12.99 * s);
+        }
+    }
+    let p = Point3::from([f64::MAX; 3]);
+    assert_eq!(index::gap(&b, p), f64::MAX.next_down());
+    assert_eq!(b.radius_upper(p), f64::INFINITY);
+    let other = Extent3d::from_point(Point3::from([-f64::MAX; 3])).ok_or(Error::Defect)?;
+    assert_eq!(index::gap(&other, p), f64::MAX);
+    for p in [Point3::ORIGIN, Point3::new(0., -3., 0.)] {
+        assert_eq!(index::gap(&b, p), b.separation_lower(p));
+    }
+    Ok(())
+}
+
+#[test]
+fn equal_diagonal_boxes_keep_both_endpoints_and_meter_every_visit() -> Result<(), Error> {
+    let mut boxes = Vec::new();
+    for x in -32..=32 {
+        if x != 0 {
+            boxes.push(
+                Extent3d::from_point(Point3::new(3. * f64::from(x), 4., 0.))
+                    .ok_or(Error::Defect)?,
+            );
+        }
+    }
+    let tree = index::FaceIndex::new(&boxes).ok_or(Error::Defect)?;
+    let stop = Stop::new();
+    // Two equal minima. Tiny offsets to either side break the geometric tie.
+    for x in [0., -f64::EPSILON, f64::EPSILON] {
+        let p = Point3::new(x, 0., 0.);
+        let full = boxes
+            .iter()
+            .fold((f64::INFINITY, f64::INFINITY), |(lo, hi), b| {
+                (lo.min(index::gap(b, p)), hi.min(b.radius_upper(p)))
+            });
+        let mut work = Budget::unlimited();
+        assert_eq!(tree.magnitude(&boxes, p, &mut work, &stop)?, full);
+        assert!(full.0 > 4.99 && full.0 <= 5. && full.1 >= 5.);
+        assert!(work.used() < boxes.len() as u64);
+        let run = |n| tree.magnitude(&boxes, p, &mut Budget::new(n), &stop);
+        assert_eq!(run(work.used()), Ok(full));
+        for n in 0..work.used() {
+            assert_eq!(run(n), Err(Error::Limit));
+        }
+    }
+    stop.set();
+    assert_eq!(
+        tree.magnitude(&boxes, Point3::ORIGIN, &mut Budget::unlimited(), &stop),
+        Err(Error::Cancelled)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_perforated_plate_names_a_bore_and_preserves_a_two_bore_tie() -> Result<(), Error> {
+    let src = drilled_plate()?;
+    let stop = Stop::new();
+    let query = |x, y| src.projection_at(Point3::new(x, y, 3.5), &mut Budget::unlimited(), &stop);
+    for d in [-0.25, 0.25] {
+        // The gradient of the material distance points into the hole.
+        let p = [4. + 0.6 * (1. - d), 4. + 0.8 * (1. - d), 3.5];
+        let Answer::Value(r) = query(p[0], p[1])? else {
+            return Err(Error::Unknown);
+        };
+        assert!((r.distance.mm() - d).abs() < 1e-12);
+        assert!(matches!(r.feature, Some(Entity::Face(_))));
+        let ProjectionGradient::Direction(g) = r.gradient else {
+            panic!("{r:?}")
+        };
+        assert!((g[0] + 0.6).abs() < 1e-12 && (g[1] + 0.8).abs() < 1e-12 && g[2].abs() < 1e-12);
+        assert_eq!(src.normal_with(p, &mut Budget::unlimited(), &stop)?, g);
+    }
+    // On the line of centres one projection lands at the seam.
+    // Offset the probe along the bisector to keep both feet interior.
+    assert_eq!(
+        src.normal_with([8., 4., 3.5], &mut Budget::unlimited(), &stop),
+        Err(Error::Unknown)
+    );
+    let radial = hypot(4., 0.5);
+    let Answer::Value(r) = query(8., 4.5)? else {
+        return Err(Error::Unknown);
+    };
+    assert!((r.distance.mm() + radial - 1.).abs() < 1e-12);
+    let ProjectionGradient::Competing { face, point } = r.gradient else {
+        panic!("{r:?}")
+    };
+    assert_ne!(r.face, face);
+    assert!((point.distance(r.point) - (8. - 8. / radial)).abs() < 1e-12);
+    assert_eq!(
+        src.normal_with([8., 4.5, 3.5], &mut Budget::unlimited(), &stop),
+        Err(Error::Unknown)
+    );
+    Ok(())
+}
+
+#[test]
+fn diagonal_gaps_tighten_the_signed_bound_between_two_bores() -> Result<(), Error> {
+    let mut src = drilled_plate()?;
+    let stop = Stop::new();
+    // Nearest bores at (4,4) and (12,4), each with radius 1. The
+    // distance to either wall is sqrt(20)-1, smaller than the 3.5
+    // to either cap. Each wall box separates by nearly 3 and 1.
+    let p = Point3::new(8., 6., 3.5);
+    let d = 1. - 20_f64.sqrt();
+    let boxes = src.boxes.as_deref().ok_or(Error::Defect)?;
+    let old = boxes
+        .iter()
+        .map(|b| b.separation_lower(p))
+        .fold(f64::INFINITY, f64::min);
+    let mut work = Budget::unlimited();
+    let fast = src.distance_bounds_at(p, &mut work, &stop)?;
+    assert!(fast.lo <= d && d <= fast.hi);
+    assert!(old <= 3. && fast.hi < -3.16, "{old} {fast:?}");
+    let run = |n| src.distance_bounds_at(p, &mut Budget::new(n), &stop);
+    assert_eq!(run(work.used()), Ok(fast));
+    assert_eq!(run(work.used() - 1), Err(Error::Limit));
+    src.index = None;
+    let mut scan = Budget::unlimited();
+    assert_eq!(src.distance_bounds_at(p, &mut scan, &stop)?, fast);
+    eprintln!(
+        "diagonal {old} {fast:?} indexed {} scan {}",
+        work.used(),
+        scan.used()
+    );
+    Ok(())
+}
+
+#[test]
+fn indexed_bounds_agree_with_a_full_scan() -> Result<(), Error> {
+    for side in [32, 64, 128, 256] {
+        let mut src = BrepSolid::metered_only(plate_of_side(side)?.body)?;
+        let stop = Stop::new();
+        let mut indexed = Budget::unlimited();
+        let mut brute = Budget::unlimited();
+        for i in 0..512 {
+            let p = Point3::new(
+                f64::from(i * 17 % (side + 17)) - 8.,
+                f64::from(i * 31 % (side + 15)) - 7.,
+                f64::from(i * 11 % 25) - 8.,
+            );
+            let fast = src.distance_bounds_at(p, &mut indexed, &stop)?;
+            let tree = src.index.take().ok_or(Error::Defect)?;
+            let full = src.distance_bounds_at(p, &mut brute, &stop)?;
+            src.index = Some(tree);
+            assert_eq!(fast, full, "{p:?}");
+        }
+        eprintln!(
+            "bounds side {side} indexed {} scan {}",
+            indexed.used(),
+            brute.used()
+        );
+        if side == 32 {
+            assert_eq!(indexed.used(), brute.used());
+        } else {
+            assert!(indexed.used() < brute.used());
+        }
+    }
+    Ok(())
+}
+
 // The circular arc reaches y=5 between the samples taken by finish.
 // Restate the cap with exactly the same affine map (u,v,8), changing
 // only its stated V domain. The trims and all 3D edges are unchanged.
-fn procedural_cap(end: f64) -> Result<Brep, String> {
+pub(super) fn procedural_cap(end: f64) -> Result<Brep, String> {
     use scx_curve::{Curve, Line};
     use scx_num::extent1d::Extent1d;
     use scx_surface::{Extrusion, Procedural, Surface};
@@ -604,6 +791,21 @@ fn shortened_procedural_cap_does_not_certify_a_gap() -> Result<(), String> {
         full.distance_at(p, &mut Budget::unlimited(), &stop),
         Ok(Answer::Value(Length::from_mm(actual)))
     );
+    let Answer::Value(hit) = full
+        .projection_at(p, &mut Budget::unlimited(), &stop)
+        .map_err(|e| format!("{e:?}"))?
+    else {
+        return Err("missing projection on the full cap".into());
+    };
+    assert_eq!(hit.distance.mm(), p.z - 8.);
+    assert_eq!(hit.point.z, 8.);
+    assert_eq!(hit.gradient, ProjectionGradient::Unresolved);
+    assert_eq!(
+        full.normal_with(p.to_array(), &mut Budget::unlimited(), &stop),
+        Err(Error::Unknown)
+    );
+
+    // The shortened cap is rejected before any projection can use its box.
     let read =
         |body| BrepSolid::metered_only(body)?.distance_at(p, &mut Budget::unlimited(), &stop);
     assert_eq!(read(short.clone()), Err(Error::Unsupported));
@@ -899,4 +1101,113 @@ fn a_ray_through_the_strip_past_the_end_keeps_the_sign() -> Result<(), Error> {
     }
     assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
     Ok(())
+}
+
+mod motion_domains {
+    use super::*;
+    use crate::sweep::motion::{BallPath, Motion, Outcome, Pose, Rates, Reason, ToolBall};
+    use scx_num::extent1d::Extent1d;
+
+    struct Still(Frame);
+    impl Motion for Still {
+        fn pose(&self, _: f64, _: &mut Budget, _: &Stop) -> Result<Pose, Error> {
+            Ok(Pose {
+                frame: self.0,
+                origin_error: Length::ZERO,
+                basis_error: 0.,
+            })
+        }
+        fn rates(&self, _: Extent1d, _: &mut Budget, _: &Stop) -> Result<Rates, Error> {
+            Err(Error::Defect)
+        }
+    }
+
+    #[test]
+    fn motion_requires_the_procedural_cap_to_pass_registration() -> Result<(), String> {
+        // At the same interior point a 0.0004 mm radius reaches the cap
+        // without reaching the farther cylindrical wall.
+        let p = Point3::new(0., 4.9995, 7.9997);
+        let pose = Still(Frame::from_axes(p, Axis::X, Axis::Z).map_err(|e| format!("{e:?}"))?);
+        let tool =
+            [ToolBall::new(Axis::ZERO, Length::from_mm(0.0004)).map_err(|e| format!("{e:?}"))?];
+        let path = BallPath::new(&tool, &pose, Extent1d::point(0.).ok_or("parameter")?, 1)
+            .map_err(|e| format!("{e:?}"))?;
+        let stop = Stop::new();
+        let full = BrepSolid::metered_only(procedural_cap(10.)?).map_err(|e| format!("{e:?}"))?;
+        let mut work = Budget::unlimited();
+        let hit = path
+            .against_brep(&full, &mut work, &stop)
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(matches!(hit.outcome, Outcome::Overlap { .. }), "{hit:?}");
+        let run = |n| path.against_brep(&full, &mut Budget::new(n), &stop);
+        assert_eq!(run(work.used()), Ok(hit));
+        assert_eq!(run(work.used() - 1), Err(Error::Limit));
+        stop.set();
+        assert_eq!(run(work.used()), Err(Error::Cancelled));
+
+        // The same trim on a cap ending before the foot cannot register.
+        assert!(matches!(
+            BrepSolid::metered_only(procedural_cap(4.999)?),
+            Err(Error::Unsupported)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn an_unproved_meridian_blocks_refinement_even_at_an_earlier_face() -> Result<(), Error> {
+        let solid = clipped_sphere(true)?;
+        let sphere = solid
+            .body()
+            .faces()
+            .find(|f| matches!(f.surface(), scx_surface::Surface::Sphere(_)))
+            .ok_or(Error::Defect)?;
+        // The centre is inside at a corner of the block. A different,
+        // earlier face already blocks exclusion. An unproved meridian
+        // later in the snapshot must still prevent a point refinement.
+        let p = Point3::new(1., 1., 1.);
+        let pose = Still(Frame::from_axes(p, Axis::X, Axis::Z).map_err(|_| Error::Invalid)?);
+        let tool = [ToolBall::new(Axis::ZERO, Length::from_mm(1.125))?];
+        let path = BallPath::new(&tool, &pose, Extent1d::point(0.).ok_or(Error::Invalid)?, 1)?;
+        let stop = Stop::new();
+        let mut work = Budget::unlimited();
+        let report = path.against_brep(&solid, &mut work, &stop)?;
+        assert!(
+            matches!(
+                report.outcome, Outcome::Unresolved {
+                    reason: Reason::Boundary(face), ..
+                } if face != sphere.id()
+            ),
+            "{report:?}"
+        );
+        let run = |n| path.against_brep(&solid, &mut Budget::new(n), &stop);
+        assert_eq!(run(work.used()), Ok(report));
+        assert_eq!(run(work.used() - 1), Err(Error::Limit));
+        stop.set();
+        assert_eq!(run(work.used()), Err(Error::Cancelled));
+        Ok(())
+    }
+
+    #[test]
+    fn a_motion_ball_cannot_clear_a_corner_outside_the_face_box() -> Result<(), Error> {
+        let solid = pruned::loose_corner(28e-6, 26e-6, None)?;
+        let tool = [ToolBall::new(Axis::ZERO, Length::from_mm(1.))?];
+        let at = Extent1d::point(0.).ok_or(Error::Invalid)?;
+        let check = |gap| {
+            let p = Point3::new(1. + gap, 2., 2.);
+            let pose = Still(Frame::from_axes(p, Axis::X, Axis::Z).map_err(|_| Error::Invalid)?);
+            let path = BallPath::new(&tool, &pose, at, 1)?;
+            path.against_brep(&solid, &mut Budget::unlimited(), &Stop::new())
+        };
+        // The nearer ball misses every wall and edge but contains the
+        // vertex 28 nm past its wall. A wider gap clears the whole rim.
+        assert!(matches!(
+            check(27e-6)?.outcome,
+            Outcome::Unresolved {
+                reason: Reason::Boundary(_),
+                ..
+            }
+        ));
+        assert_eq!(check(50e-6)?.outcome, Outcome::Separated);
+        Ok(())
+    }
 }

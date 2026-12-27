@@ -22,12 +22,17 @@
 //! past it, and the shell is taken as written.
 //!
 //! A line counts only where every face is settled: proved clear of the box of points that hold it, or
-//! a plane, a cylinder or a cone crossed at a place proved inside its loops or outside them, clear of
-//! them, of a tangent and of the line's start. Where no line counts, or a face may reach out and none
+//! a plane, a cylinder, a cone or a ball crossed at a place proved inside its loops or outside them,
+//! clear of them, of a tangent and of the line's start. One loop on a ball bounds the parts on both its
+//! sides, and only the face's flag says which it is: such a face is not settled. Round two loops or more
+//! the face reaches them all, so the loops say it ([`Assembler::ball`]). Where no line counts, or a face may reach out and none
 //! sees past it, nothing was found out: the face is read as written, and
 //! [`Note::RestUnsettled`](crate::Note::RestUnsettled) says so. Refused by name
 //! ([`Waits::Contradicted`](crate::import::Waits::Contradicted)) are lines that say different things of
 //! the shell, and what a line says of the shell where two of the other faces run an edge the same way.
+//! Not where that takes a line that met a ball: then the lines that met none are asked alone, and where
+//! they do not turn the face it is read as written, and told. The same where lines agree with the file but
+//! others met a face that none is ever settled at: those may be all that start on the other side.
 //! That is no check for a backward face: where no line says anything of the shell, and before a face
 //! gets here, one goes unseen.
 //!
@@ -37,9 +42,9 @@
 //! the note names it.
 
 use core::f64::consts::{PI, TAU};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::EdgeId;
+use scx_brep::{EdgeId, VertexId};
 use scx_curve::Curve;
 use scx_num::domain::ParamDomain;
 use scx_num::fmath;
@@ -85,6 +90,21 @@ struct Other {
     out: f64,
     /// What a look at its edges costs ([`Assembler::walk`]).
     size: usize,
+    /// What it is on a ball, where that is known.
+    ball: Option<Ball>,
+    /// Whether no line that meets the box is ever settled: a ball's face that is not known, a ring's, a
+    /// spline's.
+    blind: bool,
+}
+
+/// A face on a ball between two loops or more.
+struct Ball {
+    centre: Point3,
+    radius: f64,
+    /// The closed loops it is between, any seam left out.
+    rims: Vec<Vec<(EdgeId, Sense)>>,
+    /// Whether it looks away from the centre, by those loops.
+    away: bool,
 }
 
 /// The faces of the shell that are not on the surface asked about, and what lines are read in.
@@ -117,6 +137,8 @@ struct Hit {
 /// What a line crosses, every face settled.
 struct Crossed {
     count: usize,
+    /// Whether that took a face on a ball: the line met its box.
+    ball: bool,
     /// The last place. `None` where nothing is crossed, or the last two are not told apart.
     last: Option<Hit>,
 }
@@ -132,6 +154,31 @@ impl Said {
     fn say(&mut self, yes: bool) {
         self.yes |= yes;
         self.no |= !yes;
+    }
+
+    fn any(&self) -> bool {
+        self.yes || self.no
+    }
+
+    fn both(&self) -> bool {
+        self.yes && self.no
+    }
+}
+
+/// What lines told of the shell.
+#[derive(Default)]
+struct Told {
+    /// Whether the last faces crossed look out of it.
+    said: Said,
+    /// Whether lines from the rest start outside it.
+    placed: Said,
+}
+
+impl Told {
+    /// Whether what the lines say of the shell is contradicted, by each other or by two of its faces that
+    /// run an edge `alike`.
+    fn against(&self, alike: bool) -> bool {
+        self.said.both() || self.said.any() && alike
     }
 }
 
@@ -155,6 +202,14 @@ impl Other {
             far = far.min(a.max(b));
         }
         near <= far
+    }
+}
+
+impl Around<'_> {
+    /// Whether `line` meets the box of a face it is never settled at.
+    fn blind(&self, line: Line) -> bool {
+        let (p, d) = (local(self.frame, line.from), turned(self.frame, line.along));
+        self.others.iter().any(|o| o.blind && o.met(p, d))
     }
 }
 
@@ -200,7 +255,12 @@ impl Assembler<'_> {
                 Surface::Nurbs(n) => n.points().points().len(),
                 _ => 1,
             };
-            work.charge(net + self.walk(&g.loops))?;
+            // On a ball each loop is swept about up to four axes more ([`Self::has_on_left`]).
+            let walks = match &g.surface {
+                Surface::Sphere(_) => 6,
+                _ => 1,
+            };
+            work.charge(net + walks * self.walk(&g.loops))?;
             let Some((other, reach)) = self.box_of(gi, g, on, one) else {
                 return Ok(None);
             };
@@ -231,16 +291,20 @@ impl Assembler<'_> {
             return Ok(None);
         };
         let looks_out = (normal.as_vec().dot(first.along) > 0.0) == f.natural;
-        // Whether the last faces crossed look out of the shell, and whether lines from the rest start
-        // outside it.
-        let (mut said, mut placed) = (Said::default(), Said::default());
+        // By all lines, and by those that met no ball.
+        let (mut all, mut plain) = (Told::default(), Told::default());
+        let mut blind = false;
         for (_, line) in starts {
             let Some(crossed) = self.crossed(line, &around, work)? else {
+                blind |= around.blind(line);
                 continue;
             };
-            placed.say(crossed.count % 2 == 0);
-            if let Some(hit) = crossed.last {
-                said.say(hit.along == outer);
+            let told = [Some(&mut all), (!crossed.ball).then_some(&mut plain)];
+            for told in told.into_iter().flatten() {
+                told.placed.say(crossed.count % 2 == 0);
+                if let Some(hit) = crossed.last {
+                    told.said.say(hit.along == outer);
+                }
             }
         }
         // None of the others reaches out where all are within the surface, or an apple's between its
@@ -253,35 +317,48 @@ impl Assembler<'_> {
         // The farthest out first, so that where many do the first few say.
         reaches.sort_by(|a, b| b.out.total_cmp(&a.out));
         for (k, other) in reaches.iter().enumerate() {
-            if k >= MOST_PAST && (said.yes || said.no) {
+            if k >= MOST_PAST && all.said.any() {
                 break;
             }
             work.charge(other.size)?;
             for line in self.lines_past(other.face, on.minor.mm()) {
                 if let Some(Crossed {
-                    last: Some(hit), ..
+                    last: Some(hit),
+                    ball,
+                    ..
                 }) = self.crossed(line, &around, work)?
                     && past(on, line, hit.t.lo, room)
                 {
-                    said.say(hit.along == outer);
+                    all.said.say(hit.along == outer);
+                    if !ball {
+                        plain.said.say(hit.along == outer);
+                    }
                 }
             }
         }
-        if said.yes && said.no || (said.yes || said.no) && self.run_alike(&around, work)? {
+        let alike = all.said.any() && self.run_alike(&around, work)?;
+        if plain.against(alike) {
             return Err(BuildError::Pending {
                 entity: f.entity,
                 waits: Waits::Contradicted { beside: None },
             });
         }
-        if placed.yes && placed.no {
+        // However the shell's faces look.
+        if all.placed.both() {
             return Ok(Some(true));
         }
-        let unseen = !reaches.is_empty() && !said.yes && !said.no;
-        if unseen || !placed.yes && !placed.no {
+        // Where only lines that met a ball are contradicted, the others are asked alone. They may turn the
+        // face; they do not settle that it is right.
+        let doubt = all.against(alike);
+        let told = if doubt { plain } else { all };
+        let unseen = !reaches.is_empty() && !told.said.any();
+        if unseen || !told.placed.any() {
             return Ok(None);
         }
-        let should = (placed.yes == outer) != said.no;
-        Ok(Some(looks_out != should))
+        let should = (told.placed.yes == outer) != told.said.no;
+        let wrong = looks_out != should;
+        // Nor do lines that agree settle it where others could not be asked.
+        Ok((wrong || !doubt && !blind).then_some(wrong))
     }
 
     /// Whether two of the faces run an edge between them the same way: one of them is backwards. Only
@@ -455,13 +532,14 @@ impl Assembler<'_> {
             local(around.frame, line.from),
             turned(around.frame, line.along),
         );
-        let mut hits = Vec::new();
+        let (mut hits, mut ball) = (Vec::new(), false);
         for o in around.others.iter().filter(|o| o.met(p, d)) {
+            ball |= o.ball.is_some();
             let Some(g) = self.faces.get(o.face) else {
                 return Ok(None);
             };
             work.charge(o.size)?;
-            let Some(own) = self.hits(g, line, around.room) else {
+            let Some(own) = self.hits(g, o.ball.as_ref(), line, around.room) else {
                 return Ok(None);
             };
             hits.extend(own);
@@ -478,13 +556,14 @@ impl Assembler<'_> {
             .map(|(_, a)| *a);
         Ok(Some(Crossed {
             count: hits.len(),
+            ball,
             last,
         }))
     }
 
-    /// Where `line` crosses face `g`, a plane's, a cylinder's or a cone's, which may be `room` off its
-    /// surface. `None` where that is not proved.
-    fn hits(&self, g: &FaceIn, line: Line, room: f64) -> Option<Vec<Hit>> {
+    /// Where `line` crosses face `g`, a plane's, a cylinder's, a cone's or that of a `ball`, which may be
+    /// `room` off its surface. `None` where that is not proved.
+    fn hits(&self, g: &FaceIn, ball: Option<&Ball>, line: Line, room: f64) -> Option<Vec<Hit>> {
         let mut out = Vec::new();
         if let Surface::Plane(k) = &g.surface {
             let at = Point2 { x: 0.0, y: 0.0 };
@@ -501,15 +580,24 @@ impl Assembler<'_> {
             }
             return Some(out);
         }
-        let wall = Wall::of(&g.surface)?;
-        for (t, leaves) in wall_hits(line, &wall, room)? {
+        let wall = Wall::of(&g.surface);
+        let crossings = match (&wall, ball) {
+            (Some(wall), _) => wall_hits(line, wall, room)?,
+            (None, Some(ball)) => ball_hits(line, ball.centre, ball.radius, room)?,
+            (None, None) => return None,
+        };
+        for (t, leaves) in crossings {
             if t.lo <= 0.0 && t.hi >= 0.0 {
                 return None;
             }
             if t.hi < 0.0 {
                 continue;
             }
-            let along = match self.on_wall(g, line, t, &wall, room)? {
+            let side = match (&wall, ball) {
+                (Some(wall), _) => self.on_wall(g, line, t, wall, room),
+                (None, ball) => self.on_ball(ball?, line, t, room),
+            };
+            let along = match side? {
                 Side::Off => continue,
                 Side::Away => leaves,
                 Side::Towards => !leaves,
@@ -579,6 +667,85 @@ impl Assembler<'_> {
             -1 => Some(Side::Towards),
             _ => None,
         }
+    }
+
+    /// Face `g` as one on a ball, between two loops or more. It reaches each of the others without
+    /// crossing a loop, so it is on the side of that where they are, and a face is on the left of its
+    /// loops about the way it looks: away from the centre where that is the left about the outward normal,
+    /// towards it where it is the right. `None` where that is not proved of every loop, or they do not say
+    /// the same, and for one loop, which has the ball's two parts on its two sides.
+    fn ball(&self, g: &FaceIn) -> Option<Ball> {
+        let Surface::Sphere(s) = &g.surface else {
+            return None;
+        };
+        let centre = s.frame().origin();
+        let rims = self.rims(&g.loops)?;
+        if rims.len() < 2 {
+            return None;
+        }
+        let others = rims.iter().cycle().skip(1);
+        let mut sides = rims
+            .iter()
+            .zip(others)
+            .map(|(l, other)| self.has_on_left(l, other, centre));
+        let away = sides.next()??;
+        sides.all(|side| side == Some(away)).then_some(Ball {
+            centre,
+            radius: s.radius().mm(),
+            rims,
+            away,
+        })
+    }
+
+    /// The closed loops that the edges `loops` do not run both ways make up, whichever of them a seam
+    /// joins. `None` where two leave one vertex or one does not close.
+    fn rims(&self, loops: &[Vec<(EdgeId, Sense)>]) -> Option<Vec<Vec<(EdgeId, Sense)>>> {
+        let mut from = BTreeMap::new();
+        for u in crossed_out(&loops.concat()) {
+            if from.insert(self.start_of(u)?, u).is_some() {
+                return None;
+            }
+        }
+        let mut rims = Vec::new();
+        while let Some((start, first)) = from.pop_first() {
+            let mut rim = vec![first];
+            let mut at = self.end_of(first)?;
+            while at != start {
+                let u = from.remove(&at)?;
+                rim.push(u);
+                at = self.end_of(u)?;
+            }
+            rims.push(rim);
+        }
+        Some(rims)
+    }
+
+    /// The vertex a use of an edge ends at.
+    fn end_of(&self, (e, sense): (EdgeId, Sense)) -> Option<VertexId> {
+        self.start_of((e, sense.reversed()))
+    }
+
+    /// Which side of the face on `ball` the place `t` of `line` on it is. The face is what lies on its
+    /// side of every loop, so a place proved on the other side of one is off it. `None` where a loop comes
+    /// as near to the place as it may be off, or does not say.
+    fn on_ball(&self, ball: &Ball, line: Line, t: Ivl, room: f64) -> Option<Side> {
+        let (at, off) = place(line, t, room);
+        let about = about_axis(ball.centre, at - ball.centre)?;
+        let tol = self.allowance();
+        let mut on = true;
+        for l in &ball.rims {
+            let pieces = self.fine_pieces(&about, l);
+            // Clear by `off`, so that all the places it may be lie the same side.
+            let left = pieces
+                .filter(|p| p.iter().all(|p| p.blocked_up_to(off / tol + 1.0).is_some()))
+                .and_then(|p| sweep(&p, tol)?.ends_held());
+            match left {
+                Some([left, _]) if left != ball.away => return Some(Side::Off),
+                Some(_) => {}
+                None => on = false,
+            }
+        }
+        on.then_some(if ball.away { Side::Away } else { Side::Towards })
     }
 
     /// A box in `frame` that holds face `g`: its edges' on a plane, a cylinder or a cone, where each
@@ -658,6 +825,12 @@ impl Assembler<'_> {
             .map(|p| p.to_vec().length())
             .fold(0.0, f64::max);
         let size = 1 + self.walk(&g.loops);
+        let ball = self.ball(g);
+        let plain = matches!(
+            g.surface,
+            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
+        );
+        let blind = !plain && ball.is_none();
         if !known || points.is_empty() {
             let all = Vec3::new(1.0, 1.0, 1.0) * f64::INFINITY;
             let (lo, hi) = (all * -1.0, all);
@@ -669,6 +842,8 @@ impl Assembler<'_> {
                     hi,
                     out,
                     size,
+                    ball,
+                    blind,
                 },
                 far,
             ));
@@ -692,6 +867,8 @@ impl Assembler<'_> {
             hi,
             out,
             size,
+            ball,
+            blind,
         };
         Some((other, far))
     }
@@ -738,6 +915,8 @@ fn past(on: &Spindle, line: Line, t: f64, room: f64) -> bool {
         hi,
         out: 0.0,
         size: 0,
+        ball: None,
+        blind: false,
     };
     let along = turned(&on.frame, line.along);
     if !whole.met(local(&on.frame, line.from + line.along * t), along) {
@@ -796,13 +975,13 @@ fn plane_hit(line: Line, on: Point3, n: Vec3, room: f64) -> Option<Ivl> {
     (gain.mig() >= SLOPE && t.is_finite() && (t.lo > 0.0 || t.hi < 0.0)).then_some(t)
 }
 
-/// Where a place on a wall is to a face's loops, and how those say the face looks.
+/// Where a place on a wall or a ball is to a face's loops, and how those say the face looks.
 enum Side {
     /// Outside them.
     Off,
-    /// Inside, the face looking away from the axis.
+    /// Inside, the face looking away from the axis or the centre.
     Away,
-    /// Inside, the face looking to the axis.
+    /// Inside, the face looking to it.
     Towards,
 }
 
@@ -845,8 +1024,26 @@ fn wall_hits(line: Line, wall: &Wall<'_>, room: f64) -> Option<Vec<(Ivl, bool)>>
     // Its radius, by all it may be off, beside the line's start, and how much that grows along the line.
     let lean = 1.0 + wall.slope.abs();
     let start = Ivl::from(wall.radius) + k * rise + Ivl::new(-room * lean, room * lean);
-    let grow = k * climb;
-    // The line's distance from the axis is that radius: a square in `t`.
+    round_hits([p, d], [start, k * climb], lean)
+}
+
+/// Where `line` crosses the ball about `centre` of radius `radius`, or anything within `room` of it, and
+/// whether it goes away from the centre there; none and `None` as in [`wall_hits`].
+fn ball_hits(line: Line, centre: Point3, radius: f64, room: f64) -> Option<Vec<(Ivl, bool)>> {
+    let from = apart(centre, line.from);
+    let start = Ivl::from(radius) + Ivl::new(-room, room);
+    round_hits([from, exact(line.along)], [start, Ivl::from(0.0)], 1.0)
+}
+
+/// Where `p + d t` is `start + grow t` long, that not under 0, and whether it grows past it there. `lean`
+/// is the length of the slant of what it crosses over its height. `None` where it comes near without that
+/// being proved, or goes through at under [`SLOPE`].
+fn round_hits(
+    [p, d]: [[Ivl; 3]; 2],
+    [start, grow]: [Ivl; 2],
+    lean: f64,
+) -> Option<Vec<(Ivl, bool)>> {
+    // A square in `t`.
     let speed = dot(d, d) - grow.square();
     let half = dot(p, d) - start * grow;
     let beyond = half.square() - speed * (dot(p, p) - start.square());

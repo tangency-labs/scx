@@ -173,7 +173,7 @@ fn shape_representation(e: &Instance) -> Option<(&[Param], Option<u64>)> {
 }
 
 /// The items of `e`, a solid, shell, wire or set; nothing of any other item.
-pub(super) fn items_of(e: &Instance) -> &[Param] {
+pub(crate) fn items_of(e: &Instance) -> &[Param] {
     match Form::of(e).children(e) {
         Some(Ok(items)) => items,
         _ => &[],

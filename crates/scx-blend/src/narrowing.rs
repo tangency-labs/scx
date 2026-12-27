@@ -36,7 +36,7 @@
 //! Work, only on that refusal: the edges sharing a face with an asked edge at the vertex, each
 //! read for its tangent there; an edge's convexity only where a cusp is found.
 
-use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_brep::{Brep, EdgeId, VertexId};
 use scx_num::budget::{Budget, Stop};
 
 use crate::insert::InsertError;
@@ -101,9 +101,11 @@ pub(crate) fn closes_at(
         let Some(own) = size_of(a) else {
             continue;
         };
-        let faces_a = faces(body, a);
+        let faces_a = body.edge_faces(a);
         for &b in &at {
-            if b == a || !faces(body, b).iter().any(|f| faces_a.contains(f)) || !cusp(body, a, b, v)
+            if b == a
+                || !body.edge_faces(b).iter().any(|f| faces_a.contains(f))
+                || !cusp(body, a, b, v)
             {
                 continue;
             }
@@ -122,12 +124,6 @@ pub(crate) fn closes_at(
         }
     }
     Ok(false)
-}
-
-/// The faces on `e`'s fins.
-fn faces(body: &Brep, e: EdgeId) -> Vec<FaceId> {
-    body.edge(e)
-        .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
 }
 
 /// Whether `a` and `b` leave `v` along one tangent in the same sense: parallel to the

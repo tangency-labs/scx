@@ -228,7 +228,7 @@ use super::implicit::Implicit;
 use super::lens::{Around, Lenses, open_lens, seam_loops, seams, shallow};
 use super::march::Rule;
 use super::net::{Net, up};
-use super::pieces::{Candidates, boxes_apart};
+use super::pieces::{Candidates, Keep, boxes_apart, kept_plane};
 use super::spindle_arc::{Ask, Fold, Lost, NECK, Saddle, Seat, Side as ArcSide, Tip, Writer};
 use super::touch_end::{self, Contact as NodeContact, TouchEnd, touch_end};
 use super::traced::{
@@ -600,6 +600,16 @@ pub(crate) fn field_side(
     e: [&Extent2d; 2],
     zone: f64,
 ) -> Option<(usize, Implicit)> {
+    field_side_kept(s, e, zone, &mut None)
+}
+
+/// [`field_side`], each side's proved plane taken from `keep` and kept there: the same bits.
+pub(super) fn field_side_kept(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    zone: f64,
+    keep: &mut Keep<'_>,
+) -> Option<(usize, Implicit)> {
     let [a, b] = s;
     let [ae, be] = e;
     let cost = |form: Option<Implicit>, other: &Surface, ext: &Extent2d| {
@@ -614,7 +624,7 @@ pub(crate) fn field_side(
     // has an analytic one: as the pin fits forms to a pair of NURBS patches alone
     // (`patches::algebraic`), and an analytic side's form is exact.
     let (fa, fb) = match (Implicit::of(a), Implicit::of(b)) {
-        (None, None) => (Implicit::planar(a, ae), Implicit::planar(b, be)),
+        (None, None) => (kept_plane(keep, 0, a, ae), kept_plane(keep, 1, b, be)),
         forms => forms,
     };
     match (cost(fa, b, be), cost(fb, a, ae)) {
@@ -644,7 +654,12 @@ pub(crate) fn field_side(
 /// Both are asked. A strip past a line that is told from the other side is kept however thin, as
 /// a curve may cross it alone, and so is a wide one however flat. Without a form nothing is left
 /// out.
-pub(super) fn off_rounding(s: [&Surface; 2], e: [&Extent2d; 2], tol: f64) -> [Extent2d; 2] {
+pub(super) fn off_rounding(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    tol: f64,
+    keep: &mut Keep<'_>,
+) -> [Extent2d; 2] {
     let kept = [*e[0], *e[1]];
     let near = 0.125 * tol;
     // perf: two points a strip rule out all but the thinnest, before any form or field.
@@ -685,7 +700,7 @@ pub(super) fn off_rounding(s: [&Surface; 2], e: [&Extent2d; 2], tol: f64) -> [Ex
     if asked.iter().all(Vec::is_empty) {
         return kept;
     }
-    let Some((f, form)) = field_side(s, e, tol) else {
+    let Some((f, form)) = field_side_kept(s, e, tol, keep) else {
         return kept;
     };
     let side = 1 - f;
@@ -7740,14 +7755,8 @@ fn floor_kept(ns: &Surface, c: &Chain, curve: &NurbsCurve<3>, t_sag: f64, floor:
 /// The distance from `p` to the segment from `a` to `b`, and the place along it (0 at `a`,
 /// 1 at `b`) of the nearest point.
 fn to_segment(p: Point3, a: Point3, b: Point3) -> (f64, f64) {
-    let ab = b - a;
-    let len2 = ab.dot(ab);
-    let s = if len2 > 0.0 {
-        ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    ((p - (a + ab * s)).length(), s)
+    let (foot, s) = scx_num::line::nearest_on_segment(p, a, b);
+    (p.distance(foot), s)
 }
 
 #[cfg(test)]

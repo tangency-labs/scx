@@ -580,6 +580,31 @@ fn the_square_and_along_axis_tests_scale_with_the_reach() {
     );
 }
 
+/// The faces at an edge, one for each fin: on a cylinder the wall twice at its seam and two
+/// different faces at a rim; none for an edge the body does not have.
+#[test]
+fn an_edges_faces_are_its_fins_in_order() {
+    let body = cylinder(&Frame::WORLD, mm(2.0), mm(5.0), &doc())
+        .unwrap()
+        .body;
+    let (mut seams, mut rims) = (0, 0);
+    for e in body.edges() {
+        let faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        assert_eq!(body.edge_faces(e.id()), faces);
+        let [a, b] = body.edge_face_pair(e.id()).unwrap();
+        assert_eq!(faces, [a, b]);
+        if a == b {
+            seams += 1;
+        } else {
+            rims += 1;
+        }
+    }
+    assert_eq!((seams, rims), (1, 2));
+    let none = EdgeId::from_raw(9_999);
+    assert!(body.edge_faces(none).is_empty());
+    assert_eq!(body.edge_face_pair(none), None);
+}
+
 /// A plate 20 by 10, 2 thick, with a hole of radius 2 about (6, 5): with the hole's loop left
 /// out, a point over the hole is on the top face, as is one on the hole's rim; points on the
 /// face away from it, and off the face past its outer loop, read as without leaving anything

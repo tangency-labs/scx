@@ -73,14 +73,6 @@ fn unit(v: Vec3) -> Option<Vec3> {
     (l > 0.0 && l.is_finite()).then(|| v / l)
 }
 
-/// The faces of `e`'s fins.
-fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
-    match body.edge(e) {
-        Some(g) => g.fins().map(|f| f.face).collect(),
-        None => Vec::new(),
-    }
-}
-
 /// The edges a face's loops use, with their faces.
 fn bounds(body: &Brep, f: FaceId) -> Vec<EdgeId> {
     match body.face(f) {
@@ -151,7 +143,7 @@ fn read(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Option<(Roll, 
         .collect();
     let edge = *asked.first()?;
     // the plane and the cylinder of the first edge; every asked edge between the same two
-    let pair = faces_of(body, edge);
+    let pair = body.edge_faces(edge);
     let [a, b] = pair.as_slice() else {
         return None;
     };
@@ -169,7 +161,7 @@ fn read(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Option<(Roll, 
         return None;
     }
     let on_both = |e: EdgeId| {
-        let fs = faces_of(body, e);
+        let fs = body.edge_faces(e);
         fs.len() == 2 && fs.contains(&plane) && fs.contains(&tube)
     };
     if !asked.iter().all(|e| on_both(*e)) {
@@ -181,7 +173,7 @@ fn read(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Option<(Roll, 
     let all: BTreeSet<EdgeId> = e_bounds.iter().copied().filter(|e| on_both(*e)).collect();
     let seam_vertices: BTreeSet<VertexId> = bounds(body, tube)
         .into_iter()
-        .filter(|e| faces_of(body, *e).iter().all(|f| *f == tube))
+        .filter(|e| body.edge_faces(*e).iter().all(|f| *f == tube))
         .filter_map(|e| body.edge(e).map(scx_brep::Edge::ends))
         .flatten()
         .collect();
@@ -217,7 +209,7 @@ fn read(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Option<(Roll, 
     // the side: the rims lie below E, C runs on above it far enough for the round
     let mut below = (false, false);
     for e in e_bounds.iter().filter(|e| !all.contains(e)) {
-        for f in faces_of(body, *e) {
+        for f in body.edge_faces(*e) {
             if f == plane || f == tube {
                 continue;
             }
@@ -242,7 +234,7 @@ fn read(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Option<(Roll, 
         if all.contains(e) {
             continue;
         }
-        for f in faces_of(body, *e) {
+        for f in body.edge_faces(*e) {
             if f == plane || rims.contains(&f) {
                 continue;
             }
@@ -279,7 +271,7 @@ fn read(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Option<(Roll, 
                 .and_then(|s| normal_at(&s, q))
                 .is_some_and(|n| n.cross(n_c).length() <= 1e-6)
                 && bounds(body, *f).iter().any(|x| {
-                    faces_of(body, *x).contains(&tube)
+                    body.edge_faces(*x).contains(&tube)
                         && body.edge(*x).is_some_and(|g| g.ends().contains(v))
                 })
         });

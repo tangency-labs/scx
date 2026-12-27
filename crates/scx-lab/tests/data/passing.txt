@@ -46,7 +46,6 @@ pin slit_in_block blind_run_on_nurbs
 pin torus_box_corner one_curve_half_nurbs
 pin torus_box_corner one_curve_quarter_nurbs
 pin variable_fillets boss_drawn_longer_nurbs
-pin waisted_bore_side over_the_corner
 pin wedge_dimple_notch wide_round_2_prove_nurbs
 scx acid_2_spline_tray final
 scx acid_2_spline_tray round_bosses_draft
@@ -527,6 +526,7 @@ scx torus_groove_rim rims_chamfer_nurbs
 scx torus_groove_rim with_rim_round_0_669
 scx torus_groove_rim with_rim_round_1
 scx tube_on_leg strip_left
+scx tube_on_leg strip_left_nurbs
 scx tube_window_seam seam_clear
 scx tube_window_seam seam_clear_nurbs
 scx tube_window_seam seam_on_corner
@@ -552,6 +552,7 @@ scx two_bosses_on_plate a_design
 scx two_bosses_on_plate b_design
 scx two_cylinders end_on_both_ways
 scx two_cylinders end_on_both_ways_nurbs
+scx two_cylinders end_on_both_ways_prove
 scx two_cylinders lean60_chamfer
 scx two_cylinders lean60_chamfer_nurbs
 scx two_cylinders round_17_pin_refuses

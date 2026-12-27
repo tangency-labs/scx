@@ -2333,7 +2333,7 @@ fn a_held_chamfers_rate_is_its_own_up_to_the_seam_it_rolled_over() {
                     let [p, q] = b.feet_from(u, [p, q])?.uv;
                     Ok::<_, super::StationError>([p.x, p.y, q.x, q.y])
                 };
-                let got = b.rate_on(t, x, on, false, near).unwrap().unwrap();
+                let got = b.rate_on(t, x, on, false, None, near).unwrap().unwrap();
                 for (k, uv) in [p, q].into_iter().enumerate() {
                     let j = b.supports()[k].surface().jet::<1>(uv, [Approach::Above; 2]);
                     let at = j.get(0, 0).unwrap();

@@ -66,7 +66,7 @@ use super::traced::{
     Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
     Strip, Touch, Traced, WallSpans,
 };
-use super::{Known, key, settled};
+use super::{Known, before, settled};
 use crate::error::SsiError;
 
 /// A point the sides' search found where a curve of the intersection starts ([`Class::Start`]).
@@ -703,7 +703,7 @@ impl<'s> Pair<'s> {
         let own = matches!((a, b), (Surface::Nurbs(_), Surface::Nurbs(_)));
         let [a, b] =
             [(a, &images[0]), (b, &images[1])].map(|(s, i)| i.as_ref().map_or(s, |(n, _)| n));
-        let swap = key(b, be) < key(a, ae);
+        let swap = before(b, be, a, ae);
         let order = usize::from(swap);
         Pair {
             s: ordered(order, [a, b]),

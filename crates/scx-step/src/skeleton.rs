@@ -9,6 +9,7 @@ use scx_p21::exchange::InIdOrder;
 use scx_p21::product::BodyKind;
 use scx_p21::{Exchange, Instance, P21Error, Param};
 
+use crate::complete::is_new;
 use crate::{ClosedModels, SolidOrSheet};
 
 /// What a shell is to its body.
@@ -424,7 +425,7 @@ const REFER_DEPTH: usize = 64;
 /// then every face no shell lists (each a one-face sheet), in id order within each. A
 /// presentation's reference (a style, a layer, an invisibility) does not count: a styled loose
 /// shell is still unlisted. The pin's `solidcore_step::topology::roots`, which knows no
-/// `FACE_BASED_SURFACE_MODEL`: one that nothing lists is not read.
+/// `FACE_BASED_SURFACE_MODEL` and no solid by construction: one that nothing lists is not read.
 pub(crate) fn unlisted(ex: &Exchange) -> Vec<(u64, Unlisted)> {
     fn refer(p: &Param, out: &mut BTreeSet<u64>, depth: usize) {
         match p {
@@ -454,7 +455,7 @@ pub(crate) fn unlisted(ex: &Exchange) -> Vec<(u64, Unlisted)> {
     }
     let kind = |name: &str| {
         scx_p21::product::body_kind(name)
-            .filter(|k| *k != BodyKind::FaceBasedSurfaceModel)
+            .filter(|k| !is_new(*k))
             .map(Unlisted::Body)
             .or_else(|| SHELL_ITEMS.contains(&name).then_some(Unlisted::Shell))
             .or_else(|| FACE_ITEMS.contains(&name).then_some(Unlisted::Face))

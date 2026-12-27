@@ -58,7 +58,7 @@ mod soup;
 pub use facets::Reader;
 pub(crate) use held::Holders;
 pub use item::{ImportedMesh, ListedMesh, MeshKind};
-pub(crate) use item::{listed, parts};
+pub(crate) use item::{items_of, listed, parts};
 pub use placed::{MAX_PLACED_MESHES, PlacedMesh};
 pub(crate) use reads::Reads;
 pub use reads::read;

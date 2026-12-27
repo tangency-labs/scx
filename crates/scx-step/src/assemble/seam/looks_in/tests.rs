@@ -84,6 +84,31 @@ fn a_line_crosses_a_wall_where_it_is() {
     );
 }
 
+/// A line through a ball goes in and out, at twice the pace at half the distance; one that misses it
+/// crosses nothing, and one that touches it is not settled.
+#[test]
+fn a_line_crosses_a_ball_where_it_is() {
+    let centre = Point3::new(1e5, -2e4, 7.0);
+    let hits = |y: f64, pace: f64| {
+        let line = Line {
+            from: centre + Vec3::new(-20.0, y, 0.0),
+            along: Vec3::X * pace,
+        };
+        ball_hits(line, centre, 5.0, 1e-6)
+    };
+    for pace in [1.0, 2.0] {
+        let got = hits(3.0, pace).unwrap();
+        for ((t, leaves), (at, out)) in got.iter().zip([(16.0, false), (24.0, true)]) {
+            let at = at / pace;
+            assert!(t.lo <= at && at <= t.hi && t.hi - t.lo < 1e-4, "{t:?} {at}");
+            assert_eq!(*leaves, out);
+        }
+        assert_eq!(got.len(), 2);
+        assert_eq!(hits(5.1, pace), Some(Vec::new()));
+        assert_eq!(hits(5.0, pace), None);
+    }
+}
+
 /// Lines are tried off every angle where pieces join, as far as they can be, over the turn's start too.
 #[test]
 fn lines_are_tried_between_joints() {

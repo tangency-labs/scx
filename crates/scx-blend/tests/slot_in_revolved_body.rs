@@ -25,6 +25,8 @@ use scx_check::{Class, Scope};
 use scx_make::{Turn, block, revolve};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -38,18 +40,33 @@ const T: f64 = 13.312_991_699_359_163;
 /// The pin's volume of the body before any round.
 const PIN_BEFORE: f64 = 8726.163347355694;
 
+/// The regression threshold on volume (mm^3) on a sampled round, an estimate: the farthest from an
+/// integral over the ball's centres over 41 of these rounds is 1.2e-5, with the seam parting them
+/// or not.
+const SAMPLED: f64 = 2e-5;
+
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
 
 fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    with_cx_in(Proofs::Prove, f)
+}
+
+fn with_cx_in<R>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
 }
 
 fn body() -> Brep {
+    body_with_seam_at(0.0)
+}
+
+/// [`body`] with the revolved wall's seam `turn` degrees round from x > 0: the same solid.
+fn body_with_seam_at(turn: f64) -> Brep {
     let doc = Document::default();
     let m = (T * T - 12.5 * 12.5) / (2.0 * T);
     let p = Point2::new;
@@ -58,8 +75,14 @@ fn body() -> Brep {
         Segment::line(p(0.0, 25.0), p(0.0, 0.0)),
     ];
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    // the region in xz, turned about z
-    let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    // the region in the plane through z at `turn`, turned about z
+    let (sin, cos) = fmath::sin_cos(turn.to_radians());
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(sin, -cos, 0.0),
+        Vec3::new(cos, sin, 0.0),
+    )
+    .unwrap();
     let solid = revolve(&region, &frame, Turn::Full, &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
@@ -111,22 +134,33 @@ fn vol(b: &Brep) -> f64 {
 
 /// The round `r` on `edges` builds one sound solid of the pin's volume `want`.
 fn builds_as_the_pin(b: &Brep, edges: Vec<EdgeId>, r: f64, want: f64) {
+    let _ = rounded(b, edges, r, want, Proofs::Prove);
+}
+
+/// [`builds_as_the_pin`] in the proof mode `proofs`: the body it builds.
+fn rounded(b: &Brep, edges: Vec<EdgeId>, r: f64, want: f64, proofs: Proofs) -> Brep {
     let ask = BlendAsk {
         edges,
         size: Size::Radius(mm(r)),
         section: Section::Circle,
     };
-    let got = with_cx(|cx| blend(b, &[ask], cx))
+    let got = with_cx_in(proofs, |cx| blend(b, &[ask], cx))
         .unwrap_or_else(|e| panic!("r {r}: {e:?}"))
         .done
         .body;
     let class = with_cx(|cx| scx_check::check(&got, cx, Scope::Import).unwrap().class);
     assert_eq!(class, Class::Solid, "r {r}");
     let after = vol(&got);
+    let bound = if proofs == Proofs::Sample {
+        SAMPLED
+    } else {
+        1e-9 * want
+    };
     assert!(
-        (after - want).abs() < 1e-9 * want,
+        (after - want).abs() < bound,
         "r {r}: the volume {after}, not the pin's {want}"
     );
+    got
 }
 
 #[test]
@@ -166,6 +200,45 @@ fn rounds_on_both_walls_build_at_the_largest_size_the_pin_builds() {
     let mut walls = wall_edges(&b, -7.0);
     walls.extend(wall_edges(&b, 7.0));
     builds_as_the_pin(&b, walls, 1.44, 8676.485289841305);
+}
+
+/// Row PF9758: the revolved wall's own seam parts no round it crosses (Brett, 12-22), wherever on
+/// the round it crosses: one face more than the body has for the wall rounded, and the volume of
+/// the wall no seam crosses, in both proof modes and on either wall.
+fn one_round_at(turn: f64, x: f64, sizes: [(f64, f64); 2]) {
+    let b = body_with_seam_at(turn);
+    let wall = wall_edges(&b, x);
+    assert_eq!(wall.len(), 2, "the seam at {turn} crosses the wall x = {x}");
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (r, want) in sizes {
+            let got = rounded(&b, wall.clone(), r, want, proofs);
+            assert_eq!(
+                got.faces().len(),
+                b.faces().len() + 1,
+                "{proofs:?}, seam at {turn}, r {r}: one round face"
+            );
+        }
+    }
+}
+
+/// One wall's round at 0.5, by the pin.
+const AT_HALF: (f64, f64) = (0.5, 8723.172548958346);
+
+#[test]
+fn a_revolved_walls_seam_at_the_rounds_middle_does_not_part_it() {
+    let sizes = [AT_HALF, (1.44, 8701.324318598499)];
+    one_round_at(0.0, 7.0, sizes);
+    one_round_at(180.0, -7.0, sizes);
+}
+
+/// At 1, one wall's round takes off half of what the pin's two do. (From 12 degrees off the
+/// middle on, a round near the largest size is refused, its short link's foot past the ceiling.)
+#[test]
+fn a_revolved_walls_seam_off_the_rounds_middle_does_not_part_it() {
+    let at_one = (1.0, 0.5 * (PIN_BEFORE + 8701.951784833760));
+    for turn in [-20.0, 3.0, 12.0] {
+        one_round_at(turn, 7.0, [AT_HALF, at_one]);
+    }
 }
 
 /// The pin's largest size: `(43.25 + 14m) / (2(R + 7 - m))` for the spindle's arc, less its fit
