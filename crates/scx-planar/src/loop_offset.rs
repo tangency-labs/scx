@@ -205,6 +205,9 @@ pub fn offset_loop(
     if distance == 0.0 {
         return Ok(segs.iter().map(|s| vec![*s]).collect());
     }
+    if segs.is_empty() {
+        return Err(LoopOffsetError::Closes);
+    }
     let one = |v: Vec<Segment>| v.into_iter().map(|s| vec![s]).collect();
     if segs
         .iter()
@@ -358,7 +361,8 @@ fn arc_loop(segs: &[Segment], d: f64, res: Resolution) -> Result<Vec<Segment>, L
             a.3 = x;
         }
     }
-    segs.iter()
+    let out: Vec<Segment> = segs
+        .iter()
         .zip(&arcs)
         .map(|(s, &(c, _, sense, a, b))| {
             // the same turning sense: the old sweep plus how far each end moved round
@@ -371,7 +375,20 @@ fn arc_loop(segs: &[Segment], d: f64, res: Resolution) -> Result<Vec<Segment>, L
             }
             Ok(Segment::arc(c, a, b, sense))
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    keeps_area(segs, &out, zone)?;
+    Ok(out)
+}
+
+/// Refuses a moved loop whose signed area turned sign or shrank below `zone^2`.
+fn keeps_area(before: &[Segment], after: &[Segment], zone: f64) -> Result<(), LoopOffsetError> {
+    let (area, _) = crate::winding::signed_area(after);
+    let (was, _) = crate::winding::signed_area(before);
+    // the pin's `1e-9` of area: the moved loop encloses nothing
+    if area.signum() != was.signum() || area.abs() < zone * zone {
+        return Err(LoopOffsetError::Closes);
+    }
+    Ok(())
 }
 
 /// A free curve's offset, as moved before the corners cut or carry it on.
@@ -736,12 +753,7 @@ fn mixed_loop(
         });
     }
     let flat: Vec<Segment> = out.iter().flatten().copied().collect();
-    let (area, _) = crate::winding::signed_area(&flat);
-    let (before, _) = crate::winding::signed_area(segs);
-    // the pin's `1e-9` of area: the moved loop encloses nothing
-    if area.signum() != before.signum() || area.abs() < zone * zone {
-        return Err(LoopOffsetError::Closes);
-    }
+    keeps_area(segs, &flat, zone)?;
     Ok(out)
 }
 

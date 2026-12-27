@@ -270,3 +270,27 @@ fn a_cubic_side_moved_inward_is_cut_where_it_crosses_its_moved_neighbours() {
         }
     }
 }
+
+/// A smooth four-arc dumbbell whose bulbs still have positive radius when its concave waists
+/// cross past each other and invert the loop's signed area: `arc_loop` must refuse it with
+/// `Closes`, as `mixed_loop` does. A smaller inward offset before the waist closes still works,
+/// and an empty loop with a non-zero offset is refused.
+#[test]
+fn an_all_arc_loop_that_inverts_its_area_closes() {
+    let s = 3.0 / 2.0_f64.sqrt();
+    let tl = p(-5.0 + s, s);
+    let bl = p(-5.0 + s, -s);
+    let br = p(5.0 - s, -s);
+    let tr = p(5.0 - s, s);
+    let dumbbell = [
+        Segment::arc(p(-5.0, 0.0), tl, bl, Sense::Forward),
+        Segment::arc(p(0.0, -5.0), bl, br, Sense::Reversed),
+        Segment::arc(p(5.0, 0.0), br, tr, Sense::Forward),
+        Segment::arc(p(0.0, 5.0), tr, tl, Sense::Reversed),
+    ];
+    let mild = run(&dumbbell, -0.2).unwrap();
+    assert_eq!(mild.len(), 4);
+    closed(&mild);
+    assert_eq!(run(&dumbbell, -2.9), Err(LoopOffsetError::Closes));
+    assert_eq!(run(&[], 1.0), Err(LoopOffsetError::Closes));
+}
