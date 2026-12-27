@@ -481,6 +481,20 @@ fn a_grid_of_regions_meets_only_where_two_do() {
     }
 }
 
+/// Regions that all lie on one another are refused by the first two, without the other pairs
+/// (two thousand discs have two million) being looked for.
+#[test]
+fn regions_all_on_one_another_are_refused_by_the_first_two() {
+    let mut discs = vec![circle_shape([0.0, 0.0], 1.0); 2000];
+    discs[1] = circle_shape([2.0, 0.0], 1.0);
+    let e = sheet(&regions(&discs), &plain(), &mut PlainCx::new().cx(&doc())).unwrap_err();
+    let want = Unsupported::RegionsMeet {
+        first: 0,
+        second: 1,
+    };
+    assert_eq!(e, MakeError::Unsupported(want));
+}
+
 #[test]
 fn a_prism_refuses_what_extrude_refuses_and_no_regions() {
     let d = doc();

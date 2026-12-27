@@ -19,7 +19,7 @@
 //! - **Built as [`extrude`](crate::extrude) builds.** The same writer, one solid at a time,
 //!   so each solid is exactly what `extrude` makes of its region.
 
-use scx_algo::box_tree::BoxTree;
+use scx_algo::box_tree::{BoxTree, Overlaps};
 use scx_brep::op::Cx;
 use scx_num::cert::Basis;
 use scx_num::extent2d::Extent2d;
@@ -227,18 +227,25 @@ fn first_meeting(regions: &[Region]) -> Result<Option<(usize, usize)>, MakeError
     let near = 8.0 * first.resolution().zone().mm();
     // (a region's holes lie in its outer loop's box)
     let boxes: Option<Vec<Extent2d>> = regions.iter().map(|r| loop_box(r.outer())).collect();
-    let pairs = match boxes {
-        Some(boxes) => BoxTree::new(&boxes).self_pairs(near),
-        // a loop with no box: every pair
-        None => (0..regions.len())
-            .flat_map(|i| (i + 1..regions.len()).map(move |j| (i, j)))
-            .collect(),
-    };
-    for (i, j) in pairs {
-        if let (Some(a), Some(b)) = (regions.get(i), regions.get(j))
-            && meet(a, b)?
-        {
-            return Ok(Some((i, j)));
+    let tree = boxes.as_deref().map(BoxTree::new);
+    let mut space = Overlaps::new();
+    // Region by region, so that the first pair that meets ends it and no list of pairs is held.
+    for (i, a) in regions.iter().enumerate() {
+        let meets = |j: usize| regions.get(j).map_or(Ok(false), |b| meet(a, b));
+        let own = boxes.as_ref().and_then(|b| b.get(i));
+        if let (Some(tree), Some(own)) = (&tree, own) {
+            for &j in tree.overlapping_in(own, near, &mut space) {
+                if j > i && meets(j)? {
+                    return Ok(Some((i, j)));
+                }
+            }
+        } else {
+            // a loop with no box: every pair
+            for j in i + 1..regions.len() {
+                if meets(j)? {
+                    return Ok(Some((i, j)));
+                }
+            }
         }
     }
     Ok(None)
