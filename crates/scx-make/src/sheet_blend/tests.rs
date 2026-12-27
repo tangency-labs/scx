@@ -1569,3 +1569,88 @@ fn a_straight_edge_is_left_outward_along_itself() {
         }
     }
 }
+
+/// A chain's side also holds where one stretch of a rim's parameter turns past half way round:
+/// five sixths of a ring, two thirds of it in the first few hundredths of its parameter.
+#[test]
+fn a_chain_s_side_holds_past_a_half_turn_in_little_parameter() {
+    use scx_num::fmath;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let mut knots = vec![0.0; 3];
+    for k in [0.005, 0.01, 0.015, 0.038] {
+        knots.extend([k, k]);
+    }
+    knots.extend([1.0; 3]);
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for i in 0..11_i32 {
+        let angle = (f64::from(i) * 30.0 - 150.0).to_radians();
+        // every other point is where the tangents of a sixth of the ring meet
+        let w = if i % 2 == 0 { 1.0 } else { 0.75_f64.sqrt() };
+        for radius in [5.0, 10.0] {
+            let r = radius / w;
+            points.push([r * fmath::cos(angle), r * fmath::sin(angle), 0.0]);
+            weights.push(w);
+        }
+    }
+    let s = NurbsSurface::new(
+        KnotVector::new(2, knots).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(11, 2, points).unwrap(),
+        Some(Net::new(11, 2, weights).unwrap()),
+    )
+    .unwrap();
+    let a = face(
+        &Surface::Nurbs(std::sync::Arc::new(s)),
+        &bx([0.0, 1.0], [0.0, 1.0]),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let rim = a
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => [0.0, 0.3, 1.0].iter().all(|k| {
+                let t = interval.min() + k * (interval.max() - interval.min());
+                (curve.point(t).distance(p(0.0, 0.0, 0.0)) - 10.0).abs() < 1e-9
+            }),
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id();
+    for out in [1.0, -1.0] {
+        let toward = v(out, 0.0, 0.0);
+        for f in section_frames_across(&a, &[rim], toward, 9, 0.5).unwrap() {
+            assert!(out * f.leave.dot(f.p - p(0.0, 0.0, 0.0)) > 0.0, "{f:?}");
+        }
+    }
+}
+
+/// Edges walked against their curves count towards a chain's side as those walked along them.
+#[test]
+fn a_chain_s_side_holds_over_edges_walked_backwards() {
+    use super::frames::Walk;
+    let a = flat(
+        p(0.0, 0.0, 0.0),
+        v(0.0, 0.0, 1.0),
+        v(1.0, 0.0, 0.0),
+        [0.0, 10.0],
+        [0.0, 10.0],
+    );
+    let sides = [
+        (p(10.0, 5.0, 0.0), v(1.0, 0.0, 0.0)),
+        (p(5.0, 10.0, 0.0), v(0.0, 1.0, 0.0)),
+        (p(0.0, 5.0, 0.0), v(-1.0, 0.0, 0.0)),
+        (p(5.0, 0.0, 0.0), v(0.0, -1.0, 0.0)),
+    ];
+    let f = a.faces().next().unwrap().id();
+    for i in 0..4 {
+        let ((p0, n0), (p1, n1)) = (sides[i], sides[(i + 1) % 4]);
+        for chain in [[p0, p1], [p1, p0]] {
+            let walk = Walk::new(&a, &chain.map(|q| edge_at(&a, q))).unwrap();
+            let toward = n0 + n1;
+            assert!(walk.leaves_outward(&a, &[f, f], toward).unwrap());
+            assert!(!walk.leaves_outward(&a, &[f, f], -toward).unwrap());
+        }
+    }
+}

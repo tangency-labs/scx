@@ -377,6 +377,8 @@ pub(super) struct On<'b> {
     pub(super) uv: Point2,
     /// The edge's tangent in the use's sense.
     pub(super) tangent: Vec3,
+    /// 1 where the use runs along the edge's curve, -1 where back along it.
+    pub(super) sense: f64,
     pub(super) within: Within,
 }
 
@@ -689,14 +691,10 @@ impl Walk {
                 let Some(n) = on.normal() else {
                     continue;
                 };
-                // `tangent x n` summed over the piece: its chord, whatever the curve's speed
-                let chord = r.curve.point(b) - r.curve.point(a);
-                let along = if chord.dot(on.tangent) < 0.0 {
-                    -chord
-                } else {
-                    chord
-                };
-                let part = along.cross(n).dot(toward);
+                // `tangent x n` summed over the piece: its chord the way the use runs, whatever
+                // the curve's speed and however far it turns
+                let chord = r.curve.point(a.max(b)) - r.curve.point(a.min(b));
+                let part = (chord * on.sense).cross(n).dot(toward);
                 sum += part;
                 size += part.abs();
                 length += chord.length();
@@ -739,6 +737,7 @@ impl Walk {
             surface: f.surface(),
             uv,
             tangent: run.direction(s.t) * sense,
+            sense,
             within: Within {
                 along: along.map(|d| d * sense),
                 end,
