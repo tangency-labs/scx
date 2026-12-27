@@ -64,6 +64,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::fmath;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::tol::{coincidence_reach_3d, rounding_of_copies};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
@@ -1212,6 +1213,42 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &Moving, tol: f64) -> Opti
     })
 }
 
+/// Cross product of stored normals with each operation rounded out.
+fn strip_cross(a: Vec3, b: Vec3) -> [Ivl; 3] {
+    let [x, y, z] = [a.x, a.y, a.z].map(Ivl::from);
+    let [u, v, w] = [b.x, b.y, b.z].map(Ivl::from);
+    [y * w - z * v, z * u - x * w, x * v - y * u]
+}
+
+/// Follow a tip on the moving rail. For a displacement h of the side
+/// p and d of the end c, its shift solves n.delta=0, p.delta=h,
+/// c.delta=d. A small residual on the end plane does not bound the
+/// shift along a nearly parallel rail. Enclose the whole intersection
+/// instead, including the division by c.(n cross p).
+fn strip_tip(
+    v: Point3,
+    n: Vec3,
+    rail: [Ivl; 3],
+    c: Vec3,
+    h: Ivl,
+    moving: bool,
+    tol: f64,
+) -> Option<(Point3, f64)> {
+    let [a, b, d] = rail;
+    let rate = a * Ivl::from(c.x) + b * Ivl::from(c.y) + d * Ivl::from(c.z);
+    let across = strip_cross(c, n);
+    let along = if moving { rail } else { [Ivl::from(0.); 3] };
+    let at = |x: f64, y: Ivl, z: Ivl| Ivl::from(x) + h * (y + z) / rate;
+    let [i, j, k] = across;
+    let [r, s, t] = along;
+    let point = [at(v.x, i, r), at(v.y, j, s), at(v.z, k, t)];
+    if !point.iter().all(|q| q.is_finite()) {
+        return None;
+    }
+    let error = norm3_upper(point.map(|q| (q - Ivl::from(q.mid())).mag()));
+    (error <= tol).then(|| (Point3::from_array(point.map(Ivl::mid)), error))
+}
+
 /// A flat strip whose side or end planes move together. In its own plane
 /// the two rails are parallel lines. A moving end slides their tips along
 /// the lines, without changing their separation. If both sides move, add
@@ -1298,26 +1335,52 @@ fn sliding_strip(
         if (h0 - h1).abs() > e0 + e1 || h0.abs() <= tol || h1.abs() <= tol || h0 * h1 <= 0. {
             continue;
         }
-        let travel = share * if h0.abs() > h1.abs() { h0 } else { h1 };
-        // Follow each end along the moving rail. Its displacement
-        // solves the two plane equations in the strip's frame.
-        let tip = |v: Point3, id, cap: Plane| {
-            let shift = x * (travel / sa);
-            let d = if moved.contains(id) { travel } else { 0. };
-            let rate = cap.normal.dot(axis);
-            (rate.abs() > TANGENT_ANGLE)
-                .then(|| v + shift + axis * ((d - cap.normal.dot(shift)) / rate))
+        let width = if h0.abs() > h1.abs() { h0 } else { h1 };
+        let travel = share * width;
+        // The common normalisation of the two speeds cancels.
+        let rail = strip_cross(n, p.normal);
+        let fraction = if moved.contains(b) {
+            let [a, b, c] = rail;
+            let [i, j, k] = strip_cross(q.normal, n);
+            let across = a * i + b * j + c * k;
+            across / (a.square() + b.square() + c.square() + across)
+        } else {
+            Ivl::from(1.)
         };
-        let Some(u) = tip(lo.point(), start, s) else {
+        // A far origin along the rail can cancel most of the height.
+        // Enclose both levels using exact dot products on stored data,
+        // including the actual rounded travel used by the event.
+        let level = |v: scx_brep::Vertex<'_>| {
+            use scx_num::expansion::Expansion;
+            let d = Expansion::between(p.origin, v.point());
+            Expansion::dot(&d, &Expansion::vector(p.normal)).enclosure()
+        };
+        let dh = level(base).hull(level(top));
+        let height_range = (fraction * dh).hull(Ivl::from(travel));
+        let tip = |v: Point3, id, cap: Plane| {
+            if cap.normal.dot(axis).abs() <= TANGENT_ANGLE {
+                return None;
+            }
+            strip_tip(
+                v,
+                n,
+                rail,
+                cap.normal,
+                height_range,
+                moved.contains(id),
+                tol,
+            )
+        };
+        let Some((u, ue)) = tip(lo.point(), start, s) else {
             continue;
         };
-        let Some(v) = tip(hi.point(), end, r) else {
+        let Some((v, ve)) = tip(hi.point(), end, r) else {
             continue;
         };
         let span = (v - u).dot(axis);
         let far = if moved.contains(b) { travel } else { 0. };
         if !span.is_finite()
-            || span.abs() <= tol
+            || span.abs() <= tol + ue + ve
             || span * (hi.point() - lo.point()).dot(axis) <= 0.
             || span * (top.point() - base.point()).dot(axis) <= 0.
             || [u, v]
@@ -1952,5 +2015,29 @@ mod tests {
                 "{a}..{b}: {hi:?} vs {shi}"
             );
         }
+    }
+    #[test]
+    fn a_sliding_tip_needs_a_bound_along_the_rail() {
+        let axis = *Vec3::new(1., 2., 3.).normalized().unwrap();
+        let x = *Vec3::new(2., -1., 0.).normalized().unwrap();
+        let n = x.cross(axis);
+        let p = *(n + x).normalized().unwrap();
+        let rail = strip_cross(n, p);
+        let go = |slope: f64| {
+            let end = *(axis * slope - x).normalized().unwrap();
+            assert!(end.dot(axis) > TANGENT_ANGLE);
+            strip_tip(Point3::ORIGIN, n, rail, end, Ivl::from(0.25), true, 1e-5)
+        };
+        // At this angle the axial uncertainty exceeds the zone even
+        // though the end plane residual alone can be tiny.
+        assert!(go(1.1e-8).is_none());
+        // A well resolved long displacement still goes through.
+        let (tip, err) = go(1e-4).unwrap();
+        let delta = tip - Point3::ORIGIN;
+        assert!(delta.dot(axis) > 6000. && err < 1e-5);
+        assert!(delta.dot(n).abs() < 1e-9);
+        assert!((delta.dot(p) - 0.25).abs() < 1e-9);
+        let cap = *(axis * 1e-4 - x).normalized().unwrap();
+        assert!((delta.dot(cap) - 0.25).abs() < 1e-9);
     }
 }
