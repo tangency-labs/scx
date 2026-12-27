@@ -21006,6 +21006,9 @@ type FreePiece = (FaceId, Vec<EdgeUse>, [VertexId; 2], VertexId);
 /// A rail piece on one face: its uses and its end vertices.
 type FacePiece = (Vec<EdgeUse>, [VertexId; 2]);
 
+/// A use's place in a face's loops: the loop, and the use in it.
+type UsePlace = (usize, usize);
+
 type SpokeEnd = (VertexId, FaceId, crate::Spoke, EdgeId, Curve2);
 
 /// A bevel gap to split off its side face (row `PF4342`, [`FaceEnd::SideCut`]'s `gap`).
@@ -26568,25 +26571,41 @@ impl Insert<'_> {
                 [b, a]
             })
         };
-        let mut pool: Vec<(EdgeUse, [VertexId; 2])> = Vec::new();
-        for u in rec.loops.iter().flat_map(|l| &l.uses) {
-            if u.edge == edge {
-                continue;
+        // each use left, with its place in the stored loops and the place after it
+        let mut pool: Vec<(EdgeUse, [VertexId; 2], [UsePlace; 2])> = Vec::new();
+        for (i, l) in rec.loops.iter().enumerate() {
+            for (k, u) in l.uses.iter().enumerate() {
+                if u.edge == edge {
+                    continue;
+                }
+                let places = [(i, k), (i, (k + 1) % l.uses.len())];
+                pool.push((u.clone(), ends_of(u).ok_or_else(|| bad.clone())?, places));
             }
-            pool.push((u.clone(), ends_of(u).ok_or_else(|| bad.clone())?));
         }
         let mut free = pieces;
         let mut loops: Vec<LoopRecord> = Vec::new();
         while !pool.is_empty() {
-            let (first, [start, mut at]) = pool.remove(0);
+            let (first, [start, mut at], [head, after]) = pool.remove(0);
             let mut lp = vec![first];
-            while at != start {
-                if let Some(k) = pool.iter().position(|(_, e)| e[0] == at) {
-                    let (u, e) = pool.remove(k);
+            // the place the stored loop goes on at, where the walk is on one of its uses
+            let mut next = Some(after);
+            loop {
+                // two uses start at a seam's vertex, one on each side of the seam: the stored
+                // loop says which goes on, and whether the walk is back at its own start or
+                // only at that vertex
+                let goes_on =
+                    next.and_then(|n| pool.iter().position(|(_, e, p)| p[0] == n && e[0] == at));
+                if at == start && (next == Some(head) || goes_on.is_none()) {
+                    break;
+                }
+                if let Some(k) = goes_on.or_else(|| pool.iter().position(|(_, e, _)| e[0] == at)) {
+                    let (u, e, [_, after]) = pool.remove(k);
                     lp.push(u);
                     at = e[1];
+                    next = Some(after);
                     continue;
                 }
+                next = None;
                 let k = free
                     .iter()
                     .position(|(_, e)| e.contains(&at))

@@ -197,6 +197,7 @@ mod flat_nut_groove_rounds;
 mod flat_run;
 mod flat_side_pocket;
 mod foot_features;
+mod foot_off_a_closed_side;
 mod foot_over_drawn_lines;
 mod foot_past_top;
 mod foot_round_then_edge;
