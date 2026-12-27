@@ -163,6 +163,27 @@ impl<const N: usize> TmN<N> {
         }
     }
 
+    /// The cubic Bernstein polynomial with control intervals `[a, b, c, d]` on `[0, 1]`,
+    /// reparameterized at `u = (1 + t) / 2` for `t ∈ [-1, 1]`.
+    ///
+    /// For `N >= 4` there is no truncation (`rem` is zero) and only the interval rounding of
+    /// the four power-basis coefficients enters; for `N < 4` higher powers are enclosed in
+    /// `rem` via [`Self::from_poly`].
+    #[must_use]
+    pub fn from_cubic_bernstein([a, b, c, d]: [Ivl; 4]) -> Self {
+        let three = Ivl::from(3.0);
+        let eighth = Ivl::from(0.125);
+        Self::from_poly(
+            &[
+                (a + d + (b + c) * three) * eighth,
+                (d - a + c - b) * three * eighth,
+                (a - b + d - c) * three * eighth,
+                (d - a + (b - c) * three) * eighth,
+            ],
+            ZERO,
+        )
+    }
+
     /// The polynomial `sum_j coeffs[j] t^j` plus `rem`: the terms past [`TM_DEG`] bounded
     /// over `[-1, 1]` into the remainder.
     #[must_use]
@@ -569,5 +590,54 @@ mod tests {
         let s = a.sqrt_tm();
         assert_eq!(s.c.iter().skip(1).filter(|c| !is_zero(**c)).count(), 0);
         assert!(contains(s.range(), 0.0) && contains(s.range(), 1.5_f64.sqrt()));
+    }
+
+    #[test]
+    fn from_cubic_bernstein_encloses_cubic_bezier_on_unit_interval() {
+        let eval_bernstein = |[a, b, c, d]: [f64; 4], u: f64| {
+            let v = 1.0 - u;
+            v * v * v * a + 3.0 * v * v * u * b + 3.0 * v * u * u * c + u * u * u * d
+        };
+
+        // Constant polynomial encloses the constant tightly, with near-zero higher terms and zero
+        // remainder (each interval operation rounds outward by an ulp).
+        let constant = TmN::<5>::from_cubic_bernstein([Ivl::from(2.5); 4]);
+        assert!(contains(constant.c[0], 2.5) && (constant.c[0].hi - constant.c[0].lo) < 1e-14);
+        assert!(
+            constant.c[1..]
+                .iter()
+                .all(|&x| contains(x, 0.0) && x.mag() < 1e-14)
+        );
+        assert!(is_zero(constant.rem));
+
+        // Basis polynomials and general cubics, both exact (N = 5) and truncated (N = 2).
+        let cases = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+            [-1.25, 3.5, -0.75, 2.0],
+            [0.1, -0.3, 0.7, -1.1],
+        ];
+        for ctrl in cases {
+            let ivls = ctrl.map(Ivl::from);
+            let exact = TmN::<5>::from_cubic_bernstein(ivls);
+            let trunc = TmN::<2>::from_cubic_bernstein(ivls);
+            assert!(is_zero(exact.rem));
+            for i in 0..=40 {
+                let t = -1.0 + 2.0 * f64::from(i) / 40.0;
+                let u = 0.5 * (1.0 + t);
+                let val = eval_bernstein(ctrl, u);
+                let slack = 1e-14 * (1.0 + val.abs());
+                for e in [exact.at(t), trunc.at(t), exact.range(), trunc.range()] {
+                    assert!(
+                        e.lo - slack <= val && val <= e.hi + slack,
+                        "ctrl {ctrl:?} t={t}: {val:e} outside [{:e}, {:e}]",
+                        e.lo,
+                        e.hi
+                    );
+                }
+            }
+        }
     }
 }

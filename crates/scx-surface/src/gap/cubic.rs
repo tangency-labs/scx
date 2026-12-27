@@ -14,28 +14,18 @@ use scx_num::{
 
 type Model = TmN<6>;
 
-// Cubic Bernstein basis at (1+t)/2, in powers of t on [-1,1].
-// These are interval coefficients. There is no truncation until
-// the chart is evaluated, where Model encloses the remainder.
-fn model([a, b, c, d]: [Ivl; 4]) -> Model {
-    let three = Ivl::from(3.);
-    let eighth = Ivl::from(0.125);
-    Model::from_poly(
-        &[
-            (a + d + (b + c) * three) * eighth,
-            (d - a + c - b) * three * eighth,
-            (a - b + d - c) * three * eighth,
-            (d - a + (b - c) * three) * eighth,
-        ],
-        Ivl::from(0.),
-    )
-}
-
 // At an arc boundary enclose both continuations, each over the
 // entire interval. The selected chart at any t is one of them.
 fn bound(s: &Cylinder, pts: &[[Ivl; 5]], target: f64, depth: u32) -> Option<f64> {
     let &[a, b, c, d] = pts else { return None };
-    let coord = |k: usize| Some(model([*a.get(k)?, *b.get(k)?, *c.get(k)?, *d.get(k)?]));
+    let coord = |k: usize| {
+        Some(Model::from_cubic_bernstein([
+            *a.get(k)?,
+            *b.get(k)?,
+            *c.get(k)?,
+            *d.get(k)?,
+        ]))
+    };
     let [u, v, x, y, z] = [coord(0)?, coord(1)?, coord(2)?, coord(3)?, coord(4)?];
     let range = u.range();
     let arcs = s.arcs();

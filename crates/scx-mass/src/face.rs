@@ -42,6 +42,7 @@ use scx_brep::{EdgeShape, Entity, Face, FaceId, UseGeom};
 use scx_curve::{Chart, Curve, Curve2, OnChart};
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Owed};
+use scx_num::eft::two_sum_error;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -1331,13 +1332,6 @@ impl Near {
         };
         FaceRail::of(surface, shift, read)
     }
-}
-
-/// The exact error `(x + d) - y` of `y = fl(x + d)` (Knuth's two-sum).
-pub(crate) fn two_sum_error(x: f64, d: f64, y: f64) -> f64 {
-    let dd = y - x;
-    let xx = y - dd;
-    (x - xx) + (d - dd)
 }
 
 /// The rounding of coordinates up to `far`, over `size`.
