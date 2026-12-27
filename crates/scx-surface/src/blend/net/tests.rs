@@ -6260,3 +6260,59 @@ fn a_cut_beside_a_run_on_leaves_no_rail_standing_still() {
         }
     }
 }
+
+/// On a tilted cap the rim's feet travel much further along the wall
+/// than their radius. The size of a certified net should not grow in
+/// inverse proportion to the radius. Check both support orders.
+#[test]
+fn a_small_round_on_a_sloping_cap_keeps_a_compact_certified_net() {
+    use scx_curve::{Ellipse, Ellipse2};
+    let slope = 0.05;
+    let radius = 0.01;
+
+    let frame = Frame::new(Point3::ORIGIN, Vec3::new(-slope, 0., 1.), Vec3::X).unwrap();
+    let post = Cylinder::new(
+        Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+        mm(10.),
+        Sense::Forward,
+    )
+    .unwrap();
+    let major = mm(10. * fmath::hypot(1., slope));
+    let spine = Ellipse::new(frame, major, mm(10.), Sense::Forward).unwrap();
+    let mut supports = [
+        Support::new(
+            Arc::new(Surface::Cylinder(post)),
+            Side::Back,
+            Curve2::Line(Line2::new(Point2::new(0., 0.), Vec2::new(10., 0.)).unwrap()),
+        ),
+        Support::new(
+            Arc::new(Surface::Plane(Plane::new(frame))),
+            Side::Back,
+            Curve2::Ellipse(Ellipse2::new(Frame2::WORLD, major, mm(10.), Sense::Forward).unwrap()),
+        ),
+    ];
+
+    for _ in 0..2 {
+        let b = Blend::new(
+            supports.clone(),
+            Curve::Ellipse(spine),
+            Size::Constant(mm(radius)),
+            Section::Circle,
+        )
+        .unwrap();
+        let n = net(&b, run(0.0, 1.5), 5e-6);
+        assert!(n.spans().len() < 512, "{} spans", n.spans().len());
+        assert!(n.bound().is_some_and(|v| v <= 5e-6));
+        let mut memo = super::SectionMemo::new();
+        for s in n.spans() {
+            let SpanProof::Certified { bound } = s.proof() else {
+                panic!("unproven {s:?}");
+            };
+            let [lo, hi] = [s.along().min(), s.along().max()]
+                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
+            let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
+            assert!(seen <= bound, "{seen} > {bound}");
+        }
+        supports.reverse();
+    }
+}

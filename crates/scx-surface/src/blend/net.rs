@@ -2129,6 +2129,32 @@ fn exact_controls(
     memo: &mut SectionMemo,
 ) -> Result<Vec<Hom<Ser>>, smooth::Fail> {
     match layout {
+        // The radius vectors on a constant-radius ball are exactly
+        // -r times the two inward normals. Enclosing foot and centre
+        // separately loses their common travel along the spine. For
+        // a small round the resulting interval can dwarf the radius.
+        // Use this form on the rim between a plane and a cylinder:
+        // the plane normal is constant and the other only turns.
+        Layout::Arc
+            if matches!(blend.size(), Size::Constant(_))
+                && matches!(
+                    blend.supports().each_ref().map(super::Support::surface),
+                    [Surface::Plane(_), Surface::Cylinder(_)]
+                        | [Surface::Cylinder(_), Surface::Plane(_)]
+                ) =>
+        {
+            let Feet {
+                f: [a, b],
+                c,
+                r,
+                m: [m, n],
+                ..
+            } = sol.feet;
+            let o = lifted::<Ser>(o);
+            let (p, h) = apex_by_normals(c - o, m, n, r);
+            let one = Ser::lift(1.0);
+            Ok(vec![hom(a - o, one), hom(p, h), hom(b - o, one)])
+        }
         Layout::Smooth(n) => smooth::controls(blend, n, sol, o, memo),
         _ => controls(layout, &sol.feet, o).ok_or(smooth::Fail::NoSeries),
     }
