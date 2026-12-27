@@ -1250,7 +1250,7 @@ fn split_top(
     let gone = |e: EdgeId| e == edge || notched.iter().any(|n| n.middle == e);
     // the uses kept, each with its place in its loop: a use runs on to the next in its loop
     // where that is kept (a seam's vertex is met twice in one loop: row PF6104's rod wall)
-    let mut pool: Vec<((usize, usize), EdgeUse)> = rec
+    let mut pool: BTreeMap<(usize, usize), EdgeUse> = rec
         .loops
         .iter()
         .enumerate()
@@ -1279,8 +1279,7 @@ fn split_top(
     };
     let mut free: Vec<&(EdgeId, [VertexId; 2], Extent1d)> = pieces.iter().collect();
     let mut loops: Vec<Vec<EdgeUse>> = Vec::new();
-    while !pool.is_empty() {
-        let (key, first) = pool.remove(0);
+    while let Some((key, first)) = pool.pop_first() {
         let [start, mut at] = ends_of(draft, &first).ok_or_else(|| lost.clone())?;
         let mut lp = vec![first];
         let mut after = Some(key);
@@ -1290,11 +1289,10 @@ fn split_top(
                 if succ == key {
                     break;
                 }
-                if let Some(k) = pool.iter().position(|(x, _)| *x == succ) {
-                    let (x, u) = pool.remove(k);
+                if let Some(u) = pool.remove(&succ) {
                     at = ends_of(draft, &u).ok_or_else(|| lost.clone())?[1];
                     lp.push(u);
-                    after = Some(x);
+                    after = Some(succ);
                     continue;
                 }
             }
@@ -1323,11 +1321,12 @@ fn split_top(
                 after = None;
                 continue;
             }
-            let k = pool
+            let (x, u) = pool
                 .iter()
-                .position(|(_, u)| ends_of(draft, u).is_some_and(|e| e[0] == at))
+                .find(|(_, u)| ends_of(draft, u).is_some_and(|e| e[0] == at))
+                .map(|(x, _)| *x)
+                .and_then(|x| pool.remove_entry(&x))
                 .ok_or_else(|| lost.clone())?;
-            let (x, u) = pool.remove(k);
             at = ends_of(draft, &u).ok_or_else(|| lost.clone())?[1];
             lp.push(u);
             after = Some(x);

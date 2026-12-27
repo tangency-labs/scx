@@ -32,6 +32,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_brep::loop_chain::{Fork, closed_chains};
 use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, LoopRecord, Origin, VertexId};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -636,18 +637,12 @@ fn cycles_of(draft: &Draft, uses: Vec<EdgeUse>) -> Option<Vec<Vec<EdgeUse>>> {
             _ => runs.push((vec![u.clone()], *s)),
         }
     }
+    let spans: Vec<[VertexId; 2]> = runs.iter().map(|(_, s)| *s).collect();
     let mut out = Vec::new();
-    while !runs.is_empty() {
-        let (mut lp, [start, mut end]) = runs.remove(0);
-        while end != start {
-            let mut next = runs.iter().enumerate().filter(|(_, (_, s))| s[0] == end);
-            let (i, _) = next.next()?;
-            if next.next().is_some() {
-                return None;
-            }
-            let (more, s) = runs.remove(i);
-            lp.extend(more);
-            end = s[1];
+    for c in closed_chains(&spans, Fork::Refused)? {
+        let mut lp = Vec::new();
+        for i in c {
+            lp.append(&mut runs.get_mut(i)?.0);
         }
         out.push(lp);
     }

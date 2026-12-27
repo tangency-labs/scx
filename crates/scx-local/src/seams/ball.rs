@@ -20,6 +20,7 @@
 
 use std::collections::BTreeSet;
 
+use scx_brep::loop_chain::{Fork, closed_chains};
 use scx_brep::op::Cx;
 use scx_brep::record::{EdgeGeom, EdgeShape, EdgeUse, Fin, LoopRecord, UseGeom, VertexRecord};
 use scx_brep::{Absent, Brep, Changes, Draft, EdgeId, Entity, Face, FaceId, SplitError, VertexId};
@@ -85,7 +86,7 @@ pub(crate) fn lifted<'s>(
         }
     }
     let ends = |e: EdgeId| body.edge(e).map(|e| e.geometry().ends);
-    for chain in chains(real, ends)? {
+    for chain in chains(&real, ends)? {
         let (_, about) = rim_of(&chain, |e| body.edge(e).map(scx_brep::Edge::geometry), zone)?;
         sides.push((
             chain.iter().map(|u| u.edge).collect(),
@@ -205,7 +206,7 @@ impl Ball {
 /// `uses` as closed chains, each end to start, in their order; `None` where they do not close or
 /// one vertex starts two of them.
 fn chains(
-    mut uses: Vec<EdgeUse>,
+    uses: &[EdgeUse],
     ends: impl Fn(EdgeId) -> Option<[VertexId; 2]>,
 ) -> Option<Vec<Vec<EdgeUse>>> {
     let run = |u: &EdgeUse| {
@@ -214,28 +215,17 @@ fn chains(
             Sense::Reversed => [b, a],
         })
     };
+    let runs: Vec<[VertexId; 2]> = uses.iter().map(run).collect::<Option<_>>()?;
     let mut starts = BTreeSet::new();
-    for u in &uses {
-        if !starts.insert(run(u)?[0]) {
-            return None;
-        }
+    if !runs.iter().all(|r| starts.insert(r[0])) {
+        return None;
     }
-    let mut out = Vec::new();
-    while !uses.is_empty() {
-        let first = uses.remove(0);
-        let [from, mut at] = run(&first)?;
-        let mut chain = vec![first];
-        while at != from {
-            let i = uses
-                .iter()
-                .position(|u| run(u).is_some_and(|r| r[0] == at))?;
-            let u = uses.remove(i);
-            at = run(&u)?[1];
-            chain.push(u);
-        }
-        out.push(chain);
-    }
-    Some(out)
+    let chains = closed_chains(&runs, Fork::First)?.into_iter();
+    Some(
+        chains
+            .map(|c| c.iter().filter_map(|&i| uses.get(i)).cloned().collect())
+            .collect(),
+    )
 }
 
 /// A rim's circle: its centre, and the axis it runs counter-clockwise about.
@@ -428,11 +418,11 @@ pub(super) fn about_rims(body: &Brep, face: Face<'_>, cx: &Cx<'_>) -> Option<(Br
     let ball = Ball::of(sphere)?;
     let own = own_with(body, g, &BTreeSet::new())?;
     let geom = |e: EdgeId| body.edge(e).map(scx_brep::Edge::geometry);
-    let real = (face.record().loops.iter().flat_map(|l| &l.uses))
+    let real: Vec<EdgeUse> = (face.record().loops.iter().flat_map(|l| &l.uses))
         .filter(|u| !own.contains(&u.edge))
         .cloned()
         .collect();
-    let rims = chains(real, |e| geom(e).map(|g| g.ends))?;
+    let rims = chains(&real, |e| geom(e).map(|g| g.ends))?;
     let first = rims.first()?.first()?;
     let mut axis: Option<Vec3> = None;
     for rim in &rims {
@@ -547,7 +537,7 @@ pub(crate) fn read(
         real.extend(uses.filter(|u| !own.contains(&u.edge)).cloned());
     }
     let ball = ball.ok_or(Unlaid::Rims)?;
-    let chains = chains(real, |e| draft.edge(e).map(|e| e.geometry().ends)).ok_or(Unlaid::Rims)?;
+    let chains = chains(&real, |e| draft.edge(e).map(|e| e.geometry().ends)).ok_or(Unlaid::Rims)?;
     let mut rims = Vec::new();
     for uses in chains {
         let (at, axis) = rim_of(&uses, |e| draft.edge(e).map(scx_brep::Edge::geometry), zone)
@@ -861,7 +851,7 @@ fn lay_between(
         .flat_map(|l| l.uses.iter().cloned())
         .collect();
     let mut loops =
-        chains(real, |e| draft.edge(e).map(|e| e.geometry().ends)).ok_or(LocalDefect::Boundary)?;
+        chains(&real, |e| draft.edge(e).map(|e| e.geometry().ends)).ok_or(LocalDefect::Boundary)?;
     let at_rest = UseGeom::Point(Point2::new(0.0, 0.0));
     let mut seams = Vec::new();
     for (s, v) in stops.windows(2).zip(at.windows(2)) {
