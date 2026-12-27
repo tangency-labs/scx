@@ -368,7 +368,7 @@ pub(super) fn slide(
         let Some(targets) = carried_cut(b, f, &sides, &cuts, n * distance) else {
             return Ok(None);
         };
-        let picked = moving.into_iter().collect::<Vec<_>>();
+        let picked = targets.iter().map(|(id, _)| *id).collect::<Vec<_>>();
         return super::bare(b, &picked, Request::Supports(&targets), cx).map(Some);
     }
     let Some(plan) = band(b, moving, n, distance) else {
