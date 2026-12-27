@@ -190,7 +190,7 @@ pub(crate) fn length_scale_bounds(a: &Affine) -> Option<[f64; 2]> {
 }
 
 /// The image frame, its sense and scale under a similarity: the frame through
-/// [`Frame::transformed`], the scale the mean stretch of the axes ([`scale_of`]).
+/// [`Frame::transformed`], the scale shared across frames where the map is a similarity in world coordinates.
 fn similarity(frame: &Frame, a: &Affine) -> Result<(Frame, Sense, f64)> {
     if !a.is_finite() {
         return Err(SurfaceError::MapNotFinite);
@@ -204,9 +204,15 @@ fn similarity(frame: &Frame, a: &Affine) -> Result<(Frame, Sense, f64)> {
     if !similar(&axes) {
         return Err(SurfaceError::NotSimilar);
     }
-    let [x, y, z] = axes;
-    let [u, v, w] = units;
-    let k = scale_of(a, &[stretch(x, u), stretch(y, v), stretch(z, w)]);
+    // A solid has many local frames but one similarity. Measuring the
+    // stretch in each frame separately can split equal radii by one
+    // rounding. Keep the frame test above and its scale for a map
+    // that only passes the similarity test in the local frame.
+    let k = length_scale(a).unwrap_or_else(|| {
+        let [x, y, z] = axes;
+        let [u, v, w] = units;
+        scale_of(a, &[stretch(x, u), stretch(y, v), stretch(z, w)])
+    });
     if !k.is_finite() {
         return Err(SurfaceError::MapNotFinite);
     }
@@ -720,6 +726,40 @@ mod tests {
             Vec3::new(0.1, -0.3, 0.5),
             Point3::new(1.0, 2.0, 3.0),
         )
+    }
+
+    #[test]
+    fn one_similarity_keeps_equal_radii_in_different_frames() {
+        let (s, c) = fmath::sin_cos(-0.74);
+        let x = Vec3::new(c, s, 0.);
+        let y = Vec3::new(-s, c, 0.) * 0.8 + Vec3::Z * 0.6;
+        let z = x.cross(y);
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+        for factor in [0.25, 4., 7.3] {
+            let map = Affine::from_axes(x * factor, y * factor, z * factor, Point3::ORIGIN);
+            let mut radius = None;
+            for axis in axes {
+                for hint in [
+                    Vec3::X,
+                    Vec3::Y,
+                    Vec3::Z,
+                    Vec3::X + Vec3::Z,
+                    Vec3::Y + Vec3::Z,
+                    Vec3::X - Vec3::Z,
+                    Vec3::Y - Vec3::Z,
+                ] {
+                    let Some(frame) = Frame::new(Point3::ORIGIN, axis, hint) else {
+                        continue;
+                    };
+                    let cylinder =
+                        Cylinder::new(frame, Length::from_mm(2.), Sense::Forward).unwrap();
+                    let (placed, _) = cylinder.transformed(&map).unwrap();
+                    let size = placed.radius().mm();
+                    assert!((size - 2. * factor).abs() < 1e-13);
+                    assert_eq!(*radius.get_or_insert(size), size);
+                }
+            }
+        }
     }
 
     #[test]
