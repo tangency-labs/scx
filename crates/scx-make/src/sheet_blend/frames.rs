@@ -411,17 +411,17 @@ pub(super) fn outward(surface: &Surface, uv: Point2, tangent: Vec3) -> Option<Ve
 pub(super) struct Within {
     /// Out of the face, square to the edge in the tangent plane; `None` where the edge has no
     /// direction (its curve stands still there), and the span ahead is read.
-    out: Option<Vec3>,
+    pub(super) out: Option<Vec3>,
     /// Along the edge from an end of it: the face lies that way and not the other, whatever
     /// the edge's slant in the surface's parameters. `None` between the ends.
-    along: Option<Vec3>,
+    pub(super) along: Option<Vec3>,
 }
 
 /// How near an edge's end a station counts as on it, in lengths of the edge's interval.
 const AT_END: f64 = 1e-9;
 
-/// The least part of a direction in one parameter that says a way along it, in lengths of the
-/// direction in both: below it the direction runs along the other parameter.
+/// The least part of a direction in one parameter that says a way along it, as lengths in space
+/// (a parameter's own scale says nothing): below it the direction runs along the other parameter.
 const PART: f64 = 1e-9;
 
 /// One edge of a walked chain.
@@ -847,9 +847,12 @@ pub(super) fn frame_and_sides(
         // the way the face lies from here: ahead where `w` runs over it, else behind
         let own = if within.out.is_some_and(|out| w.dot(out) > 0.0) {
             let along = within.along.map_or([0.0; 2], in_uv);
-            let least = PART * fmath::hypot(along[0], along[1]);
-            let pick = |along: f64, back: f64| if along.abs() > least { along } else { back };
-            [pick(along[0], -du), pick(along[1], -dv)]
+            let [lu, lv] = [along[0].abs() * su.length(), along[1].abs() * sv.length()];
+            let least = PART * fmath::hypot(lu, lv);
+            [
+                if lu > least { along[0] } else { -du },
+                if lv > least { along[1] } else { -dv },
+            ]
         } else {
             [du, dv]
         };

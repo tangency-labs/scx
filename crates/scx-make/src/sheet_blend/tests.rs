@@ -1346,3 +1346,37 @@ fn a_g2_blend_from_a_trimmed_face_continues_the_face() {
         }
     }
 }
+
+/// The side an edge's own way picks does not hang on the scale of a parameter: with `v` stretched
+/// ten thousand million times, a face that lies ahead in `u` from the edge's end is still read
+/// there, flat, and not on the bent side behind.
+#[test]
+fn the_face_s_side_is_found_on_a_stretched_parameter() {
+    use super::frames::{Within, frame_at};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let k = |s: f64| {
+        let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+        KnotVector::new(3, knots.iter().map(|t| t * s).collect()).unwrap()
+    };
+    let at = [0.0, 1.0 / 3.0, 2.0 / 3.0, 4.0 / 3.0, 5.0 / 3.0, 2.0];
+    let bent = [5.0, 5.0, 0.0, 0.0, 0.0, 0.0];
+    let mut points = Vec::new();
+    for (u, z) in at.iter().zip(bent) {
+        for w in at {
+            points.push([10.0 * u, 10.0 * w, z]);
+        }
+    }
+    let net = || Net::new(6, 6, points.clone()).unwrap();
+    for stretch in [1.0, 1e10] {
+        let s = NurbsSurface::new(k(1.0), k(stretch), net(), None).unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(s));
+        let within = Within {
+            out: Some(v(1.0, -1.0, 0.0)),
+            along: Some(v(1.0, 1.0, 0.0)),
+        };
+        let uv = Point2::new(1.0, 0.5 * stretch);
+        let f = frame_at(&s, uv, s.point(uv), v(1.0, -1.0, 0.0), &within).unwrap();
+        close(f.bend.length(), 0.0, 1e-12);
+    }
+}
