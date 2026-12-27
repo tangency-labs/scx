@@ -554,6 +554,8 @@ fn shell(
         ]);
     }
     let elist = w.add(504, 1, ep);
+    // the first colour named for a face is its own
+    let painted: BTreeMap<FaceId, &Colour> = paint.iter().rev().map(|(f, c)| (*f, c)).collect();
     let mut sp = vec![whole(face_data.len())];
     for ((s, flag, outer_first, loops), &(face, _)) in face_data.into_iter().zip(faces) {
         let sd = surface(w, &s).map_err(|what| BodyCause::Unwritable {
@@ -581,7 +583,7 @@ fn shell(
         ];
         fp.extend(lids);
         let fd = w.add(510, 1, fp);
-        if let Some((_, c)) = paint.iter().find(|(f, _)| *f == face.id()) {
+        if let Some(c) = painted.get(&face.id()) {
             w.paint(fd, c);
         }
         sp.extend([whole(fd), if flag { "1" } else { "0" }.into()]);

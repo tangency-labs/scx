@@ -1528,8 +1528,9 @@ impl Writing<'_, '_> {
                 out.accuracies.push(EntityAccuracy { entity, accuracy });
             }
         }
+        let by_face = super::first_of_each(&written.faces, !written.loose.is_empty());
         for &(f, gap) in &written.loose {
-            let entity = written.faces.iter().find(|w| w.0 == f).map(|w| w.1);
+            let entity = by_face.get(&f).copied();
             if let (Some(entity), Some(accuracy)) = (entity, gap) {
                 out.accuracies.push(EntityAccuracy { entity, accuracy });
             }

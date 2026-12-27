@@ -1028,6 +1028,12 @@ fn loosest(b: &Brep) -> f64 {
         .fold(b.resolution().zone().mm(), f64::max)
 }
 
+/// The entity written first for each face of `written`, where any is `asked` for.
+fn first_of_each(written: &[(FaceId, u64)], asked: bool) -> BTreeMap<FaceId, u64> {
+    let of = if asked { written } else { &[] };
+    of.iter().rev().copied().collect()
+}
+
 /// Writes the part tree under `root` as one AP242 file.
 ///
 /// `cx` gives the document (its resolution is the context's uncertainty), the budget, the stop
@@ -1605,6 +1611,8 @@ fn instances(
                     styled.push(style(&mut w, item, c)?);
                 }
             }
+            let asked = !b.faces.is_empty() || !written.loose.is_empty();
+            let by_face = first_of_each(&written.faces, asked);
             for (f, c) in b.faces {
                 let not_its = || WriteError::Body {
                     part: pi,
@@ -1615,7 +1623,7 @@ fn instances(
                 };
                 b.body.face(*f).ok_or_else(not_its)?;
                 // A face no shell uses is not written, so it has nothing to style (as the pin).
-                if let Some(&(_, id)) = written.faces.iter().find(|x| x.0 == *f) {
+                if let Some(&id) = by_face.get(f) {
                     styled.push(style(&mut w, id, c)?);
                 }
             }
@@ -1653,7 +1661,7 @@ fn instances(
             // `as_form`): listed with the net's gap, and the write owes its certificate, in
             // the provenance it hands back (PF3474).
             for &(f, gap) in &written.loose {
-                let entity = written.faces.iter().find(|w| w.0 == f).map(|w| w.1);
+                let entity = by_face.get(&f).copied();
                 if let (Some(entity), Some(accuracy)) = (entity, gap) {
                     out.accuracies.push(EntityAccuracy { entity, accuracy });
                 }
