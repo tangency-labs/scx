@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! Points binned in cubes, to find those within a reach of a place without looking at each.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
+use scx_num::hash::FixedState;
 use scx_num::vector3d::Point3;
 
 /// Points binned in cubes of side twice a reach, by index.
@@ -10,8 +11,9 @@ use scx_num::vector3d::Point3;
 pub struct PointGrid {
     side: f64,
     /// `None`: one cube holds every point.
-    cells: Option<BTreeMap<[i64; 3], Vec<usize>>>,
-    all: Vec<usize>,
+    cells: Option<HashMap<[i64; 3], Vec<usize>, FixedState>>,
+    /// How many points there are.
+    len: usize,
 }
 
 /// Past this many sides a coordinate's quotient is no longer an exact integer's neighbour.
@@ -23,47 +25,31 @@ impl PointGrid {
     #[must_use]
     pub fn new(points: impl Iterator<Item = Point3>, reach: f64) -> Self {
         let side = 2.0 * reach;
-        let points: Vec<Point3> = points.collect();
-        let all: Vec<usize> = (0..points.len()).collect();
-        let mut cells: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
-        for (i, &p) in points.iter().enumerate() {
-            let Some(key) = cell(p, side) else {
-                return Self {
-                    side,
-                    cells: None,
-                    all,
-                };
-            };
-            cells.entry(key).or_default().push(i);
+        let mut cells = Some(HashMap::<_, Vec<usize>, _>::with_hasher(FixedState));
+        let mut len = 0;
+        for (i, p) in points.enumerate() {
+            len = i + 1;
+            match (cells.as_mut(), cell(p, side)) {
+                (Some(cells), Some(key)) => cells.entry(key).or_default().push(i),
+                _ => cells = None,
+            }
         }
-        Self {
-            side,
-            cells: Some(cells),
-            all,
-        }
+        Self { side, cells, len }
     }
 
     /// The indices in the cube of `p` and its 26 neighbours: every point within the
     /// reach, and others near it. Cube by cube, each in the points' order.
     pub fn near(&self, p: Point3) -> impl Iterator<Item = usize> + '_ {
-        let (keys, all): (Vec<[i64; 3]>, &[usize]) = match (&self.cells, cell(p, self.side)) {
-            (Some(_), Some([x, y, z])) => {
-                let mut keys = Vec::with_capacity(27);
-                for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        for dz in -1..=1 {
-                            keys.push([x + dx, y + dy, z + dz]);
-                        }
-                    }
-                }
-                (keys, &[])
-            }
-            _ => (Vec::new(), &self.all),
-        };
-        let cells = self.cells.as_ref();
-        all.iter().copied().chain(
-            keys.into_iter()
-                .filter_map(move |k| cells.and_then(|c| c.get(&k)))
+        let cubes = self.cells.as_ref().zip(cell(p, self.side));
+        let all = if cubes.is_some() { 0 } else { self.len };
+        (0..all).chain(
+            cubes
+                .into_iter()
+                .flat_map(|(cells, [x, y, z])| {
+                    (0..27).filter_map(move |k| {
+                        cells.get(&[x + k / 9 - 1, y + k / 3 % 3 - 1, z + k % 3 - 1])
+                    })
+                })
                 .flatten()
                 .copied(),
         )
