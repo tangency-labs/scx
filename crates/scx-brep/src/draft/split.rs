@@ -201,7 +201,19 @@ impl Draft {
             f.cells = kept;
         }
         // the new edge's fins in the old one's radial order
-        if let Some(adj) = self.adjacency_mut(new) {
+        if fins.is_empty() {
+            let shells: Vec<_> = self
+                .t
+                .shells
+                .iter()
+                .filter_map(|(id, s)| s.wires.iter().position(|&e| e == edge).map(|pos| (id, pos)))
+                .collect();
+            for (shell, pos) in shells {
+                if let Some(rec) = self.shell_mut(shell) {
+                    rec.wires.insert(pos + 1, new);
+                }
+            }
+        } else if let Some(adj) = self.adjacency_mut(new) {
             adj.fins = fins;
         }
         // both pieces of `edge`; the draft holds them, so neither refuses
@@ -237,18 +249,23 @@ impl Draft {
         let EdgeShape::Curve { curve, interval } = &g.shape else {
             return Err(SplitError::NoCurve { edge });
         };
+        if self.pending.contains(&edge) {
+            return Err(SplitError::NoCurve { edge });
+        }
         let (curve, interval) = (curve.clone(), *interval);
+        let non_empty = pieces.iter().all(|(over, _)| over.min() < over.max());
         let ends_meet = pieces.windows(2).all(|w| match w {
             [a, b] => a.0.max() == b.0.min(),
             _ => true,
         });
         let covers = pieces.first().is_some_and(|p| p.0.min() == interval.min())
             && pieces.last().is_some_and(|p| p.0.max() == interval.max());
-        if !(ends_meet && covers) {
-            return Err(SplitError::NotInside {
-                edge,
-                t: interval.min(),
-            });
+        if !(non_empty && ends_meet && covers) {
+            let t = pieces
+                .iter()
+                .find(|(over, _)| over.min() >= over.max())
+                .map_or_else(|| interval.min(), |(over, _)| over.min());
+            return Err(SplitError::NotInside { edge, t });
         }
         let piece_err = SplitError::Piece { edge };
         // every piece's curve and every use's pcurve, before the draft is touched

@@ -1290,6 +1290,88 @@ fn an_edge_split_into_pieces_on_their_own_parameters() {
 }
 
 #[test]
+fn split_edge_into_with_zero_length_piece_leaves_draft_unchanged() {
+    let (mut d, _, ids) = line_and_arc_plate(true);
+    let line = ids[0];
+    let EdgeShape::Curve { interval, .. } = d.edge(line).unwrap().shape().unwrap().clone() else {
+        panic!("a curve");
+    };
+    let (lo, hi) = (interval.min(), interval.max());
+    let mid = 0.5 * (lo + hi);
+    let before = (counts(&d), dump(&d));
+    let none = scx_curve::ParamShift::NONE;
+    let bad = [
+        (Extent1d::new(lo, mid).unwrap(), none),
+        (Extent1d::point(mid).unwrap(), none),
+        (Extent1d::new(mid, hi).unwrap(), none),
+    ];
+    let err = d.split_edge_into(line, &bad).unwrap_err();
+    assert_eq!(err.name(), "split_edge_not_inside");
+    assert_eq!(counts(&d), before.0);
+    assert_eq!(dump(&d), before.1);
+}
+
+#[test]
+fn split_edge_into_refuses_pending_edge_for_one_piece() {
+    use scx_brep::{Draft, VertexRecord};
+    use scx_curve::Line;
+    let mut d = Draft::new();
+    let v0 = d
+        .add_vertex(VertexRecord::new(Point3::new(0.0, 0.0, 0.0)))
+        .unwrap();
+    let v1 = d
+        .add_vertex(VertexRecord::new(Point3::new(1.0, 0.0, 0.0)))
+        .unwrap();
+    let e = d.add_edge_pending([v0, v1]).unwrap();
+    let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+    let interval = Extent1d::new(0.0, 1.0).unwrap();
+    d.edge_mut(e).unwrap().shape = EdgeShape::Curve {
+        curve: line,
+        interval,
+    };
+    let err = d
+        .split_edge_into(e, &[(interval, scx_curve::ParamShift::NONE)])
+        .unwrap_err();
+    assert_eq!(err.name(), "split_edge_no_curve");
+}
+
+#[test]
+fn split_edge_on_wire_keeps_both_pieces_in_shell() {
+    use scx_brep::{Draft, RegionId, ShellRecord, VertexRecord};
+    use scx_curve::Line;
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let v0 = d
+        .add_vertex(VertexRecord::new(Point3::new(0.0, 0.0, 0.0)))
+        .unwrap();
+    let v1 = d
+        .add_vertex(VertexRecord::new(Point3::new(2.0, 0.0, 0.0)))
+        .unwrap();
+    let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+    let wire = d
+        .add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: line,
+                interval: Extent1d::new(0.0, 2.0).unwrap(),
+            },
+            [v0, v1],
+        ))
+        .unwrap();
+    let mut shell_rec = ShellRecord::new(RegionId::OUTSIDE);
+    shell_rec.wires.push(wire);
+    let shell = d.add_shell(shell_rec).unwrap();
+    let (_, new_wire) = d.split_edge(wire, 1.0).unwrap();
+    let (body, _) = d.finish(&doc).expect("split wire body finishes cleanly");
+    let wires: Vec<_> = body
+        .shell(shell)
+        .unwrap()
+        .wires()
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(wires, vec![wire, new_wire]);
+}
+
+#[test]
 fn a_split_spline_arc_joins_back_as_a_circle() {
     // The plate's NURBS quarter arc split in two, its second piece on its own record, and
     // joined back (row PF1025): both pieces are B-splines, so the pin joins their B-spline
