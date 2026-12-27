@@ -2453,3 +2453,70 @@ fn a_split_section_keeps_the_same_arc_as_the_body_turns() {
         }
     }
 }
+
+/// The two bands share a seam vertex. The short cone's frame is
+/// turned relative to that seam, as on a bevel around a tapered post.
+#[test]
+fn replacing_a_turned_pair_of_cones_keeps_their_common_seam() {
+    use scx_num::math::Affine;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    let q = Point2::new;
+    let profile = [q(0., 0.), q(6., 0.), q(3., 15.), q(2., 16.), q(0., 16.)];
+    let sides = profile
+        .iter()
+        .zip(profile.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let body = with_cx(|cx| {
+        let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+        let made = scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx).unwrap();
+        let mut draft = made.body.edit();
+        for f in made.body.faces() {
+            if let Surface::Cone(c) = f.surface()
+                && c.half_angle().abs() > 0.5
+            {
+                let frame = c.frame().turned(PI / 2.).unwrap();
+                let cone = Cone::new(frame, c.radius(), c.half_angle(), c.sense()).unwrap();
+                draft.face_mut(f.id()).unwrap().surface = cone.into();
+                draft.write_pcurves(f.id(), cx.doc).unwrap();
+            }
+        }
+        draft.finish(cx.doc).map_err(|u| u.cause).unwrap().0
+    });
+    let selected: Vec<_> = body
+        .faces()
+        .filter(|f| f.uses().any(|u| u.start().point().z > 14.))
+        .map(|f| (f.id(), f.surface().clone()))
+        .collect();
+    assert_eq!(selected.len(), 3);
+    for angle in [-0.015, 0.015] {
+        let map = Affine::rotation(Point3::ORIGIN, Vec3::Y, angle).unwrap();
+        let mut targets: Vec<_> = selected
+            .iter()
+            .map(|(f, s)| (*f, s.transformed(&map).unwrap().0))
+            .collect();
+        let ids: Vec<_> = selected.iter().map(|p| p.0).collect();
+        let by = scx_local::Motion::Rotate {
+            point: Point3::ORIGIN,
+            axis: Vec3::Y.normalized().unwrap(),
+            angle,
+        };
+        let expected = with_cx(|cx| scx_local::move_faces(&body, &ids, by, cx).unwrap().body);
+        for _ in 0..2 {
+            let got = replace(&body, &targets).unwrap().body;
+            close(vol(&got), vol(&expected));
+            let back = replace(&got, &selected).unwrap().body;
+            close(vol(&back), vol(&body));
+            for b in [&got, &back] {
+                assert_eq!(b.vertices().len(), body.vertices().len());
+                let check = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+                assert!(check.is_clean(), "{check:?}");
+                assert_eq!(check.class, Class::Solid);
+            }
+            targets.reverse();
+        }
+    }
+}

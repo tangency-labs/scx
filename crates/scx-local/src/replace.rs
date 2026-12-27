@@ -5405,7 +5405,7 @@ impl Work<'_, '_> {
 
     /// The parameters of face `f`'s new surface that its seams through the old point `p` take:
     /// the periods' starts, or `p`'s own on the old surface where `p` is not at a start of it
-    /// and the new surface has the old one's axis and zero angle. A blend's torus keeps the
+    /// and the frame stays or a pair of cones turns together. A blend's torus keeps the
     /// frame it was made in, and its seam stands where its rail's does: moved to the start, it
     /// would leave the seam of the face beyond the rim behind.
     fn seam_start(&mut self, f: FaceId, p: Point3) -> Result<Point2, LocalError> {
@@ -5427,7 +5427,62 @@ impl Work<'_, '_> {
                 (Ok(a), Ok(b)) => a.x() == b.x() && a.z() == b.z(),
                 _ => false,
             };
-        if !same {
+        // When two cone bands share a complete rim, their seam
+        // vertex is common even if the two zero angles differ. If
+        // their frames turn together, keep each seam's own angle.
+        // Leave an independently replaced band to the usual placement.
+        let pair = match (&old, &new) {
+            (Surface::Cone(a), Surface::Cone(b))
+                if !same
+                    && a.sense() == b.sense()
+                    && a.radius() == b.radius()
+                    && a.half_angle() == b.half_angle() =>
+            {
+                let turned = |g| {
+                    let Surface::Cone(c) = self.body.face(g)?.surface() else {
+                        return None;
+                    };
+                    let Surface::Cone(d) = self.new.get(&g)? else {
+                        return None;
+                    };
+                    let on = |t: &Frame, v: Vec3| {
+                        Vec3::new(
+                            t.x().as_vec().dot(v),
+                            t.y().as_vec().dot(v),
+                            t.z().as_vec().dot(v),
+                        )
+                    };
+                    let agrees = |x: Vec3, y: Vec3| {
+                        (on(a.frame(), x) - on(b.frame(), y)).length()
+                            <= scx_num::certified::gamma(32)
+                    };
+                    Some(
+                        c.sense() == d.sense()
+                            && c.radius() == d.radius()
+                            && c.half_angle() == d.half_angle()
+                            && agrees(c.frame().x().as_vec(), d.frame().x().as_vec())
+                            && agrees(c.frame().z().as_vec(), d.frame().z().as_vec()),
+                    )
+                };
+                self.body.face(f).is_some_and(|face| {
+                    face.uses().any(|u| {
+                        let e = u.edge();
+                        e.start().id() == e.end().id()
+                            && matches!(
+                                e.shape(),
+                                EdgeShape::Curve {
+                                    curve: Curve::Circle(_),
+                                    ..
+                                }
+                            )
+                            && e.fins()
+                                .any(|fin| fin.face != f && turned(fin.face) == Some(true))
+                    })
+                })
+            }
+            _ => false,
+        };
+        if !same && !pair {
             return Ok(at);
         }
         let (uv, _) = self.foot(&old, p)?;
