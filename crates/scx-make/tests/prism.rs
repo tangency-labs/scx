@@ -440,6 +440,47 @@ fn regions_apart_are_kept_beside_and_in_holes() {
     assert_eq!(meets(&ring, &circle_shape([5.0, 5.0], 3.0)), Some((0, 1)));
 }
 
+/// Many regions, near and far: a grid of discs 3 apart is a sheet of a face each. One disc more
+/// that touches the grid's last by its rim, or lies in it, is refused with that pair's
+/// indices, wherever it comes in the list; at a gap past the resolution it is apart.
+#[test]
+fn a_grid_of_regions_meets_only_where_two_do() {
+    let n = 20;
+    let mut grid: Vec<Shape> = (0..n * n)
+        .map(|i| circle_shape([3.0 * f64::from(i % n), 3.0 * f64::from(i / n)], 1.0))
+        .collect();
+    let last = grid.len() - 1;
+    let far = 3.0 * f64::from(n - 1);
+    let zone = doc().resolution().zone().mm();
+    let built =
+        |shapes: &[Shape]| sheet(&regions(shapes), &plain(), &mut PlainCx::new().cx(&doc()));
+    assert_eq!(built(&grid).unwrap().body.faces().len(), grid.len());
+    // (its centre from the last disc's, and whether the two meet)
+    for (off, meets) in [(2.0, true), (0.25, true), (2.0 + 20.0 * zone, false)] {
+        let more = circle_shape([far + off, far], if off < 1.0 { 0.5 } else { 1.0 });
+        for at in [0, last + 1] {
+            grid.insert(at, more.clone());
+            let want = if at == 0 {
+                (0, last + 1)
+            } else {
+                (last, last + 1)
+            };
+            match built(&grid) {
+                Ok(made) => {
+                    assert!(!meets, "{off} at {at}");
+                    assert_eq!(made.body.faces().len(), grid.len());
+                }
+                Err(MakeError::Unsupported(Unsupported::RegionsMeet { first, second })) => {
+                    assert!(meets, "{off} at {at}");
+                    assert_eq!((first, second), want);
+                }
+                Err(e) => panic!("{e}"),
+            }
+            grid.remove(at);
+        }
+    }
+}
+
 #[test]
 fn a_prism_refuses_what_extrude_refuses_and_no_regions() {
     let d = doc();
