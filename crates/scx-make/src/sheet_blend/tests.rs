@@ -1382,6 +1382,41 @@ fn the_face_s_side_is_found_on_a_stretched_parameter() {
     }
 }
 
+/// Where a slanting edge crosses a knot, its face lies on both sides of it: a frame reads the
+/// one it runs through, over the face or back over it from outside.
+#[test]
+fn a_frame_from_a_slanting_edge_reads_the_side_it_runs_through() {
+    use super::frames::{Within, frame_at};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]).unwrap();
+    let at = [0.0, 1.0 / 3.0, 2.0 / 3.0, 4.0 / 3.0, 5.0 / 3.0, 2.0];
+    // flat for u <= 1, bent past it
+    let bent = [0.0, 0.0, 0.0, 0.0, 5.0, 5.0];
+    let points = at
+        .iter()
+        .zip(bent)
+        .flat_map(|(u, z)| at.map(|w| [10.0 * u, 10.0 * w, z]))
+        .collect();
+    let s = NurbsSurface::new(k(), k(), Net::new(6, 6, points).unwrap(), None).unwrap();
+    let s = Surface::Nurbs(std::sync::Arc::new(s));
+    // an edge along (1, 1, 0), the face to its left
+    let within = Within {
+        along: [0.1, 0.1],
+        end: None,
+    };
+    let uv = Point2::new(1.0, 0.5);
+    for (leave, bends) in [
+        (v(1.0, 2.0, 0.0), true),
+        (v(-1.0, 1.0, 0.0), false),
+        (v(1.0, -1.0, 0.0), false),
+        (v(-1.0, -2.0, 0.0), true),
+    ] {
+        let f = frame_at(&s, uv, s.point(uv), leave, &within).unwrap();
+        assert_eq!(f.bend.length() > 1e-3, bends, "{leave:?}: {:?}", f.bend);
+    }
+}
+
 /// A face trimmed along a sharp fold of its surface is left as the face is, whichever way the
 /// other side of the fold goes: here it doubles back, so that a direction into the face on one
 /// side of the fold is one out of it on the other.
@@ -1416,5 +1451,33 @@ fn frames_at_a_fold_are_the_kept_side_s() {
             close(f.leave.dot(want), 1.0, 1e-12);
             close(f.bend.length(), 0.0, 1e-12);
         }
+    }
+}
+
+/// Also where the part cut away stands square to the way out of the face.
+#[test]
+fn frames_at_a_square_fold_leave_the_kept_side() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let w = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let rows = [[-1.0, 0.0], [0.0, 0.0], [0.0, 1.0]];
+    let points = rows
+        .iter()
+        .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    let s = NurbsSurface::new(u, w, Net::new(3, 2, points).unwrap(), None).unwrap();
+    let a = face(
+        &Surface::Nurbs(std::sync::Arc::new(s)),
+        &bx([0.0, 1.0], [0.0, 1.0]),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let edge = edge_at(&a, p(0.0, 0.5, 0.0));
+    let x = v(1.0, 0.0, 0.0);
+    for f in section_frames_outward(&a, &[edge], x, 5).unwrap() {
+        close(f.leave.dot(x), 1.0, 1e-12);
+        close(f.bend.length(), 0.0, 1e-12);
     }
 }
