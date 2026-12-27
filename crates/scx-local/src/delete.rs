@@ -5362,6 +5362,18 @@ fn ring(
             [] => {}
             [s] => {
                 let edge = body.edge(s).ok_or_else(|| absent(s.into()))?;
+                // At a shared vertex a seam belongs to only one of
+                // the two neighbours. Visit it on that cycle so the
+                // hit below is against the other surface, independent
+                // of the order in which the cycles were found.
+                let other = nth(&b, 1 - i)?.face;
+                if b[0].from == b[1].from
+                    && b[0].face != b[1].face
+                    && edge.fins().len() == 2
+                    && edge.fins().all(|f| f.face == other)
+                {
+                    continue;
+                }
                 let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
                     return Err(DeleteUnsupported::Junction { vertex: x.from }.into());
                 };

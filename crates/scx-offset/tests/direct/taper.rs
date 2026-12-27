@@ -730,3 +730,84 @@ fn a_bevel_stop_on_spline_faces_is_refused() {
         direct::move_faces(&twin, &[bevel_stop(&b)], Motion::Offset(mm(-0.1)), cx).unwrap_err();
     assert!(format!("{err:?}").contains("GapDoesNotClose"), "{err:?}");
 }
+
+#[test]
+fn sideways_countersink() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = bore(&cube(cx), 0., cx);
+    let e = b
+        .edges()
+        .find(|e| e.start().id() == e.end().id() && e.start().point().z > 9.)
+        .unwrap();
+    let b = scx_blend::blend(
+        &b,
+        &[BlendAsk {
+            edges: vec![e.id()],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.5))),
+            section: Section::Chord,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body;
+    let (lid, cone, arc) = rim(&b);
+    let v = valid(&b, cx);
+    let lip = |b: &Brep, id| {
+        b.face(id)
+            .unwrap()
+            .uses()
+            .filter(|u| u.edge().fins().any(|f| f.face == wall(b)))
+            .map(|u| u.edge().id())
+            .collect::<Vec<_>>()
+    };
+    let old = lip(&b, cone);
+    assert_eq!(old.len(), 1);
+    // Integrate about the displaced axis. In each direction let
+    // t = sqrt(9 - d² sin² a) - d cos a be the radius of the bore.
+    // The part removed outside the bore per radian is
+    // max(3.5 - t, 0)² (3.5 + 2t) / 6 for this 45 degree cone.
+    for (x, volume) in [
+        (0.49, 7_430.896_674_323),
+        (0.5, 7_430.850_180_998),
+        (0.6, 7_430.344_097_216),
+    ] {
+        for d in [x, -x] {
+            let ids = if d > 0. { vec![cone, lid] } else { vec![cone] };
+            let made = direct::move_faces(&b, &ids, Motion::Translate(Vec3::X * d), cx).unwrap();
+            let (top, cut, edge) = rim(&made.body);
+            assert!((valid(&made.body, cx) - volume).abs() < 1e-6);
+            assert_eq!(made.changes.faces.kept(lid), [top]);
+            assert_eq!(made.changes.faces.kept(cone), [cut]);
+            assert_eq!(made.changes.edges.kept(arc), [edge]);
+            let current = lip(&made.body, cut);
+            let kept = made.changes.edges.kept(old[0]);
+            assert!(
+                !current.is_empty()
+                    && current.len() == kept.len()
+                    && current.iter().all(|e| kept.contains(e))
+            );
+            let e = made.body.edge(edge).unwrap();
+            assert_eq!(e.start().id() == e.end().id(), x <= 0.5);
+            no_tool(&made.changes);
+            let back = direct::move_faces(
+                &made.body,
+                &[top, cut],
+                Motion::Translate(Vec3::X * (-d)),
+                cx,
+            )
+            .unwrap();
+            no_tool(&back.changes);
+            let (_, again, upper) = rim(&back.body);
+            assert!((valid(&back.body, cx) - v).abs() < 1e-6);
+            assert_eq!(back.changes.edges.kept(edge), [upper]);
+            let lower = lip(&back.body, again);
+            assert_eq!(lower.len(), 1);
+            for id in current {
+                assert_eq!(back.changes.edges.kept(id), lower);
+            }
+        }
+    }
+}

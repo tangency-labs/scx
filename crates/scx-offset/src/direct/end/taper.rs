@@ -12,7 +12,10 @@ use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cone, Cylinder, Plane};
 
+mod bore;
+
 struct Plan {
+    mouth: Option<(bore::Mouth, bore::Ring)>,
     lid: FaceId,
     end: Surface,
     bevel: FaceId,
@@ -229,7 +232,7 @@ fn plan(
             _ => return None,
         }
     }
-    if bands.len() + 3 != b.faces().len() {
+    if bands.len() != 1 && bands.len() + 3 != b.faces().len() {
         return None;
     }
     bands.sort_unstable();
@@ -273,6 +276,25 @@ fn plan(
         cap.surface().clone()
     };
     let cut = target(bevel)?;
+    if second.is_none()
+        && let Some((mouth, next)) = bore::event(b, bevel, lid, &cut, &end, tick)
+    {
+        let Surface::Cone(c) = &cut else { return None };
+        let behind = c.sense().sign() < 0.;
+        return Some(Ok(Plan {
+            lid,
+            end,
+            bevel,
+            cut,
+            behind,
+            second,
+            rims: vec![mouth.rim],
+            mouth: Some((mouth, next)),
+        }));
+    }
+    if bands.len() + 3 != b.faces().len() {
+        return None;
+    }
     if let Some(other) = second {
         let face = b.face(other)?;
         if face.surface() != band.surface()
@@ -392,6 +414,7 @@ fn plan(
         cut,
         behind,
         second,
+        mouth: None,
         rims: rims.into_iter().map(|x| x.1).collect(),
     }))
 }
@@ -460,6 +483,40 @@ pub(in crate::direct) fn trim(
     let cones = made.changes.faces.kept(p.bevel);
     if cones.is_empty() {
         return Err(invalid());
+    }
+    if let Some((mouth, next)) = p.mouth {
+        let [new] = cones[..] else {
+            return Err(invalid());
+        };
+        let [wall] = made.changes.faces.kept(mouth.wall)[..] else {
+            return Err(invalid());
+        };
+        let mut budget = cx.budget();
+        budget
+            .charge(made.report.work)
+            .map_err(|_| OffsetError::Exhausted)?;
+        let after = super::scan(cx, &mut budget, |tick| {
+            if made.body.faces().len() != b.faces().len() {
+                return None;
+            }
+            for face in b.faces() {
+                tick()?;
+                if made.changes.faces.kept(face.id()).len() != 1 {
+                    return None;
+                }
+            }
+            bore::read(&made.body, new, cap, tick)
+        })?
+        .ok_or_else(invalid)?;
+        if after.wall != wall || after.state != next {
+            return Err(invalid());
+        }
+        made.report.work = budget.used();
+        for (id, origins) in &mut made.changes.edges.created {
+            if after.lips.contains(id) {
+                *origins = Origins::new(mouth.lips.iter().copied().map(Origin::Edge).collect());
+            }
+        }
     }
     if let Some(other) = p.second {
         for (id, origins) in &mut made.changes.faces.created {
