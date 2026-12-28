@@ -96,6 +96,16 @@ pub(crate) fn derivs_into<const N: usize>(
     // As in `values_into`: a `FULL × FULL` table is 8 KiB to clear, so it is [`MEDIUM`]
     // wide where that holds the degree (the same arithmetic on the same entries).
     let p = window.1.len();
+    // perf: a first jet on a ruled or bicubic patch reads these short
+    // windows at every Newton iterate. Keep only the previous column.
+    if derivs.len() == 1 && matches!(p, 1..=3) {
+        let row = derivs.first_mut()?;
+        return match p {
+            1 => first_column::<1>(window, u, values, row),
+            2 => first_column::<2>(window, u, values, row),
+            _ => first_column::<3>(window, u, values, row),
+        };
+    }
     if p < SMALL {
         derivs_with::<SMALL, N>(window, u, values, derivs)
     } else if p < MEDIUM && MEDIUM <= N {
@@ -103,6 +113,47 @@ pub(crate) fn derivs_into<const N: usize>(
     } else {
         derivs_with::<N, N>(window, u, values, derivs)
     }
+}
+
+/// Last step of A2.3 for a first derivative. Its two contributions
+/// come from adjacent values in the penultimate column. Accumulate in
+/// the order of `first_derivs`, including the leading positive zero.
+fn first_column<const P: usize>(
+    (below, above): (&[f64], &[f64]),
+    u: f64,
+    values: &mut [f64],
+    row: &mut [f64],
+) -> Option<()> {
+    let below: &[f64; P] = below.try_into().ok()?;
+    let above: &[f64; P] = above.try_into().ok()?;
+    let mut prev = [0.; P];
+    *prev.first_mut()? = 1.;
+    for j in 1..P {
+        let mut saved = 0.;
+        for (r, value) in prev.iter_mut().take(j).enumerate() {
+            let rr = above.get(r)? - u;
+            let ll = u - below.get(P - j + r)?;
+            let den = rr + ll;
+            let old = *value;
+            *value = saved + old * (rr / den);
+            saved = old * (ll / den);
+        }
+        *prev.get_mut(j)? = saved;
+    }
+    let factor = P as f64;
+    let (mut saved, mut left) = (0., 0.);
+    for (r, old) in prev.into_iter().enumerate() {
+        let rr = above.get(r)? - u;
+        let ll = u - below.get(r)?;
+        let den = rr + ll;
+        *values.get_mut(r)? = saved + old * (rr / den);
+        saved = old * (ll / den);
+        *row.get_mut(r)? = (left + (-1. / den) * old) * factor;
+        left = (1. / den) * old;
+    }
+    *values.get_mut(P)? = saved;
+    *row.get_mut(P)? = left * factor;
+    Some(())
 }
 
 /// [`derivs_into`] with scratch arrays of `M > p` entries.

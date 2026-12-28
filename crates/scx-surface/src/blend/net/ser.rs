@@ -169,6 +169,7 @@ impl Ser {
 
     /// `self + o`, exact where either is an exact zero series (the other as it is, to the
     /// fewer coefficients held): `x + 0 = x`, so no rounding is owed (row SD4).
+    #[cfg(test)]
     pub(super) fn plus(self, o: Self) -> Self {
         let n = self.n.min(o.n);
         if o.is_exact_zero() {
@@ -190,6 +191,24 @@ impl Ser {
             *x = x.narrowed(y);
         }
         Some(self)
+    }
+
+    /// Accumulate `self.plus(term.scaled(d))` in place. The zero
+    /// decisions precede truncation, just as in the two separate steps.
+    pub(super) fn add_scaled(&mut self, term: &Self, d: Ivl) {
+        let n = self.n.min(term.n);
+        if is_zero(d) || term.is_exact_zero() {
+            *self = self.to_order(n);
+            return;
+        }
+        let empty = self.is_exact_zero();
+        for (x, &v) in self.c.iter_mut().zip(&term.c).take(n) {
+            let product = if is_zero(v) { zero() } else { v * d };
+            *x = if empty { product } else { *x + product };
+        }
+        if n != self.n {
+            *self = self.to_order(n);
+        }
     }
 
     /// Every coefficient finite.
@@ -657,6 +676,25 @@ mod tests {
 
     /// Every retained order must use the same Taylor factors, including
     /// where the last input coefficient is still unknown in the feet solve.
+    #[test]
+    fn in_place_accumulation_preserves_truncation_and_zeros() {
+        let a = Ivl::new(-1., 2.);
+        let x = Ser::of([a, zero(), Ivl::from(1.), zero(), a, zero()]);
+        for i in 1..=K {
+            for j in 1..=K {
+                for mut sum in [x, Ser::constant(zero())].map(|x| x.to_order(i)) {
+                    for term in [x, Ser::constant(zero())].map(|x| x.to_order(j)) {
+                        for d in [zero(), a, Ivl::from(-1.)] {
+                            let expected = sum.plus(term.scaled(d));
+                            sum.add_scaled(&term, d);
+                            assert_eq!(sum, expected);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn short_series_use_the_same_factors() {
         let a = Ivl::new(1.75, 2.25);

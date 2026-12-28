@@ -173,10 +173,17 @@ impl<'a> Graph<'a> {
     /// (a height on a cylinder whose frame stands far along its axis) it says nothing of the other.
     pub(super) fn settled(&self, mut x: Point2, node: f64) -> Option<Place> {
         for _ in 0..8 {
-            let Read { g, inv, .. } = self.read(x, node, ABOVE)?;
+            let at = self.read(x, node, ABOVE)?;
+            let Read { g, inv, .. } = at;
+            let previous = x;
             let du = inv[0] * g[0] + inv[1] * g[1];
             let dv = inv[2] * g[0] + inv[3] * g[1];
             x = Point2::new(x.x - du, x.y - dv);
+            // perf: a rounded fixed point already has its exact jet.
+            // Repeating the same correction cannot change the residual.
+            if x.x.to_bits() == previous.x.to_bits() && x.y.to_bits() == previous.y.to_bits() {
+                return self.landed(x, node, at);
+            }
             if du.abs() + dv.abs() <= f64::EPSILON * (1.0 + x.x.abs() + x.y.abs())
                 && let Some(at) = self.landed(x, node, self.read(x, node, ABOVE)?)
             {

@@ -116,12 +116,12 @@ impl<'a> Piece<'a> {
                     continue;
                 }
                 any_w |= e == 3;
-                slot[0] = slot[0].plus(mono.scaled(ce));
+                slot[0].add_scaled(&mono, ce);
                 if let Some(m) = mono_u {
-                    slot[1] = slot[1].plus(m.scaled(ce));
+                    slot[1].add_scaled(&m, ce);
                 }
                 if let Some(m) = mono_v {
-                    slot[2] = slot[2].plus(m.scaled(ce));
+                    slot[2].add_scaled(&m, ce);
                 }
             }
             Some(())
