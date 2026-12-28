@@ -2376,6 +2376,15 @@ fn feet_series<'a>(
     if !(norm < 1.0) && scaled.is_none() {
         return Err(Unenclosed::Other);
     }
+    // On cubic and higher patches the varying basis contributes
+    // through the third derivative and beyond. Width lost in the
+    // first corrections propagates to all those coefficients. Pay
+    // for a second inclusion there. Keep the existing subdivision
+    // on elementary walls and their linear or conic spline forms:
+    // a different end span can change the rib at a shallow joint.
+    let refine = blend.supports().iter().any(|s| {
+        matches!(s.surface(), Surface::Nurbs(n) if n.degree(ParamAxis::U).max(n.degree(ParamAxis::V)) >= 3)
+    });
     let order = order.clamp(1, K);
     let mut x = ov.root.map(|r| Ser::constant(r).to_order(order));
     for k in 1..order {
@@ -2399,15 +2408,37 @@ fn feet_series<'a>(
             }
         }
         let ball = reach.map(|r| Ivl::new(-r, r));
-        for ((xi, yci), er) in x.iter_mut().zip(yc).zip(&e) {
-            let spread = er
-                .iter()
-                .zip(ball)
-                .fold(Ivl::from(0.0), |s, (&eik, b)| s + eik * b);
-            let v = -yci + spread;
-            if !v.is_finite() {
+        // A coefficient solves x = -Y c + (I - Y J) x. Both the
+        // original enclosure and its image contain every solution.
+        // Intersect before computing the next coefficient.
+        let image = |row: [Ivl; 4], b: [Ivl; 4], yci: Ivl| {
+            -yci + row
+                .into_iter()
+                .zip(b)
+                .fold(Ivl::from(0.0), |s, (eik, x)| s + eik * x)
+        };
+        let mut first = [Ivl::from(0.0); 4];
+        for ((slot, er), yci) in first.iter_mut().zip(e).zip(yc) {
+            *slot = image(er, ball, yci);
+            if !slot.is_finite() {
                 return Err(Unenclosed::Other);
             }
+        }
+        for (((xi, old), er), yci) in x.iter_mut().zip(first).zip(e).zip(yc) {
+            let v = if refine {
+                let next = image(er, first, yci);
+                if !next.is_finite() {
+                    return Err(Unenclosed::Other);
+                }
+                let lo = old.lo.max(next.lo);
+                let hi = old.hi.min(next.hi);
+                if lo > hi {
+                    return Err(Unenclosed::Other);
+                }
+                Ivl::new(lo, hi)
+            } else {
+                old
+            };
             if let Some(slot) = xi.c.get_mut(k) {
                 *slot = v;
             }

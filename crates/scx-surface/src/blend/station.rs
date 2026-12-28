@@ -710,6 +710,33 @@ fn held_at<T: Ring>(
     held: Held,
     work: &mut Work<'_>,
 ) -> Result<SizeAt<T>, usize> {
+    held_with(
+        blend,
+        size,
+        t,
+        c,
+        d,
+        uv,
+        held,
+        work,
+        &mut SectionReads::default(),
+    )
+}
+
+/// Carry the exact quadratures at Newton's accepted feet through
+/// the interval proof and final point evaluation. The spine
+/// parameter and heading stay fixed for the lifetime of the reads.
+fn held_with<T: Ring>(
+    blend: &Blend,
+    size: SizeAt<T>,
+    t: f64,
+    c: Vec3,
+    d: Vec3,
+    uv: [Point2; 2],
+    held: Held,
+    work: &mut Work<'_>,
+    reads: &mut SectionReads,
+) -> Result<SizeAt<T>, usize> {
     if let SizeAt::Angled {
         d: ask,
         cos,
@@ -728,7 +755,7 @@ fn held_at<T: Ring>(
     let SizeAt::Chords(d1, d2) = size else {
         return Ok(size);
     };
-    let lengths = held_lengths(blend, t, c, d, uv, work)?;
+    let lengths = reads.lengths(blend, t, (c, d), uv, work)?;
     let [(h1, _), (h2, _)] = lengths;
     let bind = match held {
         Held::Read => taper_bind(blend, t, c, d, uv, lengths, work),
@@ -2400,7 +2427,7 @@ fn root_near(
     (c, d): (Vec3, Vec3),
     settle: Settle,
     work: &mut Work<'_>,
-) -> Result<[f64; 4], StationError> {
+) -> Result<([f64; 4], SectionReads), StationError> {
     let size = blend.size();
     // row PF5145: a chamfer held from the edge reads its held distances at each iterate
     // ([`held_at`]); its Newton settles at its residual, as the pin's plane solve iterates (row
@@ -2458,7 +2485,7 @@ fn root_near(
             return Err(StationError::Undecided { t, residual: None });
         }
     }
-    Ok(root)
+    Ok((root, reads))
 }
 
 /// The station's system's value and its Jacobian's columns in the feet ([`linearised`]).
@@ -2770,13 +2797,14 @@ fn value_at(
     x: [f64; 4],
     c: Vec3,
     d: Vec3,
+    reads: &mut SectionReads,
 ) -> Option<([Point3; 2], Point3, Value<f64>)> {
     let [s1, s2] = blend.supports();
     let [h1, h2] = uvs(x);
     let a = foot(&jet_at(s1.surface(), h1)?, s1.side().sign());
     let b = foot(&jet_at(s2.surface(), h2)?, s2.side().sign());
     let held = alone(|work| {
-        held_at(
+        held_with(
             blend,
             size_at(blend.size(), t),
             t,
@@ -2785,6 +2813,7 @@ fn value_at(
             [h1, h2],
             Held::Read,
             work,
+            reads,
         )
     })
     .ok()?;
@@ -2915,9 +2944,9 @@ fn feet_until(
         return Err(StationError::ParamNotFinite { t });
     }
     let (c, d) = heading_from(blend, t, side);
-    let x = alone(|work| root_near(blend, t, start, (c, d), settle, work))?;
+    let (x, mut reads) = alone(|work| root_near(blend, t, start, (c, d), settle, work))?;
     let undecided = StationError::Undecided { t, residual: None };
-    let (feet, centre, v) = value_at(blend, t, x, c, d).ok_or(undecided)?;
+    let (feet, centre, v) = value_at(blend, t, x, c, d, &mut reads).ok_or(undecided)?;
     if !value_finite(&v) || other_root(blend.size(), v.radii) {
         return Err(undecided);
     }
@@ -3089,7 +3118,8 @@ fn proved_from(
         return Ok(first.answer());
     }
     let settle = Settle::Residual;
-    let Ok(on) = alone(|work| root_near(blend, t, feet, heading(blend, t), settle, work)) else {
+    let Ok((on, _)) = alone(|work| root_near(blend, t, feet, heading(blend, t), settle, work))
+    else {
         return Ok(first.answer());
     };
     if !holds(&station.proved, on) {
@@ -3165,11 +3195,11 @@ fn proved_at_newtons(
     let (c, d) = heading(blend, t);
     let (ci, di) = heading_over(blend, Ivl::from(t), Approach::Above);
 
-    let x = alone(|work| root_near(blend, t, start, (c, d), Settle::Step, work))?;
+    let (x, mut reads) = alone(|work| root_near(blend, t, start, (c, d), Settle::Step, work))?;
 
     // row PF5145: a chamfer held from the edge read at Newton's feet
     let at_t = alone(|work| {
-        held_at(
+        held_with(
             blend,
             size_at(size, Ivl::from(t)),
             t,
@@ -3178,6 +3208,7 @@ fn proved_at_newtons(
             uvs(x),
             Held::Read,
             work,
+            &mut reads,
         )
     })
     .map_err(|support| StationError::NoSection { t, support })?;
@@ -3245,7 +3276,7 @@ fn proved_at_newtons(
     };
 
     // the value at Newton's root, and the bound over the proved box
-    let Some((feet, centre, v)) = value_at(blend, t, x, c, d) else {
+    let Some((feet, centre, v)) = value_at(blend, t, x, c, d, &mut reads) else {
         return Err(undecided);
     };
     let Some((boxed, at_root)) = proved_points(&p1, &p2, signs, at_t, ci, di, proof.root) else {

@@ -14665,8 +14665,8 @@ impl<'a> Tracer<'a> {
     /// - the contraction: [`RailKnot::rate`] times the step at most [`CONTRACTION`], so the
     ///   span's box test, run on the box its feet sweep, contracts.
     ///
-    /// The march then caps it by the previous span ([`grow`]). A span the test still refuses
-    /// is a typed error; it is not retried smaller.
+    /// After a full certified span the march can grow the probe
+    /// prediction under [`grow`]. [`Tracer::knot_aimed`] checks the actual span.
     fn step(&self, k: &RailKnot) -> f64 {
         self.own_step(k).min(CONTRACTION / k.rate())
     }
@@ -16044,7 +16044,23 @@ impl<'a> Tracer<'a> {
             let rem = (limit - cur.t()).abs();
             let mut h = here.step(&cur);
             if let Some(last) = h_prev {
-                h = h.min(grow(AIM * here.tol, last));
+                let next = grow(AIM * here.tol, last);
+                // The probe predicts contraction; the box and series
+                // prove the actual step. On a certified run with a
+                // full previous span, let its measured remainder
+                // predict growth up to one doubling of the probe.
+                // Keep the turn and Hermite caps, the first step, all
+                // sampled marches and the fallback in knot_aimed.
+                if next > h
+                    && h > 0.0
+                    && !here.sampled()
+                    && last.asked == last.took
+                    && here.inside_edge(cur.t())
+                    && here.vanishes(dir).is_none()
+                {
+                    h = (2.0 * h).min(here.own_step(&cur));
+                }
+                h = h.min(next);
             }
             // a knot line's refusal caps the step; where the rate's probe met the line and
             // gave none, the cap is the step (its span's proof still decides it)

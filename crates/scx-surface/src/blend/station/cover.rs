@@ -172,7 +172,9 @@ impl<'a> Graph<'a> {
     /// A step small beside the parameters ends it only on the section: where one parameter is large
     /// (a height on a cylinder whose frame stands far along its axis) it says nothing of the other.
     pub(super) fn settled(&self, mut x: Point2, node: f64) -> Option<Place> {
-        for _ in 0..8 {
+        let mut prior = None;
+        let bits = |p: Point2| [p.x.to_bits(), p.y.to_bits()];
+        for step in 1..=8 {
             let at = self.read(x, node, ABOVE)?;
             let Read { g, inv, .. } = at;
             let previous = x;
@@ -189,6 +191,19 @@ impl<'a> Graph<'a> {
             {
                 return Some(at);
             }
+            // Both transitions of an exact two-cycle have now been
+            // tested, including their stopping conditions. Newton would
+            // alternate to step eight. Return its very same last read.
+            if let Some((old, read)) = prior
+                && bits(old) == bits(x)
+            {
+                return if step % 2 == 0 {
+                    self.landed(x, node, read)
+                } else {
+                    self.landed(previous, node, at)
+                };
+            }
+            prior = Some((previous, at));
         }
         self.landed(x, node, self.read(x, node, ABOVE)?)
     }
