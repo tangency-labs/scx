@@ -657,6 +657,37 @@ fn the_loop_where_the_ribs_meet_is_not_a_pocket_in_the_corner() {
             let got = chamfer(&bored, bored_edge, d).unwrap();
             assert_solid(&got, vol(&expected), "hole away from the end");
             assert_eq!(counts(&got), counts(&expected));
+            let check = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+            assert!(check.is_clean(), "{check:?}");
+
+            // The bottom loses a circular bore and a right triangle. One
+            // leg is d. The other is the setback normal to the inclined
+            // upright projected onto the base (rise 19.9, run 0.11).
+            let bottom = got
+                .faces()
+                .find(|f| {
+                    f.loops().len() == 2
+                        && f.uses().any(|u| {
+                            u.edge()
+                                .start()
+                                .point()
+                                .distance(at.point([11., -11.25, -10.]))
+                                < 1e-8
+                        })
+                })
+                .unwrap();
+            let area = scx_mass::face_area(
+                bottom,
+                RelAccuracy::new(1e-11).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            let leg = d * Vec3::new(0.11, 0., 19.9).length() / 19.9;
+            let want = 22. * 22.5 - 9. * PI - d * leg / 2.;
+            assert!((area - want).abs() < 1e-8, "{d}: {area} against {want}");
         }
     }
 }
