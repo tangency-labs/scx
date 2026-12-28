@@ -105,6 +105,35 @@ fn pieces_of_a_line_join_however_each_is_stored() {
     }
 }
 
+/// On the surviving line the far trim is already known. Reading its
+/// point back as a parameter can break the next join on that line.
+#[test]
+fn joining_lines_keeps_the_surviving_trim_for_the_next_join() {
+    let span = |a, b| Extent1d::new(a, b).unwrap();
+    let o = pt([1_048_576., 0., 0.]);
+    let x = pt([1., 0., 0.]) - pt([0.; 3]);
+    let a = Line::new(o, x).unwrap();
+    let b = Line::new(o + x, x).unwrap();
+    let left = 0.25 + 1e-11;
+    let right = -0.25 + 1e-11;
+    assert_eq!(a.point(left), a.point(0.25));
+    assert_eq!(b.point(right), b.point(-0.25));
+    let join =
+        |first| lines_run_on((&a, span(left, 0.5)), (&b, span(-0.5, right)), first, 0.).unwrap();
+    let (line, i) = join(true);
+    assert_eq!(i, span(left, 0.75));
+    assert_eq!(
+        run_on(&Curve::Line(line), span(0., left), i, 0.),
+        Some(span(0., 0.75))
+    );
+    let (line, i) = join(false);
+    assert_eq!(i, span(-0.75, right));
+    assert_eq!(
+        run_on(&Curve::Line(line), i, span(right, 0.), 0.),
+        Some(span(-0.75, 0.))
+    );
+}
+
 #[test]
 fn pieces_that_fold_back_on_each_other_stay_apart() {
     // Two pieces of the x axis that meet at x = 5, as the first running into the vertex and

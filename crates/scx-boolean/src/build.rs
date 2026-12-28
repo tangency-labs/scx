@@ -5754,7 +5754,14 @@ pub(crate) fn lines_run_on(
     // On the kept line: its parameter at the far end of the other.
     let t =
         |p: Point3| (p - line.origin()).dot(line.direction()) / line.direction().length_squared();
-    let (s, e) = (t(l0.point(i0.min())), t(l1.point(i1.max())));
+    // Keep the surviving trim exactly. Projecting its own rounded
+    // point back onto a distant line can change the parameter at a
+    // cut shared with the next piece, so those pieces no longer run on.
+    let (s, e) = if keep_a {
+        (i0.min(), t(ends[3]))
+    } else {
+        (t(ends[0]), i1.max())
+    };
     Some((*line, Extent1d::new(s, e)?))
 }
 
