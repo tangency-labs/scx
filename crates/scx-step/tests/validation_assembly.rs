@@ -29,8 +29,8 @@ use scx_testkit::bodies::Kind as Shape;
 mod validation_files;
 
 use validation_files::{
-    Opened, at, block, cells, cube_with_a_flap, file, frame, gaps_inside, open, open_as, plate,
-    round_in_a_cube, run, sheet, stood_off,
+    Opened, at, block, block_at, cells, cube_with_a_flap, file, frame, gaps_inside, open, open_as,
+    plate, round_in_a_cube, run, sheet, stood_off,
 };
 
 /// A cube of 20 mm with a corner at its origin (its centre at (10, 10, 10)), placed at each of
@@ -1760,4 +1760,153 @@ fn of_an_assembly_that_was_cut_nothing_differs() {
         }
     }
     assert!(cut.iter().all(|&n| n > 0), "{cut:?}");
+}
+
+/// The Z and X of a turn by 1 radian about (1, 2, 3), worked out with 50 digits.
+const TURN: [[f64; 3]; 2] = [
+    [
+        0.548_291_809_608_599_9,
+        -0.027_879_282_947_946_23,
+        0.835_822_252_095_764_2,
+    ],
+    [
+        0.573_137_855_448_986_9,
+        0.740_348_840_460_782,
+        -0.351_278_512_123_516_9,
+    ],
+];
+
+/// A cube of 10 mm with its least corner at `corner` of its part, in an assembly turned to the axes
+/// `[z, x]`, and that in a root, turned so once more where `twice`. The file states the centres
+/// these axes give, and writes the axes with `places` decimals, or all there are.
+fn far_cube([z, x]: [[f64; 3]; 2], corner: [f64; 3], places: Option<usize>, twice: bool) -> String {
+    let cube = block_at(corner, [10.0; 3]);
+    let turned = frame([0.0; 3], z, x);
+    let assembly = |name, part, placement| Part {
+        name,
+        children: vec![Child::new(part, placement)],
+        ..Part::default()
+    };
+    let parts = [
+        Part {
+            name: "cube",
+            bodies: vec![Body::new("cube", &cube)],
+            ..Part::default()
+        },
+        assembly("turned", 0, turned),
+        assembly("root", 1, if twice { turned } else { at([0.0; 3]) }),
+    ];
+    let text = file(&parts, &WriteOptions::default());
+    let Some(places) = places else { return text };
+    let mut shortened = 0;
+    let lines = text.lines().map(|line| {
+        let written = line.split_once("=DIRECTION('',(").and_then(|(id, rest)| {
+            let rest = rest.strip_suffix("));")?;
+            let read: Vec<f64> = rest.split(',').map(|c| c.parse().unwrap()).collect();
+            let read = [read[0], read[1], read[2]];
+            let of = [z, x].into_iter().find(|v| near(read, *v, 1e-9))?;
+            shortened += 1;
+            let [a, b, c] = of.map(|c| format!("{c:.places$}"));
+            Some(format!("{id}=DIRECTION('',({a},{b},{c}));"))
+        });
+        written.unwrap_or_else(|| line.to_owned()) + "\n"
+    });
+    let text = lines.collect();
+    assert!(shortened >= 2, "{shortened}");
+    text
+}
+
+/// The outcomes for the cube in the assembly and the assembly in the root, whose centres the file
+/// states at `centres`; each stated `by` mm further along x.
+fn stated_off(text: &str, centres: [[f64; 3]; 2], by: f64) -> [Outcome; 2] {
+    let ex = scx_p21::parse(text).unwrap().exchange;
+    let stated = points(&ex, "centroid");
+    let mut moved = text.to_owned();
+    // As the file has a number: `5.` and not `5.0`.
+    let real = |x: f64| {
+        let text = format!("{x:?}");
+        text.strip_suffix(".0")
+            .map_or(text.clone(), |whole| format!("{whole}."))
+    };
+    for centre in centres {
+        let of_it = stated.iter().filter(|c| near(**c, centre, 1e-6));
+        assert!(of_it.clone().count() > 0, "{centre:?}: {stated:?}");
+        // Two that differ in the last digit alone are two in the file.
+        for [x, y, z] in of_it.filter(|_| by > 0.0) {
+            let point = |x: f64| format!("({},{},{})", real(x), real(*y), real(*z));
+            if !moved.contains(&point(x + by)) {
+                assert!(moved.contains(&point(*x)), "{}", point(*x));
+                moved = moved.replace(&point(*x), &point(x + by));
+            }
+        }
+    }
+    let report = open(&moved).compare();
+    placed(&report)
+        .try_into()
+        .unwrap_or_else(|_| panic!("{report:?}"))
+}
+
+fn differ(outcomes: [Outcome; 2]) -> bool {
+    let differs = |o: &Outcome| matches!(o, Outcome::Differs { .. });
+    outcomes.iter().all(differs)
+}
+
+/// The digits a placement's axes are written with do not make a right centre differ: with seven
+/// decimals a cube 100000 mm out is 0.006 mm off, and one ten times as far 0.060 mm, past the
+/// 0.037 mm that a centre of the cube may be off by. The centres stated are those of the exact turn
+/// of (far + 5, 5, 5), worked out with 50 digits, of the cube in the assembly and of the assembly in
+/// the root. Stated a millimetre off both differ, and so do they 0.060 mm off where the axes have
+/// all their digits.
+#[test]
+fn the_digits_of_a_placements_axes_make_no_difference() {
+    let near_by = [[57_316.347_660_013, 74_041.804_616_387, -35_123.318_964_262]; 2];
+    let far_out = [[
+        573_140.417_564_101,
+        740_355.761_031_090,
+        -351_273.979_875_427,
+    ]; 2];
+    let cube = |far, places| far_cube(TURN, [far, 0.0, 0.0], places, false);
+    assert_eq!(
+        stated_off(&cube(1e5, Some(7)), near_by, 0.0),
+        [Outcome::Matches; 2]
+    );
+    assert_eq!(
+        stated_off(&cube(1e6, Some(7)), far_out, 0.0),
+        [Outcome::Matches; 2]
+    );
+    assert!(differ(stated_off(&cube(1e6, Some(7)), far_out, 1.0)));
+    assert!(differ(stated_off(&cube(1e6, None), far_out, 0.06)));
+}
+
+/// What the digits allow adds up from one assembly to the next. Turned by 1 radian about (1, 0, 1)
+/// a cube at (5, 1000005, 5) is 0.109 mm off with seven decimals, and turned so once more 0.219 mm:
+/// more than the 0.160 mm that one of the two places allows with the 0.037 mm of the cube. The
+/// centres are worked out with 50 digits; a millimetre off both differ.
+#[test]
+fn the_digits_of_an_assembly_in_an_assembly_add_up() {
+    let turn = [
+        [
+            0.229_848_847_065_930_14,
+            -0.595_009_839_529_385_9,
+            0.770_151_152_934_069_9,
+        ],
+        [
+            0.770_151_152_934_069_9,
+            0.595_009_839_529_385_9,
+            0.229_848_847_065_930_14,
+        ],
+    ];
+    let once = [
+        -595_007.814_578_584,
+        540_305.007_379_669,
+        595_017.814_578_584,
+    ];
+    let twice = [
+        -642_968.591_475_801,
+        -416_148.917_281_325,
+        642_978.591_475_801,
+    ];
+    let text = far_cube(turn, [0.0, 1e6, 0.0], Some(7), true);
+    assert_eq!(stated_off(&text, [once, twice], 0.0), [Outcome::Matches; 2]);
+    assert!(differ(stated_off(&text, [once, twice], 1.0)));
 }
