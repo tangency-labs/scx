@@ -149,7 +149,7 @@ fn reached(
     };
     let mut ends = asks.iter().filter_map(reaches);
     let id = ends.next()?;
-    (ends.next().is_none() && crate::planar::takes(b, asks)).then_some(id)
+    (ends.next().is_none() && crate::planar::takes_counted(b, asks, tick)).then_some(id)
 }
 
 /// Where one pick is the end and the other the wall that bounds both
@@ -1162,10 +1162,10 @@ pub(super) fn across_shelf(
         Ok(None) | Err(OffsetError::Exhausted) => return Ok(None),
         Err(e) => return Err(e),
     }
-    for _ in b.faces() {
-        super::tick(cx, &mut budget)?;
-    }
-    if !crate::planar::takes(b, asks)
+    let planar = super::end::scan(cx, &mut budget, |tick| {
+        crate::planar::takes_counted(b, asks, tick).then_some(())
+    })?;
+    if planar.is_none()
         || level(end, b, distance.signum())
             .is_some_and(|levels| levels.next <= distance.abs() + zone)
     {
@@ -1295,6 +1295,27 @@ fn a_declined_shelf_probe_counts_its_walk_and_obeys_a_stop() {
             .is_none()
     );
     assert_eq!(limited.charged(), 2);
+    // On a hit the final planar scan visits six faces and twelve edges.
+    // The last edge must not be read for free, nor must exhaustion look
+    // like a declined probe.
+    let mut metered = PlainCx::new();
+    let mut remaining = Budget::new(17);
+    assert!(matches!(
+        super::end::scan(&mut metered.cx(&doc), &mut remaining, |tick| {
+            crate::planar::takes_counted(&body, &asks, tick).then_some(())
+        }),
+        Err(OffsetError::Exhausted)
+    ));
+    assert_eq!(metered.charged(), 18);
+    let mut exact = Budget::new(18);
+    assert_eq!(
+        super::end::scan(&mut metered.cx(&doc), &mut exact, |tick| {
+            crate::planar::takes_counted(&body, &asks, tick).then_some(())
+        })
+        .unwrap(),
+        Some(())
+    );
+    assert_eq!(exact.used(), 18);
     let stop = Stop::new();
     stop.set();
     let cx = &mut pc.cx_stopping(&doc, &stop);

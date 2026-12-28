@@ -624,14 +624,37 @@ impl Slabs {
 /// Whether `body` and `asks` are this path's input: every face a plane with solid on one side,
 /// every edge a line between two faces ([`inputs`]).
 pub(crate) fn takes(body: &Brep, asks: &[(FaceId, Length)]) -> bool {
-    inputs(body, asks).is_some()
+    takes_counted(body, asks, &mut || Some(()))
+}
+
+/// The same eligibility check inside a metered probe. Stop before
+/// reading the next face or edge if the caller runs out of work.
+pub(crate) fn takes_counted(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> bool {
+    visit_inputs(body, asks, tick, |_| {}).is_some()
 }
 
 /// Each face's outward plane and distance, or `None` when a face is not a plane with solid
 /// on one side, or an edge is not a line between two faces.
 fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
     let mut ins = Vec::with_capacity(body.faces().len());
+    visit_inputs(body, asks, || Some(()), |item| ins.push(item))?;
+    Some(ins)
+}
+
+// A probe needs only the verdict. Share the walk with the constructor
+// without collecting planes or allocating a list of fins for each edge.
+fn visit_inputs(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    mut tick: impl FnMut() -> Option<()>,
+    mut emit: impl FnMut(In),
+) -> Option<()> {
     for face in body.faces() {
+        tick()?;
         let Surface::Plane(pl) = face.surface() else {
             return None;
         };
@@ -646,7 +669,7 @@ fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
             .iter()
             .find(|(f, _)| *f == face.id())
             .map_or(0.0, |(_, d)| d.mm());
-        ins.push(In {
+        emit(In {
             id: face.id(),
             of: face.shell(side).region().id(),
             n,
@@ -655,6 +678,7 @@ fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
         });
     }
     for edge in body.edges() {
+        tick()?;
         let line = matches!(
             edge.shape(),
             EdgeShape::Curve {
@@ -662,12 +686,12 @@ fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
                 ..
             }
         );
-        let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
-        if !line || fins.len() != 2 || fins.first() == fins.get(1) {
+        let mut fins = edge.fins();
+        if !line || fins.len() != 2 || fins.next()?.face == fins.next()?.face {
             return None;
         }
     }
-    Some(ins)
+    Some(())
 }
 
 /// Whether `asks` grow the whole body of planes, or shrink it, at one speed for each direction: every
