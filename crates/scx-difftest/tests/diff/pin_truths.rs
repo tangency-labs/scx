@@ -385,7 +385,7 @@ pub fn pe_set_min_max() -> TruthDefect<(V, bool, f64, f64, Option<f64>, bool)> {
                 PeriodicExtent1d::from_parts(0.0, p, p, true)
             }
         } else {
-            PeriodicExtent1d::from_parts(x, y, p, p - (y - x).abs() < sz)
+            PeriodicExtent1d::from_parts(x, y, p, p - (y - x) < sz)
         };
         let r = if x < 0.0 || x > p || y < 0.0 || y > p {
             Err(scx_num::NumError::InvalidInput {

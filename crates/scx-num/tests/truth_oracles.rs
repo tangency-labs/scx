@@ -719,7 +719,7 @@ fn pe_set_min_max_follows_the_definition() {
                 pe([0.0, p, p], true)
             }
         } else {
-            pe([x, y, p], p - (y - x).abs() < z)
+            pe([x, y, p], p - (y - x) < z)
         };
         let bad = x < 0.0 || x > p || y < 0.0 || y > p;
         let (g, w) = (pf(&e), pf(&want));
