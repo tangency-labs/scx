@@ -26,6 +26,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -36,6 +37,102 @@ use scx_surface::{Cylinder, Plane, Surface};
 
 use super::{Ask, EFF_ZERO_SQRT, SHARE, constant2, foot_on};
 use crate::TraceError;
+
+/// Rule out a focal radius anywhere in the natural domain before
+/// projecting the edge onto a spline. If the first fundamental form
+/// minus (r + tol) times the oriented second form is positive definite,
+/// every normal curvature toward the ball is strictly below 1/(r+tol).
+/// Both sides of every interior knot are enclosed separately. This
+/// test is only for edge projections: extrapolated contacts need not
+/// belong to that domain.
+fn wider_everywhere(
+    s: &Surface,
+    toward: f64,
+    r: f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    // Bound the optional work on large or nearly singular nets. An
+    // inconclusive box always leaves the station search in charge.
+    const MAX_BOXES: u64 = 2048;
+    let Surface::Nurbs(n) = s else {
+        return Ok(false);
+    };
+    let [u, v] = [ParamAxis::U, ParamAxis::V];
+    if n.period(u).is_some() || n.period(v).is_some() || budget.remaining() < 2 * MAX_BOXES {
+        return Ok(false);
+    }
+    let spans = |axis| {
+        let p = n.degree(axis);
+        let knots = n.knots(axis);
+        knots
+            .get(p..knots.len().saturating_sub(p))
+            .unwrap_or_default()
+            .windows(2)
+            .filter_map(|pair| match *pair {
+                [a, b] if a < b => Some(Ivl::new(a, b)),
+                _ => None,
+            })
+    };
+    let reach = (Ivl::from(r) + Ivl::from(tol)) * Ivl::from(toward);
+    let mut left = MAX_BOXES;
+    let mut todo = Vec::new();
+    for x in spans(u) {
+        for y in spans(v) {
+            todo.push(([x, y], 0));
+            while let Some(([x, y], depth)) = todo.pop() {
+                if left == 0 {
+                    return Ok(false);
+                }
+                left -= 1;
+                stop.check()?;
+                budget.charge(1)?;
+                let at = Point2::new(x.mid(), y.mid());
+                if !(at.x < x.hi && at.y < y.hi) {
+                    return Ok(false);
+                }
+                let Some(j) = scx_surface::patch::Patch::at(s, at).and_then(|p| p.jet(x, y)) else {
+                    return Ok(false);
+                };
+                let normal = j.su.cross(j.sv);
+                let length = normal.norm();
+                if length.lo > 0. {
+                    let scaled = normal * (reach / length);
+                    let a = j.su.dot(j.su) - j.suu.dot(scaled);
+                    let b = j.su.dot(j.sv) - j.suv.dot(scaled);
+                    let c = j.sv.dot(j.sv) - j.svv.dot(scaled);
+                    let det = a * c - b * b;
+                    if a.is_finite() && det.is_finite() && a.lo > 0. && det.lo > 0. {
+                        continue;
+                    }
+                    if a.hi <= 0. || c.hi <= 0. || det.hi <= 0. {
+                        return Ok(false);
+                    }
+                }
+                if depth >= 20 {
+                    return Ok(false);
+                }
+                // Split where the two tangents vary most relative to
+                // their lengths. This only orders the next two proofs.
+                let (du, dv) = (j.su.norm().hi, j.sv.norm().hi);
+                let uv = j.suv.norm().hi;
+                let horizontal = (x.hi - x.lo) * (j.suu.norm().hi * dv + uv * du);
+                let vertical = (y.hi - y.lo) * (j.svv.norm().hi * du + uv * dv);
+                let across = horizontal > vertical;
+                let side = if across { x } else { y };
+                let m = side.mid();
+                if !(side.lo < m && m < side.hi) {
+                    return Ok(false);
+                }
+                for part in [Ivl::new(side.lo, m), Ivl::new(m, side.hi)] {
+                    todo.push((if across { [part, y] } else { [x, part] }, depth + 1));
+                }
+            }
+        }
+    }
+    Ok(left < MAX_BOXES)
+}
 
 /// The pin's stations along the edge (`edge_match`'s `STATIONS`, 16 spans).
 const STATIONS: u32 = 16;
@@ -190,6 +287,9 @@ pub(super) fn along(
     };
     let (s, toward) = (support.surface(), support.side().sign());
     let (curve, [a, b]) = ask.edge.curve(ask.body)?;
+    if contacts.is_empty() && wider_everywhere(s, toward, r, ask.tol, budget, stop)? {
+        return Ok(Match::None);
+    }
     let (mut all, mut some, mut crosses) = (true, false, false);
     let mut side = 0.0_f64;
     let mut least = f64::INFINITY;
@@ -838,5 +938,30 @@ mod tests {
                 assert_eq!(focal_at(&s, uv, -toward, minor, tol), None);
             }
         }
+    }
+    /// Parabolic cylinder (u,v,v²/2). Its greatest curvature is one
+    /// at v=0, including the boundary where a strict exclusion must fail.
+    #[test]
+    fn focal_exclusion_respects_orientation_and_the_threshold() {
+        let knots = |d: usize| {
+            scx_nurbs::KnotVector::new(d, [vec![0.; d + 1], vec![1.; d + 1]].concat()).unwrap()
+        };
+        let points = [0., 1.]
+            .into_iter()
+            .flat_map(|u| [[u, 0., 0.], [u, 0.5, 0.], [u, 1., 0.5]])
+            .collect();
+        let net = scx_nurbs_surface::Net::new(2, 3, points).unwrap();
+        let wall = Surface::Nurbs(
+            scx_nurbs_surface::NurbsSurface::new(knots(1), knots(2), net, None)
+                .unwrap()
+                .into(),
+        );
+        let excluded = |sign, r| {
+            wider_everywhere(&wall, sign, r, 1e-5, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        assert!(excluded(1., 0.9));
+        assert!(!excluded(1., 1. - 1e-6));
+        assert!(!excluded(1., 1.1));
+        assert!(excluded(-1., 1.1));
     }
 }
