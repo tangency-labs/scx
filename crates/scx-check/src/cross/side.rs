@@ -818,13 +818,13 @@ pub(super) fn boundary_within(
         let Some((t0, t1)) = stretch_in(pcurve, (on.min(), on.max()), strip) else {
             continue;
         };
-        // perf: one measured gap per edge use beside a side whose reach is proved and whose
-        // recorded accuracy leaves no room, over its stretch in the strip, as the bands
-        // measure theirs (row PF1483).
+        // A coarse gap bound can exceed the remaining room even
+        // if the midpoint is inside it. Subdivide against the actual
+        // cap as for a crease, charging each piece to the same budget.
+        // perf: stop as soon as the bound fits, without measuring
+        // the gap to zone precision on an accurate stretch.
         let measured =
-            super::band::image_gap(face.surface(), pcurve, curve, (t0, t1), zone, room, || {
-                budget.charge(1).ok()
-            });
+            super::band::image_gap_under(face.surface(), pcurve, curve, (t0, t1), room, budget);
         if !measured.is_some_and(|g| g <= room) {
             return false;
         }

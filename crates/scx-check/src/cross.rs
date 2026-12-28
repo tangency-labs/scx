@@ -3279,25 +3279,56 @@ fn pair<'n, 'b: 'n>(
         (Ok(x), Ok(y)) => [x, y],
         (Err(h), _) | (_, Err(h)) => return halt(h, open, out),
     };
-    let fits = |k: usize, strip, room| {
-        let (Some(&face), Some(&acc)) = (faces.get(k), accs_mm.get(k)) else {
-            return false;
-        };
-        side::boundary_within(face, strip, acc, zone, room, budget)
-    };
     // A crossing confined to a rim can still be contact between
     // separate shells. Leave those pairs to the touch classifier.
-    if !check_contact
-        && side::meets_near_sides_only(
-            &side_a,
-            &side_b,
-            [ea, eb],
-            [side_pad_a, side_pad_b],
-            allowed,
-            fits,
-        )
-    {
-        return Ok(());
+    if !check_contact {
+        let near = |boxes, budget: &mut Budget| {
+            side::meets_near_sides_only(
+                &side_a,
+                &side_b,
+                boxes,
+                [side_pad_a, side_pad_b],
+                allowed,
+                |k, strip, room| {
+                    let (Some(&face), Some(&acc)) = (faces.get(k), accs_mm.get(k)) else {
+                        return false;
+                    };
+                    side::boundary_within(face, strip, acc, zone, room, budget)
+                },
+            )
+        };
+        if near([ea, eb], budget) {
+            return Ok(());
+        }
+        // A cut spread over several pcurves may have a control
+        // hull far past the region, notably beside a tangent.
+        // perf: only for split plane/net contacts after the cheap
+        // proof failed. Tighten this proof's box alone, never the
+        // intersection search or a periodic seam.
+        let tighter = |share: &mut Budget| {
+            let (f, mut boxes, k, n) = match (a.surface(), b.surface()) {
+                (Surface::Nurbs(n), Surface::Plane(_)) => (a, [ea, eb], 0, n),
+                (Surface::Plane(_), Surface::Nurbs(n)) => (b, [ea, eb], 1, n),
+                _ => return None,
+            };
+            if n.period(ParamAxis::U).is_some() || n.period(ParamAxis::V).is_some() {
+                return None;
+            }
+            let tight = f.uv_enclosure_within(share, stop).ok()??;
+            let loose = boxes.get_mut(k)?;
+            if *loose == tight {
+                return None;
+            }
+            *loose = tight;
+            near(boxes, share).then_some(())
+        };
+        if shared.len() > 1 {
+            match ruling::scan(budget, stop, tighter) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(reason) => return halt(reason, open, out),
+            }
+        }
     }
     // A plane, or a net as flat as one, and a NURBS face meeting along shared edges, decided
     // whole from the net's height over the plane (`band` module doc, "Creases on a plane"; row PF2576): before the

@@ -2810,7 +2810,7 @@ pub(super) fn image_gap(
 /// [`image_gap`] with each piece halved until its bound is under `cap` (module doc,
 /// "Measured edges"): `None` where the budget runs out, an enclosure fails, or a piece's
 /// middle is measured at `cap` or past it.
-fn image_gap_under(
+pub(super) fn image_gap_under(
     surface: &Surface,
     pcurve: &Curve2,
     curve: &Curve,
@@ -4494,6 +4494,25 @@ mod tests {
                 .unwrap_or_else(|_| unreachable!()),
         );
         ([cylinder(14.0), cylinder(14.0 + apart)], pcurve, edge)
+    }
+
+    #[test]
+    fn a_trim_strip_spends_only_the_room_left_after_its_reach() {
+        use scx_num::{frame::Frame, vector3d::Point3};
+        let wall = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let edge = Curve::Line(
+            scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap_or_else(|_| unreachable!()),
+        );
+        // A peak between initial cuts. The image is at most 4.1e-6 mm
+        // from the line, but the first variation bound overshoots it.
+        let uv = through(vec![[0., 0.], [1. / 3., 4.1e-6], [2. / 3., 0.], [1., 0.]]);
+        let span = (0., 1.);
+        assert!(image_gap(&wall, &uv, &edge, span, 1e-5, 4.2e-6, || Some(())).is_none());
+        let mut budget = Budget::unlimited();
+        let mut gap = |room| image_gap_under(&wall, &uv, &edge, span, room, &mut budget);
+        assert!(gap(4.2e-6).is_some_and(|g| g > 4.0e-6 && g < 4.2e-6));
+        assert!(gap(4.0e-6).is_none());
+        assert!(image_gap_under(&wall, &uv, &edge, span, 4.2e-6, &mut Budget::new(0)).is_none());
     }
 
     #[test]
