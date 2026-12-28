@@ -644,7 +644,14 @@ fn least_key(
     let unbounded = TraceError::WedgeUnbounded { edge: e };
     let sides = Sides::of(body, e)?;
     let [t0, t1] = sides.t;
-    let mut key_over = |a: f64, z: f64| {
+    let mut key_over = |a: f64, z: f64, square: bool| {
+        if square
+            && a < z
+            && let Some(bound) = sides.square_bound(a, z, gap)
+        {
+            budget.charge(1)?;
+            return Ok(Ivl::new(-bound, bound));
+        }
         sides.cos_over(a, z, budget).map(|c| {
             if sign > 0.0 {
                 c
@@ -654,10 +661,11 @@ fn least_key(
         })
     };
     // the least key proved at one parameter: an upper bound on the least of all
-    let mut most = key_over(0.5 * (t0 + t1), 0.5 * (t0 + t1))?.hi;
+    let mut most = key_over(0.5 * (t0 + t1), 0.5 * (t0 + t1), false)?.hi;
+    let square = most.abs() <= gap;
     let mut pieces = BinaryHeap::new();
     pieces.push(Piece {
-        lo: key_over(t0, t1)?.lo,
+        lo: key_over(t0, t1, square)?.lo,
         a: t0,
         z: t1,
     });
@@ -672,10 +680,10 @@ fn least_key(
             pieces.push(piece);
             break;
         }
-        most = most.min(key_over(m, m)?.hi);
+        most = most.min(key_over(m, m, false)?.hi);
         for (a, z) in [(piece.a, m), (m, piece.z)] {
             pieces.push(Piece {
-                lo: key_over(a, z)?.lo,
+                lo: key_over(a, z, square)?.lo,
                 a,
                 z,
             });
@@ -832,6 +840,32 @@ impl<'a> Sides<'a> {
         most.is_finite().then_some(most)
     }
 
+    /// On a near-square rim the components of a normal can change
+    /// rapidly even when its angle to the plane stays fixed. Only
+    /// take the directional bound where it proves a full gap.
+    fn square_bound(&self, a: f64, z: f64, gap: f64) -> Option<f64> {
+        let ([
+            (Surface::Plane(plane), _),
+            (surface @ Surface::Nurbs(_), curve),
+        ]
+        | [
+            (surface @ Surface::Nurbs(_), curve),
+            (Surface::Plane(plane), _),
+        ]) = self.faces
+        else {
+            return None;
+        };
+        let uv = curve.enclose_over(a, z);
+        let frame = plane.frame();
+        let normal = frame
+            .x()
+            .as_vec()
+            .map(Ivl::from)
+            .cross(frame.y().as_vec().map(Ivl::from));
+        let bound = transverse_bound(surface, [uv.x, uv.y], normal)?;
+        (bound < 1. && 2. * bound <= gap).then_some(bound)
+    }
+
     /// The wedge's cosine enclosed over the edge's parameters `[a, z]` (at `a` alone where
     /// `z <= a`), from the faces' normals over the box their pcurves reach there; `[-1, 1]`
     /// where a normal is not enclosed clear of zero length. One budget unit, two where the
@@ -922,6 +956,79 @@ impl<'a> Sides<'a> {
         let [(s0, p0), (s1, p1)] = self.faces;
         Some([normal(s0, p0)?, normal(s1, p1)?])
     }
+}
+
+/// Bound the cosine with the plane by the sine between the plane
+/// normal and a tangent of the patch. Project homogeneous coefficients
+/// before evaluating the interval polynomial to retain cancellations.
+fn transverse_bound(surface: &Surface, uv: [Ivl; 2], normal: Vec3<Ivl>) -> Option<f64> {
+    use scx_nurbs_surface::{About, ParamAxis};
+    let Surface::Nurbs(n) = surface else {
+        return None;
+    };
+    let [u, v] = uv;
+    // Keep seam boxes, knots and high orders on the ordinary path.
+    if n.degree(ParamAxis::U) > 3 || n.degree(ParamAxis::V) > 3 {
+        return None;
+    }
+    let [a, b] = [ParamAxis::U, ParamAxis::V];
+    let span = |axis, t: Ivl| {
+        if n.period(axis).is_some()
+            && (t.lo <= n.knot_vector(axis).domain().min()
+                || t.hi >= n.knot_vector(axis).domain().max())
+        {
+            return None;
+        }
+        let k = n.knot_vector(axis);
+        let i = k.span(t.lo, Approach::Below).ok()?;
+        (i == k.span(t.hi, Approach::Above).ok()?).then_some(i)
+    };
+    let spans = [span(a, u)?, span(b, v)?];
+    let ex = n.expansion::<1>(spans, uv, About::Origin).ok()?;
+    let jet = ex.partials_over(uv).ok()?;
+    let su = Vec3::from(jet.get(1, 0)?);
+    let sv = Vec3::from(jet.get(0, 1)?);
+    let area = length(su.cross(sv));
+    if !(area.is_finite() && area.lo > 0.) {
+        return None;
+    }
+    let [x, y] = ex.at();
+    let (p, q) = (n.degree(a), n.degree(b));
+    let du = u - Ivl::from(x);
+    let dv = v - Ivl::from(y);
+    let along_u = du.mag() < dv.mag();
+    let speed = if along_u { su } else { sv };
+    let z = Ivl::from(0.);
+    // With S=A/W, W (N x S_i) = N x A_i - (N x S) W_i.
+    // The two sums use the exact finite Taylor polynomials on
+    // this span. A collapsed direction needs just its value.
+    let mut cross = Vec3::new(z, z, z);
+    let mut weight = z;
+    let mut slope = z;
+    let mut pu = Ivl::from(1.);
+    for i in 0..=if u.lo == u.hi { 0 } else { p } {
+        let mut pv = Ivl::from(1.);
+        for j in 0..=if v.lo == v.hi { 0 } else { q } {
+            let term = pu * pv;
+            weight = weight + ex.homogeneous(i, j)?.1 * term;
+            let da = i + usize::from(along_u);
+            let db = j + usize::from(!along_u);
+            if da <= p && db <= q {
+                let (d, w) = ex.homogeneous(da, db)?;
+                cross = cross + normal.cross(Vec3::from(d)) * term;
+                slope = slope + w * term;
+            }
+            pv = pv * dv / Ivl::from((j + 1) as f64);
+        }
+        pu = pu * du / Ivl::from((i + 1) as f64);
+    }
+    let h = normal.cross(Vec3::from(jet.get(0, 0)?));
+    let den = length(normal) * length(speed) * weight;
+    if !(den.is_finite() && den.lo > 0.) {
+        return None;
+    }
+    let w = (length(cross - h * slope) / den).hi;
+    w.is_finite().then_some(w)
 }
 
 /// The shortest piece [`keeps_side`] and [`PastEnd::reach`] halve to, of the edge's interval.
@@ -2071,6 +2178,18 @@ mod tests {
         Surface::Nurbs(Arc::new(
             NurbsSurface::new(knots(), knots(), Net::new(2, 2, net).unwrap(), None).unwrap(),
         ))
+    }
+
+    #[test]
+    fn transverse_cosine_bounds_square_and_oblique_patches() {
+        let bound = |d: Vec3| {
+            let p = Point3::ORIGIN;
+            let s = patch([p, p + Vec3::Y, p + d, p + Vec3::Y + d]);
+            super::transverse_bound(&s, [Ivl::from(0.5), Ivl::new(0.1, 0.9)], lift(Vec3::Z))
+        };
+        assert!(bound(Vec3::Z).unwrap() < 1e-10);
+        assert!(bound(Vec3::Z + Vec3::X).unwrap() >= 0.5_f64.sqrt());
+        assert!(bound(Vec3::Y).is_none());
     }
 
     /// The ruled patch along x from `at` over 10, its ruling there the direction `from` to `to`
