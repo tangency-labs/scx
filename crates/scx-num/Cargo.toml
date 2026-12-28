@@ -8,12 +8,12 @@ version.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-# No dependencies: the bottom layer depends on nothing in the workspace and nothing outside it.
+# Layer 0 depends only on the base layer (`scx-base`) and nothing outside the workspace.
 [dependencies]
+scx-base = { path = "../scx-base" }
 
 # The test kit's references (layers.txt [testkit]: a dev-dependency only, never published).
 [dev-dependencies]
-scx-base = { path = "../scx-base" }
 scx-testkit = { path = "../scx-testkit" }
 
 [lints]

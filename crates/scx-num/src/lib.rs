@@ -11,7 +11,7 @@
 //! predicates ([`predicates`]), and an exact sum of triple products ([`exact_sum`]), and exact
 //! rationals of bounded size that refuse past it ([`rational`]), and the binomial coefficients
 //! as doubles ([`binomial`]).
-//! Depends on nothing.
+//! Depends only on `scx-base`.
 //!
 //! Every module but [`binomial`], [`budget`], [`cert`], [`consts`], [`dense`], [`eft`],
 //! [`exact_sum`], [`fmath`], [`invert`], [`jet`], [`trig`], [`units`], [`error`] and the

@@ -2464,6 +2464,9 @@ dependencies = [
 [[package]]
 name = "scx-num"
 version = "0.1.0"
+dependencies = [
+ "scx-base",
+]
 
 [[package]]
 name = "scx-nurbs"

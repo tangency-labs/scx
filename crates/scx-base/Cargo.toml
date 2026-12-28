@@ -1,7 +1,7 @@
 # Written for solidcorex.
 [package]
 name = "scx-base"
-description = "solidcorex base layer: fixed hashing, seeded RNG and disjoint sets"
+description = "solidcorex base layer: error kinds, fixed hashing, seeded RNG and disjoint sets"
 edition.workspace = true
 license.workspace = true
 version.workspace = true

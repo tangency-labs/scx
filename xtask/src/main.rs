@@ -90,6 +90,7 @@
 //! as `layers.txt` `[tool-external]` allows.
 
 mod api;
+mod base_lint;
 mod bugs;
 mod corpus;
 mod display_lint;
@@ -1779,7 +1780,7 @@ fn lint_static(root: &Path) -> Result<String, String> {
 fn static_checks(root: &Path) -> Result<(), String> {
     let width = lint_width();
     let reports = syntax::checks(root, width)?;
-    let checks: [(&str, Check); 9] = [
+    let checks: [(&str, Check); 10] = [
         ("fmt outside the workspace", fmt_own_workspaces),
         ("solidcraft calls", sc_calls::check),
         ("layers", layers),
@@ -1788,6 +1789,7 @@ fn static_checks(root: &Path) -> Result<(), String> {
         ("own workspaces' lints", own_workspace_lints),
         ("composed reports", composed_reports),
         ("values", value_lint::check),
+        ("base imports", base_lint::check),
         ("test programs", test_programs::check),
     ];
     run_checks(root, &checks, width, reports)

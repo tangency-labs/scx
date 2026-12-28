@@ -57,45 +57,12 @@
 
 use core::fmt;
 
+/// Re-exported from [`scx_base::error`] while crates migrate off `scx_num::error`.
+/// New code should import `scx_base::error::{ErrorKind, chain}` directly.
+pub use scx_base::error::{ErrorKind, chain};
+
 /// `Result` with [`NumError`].
 pub type Result<T, E = NumError> = core::result::Result<T, E>;
-
-/// What the caller can do about an error (01 §5, research 62 §1.1). Every error of every
-/// crate has one; it is read from the cause, never stored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ErrorKind {
-    /// The input is invalid, or cannot hold as asked. The caller changes the input.
-    Refused,
-    /// The input is valid, and the method cannot finish it.
-    Unsupported,
-    /// A limit the caller or the machine sets ran out: work, allocation, depth, count or
-    /// memory. The caller gives more, or stops.
-    Exhausted,
-    /// The caller stopped the operation.
-    Cancelled,
-    /// The kernel's own fault: a bug.
-    Defect,
-}
-
-impl ErrorKind {
-    /// The kind's stable name.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Refused => "refused",
-            Self::Unsupported => "unsupported",
-            Self::Exhausted => "exhausted",
-            Self::Cancelled => "cancelled",
-            Self::Defect => "defect",
-        }
-    }
-}
-
-impl fmt::Display for ErrorKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
 
 /// What failed, with the numbers the check computed (the `GeomFailure` variants the
 /// layer-0 files build, same names and fields).
@@ -628,36 +595,6 @@ impl std::error::Error for NumError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.cause()
             .map(|c| c as &(dyn std::error::Error + 'static))
-    }
-}
-
-/// The error and its sources, one frame each, joined by ": " (research 62 §2.4). Each
-/// `Display` prints its own frame only; this prints the chain a report shows.
-///
-/// ```
-/// use scx_num::error::{chain, NumError, NumFailure};
-/// let e = NumError::call("outer")(NumError::failed("inner", NumFailure::NotSymmetric));
-/// assert_eq!(
-///     chain(&e).to_string(),
-///     "outer: a routine it calls failed: inner: the matrix is not symmetric"
-/// );
-/// ```
-#[must_use]
-pub fn chain<'a>(e: &'a (dyn std::error::Error + 'static)) -> impl fmt::Display + 'a {
-    Chain(e)
-}
-
-struct Chain<'a>(&'a (dyn std::error::Error + 'static));
-
-impl fmt::Display for Chain<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)?;
-        let mut next = self.0.source();
-        while let Some(e) = next {
-            write!(f, ": {e}")?;
-            next = e.source();
-        }
-        Ok(())
     }
 }
 
