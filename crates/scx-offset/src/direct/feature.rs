@@ -181,6 +181,21 @@ pub(super) fn translate(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
     let Some((picked, supports)) = bounded(body, ids, v) else {
+        let mut budget = cx.budget();
+        if let Some(post) = overhang(body, ids, v, cx, &mut budget)? {
+            if internal_contact(body, &post.base.body, &post.picked, v) {
+                return Err(super::topology(ids));
+            }
+            return carry(
+                body,
+                &post.picked,
+                post.base,
+                (post.piece, BooleanOp::Union),
+                v,
+                cx,
+                &mut budget,
+            );
+        }
         return match section::restore(body, ids, v) {
             Some(section::Plan::Contact) => Err(super::topology(ids)),
             Some(section::Plan::Cut(plan)) => plan.cut(body, ids, cx).map(Some),
@@ -258,6 +273,174 @@ pub(super) fn translate(
         (0, _) => (sep.stood, BooleanOp::Union),
         _ => return Err(super::topology(ids)),
     };
+    carry(body, &picked, sep.base, (piece, op), v, cx, &mut budget)
+}
+
+struct Post {
+    picked: [FaceId; 3],
+    base: Done<scx_local::Deleted>,
+    piece: Brep,
+}
+
+/// A post that has crossed the stock rim no longer has a complete
+/// inner loop. One end is still a disk. At the other, the exposed
+/// underside of the post and the stock face look opposite ways on
+/// the same plane. Only the underside goes with the wall.
+fn overhang(
+    body: &Brep,
+    ids: &[FaceId],
+    v: Vec3,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Option<Post>, OffsetError> {
+    use crate::thin::outward_plane;
+
+    let [id] = ids else { return Ok(None) };
+    let wall = body.face(*id).ok_or_else(|| super::topology(ids))?;
+    let Surface::Cylinder(c) = wall.surface() else {
+        return Ok(None);
+    };
+    let axis = c.frame().z().as_vec();
+    let eps = 64. * f64::EPSILON;
+    if wall.shell(FaceSide::Front).region().is_solid() == (c.sense().sign() > 0.)
+        || wall.shell(FaceSide::Back).region().is_solid() != (c.sense().sign() > 0.)
+        || wall.loops().nth(1).is_some()
+        || axis.dot(v).abs() > eps * v.length()
+    {
+        return Ok(None);
+    }
+    let mut rims = BTreeSet::new();
+    for u in wall.uses() {
+        super::tick(cx, budget)?;
+        let edge = u.edge();
+        if edge.fins().len() != 2 {
+            return Ok(None);
+        }
+        rims.extend(edge.fins().map(|f| f.face).filter(|f| f != id));
+        if rims.len() > 3 {
+            return Ok(None);
+        }
+    }
+    if rims.len() < 2 {
+        return Ok(None);
+    }
+    let mut disk = None;
+    let mut feet = Vec::new();
+    for i in rims {
+        let f = body.face(i).ok_or_else(|| super::topology(ids))?;
+        let Some((p, n)) = outward_plane(f) else {
+            return Ok(None);
+        };
+        if n.cross(axis).length() > eps {
+            return Ok(None);
+        }
+        let mut closed = true;
+        for u in f.uses() {
+            super::tick(cx, budget)?;
+            if !u.edge().fins().any(|fin| fin.face == *id) {
+                closed = false;
+                break;
+            }
+        }
+        if closed {
+            disk = Some((i, p, n));
+        } else {
+            feet.push((f, p, n));
+        }
+    }
+    let Some((cap, top, out)) = disk else {
+        return Ok(None);
+    };
+    let zone = body.resolution().zone().mm();
+    // At internal tangency the stationary landing is just a point.
+    // The annular underside then has a single pinched loop.
+    let (bottom, foot, landing) = match feet.as_slice() {
+        [(f, p, n)] if n.dot(out) < 0. => (*f, *p, None),
+        [a, b] if a.2.dot(b.2) < 0. && (a.1 - b.1).dot(axis).abs() <= zone => {
+            if a.2.dot(out) < 0. {
+                (a.0, a.1, Some(b.0.id()))
+            } else {
+                (b.0, b.1, Some(a.0.id()))
+            }
+        }
+        _ => return Ok(None),
+    };
+    if bottom.loops().nth(1).is_some() || (top - foot).dot(out) <= zone {
+        return Ok(None);
+    }
+    if landing.is_none() {
+        let mut seen = BTreeSet::new();
+        let mut pinched = false;
+        for u in bottom.uses() {
+            super::tick(cx, budget)?;
+            if !seen.insert(u.start().id()) {
+                pinched = true;
+                break;
+            }
+        }
+        if !pinched {
+            return Ok(None);
+        }
+    }
+    let mut picked = [*id, cap, bottom.id()];
+    picked.sort_unstable();
+    // Both rims are planes normal to the axis. Recover their exact
+    // span, keeping the wall's chart, including the seam direction.
+    let origin = c.frame().origin();
+    let t = (top - origin).dot(axis);
+    let b = (foot - origin).dot(axis);
+    let frame = Frame::new(origin + axis * t.min(b), axis, c.frame().x().as_vec())
+        .ok_or_else(|| super::topology(ids))?;
+    let post = cx
+        .metered(budget, |cx| {
+            scx_make::cylinder(&frame, c.radius(), Length::from_mm((t - b).abs()), cx)
+                .map_err(|e| construction(&e))
+        })?
+        .body;
+    let prior = budget.used();
+    let mut stock = super::stage(
+        cx,
+        budget,
+        |cx| {
+            crate::shell::solid_boolean(body, &post, BooleanOp::Subtract, cx)
+                .map_err(OffsetError::Boolean)
+        },
+        |d| Some(&d.report),
+    )?;
+    // A blind void or another detail inside the post is not part
+    // of this selection. The stock must lose just the three faces.
+    if stock.body.lumps().count() != body.lumps().count()
+        || landing.is_some_and(|face| stock.changes.faces.kept(face).len() != 1)
+        || stock
+            .changes
+            .faces
+            .removed
+            .iter()
+            .any(|id| !picked.contains(id))
+        || picked
+            .iter()
+            .any(|&id| !stock.changes.faces.kept(id).is_empty())
+    {
+        return Err(super::topology(ids));
+    }
+    stock.report = stock.report.plus_work(prior);
+    stock.changes = crate::shell::one_operand(stock.changes);
+    Ok(Some(Post {
+        picked,
+        base: stock.kind(),
+        piece: post,
+    }))
+}
+
+fn carry(
+    body: &Brep,
+    picked: &[FaceId],
+    base: Done<scx_local::Deleted>,
+    (piece, op): (Brep, BooleanOp),
+    v: Vec3,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Option<Done<Moved>>, OffsetError> {
     let map = Affine::translation(v);
     let mut draft = piece.edit();
     draft
@@ -268,13 +451,13 @@ pub(super) fn translate(
         .map_err(|e| OffsetError::Defect(OffsetDefect::Finish(e.cause)))?;
     let cut = super::stage(
         cx,
-        &mut budget,
-        |cx| scx_boolean::boolean(&sep.base.body, &tool, op, cx).map_err(OffsetError::Boolean),
+        budget,
+        |cx| scx_boolean::boolean(&base.body, &tool, op, cx).map_err(OffsetError::Boolean),
         |d| Some(&d.report),
     )?;
-    cx.metered(&mut budget, |cx| {
-        contact::accept(&sep.base.body, &cut.body, &cut.changes, &picked, cx)?;
-        finish(body, &picked, &map, sep.base.kind().then(cut.kind()), cx)
+    cx.metered(budget, |cx| {
+        contact::accept(&base.body, &cut.body, &cut.changes, picked, cx)?;
+        finish(body, picked, &map, base.kind().then(cut.kind()), cx)
     })
 }
 

@@ -14,7 +14,9 @@
 //! straight extrusion with a planar base and planar or cylindrical walls.
 //! Every side must meet both ends. An extra shelf or a boss rules this
 //! out. A translating pocket or boss must have complete inner rims on
-//! invariant planes. A bore on a curved support needs two closed rims
+//! invariant planes, except for a round post with a full cap and
+//! an exposed underside in the plane of the stock face.
+//! A bore on a curved support needs two closed rims
 //! on one sphere (two faces in all), cylinder or cone (at most four
 //! faces, all others planar). A cylindrical notch can close again on
 //! an extrusion with just two end planes and two planar neighbours of
