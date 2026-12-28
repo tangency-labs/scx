@@ -2102,8 +2102,8 @@ fn a_translated_seam_leaves_a_divider_on_the_bevel() {
     .body;
     assert_eq!(cut.faces().len(), body.faces().len() + 1);
     for dy in [-0.12, 0.12] {
-        let map = Affine::translation(Vec3::Y * dy);
-        let shifted = |b: &Brep| {
+        let shifted = |b: &Brep, distance: f64| {
+            let map = Affine::translation(Vec3::Y * distance);
             let wall = b
                 .faces()
                 .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
@@ -2111,12 +2111,21 @@ fn a_translated_seam_leaves_a_divider_on_the_bevel() {
             let support = wall.surface().transformed(&map).unwrap().0;
             replace(b, &[(wall.id(), support)]).unwrap()
         };
-        let reference = shifted(&body);
-        let moved = shifted(&cut);
+        let reference = shifted(&body, dy);
+        let moved = shifted(&cut, dy);
         assert_eq!(class(&moved.body), Class::Solid);
         close(vol(&moved.body), vol(&reference.body));
         assert_eq!(moved.body.faces().len(), cut.faces().len());
         assert_eq!(moved.body.edges().len(), cut.edges().len() + 1);
+
+        // The bounded trace between the two corners shrinks to a point
+        // when the intersection becomes a circle again.
+        let back = shifted(&moved.body, -dy);
+        assert_eq!(class(&back.body), Class::Solid);
+        close(vol(&back.body), vol(&cut));
+        assert_eq!(back.body.faces().len(), cut.faces().len());
+        assert_eq!(back.body.edges().len(), cut.edges().len());
+        assert_eq!(back.body.vertices().len(), cut.vertices().len());
     }
 }
 

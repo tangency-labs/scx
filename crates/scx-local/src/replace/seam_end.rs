@@ -657,6 +657,7 @@ impl Work<'_, '_> {
     pub(super) fn met_arcs(
         &self,
         touched: &BTreeSet<EdgeId>,
+        curves: &BTreeMap<EdgeId, NewCurve>,
         decided: &BTreeSet<VertexId>,
         vertices: &BTreeMap<VertexId, Point3>,
     ) -> Result<BTreeSet<EdgeId>, LocalError> {
@@ -666,7 +667,16 @@ impl Work<'_, '_> {
             let [v0, v1] = edge.ends();
             let turns = matches!(edge.shape(), EdgeShape::Curve { curve, .. }
                 if curve.domain().period().is_some());
-            if v0 == v1 || !turns || decided.contains(&v0) || decided.contains(&v1) {
+            if v0 == v1 || decided.contains(&v0) || decided.contains(&v1) {
+                continue;
+            }
+            // A transverse move can leave a bounded trace between the
+            // divider and the seam. On the way back the section closes
+            // again. Only take an unambiguous new periodic section here.
+            if !turns
+                && !matches!(curves.get(&e), Some(NewCurve::Pieces(ps, false))
+                if matches!(ps.as_slice(), [piece] if piece.curve.domain().period().is_some()))
+            {
                 continue;
             }
             let apart = self

@@ -4040,7 +4040,7 @@ impl Work<'_, '_> {
         // A seam whose end at a corner the corner has left is met once its end is found.
         let left = self.left_corners(&touched, &curves, &decided, &vertices)?;
         // So is an arc between a seam's end and a corner that has just reached it.
-        let met = self.met_arcs(&touched, &decided, &vertices)?;
+        let met = self.met_arcs(&touched, &curves, &decided, &vertices)?;
         // The edges.
         let mut edges: BTreeMap<EdgeId, (Curve, Extent1d)> = BTreeMap::new();
         let mut faces: BTreeSet<FaceId> = self.new.keys().copied().collect();
