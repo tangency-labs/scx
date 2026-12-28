@@ -179,7 +179,7 @@ pub(crate) fn overflow(
                     let met = at.leaves(near, shared, budget, stop)?;
                     if met.is_some()
                         || (planned.bend() == Bend::Convex
-                            && at.cut_off(face, vertex, budget, stop)?)
+                            && at.cut_off(face, vertex, shared, budget, stop)?)
                     {
                         return Ok(Fit::Overflows(Overflow::End {
                             chain,
@@ -451,12 +451,13 @@ impl<'a> At<'a> {
         Ok(None)
     }
 
-    /// Whether a loop of the planar end face other than the vertex's lies in the corner the
-    /// rib cuts off. [`At::leaves`] has found none that meets the rib.
+    /// Whether a loop of the planar end face away from the cut lies in the
+    /// corner the rib cuts off. [`At::leaves`] has checked crossings first.
     fn cut_off(
         &self,
         face: Face<'_>,
         vertex: VertexId,
+        shared: &[EdgeId],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, InsertError> {
@@ -473,7 +474,13 @@ impl<'a> At<'a> {
                 EdgeShape::Collapsed => None,
             });
             let Some(p) = points.next() else { continue };
-            if l.uses().any(|u| u.edge().ends().contains(&vertex)) || !corner.contains_point(p, 0.0)
+            // On a multi-face end the original vertex can be on a
+            // different face. The edge re-ended where two ribs meet
+            // also identifies a loop being trimmed. Its first point
+            // need not be outside the corner.
+            if !corner.contains_point(p, 0.0)
+                || l.uses()
+                    .any(|u| u.edge().ends().contains(&vertex) || shared.contains(&u.edge().id()))
             {
                 continue;
             }

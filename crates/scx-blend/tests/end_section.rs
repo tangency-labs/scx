@@ -598,3 +598,65 @@ fn a_concave_edge_over_a_pocket_is_refused() {
     let out = chamfer(&body, e, 1.5).unwrap();
     assert_solid(&out, vol(&body) + 10.0 * 1.125, "before the pocket");
 }
+
+/// A chamfer ending on a round continues onto the top plane. Its
+/// original vertex is on the round, away from the top loop. Drilling
+/// through the other end of the plate before the chamfer must give
+/// the same solid as drilling afterwards.
+#[test]
+fn the_loop_where_the_ribs_meet_is_not_a_pocket_in_the_corner() {
+    let tilted = At(Frame::new(
+        Point3::new(0.6, -1.5, 0.1),
+        Vec3::new(0.04, -0.5, 0.8),
+        Vec3::new(1.0, 0.4, 0.1),
+    )
+    .unwrap());
+    for at in [At::world(), tilted] {
+        let points = [
+            [-10.89, 11.25, 9.9],
+            [-10.89, -11.25, 9.9],
+            [11., -11.25, 10.],
+            [11., 11.25, 10.],
+            [-11., 11.25, -10.],
+            [-11., -11.25, -10.],
+            [11., -11.25, -10.],
+            [11., 11.25, -10.],
+        ]
+        .map(|p| at.point(p));
+        let faces = [
+            [0, 1, 2, 3],
+            [0, 3, 7, 4],
+            [0, 4, 5, 1],
+            [1, 5, 6, 2],
+            [2, 6, 7, 3],
+            [4, 7, 6, 5],
+        ];
+        let stock = with_cx(|cx| scx_make::polyhedron(&points, &faces, cx).unwrap().body);
+        let drill = at.post([-3., 2.], 3., [-15., 15.]);
+        let rolled = |b: &Brep| {
+            let id = at.edge(b, [-10.89, -11.25, 9.9], [-10.89, 11.25, 9.9]);
+            let body = round(b, id, 0.3).unwrap();
+            let foot = at.point([-11., 11.25, -10.]);
+            let head = at.point([-10.89, 11.25, 9.9]);
+            let edge = body
+                .edges()
+                .find(|e| {
+                    let a = e.start().point();
+                    let z = e.end().point();
+                    (a.distance(foot) < 1e-8 && z.distance(head) < 1.)
+                        || (z.distance(foot) < 1e-8 && a.distance(head) < 1.)
+                })
+                .unwrap()
+                .id();
+            (body, edge)
+        };
+        let (plain, plain_edge) = rolled(&stock);
+        let (bored, bored_edge) = rolled(&cut(&stock, &drill));
+        for d in [0.25, 0.3, 0.35, 1.] {
+            let expected = cut(&chamfer(&plain, plain_edge, d).unwrap(), &drill);
+            let got = chamfer(&bored, bored_edge, d).unwrap();
+            assert_solid(&got, vol(&expected), "hole away from the end");
+            assert_eq!(counts(&got), counts(&expected));
+        }
+    }
+}
