@@ -510,8 +510,10 @@ impl Work<'_, '_> {
             if face != other || v0 == v1 {
                 continue;
             }
+            // A rigid image keeps the seam's trimmed line. The divider
+            // at its end can still move off that line during replacement.
             let line = match (curves.get(&seam), edge.shape()) {
-                (Some(NewCurve::Seam(c)), _) => c.clone(),
+                (Some(NewCurve::Seam(c) | NewCurve::Carried(c, _)), _) => c.clone(),
                 (None, EdgeShape::Curve { curve, .. }) => curve.clone(),
                 _ => continue,
             };
@@ -835,7 +837,7 @@ impl Work<'_, '_> {
         };
         let seam = body.edge(l.seam).ok_or_else(|| absent(l.seam.into()))?;
         let line = match (curves.get(&l.seam), seam.shape()) {
-            (Some(NewCurve::Seam(c)), _) => c.clone(),
+            (Some(NewCurve::Seam(c) | NewCurve::Carried(c, _)), _) => c.clone(),
             (None, EdgeShape::Curve { curve, .. }) => curve.clone(),
             _ => return Ok(None),
         };

@@ -2053,12 +2053,7 @@ fn a_nurbs_wall_whose_every_neighbour_moves_runs_on_ruled_past_both_ends() {
     }
 }
 
-/// A cylindrical post with a conical chamfer. Move either wall
-/// transversely. By rotational symmetry the volume must be the same
-/// as when moving along the original seam's radial direction.
-#[test]
-fn eccentric_rims_keep_a_common_seam_vertex() {
-    use scx_num::math::Affine;
+fn post_with_bevel() -> Brep {
     use scx_num::vector2d::Point2;
     use scx_planar::{Region, Segment};
 
@@ -2075,13 +2070,63 @@ fn eccentric_rims_keep_a_common_seam_vertex() {
         .zip(profile.iter().cycle().skip(1))
         .map(|(&a, &b)| Segment::line(a, b))
         .collect();
-    let body = with_cx(|cx| {
+    with_cx(|cx| {
         let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
         let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
         scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx)
             .unwrap()
             .body
-    });
+    })
+}
+
+/// A divider between two halves of the bevel meets the cylinder seam.
+/// The corner follows the divider when the wall translates across it.
+/// The seam must end on the outline again, leaving the same material
+/// as on the post without the divider.
+#[test]
+fn a_translated_seam_leaves_a_divider_on_the_bevel() {
+    use scx_num::math::Affine;
+    let body = post_with_bevel();
+    let bevel = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cone(_)))
+        .unwrap()
+        .id();
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap(),
+    ));
+    let cut = with_cx(|cx| {
+        scx_boolean::split_faces(&body, &[bevel], &[scx_boolean::Tool::Surface(&plane)], cx)
+    })
+    .unwrap()
+    .body;
+    assert_eq!(cut.faces().len(), body.faces().len() + 1);
+    for dy in [-0.12, 0.12] {
+        let map = Affine::translation(Vec3::Y * dy);
+        let shifted = |b: &Brep| {
+            let wall = b
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                .unwrap();
+            let support = wall.surface().transformed(&map).unwrap().0;
+            replace(b, &[(wall.id(), support)]).unwrap()
+        };
+        let reference = shifted(&body);
+        let moved = shifted(&cut);
+        assert_eq!(class(&moved.body), Class::Solid);
+        close(vol(&moved.body), vol(&reference.body));
+        assert_eq!(moved.body.faces().len(), cut.faces().len());
+        assert_eq!(moved.body.edges().len(), cut.edges().len() + 1);
+    }
+}
+
+/// A cylindrical post with a conical chamfer. Move either wall
+/// transversely. By rotational symmetry the volume must be the same
+/// as when moving along the original seam's radial direction.
+#[test]
+fn eccentric_rims_keep_a_common_seam_vertex() {
+    use scx_num::math::Affine;
+    let body = post_with_bevel();
     let mut tested = 0;
     for f in body
         .faces()
