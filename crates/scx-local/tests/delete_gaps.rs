@@ -1159,3 +1159,105 @@ fn two_flats_at_different_angles_on_one_cylinder_are_refused() {
         );
     }
 }
+
+/// A split, rather than a change of support, crosses the missing rim.
+/// The narrow bridge retains its arc. A central bore is well clear of
+/// the cut, although its box reaches beyond the floor's inner radius.
+#[test]
+fn a_recess_around_a_divided_rim_keeps_the_wall_patches() {
+    use scx_boolean::{Tool, split_faces};
+    use scx_surface::{Plane, Surface};
+    for (inside, taper) in [(false, false), (true, false), (false, true)] {
+        let blank = if taper {
+            with_cx(|cx| scx_make::cone(&frame_at([0.; 3]), [mm(20.), mm(18.)], mm(10.), cx))
+                .unwrap()
+                .body
+        } else {
+            cylinder_at([0.; 3], 20., 10.)
+        };
+        let stock = if taper {
+            blank
+        } else {
+            minus(
+                &blank,
+                &cylinder_at([0., 0., -1.], if inside { 8. } else { 14. }, 12.),
+            )
+        };
+        let (lo, hi) = if inside { (6., 11.) } else { (17., 23.) };
+        for (turn, quarters) in [
+            (scx_make::Turn::Full, false),
+            (scx_make::Turn::Partial { from: 0., to: PI }, false),
+            (
+                scx_make::Turn::Partial {
+                    from: 1.55,
+                    to: 1.55 + 2. * PI - 0.02,
+                },
+                false,
+            ),
+            (
+                scx_make::Turn::Partial {
+                    from: 0.05,
+                    to: 4.83,
+                },
+                true,
+            ),
+        ] {
+            let tool = turned_by(polygon(&[[lo, 8.], [hi, 8.], [hi, 12.], [lo, 12.]]), turn);
+            let cut = minus(&stock, &tool);
+            let gone: Vec<_> = cut
+                .faces()
+                .filter(|f| !stock.faces().any(|g| g.surface() == f.surface()))
+                .map(scx_brep::Face::id)
+                .collect();
+            let sides: Vec<_> = cut
+                .faces()
+                .filter(|f| match f.surface() {
+                    Surface::Cylinder(c) => c.radius().mm() == if inside { 8. } else { 20. },
+                    Surface::Cone(_) => taper,
+                    _ => false,
+                })
+                .map(scx_brep::Face::id)
+                .collect();
+            assert_eq!(sides.len(), 1);
+            let plane = Surface::Plane(Plane::new(
+                Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap(),
+            ));
+            let other = Surface::Plane(Plane::new(
+                Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap(),
+            ));
+            let mut tools = vec![Tool::Surface(&plane)];
+            if quarters {
+                tools.push(Tool::Surface(&other));
+            }
+            let b = with_cx(|cx| split_faces(&cut, &sides, &tools, cx))
+                .unwrap()
+                .body;
+            assert!(b.faces().len() > cut.faces().len());
+            let bottom = b
+                .faces()
+                .find(|f| matches!(f.surface(),Surface::Plane(p) if p.frame().origin().z==0.))
+                .unwrap()
+                .id();
+            let sheet = with_cx(|cx| scx_local::remove_faces(&b, &[bottom], cx))
+                .unwrap()
+                .done
+                .body;
+            for (input, kind) in [(&b, Class::Solid), (&sheet, Class::Sheet)] {
+                let done = delete(input, &gone).unwrap();
+                assert_eq!(class(&done.body), kind);
+                if kind == Class::Solid {
+                    close(vol(&done.body), vol(&stock));
+                }
+                assert_eq!(done.body.faces().len() + gone.len(), input.faces().len());
+                for f in input.faces() {
+                    if gone.contains(&f.id()) {
+                        assert!(done.changes.faces.removed.contains(&f.id()));
+                        assert!(done.body.face(f.id()).is_none());
+                    } else {
+                        assert_eq!(done.body.face(f.id()).unwrap().surface(), f.surface());
+                    }
+                }
+            }
+        }
+    }
+}

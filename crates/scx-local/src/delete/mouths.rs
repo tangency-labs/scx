@@ -72,6 +72,29 @@ pub(super) struct Hull {
 }
 
 impl Core {
+    /// The heal stays outside this cylinder, even where a single
+    /// box around the whole rim takes in the shaft's centre.
+    pub(super) fn cylinder(axis: &Frame, radius: f64) -> Self {
+        Self {
+            origin: axis.origin(),
+            axis: axis.z().as_vec(),
+            radius,
+            hull: None,
+        }
+    }
+
+    /// The whole carrier of a parallel bore can fit inside the core
+    /// even when the corners of its bounding box do not.
+    fn bore(&self, surface: &Surface, tol: f64) -> bool {
+        let Surface::Cylinder(c) = surface else {
+            return false;
+        };
+        let z = c.frame().z().as_vec();
+        (z == self.axis || z == -self.axis)
+            && (c.frame().origin() - self.origin).cross(z).length() + c.radius().mm()
+                < self.radius - tol
+    }
+
     pub(super) fn about(axis: &Frame, radius: f64, hull: Hull) -> Self {
         Self {
             origin: axis.origin(),
@@ -103,7 +126,7 @@ impl Core {
     /// Whether a face on `surface` is clear of the heal by more than `tol`: its box, of world
     /// corners `corners`, lies in the core, or it is on a plane that misses the hull.
     pub(super) fn clears(&self, surface: &Surface, corners: &[Point3], tol: f64) -> bool {
-        self.holds(corners, tol) || self.beside(surface, tol)
+        self.holds(corners, tol) || self.bore(surface, tol) || self.beside(surface, tol)
     }
 
     /// Whether `surface` is a plane with the whole hull strictly on one side of it: a disc
