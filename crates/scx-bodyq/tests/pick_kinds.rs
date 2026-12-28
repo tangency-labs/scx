@@ -1,0 +1,413 @@
+// Written for solidcorex. Apache-2.0.
+//! `pick` (ray) and `pick_at` (points) over the whole of what they promise: a hit is of the kind
+//! asked for and no other, none within the aperture is left out, the order is the documented one,
+//! and what no face names (a wire, a lone vertex) is picked like the rest. Judged against a plain
+//! scan over every vertex and edge of the body.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use crate::common;
+
+use scx_bodyq::{BodyqError, BodyqRefusal, Picked, RayPicked, pick, pick_at};
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityKind, RegionId, ShellRecord,
+    VertexId, VertexRecord,
+};
+use scx_curve::{Curve, Line};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+
+const KINDS: [EntityKind; 3] = [EntityKind::Face, EntityKind::Edge, EntityKind::Vertex];
+
+/// More than any coincidence of these bodies: no judged distance is this near an aperture.
+const CLEAR: f64 = 1e-4;
+
+fn finish(d: Draft) -> Brep {
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// Adds the wire from `a` to `b` to `d`, in a shell of its own.
+fn add_wire(d: &mut Draft, a: Point3, b: Point3) -> EdgeId {
+    let line = Curve::Line(Line::new(a, b - a).unwrap());
+    let ends = [a, b].map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+    let e = d
+        .add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: line,
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            },
+            ends,
+        ))
+        .unwrap();
+    let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+    shell.wires.push(e);
+    d.add_shell(shell).unwrap();
+    e
+}
+
+/// Adds a vertex at `p` to `d` that is of no edge, in a shell of its own.
+fn add_lone(d: &mut Draft, p: Point3) -> VertexId {
+    let v = d.add_vertex(VertexRecord::new(p)).unwrap();
+    let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+    shell.lone_vertices.push(v);
+    d.add_shell(shell).unwrap();
+    v
+}
+
+/// A body of a wire from (0, 0, 0) to (10, 0, 0) and a lone vertex at (5, 3, 0).
+fn loose() -> (Brep, EdgeId, VertexId) {
+    let mut d = Draft::new();
+    let e = add_wire(&mut d, Point3::ORIGIN, Point3::new(10.0, 0.0, 0.0));
+    let v = add_lone(&mut d, Point3::new(5.0, 3.0, 0.0));
+    (finish(d), e, v)
+}
+
+/// `body` with a wire and two lone vertices beside it, one of them near the wire.
+fn with_loose_parts(body: &Brep) -> Brep {
+    let b = body.bounding_box().unwrap();
+    let c = Point3::new(b.x_max() + 1.0, b.y_max() + 0.5, b.z_max() + 0.25);
+    let mut d = body.edit();
+    add_wire(&mut d, c, c + Vec3::new(2.0, 1.0, -1.5));
+    add_lone(&mut d, c + Vec3::new(1.0, 0.7, -0.5));
+    add_lone(&mut d, Point3::new(b.x_min() - 0.75, b.y_min(), b.z_max()));
+    finish(d)
+}
+
+fn ray(b: &Brep, o: Point3, d: Vec3, want: EntityKind, a: f64) -> Vec<RayPicked> {
+    let (mut w, stop) = (Budget::unlimited(), Stop::new());
+    pick(b, o, d, want, Length::from_mm(a), &mut w, &stop).unwrap()
+}
+
+fn at(b: &Brep, p: Point3, want: EntityKind, a: f64) -> Vec<Picked> {
+    let (mut w, stop) = (Budget::unlimited(), Stop::new());
+    pick_at(b, &[p], want, Length::from_mm(a), &mut w, &stop)
+        .unwrap()
+        .remove(0)
+}
+
+/// Numbers in [0, 1) that are the same on every run.
+struct Draws(u64);
+
+impl Draws {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        #[allow(clippy::cast_precision_loss)]
+        let unit = ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64;
+        unit
+    }
+
+    /// A point of `body`'s box grown by `by`.
+    fn near(&mut self, body: &Brep, by: f64) -> Point3 {
+        let b = body.bounding_box().unwrap();
+        let mut one = |lo: f64, hi: f64| lo - by + self.next() * (hi - lo + 2.0 * by);
+        Point3::new(
+            one(b.x_min(), b.x_max()),
+            one(b.y_min(), b.y_max()),
+            one(b.z_min(), b.z_max()),
+        )
+    }
+}
+
+/// The bodies judged: every primitive in every frame, alone and with loose parts, and a body of
+/// loose parts only.
+fn bodies() -> Vec<(String, Brep)> {
+    let mut out = vec![("loose".to_owned(), loose().0)];
+    for (name, body, _) in common::primitives() {
+        out.push((format!("{name} and loose parts"), with_loose_parts(&body)));
+        out.push((name, body));
+    }
+    out
+}
+
+/// Every vertex of `body` by `distance`, but for those too near `a` to judge: the ones within it.
+fn within(body: &Brep, a: f64, distance: impl Fn(Point3) -> f64) -> Option<Vec<VertexId>> {
+    let all: Vec<(VertexId, f64)> = body
+        .vertices()
+        .map(|v| (v.id(), distance(v.point())))
+        .collect();
+    let clear = all.iter().all(|(_, d)| (d - a).abs() > CLEAR);
+    clear.then(|| all.iter().filter(|(_, d)| *d <= a).map(|v| v.0).collect())
+}
+
+fn sorted_ids(hits: impl Iterator<Item = Entity>) -> Vec<VertexId> {
+    let mut ids: Vec<VertexId> = hits
+        .map(|e| match e {
+            Entity::Vertex(v) => v,
+            other => panic!("asked for vertices, got {other:?}"),
+        })
+        .collect();
+    ids.sort();
+    ids
+}
+
+#[test]
+fn a_ray_through_a_lone_vertex_picks_it_only_where_vertices_are_asked_for() {
+    let (body, _, lone) = loose();
+    let (o, d) = (Point3::new(5.0, 3.0, 4.0), Vec3::new(0.0, 0.0, -1.0));
+    assert_eq!(ray(&body, o, d, EntityKind::Edge, 0.5), []);
+    assert_eq!(ray(&body, o, d, EntityKind::Face, 0.5), []);
+    let hits = ray(&body, o, d, EntityKind::Vertex, 0.5);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].entity, Entity::Vertex(lone));
+    assert_eq!((hits[0].depth, hits[0].distance), (4.0, 0.0));
+    assert_eq!(hits[0].at, Point3::new(5.0, 3.0, 0.0));
+}
+
+#[test]
+fn a_wide_ray_over_a_wire_and_a_lone_vertex_keeps_the_kinds_apart() {
+    let (body, wire, lone) = loose();
+    // Down over the middle of the wire, 3 from the lone vertex and 5 from the wire's ends.
+    let (o, d) = (Point3::new(5.0, 0.0, 4.0), Vec3::new(0.0, 0.0, -2.0));
+    let hits = ray(&body, o, d, EntityKind::Edge, 3.5);
+    let got: Vec<Entity> = hits.iter().map(|h| h.entity).collect();
+    assert_eq!(got, [Entity::Edge(wire)]);
+    let hits = ray(&body, o, d, EntityKind::Vertex, 3.5);
+    let got: Vec<Entity> = hits.iter().map(|h| h.entity).collect();
+    assert_eq!(got, [Entity::Vertex(lone)]);
+    assert_eq!(ray(&body, o, d, EntityKind::Vertex, 5.5).len(), 3);
+    assert_eq!(ray(&body, o, d, EntityKind::Vertex, 2.5), []);
+}
+
+#[test]
+fn a_point_on_a_lone_vertex_picks_it_only_where_vertices_are_asked_for() {
+    let (body, wire, lone) = loose();
+    let p = Point3::new(5.0, 3.0, 0.0);
+    assert_eq!(at(&body, p, EntityKind::Edge, 2.5), []);
+    assert_eq!(at(&body, p, EntityKind::Face, 9.0), []);
+    let got: Vec<Entity> = at(&body, p, EntityKind::Edge, 3.5)
+        .iter()
+        .map(|h| h.entity)
+        .collect();
+    assert_eq!(got, [Entity::Edge(wire)]);
+    let hits = at(&body, p, EntityKind::Vertex, 0.0);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].entity, Entity::Vertex(lone));
+    assert_eq!((hits[0].distance, hits[0].at), (0.0, p));
+}
+
+#[test]
+fn every_hit_is_of_the_kind_asked_for_and_in_the_order_promised() {
+    let mut draws = Draws(1);
+    for (name, body) in bodies() {
+        for _ in 0..12 {
+            let (o, to) = (draws.near(&body, 3.0), draws.near(&body, 0.5));
+            for want in KINDS {
+                for a in [0.0, 0.3, 2.0, 50.0] {
+                    let hits = ray(&body, o, to - o, want, a);
+                    assert!(
+                        hits.iter().all(|h| h.entity.kind() == want
+                            && h.depth >= 0.0
+                            && h.distance <= a + CLEAR),
+                        "{name} {want:?} {a}: {hits:?}"
+                    );
+                    assert!(
+                        hits.windows(2)
+                            .all(|w| (w[0].depth, w[0].entity) <= (w[1].depth, w[1].entity)),
+                        "{name} {want:?} {a}: {hits:?}"
+                    );
+                    let hits = at(&body, o, want, a);
+                    assert!(
+                        hits.iter().all(|h| h.entity.kind() == want
+                            && h.distance <= a + CLEAR
+                            && (h.at.distance(o) - h.distance).abs() < CLEAR),
+                        "{name} {want:?} {a}: {hits:?}"
+                    );
+                    assert!(
+                        hits.windows(2)
+                            .all(|w| (w[0].distance, w[0].entity) < (w[1].distance, w[1].entity)),
+                        "{name} {want:?} {a}: {hits:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_vertices_picked_are_those_a_scan_over_all_of_them_finds() {
+    let mut draws = Draws(2);
+    let (mut judged, mut found) = (0, 0);
+    for (name, body) in bodies() {
+        for _ in 0..40 {
+            let (o, to) = (draws.near(&body, 3.0), draws.near(&body, 0.5));
+            let d = (to - o) * (1.0 / (to - o).length());
+            let a = 4.0 * draws.next();
+            let off = |q: Point3| (q - o - d * (q - o).dot(d).max(0.0)).length();
+            if let Some(want) = within(&body, a, off) {
+                let hits = ray(&body, o, to - o, EntityKind::Vertex, a);
+                let got = sorted_ids(hits.iter().map(|h| h.entity));
+                assert_eq!(got, want, "{name}: ray from {o:?} to {to:?}, {a}");
+                (judged, found) = (judged + 1, found + want.len());
+            }
+            if let Some(want) = within(&body, a, |q| q.distance(o)) {
+                let hits = at(&body, o, EntityKind::Vertex, a);
+                let got = sorted_ids(hits.iter().map(|h| h.entity));
+                assert_eq!(got, want, "{name}: at {o:?}, {a}");
+                (judged, found) = (judged + 1, found + want.len());
+            }
+        }
+    }
+    assert!(judged > 1000 && found > 1000, "{judged} {found}");
+}
+
+#[test]
+fn an_edge_is_picked_by_a_ray_through_any_point_of_it() {
+    let mut draws = Draws(3);
+    for (name, body) in bodies() {
+        for edge in body.edges() {
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                continue;
+            };
+            for f in [0.1, 0.37, 0.5, 0.82] {
+                let q = curve.point(interval.min() + f * (interval.max() - interval.min()));
+                let o = draws.near(&body, 3.0);
+                let id = Entity::Edge(edge.id());
+                let hits = ray(&body, o, q - o, EntityKind::Edge, 1e-3);
+                let depth = q.distance(o);
+                assert!(
+                    hits.iter()
+                        .any(|h| h.entity == id && (h.depth - depth).abs() < 0.5),
+                    "{name}: {id:?} at {q:?} from {o:?}: {hits:?}"
+                );
+                let hits = at(&body, q, EntityKind::Edge, 1e-3);
+                assert!(hits.iter().any(|h| h.entity == id), "{name}: {hits:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn loose_parts_change_no_pick_that_does_not_reach_them() {
+    let mut draws = Draws(4);
+    for (name, body, _) in common::primitives() {
+        let more = with_loose_parts(&body);
+        let old = |e: Entity| match e {
+            Entity::Vertex(v) => body.vertex(v).is_some(),
+            Entity::Edge(e) => body.edge(e).is_some(),
+            _ => true,
+        };
+        for _ in 0..8 {
+            let (o, to) = (draws.near(&body, 3.0), draws.near(&body, 0.5));
+            for want in KINDS {
+                let mut hits = ray(&more, o, to - o, want, 1.0);
+                hits.retain(|h| old(h.entity));
+                let alone = ray(&body, o, to - o, want, 1.0);
+                let ids = |h: &[RayPicked]| h.iter().map(|h| h.entity).collect::<Vec<_>>();
+                assert_eq!(ids(&hits), ids(&alone), "{name} {want:?}");
+                let mut hits = at(&more, o, want, 1.0);
+                hits.retain(|h| old(h.entity));
+                assert_eq!(hits, at(&body, o, want, 1.0), "{name} {want:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_body_of_nothing_and_a_far_ray_pick_nothing() {
+    let (loose, ..) = loose();
+    for want in KINDS {
+        let empty = finish(Draft::new());
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        assert_eq!(ray(&empty, Point3::ORIGIN, x, want, 1.0), []);
+        assert_eq!(at(&empty, Point3::ORIGIN, want, 1.0), []);
+        // Beside the body, and pointing away from it.
+        let far = Point3::new(0.0, 100.0, 0.0);
+        assert_eq!(ray(&loose, far, x, want, 1.0), []);
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        assert_eq!(ray(&loose, Point3::new(5.0, 3.0, 9.0), up, want, 1.0), []);
+        assert_eq!(at(&loose, far, want, 1.0), []);
+    }
+}
+
+#[test]
+fn both_picks_refuse_the_same_requests_for_every_kind() {
+    let (body, ..) = loose();
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let both = |o: Point3, want, a: f64| {
+        let (mut w, stop) = (Budget::unlimited(), Stop::new());
+        let a = Length::from_mm(a);
+        [
+            pick(&body, o, x, want, a, &mut w, &stop).map(|_| ()),
+            pick_at(&body, &[o], want, a, &mut w, &stop).map(|_| ()),
+        ]
+    };
+    for want in KINDS {
+        for a in [-1e-9, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for r in both(Point3::ORIGIN, want, a) {
+                assert_eq!(r, Err(BodyqError::Refused(BodyqRefusal::Tolerance)));
+            }
+        }
+        for bad in [f64::NAN, f64::INFINITY] {
+            for o in [
+                Point3::new(bad, 0.0, 0.0),
+                Point3::new(0.0, bad, 0.0),
+                Point3::new(0.0, 0.0, bad),
+            ] {
+                for r in both(o, want, 1.0) {
+                    assert_eq!(r, Err(BodyqError::Refused(BodyqRefusal::NotFinite)));
+                }
+            }
+        }
+    }
+    for kind in [EntityKind::Region, EntityKind::Shell] {
+        for r in both(Point3::ORIGIN, kind, 1.0) {
+            let want = BodyqRefusal::NotPickable { kind };
+            assert_eq!(r, Err(BodyqError::Refused(want)));
+        }
+    }
+}
+
+#[test]
+fn a_stop_ends_both_picks_of_every_kind() {
+    let body = common::unit_cube();
+    let stop = Stop::new();
+    stop.set();
+    let (o, d) = (Point3::new(0.5, 0.5, -1.0), Vec3::new(0.0, 0.0, 1.0));
+    let a = Length::from_mm(2.0);
+    for want in KINDS {
+        let mut w = Budget::unlimited();
+        let r = pick(&body, o, d, want, a, &mut w, &stop);
+        assert!(matches!(r, Err(BodyqError::Cancelled)), "{want:?} {r:?}");
+        let r = pick_at(&body, &[o], want, a, &mut w, &stop);
+        assert!(matches!(r, Err(BodyqError::Cancelled)), "{want:?} {r:?}");
+    }
+}
+
+#[test]
+fn picks_charge_the_same_work_each_time_and_fail_one_unit_short_of_it() {
+    let body = with_loose_parts(&common::unit_cube());
+    let (o, d) = (Point3::new(0.4, 0.3, -1.0), Vec3::new(0.1, 0.05, 1.0));
+    let (a, stop) = (Length::from_mm(3.0), Stop::new());
+    for want in KINDS {
+        let by_ray = |w: &mut Budget| pick(&body, o, d, want, a, w, &stop).map(|h| h.len());
+        let by_point = |w: &mut Budget| pick_at(&body, &[o], want, a, w, &stop).map(|h| h[0].len());
+        for go in [&by_ray as &dyn Fn(&mut Budget) -> _, &by_point] {
+            let mut w = Budget::unlimited();
+            let all = go(&mut w);
+            assert!(all.as_ref().is_ok_and(|n| *n > 0), "{want:?} {all:?}");
+            let used = w.used();
+            let mut exact = Budget::new(used);
+            assert_eq!(go(&mut exact), all, "{want:?}");
+            assert_eq!(exact.used(), used, "{want:?}");
+            if used > 0 {
+                let r = go(&mut Budget::new(used - 1));
+                assert!(
+                    matches!(r, Err(BodyqError::Exhausted { .. })),
+                    "{want:?} {r:?}"
+                );
+            }
+        }
+    }
+}

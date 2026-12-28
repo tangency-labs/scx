@@ -349,16 +349,18 @@ pub fn pick(
                 });
             }
         }
-        for id in vertices {
-            let Some(v) = body.vertex(id) else { continue };
-            let (distance, depth) = ray.near(v.point());
-            if distance <= aperture + coincidence(body, recorded(v.accuracy())) {
-                hits.push(RayPicked {
-                    entity: Entity::Vertex(id),
-                    depth,
-                    distance,
-                    at: v.point(),
-                });
+        if want == EntityKind::Vertex {
+            for id in vertices {
+                let Some(v) = body.vertex(id) else { continue };
+                let (distance, depth) = ray.near(v.point());
+                if distance <= aperture + coincidence(body, recorded(v.accuracy())) {
+                    hits.push(RayPicked {
+                        entity: Entity::Vertex(id),
+                        depth,
+                        distance,
+                        at: v.point(),
+                    });
+                }
             }
         }
     }

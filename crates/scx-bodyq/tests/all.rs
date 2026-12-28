@@ -63,6 +63,7 @@ mod pick;
 mod pick_at;
 mod pick_by_points;
 mod pick_first;
+mod pick_kinds;
 mod plane_height_truth;
 mod point_on_face;
 mod project_onto_body;
