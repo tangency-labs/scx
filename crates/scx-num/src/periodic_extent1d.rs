@@ -225,8 +225,10 @@ impl PeriodicExtent1d {
             self.full_period = false;
             self.min = BIG_DOUBLE;
             self.max = -BIG_DOUBLE;
-        } else if tol::in_tol(self.max - self.min, self.period.scaled_zero()) {
-            // Given Point Interval, Return Full Interval
+        } else if tol::in_tol(self.max - self.min, self.period.scaled_zero())
+            || tol::in_tol(self.min - self.max - self.period, self.period.scaled_zero())
+        {
+            // Given Point Interval (including a zero-length seam point [period, 0]), Return Full Interval
             self.set_full();
         } else {
             core::mem::swap(&mut self.min, &mut self.max);
@@ -316,6 +318,9 @@ impl PeriodicExtent1d {
                 if to > self.max {
                     self.max = to;
                 }
+                if tol::in_tol(self.min, sz) && tol::in_tol(self.max - self.period, sz) {
+                    self.set_full();
+                }
             }
             SeamCase::SpanOnly => {
                 // disjoint case
@@ -335,8 +340,8 @@ impl PeriodicExtent1d {
                         NumFailure::Disjoint { a: extent, b: span },
                     ));
                 }
-                // full case
-                if (from < self.max + sz) && (to > self.min - sz) {
+                // full case (closed at the tolerance boundary so equality cannot fall through)
+                if (from <= self.max + sz) && (to >= self.min - sz) {
                     self.set_full();
                     return Ok(());
                 }
@@ -801,5 +806,37 @@ mod tests {
         assert!(!full.is_contained_by(&cross));
         assert!(!full.is_contained_by(&seam_pt));
         assert!(full.is_contained_by(&full));
+    }
+
+    #[test]
+    fn span_only_exact_tolerance_boundary_preserves_full_coverage() {
+        let sz = 1.0_f64.scaled_zero();
+        // Exact boundary: from < self.max + sz and to == self.min - sz covers the full circle.
+        let mut e = pe(0.2, 0.6);
+        e.add_interval(0.2 - 0.5 * sz, 0.2 - sz, true).unwrap();
+        assert_eq!(e, PeriodicExtent1d::full(1.0));
+        assert!(e.contains_value(0.9));
+
+        // Swapped operand order (case 2 mapped into SpanOnly).
+        let mut e2 = pe(0.2 - 0.5 * sz, 0.2 - sz);
+        e2.add_interval(0.2, 0.6, true).unwrap();
+        assert_eq!(e2, PeriodicExtent1d::full(1.0));
+        assert!(e2.contains_value(0.9));
+    }
+
+    #[test]
+    fn complement_of_seam_point_is_full_period() {
+        let mut e = pe(0.2, 0.4);
+        e.set_min_max(1.0, 0.0, Some(1.0), true).unwrap();
+        assert!(!e.is_full_period());
+        e.complement();
+        assert_eq!(e, PeriodicExtent1d::full(1.0));
+    }
+
+    #[test]
+    fn neither_seam_case_reaching_full_period_sets_full_flag() {
+        let mut e = pe(0.0, 0.5);
+        e.add_interval(0.5, 1.0, true).unwrap();
+        assert_eq!(e, PeriodicExtent1d::full(1.0));
     }
 }
