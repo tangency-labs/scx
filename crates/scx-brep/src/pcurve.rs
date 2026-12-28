@@ -1101,19 +1101,12 @@ impl Draft {
                 let gap = certified_gap(&surface, pc, curve, interval, width, budget, stop)
                     .map_err(|cause| PcurveWriteError::Gap { edge, cause })?;
                 let bound = Length::from_mm(gap.upper());
-                let acc = Accuracy::new(bound).ok_or(PcurveWriteError::Gap {
-                    edge,
-                    cause: GapError::NotFinite,
-                })?;
-                lb.push(Some(Arc::new(Recorded {
-                    acc,
-                    basis: Basis::Certified(Cert {
-                        claim: Claim::PcurveOnSurface,
-                        bound,
-                        method: Method::Interval,
-                        reads: Reads::NONE,
-                    }),
-                })));
+                let rec = Recorded::certified(Claim::PcurveOnSurface, Method::Interval, bound)
+                    .ok_or(PcurveWriteError::Gap {
+                        edge,
+                        cause: GapError::NotFinite,
+                    })?;
+                lb.push(Some(Arc::new(rec)));
                 out.push(Projected { edge, gap });
             }
             bounds.push(lb);

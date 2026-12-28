@@ -26,9 +26,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::{
-    Basis, BoundSite, Cert, Claim, DecisionSite, Mark, Method, Proofs, Reads, Recorded,
-};
+use scx_num::cert::{BoundSite, Claim, DecisionSite, Mark, Method, Proofs, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
@@ -1887,20 +1885,18 @@ impl<'a> Build<'a> {
                 Ok(gap) | Err(GapError::Undecided { reached: gap, .. }) => gap.upper(),
                 Err(_) => return Ok(None),
             };
-            let bound = Length::from_mm(gap);
-            let (true, Some(acc)) = (gap <= near, Accuracy::new(bound)) else {
+            let (true, Some(rec)) = (
+                gap <= near,
+                Recorded::certified(
+                    Claim::PcurveOnSurface,
+                    Method::Interval,
+                    Length::from_mm(gap),
+                ),
+            ) else {
                 return Ok(None);
             };
             far = far.max(gap);
-            bounds.push(Arc::new(Recorded {
-                acc,
-                basis: Basis::Certified(Cert {
-                    claim: Claim::PcurveOnSurface,
-                    bound,
-                    method: Method::Interval,
-                    reads: Reads::NONE,
-                }),
-            }));
+            bounds.push(Arc::new(rec));
         }
         self.draft
             .edit_face(f, |rec| {
