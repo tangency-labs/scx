@@ -2,8 +2,9 @@
 //! Row `PF1258`, the pin's `BandCutsThePart` (fork #21937, `refuse_blends_cutting_the_part`):
 //! a convex round or chamfer that would take all of the part between its rails somewhere
 //! along its edge, cutting the part into pieces (a chamfer through the bridge over a slot),
-//! is refused before the build as [`InsertError::TooLarge`], naming the largest size that
-//! keeps the part whole less the fit margin.
+//! is normally refused before the build as [`InsertError::TooLarge`], naming the largest size that
+//! keeps the part whole less the fit margin. On a closed circular rim of a spherical
+//! pocket, the built boundary can instead establish connectivity ([`closed_mouth`]).
 //!
 //! **The sections.** At the middles of the pin's 32 equal steps of each asked convex edge
 //! ([`STEPS`]), the ball's section ([`crate::trace::sections_along`]: its centre and its feet
@@ -62,6 +63,141 @@ use crate::trace::SectionNear;
 
 mod sampled;
 use crate::{BlendAsk, Chamfer, InsertError, PlanError, Size, TraceError};
+
+/// A loss of material between two stations need not separate the part on a
+/// closed rim. The surviving arc can run through the parameter seam; even
+/// several arcs can be joined below the cut. For a single circular mouth
+/// on a plane, let the ordinary chamfer build settle that question.
+pub(crate) fn closed_mouth(body: &Brep, asks: &[BlendAsk]) -> bool {
+    let [ask] = asks else { return false };
+    let [id] = ask.edges.as_slice() else {
+        return false;
+    };
+    if !matches!(ask.size, Size::Chamfer(Chamfer::Equal(_)))
+        || !matches!(ask.section, Section::Chord)
+        || !single_skin(body)
+    {
+        return false;
+    }
+    let Some(edge) = body.edge(*id) else {
+        return false;
+    };
+    let [a, b] = edge.ends();
+    if a != b
+        || !matches!(
+            edge.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Circle(_),
+                ..
+            }
+        )
+    {
+        return false;
+    }
+    let mut uses = edge.uses();
+    let (Some(first), Some(second), None) = (uses.next(), uses.next(), uses.next()) else {
+        return false;
+    };
+    let cap = match (first.face().surface(), second.face().surface()) {
+        (Surface::Plane(_), Surface::Sphere(_)) => first,
+        (Surface::Sphere(_), Surface::Plane(_)) => second,
+        _ => return false,
+    };
+    cap.lp().uses().len() == 1 && cap.lp().record().is_outer(cap.face().surface()) == Some(false)
+}
+
+fn single_skin(body: &Brep) -> bool {
+    body.regions().len() == 2
+        && body.shells().len() == 2
+        && body.regions().filter(|r| r.is_solid()).count() == 1
+}
+
+/// A real cut keeps the sampled fit. A single shell can still join two
+/// pieces at a vertex, so check the vertex links too. The latter matters
+/// even between sampled sections, exactly as a rail touches the wall.
+pub(crate) fn whole_mouth(
+    built: Result<crate::Blended, InsertError>,
+    cut: Option<InsertError>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<crate::Blended, InsertError> {
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    let blend = match built {
+        Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => {
+            return Err(cut.unwrap_or(e));
+        }
+        other => other?,
+    };
+    let body = &blend.done.body;
+    // The link check walks the topology once, including unused slots.
+    let work = body.vertex_slots().saturating_add(body.edge_slots());
+    budget.charge(work as u64).map_err(InsertError::Exhausted)?;
+    let pinches = scx_check::pinched(body);
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    if let Some(refused) = cut {
+        if !single_skin(body)
+            || !pinches.is_empty()
+            || blend.made.is_empty()
+            || !whole_boundary(&blend, budget, stop)?
+        {
+            return Err(refused);
+        }
+    } else {
+        for p in pinches {
+            for made in &blend.made {
+                if let Some(f) = body.face(made.face)
+                    && f.uses().any(|u| u.edge().ends().contains(&p.vertex))
+                    && let Some(v) = body.vertex(p.vertex)
+                {
+                    return Err(InsertError::RimPinch {
+                        edge: made.edge,
+                        at: v.point(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(blend)
+}
+
+/// A finished shell is connected. With two uses per ordinary edge,
+/// connected links and each face bounding the solid, it is one skin.
+/// A trimmed support can get a fresh id when its seam moves: follow
+/// its recorded images before deciding a face was lost.
+fn whole_boundary(
+    blend: &crate::Blended,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    use scx_brep::FaceSide;
+    let body = &blend.done.body;
+    let mut charge = |n: usize| {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(n as u64).map_err(InsertError::Exhausted)
+    };
+    for face in body.faces() {
+        charge(1)?;
+        let solid = |side| face.shell(side).region().is_solid();
+        if solid(FaceSide::Front) == solid(FaceSide::Back) {
+            return Ok(false);
+        }
+    }
+    for edge in body.edges() {
+        charge(1)?;
+        if edge.fins().len() != 2 && !matches!(edge.shape(), EdgeShape::Collapsed) {
+            return Ok(false);
+        }
+    }
+    let changes = &blend.done.changes.faces;
+    let images = changes.kept_index(&mut charge)?;
+    for &old in &changes.removed {
+        charge(1)?;
+        if images.of(old).next().is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 
 /// The pin's `STEPS`: the sections lie at the middles of this many equal steps of the edge.
 const STEPS: u32 = 32;

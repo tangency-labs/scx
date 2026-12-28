@@ -364,3 +364,97 @@ fn a_band_that_cuts_beside_a_sphere_s_pole_is_found_on_its_net_too() {
         }
     }
 }
+
+/// A spherical pocket reaches the top at radius 1.4. The right edge of
+/// the stock is 0.3 farther out. Moving the sphere's seam changes neither
+/// the material under the pocket nor the way around it on the left.
+fn pocket(left: f64, bottom: f64, seam: Vec3) -> Brep {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let mut cx = plain.cx(&doc);
+    let block = boxed([-left, -8.0, bottom], [left + 1.7, 16.0, 4.8 - bottom]);
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, seam).unwrap();
+    let ball = scx_make::sphere(&frame, mm(5.0), &mut cx).unwrap().body;
+    boolean(&block, &ball, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body
+}
+
+fn open_pocket(body: &Brep, size: f64, proofs: Proofs) -> Result<scx_blend::Blended, InsertError> {
+    let ask = BlendAsk {
+        edges: vec![edge_at(body, Point3::new(1.4, 0.0, 4.8))],
+        size: Size::Chamfer(Chamfer::Equal(mm(size))),
+        section: Section::Chord,
+    };
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(body, &[ask], &BlendOptions::default(), &mut cx)
+}
+
+#[test]
+fn an_opened_rim_keeps_material_around_or_below_the_pocket() {
+    // Section integral: subtract the disk clipped to [-left, 1.7] at
+    // each z. Its radius is sqrt(25 - z^2) up to z = 5 cos(a), then
+    // linear from 5 sin(a) to 1.9 at z = 4.8, a = asin(1.4/5) + 0.5/5.
+    // On the thin slab the seam can disappear from the bottom circle.
+    // Its two adjacent arcs become one without the cut reaching the base.
+    for (left, bottom, expected) in [
+        (8.0, -8.0, 1596.614414754),
+        (1.7, -8.0, 439.829700253),
+        (8.0, 4.5, 43.065476408),
+    ] {
+        for seam in [Vec3::X, Vec3::Y] {
+            let body = pocket(left, bottom, seam);
+            for mode in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+                let built = open_pocket(&body, 0.5, mode).unwrap();
+                let out = &built.done.body;
+                assert_eq!(out.regions().filter(|r| r.is_solid()).count(), 1);
+                assert!((vol(out) - expected).abs() < 1e-7);
+                let mut plain = PlainCx::new();
+                scx_check::contract(
+                    out,
+                    &mut plain.cx(&Document::default()),
+                    scx_check::Contacts::Manifold,
+                )
+                .unwrap();
+                for f in body.faces() {
+                    let images = built.done.changes.faces.kept(f.id());
+                    assert!(images.iter().any(|&id| out.face(id).is_some()));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_opened_rim_without_either_bridge_keeps_the_refusal_and_fit() {
+    let body = pocket(1.7, 4.5, Vec3::new(-1.0, 1.0, 0.0));
+    for mode in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        let Err(InsertError::TooLarge { fits, .. }) = open_pocket(&body, 0.5, mode) else {
+            panic!("the chamfer cuts through both sides of the thin slab under {mode:?}");
+        };
+        // The sampling modes can name different fits. Each must still build
+        // below the width that severs the second bridge.
+        assert!(fits > 0.0 && fits < 0.31561394159416917, "{fits}");
+        let kept = open_pocket(&body, fits, mode).unwrap();
+        assert_eq!(kept.done.body.regions().filter(|r| r.is_solid()).count(), 1);
+    }
+}
+
+#[test]
+fn the_rail_can_pass_a_wall_but_cannot_leave_a_point_contact() {
+    let body = pocket(8.0, -8.0, Vec3::X);
+    // Arc length on the ball where its contact circle has radius 1.7:
+    // 5 (asin(1.7/5) - asin(1.4/5)). Neither side is singular.
+    let at = 0.31561394159416917;
+    for size in [at - 0.0001, at + 0.0001] {
+        let out = open_pocket(&body, size, Proofs::Prove).unwrap();
+        assert!(scx_check::pinched(&out.done.body).is_empty());
+    }
+    assert!(matches!(
+        open_pocket(&body, at, Proofs::Prove),
+        Err(InsertError::RimPinch { .. })
+    ));
+}

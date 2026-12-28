@@ -9091,6 +9091,88 @@ fn changed_off(
     None
 }
 
+/// Removing a seam on a sphere can join arcs on a distant plane.
+/// The cut did not reach that plane if its whole boundary is the same:
+/// each changed edge must cover precisely the consecutive parameter
+/// intervals it replaces on the very same circle, in traversal order.
+/// No allowance for a gap, a change of side or a different arc.
+fn joined_arcs(at: &Brep, out: &Brep, id: FaceId) -> bool {
+    let (Some(a), Some(b)) = (at.face(id), out.face(id)) else {
+        return false;
+    };
+    if !matches!(a.surface(), Surface::Plane(_))
+        || a.surface() != b.surface()
+        || a.record().sides != b.record().sides
+        || a.loops().len() != b.loops().len()
+        || !a.loops().zip(b.loops()).any(|(x, y)| x.len() > y.len())
+    {
+        return false;
+    }
+    for (old, new) in a.loops().zip(b.loops()) {
+        let mut pieces = old.uses();
+        for now in new.uses() {
+            let Some(first) = pieces.next() else {
+                return false;
+            };
+            if first.start().id() != now.start().id()
+                || first.start().point() != now.start().point()
+            {
+                return false;
+            }
+            if first.sense() == now.sense()
+                && first.edge().id() == now.edge().id()
+                && first.edge().shape() == now.edge().shape()
+                && first.end().id() == now.end().id()
+            {
+                continue;
+            }
+            let EdgeShape::Curve {
+                curve: Curve::Circle(circle),
+                interval,
+            } = now.edge().shape()
+            else {
+                return false;
+            };
+            let span = |i: &Extent1d| match now.sense() {
+                Sense::Forward => (i.min(), i.max()),
+                Sense::Reversed => (i.max(), i.min()),
+            };
+            let (mut from, to) = span(interval);
+            let mut retained = false;
+            let mut piece = first;
+            loop {
+                let EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    interval: part,
+                } = piece.edge().shape()
+                else {
+                    return false;
+                };
+                let (start, end) = span(part);
+                if piece.sense() != now.sense() || c != circle || start != from {
+                    return false;
+                }
+                retained |= piece.edge().id() == now.edge().id();
+                if end == to {
+                    if !retained || piece.end().id() != now.end().id() {
+                        return false;
+                    }
+                    break;
+                }
+                from = end;
+                let Some(next) = pieces.next() else {
+                    return false;
+                };
+                piece = next;
+            }
+        }
+        if pieces.next().is_some() {
+            return false;
+        }
+    }
+    true
+}
+
 /// `changes`, a Boolean's edit from `at` to `out`, less the net faces it wrote as the plane,
 /// cone or ball each is (geometry promotion, row `PF6194`) and did not cut: the Boolean writes
 /// every net of its result so, however far from the region, and the face keeps its edges, each
@@ -9112,6 +9194,9 @@ fn without_rewritten<'c>(at: &Brep, out: &Brep, changes: &'c Changes) -> Cow<'c,
         )
     };
     let rewritten = |f: FaceId| {
+        if joined_arcs(at, out, f) {
+            return true;
+        }
         let net = |b: &Brep| {
             b.face(f)
                 .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
