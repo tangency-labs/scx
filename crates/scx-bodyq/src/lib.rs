@@ -163,6 +163,7 @@ mod geom;
 mod hidden_join;
 mod iso_line;
 mod joint;
+mod kept;
 mod measure;
 mod mid_joint;
 mod mid_sheet;
@@ -287,6 +288,7 @@ pub use joint::{
     convex_at_param, convex_mid, frame_moved, joint_turn, leaving, past_corner, pose_moved,
     radial_sector, turn_at,
 };
+pub use kept::{kept_chamfer, spline_on_analytic};
 pub use measure::{
     AxisSpan, ClassifiedPoint, EDGE_POINTS_MAX, MaterialSides, NormalFace, SQUARE_TILT,
     SquareFaceLevel, classify_with_normals, coaxial_overlap, distance_across_surface, edge_points,

@@ -960,6 +960,7 @@ fn writable(b: &Basis) -> bool {
 
 /// What the layers hang on: the ids of the parts written, by part, and what every record names.
 pub(super) struct Anchors<'a> {
+    pub cones: &'a super::kept::Chamfers,
     pub products: &'a [u64],
     pub formations: &'a [u64],
     pub definitions: &'a [u64],
@@ -1421,8 +1422,9 @@ impl Writing<'_, '_> {
         let mut others = Vec::new();
         for (k, shape) in p.shapes.iter().enumerate() {
             let (mut solids, mut items) = (Vec::new(), Vec::new());
-            for b in &shape.bodies {
-                let (solid, sheet, faces) = self.body(i, p.name, b, out, cx)?;
+            for (j, b) in shape.bodies.iter().enumerate() {
+                let cones = self.at.cones.plies.get(&(i, k, j));
+                let (solid, sheet, faces) = self.body(i, p.name, b, cones, out, cx)?;
                 self.faces.entry((i, k)).or_default().push(faces);
                 solids.extend(solid);
                 items.extend(sheet);
@@ -1495,6 +1497,7 @@ impl Writing<'_, '_> {
         ply: usize,
         name: &str,
         b: &Brep,
+        cones: Option<&super::kept::Cones>,
         out: &mut Written,
         cx: &mut Cx<'_>,
     ) -> Result<Bodied, WriteError> {
@@ -1507,6 +1510,7 @@ impl Writing<'_, '_> {
             name,
             &unnamed,
             &named,
+            cones,
             out.uncertainty,
             &mut budget,
             cx.stop,
@@ -1528,6 +1532,8 @@ impl Writing<'_, '_> {
                 out.accuracies.push(EntityAccuracy { entity, accuracy });
             }
         }
+        out.accuracies
+            .extend(written.cones.into_iter().filter(|a| a.accuracy > zone));
         let by_face = super::first_of_each(&written.faces, !written.loose.is_empty());
         for &(f, gap) in &written.loose {
             let entity = by_face.get(&f).copied();

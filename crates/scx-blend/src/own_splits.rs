@@ -23,7 +23,7 @@
 //! edges left at the vertex, two records of one line, join as copies
 //! ([`Draft::join_curves_at`]). The spline
 //! face goes onto the analytic surface where the whole of it is proved within the
-//! approximation tolerance of it ([`on_analytic`]) and the two have the same side out. Its
+//! approximation tolerance of it ([`scx_bodyq::spline_on_analytic`]) and the two have the same side out. Its
 //! pcurves are written again, exact or with their certified gap, and where one of its edges
 //! records its accuracy, the record takes in the proved bound ([`farther`]). Where the proof
 //! or a pcurve is refused, the two are not one and the split stays.
@@ -84,13 +84,12 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_surface::Surface;
-use scx_surface::certificate::{Analytic, Proof, on_analytic};
 
 use crate::corner::{BlendOptions, EdgeExtension, EdgeTurn, SetBack};
 use crate::plan::BlendAsk;
 use crate::{Chamfer, InsertError, Size};
 
-/// The pieces and points one spline face's proof and its pcurves may take.
+/// The pieces and points a face's side test and its pcurves may take.
 pub(crate) const BUDGET: u64 = 1 << 20;
 
 /// The body without the splits where its asks meet, its changes, and the asks on it.
@@ -563,7 +562,7 @@ impl Covers {
             if !matches!(own, Surface::Nurbs(_)) {
                 continue;
             }
-            let Some(bound) = lies_on(f, to, cx) else {
+            let Some(bound) = scx_bodyq::spline_on_analytic(f, to, cx) else {
                 continue;
             };
             let cover = (to.clone(), bound);
@@ -637,51 +636,6 @@ pub(crate) fn side_alike(
         (Some(n), Some(m)) => n.as_vec().dot(m.as_vec()) > 0.0,
         _ => false,
     }
-}
-
-/// The proved bound of the distance of spline face `f` from `to`, where it is within the
-/// approximation tolerance of it and has the same side out. A NURBS face is read over its
-/// `uv` box; a procedural one (a blend's net, row `PF5146`) by its net there, the gap of
-/// its points from the net's ([`scx_surface::Procedural::net_pad`], 0 for a blend's placed
-/// net) added to the bound. Any other kind, and a net that states an estimate: `None`.
-pub(crate) fn lies_on(f: Face<'_>, to: &Surface, cx: &Cx<'_>) -> Option<Length> {
-    let kind = Analytic::of(to)?;
-    let region = f.uv_box()?;
-    let (whole, pad) = match f.surface() {
-        Surface::Nurbs(_) => (f.surface().clone(), 0.0),
-        Surface::Procedural(p) => {
-            // an estimate bounds nothing, in any mode (row PF7071): no caller asks of an offset
-            if p.pad_is_estimate() {
-                return None;
-            }
-            let (net, pad) = p.net_over(&region)?;
-            (Surface::Nurbs(Arc::clone(net)), pad)
-        }
-        _ => return None,
-    };
-    let Surface::Nurbs(piece) = whole.restrict(region).ok()? else {
-        return None;
-    };
-    let tol = Accuracy::new(cx.doc.resolution().approx())?;
-    let mut budget = Budget::new(BUDGET);
-    let Proof::Proved { bound } = on_analytic(&piece, &kind, tol, &mut budget, cx.stop).ok()?
-    else {
-        return None;
-    };
-    let bound = if pad > 0.0 {
-        Length::from_mm(round_up(bound.mm() + pad))
-    } else {
-        bound
-    };
-    let (mid, side) = (region.evaluate(0.5, 0.5), [Approach::Above; 2]);
-    let foot = to
-        .invert(f.surface().point(mid), None, None, &mut budget, cx.stop)
-        .ok()?;
-    let (n, m) = (
-        f.surface().normal(mid, side)?,
-        to.normal(foot.foot().at, side)?,
-    );
-    (n.as_vec().dot(m.as_vec()) > 0.0).then_some(bound)
 }
 
 /// Puts `face` on the surface that covers it in `draft`: its edges' records first (the

@@ -17,26 +17,7 @@
 //! proves the net on it, and refuses the fillet where that fails. scx derives the definition
 //! from the blend the net was built from, so nothing is stored that an edit must carry, and
 //! [`kept`] proves the face's net within the approximation tolerance of it, the same side out
-//! ([`crate::own_splits::lies_on`]), on each read. Where the proof fails the face has no kept
+//! ([`scx_bodyq::spline_on_analytic`]), on each read. Where the proof fails the face has no kept
 //! form and keeps its net: the same shape either way (route trade-off, 12-17).
 
-use scx_brep::Face;
-use scx_brep::op::Cx;
-use scx_num::units::Length;
-use scx_surface::{Definition, Surface};
-
-/// The closed form face `f`'s blend net keeps (module docs) with the proved bound of the
-/// face's distance from it; `None` for a face that is not a held chamfer's net on two lines
-/// and where the net is not proved within the approximation tolerance of its closed form.
-#[must_use]
-pub fn kept(f: Face<'_>, cx: &Cx<'_>) -> Option<(Surface, Length)> {
-    let Surface::Procedural(p) = f.surface() else {
-        return None;
-    };
-    let Definition::Blend(b) = p.definition() else {
-        return None;
-    };
-    let surface = b.kept()?;
-    let bound = crate::own_splits::lies_on(f, &surface, cx)?;
-    Some((surface, bound))
-}
+pub use scx_bodyq::kept_chamfer as kept;

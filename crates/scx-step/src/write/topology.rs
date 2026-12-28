@@ -52,6 +52,7 @@ use scx_surface::{Definition, NetProof, Procedural, Surface, TorusPart};
 
 use super::error::{BodyCause, Unwritable};
 use super::geometry;
+use super::kept::Cones;
 
 mod ball;
 
@@ -115,7 +116,9 @@ pub(crate) struct Out {
     /// resolution over the face, with the net's gap in mm (`None` where the face's uv box
     /// reaches past the net's domain).
     pub loose: Vec<(FaceId, Option<f64>)>,
-    /// Each procedural face written as its net and the net's proof state, once per time the
+    /// Each chamfer written as its proved cone and the resulting rim accuracy.
+    pub cones: Vec<super::EntityAccuracy>,
+    /// Each procedural face written as its net or kept cone and the net's proof state, once per time the
     /// face is written (the writer's provenance reads it, PF3480).
     pub nets: Vec<(FaceId, NetProof)>,
 }
@@ -135,6 +138,8 @@ struct Item<'a> {
     /// The edges and vertices something else in the file refers to: a sphere's seam among
     /// them, or with a pole among them, is written.
     named: &'a Named,
+    /// Cones proved before writing the context.
+    cones: Option<&'a Cones>,
     /// The distance uncertainty the file states, in mm: what a reader may take for one point.
     uncertainty: f64,
     /// What the feet of a ball's rims are charged to, and what stops their search.
@@ -387,6 +392,7 @@ pub(crate) fn body(
     name: &str,
     face_name: &dyn Fn(FaceId) -> String,
     named: &Named,
+    cones: Option<&Cones>,
     uncertainty: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -400,6 +406,7 @@ pub(crate) fn body(
             b,
             face_name,
             named,
+            cones,
             uncertainty,
             (&mut *budget, stop),
             &mut out,
@@ -436,6 +443,7 @@ pub(crate) fn body(
             b,
             face_name,
             named,
+            cones,
             uncertainty,
             (&mut *budget, stop),
             &mut out,
@@ -454,6 +462,7 @@ pub(crate) fn body(
             b,
             face_name,
             named,
+            cones,
             uncertainty,
             (&mut *budget, stop),
             &mut out,
@@ -581,6 +590,7 @@ impl<'a> Item<'a> {
         b: &'a Brep,
         face_name: &'a dyn Fn(FaceId) -> String,
         named: &'a Named,
+        cones: Option<&'a Cones>,
         uncertainty: f64,
         search: (&'a mut Budget, &'a Stop),
         out: &'a mut Out,
@@ -590,6 +600,7 @@ impl<'a> Item<'a> {
             b,
             face_name,
             named,
+            cones,
             uncertainty,
             search,
             vertices: BTreeMap::new(),
@@ -718,7 +729,10 @@ impl<'a> Item<'a> {
             at: Entity::Face(face.id()),
             what,
         };
-        // A procedural surface has no Part 42 form; a spindle torus's part is written as the
+        let cone = self.cones.and_then(|m| m.get(&face.id()));
+        // A proved cone uses the same normal rule as a native cone. Only the surface
+        // changes: STEP writes the edges in 3-D, without the net's pcurves.
+        // A spindle torus's part is written as the
         // `DEGENERATE_TOROIDAL_SURFACE` it is, and any other has its NURBS net, at the same `uv`,
         // written in its place, as the pin writes a blend, sweep or ball face's stored form
         // (`write::topology::as_form`). Where the net's gap is past the body's resolution (the
@@ -727,7 +741,14 @@ impl<'a> Item<'a> {
         // (PF1477): the write owes the certificate of that face.
         let (surface, agrees) = match face.surface() {
             Surface::Procedural(p) => {
-                if let Some(t) = spindle(face, p) {
+                if let Some(&(c, _)) = cone {
+                    self.out.nets.push((face.id(), p.proof()));
+                    let s = Surface::Cone(c);
+                    (
+                        geometry::surface(&s).map_err(unwritable)?,
+                        geometry::surface_normal_agrees(&s),
+                    )
+                } else if let Some(t) = spindle(face, p) {
                     t
                 } else {
                     // the net's gap over the face; `None` where the face's uv box reaches
@@ -826,6 +847,12 @@ impl<'a> Item<'a> {
                 boolean(same_sense),
             ],
         ))?;
+        if let Some(&(_, accuracy)) = cone {
+            self.out.cones.push(super::EntityAccuracy {
+                entity: id,
+                accuracy,
+            });
+        }
         self.out.faces.push((face.id(), id));
         Ok(id)
     }

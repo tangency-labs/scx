@@ -4,7 +4,8 @@
 //! - **One context per document.** Every shape representation is in one geometric
 //!   representation context, in millimetres, radians and steradians. Its distance uncertainty is
 //!   the document's resolution ([`ContextUncertainty::Resolution`]), the accuracy the kernel
-//!   promises everywhere; a reader that sews with it sews the file as the kernel does.
+//!   promises everywhere. Where a held chamfer is written as its proved cone, both
+//!   settings include the rim's accuracy plus its proved distance to the cone.
 //! - **Per-entity accuracies.** ISO 10303-42 has no tolerance on an edge or a vertex. An entity
 //!   whose recorded accuracy is worse than the resolution is written as it is and listed in
 //!   [`Written::accuracies`] with its entity id; the read of this crate certifies the gap again
@@ -60,8 +61,8 @@
 //! - **Drawn PMI** ([`WriteOptions::drawn`], [`drawn`]): annotation planes, callouts,
 //!   placeholders and saved views.
 //!
-//! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
-//! for is a typed [`WriteError`].
+//! Faces are written as [`topology`] says. A held chamfer travels as a cone only with a
+//! proof of the distance and orientation. What the file has no form for is a typed [`WriteError`].
 mod attributes;
 pub mod composite;
 mod construction;
@@ -71,6 +72,7 @@ mod error;
 mod files;
 pub mod geometry;
 mod ids;
+mod kept;
 mod mesh;
 mod nets;
 mod pmi;
@@ -124,7 +126,8 @@ use topology::Fault;
 /// The deepest assembly written: a tree with more levels is refused as recursive.
 pub const MAX_LEVELS: usize = 65;
 
-/// What the context's distance uncertainty states.
+/// What the context's distance uncertainty states. In either case it also covers the
+/// accuracy of each chamfer rim on a cone substituted for its blend net.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ContextUncertainty {
@@ -528,7 +531,7 @@ pub struct Written {
     /// Each mesh written, by its index in [`WriteOptions::meshes`], and its
     /// `TESSELLATED_SOLID` or `TESSELLATED_SHELL`.
     pub meshes: Vec<(usize, u64)>,
-    /// The edges, vertices and procedural faces (their nets' gaps, PF1477) written whose
+    /// The edges, vertices and procedural faces (net gaps or rims on kept cones) whose
     /// accuracy is worse than the resolution.
     pub accuracies: Vec<EntityAccuracy>,
     /// The validation properties written, one per part with a body.
@@ -1434,7 +1437,7 @@ fn instances(
     let mut anchored = nets::Entities::default();
     // What is written of each item, for what stands on it or names it.
     let by_item = !ids.is_empty() || !nets.is_empty() || !opts.occurrence_styles.is_empty();
-    let uncertainty = match opts.uncertainty {
+    let mut uncertainty = match opts.uncertainty {
         ContextUncertainty::Resolution => zone,
         ContextUncertainty::Loosest => order
             .iter()
@@ -1443,6 +1446,7 @@ fn instances(
             .map(|b| loosest(b.body))
             .fold(zone, f64::max),
     };
+    let cones = kept::Chamfers::of(parts, &order, &laminates, &mut uncertainty, cx)?;
     let face_names: BTreeMap<(usize, usize, FaceId), &str> = opts
         .face_names
         .iter()
@@ -1607,6 +1611,7 @@ fn instances(
                 b.name,
                 &face_name,
                 &named,
+                cones.parts.get(&(pi, bi)),
                 uncertainty,
                 &mut budget,
                 cx.stop,
@@ -1682,6 +1687,8 @@ fn instances(
                     });
                 }
             }
+            out.accuracies
+                .extend(written.cones.into_iter().filter(|a| a.accuracy > zone));
             // A procedural face written as its net past the resolution (PF1477, the pin's
             // `as_form`): listed with the net's gap, and the write owes its certificate, in
             // the provenance it hands back (PF3474).
@@ -2104,6 +2111,7 @@ fn instances(
     }
     if !laminates.is_empty() {
         let at = composite::Anchors {
+            cones: &cones,
             products: &product_of,
             formations: &formation_of,
             definitions: &pd,
