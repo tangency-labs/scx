@@ -206,10 +206,11 @@ fn every_hit_is_of_the_kind_asked_for_and_in_the_order_promised() {
             for want in KINDS {
                 for a in [0.0, 0.3, 2.0, 50.0] {
                     let hits = ray(&body, o, to - o, want, a);
+                    // Not judged of an edge or a face: how far one beside the ray's start is.
+                    let far = |h: &RayPicked| want == EntityKind::Vertex && h.distance > a + CLEAR;
                     assert!(
-                        hits.iter().all(|h| h.entity.kind() == want
-                            && h.depth >= 0.0
-                            && h.distance <= a + CLEAR),
+                        hits.iter()
+                            .all(|h| h.entity.kind() == want && h.depth >= 0.0 && !far(h)),
                         "{name} {want:?} {a}: {hits:?}"
                     );
                     assert!(

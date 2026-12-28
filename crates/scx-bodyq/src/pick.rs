@@ -71,9 +71,7 @@ use core::f64::consts::PI;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use scx_brep::{
-    Brep, Edge, EdgeId, EdgeShape, Entity, EntityKind, Face, FaceId, UvSide, Vertex, VertexId,
-};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, EntityKind, Face, FaceId, UvSide};
 use scx_curve::{Curve, Line};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
@@ -95,6 +93,7 @@ use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 use crate::geom::{
     coincidence, face_foot, offset_distance, recorded, segment_distance, slab, uv_rank,
 };
+use crate::pick_at::faceless;
 use crate::reach::{finite_point, unit3};
 
 mod least;
@@ -311,7 +310,6 @@ pub fn pick(
     let (ray, aperture) = (cast.ray, cast.aperture);
     let mut hits: Vec<RayPicked> = Vec::new();
     let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
-    let mut vertices: BTreeSet<VertexId> = BTreeSet::new();
     for (face, _) in cast.faces(body) {
         stop.check()?;
         if want == EntityKind::Face {
@@ -321,10 +319,8 @@ pub fn pick(
         }
     }
     if want != EntityKind::Face {
-        for shell in body.shells() {
-            edges.extend(shell.wires().map(Edge::id));
-            vertices.extend(shell.lone_vertices().map(Vertex::id));
-        }
+        let (wires, mut vertices) = faceless(body, want);
+        edges.extend(wires);
         for id in edges {
             let Some(edge) = body.edge(id) else { continue };
             if !cast.comes_near(edge.bounding_box()) {
@@ -349,18 +345,16 @@ pub fn pick(
                 });
             }
         }
-        if want == EntityKind::Vertex {
-            for id in vertices {
-                let Some(v) = body.vertex(id) else { continue };
-                let (distance, depth) = ray.near(v.point());
-                if distance <= aperture + coincidence(body, recorded(v.accuracy())) {
-                    hits.push(RayPicked {
-                        entity: Entity::Vertex(id),
-                        depth,
-                        distance,
-                        at: v.point(),
-                    });
-                }
+        for id in vertices {
+            let Some(v) = body.vertex(id) else { continue };
+            let (distance, depth) = ray.near(v.point());
+            if distance <= aperture + coincidence(body, recorded(v.accuracy())) {
+                hits.push(RayPicked {
+                    entity: Entity::Vertex(id),
+                    depth,
+                    distance,
+                    at: v.point(),
+                });
             }
         }
     }

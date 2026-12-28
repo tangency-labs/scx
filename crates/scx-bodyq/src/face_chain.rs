@@ -132,19 +132,33 @@ fn settle(
     stop: &Stop,
     undecided: &mut Vec<Undecided>,
 ) -> Result<bool, BodyqError> {
-    let mut doubt = |why| {
-        undecided.push(Undecided { edge: id, why });
-        Ok(false)
-    };
-    match tangent_all_along(body, id, angle, budget, stop) {
-        Ok(Tangency::Tangent { .. }) => Ok(true),
-        // proved not smooth, or no edge between faces to cross
-        Ok(Tangency::NotTangent { .. })
-        | Err(BodyqError::Refused(
+    Ok(match smooth_across(body, id, angle, budget, stop)? {
+        Ok(smooth) => smooth == Some(true),
+        Err(why) => {
+            undecided.push(Undecided { edge: id, why });
+            false
+        }
+    })
+}
+
+/// Whether edge `id` is proved smooth (`Some(true)`) or proved not (`Some(false)`), and `None`
+/// for an edge not between two faces, or a collapsed one: there is nothing to cross. What the
+/// proof leaves open is a [`Doubt`].
+pub(crate) fn smooth_across(
+    body: &Brep,
+    id: EdgeId,
+    angle: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<Option<bool>, Doubt>, BodyqError> {
+    Ok(match tangent_all_along(body, id, angle, budget, stop) {
+        Ok(Tangency::Tangent { .. }) => Ok(Some(true)),
+        Ok(Tangency::NotTangent { .. }) => Ok(Some(false)),
+        Err(BodyqError::Refused(
             BodyqRefusal::OneSided { .. } | BodyqRefusal::Collapsed { .. },
-        )) => Ok(false),
-        Ok(Tangency::Undecided { at, angle }) => doubt(Doubt::Straddles { at, angle }),
-        Err(BodyqError::Unsupported(u)) => doubt(Doubt::Unsupported(u)),
-        Err(e) => Err(e),
-    }
+        )) => Ok(None),
+        Ok(Tangency::Undecided { at, angle }) => Err(Doubt::Straddles { at, angle }),
+        Err(BodyqError::Unsupported(u)) => Err(Doubt::Unsupported(u)),
+        Err(e) => return Err(e),
+    })
 }

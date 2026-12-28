@@ -45,9 +45,8 @@ use scx_brep::{Brep, EdgeId, Entity, VertexId};
 use scx_num::budget::{Budget, Stop};
 
 use crate::error::{BodyqError, BodyqRefusal};
-use crate::face_chain::{Doubt, Undecided};
+use crate::face_chain::{Doubt, Undecided, smooth_across};
 use crate::joint::{Convexity, Missing, Turn, convex_at, convex_at_param, least_turn_at, turn_at};
-use crate::tangent::{Tangency, tangent_all_along};
 
 /// The edges of a tangent chain.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -225,16 +224,8 @@ fn joins(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Result<bool, Doubt>, BodyqError> {
-    Ok(match tangent_all_along(body, f, angle, budget, stop) {
-        Ok(Tangency::NotTangent { .. }) => Ok(true),
-        Ok(Tangency::Tangent { .. })
-        | Err(BodyqError::Refused(
-            BodyqRefusal::OneSided { .. } | BodyqRefusal::Collapsed { .. },
-        )) => Ok(false),
-        Ok(Tangency::Undecided { at, angle }) => Err(Doubt::Straddles { at, angle }),
-        Err(BodyqError::Unsupported(u)) => Err(Doubt::Unsupported(u)),
-        Err(e) => return Err(e),
-    })
+    let read = smooth_across(body, f, angle, budget, stop)?;
+    Ok(read.map(|smooth| smooth == Some(false)))
 }
 
 /// The [`tangent_edge_chain`] walk taken an edge at a time, for a caller that chooses at each

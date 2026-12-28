@@ -90,6 +90,17 @@ pub fn pick_at(
         .collect()
 }
 
+/// What of `body` a pick of `want`, edges or vertices, must look at that no face names: the
+/// wire edges (for vertices, their ends are asked for) and, for vertices alone, the lone ones.
+pub(crate) fn faceless(body: &Brep, want: EntityKind) -> (BTreeSet<EdgeId>, BTreeSet<VertexId>) {
+    let wires = body.shells().flat_map(|s| s.wires().map(Edge::id));
+    let lone = body
+        .shells()
+        .filter(|_| want == EntityKind::Vertex)
+        .flat_map(|s| s.lone_vertices().map(Vertex::id));
+    (wires.collect(), lone.collect())
+}
+
 fn pick_one(
     body: &Brep,
     p: Point3,
@@ -106,7 +117,6 @@ fn pick_one(
     };
     let mut hits: Vec<Picked> = Vec::new();
     let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
-    let mut vertices: BTreeSet<VertexId> = BTreeSet::new();
     for face in body.faces_meeting(window) {
         stop.check()?;
         if want == EntityKind::Face {
@@ -123,10 +133,8 @@ fn pick_one(
         }
     }
     if want != EntityKind::Face {
-        for shell in body.shells() {
-            edges.extend(shell.wires().map(Edge::id));
-            vertices.extend(shell.lone_vertices().map(Vertex::id));
-        }
+        let (wires, mut vertices) = faceless(body, want);
+        edges.extend(wires);
         for id in edges {
             stop.check()?;
             let Some(edge) = body.edge(id) else { continue };
@@ -149,17 +157,15 @@ fn pick_one(
                 });
             }
         }
-        if want == EntityKind::Vertex {
-            for id in vertices {
-                let Some(v) = body.vertex(id) else { continue };
-                let distance = v.point().distance(p);
-                if distance <= aperture + coincidence(body, recorded(v.accuracy())) {
-                    hits.push(Picked {
-                        entity: Entity::Vertex(id),
-                        distance,
-                        at: v.point(),
-                    });
-                }
+        for id in vertices {
+            let Some(v) = body.vertex(id) else { continue };
+            let distance = v.point().distance(p);
+            if distance <= aperture + coincidence(body, recorded(v.accuracy())) {
+                hits.push(Picked {
+                    entity: Entity::Vertex(id),
+                    distance,
+                    at: v.point(),
+                });
             }
         }
     }
