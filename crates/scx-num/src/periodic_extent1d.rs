@@ -283,6 +283,16 @@ impl PeriodicExtent1d {
             return Ok(());
         }
 
+        // An unflagged `[0, period]` represents the seam point (not full coverage). Normalise it
+        // to the crossing seam-point form `[period, 0]` before merging so `SeamCase::Neither`
+        // cannot promote it to `full_period = true` when adding the same seam point.
+        let orig_seam_point = tol::in_tol(self.min, sz) && tol::in_tol(self.max - self.period, sz);
+        let (orig_min, orig_max) = (self.min, self.max);
+        if orig_seam_point {
+            self.min = self.period;
+            self.max = 0.0;
+        }
+
         // upstream case 0) min < max && from < to; 1) min < max && from > to;
         //               2) min > max && from < to; 3) min > max && from > to
         // `!(a <= b)`, i.e. also true for NaN, as upstream's `(a <= b) ? 0 : n`.
@@ -335,6 +345,15 @@ impl PeriodicExtent1d {
                         self.min = from;
                         self.max = to;
                     }
+                    if orig_seam_point {
+                        self.min = orig_min;
+                        self.max = orig_max;
+                    }
+                    let extent = if orig_seam_point {
+                        [orig_min, orig_max]
+                    } else {
+                        extent
+                    };
                     return Err(NumError::failed(
                         OP,
                         NumFailure::Disjoint { a: extent, b: span },
@@ -838,5 +857,28 @@ mod tests {
         let mut e = pe(0.0, 0.5);
         e.add_interval(0.5, 1.0, true).unwrap();
         assert_eq!(e, PeriodicExtent1d::full(1.0));
+    }
+
+    #[test]
+    fn add_interval_preserves_unflagged_seam_point_without_setting_full() {
+        // Unflagged [0, period] is a seam point, not full coverage.
+        let mut e = PeriodicExtent1d::from_parts(0.0, 1.0, 1.0, false);
+        e.add_interval(0.0, 0.0, true).unwrap();
+        assert!(!e.is_full_period());
+        assert!(e.contains_value(0.0));
+        assert!(e.contains_value(1.0));
+        assert!(!e.contains_value(0.5));
+
+        // Adding a crossing span over the seam stays non-full.
+        let mut e2 = PeriodicExtent1d::from_parts(0.0, 1.0, 1.0, false);
+        e2.add_interval(0.8, 0.2, true).unwrap();
+        assert!(!e2.is_full_period());
+        assert_eq!(e2, pe(0.8, 0.2));
+
+        // Adding a disjoint interior span fails without mutating the seam point.
+        let mut e3 = PeriodicExtent1d::from_parts(0.0, 1.0, 1.0, false);
+        assert!(e3.add_interval(0.3, 0.6, true).is_err());
+        assert!(!e3.is_full_period());
+        assert_eq!((e3.min(), e3.max()), (0.0, 1.0));
     }
 }
