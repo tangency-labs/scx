@@ -1724,3 +1724,67 @@ fn a_plates_bottom_is_its_tops_offset_by_its_thickness() {
         );
     }
 }
+
+/// `on_face_within` refuses non-finite or negative tolerances (never silently returning
+/// `Some` for a far point when `tolerance` is `NaN`), and `ball_clear_of` returns `false`
+/// for non-finite radii or non-finite/negative margins.
+#[test]
+fn on_face_within_and_ball_clear_of_reject_hostile_tolerances() {
+    let (body, top, bottom) = slab([10.0, 10.0], 2.0, &[]);
+    let far = Point3::new(5.0, 5.0, 100.0);
+    let on_top = Point3::new(5.0, 5.0, 2.0);
+    let mut budget = Budget::new(200_000_000);
+    let stop = Stop::new();
+
+    for bad in [f64::NAN, -1e-6, f64::INFINITY, f64::NEG_INFINITY] {
+        let err = scx_bodyq::on_face_within(&body, top, far, bad, &mut budget, &stop)
+            .expect_err("hostile tolerance must be refused");
+        assert!(
+            matches!(
+                err,
+                BodyqError::Refused(scx_bodyq::BodyqRefusal::BadOption { name: "tolerance" })
+            ),
+            "{bad}: {err:?}"
+        );
+    }
+    assert!(
+        scx_bodyq::on_face_within(&body, top, far, 0.0, &mut budget, &stop)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        scx_bodyq::on_face_within(&body, top, on_top, 0.0, &mut budget, &stop)
+            .unwrap()
+            .is_some()
+    );
+
+    let sa = wall_side(&body, top).unwrap().unwrap();
+    let sb = wall_side(&body, bottom).unwrap().unwrap();
+    let ball = medial_ball(
+        &sa,
+        sa.domain.mid(),
+        &sb,
+        sb.domain.min(),
+        10.0,
+        1e-9,
+        &mut budget,
+        &stop,
+    )
+    .unwrap()
+    .unwrap();
+    let overlapping = scx_bodyq::Ball {
+        radius: 5.0,
+        ..ball
+    };
+    for bad_margin in [f64::NAN, -1.0, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(
+            !ball_clear_of(&overlapping, &sb, bad_margin),
+            "margin {bad_margin} must not prove clearance"
+        );
+    }
+    let nan_ball = scx_bodyq::Ball {
+        radius: f64::NAN,
+        ..ball
+    };
+    assert!(!ball_clear_of(&nan_ball, &sb, 1e-6));
+}
