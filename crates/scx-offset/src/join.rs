@@ -2472,17 +2472,39 @@ pub(crate) fn gate_since(
     clear: &BTreeSet<(FaceId, FaceId)>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
+    let mut met = BTreeSet::new();
     charged(cx, |budget, stop| {
-        for f in scx_check::faces_since(body, input) {
+        let touched = scx_check::faces_since(body, input);
+        for &f in &touched {
             match face_loops_hold(body, f, budget, stop)? {
-                Loops::Undecided => {}
+                Loops::Undecided => continue,
                 read => loop_verdict(f, &read)?,
+            }
+            // perf: shortening the outer trim cannot introduce a
+            // crossing with an unchanged neighbour on an unchanged
+            // hole. Outside touched, even the edge records and fins
+            // are unchanged (faces_since). Still ask about the new
+            // end, every moved neighbour and the wall's loops.
+            if let Some((old, new)) = input.face(f).zip(body.face(f))
+                && new.record().loops.len() > 1
+                && cut_back(old, new)
+            {
+                for u in new.loops().skip(1).flat_map(scx_brep::Loop::uses) {
+                    stop.check().map_err(|_| OffsetError::Stopped)?;
+                    budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
+                    for fin in u.edge().fins() {
+                        let other = fin.face;
+                        if touched.binary_search(&other).is_err() {
+                            met.insert((f.min(other), f.max(other)));
+                        }
+                    }
+                }
             }
         }
         Ok(())
     })?;
     let mut budget = cx.budget();
-    let met = prior_pairs_of(body, &mut budget, cx)?;
+    met.extend(prior_pairs_of(body, &mut budget, cx)?);
     let reach = crate::polygons::reach(body);
     let pairs: BTreeSet<(FaceId, FaceId)> = since
         .iter()
@@ -2497,6 +2519,82 @@ pub(crate) fn gate_since(
     cavities_hold(body, cx)?;
     owe_open(&open, body, cx);
     Ok(())
+}
+
+/// An outer rectangle in one UV chart. Each side must be a monotone
+/// isoparametric segment by construction, with the recorded corners
+/// meeting exactly. Do not shift, snap or reduce angles modulo a period.
+fn outer_box(outer: &scx_brep::LoopRecord) -> Option<scx_num::extent2d::Extent2d> {
+    use scx_curve::Curve2;
+    use scx_num::extent2d::Extent2d;
+    let [a, b, c, d] = outer.uses.as_slice() else {
+        return None;
+    };
+    let segment = |u: &scx_brep::EdgeUse| {
+        let scx_brep::UseGeom::Pcurve { curve, interval } = &u.geom else {
+            return None;
+        };
+        match curve {
+            Curve2::Line(l) if l.direction().x == 0. || l.direction().y == 0. => {}
+            Curve2::AngleLine(l) if l.rate() == 0. => {}
+            _ => return None,
+        }
+        let x = curve.point(interval.min());
+        let y = curve.point(interval.max());
+        Some(if u.sense == Sense::Forward {
+            (x, y)
+        } else {
+            (y, x)
+        })
+    };
+    let [(a, p), (b, q), (c, r), (d, s)] = [segment(a)?, segment(b)?, segment(c)?, segment(d)?];
+    if [p, q, r, s] != [b, c, d, a] {
+        return None;
+    }
+    // Start at the horizontal edge. Its direction determines the bottom.
+    let [a, b, c, d] = if a.y == b.y {
+        [a, b, c, d]
+    } else {
+        [b, c, d, a]
+    };
+    if a.y != b.y || b.x != c.x || c.y != d.y || d.x != a.x {
+        return None;
+    }
+    if a.x < b.x && b.y < c.y {
+        Extent2d::from_corners(a, c)
+    } else if a.x > b.x && b.y > c.y {
+        Extent2d::from_corners(c, a)
+    } else {
+        None
+    }
+}
+
+/// A wall cut back at its outer loop, with every hole unchanged.
+/// The new winding region is the old one intersected with a smaller
+/// rectangle in the same chart. A period crossing or a complementary
+/// region cannot be inferred from a smaller bounding box alone.
+fn cut_back(old: Face<'_>, new: Face<'_>) -> bool {
+    let ([before, holes @ ..], [after, kept @ ..]) =
+        (old.record().loops.as_slice(), new.record().loops.as_slice())
+    else {
+        return false;
+    };
+    if holes.is_empty()
+        || before.uses.len() != 4
+        || after.uses.len() != 4
+        || holes != kept
+        || !old.same_surface(new)
+        || old.accuracy() != new.accuracy()
+    {
+        return false;
+    }
+    let (Some(full), Some(cut)) = (outer_box(before), outer_box(after)) else {
+        return false;
+    };
+    cut != full
+        && cut.is_contained_by(&full, 0.)
+        && old.record().is_bounded_region() == Some(true)
+        && new.record().is_bounded_region() == Some(true)
 }
 
 /// The search of the `pairs` of `body`, the stitched body of a move of `input`, on their own
@@ -3664,6 +3762,45 @@ mod tests {
 
     fn p(x: f64, y: f64) -> Point2 {
         Point2::new(x, y)
+    }
+
+    #[test]
+    fn only_a_closed_positive_rectangle_proves_a_smaller_outer_trim() {
+        use scx_brep::{EdgeId, EdgeUse, LoopRecord, UseGeom};
+        use scx_curve::{Curve2, Line2};
+        use scx_num::extent1d::Extent1d;
+        let edge = |x: Point2, y: Point2| {
+            EdgeUse::new(
+                EdgeId::from_raw(0),
+                Sense::Forward,
+                UseGeom::Pcurve {
+                    curve: Curve2::Line(Line2::new(x, y - x).unwrap()),
+                    interval: Extent1d::new(0., 1.).unwrap(),
+                },
+            )
+        };
+        let rect = |lo: f64, hi: f64| {
+            let [a, b, c, d] = [p(0., lo), p(4., lo), p(4., hi), p(0., hi)];
+            LoopRecord::new(vec![edge(a, b), edge(b, c), edge(c, d), edge(d, a)])
+        };
+        let full = outer_box(&rect(0., 4.)).unwrap();
+        let mut cut = rect(1., 4.);
+        cut.uses.rotate_left(1);
+        assert!(outer_box(&cut).unwrap().is_contained_by(&full, 0.));
+        assert!(!outer_box(&rect(2., 5.)).unwrap().is_contained_by(&full, 0.));
+        assert!(outer_box(&rect(4., 1.)).is_none());
+        let Some(side) = cut.uses.first_mut() else {
+            unreachable!()
+        };
+        *side = edge(p(4., 1. + f64::EPSILON), p(4., 4.));
+        assert!(outer_box(&cut).is_none());
+        let mut slant = rect(1., 4.);
+        let [bottom, right, ..] = slant.uses.as_mut_slice() else {
+            unreachable!()
+        };
+        *bottom = edge(p(0., 1.), p(4., 2.));
+        *right = edge(p(4., 2.), p(4., 4.));
+        assert!(outer_box(&slant).is_none());
     }
 
     /// Row PF9764: a block's side moved out, which the winding route builds. It is asked where
