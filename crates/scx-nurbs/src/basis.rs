@@ -524,10 +524,29 @@ impl KnotVector {
         u: f64,
         side: Approach,
     ) -> Option<(usize, [f64; M], [f64; M])> {
-        if self.degree() + 1 != M {
+        self.first_rows_near(u, side, &mut 0)
+    }
+
+    /// As [`Self::first_rows`], trying the previous span before searching.
+    /// The hint is checked against the parameter and side on every call.
+    #[inline]
+    pub fn first_rows_near<const M: usize>(
+        &self,
+        u: f64,
+        side: Approach,
+        hint: &mut usize,
+    ) -> Option<(usize, [f64; M], [f64; M])> {
+        if self.degree() + 1 != M || !u.is_finite() {
             return None;
         }
-        let span = self.span(u, side).ok()?;
+        let span = if self.point_count() == M {
+            self.degree()
+        } else if *hint >= self.degree() && *hint < self.point_count() {
+            self.span_near(u, side, *hint)
+        } else {
+            self.span_of(u, side)
+        };
+        *hint = span;
         let mut v = [0.; M];
         let mut d = [0.; M];
         let window = self.window(span)?;

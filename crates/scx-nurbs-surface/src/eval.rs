@@ -62,6 +62,23 @@ impl<const D: usize> NurbsSurface<D> {
         uv: [f64; 2],
         side: [Approach; 2],
     ) -> Result<SurfaceJet<[f64; D], N>> {
+        self.jet_near(uv, side, &mut [0; 2])
+    }
+
+    /// As [`Self::jet`], keeping two span hints for successive first
+    /// derivatives. A hint from another piece, side or even surface
+    /// cannot change the evaluated basis. Start with `[0; 2]`.
+    #[inline]
+    pub fn jet_near<const N: usize>(
+        &self,
+        uv: [f64; 2],
+        side: [Approach; 2],
+        hint: &mut [usize; 2],
+    ) -> Result<SurfaceJet<[f64; D], N>> {
+        if N == 0 {
+            let p = self.point(uv, side)?;
+            return Ok(SurfaceJet::from_fn(|_, _| p));
+        }
         // perf: a first jet is the inner loop of section and inverse
         // solves. Avoid two maximum-degree tables for short spans.
         if N == 1 {
@@ -69,10 +86,10 @@ impl<const D: usize> NurbsSurface<D> {
                 self.knot_vector(ParamAxis::U).degree(),
                 self.knot_vector(ParamAxis::V).degree(),
             ) {
-                (1, 3) => self.first::<2, 4, N>(uv, side),
-                (3, 1) => self.first::<4, 2, N>(uv, side),
-                (3, 3) => self.first::<4, 4, N>(uv, side),
-                (2, 2) => self.first::<3, 3, N>(uv, side),
+                (1, 3) => self.first::<2, 4, N>(uv, side, hint),
+                (3, 1) => self.first::<4, 2, N>(uv, side, hint),
+                (3, 3) => self.first::<4, 4, N>(uv, side, hint),
+                (2, 2) => self.first::<3, 3, N>(uv, side, hint),
                 _ => None,
             };
             if let Some(j) = pair {
@@ -92,11 +109,16 @@ impl<const D: usize> NurbsSurface<D> {
         &self,
         uv: [f64; 2],
         side: [Approach; 2],
+        hint: &mut [usize; 2],
     ) -> Option<SurfaceJet<[f64; D], N>> {
         let (u, us) = self.home(ParamAxis::U, uv[0], side[0]);
         let (v, vs) = self.home(ParamAxis::V, uv[1], side[1]);
-        let (i, a, da) = self.knot_vector(ParamAxis::U).first_rows::<U>(u, us)?;
-        let (j, b, db) = self.knot_vector(ParamAxis::V).first_rows::<V>(v, vs)?;
+        let (i, a, da) =
+            self.knot_vector(ParamAxis::U)
+                .first_rows_near::<U>(u, us, &mut hint[0])?;
+        let (j, b, db) =
+            self.knot_vector(ParamAxis::V)
+                .first_rows_near::<V>(v, vs, &mut hint[1])?;
         let rows = |net: &Net<[f64; D]>| first_tensor(net, i, j, a, da, b, db);
         let jet = match self.weighted_points().zip(self.weights()) {
             None => rows(self.points())?,
@@ -574,9 +596,14 @@ mod tests {
                     w.resize(d.points.len(), 1.25);
                 }
                 let s = build(&d);
+                let mut hint = [usize::MAX; 2];
                 for uv in [[0., 1.], [0.5, 0.5], [-0.01, 1.01], [0.33, 0.27]] {
                     for side in [Approach::Below, Approach::Above] {
                         let fast = s.jet::<1>(uv, [side; 2]).unwrap();
+                        let near = s.jet_near::<1>(uv, [side; 2], &mut hint).unwrap();
+                        for ((_, x), (_, y)) in near.iter().zip(fast.iter()) {
+                            assert_eq!(x.map(f64::to_bits), y.map(f64::to_bits));
+                        }
                         let u = s.basis_jet_at::<1>(ParamAxis::U, uv[0], side).unwrap();
                         let v = s.basis_jet_at::<1>(ParamAxis::V, uv[1], side).unwrap();
                         let full = s.jet_with(uv, &u, &v).unwrap();

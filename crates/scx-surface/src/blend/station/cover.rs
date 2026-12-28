@@ -89,6 +89,7 @@ pub(super) const WALKED: f64 = 1e-9;
 /// The section of `s` by the plane through `c` square to `d`, from `from`, as a graph over its chord
 /// `e`: the point at `tau` solves `(P - c) . d = 0`, `(P - from) . e = tau |e|^2`.
 pub(super) struct Graph<'a> {
+    spans: [usize; 2],
     pub(super) s: &'a Surface,
     c: Vec3,
     d: Vec3,
@@ -110,10 +111,21 @@ impl<'a> Graph<'a> {
     ) -> Option<Self> {
         // the chord in the section's plane: a foot off it, as one of Newton's starts is, would
         // else ask for nodes the surface has no point at
-        let e = s.jet::<1>(uv, ABOVE).get(0, 0)? - from;
+        let mut spans = [0; 2];
+        let foot = if let Surface::Nurbs(n) = s {
+            Vec3::from(
+                n.jet_near::<1>(uv.to_array(), ABOVE, &mut spans)
+                    .ok()?
+                    .point(),
+            )
+        } else {
+            s.jet::<1>(uv, ABOVE).get(0, 0)?
+        };
+        let e = foot - from;
         let e = e - d * (e.dot(d) / d.dot(d));
         let ee = e.dot(e);
         Some(Self {
+            spans,
             s,
             c,
             d,
@@ -134,6 +146,7 @@ impl<'a> Graph<'a> {
     ) -> Option<Vec3> {
         let (e, ee) = (on, on.dot(on));
         let g = Self {
+            spans: [0; 2],
             s,
             c,
             d,
@@ -146,7 +159,26 @@ impl<'a> Graph<'a> {
 
     /// The system at `uv` for the node `tau`, on the piece `side` picks.
     pub(super) fn read(&self, uv: Point2, tau: f64, side: [Approach; 2]) -> Option<Read> {
-        let j = self.s.jet::<1>(uv, side);
+        let mut hint = self.spans;
+        self.read_near(uv, tau, side, &mut hint)
+    }
+
+    fn read_near(
+        &self,
+        uv: Point2,
+        tau: f64,
+        side: [Approach; 2],
+        hint: &mut [usize; 2],
+    ) -> Option<Read> {
+        // Newton usually stays in the same knot rectangle. Keep its
+        // indices local to this section; the basis still checks both
+        // sides, including crossings and periodic wraparound.
+        let j = if let Surface::Nurbs(n) = self.s {
+            let j = n.jet_near::<1>(uv.to_array(), side, hint).ok()?;
+            j.map(Vec3::from)
+        } else {
+            self.s.jet::<1>(uv, side)
+        };
         let (p, su, sv) = (j.get(0, 0)?, j.get(1, 0)?, j.get(0, 1)?);
         let Self {
             c, d, from, e, ee, ..
@@ -172,10 +204,11 @@ impl<'a> Graph<'a> {
     /// A step small beside the parameters ends it only on the section: where one parameter is large
     /// (a height on a cylinder whose frame stands far along its axis) it says nothing of the other.
     pub(super) fn settled(&self, mut x: Point2, node: f64) -> Option<Place> {
+        let mut hint = self.spans;
         let mut prior = None;
         let bits = |p: Point2| [p.x.to_bits(), p.y.to_bits()];
         for step in 1..=8 {
-            let at = self.read(x, node, ABOVE)?;
+            let at = self.read_near(x, node, ABOVE, &mut hint)?;
             let Read { g, inv, .. } = at;
             let previous = x;
             let du = inv[0] * g[0] + inv[1] * g[1];
@@ -187,7 +220,7 @@ impl<'a> Graph<'a> {
                 return self.landed(x, node, at);
             }
             if du.abs() + dv.abs() <= f64::EPSILON * (1.0 + x.x.abs() + x.y.abs())
-                && let Some(at) = self.landed(x, node, self.read(x, node, ABOVE)?)
+                && let Some(at) = self.landed(x, node, self.read_near(x, node, ABOVE, &mut hint)?)
             {
                 return Some(at);
             }
@@ -205,7 +238,7 @@ impl<'a> Graph<'a> {
             }
             prior = Some((previous, at));
         }
-        self.landed(x, node, self.read(x, node, ABOVE)?)
+        self.landed(x, node, self.read_near(x, node, ABOVE, &mut hint)?)
     }
 
     /// The place `at`, read at `x`, where its point is the node's.
