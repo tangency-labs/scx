@@ -4232,17 +4232,45 @@ fn turn_a_notched_side_through_a_right_angle() {
             .unwrap()
             .body
     };
+    // Rotating the original +Y normal about X gives (0, cos a, sin a).
+    // The plane must also contain the fixed axis through (0, 10, 0).
+    let check_side = |body: &Brep, id: FaceId, angle: f64| {
+        let face = body.face(id).unwrap();
+        let Surface::Plane(p) = face.surface() else {
+            panic!("expected a planar wall")
+        };
+        let z = p.frame().z().as_vec();
+        let outward = if face.shell(scx_brep::FaceSide::Front).region().is_solid() {
+            -z
+        } else {
+            z
+        };
+        let (s, c) = scx_num::fmath::sin_cos(angle);
+        let expected = Vec3::new(0., c, s);
+        assert!((outward - expected).length() < 1e-10);
+        assert!(
+            (p.frame().origin() - Point3::new(0., 10., 0.))
+                .dot(expected)
+                .abs()
+                < 1e-8
+        );
+    };
     for angle in [std::f64::consts::FRAC_PI_4, 0.81] {
         let b = notch(angle, cx);
         let reference = notch(-angle, cx);
         let id = side(&b);
+        check_side(&b, id, angle);
         let out = direct::move_faces(&b, &[id], turn(-2. * angle), cx).unwrap();
         no_tool(&out.changes);
         assert!((valid(&out.body, cx) - valid(&reference, cx)).abs() < 1e-6);
         let kept = out.changes.faces.kept(id);
         assert_eq!(kept.len(), 1);
+        check_side(&out.body, kept[0], -angle);
         let back = direct::move_faces(&out.body, &kept, turn(2. * angle), cx).unwrap();
         no_tool(&back.changes);
+        let returned = back.changes.faces.kept(kept[0]);
+        assert_eq!(returned.len(), 1);
+        check_side(&back.body, returned[0], angle);
         assert!((valid(&back.body, cx) - valid(&b, cx)).abs() < 1e-6);
     }
 }
