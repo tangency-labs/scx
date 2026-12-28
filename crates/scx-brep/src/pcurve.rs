@@ -6028,6 +6028,30 @@ pub struct Given {
     pub bound: Option<Arc<Recorded>>,
 }
 
+impl FaceRecord {
+    /// Every pcurve use on this face whose edge satisfies `keep`, packaged as [`Given`] for
+    /// [`Draft::fitted_loops`] and [`Draft::write_pcurves_fitting_given`]. Collapsed point
+    /// uses ([`UseGeom::Point`]) are skipped.
+    #[must_use]
+    pub fn given_where(&self, mut keep: impl FnMut(EdgeId) -> bool) -> Vec<Given> {
+        self.loops
+            .iter()
+            .flat_map(|lp| lp.uses.iter())
+            .filter(|u| keep(u.edge))
+            .filter_map(|u| match &u.geom {
+                UseGeom::Pcurve { curve, interval } => Some(Given {
+                    edge: u.edge,
+                    sense: u.sense,
+                    pcurve: curve.clone(),
+                    interval: *interval,
+                    bound: u.bound.clone(),
+                }),
+                UseGeom::Point(_) => None,
+            })
+            .collect()
+    }
+}
+
 /// An edge the fitting writer fitted ([`Draft::fitted_loops`]), once however many uses it
 /// has on the face.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -7434,5 +7458,89 @@ mod pole_spline_tests {
             "{}",
             budget.used()
         );
+    }
+
+    #[test]
+    fn face_record_given_where_filters_edges_and_skips_point_uses() {
+        use crate::{EdgeId, EdgeUse, FaceRecord, Given, LoopRecord, ShellId, UseGeom};
+        use scx_curve::{Curve2, Line2};
+        use scx_num::cert::Recorded;
+        use scx_num::frame::Frame;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_surface::Plane;
+
+        let e0 = EdgeId::from_raw(0);
+        let e1 = EdgeId::from_raw(1);
+        let e2 = EdgeId::from_raw(2);
+        let c0 = Curve2::Line(Line2::new(Point2::ORIGIN, Vec2::X).unwrap());
+        let c1 = Curve2::Line(Line2::new(Point2::new(1.0, 0.0), Vec2::Y).unwrap());
+        let iv0 = Extent1d::new(0.0, 1.0).unwrap();
+        let iv1 = Extent1d::new(0.0, 2.0).unwrap();
+        let rec0 = Arc::new(Recorded::measured(Length::from_mm(1e-9)).unwrap());
+        let face = FaceRecord {
+            surface: Surface::Plane(Plane::new(Frame::WORLD)),
+            sides: [ShellId::from_raw(0); 2],
+            loops: vec![
+                LoopRecord {
+                    uses: vec![
+                        EdgeUse {
+                            edge: e0,
+                            sense: Sense::Forward,
+                            geom: UseGeom::Pcurve {
+                                curve: c0.clone(),
+                                interval: iv0,
+                            },
+                            bound: Some(Arc::clone(&rec0)),
+                        },
+                        EdgeUse {
+                            edge: e1,
+                            sense: Sense::Reversed,
+                            geom: UseGeom::Pcurve {
+                                curve: c1.clone(),
+                                interval: iv1,
+                            },
+                            bound: None,
+                        },
+                    ],
+                },
+                LoopRecord {
+                    uses: vec![EdgeUse {
+                        edge: e2,
+                        sense: Sense::Forward,
+                        geom: UseGeom::Point(Point2::ORIGIN),
+                        bound: None,
+                    }],
+                },
+            ],
+            made_over: None,
+            cells: crate::cells::FaceCells::default(),
+        };
+
+        let all = face.given_where(|_| true);
+        assert_eq!(all.len(), 2);
+        assert_eq!(
+            all[0],
+            Given {
+                edge: e0,
+                sense: Sense::Forward,
+                pcurve: c0.clone(),
+                interval: iv0,
+                bound: Some(rec0),
+            }
+        );
+        assert_eq!(
+            all[1],
+            Given {
+                edge: e1,
+                sense: Sense::Reversed,
+                pcurve: c1,
+                interval: iv1,
+                bound: None,
+            }
+        );
+
+        let only_e0 = face.given_where(|e| e != e1);
+        assert_eq!(only_e0.len(), 1);
+        assert_eq!(only_e0[0].edge, e0);
     }
 }

@@ -54,9 +54,7 @@
 use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
-use scx_brep::{
-    Brep, EdgeId, EdgeShape, FaceId, Given, LoopRecord, PcurveWriteError, UseGeom, VertexId,
-};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, LoopRecord, PcurveWriteError, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
@@ -586,23 +584,7 @@ fn write_rewired(
         .iter()
         .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
         .collect();
-    let given: Vec<Given> = view
-        .record()
-        .loops
-        .iter()
-        .flat_map(|l| &l.uses)
-        .filter(|u| !changed.contains(&u.edge))
-        .filter_map(|u| match &u.geom {
-            UseGeom::Pcurve { curve, interval } => Some(Given {
-                edge: u.edge,
-                sense: u.sense,
-                pcurve: curve.clone(),
-                interval: *interval,
-                bound: u.bound.clone(),
-            }),
-            UseGeom::Point(_) => None,
-        })
-        .collect();
+    let given = view.record().given_where(|e| !changed.contains(&e));
     let (records, fitted) = match draft.fitted_loops(
         &surface,
         &loops,
