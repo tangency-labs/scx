@@ -4140,3 +4140,64 @@ fn a_wall_not_proved_at_the_end_of_a_round_is_refused() {
         assert!(edge.fins().any(|u| u.face == wall));
     }
 }
+
+/// Initially the two openings share a notch in the top ridge. Turning
+/// the side parts them. The volume is then a wedge less a ball with
+/// two disjoint caps, independent of how the intersection is traced.
+#[test]
+fn tilt_a_wall_past_a_spherical_notch_and_back() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let r = 5.5;
+    let ball = scx_make::sphere(&frame(0., 7., 6.), mm(r), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&cube(cx), &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let start = valid(&b, cx);
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().y > 0.99))
+        .unwrap()
+        .id();
+    let turn = |angle| Motion::Rotate {
+        point: Point3::ORIGIN,
+        axis: Vec3::X.normalized().unwrap(),
+        angle,
+    };
+    let a: f64 = -0.12;
+    let (sn, cs) = scx_num::fmath::sin_cos(a);
+    let cap = |depth: f64| (r - depth) * (r - depth) * (2. * r + depth);
+    let missing =
+        std::f64::consts::PI / 3. * (4. * r * r * r - cap(4.) - cap(10. - 7. * cs - 6. * sn));
+    let expected = 4000. * (1. + 1. / cs) - missing;
+    let target = Surface::Plane(scx_surface::Plane::new(
+        Frame::new(
+            Point3::new(0., 10. * cs, 10. * sn),
+            Vec3::new(0., cs, sn),
+            Vec3::X,
+        )
+        .unwrap(),
+    ));
+    for by_support in [false, true] {
+        let out = if by_support {
+            direct::replace_faces(&b, &[(wall, target.clone())], cx)
+        } else {
+            direct::move_faces(&b, &[wall], turn(a), cx)
+        }
+        .unwrap();
+        no_tool(&out.changes);
+        assert!((valid(&out.body, cx) - expected).abs() < 1e-6);
+        let kept = out.changes.faces.kept(wall);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(out.body.face(kept[0]).unwrap().loops().count(), 2);
+        let back = direct::move_faces(&out.body, &kept, turn(-a), cx).unwrap();
+        no_tool(&back.changes);
+        assert!((valid(&back.body, cx) - start).abs() < 1e-6);
+        let next = back.changes.faces.kept(kept[0]);
+        assert_eq!(next.len(), 1);
+        assert_eq!(back.body.face(next[0]).unwrap().loops().count(), 1);
+    }
+}
