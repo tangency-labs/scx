@@ -82,6 +82,7 @@ pub(crate) mod blend_end;
 mod end;
 mod feature;
 mod lip;
+mod overrun;
 pub(crate) mod pull;
 mod return_bevel;
 mod rim;
@@ -160,7 +161,9 @@ pub fn delete_faces(
 /// The rebuilt round must lie on that cylinder. Otherwise an open
 /// round goes where its cylinder is put, as any other face: it is cut
 /// at a wall it no longer touches, or a step closes the gap between
-/// them. If a mixed corner is selected with a support, its full
+/// them. An isolated convex round is spent when its whole contact
+/// with the carried plane passes the other wall between its flat ends.
+/// If a mixed corner is selected with a support, its full
 /// replacement surface must agree with the corner rebuilt on the
 /// selected supports.
 ///
@@ -892,6 +895,19 @@ fn replace_chain(
         else {
             continue;
         };
+        if !rail.closed && chain.faces().len() == 1 && with.len() == 2 {
+            tick(cx, &mut budget)?;
+            match overrun::read(body, *id, supports, c, with) {
+                Some(overrun::Reach::Trim) => return Ok(Chain::Faces),
+                Some(overrun::Reach::Spent(wall, fixed)) => {
+                    let done = cx.metered(&mut budget, |cx| {
+                        overrun::sharpen(body, *id, wall, fixed, noted, cx)
+                    })?;
+                    return Ok(Chain::Built(Box::new(done)));
+                }
+                None => {}
+            }
+        }
         if !rail.closed && !keeps_rails(body, *id, c, supports, with) {
             continue;
         }

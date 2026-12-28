@@ -256,9 +256,7 @@ fn passed(
             // of travel, or absorb a resolvable radial change on a steep cone.
             // The highest point of the asked plane over the circle decides: a
             // plane that may stop short of any of it leaves the band.
-            let step = |t: f64| t.abs().next_up() - t.abs();
-            let space = step(q.x) * n.x.abs() + step(q.y) * n.y.abs() + step(q.z) * n.z.abs();
-            let noise = (EPS * c.radius().mm()).max(space).min(zone * 1e-4);
+            let noise = contact_roundoff(q, n, c.radius().mm(), zone);
             if above.hi * cone.slope().abs().max(1.) > noise {
                 continue;
             }
@@ -340,4 +338,12 @@ pub(super) fn heal(
     let zone = body.resolution().zone().mm();
     healed.report.closed = Closure::events(body, gone.into_values().collect(), zone);
     Ok(Some(healed.kind()))
+}
+
+/// A coordinate step along the normal, or roundoff at the radius.
+/// Cap it well below the modelling zone even at a distant origin.
+pub(super) fn contact_roundoff(q: Point3, n: Vec3, radius: f64, zone: f64) -> f64 {
+    let step = |t: f64| t.abs().next_up() - t.abs();
+    let space = step(q.x) * n.x.abs() + step(q.y) * n.y.abs() + step(q.z) * n.z.abs();
+    (EPS * radius).max(space).min(zone * 1e-4)
 }
