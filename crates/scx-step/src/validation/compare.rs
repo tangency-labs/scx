@@ -137,6 +137,7 @@ struct PartRead<'a> {
 
 /// What the items an aspect names add up to.
 #[derive(Clone, Copy)]
+#[allow(clippy::large_enum_variant)] // a plain `Copy` value, one for each aspect answered for
 enum Named {
     /// Bodies of a part: their solids, their sheets, and the box about them.
     Bodies([Totals; 2], Result<Extent3d, Why>),

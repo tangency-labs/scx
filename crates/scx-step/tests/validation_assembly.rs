@@ -1826,7 +1826,7 @@ fn stated_off(text: &str, centres: [[f64; 3]; 2], by: f64) -> [Outcome; 2] {
     let real = |x: f64| {
         let text = format!("{x:?}");
         text.strip_suffix(".0")
-            .map_or(text.clone(), |whole| format!("{whole}."))
+            .map_or_else(|| text.clone(), |whole| format!("{whole}."))
     };
     for centre in centres {
         let of_it = stated.iter().filter(|c| near(**c, centre, 1e-6));
